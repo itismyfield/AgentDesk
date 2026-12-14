@@ -1,11 +1,11 @@
 //! Bounded, read-only snapshots for delivery observers; never recover or repair the writer store.
 
-use super::{CURSOR_DIR, LEDGER_FILE, OStore, ledger, rotation, spool};
-use crate::services::tui_o::shadow::{SourceId, UnitKey, capture};
+use super::{CURSOR_DIR, LEDGER_FILE, OStore, SPOOL_DIR, ledger, not_found, rotation, spool};
+use crate::services::tui_o::shadow::{UnitKey, capture};
 use serde::de::DeserializeOwned;
 use std::{
     collections::HashMap,
-    fs::File,
+    fs::{self, File},
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, PoisonError},
@@ -51,8 +51,29 @@ pub fn source_for_turn(
     unspooled_version: Option<u32>,
     deadline: Instant,
 ) -> Option<(spool::Cursor, u32)> {
-    let (dir, _publication, cursor) = source_snapshot(root, channel, path, file)?;
+    let (dir, _publication, cursor) = source_snapshot(root, channel, path, file, None)?;
     let version = spool::turn_version(&dir, &cursor, range, unspooled_version, deadline)?;
+    Some((cursor, version))
+}
+
+#[cfg(unix)]
+pub fn source_for_live_end(
+    root: &Path,
+    channel: u64,
+    path: &Path,
+    file: (u64, u64),
+    range: (u64, u64),
+    deadline: Instant,
+) -> Option<(spool::Cursor, u32)> {
+    let (dir, _publication, cursor) =
+        source_snapshot(root, channel, path, file, Some((range.0, deadline)))?;
+    let version = spool::turn_version(
+        &dir,
+        &cursor,
+        range,
+        Some(crate::services::tui_o::shadow::IDENTITY_VERSION),
+        deadline,
+    )?;
     Some((cursor, version))
 }
 
@@ -63,7 +84,7 @@ pub fn source_cursor(
     path: &Path,
     file: (u64, u64),
 ) -> Option<spool::Cursor> {
-    source_snapshot(root, channel, path, file).map(|(_, _, cursor)| cursor)
+    source_snapshot(root, channel, path, file, None).map(|(_, _, cursor)| cursor)
 }
 
 fn source_snapshot(
@@ -71,32 +92,65 @@ fn source_snapshot(
     channel: u64,
     path: &Path,
     file: (u64, u64),
+    initial_at: Option<(u64, Instant)>,
 ) -> Option<(PathBuf, super::durable::LockedFile, spool::Cursor)> {
     let store = OStore::existing(root)?;
     let dir = store.channel_dir(channel);
     let publication = super::source_refresh::snapshot(&dir).ok()??;
     let init = store.read_init(channel).ok()??;
-    let mut sources: Vec<SourceId> = init.sources.into_iter().map(|s| s.source_id).collect();
     let boundary = dir.join(rotation::BOUNDARY_FILE);
-    if boundary.exists() {
-        let rotation: rotation::Rotation = json(&boundary, 1024 * 1024)?;
-        sources.extend(rotation.links.into_values().map(|link| link.source));
-    }
+    let rotation = if boundary.try_exists().ok()? {
+        json::<rotation::Rotation>(&boundary, 1024 * 1024)?.links
+    } else {
+        Default::default()
+    };
     // A reboot may renumber the volume's dev while the writer keeps the source it stored first;
     // like the writer, two stored variants of one file are refused rather than guessed between.
-    let mut stored = sources
-        .into_iter()
+    let mut stored = init
+        .sources
+        .iter()
+        .map(|entry| &entry.source_id)
+        .chain(rotation.values().map(|link| &link.source))
         .filter(|s| s.path == path && capture::file_match(s, file) != capture::FileMatch::Other);
     let source = stored.next()?;
     if stored.any(|other| other != source) {
         return None;
     }
-    let cursor: spool::Cursor = json(
-        &dir.join(CURSOR_DIR)
-            .join(format!("{}.json", spool::source_key(&source))),
-        64 * 1024,
-    )?;
-    (cursor.source == source).then_some((dir, publication, cursor))
+    let key = spool::source_key(source);
+    let cursor_path = dir.join(CURSOR_DIR).join(format!("{key}.json"));
+    let cursor: spool::Cursor = match json(&cursor_path, 64 * 1024) {
+        Some(cursor) => cursor,
+        None => {
+            let (offset, deadline) = initial_at?;
+            if !not_found(&cursor_path) {
+                return None;
+            }
+            let mut initialized = init
+                .sources
+                .iter()
+                .filter(|entry| &entry.source_id == source);
+            let entry = initialized.next()?;
+            if entry.delivery_start != offset || initialized.next().is_some() {
+                return None;
+            }
+            let prefix = format!("{key}-");
+            for result in fs::read_dir(dir.join(SPOOL_DIR)).ok()? {
+                let name = result.ok()?.file_name();
+                if Instant::now() >= deadline
+                    || name
+                        .to_str()
+                        .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".seg"))
+                {
+                    return None;
+                }
+            }
+            if !not_found(&cursor_path) || Instant::now() >= deadline {
+                return None;
+            }
+            spool::Cursor::from(entry)
+        }
+    };
+    (&cursor.source == source).then_some((dir, publication, cursor))
 }
 
 pub fn stamp(root: &Path, channel: u64) -> Option<std::time::SystemTime> {

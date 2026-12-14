@@ -3,7 +3,7 @@ use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder;
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_o::shadow::{
-    IDENTITY_VERSION, ShadowProvider, SourceBinding,
+    ShadowProvider, SourceBinding,
     capture::{Fingerprint, same_file},
 };
 use crate::services::tui_o::store::delivery_evidence;
@@ -199,13 +199,12 @@ pub(in crate::services::discord::recovery_engine) fn read(
             false
         };
         let deadline = Instant::now() + super::OWED_READ_LIMIT;
-        let (cursor, version) = delivery_evidence::source_for_turn(
+        let (cursor, version) = delivery_evidence::source_for_live_end(
             root,
             channel,
             &start.source,
             start.file?,
             (start.offset, delivery.stamp.len),
-            Some(IDENTITY_VERSION),
             deadline,
         )?;
         if !same_file(&cursor.source, source) {
