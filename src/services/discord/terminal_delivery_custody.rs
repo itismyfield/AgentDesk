@@ -27,6 +27,7 @@ const DIRECTORY: &str = "discord_terminal_delivery_custody";
 const ARCHIVE_DIRECTORY: &str = "archived";
 const BATCH_SIZE: usize = 10;
 static NEXT_ENTRY: AtomicUsize = AtomicUsize::new(0);
+static WORK_ADDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 mod codex_absence {
     //! Pending terminal custody keeps its captured source available before a fresh launch.
@@ -339,7 +340,13 @@ async fn lock(path: &Path) -> Result<DeliveryRecordLock, String> {
 /// `fsync_parent_dir` returned `Ok` (no flush on Windows). The initial snapshot cannot be replaced on retry;
 /// receipt/cleanup progress recorded by the terminal adapter is preserved.
 pub async fn persist(key: &str, payload: &Value) -> Result<(), String> {
-    persist_at(&root()?, key, payload).await
+    persist_at(&root()?, key, payload).await?;
+    WORK_ADDED.notify_one();
+    Ok(())
+}
+
+pub async fn wait_for_work() {
+    WORK_ADDED.notified().await;
 }
 
 async fn persist_at(root: &Path, key: &str, payload: &Value) -> Result<(), String> {
@@ -383,7 +390,7 @@ async fn persist_at(root: &Path, key: &str, payload: &Value) -> Result<(), Strin
 
 /// Called by message_outbox_loop, including after restart. A failed resume
 /// keeps custody; only the terminal adapter can attest that it is settled.
-pub async fn drain(registry: &impl ChannelRuntimeLookup) {
+pub async fn drain(registry: &impl ChannelRuntimeLookup) -> bool {
     let result = match root() {
         Ok(root) => {
             drain_with(&root, |mut payload, checkpoint| async move {
@@ -399,8 +406,12 @@ pub async fn drain(registry: &impl ChannelRuntimeLookup) {
         }
         Err(error) => Err(error),
     };
-    if let Err(error) = result {
-        tracing::warn!(%error, "detached terminal custody retained for retry");
+    match result {
+        Ok((settled, total)) => settled < total,
+        Err(error) => {
+            tracing::warn!(%error, "detached terminal custody retained for retry");
+            true
+        }
     }
 }
 
@@ -464,17 +475,19 @@ where
     F: FnMut(Value, Arc<CustodyCheckpoint>) -> Fut,
     Fut: std::future::Future<Output = (Value, Result<bool, String>)>,
 {
-    drain_with(&root()?, resume).await
+    drain_with(&root()?, resume)
+        .await
+        .map(|(settled, _)| settled)
 }
 
-async fn drain_with<F, Fut>(root: &Path, mut resume: F) -> Result<usize, String>
+async fn drain_with<F, Fut>(root: &Path, mut resume: F) -> Result<(usize, usize), String>
 where
     F: FnMut(Value, Arc<CustodyCheckpoint>) -> Fut,
     Fut: std::future::Future<Output = (Value, Result<bool, String>)>,
 {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
         Err(error) => return Err(error.to_string()),
     };
     // Round-robin batches keep one temporarily undeliverable episode from
@@ -486,7 +499,7 @@ where
     };
     let count = entries.filter(is_record).count();
     if count == 0 {
-        return Ok(0);
+        return Ok((0, 0));
     }
     let start = NEXT_ENTRY.fetch_add(1, Ordering::Relaxed) % count;
     let entries = fs::read_dir(root).map_err(|error| error.to_string())?;
@@ -524,7 +537,7 @@ where
             settled += 1;
         }
     }
-    Ok(settled)
+    Ok((settled, count))
 }
 
 #[cfg(test)]

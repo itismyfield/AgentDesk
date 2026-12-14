@@ -50,3 +50,24 @@ fn last_tick_ending_inside_the_waiter_steps_completes_the_drain() {
         "a last tick ending between the waiter steps must not strand the drain"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn empty_intake_worker_waits_past_short_poll_window_and_accepts_wake() {
+    let wake = tokio::sync::Notify::new();
+    let running = || false;
+    let mut idle = Box::pin(super::wait_for_intake_work(
+        wake.notified(),
+        &running,
+        std::time::Duration::from_millis(250),
+        crate::db::pg_wakeup::FALLBACK,
+    ));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), &mut idle)
+            .await
+            .is_err()
+    );
+    wake.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(1), idle)
+        .await
+        .unwrap();
+}

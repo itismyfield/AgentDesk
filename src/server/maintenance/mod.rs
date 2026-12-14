@@ -22,7 +22,6 @@ use self::storage_jobs::{
 type MaintenanceFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>;
 type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
-const DEFAULT_SCHEDULER_TICK: Duration = Duration::from_secs(1);
 const EXTRA_STAGGER_PER_JOB: Duration = Duration::from_secs(15);
 
 // ── Per-job startup stagger offsets ─────────────────────────────────────────
@@ -444,7 +443,6 @@ pub(crate) async fn scheduler_loop(
         scope,
         &crate::services::platform::hostname_short(),
         store,
-        DEFAULT_SCHEDULER_TICK,
         None,
     )
     .await;
@@ -466,7 +464,6 @@ async fn run_scheduler_loop(
     scope: WorkerExecutionScope,
     node: &str,
     store: Arc<dyn MaintenanceJobStore>,
-    tick_interval: Duration,
     max_completed_runs: Option<usize>,
 ) {
     let mut next_runs = initialize_next_runs(&registry, scope, node, store.clone()).await;
@@ -503,8 +500,22 @@ async fn run_scheduler_loop(
             }
         }
 
-        tokio::time::sleep(tick_interval).await;
+        tokio::time::sleep(next_scheduler_delay(
+            Utc::now(),
+            next_runs.values().copied(),
+        ))
+        .await;
     }
+}
+
+fn next_scheduler_delay(
+    now: DateTime<Utc>,
+    next_runs: impl Iterator<Item = DateTime<Utc>>,
+) -> Duration {
+    let fallback = crate::db::pg_wakeup::FALLBACK;
+    next_runs.min().map_or(fallback, |earliest| {
+        (earliest - now).to_std().unwrap_or_default().min(fallback)
+    })
 }
 
 async fn initialize_next_runs(
@@ -936,11 +947,30 @@ mod registry_membership_tests {
             scope,
             node,
             store.clone(),
-            DEFAULT_SCHEDULER_TICK,
             Some(1),
         );
         let _ = tokio::time::timeout(Duration::from_secs(60), run).await;
         job.1.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn maintenance_waits_until_earliest_job_or_slow_clock_check() {
+        let now = Utc::now();
+        let due = add_duration(now, Duration::from_millis(5_125));
+        let later = add_duration(now, Duration::from_secs(30));
+        assert_eq!(
+            next_scheduler_delay(now, [later, due].into_iter()),
+            Duration::from_millis(5_125)
+        );
+        assert_eq!(
+            next_scheduler_delay(now, [add_duration(now, DAY)].into_iter()),
+            crate::db::pg_wakeup::FALLBACK
+        );
+        assert_eq!(
+            next_scheduler_delay(now, std::iter::empty()),
+            crate::db::pg_wakeup::FALLBACK
+        );
+        assert_eq!(next_scheduler_delay(now, [now].into_iter()), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]

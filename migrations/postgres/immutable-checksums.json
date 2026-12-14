@@ -1120,6 +1120,11 @@
       "path": "migrations/postgres/0233_campaign_node_plans.sql",
       "sha256": "06defbbce5241a10cc60e827998108dd5ad2518233858852c869f637ee91abe5",
       "version": 233
+    },
+    {
+      "path": "migrations/postgres/0235_worker_pg_wakeup.sql",
+      "sha256": "574dee9cc10380958cb3e9578a4f9de955ec3f4a3f65338af66171e5d3b3b9ca",
+      "version": 235
     }
   ],
   "version": 1
