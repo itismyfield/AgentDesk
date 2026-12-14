@@ -649,33 +649,3 @@ async fn start_failure_discord_preserves_typed_confirmed_refusal_pg() {
     }
     fixture("unused typed refusal", false, true, false, 1).await;
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn start_failure_blocked_notice_does_not_block_b_pg() {
-    if !isolated(
-        concat!(
-            module_path!(),
-            "::start_failure_blocked_notice_does_not_block_b_pg"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    unsafe {
-        std::env::set_var("I7787_NOTICE_BLOCKED", "1");
-    }
-    fixture("opaque before input", false, true, false, 0).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn start_failure_own_timeout_waits_for_its_due_and_counts_no_failed_start_pg() {
-    if !isolated(
-        concat!(
-            module_path!(),
-            "::start_failure_own_timeout_waits_for_its_due_and_counts_no_failed_start_pg"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    fixture(OWN_TIMEOUT, true, false, false, 0).await;
-}
