@@ -1,12 +1,10 @@
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
 
 use crate::domain::campaign::definition::VerificationKind;
 use crate::domain::campaign::deployment::{AcceptanceFact, DeployStatus};
 use crate::domain::campaign::landing::MergeReceipt;
 
 use super::deploy_policy::{self, Landed};
-use super::host_worker::{HostWorker, WorkerError};
 use super::lifecycle;
 use super::stage_fsm::Transition;
 use crate::domain::campaign::model::*;
@@ -132,24 +130,4 @@ pub(super) fn decide(
         node_id: node.into(),
         stage,
     }))
-}
-
-/// Record the server's completion judgement once every acceptance condition is proven.
-pub async fn judge(worker: &HostWorker, pool: &PgPool) -> Result<bool, WorkerError> {
-    let (tx, state) = worker.locked(pool).await?;
-    let node = worker.node().to_owned();
-    if unmet(&state, &node)
-        .map_err(WorkerError::Rejected)?
-        .is_some()
-    {
-        return Ok(false);
-    }
-    let command = Command::RecordAcceptance {
-        node_id: node,
-        fact: Box::new(AcceptanceFact::Judge),
-    };
-    worker
-        .commit(tx, state.event_sequence, command, Utc::now())
-        .await?;
-    Ok(true)
 }
