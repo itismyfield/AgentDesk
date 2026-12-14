@@ -88,7 +88,10 @@ fn replacement(record: &Fact) -> Option<&[String]> {
         Some(Event::Prompt {
             hashes,
             followed_by_reply: true,
-        }) if !record.meta && record.receipt.is_some() && record.boundaries.is_empty() => {
+        }) if !record.meta
+            && record.row.as_deref().is_some_and(|r| !r.is_empty())
+            && record.boundaries.is_empty() =>
+        {
             Some(hashes)
         }
         _ => None,

@@ -95,6 +95,36 @@ async fn native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_bo
 
 #[tokio::test]
 async fn native_9054_foreign_prompt_cancels_unanswered_input_live_and_after_boot_pg() {
+    foreign_prompt_cancels_unanswered_input(90540100, FOREIGN_PROMPT.into(), None).await;
+}
+
+#[tokio::test]
+async fn native_9054_foreign_prompt_cancels_input_with_meta_before_reply_live_and_after_boot_pg() {
+    let meta = serde_json::json!({"type":"user","uuid":"meta","isMeta":true,"sessionId":"native","message":{"content":"<task-notification>done</task-notification>"}});
+    foreign_prompt_cancels_unanswered_input(90540102, FOREIGN_PROMPT.into(), Some(meta)).await;
+}
+
+#[tokio::test]
+async fn native_9054_two_foreign_prompts_cancel_input_live_and_after_boot_pg()
+ {
+    let second = serde_json::json!({"type":"user","uuid":"foreign2","sessionId":"native","message":{"content":"두 번째 입력"}});
+    foreign_prompt_cancels_unanswered_input(90540104, FOREIGN_PROMPT.into(), Some(second)).await;
+}
+
+#[tokio::test]
+async fn native_9054_multimodal_foreign_prompt_cancels_unanswered_input_live_and_after_boot_pg() {
+    let content = serde_json::json!([
+        {"type":"text","text":FOREIGN_PROMPT},
+        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}}
+    ]);
+    foreign_prompt_cancels_unanswered_input(90540106, content, None).await;
+}
+
+async fn foreign_prompt_cancels_unanswered_input(
+    channel_base: u64,
+    foreign_content: serde_json::Value,
+    before_reply: Option<serde_json::Value>,
+) {
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::queue_io::input_owner::{
         origin::{Execution, InputOrigin},
@@ -110,10 +140,10 @@ async fn native_9054_foreign_prompt_cancels_unanswered_input_live_and_after_boot
     for boot in [false, true] {
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let root = runtime.path().join("runtime");
-        let channel = 90540100 + u64::from(boot);
+        let channel = channel_base + u64::from(boot);
         let f = Fixture::at(root.join("injected_frames.json"), channel, true);
         let path = &f.ticket.source.as_ref().unwrap().transcript;
-        let foreign = json!({"type":"user","uuid":"foreign","sessionId":"native","message":{"content":"한국어 원본 입력 + LOCAL4"}});
+        let foreign = json!({"type":"user","uuid":"foreign","sessionId":"native","message":{"content":foreign_content}});
         let assistant = json!({"type":"assistant","uuid":"reply","apiBlockIndex":0,"sessionId":"native","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"[VERIFY:9219:LOCAL4]"}],"stop_reason":"end_turn"}});
         let duration = json!({"type":"system","subtype":"turn_duration","durationMs":1000,"sessionId":"native"});
         let prompts = format!("{OWN_ROW}\n{foreign}\n");
@@ -151,11 +181,11 @@ async fn native_9054_foreign_prompt_cancels_unanswered_input_live_and_after_boot
                 .current_generation = 2;
             inputs.restore(&shared).await.unwrap();
         }
-        writeln!(
-            File::options().append(true).open(path).unwrap(),
-            "{assistant}\n{duration}"
-        )
-        .unwrap();
+        let mut transcript = File::options().append(true).open(path).unwrap();
+        if let Some(row) = &before_reply {
+            writeln!(transcript, "{row}").unwrap();
+        }
+        writeln!(transcript, "{assistant}\n{duration}").unwrap();
         let mut capture = SupplyCapture::new(&f, &runtime.path().join("terminal-store"), true);
         capture.poll(&shared).await;
         let settled = saved();
@@ -323,6 +353,7 @@ const NONCE: &str = "incarnation-1";
 const CASES: [&str; 5] = ["append", "rewrite", "rename", "digest", "stamp"];
 const OWN_ROW: &str =
     r#"{"type":"user","uuid":"own","sessionId":"native","message":{"content":"한국어 원본 입력"}}"#;
+const FOREIGN_PROMPT: &str = "한국어 원본 입력 + LOCAL4";
 const RAW_TAIL: &str =
     r#"{"type":"system","subtype":"turn_duration","sessionId":"native","probe":"A"}"#;
 

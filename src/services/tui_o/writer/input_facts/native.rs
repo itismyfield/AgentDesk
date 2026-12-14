@@ -524,12 +524,17 @@ mod projection {
             });
             if ((value["type"] == "assistant" && value["isMeta"] != true)
                 || (strict && value["type"] == "system" && value["subtype"] == "turn_duration"))
-                && let Some(at) = self.awaiting_first_reply.take()
-                && let Some(Event::Prompt {
-                    followed_by_reply, ..
-                }) = &mut self.facts[at].event
+                && let Some(start) = self.awaiting_first_reply.take()
             {
-                *followed_by_reply = true;
+                for fact in &mut self.facts[start + 1..] {
+                    if !fact.meta
+                        && let Some(Event::Prompt {
+                            followed_by_reply, ..
+                        }) = &mut fact.event
+                    {
+                        *followed_by_reply = true;
+                    }
+                }
             }
             if !boundaries.is_empty()
                 || value["type"] == "Stop"
@@ -539,8 +544,7 @@ mod projection {
                 self.awaiting_first_reply = None;
             }
             if matches!(event, Some(Event::Prompt { .. }))
-                && (self.awaiting_first_reply.is_some()
-                    || matches!(boundaries.as_slice(), [Edge::Opened { .. }]))
+                && matches!(boundaries.as_slice(), [Edge::Opened { .. }])
             {
                 self.awaiting_first_reply = Some(self.facts.len());
             }
