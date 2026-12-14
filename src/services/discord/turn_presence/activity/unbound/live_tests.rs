@@ -287,8 +287,8 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
         force_boot(boot)
     };
     let _confirmation = TestConfirmation::new(child);
-    for reboot in [false, true] {
-        if reboot {
+    for copies in 0..=2 {
+        if copies != 0 {
             let store = OStore::existing(rig.root.path()).unwrap();
             let era = store.read_era().unwrap().unwrap();
             store
@@ -297,7 +297,7 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
                 .unwrap()
                 .set_binding_checkpoint(0)
                 .unwrap();
-            std::fs::write(&ledger, &migration_line).unwrap();
+            std::fs::write(&ledger, migration_line.repeat(copies)).unwrap();
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
             assert_eq!(store.read_init_origin(child).unwrap(), InitOrigin::Fresh);
             assert_eq!(
@@ -391,14 +391,35 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
     let mut with_checkpoint = migration.clone();
     with_checkpoint["entry"]["entry"]["snapshot"]["binding_checkpoint"] = json!(1);
     let posted = json!({"at": init.at, "entry": {"type": "posted", "serial": 0, "msg_id": child}});
-    for (case, tail) in [
-        ("source", format!("{with_source}\n")),
-        ("checkpoint", format!("{with_checkpoint}\n")),
-        ("posted", format!("{posted}\n")),
-        ("malformed JSON", "{\n".into()),
-        ("unfinished line", migration.to_string()),
+    let history_line = |history| {
+        let mut entry = migration.clone();
+        entry["entry"]["entry"]["snapshot"]["history"] = history;
+        format!("{entry}\n")
+    };
+    let conflicting = history_line(json!({"kind": "fixed", "lower": 0, "upper": child + 1}));
+    for (case, dirty) in [
+        ("source", format!("{migration_line}{with_source}\n")),
+        ("checkpoint", format!("{migration_line}{with_checkpoint}\n")),
+        ("posted", format!("{migration_line}{posted}\n")),
+        ("malformed JSON", format!("{migration_line}{{\n")),
+        ("unfinished line", format!("{migration_line}{migration}")),
+        (
+            "reversed history",
+            history_line(json!({"kind": "fixed", "lower": 2, "upper": 1})),
+        ),
+        (
+            "nonzero history floor",
+            history_line(json!({"kind": "fixed", "lower": 1, "upper": child})),
+        ),
+        (
+            "unavailable history",
+            history_line(json!({"kind": "unavailable", "reason": "fixture"})),
+        ),
+        (
+            "conflicting histories",
+            format!("{migration_line}{conflicting}"),
+        ),
     ] {
-        let dirty = format!("{migration_line}{tail}");
         std::fs::write(&ledger, &dirty).unwrap();
         let (answer, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
         assert_eq!(

@@ -12,7 +12,10 @@ pub(crate) use lifecycle::ChildLifecycle;
 const FLOOR: &str = "thread_children.floor";
 
 fn pristine_ledger(path: &std::path::Path) -> Option<()> {
-    use super::ledger::{LedgerEntry, LedgerLine, input_notices::NoticeEntry};
+    use super::ledger::{
+        LedgerEntry, LedgerLine,
+        input_notices::{MigrationHistory, MigrationSnapshot, NoticeEntry},
+    };
     use std::{
         fs::File,
         io::{BufRead, BufReader},
@@ -20,6 +23,7 @@ fn pristine_ledger(path: &std::path::Path) -> Option<()> {
 
     let mut ledger = BufReader::new(File::open(path).ok()?);
     let mut line = Vec::new();
+    let mut seen: Option<MigrationSnapshot> = None;
     loop {
         line.clear();
         if ledger.read_until(b'\n', &mut line).ok()? == 0 {
@@ -34,7 +38,10 @@ fn pristine_ledger(path: &std::path::Path) -> Option<()> {
             return None;
         };
         if !matches!(entry.as_ref(), NoticeEntry::MigrationStarted { snapshot }
-            if snapshot.sources.is_empty() && snapshot.binding_checkpoint == 0)
+            if snapshot.sources.is_empty()
+                && snapshot.binding_checkpoint == 0
+                && matches!(snapshot.history, MigrationHistory::Fixed { lower: 0, .. })
+                && *seen.get_or_insert_with(|| snapshot.clone()) == *snapshot)
         {
             return None;
         }
