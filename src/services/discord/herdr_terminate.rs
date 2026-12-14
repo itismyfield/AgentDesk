@@ -10,6 +10,7 @@ use crate::services::session_host::operation_policy::terminate_enabled;
 pub use crate::services::turn_orchestrator::RetiredExclusion;
 pub use never_started::{NeverStartedTerminate, terminate_never_started};
 
+use super::session_transition::SessionTransitionLease;
 use super::shared_state::health_ports::ChannelRuntimeLookup;
 use super::turn_finalizer::cleanup::SyntheticClaimSnapshot;
 use super::turn_finalizer::{FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey};
@@ -641,6 +642,48 @@ fn sent_close(
         return Err(TerminationResult::Close(result));
     }
     Ok(())
+}
+
+pub async fn recover_cached_expiry(
+    shared: &Arc<SharedData>,
+    row: &HostedObservation,
+    transition: &SessionTransitionLease<'_, SharedData>,
+    defer: bool,
+) -> Option<Result<(), &'static str>> {
+    let candidate = root_replaced::candidate_for(row)?;
+    let pool = shared.pg_pool.as_ref()?;
+    let retired = !defer
+        && root_replaced::recover(shared, pool, &candidate, Some(transition)).await
+            == root_replaced::Recovery::Retired;
+    Some(retired.then_some(()).ok_or("expired_herdr_recovery_held"))
+}
+
+pub async fn close_expired_bound(
+    shared: &SharedData,
+    channel: ChannelId,
+    row: &HostedObservation,
+    transition: &SessionTransitionLease<'_, SharedData>,
+    holds: impl std::future::Future<Output = bool>,
+) -> Result<(), &'static str> {
+    let not_closed = "expired_herdr_not_closed";
+    let HostedRecord::Known(record) = &row.record else {
+        return Err(not_closed);
+    };
+    if record.state != HostedState::Bound
+        || record.owner.discord_token_hash != shared.token_hash
+        || record.owner.channel_id != channel.get().to_string()
+        || !transition.matches(shared, channel)
+    {
+        return Err(not_closed);
+    }
+    let pool = shared.pg_pool.as_ref().ok_or(not_closed)?;
+    let row_held = async { root_replaced::current(pool, row).await.is_ok() && holds.await };
+    let fence = close_execution(record, row_held, CloseAuthority::Operator)
+        .await
+        .map_err(|_| not_closed)?;
+    let retirement = retire_confirmed(pool, row, record).await;
+    drop(fence);
+    retirement.map_err(|_| "expired_herdr_retirement_changed")
 }
 
 pub(crate) async fn close_execution(

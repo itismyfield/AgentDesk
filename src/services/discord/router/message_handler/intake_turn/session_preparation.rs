@@ -355,8 +355,10 @@ impl ExpiryTurn<'_> {
         if !matches!(
             verdict,
             crate::services::discord::inflight::KeyedTeardown::Cleared(_)
-        ) || !crate::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied(pool, key)
-            .await
+        ) || !adk_engine::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied(
+            pool, key,
+        )
+        .await
         {
             return Err("expired_tmux_may_be_occupied");
         }
@@ -396,7 +398,7 @@ impl ExpiryTurn<'_> {
                 .await
                 .unwrap_or(false)
                     && self.bound_source_matches()
-                    && crate::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied(
+                    && adk_engine::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied(
                         pool, key,
                     )
                     .await)
@@ -511,18 +513,17 @@ impl ExpiryTurn<'_> {
         if !self.still_expired().await || !self.quiet().await {
             return Err("expired_herdr_evidence_changed");
         }
-        if let Some(candidate) = root_replaced::candidate_for(row) {
-            if self.target.current.is_some() {
+        let defer = self.target.current.is_some();
+        if let Some(result) =
+            herdr_terminate::recover_cached_expiry(self.shared, row, lease, defer).await
+        {
+            if defer {
                 crate::services::discord::recovery_engine::herdr_server_replaced::demand(
                     self.shared,
                     self.channel.get(),
                 );
-                return Err("expired_herdr_recovery_held");
             }
-            return match root_replaced::recover(self.shared, pool, &candidate, Some(lease)).await {
-                root_replaced::Recovery::Retired => Ok(()),
-                _ => Err("expired_herdr_recovery_held"),
-            };
+            return result;
         }
         let proof = retire::prove(row)
             .await
@@ -555,7 +556,7 @@ impl ExpiryTurn<'_> {
 
         close_live_herdr_if_enabled(
             CloseAuthority::Operator.enabled(),
-            self.close_live_herdr(pool, row, record),
+            self.close_live_herdr(pool, row, record, lease),
         )
         .await
     }
@@ -566,9 +567,12 @@ impl ExpiryTurn<'_> {
         pool: &sqlx::PgPool,
         row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
         record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+        lease: &crate::services::discord::session_transition::SessionTransitionLease<
+            '_,
+            SharedData,
+        >,
     ) -> Result<(), &'static str> {
-        use crate::services::discord::herdr_terminate::{self, root_replaced};
-        use crate::services::termination_audit::host_terminate::CloseAuthority;
+        use crate::services::discord::herdr_terminate;
 
         let held = crate::services::claude::herdr_turn::input_held(&record.execution_nonce);
         if !self.bound_source_matches() || !matches!(held, Ok(false)) {
@@ -577,8 +581,7 @@ impl ExpiryTurn<'_> {
         let target = crate::services::claude::herdr_turn::gate(record)
             .map_err(|_| "expired_herdr_identity_unverified")?;
         let holds = async {
-            if root_replaced::current(pool, row).await.is_err()
-                || !self.hosted_selector_matches(pool, row).await
+            if !self.hosted_selector_matches(pool, row).await
                 || !self.cached_selector_matches().await
                 || !self.quiet().await
                 || !self.still_expired().await
@@ -593,8 +596,10 @@ impl ExpiryTurn<'_> {
             let Some(key) = row.session_key() else {
                 return false;
             };
-            if !crate::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied(pool, key)
-                .await
+            if !adk_engine::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied(
+                pool, key,
+            )
+            .await
             {
                 return false;
             }
@@ -621,12 +626,7 @@ impl ExpiryTurn<'_> {
                 && self.bound_source_matches()
                 && self.still_expired().await
         };
-        let fence = herdr_terminate::close_execution(record, holds, CloseAuthority::Operator)
-            .await
-            .map_err(|_| "expired_herdr_not_closed")?;
-        let retirement = herdr_terminate::retire_confirmed(pool, row, record).await;
-        drop(fence);
-        retirement.map_err(|_| "expired_herdr_retirement_changed")
+        herdr_terminate::close_expired_bound(self.shared, self.channel, row, lease, holds).await
     }
 }
 
