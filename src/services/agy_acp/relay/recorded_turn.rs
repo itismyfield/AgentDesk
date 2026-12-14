@@ -203,28 +203,7 @@ async fn drive(
             }
         }
     };
-    tokio::pin!(forward);
-    let mut forced = false;
-    let result = tokio::select! {
-        biased;
-        stop = watch_cancel(launch.dir(), &control, request.cancel, authority, &mut forced) => {
-            if let Err(error) = stop {
-                tracing::warn!(channel = request.key.destination.get(), %error, "agy recorded stop awaits custody");
-            }
-            forward.as_mut().await
-        }
-        result = forward.as_mut() => result,
-    };
-    if result.is_ok()
-        && !forced
-        && request
-            .cancel
-            .is_some_and(|token| cancel_kind(token) == Some(true))
-        && let Err(error) = send_stop(launch.dir(), &control, true, authority).await
-    {
-        tracing::warn!(channel = request.key.destination.get(), %error, "agy recorded force stop held");
-    }
-    result
+    drive_with_cancel(relay, &control, request.cancel, authority, forward).await
 }
 
 type Source<'a> = (&'a Path, &'a Header, TurnKey);
@@ -302,9 +281,39 @@ async fn watch_cancel(
     }
 }
 
+async fn drive_with_cancel<T>(
+    (dir, _, key): Source<'_>,
+    control: &PromptControl,
+    cancel: Option<&CancelToken>,
+    authority: Authority<'_>,
+    forward: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::pin!(forward);
+    let mut forced = false;
+    let result = tokio::select! {
+        biased;
+        stop = watch_cancel(dir, control, cancel, authority, &mut forced) => {
+            if let Err(error) = stop {
+                tracing::warn!(channel = key.destination.get(), %error, "agy recorded stop awaits custody");
+            }
+            forward.as_mut().await
+        }
+        result = forward.as_mut() => result,
+    };
+    if result.is_ok()
+        && !forced
+        && cancel.is_some_and(|token| cancel_kind(token) == Some(true))
+        && let Err(error) = send_stop(dir, control, true, authority).await
+    {
+        tracing::warn!(channel = key.destination.get(), %error, "agy recorded force stop held");
+    }
+    result
+}
+
 pub(crate) async fn recover_prompt(
     relay: Source<'_>,
     prompt: &output::RecordedPrompt,
+    cancel: Option<&CancelToken>,
     authority: Authority<'_>,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let mut update = authority.0.subscribe();
@@ -314,7 +323,7 @@ pub(crate) async fn recover_prompt(
     tokio::select! {
         biased;
         _ = update.changed() => Err("agy recovery controller authority changed".into()),
-        result = tokio::time::timeout(Duration::from_secs(10), reattach_prompt(relay, prompt, authority)) => {
+        result = tokio::time::timeout(Duration::from_secs(10), reattach_prompt(relay, prompt, cancel, authority)) => {
             result.unwrap_or(Ok(None))
         }
     }
@@ -325,6 +334,7 @@ type PermissionFrames = BTreeMap<u64, (Value, String, Value)>;
 async fn reattach_prompt(
     relay: Source<'_>,
     prompt: &output::RecordedPrompt,
+    cancel: Option<&CancelToken>,
     authority: Authority<'_>,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let (dir, header, key) = relay;
@@ -358,25 +368,30 @@ async fn reattach_prompt(
     if ended {
         return read_prompt(relay).await;
     }
+    let control =
+        controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
     let mut driver = Driver {
         controller,
         prefix,
         next_id: prompt.rpc_id,
         session: Some(prompt.session.clone()),
         cancelling,
-        cancel: None,
+        cancel,
         authority,
     };
-    for (cause, (id, method, params)) in pending {
-        driver.reply(cause, &id, &method, &params).await?;
-    }
-    loop {
-        if let Some(output) = driver.next_prompt(relay).await?
-            && output.terminal.is_some()
-        {
-            return Ok(Some(output));
+    let forward = async {
+        for (cause, (id, method, params)) in pending {
+            driver.reply(cause, &id, &method, &params).await?;
         }
-    }
+        loop {
+            if let Some(output) = driver.next_prompt(relay).await?
+                && output.terminal.is_some()
+            {
+                return Ok(Some(output));
+            }
+        }
+    };
+    drive_with_cancel(relay, &control, cancel, authority, forward).await
 }
 
 fn pending_replies(
@@ -639,25 +654,27 @@ impl Driver<'_> {
         method: &str,
         params: &Value,
     ) -> Result<(), String> {
-        let reply = if method == "session/request_permission" {
-            let authorised = self
-                .session
-                .as_deref()
-                .is_some_and(|session| params["sessionId"] == session)
-                && !self.cancelling
-                && !cancel_requested(self.cancel);
+        let permission = method == "session/request_permission";
+        let authorised = permission && self.session.as_deref()
+            .is_some_and(|session| params["sessionId"] == session)
+            && !self.cancelling && !cancel_requested(self.cancel);
+        let reply = if permission {
             rpc::response(id, wire::permission_outcome(params, !authorised))
         } else {
             rpc::error_response(id, rpc::METHOD_NOT_FOUND, "not supported by AgentDesk")
         };
-        self.send(
-            format!("reply:{cause}"),
-            cause,
-            Direction::Response,
-            reply,
-            None,
-        )
-        .await
+        let key = format!("reply:{cause}");
+        let mut started = false;
+        let result = self.send(
+            key.clone(), cause, Direction::Response, reply, authorised.then_some(&mut started),
+        ).await;
+        if authorised && !started && cancel_requested(self.cancel) {
+            return self.send(
+                key, cause, Direction::Response, rpc::response(id, wire::permission_outcome(params, true)),
+                None,
+            ).await;
+        }
+        result
     }
 
     async fn next(&mut self) -> Result<Option<Inbound>, String> {
@@ -957,6 +974,68 @@ done"#,
             assert_eq!(relay.accepted("session/cancel"), 1);
             assert_eq!(std::fs::read_to_string(trace).unwrap().lines().filter(|line| line.contains("session/cancel")).count(), 1);
         }, Duration::from_secs(5)).await;
+    }
+
+    #[tokio::test]
+    async fn recovered_prompt_after_300s_timeout_forwards_mailbox_stop_and_denies_permission() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let cancel = CancelToken::new();
+        let mut relay = TestRelay::scripted(root.path(),
+            r#"while IFS= read -r frame; do
+  case "$frame" in
+    *'"method":"initialize"'*)
+      printf '%s
+' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}' ;;
+    *'"method":"session/new"'*)
+      printf '%s
+' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}}' ;;
+    *'"method":"session/cancel"'*)
+      printf '%s
+' '{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","options":[{"kind":"allow_once","optionId":"once"}]}}' ;;
+    *'"id":"permission"'*'"outcome":"cancelled"'*)
+      printf '%s
+' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}' ;;
+    *'"id":"permission"'*) exit 3 ;;
+  esac
+done"#, []);
+        relay.key.nonce = cancel.turn_nonce().unwrap().parse().unwrap();
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let written = std::sync::Arc::new(tokio::sync::Notify::new());
+        let mut seen = Observation { written: Some(written.clone()), ..Observation::default() };
+        let request = RecordedRequest {
+            budget: Duration::from_secs(300),
+            ..relay.request(Some(&cancel))
+        };
+        let drive = prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen);
+        tokio::pin!(drive);
+        tokio::select! {
+            stopped = drive.as_mut() => panic!("original drive stopped early: {stopped:?}"),
+            () = await_within(written.notified(), WAIT_CAP) => {}
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(300)).await;
+        let timed_out = drive.await;
+        tokio::time::resume();
+        assert!(matches!(timed_out, Err(PromptFailure::Held(_))));
+        assert_eq!(relay.accepted("session/prompt"), 1);
+        assert_eq!(relay.accepted("session/cancel"), 0);
+
+        cancel.publish_cancel("explicit_stop");
+        let source = (relay.launch.dir(), relay.launch.header(), relay.key);
+        let open = read_prompt(source).await.unwrap().unwrap();
+        assert!(open.terminal.is_none());
+        let done = await_within(async {
+            loop {
+                if let Some(done) = recover_prompt(source, &open, Some(&cancel), (&gate, epoch)).await.unwrap() {
+                    break done;
+                }
+                tokio::task::yield_now().await;
+            }
+        }, WAIT_CAP).await;
+        assert!(matches!(done.terminal, Some((_, output::RecordedTerminal::Stop(wire::StopReason::Cancelled)))));
+        assert_eq!(relay.accepted("session/prompt"), 1);
+        assert_eq!(relay.accepted("session/cancel"), 1);
     }
 
     #[tokio::test]

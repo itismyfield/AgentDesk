@@ -115,7 +115,83 @@ pub async fn recover_pending(
     };
     let lease = ChannelLeases::from_shared(shared.clone());
     let projection = AgyProjection(shared.clone());
-    boot_recovery::recover_pending(scope, connect, &lease, &projection).await;
+    boot_recovery::recover_pending(scope, connect, &lease, &projection, |channel| {
+        observe_turn(shared, channel)
+    }).await;
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) async fn observe_turn(
+    shared: &crate::services::discord::SharedData,
+    channel: u64,
+) -> Result<Option<boot_recovery::RecoveryTurn>, String> {
+    use crate::services::discord::serenity::ChannelId;
+    use crate::services::tui_o::store::agy_delivery::{TurnKey, TurnLease};
+    use std::num::NonZeroU64;
+    use uuid::Uuid;
+
+    let channel_id = ChannelId::from(NonZeroU64::new(channel).ok_or("agy destination is missing")?);
+    let mailbox = shared.mailbox_peek(channel_id);
+    let snapshot = match &mailbox {
+        Some(mailbox) => Some(
+            tokio::time::timeout(std::time::Duration::from_secs(2), mailbox.try_snapshot()).await
+                .map_err(|_| "agy mailbox observation timed out")?
+                .map_err(|_| "agy mailbox is unreachable")?,
+        ),
+        None => None,
+    };
+    let same_actor = match (mailbox, shared.mailbox_peek(channel_id)) {
+        (Some(before), Some(current)) => before.same_actor(&current),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same_actor {
+        return Err("agy recorded mailbox changed during recovery".into());
+    }
+    let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
+        &ProviderKind::Antigravity,
+        channel,
+    )?;
+    let active = snapshot.as_ref().is_some_and(|snapshot| {
+        snapshot.cancel_token.is_some() || snapshot.active_turn_nonce.is_some()
+            || snapshot.active_user_message_id.is_some()
+    });
+    let Some(row) = row.filter(|row| row.agy_recorded_output) else {
+        return if active {
+            Err("agy active mailbox has no matching recorded inflight".into())
+        } else {
+            Ok(None)
+        };
+    };
+    if row.channel_id != channel || row.provider_kind() != Some(ProviderKind::Antigravity) {
+        return Err("agy recorded turn identity changed".into());
+    }
+    let parse = |value: Option<&str>| value.and_then(|value| Uuid::parse_str(value).ok())
+        .filter(|value| !value.is_nil());
+    let key = TurnKey {
+        destination: channel_id.into(),
+        id: NonZeroU64::new(row.user_msg_id).ok_or("agy recorded original id is missing")?,
+        nonce: parse(row.turn_nonce.as_deref()).ok_or("agy recorded turn nonce is missing")?,
+    };
+    let execution = parse(row.hosted_execution_nonce.as_deref())
+        .ok_or("agy recorded execution nonce is missing")?;
+    let cancel = if active {
+        snapshot.and_then(|snapshot| {
+            let token = snapshot.cancel_token?;
+            (snapshot.active_user_message_id == Some(key.id.into())
+                && parse(snapshot.active_turn_nonce.as_deref()) == Some(key.nonce)
+                && parse(token.turn_nonce()) == Some(key.nonce)).then_some(token)
+        }).ok_or("agy recorded mailbox turn changed").map(Some)?
+    } else {
+        None
+    };
+    Ok(Some(boot_recovery::RecoveryTurn {
+        lease: TurnLease { key, revision: NonZeroU64::MIN },
+        execution,
+        cancel,
+        restarted: !active && row.born_generation != 0
+            && row.born_generation < shared.restart.current_generation,
+    }))
 }
 
 #[cfg(test)]

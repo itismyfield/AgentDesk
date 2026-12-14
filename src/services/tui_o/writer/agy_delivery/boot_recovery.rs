@@ -303,12 +303,25 @@ pub struct RecoveryScope<'a> {
 }
 
 #[cfg(unix)]
-pub async fn recover_pending<P: super::LiveTransport + Send>(
+pub struct RecoveryTurn {
+    pub lease: super::TurnLease,
+    pub execution: uuid::Uuid,
+    pub cancel: Option<Arc<crate::services::provider::CancelToken>>,
+    pub restarted: bool,
+}
+
+#[cfg(unix)]
+pub async fn recover_pending<P, O>(
     scope: RecoveryScope<'_>,
     connect: impl Future<Output = Option<P>> + Send,
     lease: &impl crate::services::tui_o::writer::DeliveryLease,
     projection: &(impl super::Projection + Sync),
-) {
+    observe: impl Fn(u64) -> O + Send + Sync,
+)
+where
+    P: super::LiveTransport + Send,
+    O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
+{
     use super::{finish_recorded, recover_custody, recovery::unsent_plans};
     use crate::services::tui_o::{cutover, ownership};
 
@@ -403,12 +416,24 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
             transport = connect.await;
         }
         let Some(port) = transport.as_ref() else {
-            return;
+            break;
+        };
+        let turn = match observe(channel).await {
+            Ok(turn) => turn,
+            Err(error) => {
+                tracing::warn!(channel, %error, "agy recovery mailbox could not be verified");
+                continue;
+            }
+        };
+        let cancel = match turn.as_ref() {
+            Some(turn) if turn.execution == nonce => turn.cancel.as_deref(),
+            Some(turn) if turn.cancel.is_some() => continue,
+            _ => None,
         };
         if let Err(error) = recover_custody(
             root,
             channel,
-            (&dir, &header, host),
+            (&dir, &header, host, cancel),
             &gate,
             port,
             lease,
@@ -452,6 +477,9 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
         {
             continue;
         }
+        if let Err(error) = finish_unbound(&scope, (&gate, epoch), channel, &node, &observe, projection).await {
+            tracing::warn!(channel, %error, "agy pre-prompt custody could not be settled");
+        }
         let plans = match unsent_plans(root, channel) {
             Ok(plans) => plans,
             Err(error) => {
@@ -466,7 +494,7 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
             transport = connect.await;
         }
         let Some(port) = transport.as_ref() else {
-            return;
+            continue;
         };
         for plan in plans {
             if let Err(error) =
@@ -476,4 +504,94 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
             }
         }
     }
+}
+
+#[cfg(unix)]
+async fn finish_unbound<O>(
+    scope: &RecoveryScope<'_>,
+    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    channel: u64,
+    node: &str,
+    observe: &(impl Fn(u64) -> O + Sync),
+    projection: &(impl super::Projection + Sync),
+) -> Result<(), String>
+where
+    O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
+{
+    use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
+    use super::recovery::{UnboundRecovery, seal_unbound};
+
+    let Some(turn) = observe(channel).await?.filter(|turn| {
+        turn.restarted && turn.lease.key.destination.get() == channel
+    }) else {
+        return Ok(());
+    };
+    if !no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    let mut tx = scope.pool.begin().await.map_err(|error| error.to_string())?;
+    let rows: Vec<Option<Value>> = sqlx::query_scalar(
+        "SELECT s.hosted_execution FROM sessions s
+          WHERE s.provider=$1 AND s.identity_kind='discord_channel' AND s.channel_id=$2
+            AND s.discord_token_hash=$3 AND (s.instance_id IS NULL OR s.instance_id=$4)
+            AND s.active_dispatch_id IS NULL AND s.active_turn_nonce IS NULL
+            AND s.status IS DISTINCT FROM 'turn_active' AND s.status IS DISTINCT FROM 'working'
+            AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id <> s.id
+              AND other.provider=s.provider AND other.identity_kind=s.identity_kind
+              AND other.channel_id=s.channel_id)
+          LIMIT 2 FOR UPDATE OF s NOWAIT",
+    )
+    .bind(scope.provider.as_str())
+    .bind(channel.to_string())
+    .bind(scope.token_hash)
+    .bind(node)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let [raw] = rows.as_slice() else {
+        return Ok(());
+    };
+    let unbound = match HostedRecord::decode(raw.as_ref()) {
+        HostedRecord::Legacy => true,
+        HostedRecord::Known(record) => {
+            record.state == HostedState::Retired
+                && record.owner.provider == scope.provider.as_str()
+                && record.owner.channel_id == channel.to_string()
+                && record.owner.discord_token_hash == scope.token_hash
+                && record.owner.owner_node == node
+                && Path::new(&record.owner.runtime_root) == scope.root
+        }
+        HostedRecord::Unknown(_) => false,
+    };
+    if !unbound || !observe(channel).await?.is_some_and(|current| {
+        current.restarted && current.lease == turn.lease && current.execution == turn.execution
+    }) || !no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    let settled = seal_unbound(scope.root, gate, epoch, turn.lease, turn.execution)
+        .map_err(|error| format!("{error:?}"))?;
+    tx.rollback().await.map_err(|error| error.to_string())?;
+    if matches!(settled, UnboundRecovery::Unreserved) {
+        super::finish_unreserved(gate, epoch, turn.lease, projection).await?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn no_local_launch(root: &Path, execution: uuid::Uuid) -> std::io::Result<bool> {
+    let nonce = execution.simple().to_string();
+    if execution.is_nil() || crate::services::herdr_launch::unplaced::launch_in_flight(&nonce) {
+        return Ok(false);
+    }
+    let mut dir = root.to_owned();
+    for part in ["ar", &nonce, "relay"] {
+        dir.push(part);
+        match std::fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(false),
+        }
+    }
+    Ok(false)
 }

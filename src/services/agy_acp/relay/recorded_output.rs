@@ -1,10 +1,11 @@
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{SessionOutput, StopReason, TurnOutput};
-use crate::services::agy_acp::relay::{Direction, Header, Prefix, Record, invalid};
+use crate::services::agy_acp::relay::{Controller, Direction, Header, Prefix, Record, invalid};
 use crate::services::agy_acp::{
     rpc::{self, Inbound},
     wire,
@@ -48,6 +49,40 @@ impl RecordedPrompt {
         relay_ended: bool,
     ) -> std::io::Result<(Option<Self>, bool)> {
         read_recorded_prompt(dir, header, key, relay_ended)
+    }
+
+    pub(crate) async fn hold_if_unadmitted(
+        dir: &Path,
+        header: &Header,
+        key: TurnKey,
+    ) -> std::io::Result<Option<Controller>> {
+        if key.destination.get() != header.destination || key.nonce.is_nil() {
+            return Err(invalid("agy prompt belongs to another destination"));
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let Some(controller) = Controller::attach_for_recovery(dir, header).await? else {
+                return Ok(None);
+            };
+            let end = controller.barrier().end;
+            let (dir, header) = (dir.to_owned(), header.clone());
+            let present = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
+                let mut prefix = Prefix::open(&dir, &header)?;
+                let intent = prompt_intent(key);
+                let accepted = prompt_action(key);
+                while let Some(entry) = prefix.next_until(end)? {
+                    match entry.record {
+                        Record::Intent { body, .. } if body == intent => return Ok(true),
+                        Record::Accepted { action, .. } if action.key == accepted => return Ok(true),
+                        _ => {}
+                    }
+                }
+                Ok(false)
+            })
+            .await
+            .map_err(std::io::Error::other)??;
+            Ok((!present).then_some(controller))
+        })
+        .await?
     }
 }
 
