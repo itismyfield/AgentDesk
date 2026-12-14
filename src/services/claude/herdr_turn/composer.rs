@@ -5,6 +5,7 @@ use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr}
 use crate::services::claude_tui::input::{
     PromptReadinessSnapshot, TuiInputAction, final_prompt_ready,
 };
+use crate::services::claude_tui::readiness::{self, Expiry};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HerdrTarget;
 use std::ops::ControlFlow;
@@ -28,11 +29,11 @@ fn composer_ready_wait() -> Duration {
 }
 
 thread_local! {
-    static TOUCHED: std::cell::RefCell<Option<crate::services::claude_tui::readiness::Reservation>> =
+    static TOUCHED: std::cell::RefCell<Option<readiness::Reservation>> =
         const { std::cell::RefCell::new(None) };
 }
 /// The reservation this thread's last `when_idle` left with a touched composer, if any.
-pub(crate) fn take_touched() -> Option<crate::services::claude_tui::readiness::Reservation> {
+pub(crate) fn take_touched() -> Option<readiness::Reservation> {
     TOUCHED.with(|slot| slot.borrow_mut().take())
 }
 
@@ -70,7 +71,7 @@ pub(crate) fn wait_for<T>(
     }
 }
 
-fn observation(capture: Option<&str>, exit: bool) -> ControlFlow<bool> {
+fn observation(capture: Option<&str>) -> ControlFlow<bool> {
     let Some(pane) = capture else {
         return ControlFlow::Continue(());
     };
@@ -91,11 +92,11 @@ fn observation(capture: Option<&str>, exit: bool) -> ControlFlow<bool> {
         prompt_draft_detected: owner != ComposerOwner::Empty,
         tmux_pane_alive: true,
         capture_available: true,
-        pane_tail: plain.clone(),
+        pane_tail: plain,
     };
     if final_prompt_ready(&snapshot) {
         // An `/exit` also leaves a draft stashed under an empty composer behind.
-        ControlFlow::Break(!exit || draft_sighting(pane) == DraftSighting::Settled)
+        ControlFlow::Break(draft_sighting(pane) == DraftSighting::Settled)
     } else {
         ControlFlow::Continue(())
     }
@@ -136,7 +137,6 @@ pub(crate) fn when_idle(
     cancel: Option<&CancelToken>,
     send: impl FnOnce() -> InputRun,
 ) -> InputRun {
-    use crate::services::claude_tui::readiness::{self, Expiry};
     let pre_key_hold = crate::services::claude_tui::owner_input::scope_pre_key_hold_enabled();
     let mut watched = readiness::watched(session, Some(path)).settling_lost_source();
     let mut budget = composer_ready_wait();
@@ -175,23 +175,14 @@ pub(crate) fn when_idle(
         }
     };
     // A box-less or broken screen after a settled stop passes; a read draft still holds.
-    let modal = pane
-        .as_deref()
-        .is_some_and(|pane| modal_open(session, path, pane));
-    if let Some(pane) = pane.filter(|pane| !unread_after_settled_stop(path, Some(pane))) {
-        if modal {
-            reservation.not_sent();
-            let cause = readiness::WaitCause::Modal;
+    if pane.is_some()
+        && let Some(refusal) = screen_refusal(session, path, path, pane.as_deref())
+    {
+        reservation.not_sent();
+        if let InputRefusal::Waits(cause) = refusal {
             tracing::info!(session, ?cause, "herdr composer held under a dialog");
-            return InputRun::Refused(InputRefusal::Waits(cause));
         }
-        if matches!(
-            composer_owner(&pane),
-            ComposerOwner::Person | ComposerOwner::AgentDesk
-        ) {
-            reservation.not_sent();
-            return InputRun::Refused(InputRefusal::Unknown);
-        }
+        return InputRun::Refused(refusal);
     }
     if !reservation.current() {
         reservation.not_sent();
@@ -208,9 +199,30 @@ pub(crate) fn when_idle(
 }
 
 /// A dialog or an interactive modal covers the composer; no key goes under it.
-pub(super) fn modal_open(session: &str, transcript: &std::path::Path, pane: &str) -> bool {
-    crate::services::claude_tui::dialog::session_dialog_kind(session, transcript, pane).is_some()
-        || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(pane)
+pub(super) fn screen_refusal(
+    session: &str,
+    watched_path: &std::path::Path,
+    clear_path: &std::path::Path,
+    pane: Option<&str>,
+) -> Option<InputRefusal> {
+    let modal = pane.is_some_and(|pane| {
+        crate::services::claude_tui::dialog::session_dialog_kind(session, watched_path, pane)
+            .is_some()
+            || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
+                pane,
+            )
+    });
+    if unread_after_settled_stop(clear_path, pane) {
+        return None;
+    }
+    if modal {
+        return Some(InputRefusal::Waits(readiness::WaitCause::Modal));
+    }
+    matches!(
+        composer_owner(pane?),
+        ComposerOwner::Person | ComposerOwner::AgentDesk
+    )
+    .then_some(InputRefusal::Unknown)
 }
 
 /// After a settled stop an absent or broken composer box holds nothing unless a dialog or selector
@@ -231,21 +243,12 @@ pub(crate) fn run_exit(target: &HerdrTarget, plan: &[TuiInputAction]) -> InputRu
 
 /// The existing exit wait also refuses a stashed draft.
 pub(crate) fn when_ready_to_exit(
-    capture: impl FnMut() -> Option<String>,
-    cancel: Option<&CancelToken>,
-    send: impl FnOnce() -> InputRun,
-) -> InputRun {
-    ready_then(capture, cancel, true, send)
-}
-
-fn ready_then(
     mut capture: impl FnMut() -> Option<String>,
     cancel: Option<&CancelToken>,
-    exit: bool,
     send: impl FnOnce() -> InputRun,
 ) -> InputRun {
     match wait_for(cancel, COMPOSER_READY_WAIT, || {
-        observation(capture().as_deref(), exit)
+        observation(capture().as_deref())
     }) {
         Ok(true) => send(),
         Err(WaitStop::Cancelled) => InputRun::Cancelled { confirmed: 0 },
