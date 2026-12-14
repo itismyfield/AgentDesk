@@ -1,6 +1,3 @@
-//! Claude late takeover of a transcript bound after the reservation's floor and before its first
-//! output, and the proof that the transcript Legacy ran before it was delivered to its end.
-
 use super::codex::prefix::Verdict;
 use super::codex::{Baseline, Taken, Takeover, bound_after};
 use crate::services::tui_o::channel_policy::Candidate;
@@ -27,7 +24,7 @@ pub mod thread {
     };
     use crate::services::tui_o::store::{InitSource, spool::source_key};
     use crate::services::tui_o::writer::{
-        adoption::{self, LegacyEpoch},
+        adoption,
         binding::{BindingEvent, BindingRecord, BindingTarget},
         historical_hops,
         rotation::bound_source,
@@ -214,20 +211,6 @@ pub mod thread {
             .map_err(|error| error.to_string())?;
         }
         Ok(())
-    }
-
-    pub(in crate::services::tui_o::writer) fn owns_row(
-        epoch: LegacyEpoch,
-        sources: &[InitSource],
-    ) -> bool {
-        let (Some(turn), Some(delivery)) = (epoch.turn, epoch.delivery) else {
-            return false;
-        };
-        turn.3.is_some_and(|start| {
-            sources.iter().any(|source| {
-                start >= source.delivery_start && delivery.source_path == source.source_id.path
-            })
-        })
     }
 }
 
@@ -434,91 +417,4 @@ fn confirms(root: &BindingEvent, event: &BindingEvent, source: &SourceId) -> boo
             old: Some(old), new: BindingTarget::Source(new), cause: BindingCause::SameSessionVerified,
             parent_hint: None, evidence,
         } if old == source && new == source && !evidence.reclaims)
-}
-
-/// A transcript proved delivered through `len`, by its current pin or frozen receipt scope,
-/// with the Legacy sends read before that look.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::services::tui_o::writer) struct Sample {
-    pub(in crate::services::tui_o::writer) source: SourceId,
-    pub(in crate::services::tui_o::writer) nonce: String,
-    pub(in crate::services::tui_o::writer) len: u64,
-    pub(in crate::services::tui_o::writer) sends: (u64, u64),
-}
-
-/// A source a rebase left without proof that Legacy delivered it, with the sample taken before.
-#[derive(Clone, Debug)]
-pub(in crate::services::tui_o::writer) struct Owed {
-    pub(in crate::services::tui_o::writer) old: (SourceId, u64),
-    pub(in crate::services::tui_o::writer) sample: Option<Sample>,
-}
-
-impl Owed {
-    /// Only the old source's own proof settles it; the current source's delivery says nothing.
-    pub(in crate::services::tui_o::writer) fn settled(
-        &self,
-        events: &[BindingEvent],
-        candidate: &Candidate,
-    ) -> Result<Floor, String> {
-        old_source_done(self.sample.as_ref(), &self.old, events, candidate)
-    }
-}
-
-/// The execution nonce of the last bind of `source`.
-pub(in crate::services::tui_o::writer) fn nonce_of(
-    events: &[BindingEvent],
-    source: &SourceId,
-) -> Option<String> {
-    let bind = events
-        .iter()
-        .rev()
-        .find(|e| bound_source(e) == Some(source));
-    bind.map(|event| event.execution_nonce.clone())
-}
-
-/// The floor a rebased takeover judges from, once `sample` proves `old` delivered: the same
-/// transcript and execution, only metadata appended since, and no Legacy body send started since.
-pub(in crate::services::tui_o::writer) fn old_source_done(
-    sample: Option<&Sample>,
-    old: &(SourceId, u64),
-    events: &[BindingEvent],
-    candidate: &Candidate,
-) -> Result<Floor, String> {
-    let sample = checked_sample(sample, old, events)?;
-    let sends = {
-        let _adoption = candidate.lock();
-        candidate.sends()
-    };
-    sampled_floor(sample, old.1, sends)
-}
-
-/// The publication caller already holds the adoption lock.
-pub(in crate::services::tui_o::writer) fn old_source_done_with_sends(
-    sample: Option<&Sample>,
-    old: &(SourceId, u64),
-    events: &[BindingEvent],
-    sends: (u64, u64),
-) -> Result<Floor, String> {
-    sampled_floor(checked_sample(sample, old, events)?, old.1, sends)
-}
-fn checked_sample<'a>(
-    sample: Option<&'a Sample>,
-    old: &(SourceId, u64),
-    events: &[BindingEvent],
-) -> Result<&'a Sample, String> {
-    let sample = sample.ok_or("no delivered sample of the old transcript")?;
-    if sample.source != old.0 || nonce_of(events, &old.0).as_ref() != Some(&sample.nonce) {
-        return Err("the delivered sample is of another transcript or execution".into());
-    }
-    prefix::metadata_since(&old.0, sample.len)?;
-    Ok(sample)
-}
-fn sampled_floor(sample: &Sample, seq: u64, sends: (u64, u64)) -> Result<Floor, String> {
-    if sends.0 != sample.sends.0 {
-        return Err("a Legacy body send started since the delivered sample".into());
-    }
-    Ok(Floor {
-        seq,
-        sends: sample.sends,
-    })
 }
