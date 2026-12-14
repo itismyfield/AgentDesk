@@ -154,7 +154,19 @@ fn rejected(detail: &str) -> StoreError {
     StoreError::Rejected(detail.to_string())
 }
 
-fn write_cursor(dir: &Path, key: &str, cursor: &Cursor) -> Result<(), StoreError> {
+impl Cursor {
+    pub(crate) fn initial(source: SourceId) -> Self {
+        Self {
+            source,
+            captured_through: 0,
+            prefix_hash: hex::encode(Sha256::digest(b"")),
+            retired: false,
+            transition_cleanup: None,
+        }
+    }
+}
+
+pub(super) fn write_cursor(dir: &Path, key: &str, cursor: &Cursor) -> Result<(), StoreError> {
     let path = dir.join(CURSOR_DIR).join(format!("{key}.json"));
     Ok(durable::replace(&path, &serde_json::to_vec(cursor)?)?)
 }
@@ -517,32 +529,27 @@ impl ChannelStore {
         segments.map(|segment| segment.bytes).sum()
     }
 
-    /// Starts a source first seen after the switch at offset 0; an attached source is returned as is.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn attach_source(&mut self, source: &SourceId) -> Result<Cursor, StoreError> {
+        if let Some(cursor) = self.cursor(source) {
+            return Ok(cursor.clone());
+        }
+        let cursor = Cursor::initial(source.clone());
         self.mutate(|store| {
-            let spool = match store.sources.entry(source_key(source)) {
-                Entry::Occupied(slot) => slot.into_mut(),
-                Entry::Vacant(slot) => {
-                    let prefix_hash = hex::encode(Sha256::digest(b""));
-                    let (source, retired) = (source.clone(), false);
-                    let cursor = Cursor {
-                        source,
-                        captured_through: 0,
-                        prefix_hash,
-                        retired,
-                        transition_cleanup: None,
-                    };
-                    write_cursor(&store.dir, slot.key(), &cursor)?;
-                    store.spool_generation += 1;
-                    slot.insert(SourceSpool {
-                        cursor,
-                        segments: Vec::new(),
-                        origin: 0,
-                    })
-                }
-            };
-            Ok(spool.cursor.clone())
+            write_cursor(&store.dir, &source_key(source), &cursor)?;
+            store.install_binding_cursor(cursor.clone());
+            Ok(cursor)
         })
+    }
+
+    pub(super) fn install_binding_cursor(&mut self, cursor: Cursor) {
+        match self.sources.entry(source_key(&cursor.source)) {
+            Entry::Occupied(mut entry) => entry.get_mut().cursor = cursor,
+            Entry::Vacant(entry) => {
+                entry.insert(SourceSpool { cursor, segments: Vec::new(), origin: 0 });
+            }
+        }
+        self.spool_generation += 1;
     }
 
     /// Spools a capture batch and fsyncs it, then moves the cursor; `prefix_hash` covers `0..captured_through`.

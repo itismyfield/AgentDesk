@@ -78,20 +78,20 @@ impl<B: BindingEvents> Sources<B> {
         };
         resolved.map_err(halted("resolved boundary"))?;
         renumbered::unique(writer.store().cursors()).map_err(halt)?;
-        self.rotation = writer.store().rotation().map_err(halted("rotation"))?;
-        let checkpoint = writer.store().binding_checkpoint();
-        self.checkpoint = checkpoint.map_err(halted("binding checkpoint"))?;
+        let (rotation, checkpoint, atomic) = writer.store().binding_snapshot().map_err(halted("rotation"))?;
+        self.rotation = rotation;
+        self.checkpoint = checkpoint;
         let logged = self.read_log(writer, 0)?;
         self.current = Current::of(logged.as_ref(), self.checkpoint);
         self.view_tail = logged
             .as_ref()
             .and_then(|l| l.0.last())
             .map_or(0, |e| e.seq);
-        if let Some(logged) = &logged {
-            let checkpoint = self.names.start(writer.store(), logged, self.checkpoint)?;
-            if let Some(checkpoint) = checkpoint {
-                self.restore_hops(writer, &logged.1, checkpoint)?;
-            }
+        if !atomic
+            && let Some(logged) = &logged
+            && let Some(checkpoint) = self.names.start(writer.store(), logged, self.checkpoint)?
+        {
+            self.seed_hops(writer, &logged.1, checkpoint)?;
         }
         let mut cursors: Vec<_> = writer
             .store()
