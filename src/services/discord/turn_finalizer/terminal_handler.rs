@@ -601,6 +601,15 @@ pub struct NativeCleanup {
 
 #[cfg(unix)]
 impl NativeCleanup {
+    pub(super) fn effect_parts(
+        &self,
+    ) -> (
+        &NativeAdmission,
+        Option<&super::super::inflight::InflightTurnState>,
+    ) {
+        (&self.admission, self.row.as_ref())
+    }
+
     pub(super) fn primary_key(&self) -> Option<TurnKey> {
         self.admission.cleanup.as_ref().map(|(key, _)| *key)
     }

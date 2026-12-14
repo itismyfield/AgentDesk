@@ -35,6 +35,8 @@ use super::SharedData;
 
 pub mod actor_state;
 #[cfg(unix)]
+pub mod native_effects;
+#[cfg(unix)]
 pub mod native_prepare;
 use actor_state::{panic_payload_summary, resolve_ledger_key};
 pub mod cleanup;
