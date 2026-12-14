@@ -135,6 +135,12 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
         }
+        let live_claude = self.provider == ShadowProvider::Claude
+            && !retried
+            && self.readers[index].rotated_at.is_none();
+        if let Some(cards) = &mut deriver.cards {
+            cards.set_live_capture(live_claude);
+        }
         for record in &batch.records {
             self.owe(
                 deriver,
@@ -143,6 +149,9 @@ impl<B: BindingEvents> Sources<B> {
                 record,
                 crate::services::tui_o::shadow::IDENTITY_VERSION,
             );
+        }
+        if let Some(cards) = &mut deriver.cards {
+            cards.set_live_capture(false);
         }
         let Some(through) = self.finish_source(store, deriver, owed, &batch.source, None)? else {
             return Ok(());

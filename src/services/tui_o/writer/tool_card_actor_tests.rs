@@ -57,6 +57,78 @@ fn native_records(provider: ShadowProvider) -> (Vec<Vec<u8>>, &'static str) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn live_claude_tool_opens_on_first_tick_and_later_calls_stay_batched() {
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    let live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, source) = switched_over_on(8_800_005, &[]);
+    let root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    let bindings = Arc::new(FakeBindings::new());
+    let mut binding = bound(
+        1,
+        None,
+        BindingTarget::Source(source),
+        BindingCause::Startup,
+        None,
+    );
+    binding.channel_id = harness.channel_id;
+    bindings.commit(binding);
+    let call = |id: &str, name: &str| {
+        append(
+            &path,
+            &native(serde_json::json!({
+                "type":"assistant", "uuid":id, "apiBlockIndex":0,
+                "message":{"id":id,"content":[{"type":"tool_use","id":id,"name":name,"input":{}}]}
+            })),
+        );
+        crate::services::tui_o::store::wake::wake(harness.channel_id);
+    };
+    let step = |amount| async move {
+        advance(amount).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    };
+
+    harness.gate.acquired();
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    step(Duration::ZERO).await;
+    let first = Instant::now();
+    call("first", "Bash");
+    step(Duration::ZERO).await;
+    step(POLL_INTERVAL).await;
+    assert_eq!(first.elapsed(), POLL_INTERVAL);
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?"]);
+
+    call("second", "Read");
+    step(Duration::ZERO).await;
+    step(POLL_INTERVAL).await;
+    call("third", "Grep");
+    step(Duration::ZERO).await;
+    step(POLL_INTERVAL).await;
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?"]);
+    step(POLL_INTERVAL).await;
+    assert_eq!(
+        harness.port.posts(),
+        ["-# ▸ Bash  ?", "-# ▸ Read  ?\n-# ▸ Grep  ?"]
+    );
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+    halt(stop, task).await;
+    drop(root);
+    drop(live);
+}
+
+#[tokio::test(start_paused = true)]
 async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_record() {
     use std::time::Duration;
     use tokio::time::{Instant, advance};

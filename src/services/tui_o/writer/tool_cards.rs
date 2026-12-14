@@ -21,6 +21,7 @@ pub(super) mod edits;
 use edits::Edits;
 
 const WINDOW: Duration = Duration::from_secs(3);
+const LIVE_OPEN_WINDOW: Duration = Duration::from_secs(1);
 const MAX_CALLS: usize = 8;
 const MAX_ROWS: usize = 14;
 const MAX_UNITS: usize = 1800;
@@ -39,6 +40,8 @@ pub(super) struct ToolCardRun {
     observed_at: Option<DateTime<Utc>>,
     first_at: Option<DateTime<Utc>>,
     deadline: Option<Instant>,
+    live_capture: bool,
+    last_closed: Option<Instant>,
     recorded: HashMap<UnitKey, bool>,
     unpublished: HashMap<UnitKey, (String, Vec<String>)>,
     pub(super) closed: Vec<Vec<Row>>,
@@ -55,11 +58,17 @@ impl ToolCardRun {
             observed_at: None,
             first_at: None,
             deadline: None,
+            live_capture: false,
+            last_closed: None,
             recorded: HashMap::new(),
             unpublished: HashMap::new(),
             closed: Vec::new(),
             edits: Edits::default(),
         }
+    }
+
+    pub(super) fn set_live_capture(&mut self, live: bool) {
+        self.live_capture = live;
     }
 
     pub(super) fn projection_debt(&self) -> usize {
@@ -213,19 +222,17 @@ impl ToolCardRun {
             });
             return out;
         }
-        if self.rows.is_empty() {
+        let lead = self.live_capture && (!row.meta.claude_poll || row.meta.summary.is_some());
+        if self.rows.is_empty() || lead {
             let now = Instant::now();
-            self.first_at = self.observed_at;
-            let age = self
-                .first_at
-                .and_then(|first| {
-                    let elapsed = chrono::Duration::from_std(now - self.clock.0).ok()?;
-                    (self.clock.1.checked_add_signed(elapsed)? - first)
-                        .to_std()
-                        .ok()
-                })
-                .unwrap_or_default();
-            self.deadline = Some(now + WINDOW.saturating_sub(age));
+            if self.rows.is_empty() {
+                self.first_at = self.observed_at;
+                self.deadline = Some(now + WINDOW.saturating_sub(self.age(now)));
+            }
+            if lead && self.last_closed.is_none_or(|last| now - last >= WINDOW) {
+                let open = now + LIVE_OPEN_WINDOW.saturating_sub(self.age(now));
+                self.deadline = self.deadline.map(|deadline| deadline.min(open));
+            }
         }
         self.rows.push(row);
         out.push(Derived::Excluded {
@@ -236,6 +243,17 @@ impl ToolCardRun {
             out.extend(self.close());
         }
         out
+    }
+
+    fn age(&self, now: Instant) -> Duration {
+        self.observed_at
+            .and_then(|observed| {
+                let elapsed = chrono::Duration::from_std(now - self.clock.0).ok()?;
+                (self.clock.1.checked_add_signed(elapsed)? - observed)
+                    .to_std()
+                    .ok()
+            })
+            .unwrap_or_default()
     }
 
     pub(super) fn resolve(&mut self, id: &str, failed: Option<bool>) {
@@ -259,7 +277,11 @@ impl ToolCardRun {
         self.recorded
             .extend(rows.iter().map(|row| (row.key.clone(), false)));
         let members = rows.iter().map(|row| row.key.native_key.clone()).collect();
-        let piece = piece(key.clone(), payload(&rows, false), members);
+        let content = payload(&rows, false);
+        if !content.is_empty() {
+            self.last_closed = Some(Instant::now());
+        }
+        let piece = piece(key.clone(), content, members);
         self.edits.track(key, &rows, &[]);
         self.closed.push(rows);
         self.first_at = None;
