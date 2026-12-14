@@ -1,5 +1,8 @@
 use super::*;
 use crate::config::session_hosts::EndpointMode;
+use crate::services::herdr_launch::test_support::{
+    launch_with_operator_preparation, load_channel_row,
+};
 use crate::services::tui_prompt_dedupe::binding_context::{ResumeStart, execution_context};
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use sha2::{Digest, Sha256};
@@ -130,11 +133,11 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
     assert!(matches!(drifted, Err(HerdrLaunchError::Prepare(_))));
     assert_eq!(host.0.creates.load(Ordering::SeqCst), 0);
     std::fs::write(&cursor_path, serde_json::to_vec(&cursor).unwrap()).unwrap();
-    let (start, preparation) = if operator_mode {
+    let (start, operator) = if operator_mode {
         use crate::db::dispatched_sessions::hosted_execution::resume_plan::{
-            self, OperatorSource, OperatorTarget, Preparation,
+            self, OperatorSource, OperatorTarget,
         };
-        let observed = load_row(&pool, &owner, CHANNEL_OWNER).await.unwrap();
+        let observed = load_channel_row(&pool, &owner).await.unwrap();
         let (clear_generation, clear_token) =
             resume_plan::operator_clear_pg(&pool, &owner, observed.session_id())
                 .await
@@ -174,23 +177,7 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
             .await
             .unwrap()
             .unwrap();
-        let plan = Preparation {
-            clear_generation,
-            clear_token,
-            original: None,
-            target: None,
-            pin: None,
-            deadline: chrono::Utc::now() + chrono::TimeDelta::seconds(30),
-            profile: target.profile,
-            spent: None,
-            operator: Some(operator),
-        };
-        let prepare = || ResumePreparation {
-            observed: observed.clone(),
-            plan: plan.clone(),
-            recheck: Box::new(|_| true),
-        };
-        let wrong_pane_cwd = launch_with_preparation(
+        let wrong_pane_cwd = launch_with_operator_preparation(
             &pool,
             request(Some(approved.clone())),
             |prepared| {
@@ -200,7 +187,7 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
                 })
             },
             host.clone(),
-            Some(prepare()),
+            Some((observed.clone(), operator.clone())),
         )
         .await;
         assert!(matches!(
@@ -208,13 +195,13 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
             Err(HerdrLaunchError::Ineligible(_))
         ));
         assert_eq!(host.0.creates.load(Ordering::SeqCst), 0);
-        (approved, Some(prepare()))
+        (approved, Some((observed, operator)))
     } else {
         (start, None)
     };
     let prepared_boundary = start.clone();
     let expected_native = native.clone();
-    let outcome = launch_with_preparation(
+    let outcome = launch_with_operator_preparation(
         &pool,
         request(Some(start.clone())),
         move |prepared| {
@@ -238,7 +225,7 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
             })
         },
         host.clone(),
-        preparation,
+        operator,
     )
     .await
     .unwrap();

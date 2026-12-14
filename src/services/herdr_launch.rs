@@ -320,7 +320,6 @@ pub enum HerdrLaunchError {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    static ADMISSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WRITER_ACCEPTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static READINESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -398,15 +397,8 @@ pub fn o_store_for_test(
     (store, era)
 }
 
-#[cfg(test)]
-pub(crate) fn admissions_on_this_thread() -> usize {
-    ADMISSIONS.with(std::cell::Cell::get)
-}
-
 /// First step of every Herdr launch; it reads nothing and refuses an incomplete endpoint.
 fn admit(endpoint: Option<&HerdrLaunchEndpoint>) -> Result<&HerdrLaunchEndpoint, HerdrLaunchError> {
-    #[cfg(any(test, feature = "test-support"))]
-    ADMISSIONS.with(|count| count.set(count.get() + 1));
     let filled = |values: [&str; 3]| values.iter().all(|value| !value.trim().is_empty());
     endpoint
         .filter(|e| filled([&e.execution_node, &e.config_key, &e.herdr_session]))
@@ -497,6 +489,43 @@ pub(crate) async fn launch_with_preparation(
 ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
     let authority = (CHANNEL_OWNER, None);
     launch_as(pool, launch, authority, prepare, host, preparation).await
+}
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod test_support {
+    use super::*;
+
+    pub async fn load_channel_row(
+        pool: &PgPool,
+        owner: &HostedOwner,
+    ) -> Result<HostedObservation, HerdrLaunchError> {
+        load_row(pool, owner, CHANNEL_OWNER).await
+    }
+
+    pub async fn launch_with_operator_preparation(
+        pool: &PgPool,
+        launch: HerdrLaunch,
+        prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
+        host: Arc<dyn HerdrLaunchHost>,
+        operator: Option<(HostedObservation, resume_plan::OperatorResume)>,
+    ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
+        let preparation = operator.map(|(observed, operator)| ResumePreparation {
+            observed,
+            plan: resume_plan::Preparation {
+                clear_generation: operator.target.clear_generation,
+                clear_token: operator.target.clear_token,
+                original: None,
+                target: None,
+                pin: None,
+                deadline: chrono::Utc::now() + chrono::TimeDelta::seconds(30),
+                profile: operator.target.profile.clone(),
+                spent: None,
+                operator: Some(operator),
+            },
+            recheck: Box::new(|_| true),
+        });
+        launch_with_preparation(pool, launch, prepare, host, preparation).await
+    }
 }
 
 /// Like [`launch_herdr_session`] for the destination's canonical row of kind `identity`.
