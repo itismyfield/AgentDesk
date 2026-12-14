@@ -54,13 +54,18 @@ fn snapshot_without_source_never_selects_an_unrelated_disk_parent() {
 }
 
 #[test]
-fn relative_repo_dir_preserves_standalone_legacy_fallback() {
+fn relative_repo_dir_preserves_an_explicit_flat_config() {
     isolated(|| {
-        let mut fixture = Fixture::new();
-        fixture.path = fixture.root().join("agentdesk.yaml");
-        fixture.write(REPO);
+        let fixture = Fixture::new();
+        let path = fixture.root().join("agentdesk.yaml");
+        fixture.write_at(&path, REPO);
         let expected = fixture.root().join("repos/project");
         std::fs::create_dir_all(&expected).unwrap();
+        assert!(configured_repo_dir("owner/repo").is_none());
+        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CONFIG",
+            &path,
+        );
         assert_eq!(
             configured_repo_dir("owner/repo"),
             Some(safe_canonicalize(&expected).to_string_lossy().into_owned())

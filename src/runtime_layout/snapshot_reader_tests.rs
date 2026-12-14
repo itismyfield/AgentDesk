@@ -33,20 +33,34 @@ fn memory_backend_snapshot_without_memory_keeps_json_fallback() {
         )
         .unwrap();
         let legacy = fixture.root().join("memory-backend.json");
-        std::fs::write(&legacy, r#"{"backend":"memento","sak_path":"legacy/sak"}"#).unwrap();
+        std::fs::write(
+            &legacy,
+            r#"{"backend":"memento","file":{"sak_path":"legacy/sak"}}"#,
+        )
+        .unwrap();
         let current = load_memory_backend(fixture.root());
         assert_eq!(current.backend, "file");
         assert_eq!(current.file.sak_path, "canonical/sak");
-        std::fs::write(&canonical, "not JSON").unwrap();
-        let legacy_config = load_memory_backend(fixture.root());
-        assert_eq!(legacy_config.backend, "memento");
-        assert_eq!(legacy_config.file.sak_path, "legacy/sak");
-        std::fs::remove_file(&canonical).unwrap();
-        std::fs::remove_file(&legacy).unwrap();
+        std::fs::write(
+            &canonical,
+            r#"{"backend":"file","sak_path":"old/sak","sam_path":"old/sam","ltm_root":"old/ltm","file":{"sak_path":"","sam_path":"","ltm_root":""}}"#,
+        )
+        .unwrap();
         assert_eq!(
-            load_memory_backend(fixture.root()),
-            MemoryBackendConfig::default()
+            load_memory_backend(fixture.root()).file,
+            FileMemoryBackendConfig::default()
         );
+        for invalid in [true, false] {
+            if invalid {
+                std::fs::write(&canonical, "not JSON").unwrap();
+            } else {
+                std::fs::remove_file(&canonical).unwrap();
+            }
+            assert_eq!(
+                load_memory_backend(fixture.root()),
+                MemoryBackendConfig::default()
+            );
+        }
     });
 }
 
