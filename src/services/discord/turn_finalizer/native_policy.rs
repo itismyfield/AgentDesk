@@ -379,16 +379,7 @@ fn resolve_clear_blocking(history: &Registry, intent: &Intent) -> Result<Option<
         .as_ref()
         .ok_or("native clear boundary missing")?
         .through;
-    let source = ticket
-        .source
-        .as_ref()
-        .ok_or("native clear source missing")?;
-    let start = intent
-        .row
-        .as_ref()
-        .and_then(|row| row["turn_start_offset"].as_u64())
-        .map_or(source.offset, |start| start.min(source.offset));
-    let Some(replay) = o_pending::clear_projection(ticket, start, through)? else {
+    let Some(replay) = o_pending::clear_projection(ticket, through)? else {
         return Ok(None);
     };
     let scoped = || -> Result<Vec<Shared>, String> {
@@ -427,7 +418,7 @@ fn resolve_clear_blocking(history: &Registry, intent: &Intent) -> Result<Option<
                 })
             })
         }
-        None => !replay.no_closer,
+        None => true,
         _ => false,
     };
     if receipt_needed {
@@ -483,9 +474,7 @@ fn resolve_clear_blocking(history: &Registry, intent: &Intent) -> Result<Option<
                 (&fingerprint, &[]),
             )?;
         }
-        Some(_) => history.finish_native_clear(intent)?,
-        None if replay.no_closer => history.finish_native_clear(intent)?,
-        None => return Ok(None),
+        Some(_) | None => history.finish_native_clear(intent)?,
     }
     Ok(history
         .try_native_settlement(&intent.namespace, ticket)?

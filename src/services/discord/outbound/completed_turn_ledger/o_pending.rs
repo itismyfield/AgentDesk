@@ -7,11 +7,7 @@ use super::super::{
 };
 use super::*;
 use crate::services::discord::{SharedData, inflight::InflightTurnState, serenity};
-use crate::services::tui_o::{
-    cutover,
-    shadow::IDENTITY_VERSION,
-    store::{delivery_evidence, ledger},
-};
+use crate::services::tui_o::{cutover, shadow::IDENTITY_VERSION, store::delivery_evidence};
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -139,12 +135,10 @@ async fn build_from_source(
 pub(in crate::services::discord) struct ClearProjection {
     pub binding: crate::services::tui_o::shadow::SourceBinding,
     pub projection: crate::services::tui_o::writer::input_facts::native::Projection,
-    pub no_closer: bool,
 }
 
 pub(in crate::services::discord) fn clear_projection(
     ticket: &crate::services::tui_input::human_frame::history::v2::native::Ticket,
-    start: u64,
     through: u64,
 ) -> Result<Option<ClearProjection>, String> {
     use crate::services::tui_o::shadow::{
@@ -180,7 +174,6 @@ pub(in crate::services::discord) fn clear_projection(
         .filter(|cursor| cursor.source == binding.source && cursor.captured_through <= through);
     let err = |error: std::io::Error| error.to_string();
     let mut capture = SourceCapture::open(binding.source.clone(), 0).map_err(err)?;
-    let mut no_closer = true;
     for limit in [
         cursor.as_ref().map(|cursor| cursor.captured_through),
         Some(through),
@@ -191,23 +184,11 @@ pub(in crate::services::discord) fn clear_projection(
         while capture.read_through() < limit {
             let before = capture.read_through();
             let count = (limit - before).min(1024 * 1024);
-            let CaptureOutcome::Batch(batch) = capture.poll(count) else {
+            let CaptureOutcome::Batch(_) = capture.poll(count) else {
                 return Ok(None);
             };
             if capture.read_through() == before {
                 return Ok(None);
-            }
-            for row in batch.records.iter().filter(|row| row.end > start) {
-                if row.start < start {
-                    no_closer = false;
-                } else if no_closer && !row.line.iter().all(u8::is_ascii_whitespace) {
-                    let value =
-                        serde_json::from_slice(&row.line).map_err(|error| error.to_string())?;
-                    no_closer = !crate::services::tui_turn_state::envelope_is_turn_end_terminator(
-                        &ProviderKind::Claude,
-                        &value,
-                    );
-                }
             }
         }
         if let Some(cursor) = cursor
@@ -227,7 +208,6 @@ pub(in crate::services::discord) fn clear_projection(
     Ok(Some(ClearProjection {
         binding,
         projection: projection?,
-        no_closer,
     }))
 }
 
