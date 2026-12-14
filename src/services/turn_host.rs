@@ -226,30 +226,8 @@ fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
 }
 
 #[cfg(unix)]
-fn recorded_channel_endpoint(channel: u64, logical_channel: u64) -> Option<ChannelEndpoint> {
-    let excluded = session_hosts::with_boot(|boot| {
-        boot.is_some_and(|boot| {
-            boot.config()
-                .tmux_channels
-                .iter()
-                .any(|id| id.parse() == Ok(channel))
-        })
-    });
-    if excluded {
-        return None;
-    }
-    let endpoint = session_hosts::herdr_endpoint(channel).or_else(|| {
-        (logical_channel != channel)
-            .then(|| session_hosts::herdr_endpoint(logical_channel))
-            .flatten()
-    })?;
-    (session_hosts::local_node().as_deref() == Some(endpoint.execution_node.as_str()))
-        .then_some(endpoint)
-}
-
-#[cfg(unix)]
 pub fn recorded_endpoint(channel: u64, logical_channel: u64) -> Option<HerdrLaunchEndpoint> {
-    recorded_channel_endpoint(channel, logical_channel).map(launch_endpoint)
+    session_hosts::recorded_channel_endpoint(channel, logical_channel).map(launch_endpoint)
 }
 
 /// The turn host of `plan`'s turn. Without a recorded relay it is [`for_turn`]'s judgement; with
@@ -356,7 +334,8 @@ async fn resolve(
 ) -> (TurnHost, bool) {
     #[cfg(unix)]
     if let Some(plan) = recorded {
-        let host = match recorded_channel_endpoint(channel_id, plan.logical_channel) {
+        let host = match session_hosts::recorded_channel_endpoint(channel_id, plan.logical_channel)
+        {
             Some(endpoint) if *provider == ProviderKind::Antigravity => {
                 recorded_turn(pool, plan, provider, channel_id, session_key, endpoint).await
             }

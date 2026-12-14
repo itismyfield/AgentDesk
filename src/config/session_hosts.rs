@@ -461,6 +461,30 @@ pub fn herdr_endpoint(channel: u64) -> Option<ChannelEndpoint> {
     with_boot(|boot| boot.and_then(|boot| boot.herdr_endpoint(channel)).cloned())
 }
 
+#[cfg(unix)]
+pub(crate) fn recorded_channel_endpoint(
+    channel: u64,
+    logical_channel: u64,
+) -> Option<ChannelEndpoint> {
+    with_boot(|boot| {
+        let boot = boot?;
+        if boot
+            .config()
+            .tmux_channels
+            .iter()
+            .any(|id| id.parse() == Ok(channel))
+        {
+            return None;
+        }
+        let endpoint = boot.herdr_endpoint(channel).or_else(|| {
+            (logical_channel != channel)
+                .then(|| boot.herdr_endpoint(logical_channel))
+                .flatten()
+        })?;
+        (boot.local_node() == Some(endpoint.execution_node.as_str())).then(|| endpoint.clone())
+    })
+}
+
 /// Whether boot config routes this channel to a Herdr endpoint; callers outside the host-policy owners ask this instead of reading the endpoint.
 pub fn has_herdr_endpoint(channel: u64) -> bool {
     with_boot(|boot| boot.is_some_and(|boot| boot.herdr_endpoint(channel).is_some()))
