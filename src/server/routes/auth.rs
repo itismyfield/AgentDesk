@@ -157,8 +157,6 @@ pub async fn auth_middleware(
     let headers = req.headers().clone();
     let peer = peer_addr_from_request(&req);
 
-    // Keep local control paths behind loopback/Bearer proof. Tokenless tailnet
-    // trust below is restricted to the two node-to-node routes.
     if is_internal_loopback_path(path) {
         if is_loopback_peer(peer) {
             return run_with_request_principal(req, next, AuthStrength::Loopback).await;

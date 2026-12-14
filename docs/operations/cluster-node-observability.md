@@ -51,6 +51,85 @@ probe and refuse new remote work until the required evidence is available.
 Existing session ownership is retained when a probe fails: failure does not
 authorize creating the same session on another node or killing an active turn.
 
+## Recheck CLI and credentials
+
+In **Execution devices**, choose **Recheck CLI & credentials** on one card.
+The dashboard uses its existing authenticated session for
+`POST /api/cluster/nodes/{id}/probe`. Send no body or query parameters. The
+optional `x-agentdesk-probe-boot` header fences the card to its displayed boot.
+The hub looks up the exact registered online ID; a caller cannot supply an
+origin, command, or provider credential. It checks the registration again
+before returning the result.
+
+Local requests join the periodic collector. Remote requests use the same
+pinned origin and authentication as reachability, but only
+`POST /api/internal/node-probe/readiness` requests collection. Loopback or the
+configured Bearer proof is required; with no server token, a direct tailnet
+peer can use this exact POST without manual token entry. The owner header,
+current boot and protocol 2 must match. The caller verifies the response's
+instance ID, boot, one-use request ID, protocol, 4 KiB limit and timestamps.
+A successful protocol 1 GET never starts or substitutes for a recheck.
+
+The no-store result contains `observed_at_ms`, `expires_at_ms` and a
+`providers` map. Each entry has `cli_installed`, `cli_usable`, numeric
+`version` or null, `credential_present` (null if there is no credential
+detector) and `failure`. Check installation for `cli_missing`, CLI health
+for `cli_unavailable` or `cli_timeout`, and sign in on the target for
+`credentials_missing`. Local profile metadata is not an account login test.
+No CLI output, local paths, profile names or credentials are returned.
+
+Concurrent requests share one collection per process even if a waiter goes
+away. The collector has ten seconds, the internal exchange eleven, the
+dashboard API twelve and the browser thirteen. Failure never refreshes
+old timestamps. The next heartbeat carries a successful snapshot; until
+then an older listing cannot replace the card's newer result. A recheck
+does not grant admission, change capacity, or enable session controls.
+
+| Error code | Action |
+| --- | --- |
+| `invalid_request`, `node_unregistered`, `identity_mismatch` | Refresh the node list and check the registered boot. |
+| `node_offline`, `timeout`, `unavailable` | Check heartbeat and connectivity, then retry. |
+| `untrusted_target`, `auth_failed` | Check the configured trusted origin and node authentication. |
+| `unsupported`, `invalid_response` | Check that both nodes run compatible server versions. |
+| `evidence_stale` | Check clocks and wait for a new sample. |
+
+## Adding a device
+
+In **Execution devices**, select **+ Add device**. The guide uses
+`GET /api/cluster/join-instructions` on the full dashboard runtime. It returns
+only a status or the ID and tailnet origin of the single online hub. The hub's
+advertisement must match the configured `cluster.api_base_url` when it is this
+server, or its configured `trusted_forward_origin` when it is another node.
+Use a device MagicDNS name (`device.tailnet.ts.net`) or a Tailscale IP for the
+hub. A missing, ambiguous, or inconsistent hub never yields a guessed address.
+
+1. Authorize the new device on the same tailnet and install the verified native
+   AgentDesk artifact for its OS. Run `agentdesk init` and apply the [runner
+   configuration](worker-runtime-profile.md) with a unique `instance_id` and
+   `database.enabled: true`.
+2. Advertise the runner's own tailnet HTTPS origin and authorize exactly that
+   origin on the hub as `cluster.nodes.<runner-id>.trusted_forward_origin`.
+   Enable `allow_private_forwarding` for an operator-approved private tailnet
+   address. Keep TLS; do not point the runner's
+   advertised origin at the hub.
+3. On the new device, provision the approved local vault reference
+   `AGENTDESK_DATABASE_URL_REF` for the existing shared PostgreSQL connection
+   and the needed local Discord REST and provider credentials. The guide's
+   optional shell examples resolve the reference with `agent-op read` on the
+   new device and pass the value to `dcserver` in its process environment.
+   The guide never receives the value or the vault item address. Do not use a
+   traced shell or paste a connection string or token into the dashboard.
+4. Start the runner using its normal local service setup. Its first heartbeat
+   registers it in `GET /api/cluster/nodes`; the guide does not register or
+   approve a device. Use its **Recheck CLI & credentials** button to inspect
+   setup.
+
+The guide and the operator recheck accept an authenticated administrator or a
+direct trusted socket. Tokenless remote use requires `server.peer_filter:
+tailnet_only` and the enforcing browser guard; forwarded headers do not grant
+operator access. Existing dashboard login still applies when server-token auth
+is configured. No additional token is entered to join or to recheck a device.
+
 ## Backend-neutral output and cancellation
 
 The Ops page polls node and shared session-owner data every five seconds. It

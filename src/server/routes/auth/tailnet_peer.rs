@@ -28,6 +28,9 @@ pub(super) fn allows(req: &Request, peer: Option<SocketAddr>) -> bool {
     };
     match (req.uri().path(), original.0.path()) {
         ("/internal/node-probe", "/api/internal/node-probe") => req.method() == Method::GET,
+        ("/internal/node-probe/readiness", "/api/internal/node-probe/readiness") => {
+            req.method() == Method::POST
+        }
         ("/internal/home-stop/v1", "/api/internal/home-stop/v1") => req.method() == Method::POST,
         _ => false,
     }

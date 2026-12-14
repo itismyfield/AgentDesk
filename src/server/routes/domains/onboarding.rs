@@ -3,7 +3,7 @@ use axum::{
     routing::{get, post},
 };
 
-use super::super::{ApiRouter, AppState, onboarding, protected_api_domain};
+use super::super::{ApiRouter, AppState, cluster, onboarding, protected_api_domain};
 
 // Category: admin
 
@@ -11,6 +11,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
     protected_api_domain(
         Router::new()
             .route("/onboarding/status", get(onboarding::status))
+            .route(
+                "/cluster/join-instructions",
+                get(cluster::join::join_instructions),
+            )
             .route(
                 "/onboarding/draft",
                 get(onboarding::draft_get)

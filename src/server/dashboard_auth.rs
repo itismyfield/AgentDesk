@@ -117,7 +117,7 @@ pub(super) fn ws_token_authorized(expected: Option<&str>, supplied: &str) -> boo
 
 // Pin tickets to the actual request Host and full Origin (scheme + port too).
 // Forwarded headers are not trusted. A TLS proxy must preserve the public Host.
-fn request_origin(headers: &HeaderMap) -> Result<String, StatusCode> {
+pub(super) fn request_origin(headers: &HeaderMap) -> Result<String, StatusCode> {
     let invalid = StatusCode::FORBIDDEN;
     let raw = headers
         .get(header::ORIGIN)
