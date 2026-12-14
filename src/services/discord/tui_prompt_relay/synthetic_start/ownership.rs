@@ -6,11 +6,6 @@ use super::*;
 pub(in crate::services::discord::tui_prompt_relay) struct TuiDirectSyntheticTurnClaim {
     pub(in crate::services::discord::tui_prompt_relay) relay_owner: ExternalInputRelayOwner,
     pub(in crate::services::discord::tui_prompt_relay) claimed: bool,
-    // #3154 P1 (timestamp-anchor output loss): the post-drain EOF offset the claim
-    // seeded into this turn's inflight `turn_start_offset`. The deferred-BridgeAdapter
-    // worker anchors its bridge tail to THIS byte boundary instead of a `Utc::now()`
-    // scan, which can skip bytes written during the deferred-claim wait window.
-    pub(in crate::services::discord::tui_prompt_relay) turn_start_offset: u64,
 }
 
 /// #3358 — offset-authority handover for synthetic inflight creation.
@@ -84,7 +79,7 @@ pub(in crate::services::discord::tui_prompt_relay) fn tui_direct_synthetic_infli
     )
 }
 
-pub(in crate::services::discord::tui_prompt_relay) fn tui_direct_synthetic_inflight_matches(
+fn tui_direct_synthetic_inflight_matches(
     state: Option<&InflightTurnState>,
     tmux_session_name: &str,
 ) -> bool {
@@ -114,31 +109,6 @@ pub(in crate::services::discord::tui_prompt_relay) fn tui_direct_synthetic_non_b
                 _ => false,
             }
     })
-}
-
-#[cfg(unix)]
-pub(in crate::services::discord::tui_prompt_relay) fn codex_ownerless_external_input_inflight_needs_rollout_recovery(
-    state: &InflightTurnState,
-    tmux_session_name: &str,
-) -> bool {
-    if state.turn_source != TurnSource::ExternalInput
-        || state.runtime_kind != Some(RuntimeHandoffKind::CodexTui)
-        || state.effective_relay_owner_kind() != RelayOwnerKind::None
-        || state.tmux_session_name.as_deref() != Some(tmux_session_name)
-        || state.injected_prompt_message_id.is_none()
-        || state.current_msg_id != 0
-        || state.response_sent_offset != 0
-        || !state.full_response.trim().is_empty()
-        || state.last_watcher_relayed_offset.is_some()
-        || state.terminal_delivery_committed
-    {
-        return false;
-    }
-    // At this point the inflight is ownerless and no Discord delivery has ever
-    // started. Recovery must run whether `output_path` is stale/missing or
-    // already points at the live rollout: an earlier deploy can interrupt after
-    // repairing the path but before the bridge posts a response.
-    true
 }
 
 #[cfg(unix)]

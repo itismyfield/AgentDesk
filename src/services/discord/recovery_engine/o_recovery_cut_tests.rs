@@ -24,7 +24,6 @@ async fn codex_idle_partial_requires_pinned_body() {
         admission::{self, Admission, AdmissionTicket},
         drive,
     };
-    use crate::services::tui_prompt_dedupe::ExternalInputRelayLease;
     use crate::services::turn_orchestrator::PendingQueueItem;
 
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -42,7 +41,6 @@ async fn codex_idle_partial_requires_pinned_body() {
             Some(inflight::synthetic_claim::DormantSyntheticClaim {
                 row: row.clone(),
                 actor,
-                lease: ExternalInputRelayLease::unassigned(Some(row.channel_id)),
                 _lease: None,
                 _serial: Some(Arc::new(tokio::sync::Mutex::new(())).lock_owned().await),
             })

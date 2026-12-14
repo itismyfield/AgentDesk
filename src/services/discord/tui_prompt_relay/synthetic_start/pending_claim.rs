@@ -139,7 +139,7 @@ pub(in crate::services::discord::tui_prompt_relay) fn pending_start_claim_fn()
                 return false;
             }
 
-            let claim = claim::claim_tui_direct_synthetic_turn_inner::<true>(
+            claim::claim_tui_direct_synthetic_turn_inner::<true>(
                 shared,
                 &provider,
                 channel_id,
@@ -152,70 +152,8 @@ pub(in crate::services::discord::tui_prompt_relay) fn pending_start_claim_fn()
                 ),
             )
             .await
-            .0;
-
-            // #3154 P1 (BridgeAdapter-GAP fix). The observer stood down for ALL
-            // deferred starts because it could not know the RESOLVED owner before
-            // the claim ran. Now that the claim has resolved it, the worker is the
-            // single place that knows the owner kind, so it MIRRORS the inline path:
-            // when the claim resolved to the BridgeAdapter (no watcher will relay
-            // this turn), the worker spawns EXACTLY ONE bridge tail here — otherwise
-            // the synthetic turn's output is never relayed (relayer_count == 0). When
-            // the claim resolved to the watcher this predicate is false (the watcher
-            // is the sole relayer; spawning would double-relay). The spawn is on the
-            // detached worker task (unix), exactly like the observer's unix-only tail.
-            #[cfg(unix)]
-            if claim.claimed && deferred_claim_requires_bridge_tail_relayer(claim.relay_owner) {
-                // Admission published the validated owner before releasing its transition.
-                // The tail reads that lease instead of the worker's unrecorded copy.
-                let mut tail_lease =
-                    crate::services::tui_prompt_dedupe::external_input_relay_lease(
-                        provider.as_str(),
-                        &record.tmux_session_name,
-                        record.channel_id,
-                    )
-                    .unwrap_or_else(|| lease.clone());
-                tail_lease.relay_owner = claim.relay_owner;
-                // `observed_at` is bookkeeping only: the tail starts at the claim's post-drain EOF
-                // offset below, because a timestamp scan would skip bytes written while deferred.
-                let observed = ObservedTuiPrompt {
-                    provider: record.provider.clone(),
-                    tmux_session_name: record.tmux_session_name.clone(),
-                    prompt: record.prompt_text.clone(),
-                    source_event_id: None,
-                    observed_at: chrono::Utc::now(),
-                    external_input_lease_generation:
-                        crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-                    ssh_direct_observation_generation:
-                        crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
-                    hook_prompt_id: None,
-                    row_prompt_id: None,
-                    native_turn_id: None,
-                    steer_echo: false,
-                    hosted_source: lease.hosted_source.clone(),
-                };
-                let spawned = maybe_spawn_claude_idle_response_tail(
-                    shared.clone(),
-                    channel_id,
-                    &observed,
-                    &tail_lease,
-                    Some(record.anchor_message_id),
-                    // Anchor to the claim's post-drain EOF offset (source of truth
-                    // for this synthetic turn's first byte) — NOT a timestamp scan.
-                    Some(claim.turn_start_offset),
-                )
-                .await;
-                tracing::info!(
-                    provider = %record.provider,
-                    channel_id = record.channel_id,
-                    tmux_session_name = %record.tmux_session_name,
-                    anchor_message_id = record.anchor_message_id,
-                    resolved_relay_owner = claim.relay_owner.as_str(),
-                    bridge_tail_spawned = spawned,
-                    "tui_direct_pending_start: deferred claim resolved to BridgeAdapter owner; worker spawned the bridge tail (no relay GAP)"
-                );
-            }
-            claim.claimed
+            .0
+            .claimed
         })
     })
 }

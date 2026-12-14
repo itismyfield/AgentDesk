@@ -28,9 +28,8 @@ keeps that cut honest on every intermediate head:
   (e) TURN_MARK_SITES pins fresh-turn admission and Candidate publication.
       TURN_ADMISSION_ORDER keeps the live admission guard ahead of provider
       spawn, submission and bridge spawn along the production intake path.
-  (f) CODEX_IDLE_PRODUCERS pins the retained terminal recovery call shared
-      with Claude and the ownerless inflight recovery call. The
-      ordinary Codex scan has no body producer.
+  (f) RETAINED_IDLE_RECOVERY pins the retained terminal recovery call for
+      Claude and Codex. The ordinary scans have no body producer.
 
 Census PASS is not flip readiness. `flip_ready` is reported on its own line and
 is true only when no census row is deferred and every FLIP_READY_TESTS funnel
@@ -59,15 +58,10 @@ from collections import Counter
 from pathlib import Path
 
 PRIMITIVE_ROOT = "src/services/discord/"
-CODEX_IDLE_ROLLOUT = PRIMITIVE_ROOT + "tui_prompt_relay/codex_idle_rollout.rs"
-CODEX_IDLE_PRODUCERS = {
-    "recover_idle_partial_response": "retained_terminal_recovery",
-    "run_codex_idle_response_tail": "ownerless_inflight_recovery",
-}
-CLAUDE_IDLE_RUNTIME = PRIMITIVE_ROOT + "tui_prompt_relay/claude_idle_runtime.rs"
-CLAUDE_PERIODIC_IDLE_PRODUCERS = {
-    "spawn_claude_idle_response_tail_once": "retained_unpublished_recovery",
-    "recover_idle_partial_response": "retained_terminal_recovery",
+RETAINED_IDLE_RECOVERY = {"recover_idle_partial_response": "retained_terminal_recovery"}
+IDLE_RECOVERY_SITES = {
+    PRIMITIVE_ROOT + "tui_prompt_relay/claude_idle_runtime.rs": "relay_claude_inputs_and_recovery",
+    PRIMITIVE_ROOT + "tui_prompt_relay/codex_idle_rollout.rs": "replay_and_recover_codex_sources",
 }
 PRIMITIVES: dict[str, str] = {
     "send_channel_message*": r"\bsend_channel_message\w*\s*\(",
@@ -245,7 +239,6 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "tmux_watcher/terminal_long_chunks.rs": {"deliver_turn_output*": 1, "send_long_message*": 1},
     "tmux_watcher/terminal_send.rs": {"deliver_turn_output*": 1},
     "tui_prompt_relay.rs": {"dispatch_channel_message": 2},
-    "tui_prompt_relay/bridge_gateway.rs": {"send_terminal_notice_http_once": 1, "edit_outbound_message": 1, "replace_long_message*": 1, "send_long_message*": 1, "send_outbound_message": 1},
     "tui_prompt_relay/synthetic_start_wiring.rs": {"dispatch_channel_message": 3},
     "turn_bridge/before_start_stop.rs": {"replace_message_with_outcome": 1},
     "turn_bridge/bridge_entry_persist.rs": {"TurnGateway::send_message": 1},
@@ -366,7 +359,6 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "tmux_watcher/terminal_long_chunks.rs": ("W01e-f", "KEEP_36"),
     "tmux_watcher/terminal_send.rs": ("W01d", "COV:W01"),
     "tui_prompt_relay.rs": ("W24", "KEEP_NONBODY"),
-    "tui_prompt_relay/bridge_gateway.rs": ("W23", "COV:W10"),
     "tui_prompt_relay/synthetic_start_wiring.rs": ("W24", "KEEP_NONBODY"),
     "turn_bridge/before_start_stop.rs": ("1-D-notice", "KEEP_NONBODY"),
     "turn_bridge/bridge_entry_persist.rs": ("1-D-notice", "KEEP_NONBODY"),
@@ -477,7 +469,6 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
         # The remaining claim is behind the runtime exclusion in terminal_direct_fallback.rs.
         "apply_watcher_long_chunks_legacy:claim",
     ),
-    "src/services/discord/tui_prompt_relay/claude_idle_bridge.rs": ("idle_tail_tool_opens:peek",),
     "src/services/discord/turn_bridge/before_start_stop.rs": ("o_owns_body:peek",),
     "src/services/discord/turn_bridge/headless_delivery.rs": (
         "enqueue_claimed_headless_delivery:claim",
@@ -668,23 +659,6 @@ def _gate_sites(text: str, bodies: list[tuple[str, int, int]], patterns=None) ->
     return [site for _, site in sorted(found)]
 
 
-def _claude_periodic_idle_problems(rel: str, text: str, bodies: list[tuple[str, int, int]]) -> list[str]:
-    function = "relay_legacy_claude_bodies"
-    spans = [(start + 1, end) for name, start, end in bodies if name == function]
-    if len(spans) != 1:
-        return [f"Claude periodic idle: {rel} needs one production {function}"]
-    start, end = spans[0]
-    retained, marker, fresh = text[start:end].partition("ClaudeIdleTranscriptScan::Prompt")
-    calls = {name: re.compile(rf"\b{name}\s*\(") for name in CLAUDE_PERIODIC_IDLE_PRODUCERS}
-    if not marker or any(pattern.search(fresh) for pattern in calls.values()):
-        return [f"Claude periodic idle: {rel} cannot start a body producer on the fresh prompt path"]
-    have = _gate_sites(text, bodies, calls)
-    want = [f"{function}:{name}" for name in CLAUDE_PERIODIC_IDLE_PRODUCERS]
-    if have != want or not re.search(r"\bresume_unpublished\s*\(", retained):
-        return [f"Claude periodic idle: {rel} must retain the unpublished and pinned recovery paths"]
-    return []
-
-
 def _admission_order_problems(rel: str, text: str, bodies: list[tuple[str, int, int]]) -> list[str]:
     problems = []
     for owner, tokens in TURN_ADMISSION_ORDER.get(rel, {}).items():
@@ -730,7 +704,6 @@ TRANSPORT_PROBES = {
     'RAW:gateway.rs:post_message_with_reference:1': {'id': 'RAW:gateway.rs:post_message_with_reference:1', 'path': 'src/services/discord/gateway.rs', 'entrypoint': 'post_message_with_reference', 'occurrence': 1, 'op': 'POST', 'guard': 'RAW_OPERATION_OBSERVED_ONCE'},
     'RAW:gateway.rs:edit_message:1': {'id': 'RAW:gateway.rs:edit_message:1', 'path': 'src/services/discord/gateway.rs', 'entrypoint': 'edit_message', 'occurrence': 1, 'op': 'EDIT', 'guard': 'RAW_OPERATION_OBSERVED_ONCE'},
     'RAW:gateway.rs:delete_message:1': {'id': 'RAW:gateway.rs:delete_message:1', 'path': 'src/services/discord/gateway.rs', 'entrypoint': 'delete_message', 'occurrence': 1, 'op': 'DELETE', 'guard': 'RAW_OPERATION_OBSERVED_ONCE'},
-    'RAW:tui_prompt_relay/bridge_gateway.rs:delete_message:1': {'id': 'RAW:tui_prompt_relay/bridge_gateway.rs:delete_message:1', 'path': 'src/services/discord/tui_prompt_relay/bridge_gateway.rs', 'entrypoint': 'delete_message', 'occurrence': 1, 'op': 'DELETE', 'guard': 'RAW_OPERATION_OBSERVED_ONCE'},
     'RAW:outbound/transport.rs:post_serenity_message_with_nonce:1': {'id': 'RAW:outbound/transport.rs:post_serenity_message_with_nonce:1', 'path': 'src/services/discord/outbound/transport.rs', 'entrypoint': 'post_serenity_message_with_nonce', 'occurrence': 1, 'op': 'POST', 'guard': 'RAW_OPERATION_OBSERVED_ONCE'},
     'O_GATEWAY_CREATED_ACK': {'id': 'O_GATEWAY_CREATED_ACK', 'path': 'src/services/discord/outbound/o_writer_io.rs', 'entrypoint': 'post/post_origin', 'op': 'POST', 'guard': 'O_CREATED_ACK_ONCE'},
     'O_REPOST_CREATED_ACK': {'id': 'O_REPOST_CREATED_ACK', 'path': 'src/services/discord/outbound/o_writer_repost_io.rs', 'entrypoint': 'create', 'op': 'POST', 'guard': 'O_CREATED_ACK_ONCE'},
@@ -1012,15 +985,12 @@ def measure(root: Path, pinned_test_only_files=None):
             continue
         rel = path.relative_to(root).as_posix()
         text, bodies = source(rel)
-        if rel == CLAUDE_IDLE_RUNTIME:
-            admission_problems.extend(_claude_periodic_idle_problems(rel, text, bodies))
-        if rel == CODEX_IDLE_ROLLOUT:
-            names = (*CODEX_IDLE_PRODUCERS, "recover_idle_partial_response")
-            calls = {name: re.compile(rf"\b{name}\s*\(") for name in names}
+        if rel in IDLE_RECOVERY_SITES:
+            calls = {name: re.compile(rf"\b{name}\s*\(") for name in RETAINED_IDLE_RECOVERY}
             have = _gate_sites(text, bodies, calls)
-            want = [f"replay_and_relay_codex_sources:{name}" for name in CODEX_IDLE_PRODUCERS]
+            want = [f"{IDLE_RECOVERY_SITES[rel]}:{name}" for name in RETAINED_IDLE_RECOVERY]
             if have != want:
-                admission_problems.append(f"Codex idle producers: {rel} has {have}, expected {want}")
+                admission_problems.append(f"idle recovery: {rel} has {have}, expected {want}")
         if transport_enabled:
             sites, errors = _transport_requests(rel, text, bodies)
             transport_sites.update(sites)
@@ -1238,8 +1208,7 @@ def body_probe_snapshot(root: Path, evidence=None, identity=None) -> dict:
     try:
         data = json.loads(raw)
         require(type(data["schema_version"]) is int and data["schema_version"] == 1)
-        require(data["codex_idle_producers"] == CODEX_IDLE_PRODUCERS)
-        require(data["claude_periodic_idle_producers"] == CLAUDE_PERIODIC_IDLE_PRODUCERS)
+        require(data["idle_recovery_producers"] == RETAINED_IDLE_RECOVERY)
         rows = data["probes"]
         require(isinstance(rows, list) and bool(rows))
         seen, measured = set(), Counter()

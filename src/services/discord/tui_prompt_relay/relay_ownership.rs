@@ -6,10 +6,7 @@ pub(super) enum RelayEmissionKind {
     ObservedPrompt,
 }
 
-pub(super) use super::super::inflight::synthetic_claim::{
-    TuiDirectExternalInputLeaseGuard, bridge_adapter_owns_external_turn,
-    clear_external_input_bridge_lease_if_current,
-};
+pub(super) use super::super::inflight::synthetic_claim::clear_external_input_bridge_lease_if_current;
 
 /// Early-return RAII guard for [`relay_observed_prompt`]: armed right after
 /// [`record_observed_external_turn_lease`] records & stores a (possibly
@@ -338,6 +335,7 @@ pub(super) fn external_input_relay_start_offset(
     binding.relay_last_offset()
 }
 
+#[cfg(test)]
 pub(super) fn record_external_turn_lease_for_output(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -479,40 +477,6 @@ pub(super) fn external_input_relay_owner_for_watchers(
     }
 }
 
-/// #3154 P1-3 no-relay-GAP guard: may the OBSERVER loop spawn its own BridgeAdapter
-/// idle-response tail? The output must come from EXACTLY ONE owner (never a GAP, never
-/// a DUPLICATE). DEFERRED ⇒ the observer cannot yet know the RESOLVED owner (the claim
-/// runs later in the detached worker), so it STANDS DOWN unconditionally and the worker
-/// re-runs [`deferred_claim_requires_bridge_tail_relayer`] against the resolved owner.
-/// NOT deferred ⇒ spawn iff the lease still owns as BridgeAdapter (the inline claim
-/// already adopted any watcher handoff, so a watcher-owned lease means the observer
-/// stands down). Pairing this with the worker's owner-kind-aware spawn is the proof.
-pub(super) fn observer_should_spawn_bridge_tail(
-    deferred_synthetic_start: bool,
-    lease_owner: ExternalInputRelayOwner,
-) -> bool {
-    !deferred_synthetic_start && bridge_adapter_owns_external_turn(lease_owner)
-}
-
-/// #3154 P1 (BridgeAdapter-GAP fix). The OWNER-KIND-AWARE decision the deferred
-/// worker runs AFTER its claim resolves the relay owner, mirroring the inline path:
-/// TmuxWatcher ⇒ the watcher relays so the bridge tail STANDS DOWN (else DUPLICATE);
-/// BridgeAdapter ⇒ no watcher relays and the observer already stood down, so the
-/// bridge tail MUST run exactly once here (else `relayer_count == 0`, the GAP). The
-/// downstream [`maybe_spawn_claude_idle_response_tail`] re-checks
-/// `bridge_adapter_owns_external_turn`, so a stale/watcher lease can never spawn a
-/// second relayer even if this predicate were called too eagerly.
-pub(super) fn deferred_claim_requires_bridge_tail_relayer(
-    resolved_owner: ExternalInputRelayOwner,
-) -> bool {
-    bridge_adapter_owns_external_turn(resolved_owner)
-}
-
-/// #3154 P1-3 relay-owner adoption decision. The in-memory lease adopts the claim's
-/// `relay_owner` iff the claim SUCCEEDED and the owner changed; re-recording with
-/// the claimed (watcher) owner makes [`observer_should_spawn_bridge_tail`] read a
-/// watcher-owned lease and stand down (the claimed owner is the SINGLE relayer, no
-/// GAP/dup). Shared by the inline and deferred paths so both adopt identically.
 pub(super) fn claim_should_adopt_relay_owner(
     claimed: bool,
     current_owner: ExternalInputRelayOwner,

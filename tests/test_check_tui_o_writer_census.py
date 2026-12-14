@@ -397,23 +397,27 @@ pub fn deliver(ch: u64) {{
         self.assertTrue(ok, message)
         self.assertIn("1 rows deferred", message)
 
-    def test_periodic_claude_tail_only_resumes_retained_body(self) -> None:
-        rel = census.CLAUDE_IDLE_RUNTIME
-        source = census._load_classifier()._production_text(ROOT / rel)
-
-        def problems(text: str) -> list[str]:
-            return census._claude_periodic_idle_problems(rel, text, census._fn_bodies(text))
-
-        self.assertEqual(problems(source), [])
-        self.assertIsNone(census.body_probe_snapshot(ROOT)["error"])
-        old = source.replace(
-            "clear_external_input_bridge_lease_if_current(",
-            "spawn_claude_idle_response_tail_once(",
-            1,
+    def test_idle_relay_keeps_only_retained_terminal_recovery(self) -> None:
+        classifier = census._load_classifier()
+        relay = census.PRIMITIVE_ROOT + "tui_prompt_relay"
+        retired = (
+            "run_codex_idle_response_tail",
+            "spawn_claude_idle_response_tail_once",
+            "maybe_spawn_claude_idle_response_tail",
+            "resume_unpublished",
+            "idle_tail_tool_opens",
         )
-        self.assertIn("fresh prompt path", "\n".join(problems(old)))
-        missing = source.replace("recover_idle_partial_response(", "other_case(", 1)
-        self.assertIn("retain the unpublished and pinned recovery paths", "\n".join(problems(missing)))
+        for rel in [f"{relay}.rs", f"{relay}/synthetic_start/pending_claim.rs", *census.IDLE_RECOVERY_SITES]:
+            source = classifier._production_text(ROOT / rel)
+            with self.subTest(rel=rel):
+                for symbol in retired:
+                    self.assertIsNone(re.search(rf"\b{symbol}\b", source))
+                if rel in census.IDLE_RECOVERY_SITES:
+                    self.assertEqual(source.count("recover_idle_partial_response("), 1)
+        bridge = f"{relay}/claude_idle_bridge.rs"
+        self.assertFalse((ROOT / bridge).exists())
+        self.assertNotIn(bridge, census.EXPECTED_GATES)
+        self.assertIsNone(census.body_probe_snapshot(ROOT)["error"])
 
     def test_watcher_source_omits_retired_yield_wrapper(self) -> None:
         classifier = census._load_classifier()

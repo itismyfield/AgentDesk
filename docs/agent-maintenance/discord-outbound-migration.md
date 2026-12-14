@@ -1,7 +1,7 @@
 <!-- doc-path-refs: removed src/services/dispatches/discord_delivery/orchestration.rs src/services/dispatches/discord_delivery/transport.rs src/services/dispatches/outbox_route.rs -->
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
 
-> Last refreshed: 2026-12-13 (manual: #8705 removed the unused controller plan).
+> Last refreshed: 2026-12-14 (manual: #8705 retires the TUI idle response tails).
 >
 > `outbound/turn_output_controller.rs` handles `Replace`, `SendNewChunks` and
 > `NoOp`. The transport in `turn_output_controller/transport.rs` still sends
@@ -33,6 +33,10 @@
 > the one family still uninstrumented is `pipe stream epoch`, whose own anchor is
 > the open question S5a raised. No delivery behaviour changes, so the coverage
 > rows below are unchanged.
+
+Inline and queued TUI observations still record input and claim ownership. The
+idle readers no longer post a body. Captured terminal obligations still flow
+through the existing exact-source recovery and delivery receipt checks.
 
 > Last refreshed: 2026-08-08 (#5071 T1 S5a — the shadow journal's **family map**
 > was corrected; no family gained instrumentation and the uninstrumented baseline

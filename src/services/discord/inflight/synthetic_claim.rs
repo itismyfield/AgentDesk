@@ -61,7 +61,6 @@ pub struct TuiDirectExternalInputLeaseGuard {
     tmux_session_name: String,
     channel_id: ChannelId,
     lease: ExternalInputRelayLease,
-    active: bool,
 }
 
 impl TuiDirectExternalInputLeaseGuard {
@@ -76,12 +75,7 @@ impl TuiDirectExternalInputLeaseGuard {
             tmux_session_name: tmux_session_name.to_string(),
             channel_id,
             lease: lease.clone(),
-            active: true,
         }
-    }
-
-    pub fn disarm(&mut self) {
-        self.active = false;
     }
 
     fn clear_if_current(&self) -> bool {
@@ -97,10 +91,8 @@ impl TuiDirectExternalInputLeaseGuard {
 impl Drop for TuiDirectExternalInputLeaseGuard {
     fn drop(&mut self) {
         // Match the exact lease so a slow timeout cannot clear a newer direct-input turn
-        // that reused the same provider/session/channel after this tail started.
-        if self.active {
-            self.clear_if_current();
-        }
+        // that reused the same provider/session/channel.
+        self.clear_if_current();
     }
 }
 
@@ -110,7 +102,7 @@ pub fn clear_external_input_bridge_lease_if_current(
     channel_id: ChannelId,
     lease: &ExternalInputRelayLease,
 ) -> bool {
-    if !bridge_adapter_owns_external_turn(lease.relay_owner) {
+    if lease.relay_owner != ExternalInputRelayOwner::BridgeAdapter {
         return false;
     }
     crate::services::tui_prompt_dedupe::clear_external_input_relay_lease_if_matches(
@@ -121,15 +113,10 @@ pub fn clear_external_input_bridge_lease_if_current(
     )
 }
 
-pub fn bridge_adapter_owns_external_turn(owner: ExternalInputRelayOwner) -> bool {
-    owner == ExternalInputRelayOwner::BridgeAdapter
-}
-
 #[cfg(unix)]
 pub struct DormantSyntheticClaim {
     pub row: InflightTurnState,
     pub actor: Arc<CancelToken>,
-    pub lease: ExternalInputRelayLease,
     pub _lease: Option<TuiDirectExternalInputLeaseGuard>,
     pub _serial: Option<tokio::sync::OwnedMutexGuard<()>>,
 }

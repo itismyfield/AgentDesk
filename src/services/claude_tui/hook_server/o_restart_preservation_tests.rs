@@ -221,13 +221,5 @@ fn a_restarted_o_writer_sends_owed_once_and_follows_a_hook_switch_without_legacy
         !legacy_body_task_started(),
         "[legacy:absent] the idle body task never started"
     );
-    let tails = super::super::super::CLAUDE_IDLE_RESPONSE_TAILS
-        .lock()
-        .unwrap();
-    assert!(
-        tails.is_empty(),
-        "[legacy:absent] no Legacy response tail ran"
-    );
-    drop(tails);
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
 }

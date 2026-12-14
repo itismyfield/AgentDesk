@@ -510,23 +510,6 @@ pub(super) async fn establish_tui_direct_synthetic_lifecycle_anchor(
     anchor
 }
 
-/// Run the shared synthetic-start wiring for a TUI-direct turn. It:
-///   0. refuses prompt classes that the shared injected-prompt decision says do
-///      not start an external turn,
-///   1. reads the prior-turn view (`synthetic_start_prior_turn_view`),
-///   2. either DEFERS the start to the detached per-channel worker when a prior
-///      turn is still draining (`should_defer_synthetic_turn_start` /
-///      `defer_synthetic_turn_start`) — the observer must then NOT spawn its own
-///      BridgeAdapter tail (the worker owns the relay-owner handoff), or
-///   3. INLINE-claims a passive synthetic inflight (`claim_tui_direct_synthetic_turn`)
-///      and adopts the claim's resolved `relay_owner` back into the lease so the
-///      post-block bridge-tail ownership guard sees the true single owner.
-///
-/// Returns `deferred_synthetic_start`; the caller feeds it into
-/// [`observer_should_spawn_bridge_tail`] so a deferred start stands the observer
-/// tail down. `lease` is `&mut` so the adopt re-record (fresh generation) is
-/// reflected in the caller's lease for that guard.
-///
 pub(super) async fn wire_tui_direct_synthetic_turn_start(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
@@ -548,10 +531,6 @@ pub(super) async fn wire_tui_direct_synthetic_turn_start(
         );
         return false;
     }
-    // #3154 P1-3: set when the synthetic turn-start is DEFERRED to the detached
-    // per-channel worker; the observer then must NOT spawn its own BridgeAdapter
-    // tail below (a second observer tail would relay the SAME output twice — the
-    // original bug). The worker owns the relay-owner handoff.
     let mut deferred_synthetic_start = false;
     let mut claimed = false;
     if let Some(provider) = ProviderKind::from_str(&prompt.provider) {
@@ -652,10 +631,6 @@ pub(super) async fn wire_tui_direct_synthetic_turn_start(
             }
             if claim_should_adopt_relay_owner(claim.claimed, lease.relay_owner, claim.relay_owner) {
                 lease.relay_owner = claim.relay_owner;
-                // Re-record overwrites the lease with a FRESH generation; adopt it
-                // back into `lease` so the bridge-tail guard below captures the
-                // exact stored identity (a stale generation's Drop would clear
-                // nothing / the wrong lease).
                 *lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
                     provider.as_str(),
                     &prompt.tmux_session_name,

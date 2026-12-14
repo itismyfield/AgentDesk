@@ -256,33 +256,6 @@ pub use following_source::{
     FixedRecoverySource, tail_fixed_recovery_rollout, tail_recovery_rollout_for_tmux,
 };
 
-/// Strict idle reader completion carries the opened descriptor, never a later path stat.
-pub fn tail_idle_rollout_for_tmux<L: Into<PaneLiveness>>(
-    (rollout_path, start_offset): (&Path, u64),
-    session_id: Option<String>,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    tmux_session_name: &str,
-    own_turn: Option<String>,
-) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
-    let options = RolloutTailOptions {
-        pane_busy_probe: Some(pane_busy_probe_for_tmux(tmux_session_name)),
-        tmux_session_name: Some(tmux_session_name.to_owned()),
-        own_turn,
-        ..Default::default()
-    };
-    tail_rollout_file_until_assistant_response_with_pane_busy_probe(
-        rollout_path,
-        start_offset,
-        session_id,
-        &sender,
-        cancel_token,
-        is_alive,
-        options,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn tail_rollout_file_from_offset_with_pane_busy_probe<L: Into<PaneLiveness>>(
     rollout_path: &Path,

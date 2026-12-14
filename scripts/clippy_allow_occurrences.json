@@ -498,16 +498,6 @@
       "count": 1
     },
     {
-      "path": "src/services/discord/tui_prompt_relay/bridge_completion.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/tui_prompt_relay/claude_idle_bridge.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
       "path": "src/services/discord/tui_prompt_relay/synthetic_start/claim.rs",
       "lint": "too_many_arguments",
       "count": 1

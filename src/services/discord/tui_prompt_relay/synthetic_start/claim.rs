@@ -62,7 +62,7 @@ pub(in crate::services::discord::tui_prompt_relay) async fn claim_tui_direct_syn
     let (captured_source, native_turn) = source;
     if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
         return (
-            TuiDirectSyntheticTurnClaim::new(lease.relay_owner, false, 0),
+            TuiDirectSyntheticTurnClaim::new(lease.relay_owner, false),
             None,
         );
     }
@@ -116,11 +116,7 @@ pub(in crate::services::discord::tui_prompt_relay) async fn claim_tui_direct_syn
                 || lease.turn_id.as_deref().is_none_or(str::is_empty)
             {
                 return (
-                    TuiDirectSyntheticTurnClaim {
-                        relay_owner: lease.relay_owner,
-                        claimed: false,
-                        turn_start_offset: *offset,
-                    },
+                    TuiDirectSyntheticTurnClaim::new(lease.relay_owner, false),
                     None,
                 );
             }
@@ -216,16 +212,8 @@ pub(in crate::services::discord::tui_prompt_relay) fn tui_direct_watcher_covers_
 }
 
 impl TuiDirectSyntheticTurnClaim {
-    pub(super) fn new(
-        relay_owner: ExternalInputRelayOwner,
-        claimed: bool,
-        turn_start_offset: u64,
-    ) -> Self {
-        Self {
-            relay_owner,
-            claimed,
-            turn_start_offset,
-        }
+    pub(super) fn new(relay_owner: ExternalInputRelayOwner, claimed: bool) -> Self {
+        Self { relay_owner, claimed }
     }
 }
 

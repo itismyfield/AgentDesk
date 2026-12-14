@@ -1,10 +1,9 @@
-// Only the unix-only rehydration and idle-rollout children use it, via `use super::*`.
 #[cfg(unix)]
 use std::collections::HashSet;
 use std::io::{BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
@@ -13,12 +12,10 @@ use serenity::{ChannelId, MessageId};
 use super::SharedData;
 use super::inflight::{InflightTurnState, RelayOwnerKind, TurnSource};
 use super::outbound::delivery_record as dr; // #3089 B2c
-use super::turn_context::TurnBridgeContext;
 use super::turn_view_reconciler::note_tui_anchor_started as started;
-use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::subscribe_hook_events;
-use crate::services::memory::TokenUsage;
-use crate::services::provider::{CancelToken, ProviderKind, ReadOutputResult};
+use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{
     ExternalInputRelayLease, ExternalInputRelayOwner, ObservedTuiPrompt, hosted_source,
 };
@@ -51,13 +48,11 @@ pub(super) fn install_observer_publication() {
     );
 }
 
-use super::tmux_watcher_registry::idle_tail_state::CLAUDE_IDLE_RESPONSE_TAILS;
 mod idle_transcript_scan;
 use self::idle_transcript_scan::{
     ClaudeIdleTranscriptScan, CodexIdleRolloutScan, claude_idle_compaction_reanchor,
     claude_idle_prompt_observation_should_tail_response, claude_idle_safe_reanchor_offset,
     scan_claude_idle_transcript_for_last_prompt, scan_claude_idle_transcript_for_prompt,
-    scan_codex_idle_rollout_for_latest_prompt_matching,
 };
 
 #[cfg(unix)]
@@ -74,10 +69,9 @@ pub(in crate::services::discord) use rehydration::claude_pass_tests::rehydrate_o
 #[cfg(all(unix, test))]
 pub(crate) use rehydration::run_codex_rehydrate_pass_for_tests;
 
-mod bridge_completion;
+#[cfg(test)]
+#[path = "tui_prompt_relay/bridge_gateway_tests.rs"]
 pub(in crate::services::discord) mod bridge_gateway;
-use self::bridge_completion::ensure_tui_direct_bridge_delivery_committed;
-use self::bridge_gateway::TuiDirectBridgeGateway;
 use super::turn_view_reconciler::anchor_completion::{
     DeferredAnchorCompletionDrain, complete_tui_direct_prompt_anchor_lifecycle_if_present,
     decide_deferred_anchor_completion_drain,
@@ -90,13 +84,6 @@ mod launch_script;
 use self::launch_script::parse_claude_tui_launch_script;
 
 #[cfg(unix)]
-mod idle_offset_resolution;
-#[cfg(unix)]
-use self::idle_offset_resolution::{
-    clamp_idle_tail_start_offset_to_committed, resolve_idle_tail_start_offset,
-};
-
-#[cfg(unix)]
 mod codex_idle_rollout;
 #[cfg(unix)]
 use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
@@ -106,13 +93,12 @@ use self::relay_ownership::external_input_relay_owner_for_watchers;
 #[cfg(unix)]
 use self::relay_ownership::resolved_codex_idle_relay_binding;
 use self::relay_ownership::{
-    RelayEmissionKind, TuiDirectExternalInputLeaseGuard, TuiDirectObservedLeaseEarlyReturnGuard,
-    bridge_adapter_owns_external_turn, claim_should_adopt_relay_owner,
+    RelayEmissionKind, TuiDirectObservedLeaseEarlyReturnGuard, claim_should_adopt_relay_owner,
     clear_external_input_bridge_lease_if_current, clear_observed_external_turn_lease_if_current,
-    deferred_claim_requires_bridge_tail_relayer, external_input_relay_binding,
+    external_input_relay_binding,
     external_input_relay_output_path, external_input_relay_start_offset,
-    observer_should_spawn_bridge_tail, parse_external_input_relay_owner,
-    record_external_turn_lease_for_output, record_observed_external_turn_lease,
+    parse_external_input_relay_owner,
+    record_observed_external_turn_lease,
     session_bound_discord_delivery_enabled,
 };
 
@@ -126,11 +112,7 @@ use self::synthetic_start::build_tui_direct_synthetic_inflight_state;
 #[cfg(test)]
 pub(in crate::services::discord) use self::synthetic_start::synthetic_start_offset_carry_forward;
 #[cfg(unix)]
-#[allow(unused_imports)]
-use self::synthetic_start::{
-    codex_ownerless_external_input_inflight_needs_rollout_recovery,
-    finish_tui_direct_synthetic_turn_if_current, wait_for_tui_direct_synthetic_non_bridge_claim,
-};
+use self::synthetic_start::wait_for_tui_direct_synthetic_non_bridge_claim;
 use self::synthetic_start::{
     restore_pending_starts, tui_direct_synthetic_inflight_active_for_prompt,
 };
@@ -140,11 +122,7 @@ pub(in crate::services::discord) use super::watcher_lifecycle_decision::tui_dire
 #[cfg(unix)]
 pub(in crate::services::discord) use super::task_notification_delivery::background_child_completion;
 #[cfg(unix)]
-mod claude_idle_bridge;
-#[cfg(unix)]
 mod claude_idle_runtime;
-#[cfg(unix)]
-mod claude_idle_tail;
 #[cfg(unix)]
 mod claude_source;
 mod headless;
@@ -152,17 +130,6 @@ mod headless;
 mod source_tick;
 // #5188: session-rotation settle pass (pure planner always compiled + tested).
 mod session_rotation_settle;
-#[cfg(all(unix, test))]
-use self::claude_idle_bridge::build_tui_direct_bridge_inflight_state;
-#[cfg(unix)]
-use self::claude_idle_bridge::{
-    buffer_idle_prefix, idle_stream_message_is_content, idle_tail_tool_opens,
-    stream_tui_idle_response_through_bridge,
-};
-#[cfg(all(unix, test))]
-use self::claude_idle_bridge::{
-    forward_idle_stream_into_bridge, tui_idle_tail_should_commit_runtime_binding_offset,
-};
 #[cfg(unix)]
 pub(super) use self::claude_idle_runtime::resolve_known_tmux_channel_id;
 #[cfg(unix)]
@@ -174,13 +141,9 @@ use self::claude_idle_runtime::{
     resolve_rehydrated_tmux_channel_id, spawn_claude_idle_transcript_relay,
 };
 #[cfg(unix)]
-use self::claude_idle_tail::{
-    maybe_spawn_claude_idle_response_tail, spawn_claude_idle_response_tail_once,
-};
-#[cfg(unix)]
 use self::claude_source::{
     claude_continuation_binding_supersedes_launch, claude_tui_runtime_binding_matches_launch,
-    resolve_idle_relay_transcript, resolved_claude_idle_relay_transcript_path,
+    resolved_claude_idle_relay_transcript_path,
 };
 #[cfg(unix)]
 pub(in crate::services::discord) use self::claude_source::{
@@ -195,8 +158,6 @@ const CODEX_IDLE_ROLLOUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 #[cfg(test)]
 pub(super) const CLAUDE_RECOVERY_PERIOD_FOR_TEST: Duration = CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
-const CLAUDE_IDLE_INFLIGHT_DRAIN_WAIT: Duration = Duration::from_secs(5);
-const CLAUDE_IDLE_INFLIGHT_DRAIN_POLL: Duration = Duration::from_millis(100);
 const TUI_DIRECT_SYNTHETIC_CLAIM_WAIT: Duration = Duration::from_secs(2);
 const TUI_DIRECT_SYNTHETIC_CLAIM_POLL: Duration = Duration::from_millis(100);
 pub(in crate::services::discord) use super::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID;
@@ -223,32 +184,6 @@ const SLASH_COMMAND_CONTROL_DEDUPE_WINDOW: Duration = Duration::from_secs(2);
 static SLASH_COMMAND_CONTROL_LAST_POSTED: LazyLock<
     Mutex<std::collections::HashMap<String, std::time::Instant>>,
 > = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
-
-struct ClaudeIdleTailGuard {
-    tmux_session_name: String,
-}
-
-impl Drop for ClaudeIdleTailGuard {
-    fn drop(&mut self) {
-        CLAUDE_IDLE_RESPONSE_TAILS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&self.tmux_session_name);
-    }
-}
-
-struct CodexIdleTailDoneGuard {
-    tmux_session_name: Option<String>,
-    done_tx: tokio::sync::mpsc::UnboundedSender<String>,
-}
-
-impl Drop for CodexIdleTailDoneGuard {
-    fn drop(&mut self) {
-        if let Some(tmux_session_name) = self.tmux_session_name.take() {
-            let _ = self.done_tx.send(tmux_session_name);
-        }
-    }
-}
 
 pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: ProviderKind) {
     #[cfg(unix)]
@@ -409,11 +344,6 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
     let live_events = &shared.ui.placeholder_live_events;
     live_events.set_turn_request_anchor(channel_id, None, None);
     let mut lease = record_observed_external_turn_lease(shared, &prompt, channel_id);
-    // #3041 P1-4 codex: arm an early-return RAII guard the instant the lease is
-    // recorded — every failure early-return below would otherwise leave the lease set
-    // for the full TTL, blocking watcher/sink delivery ~10min. The guard clears
-    // EXACTLY the recorded generation on drop and is DISARMED on the success path
-    // before the bridge-tail ownership block (a bridge-owned turn keeps its lease).
     let mut observed_lease_early_return_guard = TuiDirectObservedLeaseEarlyReturnGuard::arm(
         &prompt.provider,
         &prompt.tmux_session_name,
@@ -461,13 +391,6 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
         injected_class,
         relay_prompt_decision.slash_command_kind.as_deref(),
     );
-    // #3176: anchor id of THIS turn's synthetic inflight (set only on the anchor-
-    // posting branch); the idle-tail drain-wait uses it to identity-pin our own row
-    // (no self-deadlock) while still waiting on a genuinely distinct previous turn.
-    let current_turn_anchor_id: Option<u64>;
-    // #3154 P1-3: function-scope so the post-block bridge-tail guard reads it; set
-    // true when the synthetic turn-start is deferred to the detached worker, so the
-    // observer skips its own BridgeAdapter tail (no duplicate relay).
     let deferred_synthetic_start: bool;
     if suppresses_user_turn_lifecycle {
         // #3178/#5188: SystemContinuation and a session-resetting `/clear` render
@@ -545,7 +468,6 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             )
             .await;
         let anchor_message_id = synthetic_anchor.message_id;
-        current_turn_anchor_id = Some(anchor_message_id.get());
         // #3174: turn-identity guard on the ⏳ lifecycle. A lease-gated completion
         // firing inside the sub-second notify+⏳-add window left a deferred marker;
         // now that THIS turn's anchor exists, drain it (⏳ → ✅ swap). P1: drain ONLY
@@ -596,15 +518,6 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
                 ),
             "passive system injections must not reach active-turn handling",
         );
-        // #3154 P1-3 / #4002 / #4082: run the shared synthetic-start wiring. It reads the
-        // prior-turn view and either DEFERS to the detached per-channel worker when
-        // a prior turn is still draining — the observer then must NOT spawn its own
-        // BridgeAdapter tail below (a second observer tail would relay the SAME
-        // output twice — the original bug); the worker owns the relay-owner handoff
-        // — else INLINE-claims a passive synthetic inflight and adopts the resolved
-        // relay_owner into `lease` for the post-block bridge-tail ownership guard.
-        // The helper also carries the classifier-derived external-turn gate so a
-        // neutral note cannot claim the mailbox if this seam is called accidentally.
         deferred_synthetic_start = synthetic_start_wiring::wire_tui_direct_synthetic_turn_start(
             shared,
             channel_id,
@@ -628,61 +541,16 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             "SSH-direct TUI prompt notified; runtime relay attached synthetic ownership when possible"
         );
     }
-    // #3041 P1-4 codex: SUCCESS PATH reached — the card/anchor (or system-continuation
-    // note) was posted and the bridge legitimately retains the in-flight turn. DISARM
-    // the early-return guard so the lease PERSISTS for this turn (otherwise the
-    // watcher/sink would double-deliver). From here on, persistence is governed by the
-    // bridge-tail block's own `TuiDirectExternalInputLeaseGuard` (bridge-owner leases)
-    // or simply left set (Unassigned / session-bound-owned leases the sink delivers).
     observed_lease_early_return_guard.disarm();
-    #[cfg(unix)]
+    if !deferred_synthetic_start
+        && let Some(provider) = ProviderKind::from_str(&prompt.provider)
     {
-        // #3154 P1-3: when the synthetic turn-start was deferred, the detached
-        // worker owns the relay-owner handoff (it claims after the prior turn
-        // drains and re-records the lease as the watcher owner). The observer
-        // must NOT also spawn a BridgeAdapter tail here on the pre-claim lease,
-        // or the SAME output relays twice once the watcher claims.
-        let mut lease_guard: Option<TuiDirectExternalInputLeaseGuard> = if deferred_synthetic_start
-        {
-            None
-        } else {
-            ProviderKind::from_str(&prompt.provider).and_then(|provider| {
-                (matches!(provider, ProviderKind::Claude)
-                    && observer_should_spawn_bridge_tail(
-                        deferred_synthetic_start,
-                        lease.relay_owner,
-                    ))
-                .then(|| {
-                    TuiDirectExternalInputLeaseGuard::new(
-                        provider,
-                        &prompt.tmux_session_name,
-                        channel_id,
-                        &lease,
-                    )
-                })
-            })
-        };
-        if observer_should_spawn_bridge_tail(deferred_synthetic_start, lease.relay_owner)
-            && maybe_spawn_claude_idle_response_tail(
-                shared.clone(),
-                channel_id,
-                &prompt,
-                &lease,
-                current_turn_anchor_id,
-                // Inline / non-deferred path keeps the original `observed_at`
-                // timestamp-scan anchoring (no deferred-claim wait window here).
-                None,
-            )
-            .await
-            && let Some(guard) = lease_guard.as_mut()
-        {
-            guard.disarm();
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = &mut lease;
-        let _ = deferred_synthetic_start;
+        clear_external_input_bridge_lease_if_current(
+            &provider,
+            &prompt.tmux_session_name,
+            channel_id,
+            &lease,
+        );
     }
 }
 

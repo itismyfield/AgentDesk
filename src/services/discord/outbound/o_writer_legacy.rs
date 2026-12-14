@@ -1,5 +1,5 @@
 //! Legacy's Claude relay state in this process as the O writer's adoption reads it: cursors, the
-//! delivered frontier and running response tails. Nothing here decides or writes.
+//! delivered frontier. Nothing here decides or writes.
 
 use crate::services::session_host::{TmuxSourceAuthority, try_with_tmux_source_authority};
 use std::sync::Arc;
@@ -68,7 +68,6 @@ impl LegacyView for LegacyRelay {
         late_source_cursor(tmux)
     }
 
-    /// The floor the idle response tail takes, over the same arguments.
     fn frontier(&self, channel: u64, tmux: &str, eof: u64) -> Option<u64> {
         let channel = ChannelId::new(channel);
         let claude = &ProviderKind::Claude;
@@ -103,8 +102,8 @@ impl LegacyView for LegacyRelay {
         )
     }
 
-    fn tail_running(&self, tmux: &str) -> bool {
-        super::super::tmux_watcher_registry::idle_tail_state::claude_idle_tail_running(tmux)
+    fn tail_running(&self, _: &str) -> bool {
+        false
     }
 
     /// What `relay_auto_heal` restarts a redrive episode on, read without writing the inflight row.
