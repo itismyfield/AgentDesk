@@ -553,8 +553,6 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         }
     }
 
-    // Register sessions in CoreState so cleanup_orphan_tmux_sessions recognizes them
-    // and message handlers find an active session with current_path
     restore_core::register_restored_core(shared, &provider, owned_sessions).await;
 
     // Spawn watchers
