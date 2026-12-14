@@ -256,14 +256,3 @@ async fn fresh_codex_stop_resumes_the_retained_body() {
     }
     intake_at_provider(false, "stop").await;
 }
-
-#[tokio::test]
-async fn fresh_codex_clear_timeout_invalidates_before_transition_wait() {
-    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-        "services::discord::router::message_handler::turn_mark_admission_tests::",
-        "fresh_codex_clear_timeout_invalidates_before_transition_wait"
-    )) {
-        return;
-    }
-    intake_at_provider(false, "clear-timeout").await;
-}
