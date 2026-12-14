@@ -48,19 +48,9 @@ pub(super) async fn acquire_after_redirect_or_requeue(
                 )
                 .await
                 {
-                    let (waker, lock) = (
-                        shared.clone(),
-                        shared.session_transition_locks.lock(channel_id),
+                    crate::services::discord::queue_io::kick_queue_after_transition(
+                        shared, provider, channel_id, original_channel_id, "owner_transition_released",
                     );
-                    lock.after_release(original_channel_id, move || {
-                        tokio::spawn(async move {
-                            crate::services::discord::router::wake_installed_owner(
-                                &waker,
-                                original_channel_id,
-                            )
-                            .await;
-                        });
-                    });
                 }
                 return Err(Box::new(
                     super::super::super::intake_dispatch::QueuedTransitionBusyHandoff {

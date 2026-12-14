@@ -91,7 +91,9 @@ pub(in crate::services::discord) async fn run_queued_lane(
             kick_queued_only_channel_if_context_available(shared, provider, channel_id, reason)
                 .await;
         }
-        QueuedReach::Wait => wait_for_dependency(shared, provider, channel_id, reason, Dependency::BusyOffer),
+        QueuedReach::Wait => {
+            wait_for_dependency(shared, provider, channel_id, reason, Dependency::BusyOffer)
+        }
         QueuedReach::Closed | QueuedReach::NoCandidate => {}
     }
 }
@@ -137,16 +139,22 @@ pub(in crate::services::discord) fn wait_for_dependency(
     reason: &'static str,
     dependency: Dependency,
 ) {
-    let Some(w) = track(shared, channel, reason) else { return; };
+    let Some(w) = track(shared, channel, reason) else {
+        return;
+    };
     let provider = provider.clone();
     super::super::task_supervisor::spawn_observed("queued_dependency_available", async move {
         let mut delay = match dependency {
-            Dependency::Orphan(_, at) => PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER.saturating_sub(at.elapsed()),
+            Dependency::Orphan(_, at) => {
+                PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER.saturating_sub(at.elapsed())
+            }
             _ => DEPENDENCY_RETRY_DELAY,
         };
         loop {
             tokio::time::sleep(delay).await;
-            let Some(shared) = w.0.upgrade() else { return; };
+            let Some(shared) = w.0.upgrade() else {
+                return;
+            };
             if input_owner::closed::owned(&shared, channel).await {
                 return;
             }
@@ -169,11 +177,19 @@ pub(in crate::services::discord) fn retry_orphan_expiry(
     channel: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
 ) {
-    if let (Some(id), Some(at)) = (snapshot.pending_user_dispatch, snapshot.pending_user_dispatch_since)
-        && (snapshot.pending_user_dispatch_lease_held_by_caller
-            || at.elapsed() < PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER)
+    if let (Some(id), Some(at)) = (
+        snapshot.pending_user_dispatch,
+        snapshot.pending_user_dispatch_since,
+    ) && (snapshot.pending_user_dispatch_lease_held_by_caller
+        || at.elapsed() < PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER)
     {
-        wait_for_dependency(shared, provider, channel, "dispatch_orphan_expiry", Dependency::Orphan(id, at));
+        wait_for_dependency(
+            shared,
+            provider,
+            channel,
+            "dispatch_orphan_expiry",
+            Dependency::Orphan(id, at),
+        );
     }
 }
 
@@ -184,52 +200,82 @@ async fn observe_dependency(
     dependency: Dependency,
 ) -> QueuedReach {
     use QueuedReach::{NoCandidate, Ready, Wait};
-    let snapshot = mailbox_snapshot(shared, channel).await;
     let present = |id| super::has_dispatch_marker(shared, provider, channel, id);
     if let Dependency::RefusedMarker(id) = dependency {
-        if !present(id) || !shared.mailbox(channel)
-            .retire_refused_dispatch_marker(id, queue_persistence_context(shared, provider, channel)).await
+        if !present(id)
+            || !shared
+                .mailbox(channel)
+                .retire_refused_dispatch_marker(
+                    id,
+                    queue_persistence_context(shared, provider, channel),
+                )
+                .await
         {
             return NoCandidate;
         }
         return if present(id) { Wait } else { Ready };
     }
+    let snapshot = mailbox_snapshot(shared, channel).await;
     if let Dependency::Orphan(id, at) = dependency {
-        if snapshot.pending_user_dispatch != Some(id) || snapshot.pending_user_dispatch_since != Some(at) {
+        if snapshot.pending_user_dispatch != Some(id)
+            || snapshot.pending_user_dispatch_since != Some(at)
+        {
             return NoCandidate;
         }
-        return if snapshot.pending_user_dispatch_lease_held_by_caller { Wait }
-            else if present(id) { Ready } else { NoCandidate };
+        return if snapshot.pending_user_dispatch_lease_held_by_caller {
+            Wait
+        } else if present(id) {
+            Ready
+        } else {
+            NoCandidate
+        };
     }
     if !idle_queue_snapshot_has_pending_or_marker_backlog(shared, provider, channel, &snapshot) {
         return NoCandidate;
     }
     let available = match dependency {
-        Dependency::BusyOffer => return queued_reach(None, shared, provider, channel, &snapshot).await,
+        Dependency::BusyOffer => {
+            return queued_reach(None, shared, provider, channel, &snapshot).await;
+        }
         Dependency::Routing => {
-            let Some(http) = shared.serenity_http_or_token_fallback() else { return Wait; };
+            let Some(http) = shared.serenity_http_or_token_fallback() else {
+                return Wait;
+            };
             let settings = shared.settings.read().await.clone();
             let (route, unread) = session_runtime::validate_queue_channel_route(
                 &http, provider, &settings, channel, None,
-            ).await;
-            if route.is_err() && !unread {
-                return NoCandidate;
-            }
-            route.is_ok()
+            )
+            .await;
+            return match (route.is_ok(), unread) {
+                (true, _) => Ready,
+                (_, true) => Wait,
+                _ => NoCandidate,
+            };
         }
         #[cfg(unix)]
-        Dependency::Workspace => !queue_dispatch::canary_workspace::parked(shared, provider, channel).await,
-        Dependency::HostReadiness => !(shared.router_ports.promote_readiness_blocked)(shared, provider, channel).await,
-        Dependency::RetryRecord => automatic_queue_progression(shared, provider, channel, &snapshot)
-            != AutomaticQueueProgression::BlockedByUnreadableRetryState,
-        Dependency::Start(id) => return if snapshot.pending_user_dispatch == Some(id)
-            || snapshot.intervention_queue.first().is_some_and(|entry| entry.message_id == id)
-            || (snapshot.intervention_queue.is_empty() && present(id))
-        {
-            Ready
-        } else {
-            NoCandidate
-        },
+        Dependency::Workspace => {
+            !queue_dispatch::canary_workspace::parked(shared, provider, channel).await
+        }
+        Dependency::HostReadiness => {
+            !(shared.router_ports.promote_readiness_blocked)(shared, provider, channel).await
+        }
+        Dependency::RetryRecord => {
+            automatic_queue_progression(shared, provider, channel, &snapshot)
+                != AutomaticQueueProgression::BlockedByUnreadableRetryState
+        }
+        Dependency::Start(id) => {
+            return if snapshot.pending_user_dispatch == Some(id)
+                || snapshot
+                    .intervention_queue
+                    .first()
+                    .is_some_and(|entry| entry.message_id == id)
+                || (snapshot.intervention_queue.is_empty() && present(id))
+            {
+                Ready
+            } else {
+                NoCandidate
+            };
+        }
         Dependency::RefusedMarker(_) | Dependency::Orphan(_, _) => return NoCandidate,
     };
     if available { Ready } else { Wait }

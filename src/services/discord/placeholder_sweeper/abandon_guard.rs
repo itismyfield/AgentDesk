@@ -448,6 +448,23 @@ fn should_detach_after_cleanup(same_turn: bool, state_deleted: bool) -> bool {
     same_turn && state_deleted
 }
 
+async fn commit_abandoned_cleanup(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    state: &InflightTurnState,
+    cleanup: AbandonedTmuxCleanupOutcome,
+    same_turn: bool,
+) -> bool {
+    let deleted = same_turn && cleanup.delete_state_if_allowed(provider, state);
+    if should_detach_after_cleanup(same_turn, deleted) {
+        detach_abandoned_placeholder_controller(shared, state).await;
+        if cleanup.wake_after_delete && let Some(channel) = opt_channel_id(state.channel_id) {
+            super::super::queue_io::input_owner::closed::closed(shared, provider, channel, "placeholder_sweeper_abandon");
+        }
+    }
+    deleted
+}
+
 async fn finalize_cleanup_if_same_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -462,21 +479,7 @@ async fn finalize_cleanup_if_same_turn(
     let cleanup =
         finalize_abandoned_mailbox(shared, provider, state, sweep_started_before, evidence).await;
     let same_turn = super::inflight_state_still_same_turn(provider, state, age_secs);
-    let deleted = same_turn && cleanup.delete_state_if_allowed(provider, state);
-    if should_detach_after_cleanup(same_turn, deleted) {
-        detach_abandoned_placeholder_controller(shared, state).await;
-        if cleanup.wake_after_delete
-            && let Some(channel) = opt_channel_id(state.channel_id)
-        {
-            super::super::queue_io::input_owner::closed::closed(
-                shared,
-                provider,
-                channel,
-                "placeholder_sweeper_abandon",
-            );
-        }
-    }
-    deleted
+    commit_abandoned_cleanup(shared, provider, state, cleanup, same_turn).await
 }
 
 pub(super) async fn finalize_probe_cleanup_if_same_turn(
@@ -527,21 +530,7 @@ pub async fn finalize_owner_dead_cleanup_if_same_turn(
         invalidate_abandoned_placeholder_render_cache(shared, state).await;
         return false;
     }
-    let deleted = same_turn && cleanup.delete_state_if_allowed(provider, state);
-    if should_detach_after_cleanup(same_turn, deleted) {
-        detach_abandoned_placeholder_controller(shared, state).await;
-        if cleanup.wake_after_delete
-            && let Some(channel) = opt_channel_id(state.channel_id)
-        {
-            super::super::queue_io::input_owner::closed::closed(
-                shared,
-                provider,
-                channel,
-                "placeholder_sweeper_abandon",
-            );
-        }
-    }
-    deleted
+    commit_abandoned_cleanup(shared, provider, state, cleanup, same_turn).await
 }
 
 #[cfg(test)]

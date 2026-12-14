@@ -100,7 +100,11 @@ struct PlaceholderCleanupKey {
 
 impl PlaceholderCleanupKey {
     fn new(provider: &ProviderKind, channel_id: ChannelId, message_id: MessageId) -> Self {
-        Self { provider: provider.as_str().into(), channel_id, message_id }
+        Self {
+            provider: provider.as_str().into(),
+            channel_id,
+            message_id,
+        }
     }
 }
 
@@ -134,7 +138,8 @@ pub struct PlaceholderCleanupRegistry {
 impl PlaceholderCleanupRegistry {
     pub fn record(&self, record: PlaceholderCleanupRecord) {
         self.prune_expired();
-        let key = PlaceholderCleanupKey::new(&record.provider, record.channel_id, record.message_id);
+        let key =
+            PlaceholderCleanupKey::new(&record.provider, record.channel_id, record.message_id);
         let mut next = StoredPlaceholderCleanupRecord {
             record,
             recorded_at: Instant::now(),

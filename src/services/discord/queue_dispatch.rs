@@ -317,7 +317,13 @@ pub async fn mailbox_take_next_automatic_intervention(
                         Dependency, wait_for_dependency,
                     };
                     if blocked == AutomaticQueueProgression::BlockedByUnreadableRetryState {
-                        wait_for_dependency(shared, provider, channel_id, "queued_retry_record_read", Dependency::RetryRecord);
+                        wait_for_dependency(
+                            shared,
+                            provider,
+                            channel_id,
+                            "queued_retry_record_read",
+                            Dependency::RetryRecord,
+                        );
                     }
                     tracing::info!(
                         provider = provider.as_str(),

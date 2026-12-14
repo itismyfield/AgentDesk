@@ -92,7 +92,13 @@ async fn kickoff_queue_channel_inner(
                 reason
             );
             if unavailable {
-                wait_for_dependency(shared, provider, channel_id, "queued_rest_route_read", Dependency::Routing);
+                wait_for_dependency(
+                    shared,
+                    provider,
+                    channel_id,
+                    "queued_rest_route_read",
+                    Dependency::Routing,
+                );
             }
             return IdleQueueKickoffChannelOutcome::default();
         }
@@ -131,12 +137,24 @@ async fn kickoff_queue_channel_inner(
 
     #[cfg(unix)]
     if queue_dispatch::canary_workspace::parked(shared, provider, channel_id).await {
-        wait_for_dependency(shared, provider, channel_id, "queued_workspace_ready", Dependency::Workspace);
+        wait_for_dependency(
+            shared,
+            provider,
+            channel_id,
+            "queued_workspace_ready",
+            Dependency::Workspace,
+        );
         return IdleQueueKickoffChannelOutcome::default();
     }
 
     if (shared.router_ports.promote_readiness_blocked)(shared, provider, channel_id).await {
-        wait_for_dependency(shared, provider, channel_id, "queued_host_ready", Dependency::HostReadiness);
+        wait_for_dependency(
+            shared,
+            provider,
+            channel_id,
+            "queued_host_ready",
+            Dependency::HostReadiness,
+        );
         return IdleQueueKickoffChannelOutcome::default();
     }
 
@@ -168,7 +186,13 @@ async fn kickoff_queue_channel_inner(
                 .map(|(marker, _)| marker.message_id)
             })
         {
-            wait_for_dependency(shared, provider, channel_id, "queued_start_persistence_error", Dependency::Start(input));
+            wait_for_dependency(
+                shared,
+                provider,
+                channel_id,
+                "queued_start_persistence_error",
+                Dependency::Start(input),
+            );
         }
         return IdleQueueKickoffChannelOutcome::default();
     }
@@ -297,7 +321,13 @@ async fn kickoff_queue_channel_inner(
             }
             drop(dispatch_lease);
             if restored.enqueued || restored.persistence_error.is_some() {
-                wait_for_dependency(shared, provider, channel_id, "queued_dispatch_execution_error", Dependency::Start(input));
+                wait_for_dependency(
+                    shared,
+                    provider,
+                    channel_id,
+                    "queued_dispatch_execution_error",
+                    Dependency::Start(input),
+                );
             }
             IdleQueueKickoffChannelOutcome { started: false }
         }
@@ -389,7 +419,9 @@ pub async fn kickoff_idle_queues_with_deps(
             QueuedReach::Ready => {
                 channels_to_kick.push((channel_id, KickoffLane::QueuedOnly(reason)))
             }
-            QueuedReach::Wait => wait_for_dependency(shared, provider, channel_id, reason, Dependency::BusyOffer),
+            QueuedReach::Wait => {
+                wait_for_dependency(shared, provider, channel_id, reason, Dependency::BusyOffer)
+            }
             QueuedReach::Closed | QueuedReach::NoCandidate => {}
         }
     }

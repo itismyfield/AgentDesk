@@ -121,7 +121,7 @@ async fn coalesced_immediate_kick_notifies_existing_slow_task() {
     let shared = make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_024_281);
-    let notify = Arc::new(QueueKickSlot::new());
+    let notify = Arc::new(QueueKickSlot::default());
     shared
         .restart
         .deferred_hook_channels

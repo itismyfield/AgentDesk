@@ -21,7 +21,6 @@ pub use self::channel_routing::{
     resolve_runtime_channel_binding_status, resolve_thread_parent,
     resolve_thread_parent_and_record, synthetic_thread_channel_name, validate_live_channel_routing,
     validate_live_channel_routing_with_dm_hint, validate_rest_channel_routing,
-    validate_rest_channel_routing_with_parent,
 };
 use self::channel_routing::{choose_restore_channel_name, timed_channel_read};
 pub(in crate::services::discord) use self::channel_routing::{

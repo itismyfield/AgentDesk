@@ -40,19 +40,25 @@ pub struct JsonlWatcher {
     notify: Arc<Notify>,
     _stop: Arc<std::sync::atomic::AtomicBool>,
     /// Set once the parent directory is under watch, so a test can create a file after it.
-    #[cfg(any(test, feature = "test-support"))]
     pub watching: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl JsonlWatcher {
     pub(in crate::services::discord) fn spawn(path: PathBuf) -> Arc<Self> {
+        Self::watch(path, false)
+    }
+
+    pub(in crate::services::discord) fn spawn_evidence(path: PathBuf) -> Arc<Self> {
+        Self::watch(path, true)
+    }
+
+    fn watch(path: PathBuf, wake_on_attach: bool) -> Arc<Self> {
         let notify = Arc::new(Notify::new());
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let watching = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let handle = Arc::new(Self {
             notify: notify.clone(),
             _stop: stop.clone(),
-            #[cfg(any(test, feature = "test-support"))]
             watching: watching.clone(),
         });
 
@@ -92,13 +98,17 @@ impl JsonlWatcher {
                     watch_target_path,
                     notify_for_thread,
                     stop_for_thread,
-                    watching,
+                    (watching, wake_on_attach),
                 );
             });
         if let Err(err) = result {
             tracing::warn!("jsonl_watcher: failed to spawn watcher thread: {err}");
         }
         handle
+    }
+
+    pub(in crate::services::discord) fn attached(&self) -> bool {
+        self.watching.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Returns an `Arc<Notify>` cloned from the watcher. Callers `await`
@@ -117,7 +127,7 @@ fn run_watcher_thread(
     full_path: PathBuf,
     notify: Arc<Notify>,
     stop: Arc<std::sync::atomic::AtomicBool>,
-    watching: Arc<std::sync::atomic::AtomicBool>,
+    (watching, wake_on_attach): (Arc<std::sync::atomic::AtomicBool>, bool),
 ) {
     use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
@@ -167,6 +177,9 @@ fn run_watcher_thread(
             match watcher.watch(&parent, RecursiveMode::NonRecursive) {
                 Ok(()) => {
                     watching.store(true, std::sync::atomic::Ordering::Release);
+                    if wake_on_attach {
+                        notify.notify_waiters();
+                    }
                     break;
                 }
                 Err(err) => {

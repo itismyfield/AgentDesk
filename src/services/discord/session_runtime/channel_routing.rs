@@ -146,21 +146,10 @@ pub async fn validate_rest_channel_routing(
     channel_id: ChannelId,
     is_dm_hint: Option<bool>,
 ) -> Result<(), settings::BotChannelRoutingGuardFailure> {
-    validate_rest_channel_routing_with_parent(http, provider, settings, channel_id, is_dm_hint)
-        .await
-        .map(|_| ())
-}
-
-pub async fn validate_rest_channel_routing_with_parent(
-    http: &Arc<serenity::Http>,
-    provider: &ProviderKind,
-    settings: &DiscordBotSettings,
-    channel_id: ChannelId,
-    is_dm_hint: Option<bool>,
-) -> Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure> {
     validate_queue_channel_route(http, provider, settings, channel_id, is_dm_hint)
         .await
         .0
+        .map(|_| ())
 }
 
 pub(in crate::services::discord) async fn validate_queue_channel_route(
@@ -256,7 +245,7 @@ impl IntakeChannelObservation {
                     .or(facts.channel_name.as_deref()),
                 resolve_is_dm_channel(is_dm_hint, facts.is_dm),
             ),
-            None => validate_rest_channel_routing_with_parent(
+            None => validate_queue_channel_route(
                 http,
                 provider,
                 settings,
@@ -264,6 +253,7 @@ impl IntakeChannelObservation {
                 is_dm_hint,
             )
             .await
+            .0
             .map(|_| ()),
         }
     }

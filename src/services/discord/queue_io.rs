@@ -477,7 +477,10 @@ pub(in crate::services::discord) async fn abandon_queued_start(
     }
     if abandoned {
         auto_queue_eligibility::wait_for_dependency(
-            shared, provider, channel, "queued_start_refused",
+            shared,
+            provider,
+            channel,
+            "queued_start_refused",
             auto_queue_eligibility::Dependency::RefusedMarker(message),
         );
     }

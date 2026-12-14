@@ -10,16 +10,7 @@ impl ChannelMailboxHandle {
         user_message_id: MessageId,
         persistence: QueuePersistenceContext,
     ) -> bool {
-        self.request(|reply| ChannelMailboxMsg::AbandonPendingDispatch {
-            user_message_id,
-            dispatch_lease: None,
-            persistence,
-            consume_marker: true,
-            require_unreserved: false,
-            reply,
-        })
-        .await
-        .unwrap_or(false)
+        self.release_dispatch(user_message_id, persistence, None, true, false).await
     }
 
     pub async fn abandon_pending_dispatch_if_lease_matches(
@@ -28,16 +19,7 @@ impl ChannelMailboxHandle {
         dispatch_lease: Arc<DispatchLease>,
         persistence: QueuePersistenceContext,
     ) -> bool {
-        self.request(|reply| ChannelMailboxMsg::AbandonPendingDispatch {
-            user_message_id,
-            dispatch_lease: Some(dispatch_lease),
-            persistence,
-            consume_marker: true,
-            require_unreserved: false,
-            reply,
-        })
-        .await
-        .unwrap_or(false)
+        self.release_dispatch(user_message_id, persistence, Some(dispatch_lease), true, false).await
     }
 
     pub async fn retire_refused_dispatch_marker(
@@ -45,16 +27,7 @@ impl ChannelMailboxHandle {
         user_message_id: MessageId,
         persistence: QueuePersistenceContext,
     ) -> bool {
-        self.request(|reply| ChannelMailboxMsg::AbandonPendingDispatch {
-            user_message_id,
-            dispatch_lease: None,
-            persistence,
-            consume_marker: true,
-            require_unreserved: true,
-            reply,
-        })
-        .await
-        .unwrap_or(false)
+        self.release_dispatch(user_message_id, persistence, None, true, true).await
     }
 
     pub async fn clear_pending_dispatch_reservation(
@@ -62,15 +35,19 @@ impl ChannelMailboxHandle {
         user_message_id: MessageId,
         persistence: QueuePersistenceContext,
     ) -> bool {
+        self.release_dispatch(user_message_id, persistence, None, false, false).await
+    }
+
+    async fn release_dispatch(
+        &self,
+        user_message_id: MessageId,
+        persistence: QueuePersistenceContext,
+        dispatch_lease: Option<Arc<DispatchLease>>,
+        consume_marker: bool,
+        require_unreserved: bool,
+    ) -> bool {
         self.request(|reply| ChannelMailboxMsg::AbandonPendingDispatch {
-            user_message_id,
-            dispatch_lease: None,
-            persistence,
-            consume_marker: false,
-            require_unreserved: false,
-            reply,
-        })
-        .await
-        .unwrap_or(false)
+            user_message_id, dispatch_lease, persistence, consume_marker, require_unreserved, reply,
+        }).await.unwrap_or(false)
     }
 }

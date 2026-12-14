@@ -10,10 +10,6 @@ pub struct QueueKickSlot {
 }
 
 impl QueueKickSlot {
-    pub(in crate::services) fn new() -> Self {
-        Self::default()
-    }
-
     fn request(&self, wake_existing: bool) {
         self.pending_request
             .store(true, std::sync::atomic::Ordering::Release);
@@ -79,7 +75,11 @@ pub fn deferred_idle_queue_initial_presleep(immediate_once: bool) -> std::time::
 }
 
 fn initial_presleep(immediate: bool) -> std::time::Duration {
-    if immediate { std::time::Duration::ZERO } else { DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY }
+    if immediate {
+        std::time::Duration::ZERO
+    } else {
+        DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY
+    }
 }
 
 impl Drop for DeferredHookBacklogGuard {
@@ -110,14 +110,19 @@ impl DeferredHookBacklogGuard {
     }
 
     fn release(&mut self) -> bool {
-        if !self.active {
-            return true;
-        }
         use dashmap::mapref::entry::Entry;
-        if let Entry::Occupied(entry) = self.shared.restart.deferred_hook_channels.entry(self.channel_id)
+        if let Entry::Occupied(entry) = self
+            .shared
+            .restart
+            .deferred_hook_channels
+            .entry(self.channel_id)
             && Arc::ptr_eq(entry.get(), &self.slot)
         {
-            if entry.get().pending_request.load(std::sync::atomic::Ordering::Acquire) {
+            if entry
+                .get()
+                .pending_request
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
                 return false;
             }
             entry.remove();
@@ -133,13 +138,7 @@ pub fn schedule_deferred_idle_queue_kickoff(
     channel_id: ChannelId,
     reason: &'static str,
 ) {
-    schedule_deferred_idle_queue_kickoff_inner(
-        shared,
-        provider,
-        channel_id,
-        reason,
-        false,
-    );
+    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, false);
 }
 
 /// #3005/#4048: variant for already-confirmed non-finalizer paths. Turn
@@ -151,13 +150,7 @@ pub fn schedule_deferred_idle_queue_kickoff_immediate(
     channel_id: ChannelId,
     reason: &'static str,
 ) {
-    schedule_deferred_idle_queue_kickoff_inner(
-        shared,
-        provider,
-        channel_id,
-        reason,
-        true,
-    );
+    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, true);
 }
 
 pub(in crate::services::discord) fn kick_queue_after_transition(
@@ -174,16 +167,10 @@ pub(in crate::services::discord) fn kick_queue_after_transition(
     });
 }
 
-pub(in crate::services::discord) async fn reconcile_all_ready_idle_queues(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    reason: &'static str,
-) -> usize {
-    let Some(transport) = QueueTransport::from_runtime(shared) else {
-        return 0;
-    };
-    tracing::debug!(provider = provider.as_str(), reason, "reconciling ready queues");
-    super::kickoff_idle_queues_with_deps(&transport.intake_deps(shared), provider).await
+async fn reconcile_all_ready_idle_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
+    if let Some(transport) = QueueTransport::from_runtime(shared) {
+        super::kickoff_idle_queues_with_deps(&transport.intake_deps(shared), provider).await;
+    }
 }
 
 pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provider: ProviderKind) {
@@ -193,9 +180,7 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
     // registration is either delivered to `rx` or observed by that snapshot.
     let mut rx = super::turn_completion_events::subscribe_turn_completion_events(shared.as_ref());
     super::task_supervisor::spawn_observed("turn_completion_idle_queue_listener", async move {
-        let _ =
-            reconcile_all_ready_idle_queues(&shared, &provider, "turn_completion_listener_start")
-                .await;
+        reconcile_all_ready_idle_queues(&shared, &provider).await;
         #[cfg(any(test, feature = "test-support"))]
         for (channel_id, _) in shared.mailboxes.snapshot_all().await {
             cancel_backstop_test_support::set_listener_ready(channel_id);
@@ -220,12 +205,7 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                         skipped,
                         "Turn completion receiver lagged; reconciling ready queues"
                     );
-                    let _ = reconcile_all_ready_idle_queues(
-                        &shared,
-                        &provider,
-                        "turn_completion_event_lagged",
-                    )
-                    .await;
+                    reconcile_all_ready_idle_queues(&shared, &provider).await;
                     #[cfg(any(test, feature = "test-support"))]
                     cancel_backstop_test_support::completion_listener_lagged();
                 }
@@ -245,15 +225,13 @@ fn schedule_deferred_idle_queue_kickoff_inner(
     let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
         dashmap::mapref::entry::Entry::Occupied(entry) => {
             #[cfg(any(test, feature = "test-support"))]
-            entry
-                .get()
-                .request_observed(channel_id, immediate);
+            entry.get().request_observed(channel_id, immediate);
             #[cfg(not(any(test, feature = "test-support")))]
             entry.get().request(immediate);
             return;
         }
         dashmap::mapref::entry::Entry::Vacant(entry) => {
-            let slot = Arc::new(QueueKickSlot::new());
+            let slot = Arc::new(QueueKickSlot::default());
             entry.insert(slot.clone());
             slot
         }

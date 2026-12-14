@@ -68,7 +68,12 @@ fn kick_after_recovery(shared: &Arc<SharedData>, provider: &ProviderKind, channe
         drop(slot.gate.read().await);
         slot.wait_for_recovery_exit.store(false, Ordering::Release);
         if let Some(shared) = shared.upgrade() {
-            super::queue_io::input_owner::closed::closed(&shared, &provider, channel, "original_bridge_recovery_released");
+            super::queue_io::input_owner::closed::closed(
+                &shared,
+                &provider,
+                channel,
+                "original_bridge_recovery_released",
+            );
         }
     });
 }

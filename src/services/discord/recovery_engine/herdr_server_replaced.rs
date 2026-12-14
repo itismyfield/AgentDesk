@@ -187,23 +187,14 @@ pub(in crate::services::discord) fn request(
     let (shared, provider) = (shared.clone(), provider.clone());
     super::task_supervisor::spawn_observed("herdr_server_replaced", async move {
         let _claim = claim;
-        loop {
-            match recover(&shared, &provider, channel).await {
-                Ok(()) => break,
-                Err(error) => {
-                    if recovery_failed(&shared, &provider, channel, &error) {
-                        return;
-                    }
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                    if super::herdr_row_end::owner::server_replaced_hold(
-                        &shared, &provider, channel,
-                    )
-                    .await
-                    .is_none()
-                    {
-                        break;
-                    }
-                }
+        while let Err(error) = recover(&shared, &provider, channel).await {
+            if recovery_failed(&shared, &provider, channel, &error) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            if super::herdr_row_end::owner::server_replaced_hold(&shared, &provider, channel)
+                .await.is_none() {
+                break;
             }
         }
         observed_success(&shared, channel.get());
