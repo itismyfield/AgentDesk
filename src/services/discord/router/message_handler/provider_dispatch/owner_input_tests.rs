@@ -852,6 +852,18 @@ async fn execute_cold_retry_for_test(
     result.unwrap_or(finished)
 }
 
+impl OwnerTurn {
+    pub(in super::super) async fn start_wait_screen_for_test(
+        shared: &Shared,
+        channel: ChannelId,
+        context: &Value,
+    ) -> Option<Screen> {
+        super::start_wait::observe(shared, channel, context)
+            .await
+            .native()
+    }
+}
+
 #[path = "owner_input_stop_gate_tests.rs"]
 mod stop_gate;
 

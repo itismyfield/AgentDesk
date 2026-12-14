@@ -383,7 +383,20 @@ fn register_rehydrated_under_source_authority(
     if !codex_verified::publication_allowed(authority, &binding) {
         return None;
     }
-    let binding = codex_hook::restored_source(authority, &provider, channel_id, binding)?;
+    let binding = match &record {
+        Record::RestoreLogged(source)
+            if matches!(
+                (provider.as_str(), binding.runtime_kind),
+                ("codex", RuntimeHandoffKind::CodexTui) | ("claude", RuntimeHandoffKind::ClaudeTui)
+            ) && binding.session_id.as_deref() == Some(source.session_id.as_str())
+                && std::path::Path::new(&binding.output_path) == source.path
+                && binding_events::codex::source_file_matches(source) =>
+        {
+            binding
+        }
+        Record::RestoreLogged(_) => return Some(Persisted::Recheck),
+        _ => codex_hook::restored_source(authority, &provider, channel_id, binding)?,
+    };
     let session_id = binding.session_id.clone();
     let persisted = publish_runtime_binding(authority, binding, Some(channel_id), cause, record)?;
     if !persisted.published() {

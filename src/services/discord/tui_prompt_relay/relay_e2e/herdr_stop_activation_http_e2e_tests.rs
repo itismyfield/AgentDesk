@@ -94,7 +94,7 @@ fn an_http_cancel_settles_through_the_bridge_and_starts_the_queued_input_once_pg
     if !herdr::in_child(path, CHANNEL_ID) {
         return;
     }
-    let rig = herdr::P11TerminationRig::boot(CHANNEL_ID);
+    let rig = herdr::P11TerminationRig::boot_with(CHANNEL_ID, true);
     // Test builds read and write the binding log only under a root set on the running thread.
     let events = tempfile::tempdir().unwrap();
     let (registry, root) = (rig.thread_installer(), events.path().to_path_buf());
@@ -112,16 +112,20 @@ fn an_http_cancel_settles_through_the_bridge_and_starts_the_queued_input_once_pg
         .block_on(scenario(rig));
 }
 
-fn launch_context(tmux: &str, projects: &std::path::Path) {
+fn launch_context(tmux: &str, session: &str, projects: &std::path::Path) -> std::path::PathBuf {
+    use crate::services::session_host;
     use crate::services::tui_prompt_dedupe::binding_context as launch;
     let mut context = launch::execution_context("claude", herdr::EXECUTION).unwrap();
     context.tmux_session = tmux.into();
     context.channel_id = Some(CHANNEL_ID);
+    context.owner_runtime_root = session_host::current_tmux_owner_marker();
+    context.expected_native_session_id = Some(session.into());
     context.provider_root = Some(projects.to_path_buf());
     std::fs::remove_file(launch::context_path("claude", herdr::EXECUTION).unwrap()).unwrap();
-    launch::PreparedIncarnation::create(context).unwrap();
-    let marker = crate::services::session_host::session_temp_path(tmux, "spawn_nonce");
+    let prepared = launch::PreparedIncarnation::create(context).unwrap();
+    let marker = session_host::session_temp_path(tmux, "spawn_nonce");
     std::fs::write(marker, herdr::EXECUTION).unwrap();
+    prepared.path
 }
 
 /// The production router's non-forced cancel of the channel, served by the harness runtime.
@@ -160,7 +164,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     let o_store = crate::services::herdr_launch::o_store_for_test;
     let (store, era) = o_store(harness.root.path(), &[CHANNEL_ID]);
     let mut seeded = store.open_channel(&era, CHANNEL_ID).unwrap().unwrap();
-    seeded.set_binding_checkpoint(3).unwrap();
     let provider = ProviderKind::Claude;
     let tmux = provider.build_tmux_session_name(FALLBACK);
     let build = crate::services::discord::adk_session::build_namespaced_session_key;
@@ -208,10 +211,26 @@ async fn scenario(rig: herdr::P11TerminationRig) {
             "stop_reason": "end_turn", "content": [{"type": "text", "text": "earlier"}]}})),
         stamped(done.clone()),
     ]);
-    let register = crate::services::tui_prompt_dedupe::register_tmux_runtime_binding;
-    register(&tmux, claude(&transcript, &session));
+    use crate::services::tui_prompt_dedupe::{binding_events, pane_registration};
+    let context = launch_context(&tmux, &session, &home.join("projects"));
+    assert!(pane_registration::register_launched_claude_pane(
+        &tmux,
+        CHANNEL_ID,
+        claude(&transcript, &session),
+        Some(&context),
+    ));
+    let events = binding_events::binding_events_since(CHANNEL_ID, 0).unwrap();
+    let event = events.last().expect("the bound launch recorded its source");
+    let expected =
+        crate::services::tui_o::shadow::binding_reader::source_id_for(&session, &transcript)
+            .unwrap();
+    assert_eq!(event.tmux_session, tmux);
+    assert_eq!(event.provider, "claude");
+    assert_eq!(event.execution_nonce.as_deref(), Some(herdr::EXECUTION));
+    assert_eq!(event.new, binding_events::BindingTarget::Source(expected));
+    seeded.set_binding_checkpoint(event.seq).unwrap();
+    assert_ne!(shared.restart.current_generation, 0);
     crate::services::claude_tui::readiness::test_support::pre_source(&tmux, &transcript);
-    launch_context(&tmux, &home.join("projects"));
     crate::services::claude_tui::activity::bind_source_for_tests(&tmux);
 
     let first = recent_message_id();
