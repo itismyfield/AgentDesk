@@ -170,6 +170,7 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     let pane = "AgentDesk-claude-evidence-cc";
     let [key, _] =
         session_locator::candidates(None, &shared.token_hash, &ProviderKind::Claude, pane, None)
+            .await
             .expect("local rebind key");
     sqlx::query("UPDATE sessions SET session_key = $1, last_heartbeat = NOW()")
         .bind(&key)

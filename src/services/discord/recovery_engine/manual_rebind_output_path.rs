@@ -295,6 +295,7 @@ async fn session_cache_selector_state_for_rebind(
         tmux_session_name,
         None,
     )
+    .await
     .ok()?
     {
         match crate::db::dispatched_sessions::load_provider_session_ids_pg(
