@@ -71,12 +71,9 @@ pub(super) fn image_delivery_nonce(
     source: &str,
     delivery_id: ManualOutboundDeliveryId<'_>,
 ) -> Option<String> {
-    if source != "scheduled_message" {
-        return None;
-    }
-    let row_id = durable_outbox_row_id(source, delivery_id)?;
+    let row_id = durable_headless_outbox_row_id(source, delivery_id)?;
     Some(outbound_fingerprint(&[
-        "scheduled-image-message-outbox-delivery",
+        "image-message-outbox-delivery",
         &row_id.to_string(),
     ]))
 }
@@ -159,6 +156,9 @@ mod tests {
             "message_outbox:41:deliver",
         );
         assert!(resolve_headless_delivery_nonce(true, "headless_turn", complete).is_some());
+        let other = delivery_id("message_outbox:system:other", "message_outbox:41:deliver");
+        assert!(image_delivery_nonce("headless_turn", other).is_none());
+        assert!(image_delivery_nonce("system", other).is_none());
         assert_eq!(
             resolve_headless_delivery_nonce(false, "headless_turn", complete),
             None

@@ -74,13 +74,3 @@ pub(super) async fn notify(
         tracing::warn!(channel_id = channel.get(), %error, "intake refusal notice failed");
     }
 }
-
-pub(super) async fn admitted_uploads(
-    http: &Arc<serenity::http::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    target: (ChannelId, ChannelId, bool),
-    input: (PendingUploads, Option<bool>),
-) -> Result<Option<PendingUploads>, Error> {
-    admitted_owner_uploads(http, shared, provider, target, None, input).await
-}
