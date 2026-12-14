@@ -119,7 +119,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         })
     }
 
-    pub(super) fn has_local_tool_card_retry(&self) -> bool {
+    pub(super) fn has_local_tool_card_retry(&mut self) -> bool {
         let ledger = self.store().ledger();
         ledger
             .budget_roots(0)

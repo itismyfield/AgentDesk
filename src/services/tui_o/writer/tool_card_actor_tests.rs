@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::session_notice::input_notice::input_notice_content;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 #[path = "turn_summary_actor_tests.rs"]
@@ -227,7 +228,7 @@ fn seed_notice_retry(harness: &Harness) -> UnitKey {
             serial,
             unit_key: unit_key.clone(),
             piece_index: 0,
-            payload: crate::services::discord::input_notice_content("waiting for source").unwrap(),
+            payload: input_notice_content("waiting for source").unwrap(),
             anchor_id,
             epoch: 1,
             local_retry: Some(LocalRetryMark::Budget),
