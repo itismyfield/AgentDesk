@@ -72,33 +72,18 @@ pub fn validate_outbox_source(source: &str) -> Result<(), OutboxEnqueueError> {
 #[path = "message_outbox/identity_tests.rs"]
 mod dedupe_key_tests;
 
-pub fn enqueue_lifecycle_notification_best_effort_async(
-    pool: Option<&PgPool>,
-    target: &str,
-    session_key: Option<&str>,
-    reason_code: &str,
-    content: &str,
-) -> impl Future<Output = bool> {
-    enqueue_lifecycle_notification_before(
-        pool,
-        target,
-        session_key,
-        reason_code,
-        content,
-        crate::utils::bridge_deadline::current(),
-    )
-}
-
 pub async fn enqueue_lifecycle_notification_before(
-    pool: Option<&PgPool>,
+    pg_pool: Option<&PgPool>,
     target: &str,
     session_key: Option<&str>,
     reason_code: &str,
     content: &str,
     deadline: Option<std::time::Instant>,
 ) -> bool {
-    // PG outbox rows are authoritative whenever a pool is configured.
-    let Some(pool) = pool else {
+    // PG outbox rows are authoritative whenever a pool is configured. The
+    // release worker drains PG only in that mode, so writing a "fallback"
+    // lifecycle row to SQLite would create an undeliverable ghost message.
+    let Some(pool) = pg_pool else {
         return false;
     };
     let enqueue = enqueue_lifecycle_attempt(pool, target, session_key, reason_code, content);
@@ -115,6 +100,23 @@ pub async fn enqueue_lifecycle_notification_before(
         enqueue.await
     };
     lifecycle_enqueued(result, target, session_key, reason_code)
+}
+
+pub fn enqueue_lifecycle_notification_best_effort_async(
+    pool: Option<&PgPool>,
+    target: &str,
+    session_key: Option<&str>,
+    reason_code: &str,
+    content: &str,
+) -> impl Future<Output = bool> {
+    enqueue_lifecycle_notification_before(
+        pool,
+        target,
+        session_key,
+        reason_code,
+        content,
+        crate::utils::bridge_deadline::current(),
+    )
 }
 
 async fn enqueue_lifecycle_attempt(
