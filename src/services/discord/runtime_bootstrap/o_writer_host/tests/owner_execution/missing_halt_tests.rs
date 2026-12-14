@@ -181,14 +181,18 @@ fn isolated(name: &str) -> bool {
     false
 }
 
-pub(super) async fn until(mut predicate: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while !predicate() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("production writer must reach the requested state");
+#[track_caller]
+pub(super) fn until(mut predicate: impl FnMut() -> bool) -> impl std::future::Future<Output = ()> {
+    let at = std::panic::Location::caller();
+    async move {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !predicate() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|error| panic!("{at}: production writer must reach the requested state: {error:?}"));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -550,6 +554,7 @@ async fn scenario(role: &str, wake: Wake) {
                 .set_binding_checkpoint(if renumbered { 2 } else { 1 })
                 .unwrap();
         }
+        let anchor_id = initial.ledger().anchor();
         initial
             .append_ledger(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
@@ -562,7 +567,7 @@ async fn scenario(role: &str, wake: Wake) {
                 },
                 piece_index: 0,
                 payload: "old answer".into(),
-                anchor_id: 0,
+                anchor_id,
                 epoch: 1,
                 reply_to: None,
                 notice_origin: None,
@@ -579,6 +584,18 @@ async fn scenario(role: &str, wake: Wake) {
                 })
                 .unwrap();
         }
+        drop(initial);
+        let reopened = store.open_channel(&era, channel).unwrap().unwrap();
+        let ledger = reopened.ledger();
+        assert_eq!(ledger.violation(), None, "invalid old output fixture for {wake:?}");
+        assert_eq!(
+            ledger.piece(0).unwrap().outcome,
+            fresh_allowed.then_some(PieceOutcome::Posted(9000))
+        );
+        assert_eq!(
+            ledger.unresolved().map(|(serial, _)| serial),
+            (!fresh_allowed).then_some(0)
+        );
     }
     let mut original = retained_bytes(root.path(), channel, &source);
     let log = Log::default();
