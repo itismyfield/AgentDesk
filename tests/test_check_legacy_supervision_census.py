@@ -1,12 +1,11 @@
 import tempfile
 import unittest
-import re
 import subprocess
 import sys
 from unittest.mock import patch
 from pathlib import Path
 from scripts import check_legacy_supervision_census as guard
-from scripts.rust_lex import RustSource, StripState, strip_line
+from scripts.rust_lex import RustSource
 from scripts.ci.script_check_registry import registry_text
 
 
@@ -199,78 +198,49 @@ class SkipPromotionTests(unittest.TestCase):
 
 
 class RemovedRetiredPathTests(unittest.TestCase):
-    INSTALLER = 'src/services/discord/watchers/lifecycle/o_only_install.rs'
-    SYMBOL = re.compile(
-        r'\b(?:restore_retired_o_watchers|RetiredOWatcherRestore|install_mapped_retired_o_watcher'
-        r'|o_only_restore|o_only_retry|record_retired_o_install_outcome|retired_o_install_due'
-        r'|o_install_reason|install_retired_o_watcher|claim_retired_o_watcher_for_host'
-        r'|o_only_install|OOnlyInstall(?:Request|Outcome|Reason))\b'
-    )
-
-    def errors(self, raw, code, name):
-        errors = [f'{name}: removed retired symbol {m.group()}' for m in self.SYMBOL.finditer(code)]
-        lines = code.splitlines()
-        for match in re.finditer(r'\binclude\s*!\s*\([^;]*?\)|#\[[^\]]*\]', raw, re.S):
-            if 'o_only_install' not in match.group():
-                continue
-            line = raw[:match.start()].count('\n')
-            column = match.start() - raw.rfind('\n', 0, match.start()) - 1
-            active = lines[line][column:] if line < len(lines) else ''
-            if active.startswith('#[') or re.match(r'include\s*!', active):
-                errors.append(f'{name}: removed installer reinclude')
-        return errors
-
     def inspect(self, source):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'source.rs'
             path.write_text(source)
-            state = StripState()
-            code = '\n'.join(strip_line(line, state) for line in source.splitlines())
-            return self.errors(source, code, 'source.rs')
+            return guard.retired_installer_errors(path.name, RustSource.read(path))
 
-    def retired_symbol_error(self, path, parsed):
-        match = self.SYMBOL.search('\n'.join(parsed.code_lines))
-        if match:
-            return f'{path}: removed retired symbol reintroduced: {match.group()}'
-        return None
+    def test_gate_rejects_retired_installer_paths_and_symbols_in_test_sources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / guard.INSTALLER_FIXTURE
+            fixture.parent.mkdir(parents=True)
+            fixture.write_text("#[cfg(test)] fn fixture() { restore_retired_o_watchers(); }")
+            restored = root / guard.RETIRED_INSTALLER_FILES[1]
+            restored.write_text("fn fixture() {}")
+            with (
+                patch.object(guard.classifier, "_scan_inputs",
+                             return_value=([fixture, restored], frozenset({fixture, restored}))),
+                patch.dict(guard.PROTECTED, clear=True),
+            ):
+                ok, report = guard.check(root)
+        self.assertFalse(ok)
+        self.assertIn(guard.RETIRED_INSTALLER_FILES[1] + ": deleted installer restored", report)
+        self.assertIn(guard.INSTALLER_FIXTURE + ": removed retired symbol restore_retired_o_watchers", report)
 
-    def dormant_report(self, root):
-        classifier = guard.classifier
-        files, skips = classifier._scan_inputs(root, classifier.PINNED_TEST_ONLY_MODULE_FILES)
-        for relative in (self.INSTALLER, self.INSTALLER.replace('.rs', '_tests.rs')):
-            path = root / relative
-            self.assertFalse(path.exists(), relative)
-            self.assertNotIn(path, files)
-            self.assertNotIn(path, skips)
-        self.assertIn(root / 'src/services/discord/watchers/lifecycle/watcher_install_fixture_tests.rs', skips)
-        pinned = guard.ENTRIES.keys() | guard.PROTECTED.keys()
-        sources = {}
-        for path in files:
-            name = path.relative_to(root).as_posix()
-            parsed = RustSource.read(path)
-            self.assertIsNone(self.retired_symbol_error(name, parsed))
-            sources[name] = (
-                classifier._production_text(path, parsed=parsed)
-                if path not in skips or name in pinned else ''
-            )
-        errors = guard.audit(sources, skips={p.relative_to(root).as_posix() for p in skips})
-        self.assertEqual(errors, [])
-        return '\n'.join((
-            'canonical_retired_production_writers=0',
-            'removed_retired_install_restore_retry_symbols=0',
-            'canonical_retired_condition_unchanged=true',
-            'activation_ready=false',
-        ))
-
-    def test_installer_files_and_symbols_are_physically_removed(self):
-        report = self.dormant_report(Path.cwd())
-        lines = report.splitlines()
-        self.assertEqual(len(lines), 4)
-        self.assertEqual(lines[0], 'canonical_retired_production_writers=0')
-        self.assertEqual(lines[1], 'removed_retired_install_restore_retry_symbols=0')
-        self.assertEqual(lines[2], 'canonical_retired_condition_unchanged=true')
-        self.assertEqual(lines[3], 'activation_ready=false')
-        print(report)
+    def test_gate_report_preserves_retired_proof_markers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / guard.INSTALLER_FIXTURE
+            fixture.parent.mkdir(parents=True)
+            fixture.write_text("fn fixture() {}")
+            with (
+                patch.object(guard.classifier, "_scan_inputs",
+                             return_value=([fixture], frozenset({fixture}))),
+                patch.dict(guard.PROTECTED, clear=True),
+            ):
+                ok, report = guard.check(root)
+        self.assertTrue(ok, report)
+        self.assertEqual(report.splitlines()[0], "B1_DORMANT=PASS")
+        self.assertEqual(report.splitlines()[-3:], [
+            "removed_retired_install_restore_retry_symbols=0",
+            "canonical_retired_condition_unchanged=true",
+            "activation_ready=false",
+        ])
 
     def test_dormant_census_rejects_retired_restore_in_test_only_source(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -280,13 +250,11 @@ class RemovedRetiredPathTests(unittest.TestCase):
                 prose + '#[cfg(all(test, target_os = "windows"))]\n'
                 'fn fixture() { restore_retired_o_watchers(); }\n'
             )
-            error = self.retired_symbol_error(path, RustSource.read(path))
-            self.assertIsNotNone(error)
-            self.assertIn(str(path), error)
-            self.assertIn('restore_retired_o_watchers', error)
+            errors = guard.retired_installer_errors(path, RustSource.read(path))
+            self.assertEqual(errors, [f"{path}: removed retired symbol restore_retired_o_watchers"])
 
             path.write_text(prose)
-            self.assertIsNone(self.retired_symbol_error(path, RustSource.read(path)))
+            self.assertEqual(guard.retired_installer_errors(path, RustSource.read(path)), [])
 
     def test_installer_direct_call_function_value_alias_and_reexport_fail(self):
         for source in (
@@ -332,7 +300,8 @@ class DormantCensusTests(unittest.TestCase):
                 "fn start() {\n    install_process();\n}\n")
             files = [fixture, consumer]
             with (
-                patch.object(guard.classifier, "_scan_inputs", return_value=(files, frozenset())),
+                patch.object(guard.classifier, "_scan_inputs", return_value=(files, frozenset({fixture}))),
+                patch.object(guard, "INSTALLER_FIXTURE", "src/fixture.rs"),
                 patch.dict(guard.PROTECTED, clear=True),
                 patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened,
             ):
@@ -346,7 +315,7 @@ class DormantCensusTests(unittest.TestCase):
             path = Path(temporary) / "fixture.rs"
             path.write_text(source)
             code = guard.classifier._production_text(path)
-            return guard.audit({name: code}, entries={}, protected={})
+            return guard.audit({name: code}, protected={})
 
     def test_external_install_and_function_value_fail_with_owner(self):
         errors = self.inspect("fn start() { let f = BootCohort::install_process; }")
@@ -365,7 +334,7 @@ class DormantCensusTests(unittest.TestCase):
         )
         with patch.object(guard, "FN", wraps=guard.FN) as functions:
             errors = guard.audit({"src/quiet.rs": "fn quiet() {}", "src/consumer.rs": source},
-                                 entries={}, protected={})
+                                 protected={})
         self.assertEqual(errors, [
             "src/consumer.rs:1:<item>: external BootCohort",
             "src/consumer.rs:2:start: external BootCohort",
@@ -414,7 +383,7 @@ class DormantCensusTests(unittest.TestCase):
                 self.assertTrue(self.inspect(source))
 
     def test_registered_test_module_is_excluded(self):
-        self.assertEqual(guard.audit({'src/registered.rs': 'BootCohort'}, entries={}, protected={}, skips={'src/registered.rs'}), [])
+        self.assertEqual(guard.audit({'src/registered.rs': 'BootCohort'}, protected={}, skips={'src/registered.rs'}), [])
 
     def test_canonical_and_other_retired_symbols_are_distinct(self):
         self.assertEqual(self.inspect('fn unrelated() { RETIRED.insert(key); }'), [])
@@ -422,19 +391,18 @@ class DormantCensusTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn(':writer: external legacy_supervision', errors[0])
 
-    def test_protected_body_and_helper_manifest_drift_fail(self):
-        errors = guard.audit({'primitive.rs': 'fn extra() {}', 'canonical.rs': 'changed'},
-            entries={'primitive.rs': ''}, protected={'canonical.rs': {'*': guard.digest('original')}})
-        self.assertEqual(len(errors), 2)
-        self.assertIn('manifest drift', errors[0])
-        self.assertIn('protected boot/RETIRED body', errors[1])
+    def test_protected_whole_file_digest_drift_fails(self):
+        errors = guard.audit({"canonical.rs": "changed"},
+                             protected={"canonical.rs": {"*": guard.digest("original")}})
+        self.assertEqual(len(errors), 1)
+        self.assertIn("protected boot/RETIRED body", errors[0])
 
     # Narrowed pins run on the real main sources: what each function pin catches and what it lets pass.
     TURN = 'src/services/discord/tui_direct_pending_start/turn_retirement.rs'
 
     def protected_audit(self, path, edit=lambda code: code):
         code = edit(guard.classifier._production_text(Path(path)))
-        return guard.audit({path: code}, entries={}, protected={path: guard.PROTECTED[path]})
+        return guard.audit({path: code}, protected={path: guard.PROTECTED[path]})
 
     def test_main_sources_match_every_pin(self):
         for path in guard.PROTECTED:
@@ -469,11 +437,11 @@ class DormantCensusTests(unittest.TestCase):
                                ('fn start() { if x {', 'unbalanced body'),
                                ('fn start();', 'no body')):
             with self.subTest(source=source):
-                errors = guard.audit({'f.rs': source}, entries={}, protected=pins)
+                errors = guard.audit({'f.rs': source}, protected=pins)
                 self.assertEqual(errors, [f'f.rs::start: protected function extraction failed ({reason})'])
-        errors = guard.audit({}, entries={}, protected=pins)
+        errors = guard.audit({}, protected=pins)
         self.assertIn('f.rs: protected file missing or unpinned', errors)
-        self.assertEqual(guard.audit({'f.rs': ''}, entries={}, protected={'f.rs': {}}),
+        self.assertEqual(guard.audit({'f.rs': ''}, protected={'f.rs': {}}),
                          ['f.rs: protected file missing or unpinned'])
 
     def test_braces_in_strings_and_comments_do_not_end_a_body(self):
@@ -486,7 +454,7 @@ class DormantCensusTests(unittest.TestCase):
 
     def test_restored_retired_gate_fails(self):
         legacy = 'src/services/discord/health/legacy_supervision.rs'
-        errors = guard.audit({legacy: 'static RETIRED: Set = Set::new();'}, entries={}, protected={})
+        errors = guard.audit({legacy: 'static RETIRED: Set = Set::new();'}, protected={})
         self.assertEqual(errors, [legacy + ': deleted RETIRED owner restored'])
         for reader in ('legacy_retired(p, c, "site")', 'retired_in(&cell, p, c)',
                        'RetiredForTest::new(p, c)'):
@@ -496,12 +464,11 @@ class DormantCensusTests(unittest.TestCase):
                 self.assertIn(':backstop: external ' + reader.split('(')[0].split('::')[0], errors[0])
         self.assertEqual(self.inspect('fn count() { counters.retired_incarnation += 1; }'), [])
 
-    def test_new_primitive_macro_or_hidden_file_fails(self):
-        entries = {guard.R + '.rs': ''}
-        errors = guard.audit({guard.R + '.rs': 'macro_rules! spawn {}'}, entries=entries, protected={})
-        self.assertTrue(any('activation syntax' in error for error in errors))
-        errors = guard.audit({guard.R + '/hidden.rs': 'fn new() {}'}, entries={}, protected={})
-        self.assertTrue(any('unclassified primitive file' in error for error in errors))
+    def test_retired_boot_file_or_child_fails_even_without_old_symbols(self):
+        for path in (guard.R + '.rs', guard.R + '/hidden.rs'):
+            with self.subTest(path=path):
+                errors = guard.audit({path: 'fn new() {}'}, protected={}, skips={path})
+                self.assertEqual(errors, [path + ': deleted boot retirement module restored'])
 
     def test_ci_wires_both_gate_and_self_tests(self):
         code = registry_text()
