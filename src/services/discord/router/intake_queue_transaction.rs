@@ -319,9 +319,18 @@ where
     let author_class = request.author_class;
     let options = request.options;
     let intervention = request.intervention.mark_raw();
+    let save = crate::logging::intake_stage::Span::start(message_id.get(), "queue_commit");
     let mailbox_outcome = effects.enqueue_soft_intervention(intervention).await;
-
     let status = classify_mailbox_outcome(&mailbox_outcome);
+    save.finish(match &status {
+        IntakeQueueCommitStatus::Enqueued { merged: true } => "merged",
+        IntakeQueueCommitStatus::Enqueued { merged: false } => "enqueued",
+        IntakeQueueCommitStatus::Refused {
+            reason: Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
+        } => "already_queued",
+        IntakeQueueCommitStatus::Refused { .. } => "refused",
+        IntakeQueueCommitStatus::Failed { .. } => "storage_failed",
+    });
     let mut outcome = IntakeQueueCommitOutcome {
         channel_id,
         message_id,
