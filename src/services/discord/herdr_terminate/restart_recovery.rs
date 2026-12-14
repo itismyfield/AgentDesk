@@ -36,7 +36,18 @@ pub async fn recover_ended(
     shared: Arc<SharedData>,
     pool: &PgPool,
 ) -> Result<Option<RetiredExclusion>, TerminationResult> {
+    recover_ended_with_transition(request, expected, shared, pool, &mut None).await
+}
+
+pub async fn recover_ended_with_transition(
+    request: OperatorTerminate,
+    expected: Expected,
+    shared: Arc<SharedData>,
+    pool: &PgPool,
+    transition: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+) -> Result<Option<RetiredExclusion>, TerminationResult> {
     use TerminationResult::{Indeterminate, Refused};
+    let idle_only = transition.is_some();
     if !terminate_enabled() {
         return Err(TerminationResult::Disabled);
     }
@@ -88,11 +99,20 @@ pub async fn recover_ended(
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
-    let transition = shared
-        .session_transition_locks
-        .acquire(channel)
-        .await
-        .map_err(|_| Refused("transition busy".into()))?;
+    let transition = match transition.take() {
+        Some(guard) => {
+            if turn.is_some() {
+                return Err(Refused("resume channel is busy or unverified".into()));
+            }
+            require_resume_idle(&shared, &provider, channel, &record.execution_nonce).await?;
+            guard
+        }
+        None => shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .map_err(|_| Refused("transition busy".into()))?,
+    };
     let actor = shared.mailbox_peek(channel);
     let same_turn = match (&turn, &actor) {
         (None, None) => true,
@@ -139,6 +159,9 @@ pub async fn recover_ended(
         || !http_force::dispatch_holds(pool, &row, Some(&expected)).await
     {
         return Err(Refused("restart row changed under fence".into()));
+    }
+    if idle_only {
+        require_resume_idle(&shared, &provider, channel, &record.execution_nonce).await?;
     }
     if let Some(target) = target {
         if execution_end(target, record.clone()).await != ExecutionEnd::Ended {
