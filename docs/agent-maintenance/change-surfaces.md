@@ -2479,7 +2479,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_presence/supervisor.rs`
 - `src/services/herdr_launch.rs`
-- `src/services/message_outbox.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
 - `src/services/routines/agent_executor.rs`

@@ -121,7 +121,6 @@ async fn recovered_notices_record_bodies_without_counting_neutral_markers() {
     ) {
         return;
     }
-    let journal = observation::journal().await;
     let mut row = state_for_recovery(9904);
     row.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
     let neutral = super::RECOVERY_NEUTRAL_NOTICE;
@@ -139,17 +138,14 @@ async fn recovered_notices_record_bodies_without_counting_neutral_markers() {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let outcome = match entry {
             "worktree" => {
-                super::completion_delivery::observe_worktree_recovery_refusal(
-                    &row,
-                    super::relay_recovered_terminal_text_to_placeholder(
-                        &http,
-                        &shared,
-                        ChannelId::new(row.channel_id),
-                        Some(MessageId::new(row.current_msg_id)),
-                        &format!("❌ {text}\nmain workspace fallback blocked."),
-                        None,
-                    ),
-                )
+                Box::pin(super::relay_recovered_terminal_text_to_placeholder(
+                    &http,
+                    &shared,
+                    ChannelId::new(row.channel_id),
+                    Some(MessageId::new(row.current_msg_id)),
+                    &format!("❌ {text}\nmain workspace fallback blocked."),
+                    None,
+                ))
                 .await
             }
             "terminal" => {
@@ -176,22 +172,5 @@ async fn recovered_notices_record_bodies_without_counting_neutral_markers() {
         };
         assert_eq!(outcome, super::RecoveryRelayOutcome::Delivered, "{entry}");
         assert_eq!(mock.requests().len(), 1, "{entry}");
-    }
-    observation::flushed().await;
-    let recorded: Vec<serde_json::Value> = std::fs::read_to_string(journal)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .filter(|row: &serde_json::Value| row["kind"] == "target")
-        .collect();
-    assert_eq!(
-        recorded.len(),
-        4,
-        "two real bodies, including a partial before a notice; registered notices are excluded"
-    );
-    for event in recorded {
-        assert_eq!(event["census"]["site"], "W30");
-        assert_eq!(event["census"]["reason"], "NO_CLAIM");
-        assert_eq!(event["census"]["binding_mode"], "TUI");
     }
 }

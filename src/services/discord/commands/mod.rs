@@ -26,7 +26,6 @@ mod config;
 pub(in crate::services::discord) mod control;
 mod diagnostics;
 mod fast_mode;
-mod goals;
 mod help;
 mod inspect;
 mod model_picker;
@@ -88,7 +87,6 @@ pub(in crate::services::discord) use control::{
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
 pub(super) use diagnostics::{cmd_health, cmd_inflight, cmd_queue, cmd_status};
 pub(super) use fast_mode::cmd_fast;
-pub(super) use goals::cmd_goals;
 pub(super) use help::cmd_help;
 pub(super) use inspect::cmd_adk;
 pub(super) use model_picker::cmd_model;

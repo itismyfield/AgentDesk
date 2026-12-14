@@ -214,12 +214,7 @@ impl DiscordPort for GatewayPort {
                 Some(correlation) => correlation.attach(message),
                 None => message,
             };
-            match crate::services::legacy_body_census::request_context::census_scope(
-                None,
-                ChannelId::new(channel).send_message(&*http, message),
-            )
-            .await
-            {
+            match ChannelId::new(channel).send_message(&*http, message).await {
                 Ok(message)
                     if agy.as_ref().is_some_and(|correlation| {
                         !correlation.matches(&message, channel, bot_id)
@@ -229,14 +224,7 @@ impl DiscordPort for GatewayPort {
                         "agy Discord response lacks exact receipt evidence".into(),
                     )
                 }
-                Ok(message) => {
-                    crate::services::legacy_body_census::transport::record_o_created(
-                        channel,
-                        message.id.get(),
-                        None,
-                    );
-                    PostOutcome::Created(seen(message))
-                }
+                Ok(message) => PostOutcome::Created(seen(message)),
                 Err(error) => refusal(http_status(&error)).map_or_else(
                     || PostOutcome::Uncertain(error.to_string()),
                     PostOutcome::Refused,
