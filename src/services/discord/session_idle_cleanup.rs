@@ -228,12 +228,38 @@ pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
     tracing::info!("  [cleanup] Removed {} idle session(s)", expired.len());
 }
 
-pub async fn mark_session_disconnected_for_idle_cleanup(
+pub enum IdleCleanupRow<'a> {
+    Legacy(&'a str),
+    Retired(&'a crate::services::turn_orchestrator::RetiredExclusion),
+}
+
+impl<'a> From<&'a str> for IdleCleanupRow<'a> {
+    fn from(key: &'a str) -> Self {
+        Self::Legacy(key)
+    }
+}
+
+impl<'a> From<&'a String> for IdleCleanupRow<'a> {
+    fn from(key: &'a String) -> Self {
+        Self::Legacy(key.as_str())
+    }
+}
+
+pub async fn mark_session_disconnected_for_idle_cleanup<'a>(
     pg_pool: Option<&sqlx::PgPool>,
-    session_key: &str,
+    target: impl Into<IdleCleanupRow<'a>>,
 ) -> bool {
     let Some(pool) = pg_pool else {
         return false;
+    };
+    let session_key = match target.into() {
+        IdleCleanupRow::Legacy(key) => key,
+        IdleCleanupRow::Retired(held) => {
+            return held
+                .disconnect_session_keeping_provider(pool)
+                .await
+                .unwrap_or(false);
+        }
     };
     // A row that gained a hosted record after the host check keeps its status and dispatch.
     let prior_status = sqlx::query_scalar::<_, String>(
