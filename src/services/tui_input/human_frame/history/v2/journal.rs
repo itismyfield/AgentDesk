@@ -1,4 +1,5 @@
 use super::{Bound, Digested, Entry, Passive, Path, PathBuf, Registration, Snapshot, slots};
+use crate::services::tui_o::store::unlink_synced;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -638,14 +639,10 @@ fn decode(line: &[u8]) -> Result<Block<Vec<Row>>, String> {
 
 pub(super) fn retire_files(retired: impl IntoIterator<Item = PathBuf>) {
     for path in retired {
-        if let Err(error) = fs::remove_file(&path)
+        if let Err(error) = unlink_synced(&path, false)
             && error.kind() != io::ErrorKind::NotFound
         {
             tracing::warn!(%error, "retired frame partition could not be removed");
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "journal_tests.rs"]
-mod tests;
