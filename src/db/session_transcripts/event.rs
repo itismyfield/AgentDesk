@@ -2,6 +2,20 @@ use serde::{Deserialize, Serialize};
 
 pub const NO_REPLY_RESULT_STATUS: &str = "no_reply";
 
+pub fn headless_final_message<'a>(
+    prefer_result: bool,
+    result: &'a str,
+    last_message: Option<&'a str>,
+) -> Option<&'a str> {
+    let result = (!result.trim().is_empty()).then_some(result);
+    let last_message = last_message.filter(|text| !text.trim().is_empty());
+    if prefer_result {
+        result.or(last_message)
+    } else {
+        last_message.or(result)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionTranscriptEventKind {

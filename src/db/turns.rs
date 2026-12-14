@@ -282,6 +282,14 @@ pub struct TurnReceipt<'a> {
 /// Commits the receipt before returning. The first terminal wins and origins accumulate, so a
 /// repeated or concurrent write for the same execution changes nothing it already recorded.
 pub async fn record_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Result<()> {
+    record_turn_receipt_with_transcript(pool, receipt, None).await
+}
+
+pub async fn record_turn_receipt_with_transcript(
+    pool: &PgPool,
+    receipt: &TurnReceipt<'_>,
+    input_result_key: Option<&str>,
+) -> Result<()> {
     let turn_id = receipt.turn_id.trim();
     let channel_id = receipt.channel_id.trim();
     if turn_id.is_empty() || channel_id.is_empty() {
@@ -294,8 +302,11 @@ pub async fn record_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Re
     sqlx::query(
         "INSERT INTO turns (
             turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
-            consumed_origin_ids, terminal_outcome, terminal_confirmed_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $7)
+            consumed_origin_ids, terminal_outcome, terminal_confirmed_at, input_result_proof
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $7,
+            CASE WHEN $10::TEXT IS NOT NULL THEN jsonb_build_object(
+                'key', $10::TEXT, 'agent_id', $4::TEXT, 'provider', $5::TEXT, 'origins', $8::TEXT[]
+            ) END)
          ON CONFLICT(turn_id) DO UPDATE SET
             consumed_origin_ids = ARRAY(
                 SELECT DISTINCT origin
@@ -304,7 +315,9 @@ pub async fn record_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Re
             ),
             terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
             terminal_confirmed_at =
-                COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)",
+                COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at),
+            input_result_proof = CASE WHEN turns.terminal_outcome IS NULL
+                                      THEN EXCLUDED.input_result_proof ELSE turns.input_result_proof END",
     )
     .bind(turn_id)
     .bind(normalized_opt(receipt.session_key))
@@ -315,6 +328,7 @@ pub async fn record_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Re
     .bind(receipt.confirmed_at)
     .bind(receipt.consumed_origin_ids)
     .bind(receipt.outcome.as_str())
+    .bind(normalized_opt(input_result_key))
     .execute(pool)
     .await
     .map_err(|e| anyhow!("persist turn receipt failed: {e}"))?;
@@ -377,6 +391,7 @@ pub struct OriginReceipt {
     pub channel_id: String,
     pub terminal_outcome: String,
     pub terminal_confirmed_at: chrono::DateTime<chrono::Utc>,
+    pub input_result_proof: Option<serde_json::Value>,
 }
 
 /// The terminal receipt of the execution that consumed `origin_id` for this agent, whether the
@@ -387,21 +402,45 @@ pub async fn find_origin_receipt(
     agent_id: &str,
     channel_ids: &[String],
 ) -> Result<Option<OriginReceipt>> {
+    find_scoped_origin_receipt(pool, origin_id, agent_id, channel_ids, false).await
+}
+
+pub async fn find_input_origin_receipt(
+    pool: &PgPool,
+    origin_id: &str,
+    agent_id: &str,
+    channel_ids: &[String],
+) -> Result<Option<OriginReceipt>> {
+    find_scoped_origin_receipt(pool, origin_id, agent_id, channel_ids, true).await
+}
+
+async fn find_scoped_origin_receipt(
+    pool: &PgPool,
+    origin_id: &str,
+    agent_id: &str,
+    channel_ids: &[String],
+    require_agent: bool,
+) -> Result<Option<OriginReceipt>> {
     sqlx::query_as(
-        "SELECT turn_id, channel_id, terminal_outcome, terminal_confirmed_at FROM (
-            SELECT turn_id, channel_id, agent_id, terminal_outcome, terminal_confirmed_at, 0 AS tier
+        "SELECT turn_id, channel_id, terminal_outcome, terminal_confirmed_at, input_result_proof
+         FROM (
+            SELECT turn_id, channel_id, agent_id, terminal_outcome, terminal_confirmed_at,
+                   input_result_proof, 0 AS tier
             FROM turns WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
             UNION ALL
-            SELECT turn_id, channel_id, agent_id, terminal_outcome, terminal_confirmed_at, 1 AS tier
+            SELECT turn_id, channel_id, agent_id, terminal_outcome, terminal_confirmed_at,
+                   input_result_proof, 1 AS tier
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
-         WHERE terminal_outcome IS NOT NULL AND (agent_id = $2 OR channel_id = ANY($3))
+         WHERE terminal_outcome IS NOT NULL
+           AND (agent_id = $2 OR (channel_id = ANY($3) AND (NOT $4 OR agent_id IS NULL)))
          ORDER BY terminal_confirmed_at, tier
          LIMIT 1",
     )
     .bind(origin_id)
     .bind(agent_id)
     .bind(channel_ids)
+    .bind(require_agent)
     .fetch_optional(pool)
     .await
     .map_err(|e| anyhow!("read turn receipt failed: {e}"))

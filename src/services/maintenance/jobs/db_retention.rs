@@ -191,10 +191,10 @@ async fn retain_session_transcripts(
     let archived = sqlx::query(
         "INSERT INTO session_transcripts_archive \
              (id, turn_id, session_key, channel_id, agent_id, provider, dispatch_id, \
-              user_message, assistant_message, events_json, duration_ms, created_at) \
+              user_message, assistant_message, events_json, duration_ms, created_at, input_result_key) \
          SELECT s.id, s.turn_id, s.session_key, s.channel_id, s.agent_id, s.provider, \
                 s.dispatch_id, s.user_message, s.assistant_message, s.events_json, \
-                s.duration_ms, s.created_at \
+                s.duration_ms, s.created_at, s.input_result_key \
          FROM session_transcripts s \
          WHERE s.created_at < NOW() - ($1::INT || ' days')::INTERVAL \
            AND NOT EXISTS ( \
@@ -373,12 +373,12 @@ async fn retain_turns(pool: &PgPool, dry_run: bool, report: &mut RetentionReport
              (turn_id, session_key, thread_id, thread_title, channel_id, agent_id, \
               provider, session_id, dispatch_id, started_at, finished_at, duration_ms, \
               input_tokens, cache_create_tokens, cache_read_tokens, output_tokens, created_at, \
-              consumed_origin_ids, terminal_outcome, terminal_confirmed_at) \
+              consumed_origin_ids, terminal_outcome, terminal_confirmed_at, input_result_proof) \
          SELECT t.turn_id, t.session_key, t.thread_id, t.thread_title, t.channel_id, \
                 t.agent_id, t.provider, t.session_id, t.dispatch_id, t.started_at, \
                 t.finished_at, t.duration_ms, t.input_tokens, t.cache_create_tokens, \
                 t.cache_read_tokens, t.output_tokens, t.created_at, \
-                t.consumed_origin_ids, t.terminal_outcome, t.terminal_confirmed_at \
+                t.consumed_origin_ids, t.terminal_outcome, t.terminal_confirmed_at, t.input_result_proof \
          FROM turns t \
          WHERE t.finished_at < NOW() - ($1::INT || ' days')::INTERVAL \
            AND NOT EXISTS ( \

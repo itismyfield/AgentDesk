@@ -78,30 +78,66 @@ fn an_origin_of_256_bytes_is_carried_and_257_is_refused() {
 
 #[test]
 fn only_a_single_verified_result_record_is_a_final_answer() {
+    use super::terminal::final_answer_in;
+
     let result = |content: &str| json!({"kind": "result", "content": content, "status": "success"});
-    let note = json!({"kind": "assistant", "content": "progress"});
-    let read =
-        |provider: Option<&str>, events: Value| final_answer_in("discord:1:2", provider, &events);
+    let message = |content: &str| json!({"kind": "assistant", "content": content});
+    let read = |provider: &str, events: Value| final_answer_in("discord:1:2", provider, &events);
     assert_eq!(
-        read(Some("antigravity"), json!([note, result("done")])),
+        read("antigravity", json!([message("progress"), result("done")])),
         Some(FinalAnswer {
             text: "done".into(),
             boundary: json!({"turn_id": "discord:1:2", "result_event_index": 1}),
             source: "agy_terminal_result",
         })
     );
-    for (provider, events) in [
-        (Some("claude"), json!([result("done")])),
-        (Some("codex"), json!([result("done")])),
-        (None, json!([result("done")])),
-        (Some("antigravity"), json!([note])),
-        (Some("antigravity"), json!([result("one"), result("two")])),
-        (Some("antigravity"), json!([result("   ")])),
-        (
-            Some("antigravity"),
-            json!([{"kind": "result", "content": "x", "is_error": true}]),
+    assert_eq!(
+        read(
+            "claude",
+            json!([message("not the result"), result("claude final")])
+        )
+        .map(|answer| (answer.text, answer.source)),
+        Some(("claude final".into(), "claude_terminal_result"))
+    );
+    assert_eq!(
+        read(
+            "codex",
+            json!([
+                message("progress"),
+                message("last"),
+                result("progress\n\nlast")
+            ])
         ),
-        (Some("antigravity"), json!({"kind": "result"})),
+        Some(FinalAnswer {
+            text: "last".into(),
+            boundary: json!({"turn_id": "discord:1:2", "result_event_index": 2, "assistant_event_index": 1}),
+            source: "codex_terminal_message",
+        })
+    );
+    for (provider, events) in [
+        ("unknown", json!([result("done")])),
+        ("antigravity", json!([message("progress")])),
+        ("antigravity", json!([result("one"), result("two")])),
+        ("antigravity", json!([result("   ")])),
+        ("antigravity", json!([result("NO_REPLY")])),
+        ("codex", json!([message("reply"), result("other reply")])),
+        (
+            "codex",
+            json!([message("NO_REPLY"), result("progress\n\nNO_REPLY")]),
+        ),
+        (
+            "claude",
+            json!([{"kind": "result", "content": "quiet", "status": "no_reply"}]),
+        ),
+        (
+            "claude",
+            json!([{"kind": "result", "content": "x", "status": "success", "is_error": true}]),
+        ),
+        (
+            "claude",
+            json!([{"kind": "error", "content": "internal stderr"}]),
+        ),
+        ("antigravity", json!({"kind": "result"})),
     ] {
         assert_eq!(
             read(provider, events.clone()),
@@ -109,4 +145,34 @@ fn only_a_single_verified_result_record_is_a_final_answer() {
             "{provider:?} {events}"
         );
     }
+}
+
+#[test]
+fn terminal_details_keep_receipt_state_and_only_report_recorded_result_fields() {
+    let answer = FinalAnswer {
+        text: json!({
+            "status": "partial",
+            "summary": "two files were prepared",
+            "artifacts": ["output.csv", " "],
+            "unresolved_items": ["review pending"]
+        })
+        .to_string(),
+        boundary: Value::Null,
+        source: "agy_terminal_result",
+    };
+    for (outcome, status) in [
+        ("completed", "partial"),
+        ("failed", "partial"),
+        ("cancelled", "cancelled"),
+    ] {
+        let detail = terminal_details(outcome, Some(&answer));
+        assert_eq!(detail.status, status);
+        assert_eq!(detail.summary.as_deref(), Some("two files were prepared"));
+        assert_eq!(detail.artifacts, ["output.csv"]);
+        assert_eq!(detail.unresolved_items, ["review pending"]);
+    }
+    let missing = terminal_details("failed", None);
+    assert_eq!(missing.status, "failed");
+    assert_eq!(missing.summary, None);
+    assert!(missing.artifacts.is_empty() && missing.unresolved_items.is_empty());
 }

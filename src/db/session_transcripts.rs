@@ -6,7 +6,10 @@ use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 
 #[path = "session_transcripts/event.rs"]
 mod event;
-pub use event::{NO_REPLY_RESULT_STATUS, SessionTranscriptEvent, SessionTranscriptEventKind};
+pub use event::{
+    NO_REPLY_RESULT_STATUS, SessionTranscriptEvent, SessionTranscriptEventKind,
+    headless_final_message,
+};
 
 mod channel_clear_boundary;
 pub use channel_clear_boundary::{
@@ -70,6 +73,7 @@ struct PreparedSessionTranscript {
     assistant_message: String,
     events_json: String,
     duration_ms: Option<i64>,
+    input_result_key: Option<String>,
     /// False for a turn kept as evidence only, outside its channel's conversation context.
     channel_context: bool,
 }
@@ -220,7 +224,7 @@ pub(crate) async fn persist_turn_db_with_clear_fence(
     entry: PersistSessionTranscript<'_>,
     fence: Option<ChannelClearFence>,
 ) -> Result<bool> {
-    persist_turn_db_in_context(pg_pool, entry, fence, true).await
+    persist_turn_db_in_context(pg_pool, entry, fence, true, None).await
 }
 
 enum TranscriptWriter {
@@ -234,7 +238,7 @@ pub async fn persist_native_completion_db(
     channel_context: bool,
 ) -> Result<bool> {
     let writer = TranscriptWriter::NativeCompletion;
-    persist_transcript(pg_pool, entry, channel_context, writer).await
+    persist_transcript(pg_pool, entry, channel_context, writer, None).await
 }
 
 /// `channel_context` false stores the turn as completion evidence that its channel's
@@ -244,9 +248,10 @@ pub async fn persist_turn_db_in_context(
     entry: PersistSessionTranscript<'_>,
     fence: Option<ChannelClearFence>,
     channel_context: bool,
+    input_result_key: Option<&str>,
 ) -> Result<bool> {
     let writer = TranscriptWriter::Ordinary(fence);
-    persist_transcript(pg_pool, entry, channel_context, writer).await
+    persist_transcript(pg_pool, entry, channel_context, writer, input_result_key).await
 }
 
 async fn persist_transcript(
@@ -254,6 +259,7 @@ async fn persist_transcript(
     entry: PersistSessionTranscript<'_>,
     channel_context: bool,
     writer: TranscriptWriter,
+    input_result_key: Option<&str>,
 ) -> Result<bool> {
     let Some(pool) = pg_pool else {
         return Err(anyhow!("postgres pool is required to persist transcript"));
@@ -264,6 +270,7 @@ async fn persist_transcript(
         return Ok(false);
     };
     prepared.channel_context = channel_context;
+    prepared.input_result_key = normalized_opt(input_result_key);
 
     // Required proof never falls back to the legacy timestamp/fail-open path.
     if let TranscriptWriter::Ordinary(Some(captured)) = &writer {
@@ -429,8 +436,9 @@ where
             assistant_message,
             events_json,
             duration_ms,
-            channel_context
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CAST($9 AS jsonb), $10, $11)
+            channel_context,
+            input_result_key
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CAST($9 AS jsonb), $10, $11, $12)
          ON CONFLICT (turn_id) DO UPDATE SET
             session_key = EXCLUDED.session_key,
             channel_id = EXCLUDED.channel_id,
@@ -441,7 +449,8 @@ where
             assistant_message = EXCLUDED.assistant_message,
             events_json = EXCLUDED.events_json,
             duration_ms = EXCLUDED.duration_ms,
-            channel_context = session_transcripts.channel_context AND EXCLUDED.channel_context",
+            channel_context = session_transcripts.channel_context AND EXCLUDED.channel_context,
+            input_result_key = EXCLUDED.input_result_key",
     )
     .bind(&entry.turn_id)
     .bind(&entry.session_key)
@@ -454,6 +463,7 @@ where
     .bind(&entry.events_json)
     .bind(entry.duration_ms)
     .bind(entry.channel_context)
+    .bind(&entry.input_result_key)
     .execute(executor)
     .await
     .map_err(|e| anyhow!("persist postgres transcript failed: {e}"))?;
@@ -603,6 +613,7 @@ fn prepare_persist_entry_base(
         assistant_message: assistant_message.to_string(),
         events_json,
         duration_ms: entry.duration_ms,
+        input_result_key: None,
         channel_context: true,
     }))
 }

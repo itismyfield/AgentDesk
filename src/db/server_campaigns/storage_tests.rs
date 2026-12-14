@@ -1127,6 +1127,15 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (233, &["constraint:campaigns_node_plans"]),
+        (
+            234,
+            &[
+                "column:turns.input_result_proof",
+                "column:turns_archive.input_result_proof",
+                "column:session_transcripts.input_result_key",
+                "column:session_transcripts_archive.input_result_key",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {

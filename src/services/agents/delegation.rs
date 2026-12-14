@@ -476,12 +476,13 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         String,
         Option<String>,
         Option<sqlx::types::Json<CallerRoute>>,
+        Option<Value>,
     )> = sqlx::query_as(
         "SELECT t.turn_id, t.channel_id, t.agent_id, t.terminal_outcome, t.terminal_confirmed_at,
                 COALESCE(route.value::JSONB->>'origin_id', o.origin),
                 (SELECT a.action FROM audit_logs a
                   WHERE a.entity_type = $8 AND a.entity_id = o.origin
-                  ORDER BY a.id LIMIT 1), route.value::JSONB
+                  ORDER BY a.id LIMIT 1), route.value::JSONB, t.input_result_proof
                FROM turns t CROSS JOIN LATERAL unnest(t.consumed_origin_ids) AS o(origin)
                LEFT JOIN kv_meta route ON route.key = o.origin AND starts_with(o.origin, $9)
               WHERE t.finished_at >= NOW() - make_interval(hours => $1)
@@ -521,6 +522,7 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         origin_id,
         target,
         route,
+        input_result_proof,
     ) in due
     {
         let origin = route
@@ -540,8 +542,13 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
             channel_id,
             terminal_outcome,
             terminal_confirmed_at,
+            input_result_proof,
         };
-        let answer = final_answer(pool, &receipt).await?;
+        let answer = if receipt.terminal_outcome == "completed" {
+            final_answer(pool, &origin.worker_agent, &origin_id, &receipt).await?
+        } else {
+            None
+        };
         let content = result_card(&origin, &receipt, answer.as_ref().map(|a| a.text.as_str()));
         let target = format!("channel:{}", origin.requester_channel);
         let message = OutboxMessage {

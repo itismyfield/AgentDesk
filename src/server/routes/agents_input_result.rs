@@ -15,6 +15,7 @@ use super::respond::{POOL_UNAVAILABLE, Reply, fail, ok};
 use crate::db::agents::AgentChannelBindings;
 use crate::services::agents::input_result::{
     FinalAnswer, InputResult, MAX_ORIGIN_ID_LEN, OriginChannel, final_answer, lookup,
+    terminal_details,
 };
 use crate::services::provider::ProviderKind;
 
@@ -51,7 +52,7 @@ pub async fn input_result(
     match lookup(pool, &id, origin, &origin_channels(&bindings)).await {
         Ok(Some(result)) => {
             let answer = match &result {
-                InputResult::Terminal(receipt) => final_answer(pool, receipt).await,
+                InputResult::Terminal(receipt) => final_answer(pool, &id, origin, receipt).await,
                 _ => Ok(None),
             };
             match answer {
@@ -127,18 +128,24 @@ fn result_body(
             channel_id,
             execution_id,
         } => (channel_id.to_string(), execution_id, Value::Null),
-        InputResult::Terminal(receipt) => (
-            receipt.channel_id,
-            receipt.turn_id,
-            json!({
-                "outcome": receipt.terminal_outcome,
-                "confirmed_at": receipt.terminal_confirmed_at.to_rfc3339(),
-                // All three null unless the execution completed with a verified final record.
-                "final_answer_text": answer.as_ref().map(|a| a.text.as_str()),
-                "final_answer_boundary": answer.as_ref().map(|a| &a.boundary),
-                "final_answer_source": answer.as_ref().map(|a| a.source),
-            }),
-        ),
+        InputResult::Terminal(receipt) => {
+            let details = terminal_details(&receipt.terminal_outcome, answer.as_ref());
+            (
+                receipt.channel_id,
+                receipt.turn_id,
+                json!({
+                    "outcome": receipt.terminal_outcome,
+                    "confirmed_at": receipt.terminal_confirmed_at.to_rfc3339(),
+                    "status": details.status,
+                    "summary": details.summary,
+                    "artifacts": details.artifacts,
+                    "unresolved_items": details.unresolved_items,
+                    "final_answer_text": answer.as_ref().map(|a| a.text.as_str()),
+                    "final_answer_boundary": answer.as_ref().map(|a| &a.boundary),
+                    "final_answer_source": answer.as_ref().map(|a| a.source),
+                }),
+            )
+        }
     };
     json!({
         "ok": true,

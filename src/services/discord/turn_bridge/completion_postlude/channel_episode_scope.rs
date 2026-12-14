@@ -54,6 +54,13 @@ impl ChannelEpisodeDecision {
         )
     }
 
+    pub(super) const fn permits_result_evidence(self) -> bool {
+        matches!(
+            self.reason,
+            ChannelEpisodeScopeReason::TokenAllocation | ChannelEpisodeScopeReason::MailboxIdle
+        )
+    }
+
     const fn scope_label(self) -> &'static str {
         match self.scope {
             ChannelEpisodeScope::Mine => "mine",

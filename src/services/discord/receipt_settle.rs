@@ -14,7 +14,9 @@ use super::inflight::{
 };
 use super::outbound::completed_turn_ledger;
 use super::turn_finalizer::{FinalizeContext, TerminalEvent};
-use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+use crate::db::turns::{
+    TerminalOutcome, TurnReceipt, record_turn_receipt, record_turn_receipt_with_transcript,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_input::input_key::is_discord_key;
 
@@ -87,7 +89,25 @@ async fn commit_terminal(
         outcome,
         confirmed_at,
     };
-    Some(commit(pool, &receipt).await)
+    let key = input_result_key(state);
+    Some(commit(pool, &receipt, key.as_deref()).await)
+}
+
+pub(in crate::services::discord) fn input_result_key(state: &InflightTurnState) -> Option<String> {
+    if !state.headless_process_start || state.user_msg_id == 0 || state.input_origin_ids.is_empty()
+    {
+        return None;
+    }
+    let nonce = state
+        .turn_nonce
+        .as_deref()
+        .filter(|nonce| !nonce.is_empty())?;
+    let started = DateTime::parse_from_rfc3339(&state.started_at).ok()?;
+    Some(format!(
+        "{nonce}:{}:{}",
+        started.timestamp(),
+        started.timestamp_subsec_nanos()
+    ))
 }
 
 #[cfg(unix)]
@@ -194,13 +214,13 @@ pub(in crate::services::discord) fn delivery_origins(
         .map(move |id| crate::db::turns::discord_delivery_origin(channel_id, id))
 }
 
-async fn commit(pool: &PgPool, receipt: &TurnReceipt<'_>) -> bool {
+async fn commit(pool: &PgPool, receipt: &TurnReceipt<'_>, input_result_key: Option<&str>) -> bool {
     let turn_id = receipt.turn_id;
     for delay in RECORD_RETRY_DELAYS {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        match record_turn_receipt(pool, receipt).await {
+        match record_turn_receipt_with_transcript(pool, receipt, input_result_key).await {
             Ok(()) => return true,
             Err(error) => tracing::warn!(%error, turn_id, "turn receipt not committed"),
         }
@@ -274,7 +294,7 @@ pub(in crate::services::discord) async fn retry_refused(
         outcome: TerminalOutcome::Failed,
         confirmed_at: Utc::now(),
     };
-    commit(pool, &receipt).await;
+    commit(pool, &receipt, None).await;
 }
 
 /// Records the terminal before the caller removes the row. False when the row must stay: the

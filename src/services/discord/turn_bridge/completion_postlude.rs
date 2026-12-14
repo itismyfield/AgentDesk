@@ -509,11 +509,29 @@ pub(super) async fn run_completion_postlude(
             "standby_relay": bridge_output_owner == Some(BridgeOutputOwner::StandbyRelay),
         }),
     );
-    if should_persist_transcript
-        && shared_owned.pg_pool.is_some()
+    let keep_dialogue = should_persist_transcript
         && (!routine_attempt_owns_turn
-            || !should_suppress_headless_delivery_for_cancel(Some(&cancel_token)))
-    {
+            || !should_suppress_headless_delivery_for_cancel(Some(&cancel_token)));
+    let input_result_key = (completion_r2.permits_result_evidence()
+        && (!channel_effects_suppressed || routine_attempt_owns_turn)
+        && !input_runs_again
+        && !preserve_inflight_for_cleanup_retry
+        && matches!(
+            primary_turn_outcome,
+            "completed" | "cancelled" | "transport_error"
+        )
+        && channel_id.get() == inflight_state.channel_id
+        && user_msg_id.is_some_and(|message| message.get() == inflight_state.user_msg_id)
+        && cancel_token.turn_nonce() == inflight_state.turn_nonce.as_deref()
+        && transcript_events.iter().any(|event| {
+            event.kind == SessionTranscriptEventKind::Result
+                && event.status.as_deref() == Some("success")
+                && !event.is_error
+                && !event.content.trim().is_empty()
+        }))
+    .then(|| crate::services::discord::receipt_settle::input_result_key(&inflight_state))
+    .flatten();
+    if shared_owned.pg_pool.is_some() && (keep_dialogue || input_result_key.is_some()) {
         let channel_id_text = channel_id.get().to_string();
         if let Err(e) = crate::db::session_transcripts::persist_turn_db_in_context(
             shared_owned.pg_pool.as_ref(),
@@ -533,9 +551,9 @@ pub(super) async fn run_completion_postlude(
                 turn_started_at_millis:
                     crate::db::session_transcripts::discord_message_started_at_millis(user_msg_id),
             },
-            routine_attempt_owns_turn.then_some(ctx.clear_fence),
-            // A silent isolated routine run keeps its evidence out of the channel's conversation.
-            !inflight_state.routine_presentation.out_of_conversation(),
+            (routine_attempt_owns_turn || input_result_key.is_some()).then_some(ctx.clear_fence),
+            keep_dialogue && !inflight_state.routine_presentation.out_of_conversation(),
+            input_result_key.as_deref(),
         )
         .await
         {

@@ -1,6 +1,6 @@
 //! Policy pinned at a routine start: the wire-only presentation, whose terminal evidence never
 //! replaces the raw body, and whether the run is isolated from its channel's shared session.
-use crate::db::session_transcripts::NO_REPLY_RESULT_STATUS;
+use crate::db::session_transcripts::{NO_REPLY_RESULT_STATUS, headless_final_message};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::provider::ProviderKind;
 use crate::utils::format::is_no_reply_only;
@@ -204,10 +204,15 @@ impl RoutinePresentation {
         if !self.holds_body() && !self.routine {
             return;
         }
-        if self.policy == Policy::FinalResult && !result.trim().is_empty()
-            || self.policy == Policy::FinalMessage && self.final_message.is_none()
+        if self.policy.final_only()
+            && let Some(message) = headless_final_message(
+                self.policy == Policy::FinalResult,
+                result,
+                self.final_message.as_deref(),
+            )
+            && self.final_message.as_deref() != Some(message.trim())
         {
-            self.observe_message(result);
+            self.final_message = Some(message.trim().to_owned());
         }
         let result = match self.final_message.as_deref() {
             Some(message) if self.policy.final_only() => message,

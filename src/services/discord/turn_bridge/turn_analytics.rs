@@ -1,5 +1,7 @@
 use super::*;
-use crate::db::turns::{PersistTurnOwned, TerminalOutcome, TurnReceipt, record_turn_receipt};
+use crate::db::turns::{
+    PersistTurnOwned, TerminalOutcome, TurnReceipt, record_turn_receipt_with_transcript,
+};
 
 #[cfg(test)]
 #[path = "terminal_receipt_tests.rs"]
@@ -54,8 +56,9 @@ pub(super) async fn record_terminal_receipt(
         outcome,
         confirmed_at: chrono::Utc::now(),
     };
+    let key = crate::services::discord::receipt_settle::input_result_key(inflight_state);
     for attempt in 1..=RECEIPT_ATTEMPTS {
-        match record_turn_receipt(pool, &receipt).await {
+        match record_turn_receipt_with_transcript(pool, &receipt, key.as_deref()).await {
             Ok(()) => return true,
             Err(error) if attempt == RECEIPT_ATTEMPTS => {
                 tracing::warn!(%error, turn_id, "turn receipt not committed");

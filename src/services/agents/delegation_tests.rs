@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+use crate::db::turns::{TerminalOutcome, TurnReceipt};
 use serde_json::json;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,7 +36,10 @@ async fn end_turn(pool: &PgPool, turn_id: &str, origins: &[&str], outcome: Termi
         outcome,
         confirmed_at: chrono::Utc::now(),
     };
-    record_turn_receipt(pool, &receipt).await.unwrap();
+    let key = (turn_id == "discord:7340901:1").then_some("delegation-answer-episode");
+    crate::db::turns::record_turn_receipt_with_transcript(pool, &receipt, key)
+        .await
+        .unwrap();
 }
 
 /// Every terminal end of a delegated execution, whichever writer committed it, stages one card in
@@ -81,8 +84,8 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     let caller_origins = metadata_receipt_origins(metadata.as_ref()).collect::<Vec<_>>();
     let events = json!([{"kind": "result", "status": "success", "content": "Final: 42"}]);
     sqlx::query(
-        "INSERT INTO session_transcripts (turn_id, channel_id, provider, events_json)
-         VALUES ('discord:7340901:1', '7340901', 'antigravity', $1)",
+        "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, provider, events_json, input_result_key)
+         VALUES ('discord:7340901:1', '7340901', 'worker-a', 'antigravity', $1, 'delegation-answer-episode')",
     )
     .bind(events)
     .execute(&pool)

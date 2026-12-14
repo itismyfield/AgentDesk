@@ -2430,7 +2430,7 @@
   },
   {
     "category": "agents",
-    "description": "Report which execution consumed an accepted input and how that execution ended (contract input-result-v1). The answer comes only from owner records: the input owner's queue file (consumption=accepted, execution_id null, while the input waits), the running execution's inflight row on any of the agent's bound channels (terminal null), then the committed execution receipt in turns or turns_archive (the receipt wins). consumption=consumed means an execution took the input; with outcome cancelled it does not prove the model read it. outcome is completed, cancelled, failed or empty; an input removed before it ran (/clear, /cancel-queued, force cancel) ends cancelled and one never submittable failed, each with started_at equal to finished_at, and final_answer_text, final_answer_boundary and final_answer_source are null except on a completed execution whose own transcript record (live or archived, same turn_id) holds exactly one non-blank result event from a provider with a verified final record: today agy headless only (source agy_terminal_result, boundary {turn_id, result_event_index}); Claude and Codex stay null until their verified final record lands (#8216). Cancelled, failed and empty ends are always null, never an empty string. Origins are accepted from any source (turn/start origin_id, turn/deliver origin_id with delivery=started). 404 origin_not_found when no owner record names the input (a delivery status alone is never read as one), 404 agent_not_found, 503 input_result_unavailable when an owner record cannot be read. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
+    "description": "Report which execution consumed an accepted input and how it ended (input-result-v1). A waiting input has consumption=accepted and terminal=null; a running execution has consumption=consumed and terminal=null. A committed or pending terminal keeps the outcome completed, cancelled, failed, or empty. Terminal status is success for a completed or empty execution, partial for a completed or failed execution whose verified final answer reports partial status or unresolved items, failed otherwise when unsuccessful, and cancelled for a cancellation. The summary uses the answer's JSON summary when supplied or an excerpt of verified final text; artifacts and unresolved_items are arrays of strings taken only from the verified answer's JSON fields. Missing evidence gives null summary and empty arrays, not a guessed result. A final answer requires an origin named at terminal confirmation, the same committed execution key, provider, agent, physical channel and turn in session_transcripts or its archive, and one nonblank successful final result. The final_answer_source is agy_terminal_result, claude_terminal_result or codex_terminal_message for a verified headless execution. The boundary has turn_id and result_event_index, and assistant_event_index when Codex selects its last assistant message. Final text, boundary and source are all null if no such record exists, including NO_REPLY, an empty result, an unrun cancellation or failure, and historical records that lack execution proof. A cancelled or failed execution can report text only if that same execution already left a verified final result. Consumption does not itself prove the model read the input. Origins come from accepted start or delivery requests. Returns 404 origin_not_found if no owner record names the input, 404 agent_not_found for an unknown agent, and 503 input_result_unavailable when owner records cannot be read. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; otherwise 403 caller_not_allowed.",
     "error_example": {
       "request": {
         "path": {
@@ -2466,6 +2466,7 @@
         "ok": true,
         "origin_id": "p:0/ABCD-1234",
         "terminal": {
+          "artifacts": [],
           "confirmed_at": "2026-10-28T01:02:03+00:00",
           "final_answer_boundary": {
             "result_event_index": 2,
@@ -2473,7 +2474,10 @@
           },
           "final_answer_source": "agy_terminal_result",
           "final_answer_text": "The answer is 42.",
-          "outcome": "completed"
+          "outcome": "completed",
+          "status": "success",
+          "summary": "The answer is 42.",
+          "unresolved_items": []
         },
         "turn_id": "discord:example-id-19d-03:example-id-19d-18"
       },

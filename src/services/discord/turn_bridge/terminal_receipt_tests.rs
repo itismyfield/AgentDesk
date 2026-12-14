@@ -129,6 +129,7 @@ async fn run_with(
         0,
     );
     row.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+    row.headless_process_start = true;
     row.input_origin_ids = vec![ORIGIN.to_string()];
     row.source_message_ids = vec![message, message + FOLLOWER_OFFSET];
     let (channel_id, message_id) = (ChannelId::new(channel), MessageId::new(message));
@@ -151,6 +152,15 @@ async fn run_with(
     bridge.gateway = Arc::new(DirectGateway);
     bridge.user_msg_id = Some(message_id);
     bridge.user_text_owned = "receipt prompt".into();
+    bridge.role_binding = Some(crate::services::discord::settings::RoleBinding {
+        role_id: "receipt-agent".into(),
+        prompt_file: String::new(),
+        provider: Some(ProviderKind::Codex),
+        model: None,
+        reasoning_effort: None,
+        peer_agents_enabled: false,
+        memory: Default::default(),
+    });
     let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
     bridge.completion_tx = Some(completion_tx);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -243,6 +253,10 @@ async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO agents (id, name) VALUES ('receipt-agent', 'Receipt Agent')")
+        .execute(&pool)
+        .await
+        .unwrap();
     for (n, (ending, outcome)) in [
         (Ending::Answer, "completed"),
         (Ending::Empty, "empty"),
@@ -288,6 +302,19 @@ async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
         assert_eq!(
             (found.turn_id.as_str(), found.terminal_outcome.as_str()),
             (execution.as_str(), outcome),
+            "{ending:?}"
+        );
+        let answer = crate::services::agents::input_result::final_answer(
+            &pool,
+            "receipt-agent",
+            ORIGIN,
+            &found,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            answer.as_ref().map(|answer| answer.text.as_str()),
+            matches!(ending, Ending::Answer).then_some("final answer"),
             "{ending:?}"
         );
     }

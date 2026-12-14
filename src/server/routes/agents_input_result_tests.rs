@@ -206,6 +206,7 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     assert_eq!(
         body["terminal"],
         json!({"outcome": "cancelled", "confirmed_at": "2026-10-28T01:02:03+00:00",
+            "status": "cancelled", "summary": null, "artifacts": [], "unresolved_items": [],
             "final_answer_text": null, "final_answer_boundary": null, "final_answer_source": null}),
         "a committed receipt answers even while the row is still on disk"
     );
@@ -345,27 +346,34 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     db.drop().await;
 }
 
-/// The body the agy headless codec reports as its terminal `Done`, from a real stream.
-fn agy_done_body(lines: &[Value]) -> String {
+fn agy_done_body(text: &str) -> String {
     use crate::services::agent_protocol::StreamMessage;
     use crate::services::stream_json_cli::codec::{AgyCodec, StreamJsonCodec};
+    let session = "c0ffee00-0000-4000-8000-000000000001";
     let mut codec = AgyCodec::new();
-    let mut out = Vec::new();
-    for line in lines {
-        out.extend(codec.push_stdout_line(&line.to_string()).unwrap());
+    for line in [
+        json!({"event": "init", "init": {"conversation_id": session}}),
+        json!({"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": text}}),
+        json!({"event": "result", "result": {"status": "SUCCESS", "conversation_id": session}}),
+    ] {
+        drop(codec.push_stdout_line(&line.to_string()).unwrap());
     }
-    out.extend(codec.finish(Some(0), "").unwrap());
-    match out.pop() {
+    match codec.finish(Some(0), "").unwrap().pop() {
         Some(StreamMessage::Done { result, .. }) => result,
         other => panic!("agy stream did not finish: {other:?}"),
     }
 }
 
-/// The transcript the turn bridge commits for one execution: the `Done` body becomes its single
-/// `result` event, next to the streamed assistant text and tool steps.
-async fn persist_transcript(pool: &sqlx::PgPool, turn_id: &str, provider: &str, results: &[&str]) {
+async fn persist_transcript(
+    pool: &sqlx::PgPool,
+    turn_id: &str,
+    provider: &str,
+    key: Option<&str>,
+    results: &[&str],
+) {
     use crate::db::session_transcripts::{
         PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind as Kind,
+        persist_turn_db_in_context,
     };
     let event = |kind, content: &str, status: Option<&str>| SessionTranscriptEvent {
         content: content.to_string(),
@@ -376,6 +384,9 @@ async fn persist_transcript(pool: &sqlx::PgPool, turn_id: &str, provider: &str, 
         event(Kind::Assistant, "progress note", None),
         event(Kind::ToolUse, "ls", None),
     ];
+    if provider == "codex" {
+        events.push(event(Kind::Assistant, "codex final", None));
+    }
     events.extend(
         results
             .iter()
@@ -396,7 +407,7 @@ async fn persist_transcript(pool: &sqlx::PgPool, turn_id: &str, provider: &str, 
         turn_started_at_millis: None,
     };
     assert!(
-        crate::db::session_transcripts::persist_turn_db(Some(pool), entry)
+        persist_turn_db_in_context(Some(pool), entry, None, true, key)
             .await
             .unwrap()
     );
@@ -408,6 +419,7 @@ async fn commit_receipt(
     provider: &str,
     origin: &str,
     outcome: crate::db::turns::TerminalOutcome,
+    key: Option<&str>,
 ) {
     let channel = turn_id.split(':').nth(1).unwrap();
     let ids = vec![origin.to_string()];
@@ -422,7 +434,7 @@ async fn commit_receipt(
         outcome,
         confirmed_at: chrono::Utc::now(),
     };
-    crate::db::turns::record_turn_receipt(pool, &receipt)
+    crate::db::turns::record_turn_receipt_with_transcript(pool, &receipt, key)
         .await
         .unwrap();
 }
@@ -434,19 +446,17 @@ async fn ask_answer(app: &Router, origin: &str) -> Value {
     body
 }
 
-/// A completed agy headless execution reports the exact body its terminal `Done` carried, bound
-/// to that execution's own transcript record; every other end, or no end yet, reports null.
 #[tokio::test(flavor = "current_thread")]
 async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     use crate::db::turns::TerminalOutcome;
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_340_801_u64;
-    // The production agy binding: the primary channel alone, provider antigravity.
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id)
-         VALUES ('answer-agent', 'answer-agent', 'antigravity', $1)",
+         VALUES ('answer-agent', 'answer-agent', 'antigravity', $1),
+                ('sibling-agent', 'sibling-agent', 'antigravity', $1)",
     )
     .bind(channel.to_string())
     .execute(&pool)
@@ -455,143 +465,355 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     let app = router_with(crate::config::Config::default(), Some(pool.clone()));
     let turn = |message: u64| format!("discord:{channel}:{message}");
 
-    let answer = agy_done_body(&[
-        json!({"event": "init", "init": {"conversation_id": "c0ffee00-0000-4000-8000-000000000001"}}),
-        json!({"event": "step_update", "step_update": {"step_type": "agent_response",
-            "text_delta": "The answer is 42."}}),
-        json!({"event": "result", "result": {"status": "SUCCESS",
-            "conversation_id": "c0ffee00-0000-4000-8000-000000000001"}}),
-    ]);
-    assert_eq!(answer, "The answer is 42.");
-
-    // Not ended yet: the transcript may already hold the body, but no terminal is reported.
+    let answer = agy_done_body("The answer is 42.");
+    let first = turn(10);
+    let first_key = "recorded-episode-10";
     write_row("antigravity", channel, &running_row(10, &["G-running"]));
-    persist_transcript(&pool, &turn(10), "antigravity", &[&answer]).await;
+    persist_transcript(&pool, &first, "antigravity", Some(first_key), &[&answer]).await;
     assert_eq!(ask_answer(&app, "G-running").await["terminal"], Value::Null);
-    std::fs::remove_file(crate::config::runtime_root().unwrap().join(format!(
+    std::fs::remove_file(root.path().join(format!(
         "runtime/discord_inflight/antigravity/{channel}.json"
     )))
     .unwrap();
-
     commit_receipt(
         &pool,
-        &turn(10),
+        &first,
         "antigravity",
         "G-running",
         TerminalOutcome::Completed,
+        Some(first_key),
     )
     .await;
     let body = ask_answer(&app, "G-running").await;
-    assert_eq!(body["terminal"]["outcome"], "completed", "{body}");
     assert_eq!(
-        (
-            &body["terminal"]["final_answer_text"],
-            &body["terminal"]["final_answer_boundary"],
-            &body["terminal"]["final_answer_source"],
-        ),
-        (
-            &json!("The answer is 42."),
-            &json!({"turn_id": turn(10), "result_event_index": 2}),
-            &json!("agy_terminal_result"),
-        ),
+        body["terminal"],
+        json!({
+            "outcome": "completed", "confirmed_at": body["terminal"]["confirmed_at"],
+            "status": "success", "summary": "The answer is 42.",
+            "artifacts": [], "unresolved_items": [],
+            "final_answer_text": answer, "final_answer_boundary": {"turn_id": first, "result_event_index": 2},
+            "final_answer_source": "agy_terminal_result"
+        }),
         "{body}"
     );
+    let (status, body) = local_get(
+        &app,
+        "/agents/sibling-agent/input-result?origin_id=G-running",
+    )
+    .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("origin_not_found"))
+    );
 
-    // Cancelled, failed and empty ends report null, never an empty string, even when the
-    // transcript holds a result event.
-    let nulls = json!([null, null, null]);
+    let partial = json!({
+        "status": "partial", "summary": "표는 완료, 검토 대기",
+        "artifacts": ["report.csv"], "unresolved_items": ["검토"]
+    })
+    .to_string();
+    for (message, origin, outcome, status, text) in [
+        (
+            11,
+            "G-partial",
+            TerminalOutcome::Completed,
+            "partial",
+            partial.as_str(),
+        ),
+        (
+            12,
+            "G-failed",
+            TerminalOutcome::Failed,
+            "failed",
+            "The tests failed.",
+        ),
+        (
+            13,
+            "G-cancelled",
+            TerminalOutcome::Cancelled,
+            "cancelled",
+            "I saved the draft.",
+        ),
+    ] {
+        let turn_id = turn(message);
+        let key = format!("recorded-episode-{message}");
+        let answer = agy_done_body(text);
+        persist_transcript(&pool, &turn_id, "antigravity", Some(&key), &[&answer]).await;
+        commit_receipt(&pool, &turn_id, "antigravity", origin, outcome, Some(&key)).await;
+        let body = ask_answer(&app, origin).await;
+        let terminal = &body["terminal"];
+        assert_eq!(terminal["status"], status, "{body}");
+        assert_eq!(terminal["outcome"], outcome.as_str(), "{body}");
+        assert_eq!(terminal["final_answer_text"], answer, "{body}");
+        assert_eq!(
+            terminal["final_answer_source"], "agy_terminal_result",
+            "{body}"
+        );
+        assert_eq!(
+            terminal["final_answer_boundary"],
+            json!({"turn_id": turn_id, "result_event_index": 2})
+        );
+        if status == "partial" {
+            assert_eq!(terminal["summary"], "표는 완료, 검토 대기");
+            assert_eq!(terminal["artifacts"], json!(["report.csv"]));
+            assert_eq!(terminal["unresolved_items"], json!(["검토"]));
+        }
+    }
+
     let answer_fields = |body: &Value| {
-        let t = &body["terminal"];
+        let terminal = &body["terminal"];
         json!([
-            t["final_answer_text"],
-            t["final_answer_boundary"],
-            t["final_answer_source"]
+            terminal["final_answer_text"],
+            terminal["final_answer_boundary"],
+            terminal["final_answer_source"]
         ])
     };
-    for (message, origin, outcome) in [
-        (11, "G-cancelled", TerminalOutcome::Cancelled),
-        (12, "G-failed", TerminalOutcome::Failed),
-        (13, "G-empty", TerminalOutcome::Empty),
+    for (message, origin, outcome, provider, transcript, receipt) in [
+        (
+            20,
+            "G-other-turn",
+            TerminalOutcome::Completed,
+            "antigravity",
+            None,
+            Some("other-turn"),
+        ),
+        (
+            21,
+            "G-two-results",
+            TerminalOutcome::Completed,
+            "antigravity",
+            Some(("antigravity", "two-results", &["one", "two"][..])),
+            Some("two-results"),
+        ),
+        (
+            22,
+            "G-legacy",
+            TerminalOutcome::Completed,
+            "antigravity",
+            Some(("antigravity", "wrong-episode", &["unproved"][..])),
+            None,
+        ),
+        (
+            23,
+            "G-wrong-provider",
+            TerminalOutcome::Completed,
+            "codex",
+            Some(("antigravity", "different-provider", &["other provider"][..])),
+            Some("different-provider"),
+        ),
+        (
+            24,
+            "G-no-reply",
+            TerminalOutcome::Completed,
+            "claude",
+            Some(("claude", "no-reply", &["NO_REPLY NO_REPLY"][..])),
+            Some("no-reply"),
+        ),
+        (
+            25,
+            "G-cancelled-without-result",
+            TerminalOutcome::Cancelled,
+            "antigravity",
+            Some(("antigravity", "cancelled-without-result", &[][..])),
+            Some("cancelled-without-result"),
+        ),
+        (
+            26,
+            "G-failed-before-submission",
+            TerminalOutcome::Failed,
+            "antigravity",
+            None,
+            None,
+        ),
+        (
+            27,
+            "G-empty",
+            TerminalOutcome::Empty,
+            "antigravity",
+            Some((
+                "antigravity",
+                "empty",
+                &["not an answer to the empty execution"][..],
+            )),
+            Some("empty"),
+        ),
     ] {
-        persist_transcript(&pool, &turn(message), "antigravity", &["partial words"]).await;
-        commit_receipt(&pool, &turn(message), "antigravity", origin, outcome).await;
-        let body = ask_answer(&app, origin).await;
-        assert_eq!(body["terminal"]["outcome"], outcome.as_str(), "{body}");
-        assert_eq!(answer_fields(&body), nulls, "{origin}: {body}");
+        let turn_id = turn(message);
+        if let Some((provider, key, results)) = transcript {
+            persist_transcript(&pool, &turn_id, provider, Some(key), results).await;
+        }
+        commit_receipt(&pool, &turn_id, provider, origin, outcome, receipt).await;
+        assert_eq!(
+            answer_fields(&ask_answer(&app, origin).await),
+            json!([null, null, null]),
+            "{origin}"
+        );
     }
 
-    // Only the execution's own record answers; two results are ambiguous, and Claude/Codex
-    // results are not yet a verified final record.
-    persist_transcript(&pool, &turn(20), "antigravity", &["other turn"]).await;
-    commit_receipt(
-        &pool,
-        &turn(21),
-        "antigravity",
-        "G-no-record",
-        TerminalOutcome::Completed,
-    )
-    .await;
-    persist_transcript(&pool, &turn(22), "antigravity", &["first", "second"]).await;
-    commit_receipt(
-        &pool,
-        &turn(22),
-        "antigravity",
-        "G-two-results",
-        TerminalOutcome::Completed,
-    )
-    .await;
-    persist_transcript(&pool, &turn(23), "claude", &["claude final"]).await;
-    commit_receipt(
-        &pool,
-        &turn(23),
-        "claude",
-        "G-claude",
-        TerminalOutcome::Completed,
-    )
-    .await;
-    for origin in ["G-no-record", "G-two-results", "G-claude"] {
-        let body = ask_answer(&app, origin).await;
-        assert_eq!(body["terminal"]["outcome"], "completed", "{body}");
-        assert_eq!(answer_fields(&body), nulls, "{origin}: {body}");
+    for (message, provider, source, text, raw, index) in [
+        (
+            28,
+            "claude",
+            "claude_terminal_result",
+            "claude final",
+            "claude final",
+            2,
+        ),
+        (
+            29,
+            "codex",
+            "codex_terminal_message",
+            "codex final",
+            "progress note\n\ncodex final",
+            3,
+        ),
+    ] {
+        let origin = format!("G-{provider}");
+        let key = format!("recorded-episode-{message}");
+        let turn_id = turn(message);
+        persist_transcript(&pool, &turn_id, provider, Some(&key), &[raw]).await;
+        commit_receipt(
+            &pool,
+            &turn_id,
+            provider,
+            &origin,
+            TerminalOutcome::Completed,
+            Some(&key),
+        )
+        .await;
+        let body = ask_answer(&app, &origin).await;
+        assert_eq!(body["terminal"]["final_answer_text"], text, "{body}");
+        assert_eq!(body["terminal"]["final_answer_source"], source);
+        assert_eq!(
+            body["terminal"]["final_answer_boundary"]["result_event_index"],
+            index
+        );
+        if provider == "codex" {
+            assert_eq!(
+                body["terminal"]["final_answer_boundary"]["assistant_event_index"],
+                2
+            );
+        }
     }
 
-    // Retention moves the transcript; the archived record still answers.
+    let repeat = turn(30);
+    persist_transcript(
+        &pool,
+        &repeat,
+        "antigravity",
+        Some("first-30"),
+        &["original"],
+    )
+    .await;
+    commit_receipt(
+        &pool,
+        &repeat,
+        "antigravity",
+        "G-repeat",
+        TerminalOutcome::Completed,
+        Some("first-30"),
+    )
+    .await;
+    persist_transcript(
+        &pool,
+        &repeat,
+        "antigravity",
+        Some("later-30"),
+        &["new attempt"],
+    )
+    .await;
+    commit_receipt(
+        &pool,
+        &repeat,
+        "antigravity",
+        "G-repeat",
+        TerminalOutcome::Completed,
+        Some("later-30"),
+    )
+    .await;
+    assert_eq!(
+        answer_fields(&ask_answer(&app, "G-repeat").await),
+        json!([null, null, null])
+    );
+
+    for sql in [
+        "UPDATE session_transcripts SET created_at = NOW() - INTERVAL '91 days' WHERE turn_id = $1",
+        "UPDATE turns SET finished_at = NOW() - INTERVAL '91 days' WHERE turn_id = $1",
+    ] {
+        sqlx::query(sql).bind(&first).execute(&pool).await.unwrap();
+    }
+    crate::services::maintenance::jobs::db_retention::db_retention_job(&pool, false)
+        .await
+        .unwrap();
+    for table in ["session_transcripts", "turns"] {
+        let remaining = sqlx::query_scalar::<_, i64>(&format!(
+            "SELECT count(*) FROM {table} WHERE turn_id = $1"
+        ))
+        .bind(&first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0, "{table}");
+    }
     sqlx::query(
-        "INSERT INTO session_transcripts_archive (id, turn_id, channel_id, provider, events_json)
-         SELECT id, turn_id, channel_id, provider, events_json FROM session_transcripts
-          WHERE turn_id = $1",
+        "INSERT INTO session_transcripts_archive (id, turn_id, channel_id, agent_id, provider, events_json, input_result_key)
+         VALUES (9000002, $1, $2, 'sibling-agent', 'antigravity', $3, $4),
+                (9000003, $1, '998', 'answer-agent', 'antigravity', $3, $4)",
     )
-    .bind(turn(10))
+    .bind(&first)
+    .bind(channel.to_string())
+    .bind(json!([{"kind": "result", "status": "success", "content": "wrong owner or channel"}]))
+    .bind(first_key)
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("DELETE FROM session_transcripts WHERE turn_id = $1")
-        .bind(turn(10))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let body = ask_answer(&app, "G-running").await;
+    persist_transcript(
+        &pool,
+        &first,
+        "antigravity",
+        Some("unrelated-live"),
+        &["wrong live attempt"],
+    )
+    .await;
     assert_eq!(
-        body["terminal"]["final_answer_text"], "The answer is 42.",
-        "{body}"
+        ask_answer(&app, "G-running").await["terminal"]["final_answer_text"],
+        "The answer is 42."
     );
-    // A duplicate archived record: the newest one answers. A live record outranks both.
-    let reinsert = |sql: &'static str, id: i64, body: &str| {
-        let pool = pool.clone();
-        let events = json!([{"kind": "result", "status": "success", "content": body}]);
-        let query = sqlx::query(sql).bind(id).bind(turn(10));
-        let query = query.bind(channel.to_string()).bind(events);
-        async move { query.execute(&pool).await.unwrap() }
-    };
-    let archive = "INSERT INTO session_transcripts_archive (id, turn_id, channel_id, provider,
-        events_json) VALUES ($1, $2, $3, 'antigravity', $4)";
-    let live = "INSERT INTO session_transcripts (id, turn_id, channel_id, provider, events_json)
-        VALUES ($1, $2, $3, 'antigravity', $4)";
-    reinsert(archive, 9_000_002, "newer archive").await;
-    let text = |body: Value| body["terminal"]["final_answer_text"].clone();
-    assert_eq!(text(ask_answer(&app, "G-running").await), "newer archive");
-    reinsert(live, 9_000_001, "live record").await;
-    assert_eq!(text(ask_answer(&app, "G-running").await), "live record");
+
+    let replay = turn(31);
+    persist_transcript(
+        &pool,
+        &replay,
+        "antigravity",
+        Some("original-31"),
+        &["only the original"],
+    )
+    .await;
+    commit_receipt(
+        &pool,
+        &replay,
+        "antigravity",
+        "G-original-31",
+        TerminalOutcome::Completed,
+        Some("original-31"),
+    )
+    .await;
+    commit_receipt(
+        &pool,
+        &replay,
+        "antigravity",
+        "G-later-31",
+        TerminalOutcome::Completed,
+        Some("later-31"),
+    )
+    .await;
+    assert_eq!(
+        ask_answer(&app, "G-original-31").await["terminal"]["final_answer_text"],
+        "only the original"
+    );
+    assert_eq!(
+        answer_fields(&ask_answer(&app, "G-later-31").await),
+        json!([null, null, null])
+    );
 
     pool.close().await;
     db.drop().await;

@@ -56,6 +56,29 @@ fn on_disk(provider: &ProviderKind, row: &InflightTurnState) -> Option<InflightT
 }
 
 #[test]
+fn result_evidence_survives_a_mark_but_cannot_cross_same_id_attempts() {
+    let mut state = row(&ProviderKind::Codex, 7_340_919, Some(ORIGIN));
+    state.started_at = "2026-12-14T00:00:00.000000001Z".into();
+    assert_eq!(input_result_key(&state), None);
+    state.headless_process_start = true;
+    let pinned = input_result_key(&state).unwrap();
+    state.terminal_receipt = Some(TerminalReceiptStamp {
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: Utc::now(),
+    });
+    assert_eq!(input_result_key(&state).as_deref(), Some(pinned.as_str()));
+
+    let mut retry = state.clone();
+    retry.started_at = "2026-12-14T00:00:00.000000002Z".into();
+    assert_ne!(input_result_key(&retry).as_deref(), Some(pinned.as_str()));
+    retry.started_at = state.started_at;
+    retry.turn_nonce = Some("retry-owns-same-message".into());
+    assert_ne!(input_result_key(&retry).as_deref(), Some(pinned.as_str()));
+    retry.input_origin_ids.clear();
+    assert_eq!(input_result_key(&retry), None);
+}
+
+#[test]
 fn each_finalize_event_names_the_terminal_of_the_row_it_removes() {
     let fixed = |event: &TerminalEvent, ctx: FinalizeContext| {
         let clear = FinalizerClear::new(event, ctx);
