@@ -18,27 +18,12 @@ unset AGENTDESK_CONFIG
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-DEPLOY_SH="${DEPLOY_SH_OVERRIDE:-$REPO_ROOT/scripts/deploy-release.sh}"
 SCRIPT_DIR="$REPO_ROOT/scripts"
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-smoke-standby-test.XXXXXX")
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
-extract_function() {
-    local function_name="$1"
-    awk -v start="^${function_name}[(][)] [{]$" '
-        $0 ~ start { printing = 1 }
-        printing { print }
-        printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
-}
-
-# Exercise the production functions without executing the deploy script.
-eval "$(extract_function _release_config_path)"
-eval "$(extract_function _post_deploy_smoke_note)"
-eval "$(extract_function _post_deploy_smoke_fail)"
-eval "$(extract_function _post_deploy_smoke_resolve_cluster_standby)"
-eval "$(extract_function _post_deploy_smoke_wait_for_startup_recovery)"
-eval "$(extract_function _post_deploy_smoke_check_relay_round_trip)"
+. "${SMOKE_SH_OVERRIDE:-$REPO_ROOT/scripts/e2e/post_deploy_smoke.sh}"
+_release_config_path() { printf '%s\n' "$ADK_REL/config/agentdesk.yaml"; }
 
 POST_DEPLOY_SMOKE_EVIDENCE="$TMP_ROOT/evidence.log"
 : > "$POST_DEPLOY_SMOKE_EVIDENCE"

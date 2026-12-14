@@ -39,7 +39,7 @@ for fn in _rollback_release_binary _signal_release_lock_pid _wait_release_stoppe
 done
 main_stop="$(awk '
     /^echo "▸ Stopping release[.][.][.]"$/ { printing = 1 }
-    printing && /^_post_deploy_smoke_log_identity_and_size[(][)] [{]$/ { exit }
+    printing && /^(post_deploy_smoke_snapshot_log|_post_deploy_smoke_log_identity_and_size[(][)] [{])$/ { exit }
     printing { print }
 ' "$DEPLOY_SH")"
 if [ -z "$main_stop" ] || ! bash -n <<<"$main_stop"; then

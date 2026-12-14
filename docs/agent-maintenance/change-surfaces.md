@@ -2434,6 +2434,9 @@ reintroducing bespoke clamp expressions.
 - Newly crossing `1000` production lines produces a warning with file and raw
   delta. Owner, keep reason, deadline and decomposition issue remain advisory;
   no registration or split is required to pass CI.
+- For tracked Shell and Python files under `scripts/`, the giant-script guard
+  enforces the raw line caps in `scripts/giant_file_registry.toml`. A script
+  at 1,000 lines or more needs a cap, and growth past that cap fails CI.
 
 
 

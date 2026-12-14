@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The eval'd production functions read the globals each case assigns.
+# The sourced smoke functions read the globals each case assigns.
 # shellcheck disable=SC2034
 # Post-deploy smoke wiring for the E-50/E-51 `!clear` + continuous-turn runs.
 # The production functions run against a fake driver and fake dcserver log; the
@@ -9,29 +9,15 @@ unset AGENTDESK_CONFIG
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-DEPLOY_SH="${DEPLOY_SH_OVERRIDE:-$REPO_ROOT/scripts/deploy-release.sh}"
+SMOKE_SH="${SMOKE_SH_OVERRIDE:-$REPO_ROOT/scripts/e2e/post_deploy_smoke.sh}"
 SCRIPT_DIR="$REPO_ROOT/scripts"
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-smoke-turns-test.XXXXXX")
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
-extract_function() {
-    awk -v start="^${1}[(][)] [{]$" '
-        $0 ~ start { printing = 1 }
-        printing { print }
-        printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
-}
-for fn in _release_config_path _post_deploy_smoke_note _post_deploy_smoke_fail \
-    _post_deploy_smoke_log_identity_and_size _post_deploy_smoke_log_head_fingerprint \
-    _post_deploy_smoke_check_relay_round_trip _post_deploy_smoke_check_durable_record \
-    _post_deploy_smoke_run_turn_scenario \
-    _post_deploy_smoke_check_turn_scenarios _report_post_deploy_smoke_failure; do
-    body=$(extract_function "$fn")
-    [ -n "$body" ] || { echo "FAIL: $fn missing from $DEPLOY_SH" >&2; exit 1; }
-    eval "$body"
-done
+. "$SMOKE_SH"
+_release_config_path() { printf '%s\n' "$ADK_REL/config/agentdesk.yaml"; }
 
-DISPOSITION=$(sed -n '/^# >>> BEGIN smoke-disposition region/,/^# <<< END smoke-disposition region/p' "$DEPLOY_SH")
+DISPOSITION=$(sed -n '/^# >>> BEGIN smoke-disposition region/,/^# <<< END smoke-disposition region/p' "$SMOKE_SH")
 
 FIXTURES="$REPO_ROOT/tests/e2e/tui_relay/fixtures/turn_smoke"
 FAKE_DRIVER="$TMP_ROOT/fake_driver.py"
@@ -121,7 +107,7 @@ run_case() {
         POST_DEPLOY_SMOKE_RELAY_CELL=claude-tui; POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID="$relay_channel"
         POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-tui
         POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
-        POST_DEPLOY_SMOKE_FAILURES=(); POST_DEPLOY_SMOKE_KNOWN_GAPS=(); POST_DEPLOY_SMOKE_UNEXPECTED_PASSES=()
+        POST_DEPLOY_SMOKE_FAILURES=()
         POST_DEPLOY_SMOKE_TURN_COVERAGE='not run'
         POST_DEPLOY_SMOKE_CREATE_ISSUE=off
         POST_DEPLOY_SMOKE_WEDGE_COVERAGE=clean; POST_DEPLOY_SMOKE_DURABLE_COVERAGE=evaluated
@@ -137,6 +123,7 @@ run_case() {
                         echo gateway-ready >> "$root/calls"
                         echo "gateway-ready fixture rc=${FAKE_GATEWAY_RC:-0}"; return "${FAKE_GATEWAY_RC:-0}"
                     fi
+                    if [ "${2:-}" = quota ] && [ -z "${FAKE_REL_PORT:-}" ]; then return 1; fi
                     if [ "${2:-}" = preflight ]; then
                         [ "$preflight_rc" -eq 0 ] && { echo idle; return 0; }
                         echo "busy: mailbox fixture active_turn"; return 1

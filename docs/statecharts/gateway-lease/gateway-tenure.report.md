@@ -67,7 +67,7 @@ The shortest `NoHandledRequeue` counterexample starts with the preferred node's 
 | the standby node queues an input from channel history | `recovery_flush.rs:43`, `spawns.rs:526`, `mailbox_ops.rs:286` -> `catch_up.rs:481`; only N's queue and ledger are read (`classification.rs:109-161`, `phase2_sweep.rs:128-149`) |
 | the standby node starts a queued input | `recovery_flush.rs:95` / owner drive -> `intake_dispatch/queued.rs:317`; the only cross-node guard is `:325-331` |
 | the standby node hands the gateway back and restarts | `gateway_lease.rs:787-818` -> `self_fence_gateway` `:627`, drain `:664`, log `:675` |
-| N settles while P restarts (R3Handback) | r3 rule `offline -> settled`; offline = heartbeat older than `lease_ttl_secs` 30 s (`node_registry.rs:739-742`); the deploy has no bound on that gap (`deploy-release.sh:3580-3586`, `:3676-3716`, `:3901-3916`) |
+| N settles while P restarts (R3Handback) | r3 rule `offline -> settled`; offline = heartbeat older than `lease_ttl_secs` 30 s (`node_registry.rs:739-742`); the deploy has no bound on that gap (`scripts/deploy-release.sh` 및 `scripts/e2e/post_deploy_smoke.sh`) |
 | a runtime without a lease takes its catch-up retry (R3) | gate starts Lost with no epoch (`tui_o/ownership.rs:8-30`) and only `gateway_lease.rs:752-753` arms it; r3 read None as lost |
 | the one-time cleanup archives a queue file (R3) | items alone make a V2 file an owed recovery (`queued_head/compat.rs:28-48`, `queued_recovery.rs:88-99`, `:123-155`) |
 | the main node's provider refuses to start (R1Refused) | `native_input.rs:120-124`: P stays online and never publishes the waiter |

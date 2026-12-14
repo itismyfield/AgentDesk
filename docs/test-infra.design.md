@@ -232,12 +232,12 @@ retired 3개는 제외한다(`tests/e2e/tui_relay/scenarios/README.md:11`,
 `src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs:30`).
 현재 census는 인벤토리와 fixture 시험이며, live 전체 실행의 증거가 아니다.
 운영 스모크의 실효 기본 TUI subset은 E-50/E-51이나, 코드에는 조건부 E-1/E-35도 있다.
-Herdr에서 E-1/E-35는 not-applicable이다(`scripts/deploy-release.sh:4514`, `:4546`, `:4668`).
+Herdr에서 E-1/E-35는 not-applicable이다(`scripts/e2e/post_deploy_smoke.sh`의 relay round-trip·durable record 검사).
 
 | 시점·주기 초안 | 인스턴스·대상 | 제한·판정 |
 | --- | --- | --- |
 | 머지 전 권고 증거 수집 | 시험 호스트가 candidate ref의 worktree를 빌드. 변경 feature claim 및 네 회귀의 관련 host/provider 조합 | 관련 실물1회와 증거 첨부를 권고. **새 머지 차단 게이트는 기본 off**이며 도입은 §5 사용자 결정. E1 자체 수용의 live 증거 요구와 구분 |
-| 배포 직후 | 기존 운영 E-50/E-51 유지; 지원되는 경우 기존 E-1/E-35 | 현재 추가 시간 예산 300초(`deploy-release.sh:3959`) 유지. 운영 봇·채널의 설정을 이 작업에서 확대하지 않음 |
+| 배포 직후 | 기존 운영 E-50/E-51 유지; 지원되는 경우 기존 E-1/E-35 | 현재 추가 시간 예산 300초(`scripts/e2e/post_deploy_smoke.sh`의 스모크 제한 설정) 유지. 운영 봇·채널의 설정을 이 작업에서 확대하지 않음 |
 | 새 main/배포 SHA 뒤 | 같은 SHA의 테스트 인스턴스, 회귀 핵심 묶음(반응·busy 주입·fresh thread·thread host/output) | 운영 스모크와 별개. stale candidate 결과를 현재 배포의 PASS로 재사용하지 않음 |
 | 6시간마다(실측 후 활성) | 테스트 인스턴스의 live 시나리오 회전 조각; E-1/2/3/5/15/16/20/22/23/50/51/52/54/60/62/64 및 신규 회귀 | 각 시나리오의 실제 지원 cell/host만 선택. 한 번에 20분·8 provider 턴 상한 초안 |
 | 야간 1개 예약 창 | 테스트 인스턴스에서 E-8/9/12/14/17/18/19/30/31/61/63 같은 restart/cancel/복원 조각, 긴 E-36 별도 조각 | dcserver restart override는 시험 receipt PID만. 운영 restart wrapper 금지. 매일 전 matrix를 돈다는 약속은 하지 않음 |
@@ -323,12 +323,12 @@ dry-run/fixture/unsupported/NA/skip/누락은 coverage 0이며, 필요한 칸에
 job가 죽거나 timeout이면 supervisor가 summary 부재를 실패로 만든다. 네트워크/Discord 장애는 outbox를 보존하고 제한 재시도하며,
 중앙 감시 소비자가 heartbeat 만료·미전달 outbox를 읽는다. 이 소비자 배선까지가 상시화 완료 조건이다.
 캠페인/브리핑 점검은 summary와 coverage JSON을 읽고 실패/최근성/빈 칸을 표시한다. runner가 DAG·이슈를 자동 수정하지 않는다.
-기존 운영 스모크는 `scripts/deploy-release.sh:4778`의 실패 보고와 `:506`의 알림을 유지한다.
+기존 운영 스모크는 `scripts/e2e/post_deploy_smoke.sh`의 실패 보고와 `scripts/deploy-release.sh`의 `_notify_channel` 알림을 유지한다.
 이 경로는 release API를 쓰므로 독립 시험 runner의 전송 경로로 복사하지 않는다.
 
 기능 단언 FAIL은 즉시 회귀 알림; provider auth/rate-limit·host 과부하·Discord 장애·임대 경합은 환경/평가 불가로 분류한다.
 환경 실패만 여유 예산 안에서 1회 재시도하고 원 실패를 보존한다. 재시도로 회귀 FAIL을 지우거나 PASS로 덮지 않는다.
-운영 배포의 현재 healthy 후 fail-open(`scripts/deploy-release.sh:4696–4700`)은 유지한다.
+운영 배포의 현재 healthy 후 fail-open(`scripts/e2e/post_deploy_smoke.sh`의 `_run_post_deploy_smoke_stage`)은 유지한다.
 **다음 배포 자동 차단은 별도 사용자 결정 전까지 도입하지 않고 알림부터** 시작한다.
 
 비용 수치는 아직 실측하지 않았다. 초안은 global 활성 턴 1, 주기 job 20분/8턴,
