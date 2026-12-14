@@ -2026,6 +2026,7 @@ adk-engine services::campaign_execution::review_wait::tests::m5_delta_requires_t
 adk-engine services::campaign_execution::review_wait::tests::m5_p1_blocks_and_timeout_at_the_deadline_closes_the_review | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::review_wait::tests::m5_review_and_scope_are_separate_and_p2_does_not_spawn_repair | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::review_wait::tests::m5_scope_requires_current_head_and_real_execution | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-engine services::campaign_execution::review_wait::tests::m5_webgpt_pro_reuses_its_receipt_and_stores_scope_evidence_pg | removed | #9342: Retired provider transport and reservation fixture; provider-neutral receipt and scope checks remain covered.
 adk-engine services::campaign_execution::runtime_profile::tests::m4_runtime_rejects_astra_fallback_and_account_observations | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::runtime_profile::tests::m4_runtime_requires_fresh_observations_from_the_current_boot | removed | [platform=macos] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::runtime_profile::tests::m4_runtime_requires_fresh_observations_from_the_current_boot | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
