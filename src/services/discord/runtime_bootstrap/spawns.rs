@@ -666,23 +666,6 @@ pub(super) fn run_bot_spawn_stale_session_gc(
     });
 }
 
-#[cfg(unix)]
-pub(super) fn run_bot_spawn_dead_tmux_reaper(
-    shared_clone: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
-    let shared_for_reaper = shared_clone.clone();
-    let name = format!("{}:discord_dead_tmux_reaper", provider.as_str());
-    crate::services::resident_loops::spawn_resident(name, async move {
-        // Initial delay: let startup recovery finish first
-        tokio::time::sleep(tokio::time::Duration::from_secs(90)).await;
-        loop {
-            reap_dead_tmux_sessions(&shared_for_reaper).await;
-            tokio::time::sleep(DEAD_SESSION_REAP_INTERVAL).await;
-        }
-    });
-}
-
 fn queue_exit_clear_retry_interval_from(raw: Option<&str>) -> Option<std::time::Duration> {
     match raw
         .and_then(|value| value.parse::<u64>().ok())

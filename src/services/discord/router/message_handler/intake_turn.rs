@@ -689,7 +689,7 @@ pub(super) async fn handle_text_message(
         cancel_token.native_stop.receipt_sink().arm_first_key();
         let claim_stage = crate::logging::intake_stage::Span::start(user_msg_id.get(), "claim");
         let started = intake_runtime_transition
-            .complete_mailbox_claim(try_start_turn_with_stale_busy_heal(
+            .complete_mailbox_claim(try_start_intake_turn(
                 shared,
                 channel_id,
                 cancel_token.clone(),
@@ -698,7 +698,6 @@ pub(super) async fn handle_text_message(
                 intake_claim_context(
                     adk_session_key.as_deref(),
                     &provider,
-                    tmux_session_name.as_deref(),
                     &mut current_path,
                     &mut session_id,
                     &mut memento_context_loaded,
