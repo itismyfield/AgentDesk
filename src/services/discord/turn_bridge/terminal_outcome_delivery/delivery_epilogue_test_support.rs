@@ -150,7 +150,6 @@ impl Future for Yields {
 }
 
 pub struct DriverGateway {
-    #[cfg(unix)]
     pub chain_locally: bool,
     pub direct: bool,
     pub marker: Arc<AtomicBool>,
@@ -202,7 +201,6 @@ impl TurnGateway for DriverGateway {
         let yields = self.yields_per_call;
         let completed = Arc::clone(&self.completed_publications);
         let bodies = self.published_bodies.clone();
-        #[cfg(unix)]
         let body = _content.to_owned();
         let failed = matches!(
             self.replace,
@@ -386,7 +384,6 @@ pub const DRIVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 
 /// Owns everything the driven future borrows for the length of a run.
 pub struct TerminalDeliveryDriver {
-    #[cfg(unix)]
     pub shared: Arc<SharedData>,
     pub gateway: Arc<dyn TurnGateway>,
     pub marker: Arc<AtomicBool>,
@@ -497,9 +494,7 @@ impl TerminalDeliveryDriver {
         let body_check = Arc::new(std::sync::OnceLock::new());
         let queued_dispatches = Arc::new(Mutex::new(None));
         let notice_nonces = Arc::new(Mutex::new(Vec::new()));
-        #[cfg(unix)]
         let gateway: Arc<dyn TurnGateway> = Arc::new(DriverGateway {
-            #[cfg(unix)]
             chain_locally: true,
             direct: true,
             marker: Arc::clone(&marker),
@@ -514,7 +509,6 @@ impl TerminalDeliveryDriver {
         });
 
         Self {
-            #[cfg(unix)]
             shared,
             gateway,
             marker,
