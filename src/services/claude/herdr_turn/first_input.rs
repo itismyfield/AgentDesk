@@ -703,21 +703,28 @@ pub(crate) fn held_input_screen(
             let _ = hold_resolve::clear_leftover(epoch, &ports);
         },
     );
-    let restart = (!clearing).then(|| {
-        crate::services::claude_tui::readiness::observe_restored(session, Some(watched_path))
-            .map(|proof| proof.restart())
-    });
-    let ready = match restart {
-        None => crate::services::claude_tui::readiness::clear_wakeable(session, epoch, clear_path),
-        Some(proof) => proof.is_some(),
+    use crate::services::claude_tui::readiness;
+    let verify_composer = if clearing {
+        if !readiness::clear_wakeable(session, epoch, clear_path) {
+            return Screen::Unknown;
+        }
+        false
+    } else {
+        let Some(proof) = readiness::observe_herdr_input(session, watched_path) else {
+            return Screen::Unknown;
+        };
+        proof.needs_verified_composer()
     };
     // The screen is read only once the transcript proves the session ready.
-    if !ready {
-        return Screen::Unknown;
-    }
-    let capture = pane.capture_ansi(-80);
-    if super::composer::screen_refusal(session, watched_path, clear_path, capture.as_deref())
-        .is_none()
+    let capture = super::composer::read_input_screen(pane);
+    if super::composer::screen_refusal(
+        session,
+        watched_path,
+        clear_path,
+        capture.as_deref(),
+        verify_composer,
+    )
+    .is_none()
     {
         Screen::Ready
     } else {

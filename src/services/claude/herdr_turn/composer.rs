@@ -8,6 +8,7 @@ use crate::services::claude_tui::input::{
 use crate::services::claude_tui::readiness::{self, Expiry};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HerdrTarget;
+use crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal as interactive_modal;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
@@ -82,7 +83,7 @@ fn observation(capture: Option<&str>) -> ControlFlow<bool> {
         );
     let owner = composer_owner(pane);
     if matches!(owner, ComposerOwner::Person | ComposerOwner::AgentDesk)
-        || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(&plain)
+        || interactive_modal(&plain)
     {
         return ControlFlow::Break(false);
     }
@@ -123,7 +124,7 @@ pub fn run_ready(
     when_idle(
         session,
         path,
-        || target.capture_ansi(-80),
+        || read_input_screen(target),
         cancel,
         || run_herdr(target, plan, cancel),
     )
@@ -141,15 +142,15 @@ pub(crate) fn when_idle(
     let mut watched = readiness::watched(session, Some(path)).settling_lost_source();
     let mut budget = composer_ready_wait();
     // A budget that ends on a transcript that only moved runs the same wait in short windows.
-    // The one screen read follows a proof and precedes its reservation, rechecked before any key.
-    let (reservation, pane) = loop {
+    let (reservation, pane, verify_composer) = loop {
         match wait_for(cancel, budget, || {
-            let Some(proof) = readiness::observe_restored(session, Some(path)) else {
+            let Some(proof) = readiness::observe_herdr_input(session, path) else {
                 return ControlFlow::Continue(());
             };
             let pane = capture();
+            let verify_composer = proof.needs_verified_composer();
             match readiness::reserve(proof) {
-                Some(reservation) => ControlFlow::Break((reservation, pane)),
+                Some(reservation) => ControlFlow::Break((reservation, pane, verify_composer)),
                 None => ControlFlow::Continue(()),
             }
         }) {
@@ -175,8 +176,8 @@ pub(crate) fn when_idle(
         }
     };
     // A box-less or broken screen after a settled stop passes; a read draft still holds.
-    if pane.is_some()
-        && let Some(refusal) = screen_refusal(session, path, path, pane.as_deref())
+    if (pane.is_some() || verify_composer)
+        && let Some(refusal) = screen_refusal(session, path, path, pane.as_deref(), verify_composer)
     {
         reservation.not_sent();
         if let InputRefusal::Waits(cause) = refusal {
@@ -198,25 +199,40 @@ pub(crate) fn when_idle(
     result
 }
 
+pub(super) fn read_input_screen(target: &HerdrTarget) -> Option<String> {
+    let recent = target.capture_ansi(-80)?;
+    if interactive_modal(&recent)
+        && !dialog_open(&recent)
+        && readiness::empty_draft(&recent)
+        && let Some(visible) = target.capture_ansi(0)
+        && readiness::idle::verified_composer(&visible)
+    {
+        return Some(visible);
+    }
+    Some(recent)
+}
+
 /// A dialog or an interactive modal covers the composer; no key goes under it.
 pub(super) fn screen_refusal(
     session: &str,
     watched_path: &std::path::Path,
     clear_path: &std::path::Path,
     pane: Option<&str>,
+    verify_composer: bool,
 ) -> Option<InputRefusal> {
     let modal = pane.is_some_and(|pane| {
         crate::services::claude_tui::dialog::session_dialog_kind(session, watched_path, pane)
             .is_some()
-            || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
-                pane,
-            )
+            || interactive_modal(pane)
     });
-    if unread_after_settled_stop(clear_path, pane) {
+    if !verify_composer && unread_after_settled_stop(clear_path, pane) {
         return None;
     }
     if modal {
         return Some(InputRefusal::Waits(readiness::WaitCause::Modal));
+    }
+    if verify_composer && !pane.is_some_and(readiness::idle::verified_composer) {
+        return Some(InputRefusal::Unknown);
     }
     matches!(
         composer_owner(pane?),

@@ -92,10 +92,10 @@ impl Context {
         else {
             return false;
         };
-        let path = Some(std::path::Path::new(&binding.output_path));
-        let Some(proof) = readiness::observe(&self.logical, path)
-            .or_else(|| readiness::observe_restored_reply(&self.logical, path))
-        else {
+        let path = std::path::Path::new(&binding.output_path);
+        let Some(proof) = readiness::observe_herdr_admission(&self.logical, path, || {
+            self.restored_composer_ready(path)
+        }) else {
             return false;
         };
         let Some(reservation) = readiness::reserve(proof) else {
@@ -111,6 +111,19 @@ impl Context {
             );
         reservation.not_sent();
         valid
+    }
+
+    fn restored_composer_ready(&self, path: &std::path::Path) -> bool {
+        let Some(source) = self.bound_source().filter(|source| source.id.path == path) else {
+            return false;
+        };
+        self.target
+            .capture_ansi(0)
+            .as_deref()
+            .is_some_and(crate::services::claude_tui::readiness::idle::verified_composer)
+            && self
+                .bound_source()
+                .is_some_and(|current| current.id == source.id && current.offset == source.offset)
     }
 
     pub(in crate::services::claude_tui::host_input::busy) fn cleared(&self) -> bool {

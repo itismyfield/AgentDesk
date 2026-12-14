@@ -40,8 +40,15 @@ impl Stamp {
 pub(super) enum End {
     None,
     Hard,
+    Measured,
+    PermissionTail,
     Summary,
     Reply,
+}
+impl End {
+    pub(super) fn hard(self) -> bool {
+        matches!(self, Self::Hard | Self::Measured)
+    }
 }
 #[derive(Clone)]
 pub(super) struct Tail {
@@ -170,9 +177,9 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         }
         let ended = tail.end != End::None;
         let completed_reply = claude_completed_reply(&record);
+        let confirmed = claude_confirmed_terminal(&record);
         tail.completed_reply = completed_reply
-            || (tail.completed_reply
-                && (claude_idle_metadata(&record) || claude_confirmed_terminal(&record)));
+            || (tail.completed_reply && (claude_idle_metadata(&record) || confirmed));
         match record["type"].as_str()? {
             "result" => {
                 tail.end = End::Hard;
@@ -181,7 +188,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             }
             "system" => match record["subtype"].as_str() {
                 Some("turn_duration") => {
-                    tail.end = End::Hard;
+                    tail.end = if confirmed { End::Measured } else { End::Hard };
                     tail.terminal = offset;
                     tail.empty = false;
                 }
@@ -238,14 +245,15 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                     tail.assistant = text;
                 }
             }
-            // Claude writes it right after `mode` in its session-state block; only a resume start
-            // reads that as a turn starting. Alone it is unread and ends what came before.
             "permission-mode" => {
-                let completed =
-                    tail.end == End::Reply || (tail.end == End::Hard && tail.completed_reply);
+                let completed = tail.end == End::Reply || (tail.end.hard() && tail.completed_reply);
                 if !after_mode && !completed {
-                    tail.end = End::None;
-                    tail.terminal = 0;
+                    if matches!(tail.end, End::Measured | End::PermissionTail) {
+                        tail.end = End::PermissionTail;
+                    } else {
+                        tail.end = End::None;
+                        tail.terminal = 0;
+                    }
                 }
                 tail.empty = false;
                 tail.barrier = offset;

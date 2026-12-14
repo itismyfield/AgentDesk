@@ -802,15 +802,36 @@ Sonnet 5.5's safeguards flagged this session.
 ❯ 1. Switch to Sonnet 4.6
   2. Edit prompt and retry with Sonnet 5.5";
     let permission = "Bash command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
+    let idle = pane("✻ Baked for 2s", "");
+    let approval_history = format!("{permission}\n{idle}");
     let cases = [
-        ("paused", paused.to_owned(), Some(DialogKind::SessionPaused)),
+        (
+            "paused",
+            paused.to_owned(),
+            None,
+            Some(DialogKind::SessionPaused),
+        ),
         (
             "permission",
             permission.to_owned(),
+            None,
             Some(DialogKind::Numbered),
         ),
-        ("idle", pane("✻ Baked for 2s", ""), None),
-        ("dismissed in scrollback", pane(paused, ""), None),
+        (
+            "permission in scrollback",
+            approval_history.clone(),
+            Some(idle.as_str()),
+            None,
+        ),
+        (
+            "permission still visible",
+            approval_history.clone(),
+            Some(permission),
+            Some(DialogKind::Numbered),
+        ),
+        ("unread viewport", approval_history, Some(""), None),
+        ("idle", idle.clone(), None, None),
+        ("dismissed in scrollback", pane(paused, ""), None, None),
         (
             "chat",
             pane(
@@ -818,12 +839,13 @@ Sonnet 5.5's safeguards flagged this session.
                 "",
             ),
             None,
+            None,
         ),
     ];
 
     readiness::initialize();
     let old = chrono::Utc::now() - chrono::Duration::hours(6);
-    for (name, screen, kind) in cases {
+    for (name, screen, visible, kind) in cases {
         let root = crate::config::TestRuntimeRootGuard::new();
         let _admission = crate::services::herdr_admission::force_for_test(
             crate::services::herdr_admission::Admission::new(
@@ -838,10 +860,11 @@ Sonnet 5.5's safeguards flagged this session.
         let projects = root.path().join("projects");
         let path = projects.join("workspace").join(format!("{native}.jsonl"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, format!("{}\n{}\n{}\n",
+        std::fs::write(&path, format!("{}\n{}\n{}\n{}\n",
             json!({"type":"user", "sessionId":native, "timestamp":old, "message":{"role":"user", "content":"Earlier input"}}),
             json!({"type":"assistant", "sessionId":native, "timestamp":old, "message":{"role":"assistant", "content":[{"type":"text", "text":"Earlier answer"}]}}),
-            json!({"type":"system", "subtype":"turn_duration", "sessionId":native, "timestamp":old}),
+            json!({"type":"system", "subtype":"turn_duration", "durationMs":2000, "sessionId":native, "timestamp":old}),
+            json!({"type":"permission-mode", "permissionMode":"default", "sessionId":native}),
         )).unwrap();
         let context: binding_context::BindingContext = serde_json::from_value(json!({
             "schema":1,"provider":"claude","created_at":old,"execution_nonce":NONCE,
@@ -868,7 +891,8 @@ Sonnet 5.5's safeguards flagged this session.
         );
         let (_, target) = bound_target(&rig, &logical);
         assert!(
-            readiness::observe_restored(&logical, Some(&path)).is_some(),
+            readiness::observe_herdr_input(&logical, &path)
+                .is_some_and(|proof| proof.needs_verified_composer()),
             "{name}"
         );
         let read = |source, text: &str| {
@@ -876,8 +900,30 @@ Sonnet 5.5's safeguards flagged this session.
                 "pane_id":PANE, "source":source, "text":text, "revision":1, "truncated":false
             }})
         };
-        let reply = |source| read(source, &screen);
-        rig.answer("pane.read", reply("recent_unwrapped"));
+        if name == "permission in scrollback" {
+            use crate::services::claude_tui::host_input::busy::{BusyState, observe_herdr};
+            crate::services::claude_tui::activity::bind_source_for_tests(&logical);
+            rig.show_panes(&[PANE]);
+            for (viewport, ready) in [(permission, false), ("", false), (idle.as_str(), true)] {
+                rig.answer("pane.read", read("visible", viewport));
+                let observed = observe_herdr(
+                    (1, &logical, NONCE),
+                    (target.clone(), "fixture".into(), json!({})),
+                    |_| true,
+                );
+                assert_eq!(observed.state() == BusyState::Idle, ready, "{viewport:?}");
+                assert!(rig.sends().is_empty());
+            }
+        }
+        let set_composer_read = || {
+            let recent = read("recent_unwrapped", &screen);
+            if let Some(visible) = visible {
+                rig.answer_sequence("pane.read", [recent, read("visible", visible)]);
+            } else {
+                rig.answer("pane.read", recent);
+            }
+        };
+        set_composer_read();
         let captures = || {
             std::fs::read_dir(root.path().join("captures").join("session-paused"))
                 .map(|dir| {
@@ -895,6 +941,7 @@ Sonnet 5.5's safeguards flagged this session.
             Vec::new()
         };
         assert_eq!(captures(), kept, "{name}: kept screen");
+        set_composer_read();
         let result = run_ready(
             &logical,
             &path,
@@ -905,24 +952,30 @@ Sonnet 5.5's safeguards flagged this session.
             ],
             None,
         );
-        let (expected_keys, expected_result, expected_recheck) = if kind.is_some() {
-            (
-                0,
-                InputRun::Refused(InputRefusal::Waits(WaitCause::Modal)),
-                Screen::Unknown,
-            )
-        } else {
-            (2, InputRun::Applied, Screen::Ready)
-        };
+        let (expected_keys, expected_result, expected_recheck) =
+            if kind.is_some() || visible == Some("") {
+                (
+                    0,
+                    InputRun::Refused(InputRefusal::Waits(WaitCause::Modal)),
+                    Screen::Unknown,
+                )
+            } else {
+                (2, InputRun::Applied, Screen::Ready)
+            };
+        let sends = rig.sends();
         assert_eq!(
-            rig.sends().len(),
+            sends.len(),
             expected_keys,
             "{name}: first keys ({result:?})"
         );
+        if expected_keys == 2 {
+            assert_eq!(sends[0]["text"], "queued input", "{name}");
+            assert_eq!(sends[1]["keys"], json!(["enter"]), "{name}");
+        }
         assert_eq!(result, expected_result, "{name}");
         assert_eq!(recheck, expected_recheck, "{name}: held input recheck");
         assert_eq!(captures(), kept, "{name}: kept once while paused");
-        rig.answer("pane.read", reply("visible"));
+        rig.answer("pane.read", read("visible", visible.unwrap_or(&screen)));
         let registry = herdr_endpoints();
         let host = registry.sole_host_for_test().unwrap();
         assert_eq!(
@@ -980,7 +1033,7 @@ fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
         crate::services::claude_tui::readiness::WaitCause::Modal,
     ));
     let refusal = |clear: &std::path::Path, capture: &str| {
-        screen_refusal("held-stop", &active, clear, Some(capture))
+        screen_refusal("held-stop", &active, clear, Some(capture), false)
     };
     assert_eq!(refusal(&path, "Press Enter to confirm"), None);
     assert_eq!(refusal(&active, "Press Enter to confirm"), held);

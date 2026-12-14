@@ -547,6 +547,49 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn standalone_permission_metadata_preserves_only_a_proven_turn_end() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let duration = json!({"type":"system","subtype":"turn_duration","durationMs":2000});
+    let tool = json!({"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use",
+        "content":[{"type":"tool_use","id":"pending-read","name":"Read","input":{}}]}});
+    let cases = [
+        ("measured close", vec![duration.clone()], true),
+        ("unsettled tool", vec![duration.clone(), tool], false),
+        (
+            "unproven suffix",
+            vec![duration, json!({"type":"unknown-record"})],
+            false,
+        ),
+        ("old result", vec![json!({"type":"result"})], false),
+    ];
+    for (case, records, ready) in cases {
+        let r = Rig::new();
+        typed(&r);
+        r.assistant("the prior turn's response");
+        for record in records {
+            r.append(record);
+        }
+        r.append(json!({"type":"permission-mode","permissionMode":"default"}));
+        assert!(
+            !r.ready(),
+            "{case}: no permission-tail proof for shared readiness"
+        );
+        let proof = observe_herdr_input(&r.session, &r.path);
+        assert_eq!(proof.is_some(), ready, "{case}");
+        if let Some(proof) = proof {
+            assert!(proof.needs_verified_composer());
+            let reservation = reserve(proof).unwrap();
+            assert!(reservation.current());
+            assert!(observe_herdr_input(&r.session, &r.path).is_none());
+            reservation.sent();
+            assert!(observe_herdr_input(&r.session, &r.path).is_none());
+        }
+    }
+    drop(root);
+}
+
 #[test]
 fn duplicate_stop_invalidates_proof_without_stranding_an_unsent_reservation() {
     let _root = crate::config::TestRuntimeRootGuard::new();

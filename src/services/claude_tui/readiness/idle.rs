@@ -10,6 +10,18 @@ pub fn focus_modal(capture: &str) -> bool {
 }
 
 #[cfg(unix)]
+pub(crate) fn verified_composer(capture: &str) -> bool {
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+
+    super::empty_draft(capture)
+        && super::super::busy_inject::empty_without_stash(capture)
+        && super::super::dialog::dialog_kind(capture).is_none()
+        && !focus_modal(capture)
+        && judge_pane(ShadowProvider::Claude, capture) == PaneVerdict::Ready
+}
+
+#[cfg(unix)]
 pub(crate) fn before_paste(
     pane: &super::super::busy_inject::Pane,
     stash_allowed: bool,
