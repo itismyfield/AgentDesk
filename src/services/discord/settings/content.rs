@@ -633,12 +633,34 @@ pub(in crate::services::discord) fn render_secretary_delegation(
 
     let mut lines = vec![
         "[Secretary Delegation]".to_string(),
-        "Answer simple questions and requests within your own role directly. For work that needs another specialist, choose the best fit using the agents' roles and keywords, even when the user leaves the recipient unspecified. Delegate without asking the user to select or approve the recipient. If there is no clear fit with a handoff mailbox, handle the request directly within your role.".to_string(),
-        r#"To delegate, call `POST /api/agents/{id}/handoff` with the selected agent ID in the path. Send JSON such as `{"from_agent_id": "<your agent ID>", "prompt": "<task and necessary context>", "channel_kind": "cc", "delegation": true}`."#.to_string(),
-        "Use the target's configured handoff mailbox (`cc` for Claude or `cdx` for Codex). Include the requested result and relevant constraints in `prompt`. The server handles delegation cards. Report a failed handoff to the user.".to_string(),
+        "Answer simple in-role requests directly. For specialist work, choose a configured mailbox by role and keywords without asking the user to pick or approve the recipient.".to_string(),
+        r#"Specialist: `POST /api/agents/{id}/handoff` with `{"from_agent_id": "<your agent ID>", "prompt": "<task, result, and constraints>", "channel_kind": "cc", "delegation": true}`. Use `cc` for Claude or `cdx` for Codex."#.to_string(),
+        "The server posts delegation cards. Report failed handoffs.".to_string(),
     ];
     if let Some(role_id) = current_role_id {
         lines.push(format!("Use `{role_id}` as `from_agent_id`."));
+    }
+    let can_open_worker = |role_id: &str| {
+        crate::services::agents::delegation::thread_worker::parent_provider(
+            &config, channel_id, role_id,
+        )
+        .is_some_and(|provider| provider.is_supported())
+    };
+    if let Some(role_id) = current_role_id.filter(|role_id| can_open_worker(role_id)) {
+        let body = serde_json::json!({
+            "from_agent_id": role_id,
+            "prompt": "<task and only authorized context>",
+            "delegation": true,
+            "thread_parent_id": channel_id.to_string(),
+            "origin_id": "<unique task ID>",
+        });
+        lines.push(format!(
+            "If no specialist fits, delegate substantial in-role work to a same-role \
+             thread worker: `POST /api/agents/{role_id}/handoff` with `{body}`. \
+             Set `X-Channel-Id: {channel_id}`. Omit other fields and reuse the same `origin_id` on retry."
+        ));
+    } else {
+        lines.push("If no specialist fits, handle the request within your role.".to_string());
     }
     let mut peers = agentdesk_config::peer_agents_from_config(&config);
     peers.retain(|agent| Some(agent.role_id.as_str()) != current_role_id);

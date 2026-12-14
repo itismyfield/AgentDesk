@@ -48,6 +48,10 @@ impl ResolvedThreadRoleBinding {
         }
     }
 
+    pub(super) fn inherits_from(&self, parent: ChannelId) -> bool {
+        self.inherited_parent == Some(parent)
+    }
+
     pub(super) fn memory_channel_id(&self, channel_id: ChannelId) -> ChannelId {
         self.inherited_parent.unwrap_or(channel_id)
     }
@@ -917,7 +921,9 @@ mod thread_role_inheritance_tests {
         bind_parent(root.path(), parent.0, &prompt, &workspace, None);
         let resolved = resolve_thread_role_binding(child, Some("thread"), Some(&parent));
         let binding = resolved.role_binding.as_ref().expect("parent role");
+        assert!(resolved.inherits_from(parent.0));
         assert_eq!(binding.role_id, "parent-role");
+        assert_eq!(binding.prompt_file, prompt.display().to_string());
         assert_eq!(
             resolve_thread_workspace(child, Some("thread"), Some(&parent)).as_deref(),
             workspace.to_str()
@@ -958,5 +964,10 @@ mod thread_role_inheritance_tests {
         let unbound = resolve_thread_role_binding(child, Some("thread"), Some(&unbound_parent));
         assert!(unbound.role_binding.is_none());
         assert_eq!(unbound.memory_channel_id(child), child);
+        assert!(!unbound.inherits_from(parent.0));
+        bind_parent(root.path(), parent.0, &prompt, &workspace, Some(false));
+        let disabled = resolve_thread_role_binding(child, Some("thread"), Some(&parent));
+        assert!(!disabled.inherits_from(parent.0));
+        assert!(disabled.role_binding.is_none());
     }
 }

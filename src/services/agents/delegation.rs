@@ -20,6 +20,8 @@ use crate::domain::outbound::outbox::OutboxMessage;
 use crate::services::channel_roles::config_projection::find_channel_binding;
 use crate::services::provider::ProviderKind;
 
+pub mod thread_worker;
+
 const NONCE_LEN: usize = 16;
 /// Discord rejects a component whose custom_id is longer.
 const CUSTOM_ID_MAX: usize = 100;
@@ -46,6 +48,7 @@ pub struct DelegationOrigin {
     pub worker_agent: String,
     nonce: String,
     caller_id: Option<String>,
+    worker_channel: Option<u64>,
 }
 
 impl DelegationOrigin {
@@ -57,6 +60,7 @@ impl DelegationOrigin {
             worker_agent,
             nonce,
             caller_id: None,
+            worker_channel: None,
         };
         // Every id minted must come back unchanged from a button's custom_id.
         match parse_click(&Click::Status.custom_id(&origin)) {
@@ -91,6 +95,7 @@ impl DelegationOrigin {
             worker_agent: agent.to_string(),
             nonce: nonce.to_string(),
             caller_id: None,
+            worker_channel: None,
         })
     }
 }
@@ -109,6 +114,8 @@ struct CallerRoute {
     requester_channel: u64,
     requester_provider: String,
     worker_agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread_worker: Option<thread_worker::ThreadWorker>,
 }
 
 impl CallerRoute {
@@ -118,6 +125,7 @@ impl CallerRoute {
             worker_agent: self.worker_agent.clone(),
             nonce: String::new(),
             caller_id: Some(self.origin_id.clone()),
+            worker_channel: thread_worker::child_of(self),
         }
     }
 
@@ -132,6 +140,7 @@ impl CallerRoute {
               WHERE kv_meta.value::JSONB->>'origin_id' = $2::JSONB->>'origin_id'
                 AND kv_meta.value::JSONB->>'requester_agent' = $2::JSONB->>'requester_agent'
                 AND kv_meta.value::JSONB->>'worker_agent' = $2::JSONB->>'worker_agent'
+                AND NOT (kv_meta.value::JSONB ? 'thread_worker')
              RETURNING value::JSONB",
         )
         .bind(reference)
@@ -140,6 +149,23 @@ impl CallerRoute {
         .await?;
         Ok(row.map(|row| row.0))
     }
+}
+
+async fn caller_route(pool: &PgPool, reference: &str) -> Result<Option<CallerRoute>, sqlx::Error> {
+    let row: Option<sqlx::types::Json<CallerRoute>> =
+        sqlx::query_scalar("SELECT value::JSONB FROM kv_meta WHERE key = $1")
+            .bind(reference)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|row| row.0))
+}
+
+fn caller_metadata(metadata: Option<Value>, id: &str) -> Result<(Value, String), &'static str> {
+    let mut metadata =
+        start_metadata_with_origin(metadata, Some(id))?.ok_or("metadata_not_object")?;
+    let reference = receipt_reference(id);
+    metadata[REFERENCE_FIELD] = Value::String(reference.clone());
+    Ok((metadata, reference))
 }
 
 fn receipt_reference(origin_id: &str) -> String {
@@ -196,14 +222,13 @@ pub async fn handoff_origin(
         return Err((422, "delegation_requester_has_no_channel"));
     };
     if let Some(id) = caller_id {
-        let mut metadata = start_metadata_with_origin(metadata, Some(id)).map_err(|e| (400, e))?;
+        let (metadata, reference) = caller_metadata(metadata, id).map_err(|error| (400, error))?;
         if id.contains('\0') {
             return Err((400, "origin_id_invalid"));
         }
         if !valid_worker(to_agent_id) {
             return Err((400, "delegation_worker_id_unsupported"));
         }
-        let reference = receipt_reference(id);
         let mut route_tx = pool.begin().await.map_err(|_| unavailable)?;
         let route = CallerRoute {
             origin_id: id.to_string(),
@@ -211,16 +236,14 @@ pub async fn handoff_origin(
             requester_channel: channel,
             requester_provider: requester_provider.as_str().to_string(),
             worker_agent: to_agent_id.to_string(),
+            thread_worker: None,
         }
         .bind(&mut route_tx, &reference)
         .await
         .map_err(|_| unavailable)?
         .ok_or((400, "origin_id_conflict"))?;
-        if let Some(metadata) = metadata.as_mut() {
-            metadata[REFERENCE_FIELD] = Value::String(reference);
-        }
         return Ok(HandoffOrigin {
-            metadata,
+            metadata: Some(metadata),
             delegation: Some(Delegation {
                 origin: route.origin(),
                 requester_provider: ProviderKind::from_str_or_unsupported(
@@ -307,14 +330,10 @@ impl CardOrigin {
             Self::Minted(origin) => Ok(origin),
             Self::Reference(reference) => {
                 let pool = pool.ok_or("delegation route unavailable")?;
-                let route: Option<sqlx::types::Json<CallerRoute>> =
-                    sqlx::query_scalar("SELECT value::JSONB FROM kv_meta WHERE key = $1")
-                        .bind(reference)
-                        .fetch_optional(pool)
-                        .await
-                        .map_err(|_| "delegation route unavailable")?;
-                route
-                    .map(|route| route.0.origin())
+                caller_route(pool, reference)
+                    .await
+                    .map_err(|_| "delegation route unavailable")?
+                    .map(|route| route.origin())
                     .ok_or("delegation route missing".into())
             }
         }
@@ -399,6 +418,14 @@ pub async fn click_reply(
         }
         Err(error) => return format!("상태를 읽지 못했습니다: {error}"),
     };
+    if origin.worker_channel.is_some_and(|channel| {
+        state["channel_id"]
+            .as_str()
+            .and_then(|value| value.parse().ok())
+            != Some(channel)
+    }) {
+        return "위임 스레드의 실행을 확인하지 못했습니다.".into();
+    }
     let line = status_line(&state);
     let running = state["consumption"] == "consumed" && state["terminal"].is_null();
     let channel = state["channel_id"]
@@ -523,6 +550,13 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         route,
     ) in due
     {
+        let thread_route = route.as_ref().and_then(|route| {
+            route
+                .0
+                .thread_worker
+                .as_ref()
+                .map(|_| thread_worker::child_of(&route.0))
+        });
         let origin = route
             .map(|route| route.0.origin())
             .or_else(|| DelegationOrigin::parse(&origin_id));
@@ -531,7 +565,15 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         };
         let agent = agent_id.as_deref().map(str::trim).filter(|a| !a.is_empty());
         let target = target.as_deref().and_then(recorded_target);
-        if let Some(reason) = origin_mismatch(&origin, agent, &channel_id, target) {
+        let wrong_thread = thread_route.is_some_and(|child| {
+            child.is_none() || child != target || channel_id.parse::<u64>().ok() != child
+        });
+        let mismatch = if wrong_thread {
+            Some("worker_did_not_run_in_its_thread")
+        } else {
+            origin_mismatch(&origin, agent, &channel_id, target)
+        };
+        if let Some(reason) = mismatch {
             withhold_result(pool, &origin_id, &turn_id, reason).await?;
             continue;
         }

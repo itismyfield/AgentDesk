@@ -32,6 +32,7 @@ use crate::utils::api::bad_request;
 
 mod message;
 pub use message::agent_message;
+mod thread_worker;
 
 // ── Query types ──────────────────────────────────────────────
 
@@ -93,6 +94,8 @@ pub struct AgentHandoffBody {
     /// A delegation reports back to the requester and mints an origin when none is supplied.
     #[serde(default)]
     pub delegation: Option<bool>,
+    #[serde(default)]
+    pub thread_parent_id: Option<String>,
 }
 
 fn pg_required_error() -> AppError {
@@ -657,8 +660,14 @@ pub async fn agent_transcripts(
 pub async fn agent_handoff(
     State(state): State<super::AppState>,
     axum::extract::Path(to_agent_id): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     axum::Json(body): axum::Json<AgentHandoffBody>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    if let Some(parent) = body.thread_parent_id.as_deref() {
+        let peer = peer.map(|axum::Extension(axum::extract::ConnectInfo(peer))| peer);
+        return thread_worker::run(&state, &to_agent_id, &body, parent, (&headers, peer)).await;
+    }
     let declared = (body.source.as_deref(), body.metadata.as_ref());
     if let Some(refused) =
         super::agents_turn_deliver::refuse_decision_source(declared.0, declared.1)

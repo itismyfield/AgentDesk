@@ -16,13 +16,28 @@ pub(super) fn persistent_routine<'a>(
         .filter(|_| source == Some("routine") && !fresh_routine_turn(metadata))
 }
 
+pub(super) fn owned_thread_metadata<'a>(
+    source: Option<&str>,
+    metadata: Option<&'a serde_json::Value>,
+) -> Option<&'a serde_json::Value> {
+    if source == Some(crate::services::agents::delegation::thread_worker::SOURCE) {
+        return metadata;
+    }
+    persistent_routine(source, metadata)
+}
+
 pub(super) async fn resolve(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     metadata: &serde_json::Value,
     parent: Option<&(ChannelId, Option<String>)>,
+    source: Option<&str>,
 ) -> StartKey {
+    let worker = source == Some(crate::services::agents::delegation::thread_worker::SOURCE);
+    if worker && !provider.uses_managed_tmux_backend() {
+        return StartKey::Legacy;
+    }
     let policy = parent_policy(channel.get());
     let hinted = metadata_parent_channel_id(Some(metadata));
     let herdr_parent = parent
@@ -30,18 +45,21 @@ pub(super) async fn resolve(
         .into_iter()
         .chain(hinted.filter(|_| !metadata["discord_thread_id"].is_null()))
         .any(|id| crate::config::session_hosts::has_herdr_endpoint(id.get()));
-    if !matches!(
-        policy,
-        PolicyHost::Herdr {
-            via_parent: Some(_),
-            ..
-        } | PolicyHost::Unknown(_)
-    ) && !herdr_parent
+    if !worker
+        && !matches!(
+            policy,
+            PolicyHost::Herdr {
+                via_parent: Some(_),
+                ..
+            } | PolicyHost::Unknown(_)
+        )
+        && !herdr_parent
     {
         return StartKey::Legacy;
     }
     let Some((parent, name)) = parent.filter(|(id, _)| {
         matches!(policy, PolicyHost::Herdr { via_parent: Some(routed), .. } if routed == id.get())
+            || (worker && !herdr_parent && matches!(policy, PolicyHost::Tmux))
     }) else {
         return StartKey::Thread(None);
     };
@@ -75,9 +93,17 @@ impl replay_start::Request<'_> {
         &self,
         parent: Option<&(ChannelId, Option<String>)>,
     ) -> StartKey {
-        match persistent_routine(self.source, self.metadata) {
+        match owned_thread_metadata(self.source, self.metadata) {
             Some(metadata) => {
-                resolve(self.shared, self.provider, self.channel, metadata, parent).await
+                resolve(
+                    self.shared,
+                    self.provider,
+                    self.channel,
+                    metadata,
+                    parent,
+                    self.source,
+                )
+                .await
             }
             None => StartKey::Legacy,
         }

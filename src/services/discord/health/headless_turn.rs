@@ -412,6 +412,31 @@ mod dm_reserved_label_tests {
 }
 
 impl ThreadTurnRuntime {
+    pub(in crate::services::discord) async fn start_new_worker(
+        self,
+        prompt: String,
+        metadata: serde_json::Value,
+    ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
+        let channel = self.channel;
+        let provider = self.shared.provider.clone();
+        let mut metadata = self.scope_metadata(Some(metadata));
+        metadata["discord_thread_id"] = channel.to_string().into();
+        metadata["provider"] = provider.as_str().into();
+        start_reserved_headless_agent_turn_with_shared(
+            self.shared,
+            channel,
+            provider,
+            prompt,
+            Some(crate::services::agents::delegation::thread_worker::SOURCE.to_owned()),
+            Some(metadata),
+            None,
+            None,
+            Some(false),
+            reserve_headless_agent_turn(channel),
+        )
+        .await
+    }
+
     pub(crate) async fn start(
         self,
         prompt: String,

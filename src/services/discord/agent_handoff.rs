@@ -12,6 +12,7 @@ use crate::services::provider::ProviderKind;
 mod announce;
 pub(crate) use announce::{AgentAnnounceRequest, send_agent_handoff};
 mod js_handoff;
+pub(crate) mod thread_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentHandoffResponse {

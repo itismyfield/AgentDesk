@@ -255,6 +255,165 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     db.drop().await;
 }
 
+#[test]
+fn secretary_worker_requires_a_configured_parent_with_its_unchanged_role_and_provider() {
+    use super::thread_worker::parent_provider;
+    let config: Config = serde_yaml::from_str(
+        r#"
+server: {}
+discord: {secretary_channels: ['7100001', '7100003']}
+agents:
+  - id: sec
+    name: Secretary
+    channels:
+      claude: {id: '7100001'}
+      codex: {id: '7100003', thread_inherit: false}
+  - id: peer
+    name: Specialist
+    channels:
+      claude: {id: '7100002'}
+"#,
+    )
+    .unwrap();
+    let provider = |channel, agent| parent_provider(&config, ChannelId::new(channel), agent);
+    assert_eq!(provider(7_100_001, "sec"), Some(ProviderKind::Claude));
+    assert_eq!(provider(7_100_001, "peer"), None);
+    assert_eq!(provider(7_100_002, "peer"), None);
+    assert_eq!(provider(7_100_003, "sec"), None);
+    assert_eq!(provider(7_100_004, "sec"), None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn secretary_worker_origin_pins_one_child_and_one_parent_result_card_pg() {
+    use super::thread_worker::{Claim, WorkerStarted, claim, scope};
+
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let parent = ChannelId::new(7_100_001);
+    let child = ChannelId::new(7_100_002);
+    let provider = ProviderKind::Claude;
+    let destination = (parent, &provider);
+    let (agent, origin_id, prompt) = ("secretary", "worker-fixture", "Read the fixture");
+    let (left, right) = tokio::join!(
+        claim(&pool, agent, destination, origin_id, prompt),
+        claim(&pool, agent, destination, origin_id, prompt),
+    );
+    let admission = match (left.unwrap(), right.unwrap()) {
+        (Claim::Fresh(admission), Claim::Replay(None))
+        | (Claim::Replay(None), Claim::Fresh(admission)) => admission,
+        _ => panic!("exactly one concurrent request must own admission"),
+    };
+    assert_eq!(admission.delegation.origin.id(), origin_id);
+    assert_eq!(admission.delegation.origin.requester_channel, parent.get());
+    assert_eq!(admission.delegation.origin.worker_agent, agent);
+    assert_eq!(admission.delegation.requester_provider, provider);
+    assert!(matches!(
+        claim(&pool, agent, destination, origin_id, prompt).await,
+        Ok(Claim::Replay(None))
+    ));
+    for (agent, destination, prompt) in [
+        ("other", destination, prompt),
+        (agent, (child, &provider), prompt),
+        (agent, (parent, &ProviderKind::Codex), prompt),
+        (agent, destination, "Different fixture"),
+    ] {
+        assert_eq!(
+            claim(&pool, agent, destination, origin_id, prompt)
+                .await
+                .err(),
+            Some((400, "origin_id_conflict"))
+        );
+    }
+    assert!(admission.bind_child(&pool, parent).await.is_err());
+    admission.bind_child(&pool, child).await.unwrap();
+    assert!(
+        admission
+            .bind_child(&pool, ChannelId::new(7_100_003))
+            .await
+            .is_err()
+    );
+    let scoped = scope(&pool, origin_id).await.unwrap().unwrap();
+    assert!(scoped.verifies(
+        (parent.get(), child.get()),
+        &provider,
+        Some(agent),
+        &admission.metadata,
+    ));
+    let origins = metadata_receipt_origins(Some(&admission.metadata)).collect::<Vec<_>>();
+    assert_eq!(origins.len(), 2);
+    assert_eq!(origins[0], origin_id);
+    assert!(is_receipt_reference(&origins[1]));
+
+    let mut receipt = TurnReceipt {
+        turn_id: "discord:7100001:1",
+        channel_id: "7100001",
+        agent_id: Some(agent),
+        provider: provider.as_str(),
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(&pool, &receipt).await.unwrap();
+    assert_eq!(publish_result_cards(&pool).await.unwrap(), 0);
+    let scope_before = scope(&pool, origin_id).await.unwrap().unwrap();
+    assert!(
+        super::super::input_result::lookup_thread_worker(&pool, agent, scope_before)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    receipt.turn_id = "discord:7100002:1";
+    receipt.channel_id = "7100002";
+    admission
+        .store_started(
+            &pool,
+            &WorkerStarted {
+                channel: child.get(),
+                turn_id: receipt.turn_id.to_string(),
+                status: "started".into(),
+            },
+        )
+        .await
+        .unwrap();
+    record_turn_receipt(&pool, &receipt).await.unwrap();
+    let scope_after = scope(&pool, origin_id).await.unwrap().unwrap();
+    let result = super::super::input_result::lookup_thread_worker(&pool, agent, scope_after)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(result, super::super::input_result::InputResult::Terminal(ended)
+        if ended.channel_id == child.to_string())
+    );
+    assert_eq!(publish_result_cards(&pool).await.unwrap(), 1);
+    assert!(matches!(
+        claim(&pool, agent, destination, origin_id, prompt).await,
+        Ok(Claim::Replay(Some(started)))
+            if started.channel == child.get() && started.turn_id == receipt.turn_id
+    ));
+    assert_eq!(publish_result_cards(&pool).await.unwrap(), 0);
+    let cards: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT target, dedupe_key, content FROM message_outbox WHERE reason_code = 'delegation.result'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let [(target, dedupe_key, content)] = cards.as_slice() else {
+        panic!("expected one parent result card, got {cards:?}");
+    };
+    assert_eq!(target, "channel:7100001");
+    assert_eq!(dedupe_key, &format!("{RESULT_DEDUPE_PREFIX}{origin_id}"));
+    assert!(content.contains("<#7100002>"), "{content}");
+    assert!(!content.contains("<#7100001>"), "{content}");
+    pool.close().await;
+    db.drop().await;
+    drop(root);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
     use super::super::input_result::metadata_origin_id;

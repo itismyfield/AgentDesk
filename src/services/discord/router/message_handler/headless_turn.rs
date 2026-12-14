@@ -84,6 +84,18 @@ async fn start_reserved_headless_turn_admitted(
     };
     let early_thread_parent =
         session_runtime::resolve_thread_parent_and_record(&ctx.http, channel_id).await;
+    let secretary_worker =
+        source == Some(crate::services::agents::delegation::thread_worker::SOURCE);
+    let channel_name_hint = if secretary_worker {
+        early_thread_parent.as_ref().map(|(parent, name)| {
+            session_runtime::synthetic_thread_channel_name(
+                name.as_deref().unwrap_or(&parent.to_string()),
+                channel_id,
+            )
+        })
+    } else {
+        channel_name_hint
+    };
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
         let (channel_name, _) = resolve_channel_category(&ctx.http, None, channel_id).await;
@@ -106,6 +118,16 @@ async fn start_reserved_headless_turn_admitted(
             ),
         early_thread_parent.as_ref(),
     );
+    if secretary_worker {
+        entrypoints::verify_thread_worker(
+            shared,
+            channel_id,
+            early_thread_parent.as_ref(),
+            &resolved_role_binding,
+            metadata.as_ref(),
+        )
+        .await?;
+    }
     if resolved_role_binding.role_binding.is_none() && early_thread_parent.is_none() {
         resolved_role_binding.role_binding = metadata_parent_channel_id(metadata.as_ref())
             .and_then(|parent_id| resolve_role_binding(parent_id, None));

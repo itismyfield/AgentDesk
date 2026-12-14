@@ -48,7 +48,16 @@ pub async fn input_result(
         Ok(None) => return fail(StatusCode::NOT_FOUND, "agent_not_found"),
         Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable"),
     };
-    match lookup(pool, &id, origin, &origin_channels(&bindings)).await {
+    let using_worker =
+        crate::services::agents::delegation::thread_worker::scope(pool, origin).await;
+    let result = match using_worker {
+        Ok(Some(scope)) => {
+            crate::services::agents::input_result::lookup_thread_worker(pool, &id, scope).await
+        }
+        Ok(None) => lookup(pool, &id, origin, &origin_channels(&bindings)).await,
+        Err(error) => Err(error.to_string()),
+    };
+    match result {
         Ok(Some(result)) => {
             let answer = match &result {
                 InputResult::Terminal(receipt) => final_answer(pool, receipt).await,

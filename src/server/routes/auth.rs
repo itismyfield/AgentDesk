@@ -227,7 +227,7 @@ impl HumanInputCaller {
     }
 }
 
-fn human_input_caller(
+pub(super) fn human_input_caller(
     config: &crate::config::Config,
     headers: &axum::http::HeaderMap,
     peer: Option<SocketAddr>,
