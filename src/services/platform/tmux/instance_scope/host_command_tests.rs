@@ -255,8 +255,8 @@ fn exercise_instance_entries() {
     let mut prepared = super::super::liveness::prepared_tmux_command().unwrap();
     assert!(prepared.arg("-V").output().unwrap().status.success());
     let busy =
-        crate::services::claude_tui::busy_inject::Pane::with_program(&name, fake.clone()).unwrap();
-    assert!(busy.capture().is_some());
+        crate::services::session_host::BusyTarget::with_program(&name, fake.clone()).unwrap();
+    assert!(busy.capture(Some("-80")).is_some());
     assert_eq!(SubmissionTmux.pane_size(&name), Some((80, 30)));
     let hook = super::super::dead_marker_shell_command(&name, Some(12));
     assert!(
@@ -309,9 +309,9 @@ fn exercise_instance_entries() {
             tmux::PaneLiveness::ProbeError
         );
         assert!(
-            crate::services::claude_tui::busy_inject::Pane::with_program(&foreign, fake.clone())
+            crate::services::session_host::BusyTarget::with_program(&foreign, fake.clone())
                 .ok()
-                .and_then(|pane| pane.capture())
+                .and_then(|pane| pane.capture(Some("-80")))
                 .is_none()
         );
         assert!(SubmissionTmux.pane_size(&foreign).is_none());

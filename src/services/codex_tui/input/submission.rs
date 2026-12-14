@@ -184,8 +184,8 @@ pub(super) fn submission_snapshot_with_pane(
 
 pub fn submission_readiness_from_ansi_pane(pane: &str) -> (bool, bool, String) {
     let plain = strip_ansi_escape_sequences(pane);
-    let (ready, draft) = super::composer_content::submission_readiness(pane, &plain);
-    (ready, draft, prompt_ready_debug_tail(&plain))
+    let state = super::composer_content::submission(pane, &plain);
+    (state.ready, state.draft, prompt_ready_debug_tail(&plain))
 }
 
 #[cfg(test)]

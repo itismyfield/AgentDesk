@@ -40,7 +40,7 @@ pub(super) fn send_inner(
         #[cfg(unix)]
         if readiness == PromptReadinessKind::ProvenWarmFollowup
             && !cancel_requested(cancel)
-            && busy_inject::Pane::with_program(session, "tmux".into()).is_err()
+            && busy_inject::BusyTarget::with_program(session, "tmux".into()).is_err()
         {
             let run = InputRun::Refused(InputRefusal::IdentityMismatch);
             guarded_outcome::finish(&run);
@@ -171,7 +171,7 @@ fn run(
         if cancel_requested(request.cancel) {
             return InputRun::Cancelled { confirmed: 0 };
         }
-        let Ok(pane) = busy_inject::Pane::with_program(session, "tmux".into()) else {
+        let Ok(pane) = busy_inject::BusyTarget::with_program(session, "tmux".into()) else {
             return InputRun::Refused(InputRefusal::IdentityMismatch);
         };
         if request.control.is_some()
@@ -218,7 +218,7 @@ fn run(
             reservation.not_sent();
             return refused(Refusal::NotReady);
         }
-        if !pane.first_key() {
+        if !crate::services::claude_tui::guarded_outcome::first_key() {
             reservation.not_sent();
             return InputRun::Cancelled { confirmed: 0 };
         }

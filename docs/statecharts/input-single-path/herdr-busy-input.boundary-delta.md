@@ -26,7 +26,7 @@
 - [InteractiveSessionHost (조사 기준) L9–L33](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/session_host/traits.rs#L9-L33)는 kind, presence/liveness, 화면 capture, text/keys, cwd/pid IO를 제공한다. 그러나 호출 대상은 `HostSessionRef {kind,name}`뿐이다(`model.rs:8-11`). `HostedRuntimeLocator`도 nonce/generation/provider source identity를 **명시적으로 운반하지 않는다**(`model.rs:155-157`). 이 trait만 호출해 Bound incarnation·논리 세션·native source를 복원할 수 없다.
 - `session_host/resolve.rs:239-260 resolve_session_target`은 found sessions row+inflight+marker의 host-location을 fail-closed로 정규화한다. provider source 판정·Busy 여부·input gate는 아니다. 새 caller에서 raw 채널 설정으로 이 resolver를 대체하면 안 된다.
 - 실제 registry의 Herdr `InteractiveSessionHost`는 `ReadOnlyHerdrHost`이고 입력을 의도적으로 거절한다(`herdr_registry.rs:49-87`). `sole_host:311`는 endpoint가 하나일 때만 host를 주므로 이를 공통 입력 factory로 오용하면 multi-endpoint와 exact target gate를 잃는다.
-- `claude_tui/host_input.rs:154-169 InputTransport`는 입력 IO와 capture/boolean alive만 제공한다. 실제 tmux/Herdr 구현이 이미 있으며, `run_plan:365-389`/`Plan::step:411-424`는 하나의 순차 paste+Enter 흐름과 매 write 전 `MutationGate`를 제공한다. **전송만** 새로 만들 필요는 없다.
+- 설계 당시 `InputTransport`의 입력 IO는 현재 `InteractiveSessionHost::submit`으로 통합됐다. `claude_tui/host_input.rs`의 `execute`와 `Plan::step`은 하나의 순차 paste+Enter 흐름과 매 write 전 `MutationGate`를 제공한다. **전송만** 새로 만들 필요는 없다.
 - `InputTarget::from_hosted_target:59-68`은 ResolvedSessionTarget+실제 HostedExecution을 받아 exact Herdr target을 만들 수 있다. `HerdrTarget::pin/send_*`의 incarnation/physical writer 계약을 유지하는 자료다.
 
 따라서 원 설계의 busy_target에서 `TurnHost`를 match해 tmux source와 Herdr source를 나누고 early helper가 같은 것을 다시 판독하는 구현은, 파일만 작아질 뿐 새 사용자 요구의 host-neutral 흐름이 아니다.
@@ -91,7 +91,7 @@ tmux의 hook-free/legacy source 승인 조건은 이번에 Herdr의 stricter non
 
 ### tmux safeguard 보존 좌표와 필수 RED
 
-- `busy_inject.rs:548-605`의 ledger 등록/offset/withdraw 계약은 common source transaction으로 옮겨도 바이트 의미를 유지한다. legacy busy caller에는 기존 entry를 adapter로 연결하며 별도 ledger registration을 두 번 하지 않는다.
+- `busy_inject.rs` 내 `inject_locked`의 ledger 등록/offset/withdraw 계약은 common source transaction으로 옮겨도 바이트 의미를 유지한다. legacy busy caller에는 기존 entry를 adapter로 연결하며 별도 ledger registration을 두 번 하지 않는다.
 - `busy_inject/stash.rs:58-70`의 ready_payload→native_stop first_key, `:72-88` optional C-s+payload start, `:90-100` paste→settle→Enter 순서를 유지한다.
 - `src/services/session_host/tmux_host/input.rs:294-348`의 owner-pinned `if-shell -F` 조건과 pinned Applied/Held 결과 판독을 **그대로** 호출한다. plain run_legacy/send_keys 대체 금지. 이 현재 owner 경로는 최초 #6692의 attach guard 설명보다 나중에 pinned pane identity guard로 발전했으므로, 구현 base의 guard를 정본으로 삼는다.
 - Herdr는 `HerdrTarget::pin/send_paste/send_keys` 및 writer lease를 그대로 사용한다. 양쪽의 key-time target replacement·first-key stop·post-paste refusal mutant를 공통 효과를 통해 실행한다.

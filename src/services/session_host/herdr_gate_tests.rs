@@ -8,7 +8,6 @@ mod enter_readmit_tests;
 mod notice_fence_tests;
 
 use std::path::PathBuf;
-use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -26,8 +25,8 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::{
     host_input, host_input::HostCapture, host_input::InputRefusal, host_input::InputRun,
-    host_input::InputTarget, host_input::InputTransport, host_input::LegacyTmuxGate,
-    host_input::StopCause, host_input::classify, host_input::run_plan,
+    host_input::InputTarget, host_input::LegacyTmuxGate, host_input::StopCause,
+    host_input::classify, host_input::run_plan,
 };
 use crate::services::herdr_admission::{self, Admission};
 use crate::services::provider::session_probe::SessionLiveness;
@@ -41,6 +40,7 @@ use crate::services::session_host::herdr_for_test::transport::{
 use crate::services::session_host::herdr_for_test::wire::{LineJsonFraming, MAX_FRAME_BYTES};
 use crate::services::session_host::herdr_gate::HerdrGateRefusal;
 
+use crate::services::session_host::HostMutation;
 use crate::services::session_host::herdr_for_test::contract::{
     CloseEffect, HerdrTransport, ServerWitness,
 };
@@ -53,7 +53,6 @@ use crate::services::session_host::herdr_gate_for_test::*;
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
-use crate::services::session_host::{HostKey, HostMutation};
 use crate::services::session_host::{
     HostKind, ResolvedSessionTarget, SessionTargetInput, TargetHost, TargetSource,
 };
@@ -315,36 +314,6 @@ fn stopped_admission_refuses_input_but_lets_a_cancel_key_through() {
     assert_eq!(rig.server.sends().len(), 1, "no second cancel");
 }
 
-/// A transport no refused target may touch.
-struct Untouched;
-
-impl InputTransport for Untouched {
-    fn send_literal(&mut self, _: &str, _: &str) -> Result<Output, String> {
-        panic!("refused target sent a literal")
-    }
-    fn load_buffer(&mut self, _: &str, _: &str) -> Result<Output, String> {
-        panic!("refused target loaded a buffer")
-    }
-    fn paste_buffer(&mut self, _: &str, _: &str, _: bool) -> Result<Output, String> {
-        panic!("refused target pasted")
-    }
-    fn send_keys(&mut self, _: &str, _: &[HostKey]) -> Result<Output, String> {
-        panic!("refused target sent keys")
-    }
-    fn capture(&mut self, _: &str, _: i32) -> Option<String> {
-        panic!("refused target captured")
-    }
-    fn pane_alive(&mut self, _: &str) -> bool {
-        panic!("refused target probed")
-    }
-    fn present(&mut self, _: &str) -> bool {
-        panic!("refused target probed")
-    }
-    fn retire(&mut self, _: &str, _: &str, _: &str) {
-        panic!("refused target retired")
-    }
-}
-
 // Only a registered endpoint of this node holding the row's execution makes a target; any
 // other pane is refused and no connection is made.
 #[test]
@@ -374,7 +343,9 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
         let target = InputTarget::from_hosted_target_for_test(&resolved, &stored);
         assert_eq!(target, InputTarget::Refused(refusal), "{stored:?}");
         let plan = [TuiInputAction::Escape, TuiInputAction::Enter];
-        let ran = run_plan(&target, &LegacyTmuxGate, &mut Untouched, &plan, None);
+        let guard = host_input::SpyGuard::install(Default::default());
+        let ran = run_plan(&target, &LegacyTmuxGate, &plan, None);
+        assert!(guard.calls().is_empty());
         assert_eq!(ran, InputRun::Refused(refusal));
     }
     // A Herdr pane that reads missing is never handed to recreation.
