@@ -141,6 +141,16 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
         validate(&http, 42003, &ProviderKind::Codex, &settings).await,
         Ok(())
     );
+    assert_eq!(
+        session_runtime::validate_rest_channel_routing_with_parent(
+            &http,
+            &ProviderKind::Codex,
+            &settings,
+            ChannelId::new(42003),
+            Some(false),
+        ).await,
+        Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+    );
     assert!(count.total.load(Ordering::SeqCst) > 0);
     server.abort();
 }

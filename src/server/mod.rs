@@ -1185,15 +1185,6 @@ where
     pending.len()
 }
 
-async fn dm_reply_retry_loop(pg_pool: Arc<PgPool>) {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
-    interval.tick().await; // skip immediate first tick
-    loop {
-        interval.tick().await;
-        crate::services::discord::retry_failed_dm_notifications(Some(pg_pool.as_ref())).await;
-    }
-}
-
 /// Auth-boundary tests for the root-mounted control-plane routers (`/tui/*`, `/hooks/*`).
 /// They live here because composing a router with `auth_middleware` is a server-layer job.
 #[cfg(test)]

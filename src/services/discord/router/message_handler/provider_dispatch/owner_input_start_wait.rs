@@ -18,9 +18,17 @@ pub(super) async fn checked_context(
         .v2_admission_context(front.1.clone(), ticket)
         .await
         .map_err(super::effect::unsent)?;
-    if let Some(context) = kept.as_ref()
-        && let Some(reason) = routine_provider_mismatch(shared, channel, http, context).await
-    {
+    if let Some(context) = kept.as_ref().filter(|context| context["origin"] == "routine") {
+        use super::super::super::headless_turn::retired_dm_target;
+        let retired = retired_dm_target(context) || retired_dm_target(&context["metadata"]);
+        let reason = if retired {
+            Some("DM routine targets are retired".to_string())
+        } else {
+            routine_provider_mismatch(shared, channel, http, context).await
+        };
+        let Some(reason) = reason else {
+            return Ok(kept);
+        };
         let claim = super::claim_turn(mailbox, front.1.message_id, front)
             .await?
             .ok_or("NotSent(\"front_not_granted\")")?;
@@ -32,7 +40,11 @@ pub(super) async fn checked_context(
             )
             .await
             .map_err(super::effect::unsent)?;
-        return Err("NotSent(\"routine_provider_mismatch\")".into());
+        return Err(if retired {
+            "NotSent(\"routine_dm_retired\")".into()
+        } else {
+            "NotSent(\"routine_provider_mismatch\")".into()
+        });
     }
     Ok(kept)
 }

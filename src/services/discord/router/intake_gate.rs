@@ -100,7 +100,6 @@ async fn can_route_unbound_direct_session(
     ctx: &serenity::Context,
     channel_id: serenity::ChannelId,
     effective_channel_id: serenity::ChannelId,
-    is_dm: bool,
 ) -> bool {
     if has_direct_runtime_session(data, channel_id, effective_channel_id).await {
         return true;
@@ -110,9 +109,9 @@ async fn can_route_unbound_direct_session(
     // for unbound channels, but here we have already classified this as the
     // legitimate agentless-direct case and want disk/DB restoration to run so
     // the in-memory session is recreated after a dcserver restart.
-    auto_restore_session_force(&data.shared, channel_id, ctx, Some(is_dm)).await;
+    auto_restore_session_force(&data.shared, channel_id, ctx).await;
     if effective_channel_id != channel_id {
-        auto_restore_session_force(&data.shared, effective_channel_id, ctx, None).await;
+        auto_restore_session_force(&data.shared, effective_channel_id, ctx).await;
     }
 
     has_direct_runtime_session(data, channel_id, effective_channel_id).await
@@ -167,6 +166,9 @@ pub(in crate::services::discord) async fn handle_event(
             }
         }
         serenity::FullEvent::Message { new_message } => {
+            if new_message.guild_id.is_none() {
+                return Ok(());
+            }
             #[cfg(unix)]
             if super::super::subagent_card::is_output_thread(new_message.channel_id) {
                 return Ok(());
@@ -296,12 +298,11 @@ pub(in crate::services::discord) async fn handle_event(
             let user_id = new_message.author.id;
             let user_name = &new_message.author.name;
             let channel_id = new_message.channel_id;
-            let is_dm = new_message.guild_id.is_none();
             let policy = Span::start(message, "policy_http");
             let observation = session_runtime::observe_intake_channel(&ctx.http, channel_id).await;
             let effective_channel_id = observation.effective_channel_id();
             let allowed = observation
-                .validate_or_read(&ctx.http, &data.provider, &settings_snapshot, Some(is_dm))
+                .validate_or_read(&ctx.http, &data.provider, &settings_snapshot, Some(false))
                 .await
                 .is_ok();
             policy.finish(if allowed { "accepted" } else { "rejected" });
@@ -311,7 +312,6 @@ pub(in crate::services::discord) async fn handle_event(
             if should_skip_for_missing_required_mention(
                 &settings_snapshot,
                 effective_channel_id,
-                is_dm,
                 &new_message.content,
                 ctx.cache.current_user().id,
             ) {
@@ -334,60 +334,57 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
             let mut deferred_attachment_unbound_check = false;
-            if !is_dm {
-                let binding = Span::start(message, "policy_binding");
-                let status = session_runtime::resolve_intake_channel_binding_status(
-                    &ctx.http,
-                    &data.provider,
-                    &observation,
-                )
-                .await;
-                binding.finish(match status {
-                    RuntimeChannelBindingStatus::Owned => "owned",
-                    RuntimeChannelBindingStatus::Unowned => "unowned",
-                    RuntimeChannelBindingStatus::Unknown => "unknown",
-                });
-                match status {
-                    RuntimeChannelBindingStatus::Owned => {}
-                    RuntimeChannelBindingStatus::Unowned => {
-                        if !new_message.attachments.is_empty() {
-                            deferred_attachment_unbound_check = true;
-                        } else if can_route_unbound_direct_session(
-                            data,
-                            ctx,
-                            channel_id,
-                            effective_channel_id,
-                            is_dm,
-                        )
-                        .await
-                        {
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::info!(
-                                "  [{ts}] ↪ BINDING-GUARD: allowing unbound channel {} (effective {}) because a direct session exists",
-                                channel_id,
-                                effective_channel_id
-                            );
-                        } else {
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::info!(
-                                "  [{ts}] ⏭ BINDING-GUARD: skipping message {} in unbound channel {} (effective {})",
-                                new_message.id,
-                                channel_id,
-                                effective_channel_id
-                            );
-                            return Ok(());
-                        }
-                    }
-                    RuntimeChannelBindingStatus::Unknown => {
+            let binding = Span::start(message, "policy_binding");
+            let status = session_runtime::resolve_intake_channel_binding_status(
+                &ctx.http,
+                &data.provider,
+                &observation,
+            )
+            .await;
+            binding.finish(match status {
+                RuntimeChannelBindingStatus::Owned => "owned",
+                RuntimeChannelBindingStatus::Unowned => "unowned",
+                RuntimeChannelBindingStatus::Unknown => "unknown",
+            });
+            match status {
+                RuntimeChannelBindingStatus::Owned => {}
+                RuntimeChannelBindingStatus::Unowned => {
+                    if !new_message.attachments.is_empty() {
+                        deferred_attachment_unbound_check = true;
+                    } else if can_route_unbound_direct_session(
+                        data,
+                        ctx,
+                        channel_id,
+                        effective_channel_id,
+                    )
+                    .await
+                    {
                         let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::warn!(
-                            "  [{ts}] ⏭ BINDING-GUARD: skipping message {} because channel binding lookup failed for {} (effective {})",
+                        tracing::info!(
+                            "  [{ts}] ↪ BINDING-GUARD: allowing unbound channel {} (effective {}) because a direct session exists",
+                            channel_id,
+                            effective_channel_id
+                        );
+                    } else {
+                        let ts = chrono::Local::now().format("%H:%M:%S");
+                        tracing::info!(
+                            "  [{ts}] ⏭ BINDING-GUARD: skipping message {} in unbound channel {} (effective {})",
                             new_message.id,
                             channel_id,
                             effective_channel_id
                         );
                         return Ok(());
                     }
+                }
+                RuntimeChannelBindingStatus::Unknown => {
+                    let ts = chrono::Local::now().format("%H:%M:%S");
+                    tracing::warn!(
+                        "  [{ts}] ⏭ BINDING-GUARD: skipping message {} because channel binding lookup failed for {} (effective {})",
+                        new_message.id,
+                        channel_id,
+                        effective_channel_id
+                    );
+                    return Ok(());
                 }
             }
 
@@ -442,7 +439,7 @@ pub(in crate::services::discord) async fn handle_event(
                 );
             let preserve_on_cancel =
                 !new_message.author.bot && !author_excluded_from_cancel_preservation;
-            if gate::consumes_before_intake(data, new_message, text).await {
+            if gate::left_for_remote_writer(data, channel_id.get()) {
                 return Ok(());
             }
 
@@ -484,7 +481,7 @@ pub(in crate::services::discord) async fn handle_event(
                         merge_consecutive: false,
                         reply_context: reply_context.clone(),
                         has_reply_boundary,
-                        dm_hint: Some(is_dm),
+                        dm_hint: Some(false),
                         turn_kind,
                         preserve_on_cancel,
                     },
@@ -520,7 +517,6 @@ pub(in crate::services::discord) async fn handle_event(
                         ctx,
                         channel_id,
                         effective_channel_id,
-                        is_dm,
                     )
                     .await
                 {
@@ -556,7 +552,6 @@ pub(in crate::services::discord) async fn handle_event(
                     permit,
                     channel_id,
                     effective_channel_id,
-                    is_dm,
                     &admitted_attachment_submission
                         .as_ref()
                         .expect("local attachment admission keeps its submission")
@@ -621,13 +616,7 @@ pub(in crate::services::discord) async fn handle_event(
 
             // Auto-restore session (for threads, fall back to parent channel's session)
             let restore = Span::start(message, "restore");
-            auto_restore_session_with_dm_hint(
-                &data.shared,
-                channel_id,
-                ctx,
-                Some(new_message.guild_id.is_none()),
-            )
-            .await;
+            auto_restore_session(&data.shared, channel_id, ctx).await;
             if effective_channel_id != channel_id {
                 // Thread: if no session found for thread, try to bootstrap from parent
                 let needs_parent = {
@@ -1232,7 +1221,7 @@ pub(in crate::services::discord) async fn handle_event(
                         merge_consecutive,
                         reply_context,
                         has_reply_boundary,
-                        dm_hint: Some(is_dm),
+                        dm_hint: Some(false),
                         turn_kind,
                         preserve_on_cancel,
                     },

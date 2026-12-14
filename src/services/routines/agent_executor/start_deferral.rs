@@ -97,26 +97,8 @@ pub(crate) fn classify_headless_start_error(
 
 /// Wraps a headless start error, keeping busy-mailbox (409) and not-ready runtimes retryable.
 pub(super) fn headless_start_error(agent_id: &str, error: HeadlessTurnStartError) -> anyhow::Error {
-    classified_start_error(
-        format!("start routine agent turn for {agent_id}: {error}"),
-        &error,
-    )
-}
-
-/// Same classification for a failed DM reservation; the message keeps the DM user for the logs.
-pub(super) fn dm_reservation_error(
-    agent_id: &str,
-    dm_user_id: u64,
-    error: HeadlessTurnStartError,
-) -> anyhow::Error {
-    classified_start_error(
-        format!("reserve routine agent DM turn for {agent_id} and user {dm_user_id}: {error}"),
-        &error,
-    )
-}
-
-fn classified_start_error(message: String, error: &HeadlessTurnStartError) -> anyhow::Error {
-    match classify_headless_start_error(error) {
+    let message = format!("start routine agent turn for {agent_id}: {error}");
+    match classify_headless_start_error(&error) {
         Some(kind) => TransientStartError { kind, message }.into(),
         None => anyhow!(message),
     }
@@ -243,15 +225,12 @@ fn deferred(result_json: Option<&Value>) -> Option<&Value> {
     result_json.filter(|result| result.get("status").and_then(Value::as_str) == Some("deferred"))
 }
 
-/// Attempt kind and DM target for re-starting a running agent run: a deferred run repeats its
-/// own start, any other pending run is a plain retry.
-pub(super) fn reattempt(result_json: Option<&Value>) -> (String, Option<String>) {
-    let Some(result) = deferred(result_json) else {
-        return ("retry".to_string(), None);
-    };
-    let text = |key: &str| result.get(key).and_then(Value::as_str).map(str::to_string);
-    let attempt_kind = text("attempt_kind").unwrap_or_else(|| "primary".to_string());
-    (attempt_kind, text("dm_user_id"))
+pub(super) fn reattempt(result_json: Option<&Value>) -> String {
+    match deferred(result_json) {
+        Some(result) => result["attempt_kind"].as_str().unwrap_or("primary"),
+        None => "retry",
+    }
+    .to_owned()
 }
 
 /// `(deferred_since, next_retry_at)` while the window opened by the first deferral is open.
@@ -274,7 +253,6 @@ pub(super) struct PendingAgentStart<'a> {
     pub(super) agent_id: &'a str,
     pub(super) attempt_kind: &'a str,
     pub(super) prompt: &'a str,
-    pub(super) dm_user_id: Option<&'a str>,
     pub(super) checkpoint: &'a Option<Value>,
     pub(super) next_due_at: Option<DateTime<Utc>>,
     pub(super) execution_mode: execution::AgentExecutionMode,
@@ -310,7 +288,6 @@ impl RoutineAgentExecutor {
             "agent_id": start.agent_id,
             "attempt_kind": start.attempt_kind,
             "prompt": start.prompt,
-            "dm_user_id": start.dm_user_id,
             "routine_id": claimed.routine_id,
             "run_id": claimed.run_id,
             "script_ref": claimed.script_ref,
@@ -412,36 +389,6 @@ mod tests {
         assert_eq!(transient.kind.reason(), "mailbox_busy");
         assert!(
             error.to_string().contains("agent mailbox is busy"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn dm_reservation_failures_keep_the_dm_user_and_defer_only_transient_causes() {
-        let unready =
-            HeadlessTurnStartError::Internal("provider runtime is not ready for channel 1".into());
-        let error = dm_reservation_error("agent-a", 4242, unready);
-        let transient = error.downcast_ref::<TransientStartError>().expect("typed");
-        assert_eq!(transient.kind, TransientStartKind::ProviderNotReady);
-        assert!(error.to_string().contains("user 4242"), "{error}");
-
-        let busy = HeadlessTurnStartError::Conflict("agent mailbox is busy for channel 1".into());
-        let error = dm_reservation_error("agent-a", 4242, busy);
-        let transient = error.downcast_ref::<TransientStartError>().expect("typed");
-        assert_eq!(transient.kind, TransientStartKind::MailboxBusy);
-
-        let dm_creation = HeadlessTurnStartError::Internal(
-            "DM channel creation failed for user 4242: Unknown User".into(),
-        );
-        let error = dm_reservation_error("agent-a", 4242, dm_creation);
-        assert!(
-            error.downcast_ref::<TransientStartError>().is_none(),
-            "{error}"
-        );
-        assert!(
-            error
-                .to_string()
-                .starts_with("reserve routine agent DM turn for agent-a and user 4242: "),
             "{error}"
         );
     }

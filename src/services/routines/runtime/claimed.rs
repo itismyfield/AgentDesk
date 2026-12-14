@@ -8,7 +8,7 @@ pub(super) async fn detach_command_run(
     claimed: ClaimedRoutineRun,
 ) -> Result<Option<ClaimedRoutineRun>> {
     let Some(RunnerSpec::Command { program, args, cwd }) =
-        store.run_runner(&claimed.run_id).await?
+        store.run_runner(&claimed).await?
     else {
         return Ok(Some(claimed));
     };
@@ -32,14 +32,15 @@ pub async fn execute_claimed_script_run(
     pause_on_terminal_failure: bool,
     hook_trigger: Option<Value>,
 ) -> Result<Option<RoutineRunOutcome>> {
-    if let Some(RunnerSpec::Command { program, args, cwd }) =
-        store.run_runner(&claimed.run_id).await?
-    {
-        return command_runner::execute(store, claimed, program, args, cwd).await;
-    }
-    let script = loader.get_script(&claimed.script_ref).and_then(|script| {
-        script.ok_or_else(|| anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref))
-    });
+    let script = match store.run_runner(&claimed).await? {
+        Some(RunnerSpec::Command { program, args, cwd }) => {
+            return command_runner::execute(store, claimed, program, args, cwd).await;
+        }
+        Some(RunnerSpec::Quickjs { .. }) => loader.get_script(&claimed.script_ref).and_then(|script| {
+            script.ok_or_else(|| anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref))
+        }),
+        None => Err(anyhow::anyhow!("unsupported routine runner or delivery target")),
+    };
     if let Err(message) = validate_claimed_migrated_launchd_run(&script, &claimed, routine_dirs) {
         let result_json = Some(json!({
             "error": message, "script_ref": claimed.script_ref,

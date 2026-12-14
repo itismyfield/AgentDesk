@@ -127,15 +127,6 @@ pub async fn auto_restore_session(
     channel_id: ChannelId,
     serenity_ctx: &serenity::prelude::Context,
 ) {
-    auto_restore_session_with_dm_hint(shared, channel_id, serenity_ctx, None).await;
-}
-
-pub async fn auto_restore_session_with_dm_hint(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    serenity_ctx: &serenity::prelude::Context,
-    dm_hint: Option<bool>,
-) {
     let binding = Span::current("restore_binding");
     let status =
         resolve_runtime_channel_binding_status(&serenity_ctx.http, &shared.provider, channel_id)
@@ -149,23 +140,13 @@ pub async fn auto_restore_session_with_dm_hint(
         return;
     }
 
-    auto_restore_session_force(shared, channel_id, serenity_ctx, dm_hint).await;
+    auto_restore_session_force(shared, channel_id, serenity_ctx).await;
 }
 
-/// Same as [`auto_restore_session_with_dm_hint`] but skips the
-/// `RuntimeChannelBindingStatus::Unowned` early-return. Intended for callers
-/// that have already decided an unbound channel deserves restoration —
-/// e.g. the BINDING-GUARD's `can_route_unbound_direct_session` path which
-/// only proceeds when persistent state already names a workspace for that
-/// channel. Without this escape hatch the BINDING-GUARD's restoration step
-/// silently no-ops on unowned channels and the channel stops responding
-/// after a dcserver restart drops the in-memory session map (#1190 followup,
-/// agentless direct sessions regression observed 2026-04-26).
 pub async fn auto_restore_session_force(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     serenity_ctx: &serenity::prelude::Context,
-    dm_hint: Option<bool>,
 ) {
     let deadline = crate::utils::bridge_deadline::current();
     intake_stage::mark_current("restore_start");
@@ -186,26 +167,10 @@ pub async fn auto_restore_session_force(
         resolve_thread_parent(&serenity_ctx.http, channel_id).await,
         channel_id,
     );
-    let is_dm = match dm_hint {
-        Some(is_dm) => is_dm,
-        None => matches!(
-            timed_channel_read(&serenity_ctx.http, channel_id, "restore_http_dm").await,
-            Ok(serenity::Channel::Private(_))
-        ),
-    };
-
     // Read settings first to get provider and runtime restore metadata.
     let (last_path, provider) = {
         let provider = shared.settings.read().await.provider.clone();
-        let configured_path = settings::resolve_workspace(channel_id, restore_ch_name.as_deref())
-            .or_else(|| {
-                if is_dm {
-                    super::agentdesk_config::resolve_dm_default_agent(&provider)
-                        .map(|resolved| resolved.workspace)
-                } else {
-                    None
-                }
-            });
+        let configured_path = settings::resolve_workspace(channel_id, restore_ch_name.as_deref());
         // Use the effective tmux channel name here so restart recovery keeps
         // looking up the same session key for thread sessions that intentionally
         // use a synthetic "{parent}-t{thread_id}" channel name.

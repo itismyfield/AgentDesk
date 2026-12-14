@@ -2,7 +2,7 @@ use poise::serenity_prelude as serenity;
 
 use super::{IntakeAdmission, LocalAdmissionPermit};
 use crate::services::discord::{
-    HistoryItem, HistoryType, auto_restore_session, auto_restore_session_with_dm_hint,
+    HistoryItem, HistoryType, auto_restore_session,
     bootstrap_thread_session,
 };
 
@@ -79,7 +79,6 @@ pub(in crate::services::discord::router) async fn prepare_admitted_live_attachme
     local_permit: &LocalAdmissionPermit,
     channel_id: serenity::ChannelId,
     effective_channel_id: serenity::ChannelId,
-    is_dm: bool,
     attachments: &[super::super::message_handler::AttachmentDescriptor],
 ) -> Result<
     crate::services::cluster::attachment_transfer::uploads::PendingUploads,
@@ -96,7 +95,7 @@ pub(in crate::services::discord::router) async fn prepare_admitted_live_attachme
         std::io::Error::other("live attachment preparation requires a gateway context")
     })?;
 
-    auto_restore_session_with_dm_hint(deps.shared, channel_id, ctx, Some(is_dm)).await;
+    auto_restore_session(deps.shared, channel_id, ctx).await;
     if effective_channel_id != channel_id {
         let needs_parent = {
             let data = deps.shared.core.lock().await;

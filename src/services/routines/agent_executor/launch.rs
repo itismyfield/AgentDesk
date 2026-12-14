@@ -1,7 +1,7 @@
 //! Reservation, durable attempt metadata, and provider launch for agent-backed routines.
 use super::*;
 use crate::services::discord::health::health_port::{
-    HeadlessDmTurnStart, HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
+    HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
 };
 use crate::services::routines::provider_choice::{AgentProviderChannels, channel_snowflake};
 use futures::future::BoxFuture;
@@ -65,7 +65,6 @@ impl RoutineAgentExecutor {
             agent_id,
             attempt_kind,
             prompt,
-            dm_user_id,
             checkpoint,
             next_due_at,
             execution_mode,
@@ -75,7 +74,7 @@ impl RoutineAgentExecutor {
         let headless = run_mode.as_deref() == Some("headless");
         let choice = store.run_provider_choice(&claimed.run_id).await?;
         let channels = AgentProviderChannels::load(&self.pool, agent_id).await?;
-        let saved = if !headless && dm_user_id.is_none() {
+        let saved = if !headless {
             match claimed.discord_thread_id.as_deref() {
                 Some(id) => {
                     let fallback = attempt_kind == "fallback";
@@ -100,7 +99,7 @@ impl RoutineAgentExecutor {
         };
         let provider = route.provider;
         let execution_mode = match headless {
-            true => surface::headless_backend(&provider, dm_user_id)?,
+            true => execution::AgentExecutionMode::Process,
             false => execution_mode.for_run_mode(run_mode.as_deref(), &provider),
         };
         execution_mode.ensure_provider(&provider)?;
@@ -123,13 +122,6 @@ impl RoutineAgentExecutor {
             ));
         };
         let channel_id = poise::serenity_prelude::ChannelId::new(channel_id_num);
-        let dm_user_id_num = match dm_user_id {
-            Some(value) => Some(value.parse::<u64>().map_err(|error| {
-                anyhow!("RoutineAction.agent.dmUserId must be a Discord snowflake string: {error}")
-            })?),
-            None => None,
-        };
-
         let (turn_channel_id, discord_thread_id, delivery_bot, reservation) = if headless {
             // No routine thread is resolved or created; the turn posts nothing of its own.
             let bot = UtilityBotRole::Notify.alias().to_string();
@@ -139,14 +131,6 @@ impl RoutineAgentExecutor {
                 bot,
                 runtime.reserve_headless_agent_turn(channel_id),
             )
-        } else if let Some(dm_user_id_num) = dm_user_id_num {
-            let (dm_channel_id, reservation) = runtime
-                .reserve_headless_agent_turn_in_dm(channel_id, dm_user_id_num, &provider)
-                .await
-                .map_err(|error| {
-                    start_deferral::dm_reservation_error(agent_id, dm_user_id_num, error)
-                })?;
-            (dm_channel_id, None, "dm".to_string(), reservation)
         } else {
             let routine_channel = match saved_thread {
                 Ok(Some(thread)) => Ok(thread),
@@ -220,8 +204,6 @@ impl RoutineAgentExecutor {
             "channel_id": turn_channel_id.get().to_string(),
             "parent_channel_id": channel_id_num.to_string(),
             "discord_thread_id": discord_thread_id,
-            "dm_user_id": dm_user_id,
-            "is_dm": dm_user_id.is_some(),
             "routine_id": claimed.routine_id,
             "run_id": claimed.run_id,
             "script_ref": claimed.script_ref,
@@ -247,8 +229,6 @@ impl RoutineAgentExecutor {
             "turn_id": turn_id.clone(),
             "parent_channel_id": channel_id_num.to_string(),
             "discord_thread_id": discord_thread_id,
-            "dm_user_id": dm_user_id,
-            "is_dm": dm_user_id.is_some(),
         });
         if headless {
             surface::mark_headless(&mut metadata);
@@ -260,16 +240,11 @@ impl RoutineAgentExecutor {
             result_json["model"] = json!(model);
         }
         let metadata = Some(metadata);
-        let process = execution_mode == execution::AgentExecutionMode::Process;
-        let channel_name_hint = dm_user_id_num.is_none().then(|| primary_channel.clone());
-        let tmux_session_label = (dm_user_id_num.is_none() || process)
-            .then(|| execution_mode.session_label(claimed, agent_id, &turn_id));
-        // The owner keeps what the legacy start resolves here, so its turn resolves the same way.
+        let channel_name_hint = Some(primary_channel);
+        let tmux_session_label = Some(execution_mode.session_label(claimed, agent_id, &turn_id));
         let mut planned = result_json.clone();
         planned["metadata"] = json!(metadata);
-        // A DM start is given the user's `dm-<user>` channel as its hint, as the DM start below is.
-        let dm_hint = dm_user_id_num.map(|user| format!("dm-{user}"));
-        planned["channel_name_hint"] = json!(dm_hint.or(channel_name_hint.clone()));
+        planned["channel_name_hint"] = json!(channel_name_hint);
         planned["synthetic_label"] = json!(tmux_session_label);
         planned["source"] = json!("routine");
         let start = start_deferral::PendingAgentStart {
@@ -295,38 +270,20 @@ impl RoutineAgentExecutor {
             ));
         }
 
-        let outcome = if let Some(dm_user_id_num) = dm_user_id_num {
-            let start = HeadlessDmTurnStart {
-                owner_channel_id: channel_id,
-                dm_channel_id: turn_channel_id,
-                dm_user_id: dm_user_id_num,
-                owner_provider: provider.clone(),
-                prompt: prompt.to_string(),
-                source: Some("routine".to_string()),
-                metadata,
-                tmux_session_label,
-            };
-            runtime
-                .start_reserved_headless_agent_turn_in_dm(start, reservation)
-                .await
-        } else {
-            // The selected provider channel resolves the workspace; the synthetic label
-            // keeps this routine's session separate.
-            let start = HeadlessTurnStart {
-                owner_channel_id: channel_id,
-                turn_channel_id,
-                owner_provider: provider.clone(),
-                prompt: prompt.to_string(),
-                source: Some("routine".to_string()),
-                metadata,
-                channel_name_hint,
-                tmux_session_label,
-            };
-            runtime
-                .start_reserved_headless_agent_turn_with_owner_channel(start, reservation)
-                .await
-        }
-        .map_err(|error| start_deferral::headless_start_error(agent_id, error))?;
+        let start = HeadlessTurnStart {
+            owner_channel_id: channel_id,
+            turn_channel_id,
+            owner_provider: provider.clone(),
+            prompt: prompt.to_string(),
+            source: Some("routine".to_string()),
+            metadata,
+            channel_name_hint,
+            tmux_session_label,
+        };
+        let outcome = runtime
+            .start_reserved_headless_agent_turn_with_owner_channel(start, reservation)
+            .await
+            .map_err(|error| start_deferral::headless_start_error(agent_id, error))?;
 
         if outcome.turn_id != turn_id {
             return Err(run_policy::SubmittedStartError(format!(

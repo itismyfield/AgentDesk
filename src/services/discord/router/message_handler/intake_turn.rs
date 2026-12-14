@@ -78,19 +78,18 @@ pub(super) async fn handle_text_message(
         let user_text = user_text_owned.as_str();
         let original_channel_id = channel_id;
         let channel_lookup = channel_id.to_channel(http).await.ok();
+        if super::super::super::resolve_is_dm_channel(
+            dm_hint,
+            matches!(channel_lookup, Some(serenity::Channel::Private(_))),
+        ) {
+            return pre_admission_control::handled_locally(owner).await;
+        }
         let live_events = &shared.ui.placeholder_live_events;
         live_events.observe_panel_channel_kind(channel_id, dm_hint, channel_lookup.as_ref());
-        let is_dm_channel = matches!(channel_lookup, Some(serenity::Channel::Private(_)));
-        let is_dm_channel = super::super::super::resolve_is_dm_channel(dm_hint, is_dm_channel);
-        shared.record_channel_speaker(channel_id, request_owner, request_owner_name, is_dm_channel);
+        shared.record_channel_speaker(channel_id, request_owner, request_owner_name, false);
         let (settings_provider, allowed_tools) = {
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
-        };
-        let dm_default_agent = if is_dm_channel {
-            super::super::super::agentdesk_config::resolve_dm_default_agent(&settings_provider)
-        } else {
-            None
         };
         let (early_stale_session_id, early_channel_name) = {
             let data = shared.core.lock().await;
@@ -113,12 +112,7 @@ pub(super) async fn handle_text_message(
                 .or(early_resolved_channel_name.as_deref()),
             early_thread_parent.as_ref(),
         )
-        .role_binding
-        .or_else(|| {
-            dm_default_agent
-                .as_ref()
-                .map(|resolved| resolved.role_binding.clone())
-        });
+        .role_binding;
         let early_provider = early_role_binding
             .as_ref()
             .and_then(|binding| binding.provider.clone())
@@ -210,16 +204,6 @@ pub(super) async fn handle_text_message(
                                 parent_id
                             );
                         }
-                    }
-                    if workspace.is_none()
-                        && let Some(default_agent) = dm_default_agent.as_ref()
-                    {
-                        workspace = Some(default_agent.workspace.clone());
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] 💬 DM auto-start: using default agent '{}' workspace",
-                            default_agent.role_binding.role_id
-                        );
                     }
                     if let Some(ws_path) = workspace {
                         let ws = std::path::Path::new(&ws_path);
@@ -411,7 +395,7 @@ pub(super) async fn handle_text_message(
         let route = adk_thread::resolve(shared, channel_id, queued);
         let channel_id = route.target;
         let final_thread_parent = super::super::super::resolve_thread_parent(http, channel_id).await;
-        let Some(mut resolved_role_binding) = adk_thread::turn_binding(
+        let Some(resolved_role_binding) = adk_thread::turn_binding(
             deps, route, final_thread_parent.as_ref(),
             (original_channel_id, &mut pending_uploads, taken),
         ).await else {
@@ -450,11 +434,6 @@ pub(super) async fn handle_text_message(
         let sanitized_input =
             ai_screen::sanitize_user_input(user_text);
 
-        if resolved_role_binding.role_binding.is_none() {
-            resolved_role_binding.role_binding = dm_default_agent
-                .as_ref()
-                .map(|resolved| resolved.role_binding.clone());
-        }
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
 

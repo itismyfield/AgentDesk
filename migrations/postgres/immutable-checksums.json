@@ -1120,6 +1120,11 @@
       "path": "migrations/postgres/0233_campaign_node_plans.sql",
       "sha256": "06defbbce5241a10cc60e827998108dd5ad2518233858852c869f637ee91abe5",
       "version": 233
+    },
+    {
+      "path": "migrations/postgres/0234_drop_pending_dm_replies.sql",
+      "sha256": "2a98f049d66f34033a5066d58762914d7d58130412ad3ac8a7928e65d74030d0",
+      "version": 234
     }
   ],
   "version": 1

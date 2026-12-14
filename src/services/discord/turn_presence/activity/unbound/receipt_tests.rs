@@ -293,7 +293,6 @@ async fn routine_receipt_survives_reset_and_starts_one_provider_turn_pg() {
                 None,
                 None,
                 None,
-                None,
                 false,
             )
             .await
@@ -384,7 +383,6 @@ async fn routine_receipt_survives_reset_and_starts_one_provider_turn_pg() {
             &store,
             claimed,
             "process brief".into(),
-            None,
             None,
             None,
             None,
@@ -542,7 +540,6 @@ async fn routine_receipt_survives_reset_and_starts_one_provider_turn_pg() {
             &store,
             claimed,
             "/goal pause".into(),
-            None,
             None,
             None,
             None,

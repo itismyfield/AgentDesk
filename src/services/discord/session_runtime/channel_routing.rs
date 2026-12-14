@@ -53,9 +53,7 @@ pub(super) fn choose_restore_channel_name(
 }
 
 pub fn resolve_is_dm_channel(dm_hint: Option<bool>, live_channel_lookup_says_dm: bool) -> bool {
-    // Prefer the gateway-provided DM hint when available so a transient
-    // Discord channel lookup failure cannot disable DM default-agent fallback.
-    dm_hint.unwrap_or(live_channel_lookup_says_dm)
+    dm_hint == Some(true) || live_channel_lookup_says_dm
 }
 
 /// Resolve the channel name and parent category name for a Discord channel.
@@ -146,7 +144,7 @@ pub async fn validate_rest_channel_routing(
     channel_id: ChannelId,
     is_dm_hint: Option<bool>,
 ) -> Result<(), settings::BotChannelRoutingGuardFailure> {
-    validate_rest_channel_routing_with_parent(http, provider, settings, channel_id, is_dm_hint)
+    validate_channel_routing_with_parent(http, provider, settings, channel_id, is_dm_hint, true)
         .await
         .map(|_| ())
 }
@@ -158,6 +156,18 @@ pub async fn validate_rest_channel_routing_with_parent(
     channel_id: ChannelId,
     is_dm_hint: Option<bool>,
 ) -> Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure> {
+    validate_channel_routing_with_parent(http, provider, settings, channel_id, is_dm_hint, false)
+        .await
+}
+
+async fn validate_channel_routing_with_parent(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    settings: &DiscordBotSettings,
+    channel_id: ChannelId,
+    is_dm_hint: Option<bool>,
+    allow_dm: bool,
+) -> Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure> {
     let channel = timed_channel_read(http, channel_id, "policy_http_validation_target")
         .await
         .ok();
@@ -165,6 +175,9 @@ pub async fn validate_rest_channel_routing_with_parent(
         is_dm_hint,
         matches!(channel, Some(serenity::model::channel::Channel::Private(_))),
     );
+    if is_dm && !allow_dm {
+        return Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed);
+    }
     let (channel_name, parent) = match channel {
         Some(serenity::model::channel::Channel::Guild(gc)) => (
             Some(gc.name),
@@ -217,6 +230,9 @@ impl IntakeChannelObservation {
         is_dm_hint: Option<bool>,
     ) -> Result<(), settings::BotChannelRoutingGuardFailure> {
         match &self.facts {
+            Some(facts) if resolve_is_dm_channel(is_dm_hint, facts.is_dm) => {
+                Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+            }
             Some(facts) => validate_bot_channel_routing_with_provider_channel(
                 settings,
                 provider,
@@ -226,7 +242,7 @@ impl IntakeChannelObservation {
                     .parent_name
                     .as_deref()
                     .or(facts.channel_name.as_deref()),
-                resolve_is_dm_channel(is_dm_hint, facts.is_dm),
+                false,
             ),
             None => validate_rest_channel_routing_with_parent(
                 http,
@@ -415,11 +431,10 @@ async fn resolve_channel_binding_status(
         return Owned;
     }
     if let Some(is_dm) = observed_is_dm {
-        return if is_dm { Owned } else { direct };
+        return if is_dm { Unowned } else { direct };
     }
 
     match timed_channel_read(http, channel_id, "policy_http_binding_fallback").await {
-        Ok(serenity::Channel::Private(_)) => Owned,
         Ok(serenity::Channel::Guild(channel)) if is_actual_thread_kind(channel.kind) => {
             channel.parent_id.map_or(Unowned, |parent| {
                 remember_thread_parent(channel_id, parent);

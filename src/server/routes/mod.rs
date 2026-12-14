@@ -24,7 +24,6 @@ mod decisions_tests;
 mod desktop_handoff;
 pub mod discord;
 pub mod dispatched_sessions;
-pub mod dm_reply;
 pub mod docs;
 mod domains;
 pub(crate) mod e2e_control;

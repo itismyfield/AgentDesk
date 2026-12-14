@@ -339,7 +339,6 @@ discord:
         allow_all_users: true
   guild_id: "your-guild-id"
   owner_id: 123456789012345678
-  dm_default_agent: family-counsel  # optional: route DMs without a binding to this agent
 
 # Optional top-level MCP server registry (used by Memento and other MCP-aware agents)
 mcp_servers:

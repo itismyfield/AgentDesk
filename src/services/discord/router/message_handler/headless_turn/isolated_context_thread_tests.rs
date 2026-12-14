@@ -167,7 +167,7 @@ async fn a_thread_create_nobody_confirmed_is_repeated_by_neither_the_run_nor_its
             routine_claim_with(&fixture, false, None, policy).await;
         let run = claimed.run_id.clone();
         let start =
-            executor.start_agent_run(&store, claimed, prompt(), None, None, None, None, false);
+            executor.start_agent_run(&store, claimed, prompt(), None, None, None, false);
         let failed = start.await.unwrap();
         assert_eq!(failed.status, "failed", "{policy:?} {failed:?}");
         // The runtime logs the outcome it got and raises the failure-streak alert the run
@@ -199,7 +199,7 @@ async fn a_thread_create_nobody_confirmed_is_repeated_by_neither_the_run_nor_its
     let (store, _, claimed, routine_id) =
         routine_claim_with(&fixture, false, Some(gone), spare).await;
     let run = claimed.run_id.clone();
-    let start = executor.start_agent_run(&store, claimed, prompt(), None, None, None, None, false);
+    let start = executor.start_agent_run(&store, claimed, prompt(), None, None, None, false);
     let failed = start.await.unwrap();
     assert_eq!(failed.status, "failed", "{failed:?}");
     let logged = logger.log_run_outcome(&store, &failed).await;
@@ -224,7 +224,7 @@ async fn a_thread_create_nobody_confirmed_is_repeated_by_neither_the_run_nor_its
     let (executor, _) = serve(&api).await;
     let (store, _, claimed, _) = routine_claim(&fixture, false, None, 0).await;
     let run = claimed.run_id.clone();
-    let start = executor.start_agent_run(&store, claimed, prompt(), None, None, None, None, false);
+    let start = executor.start_agent_run(&store, claimed, prompt(), None, None, None, false);
     let started = start.await.unwrap();
     assert_eq!(started.status, "running", "{started:?}");
     let saved = Some(THREAD.get().to_string());
@@ -241,7 +241,7 @@ async fn a_thread_create_nobody_confirmed_is_repeated_by_neither_the_run_nor_its
     let api = thread_api(Create::Offline).await;
     let (executor, _) = serve(&api).await;
     let (store, _, claimed, _) = routine_claim(&fixture, false, None, 0).await;
-    let start = executor.start_agent_run(&store, claimed, prompt(), None, None, None, None, false);
+    let start = executor.start_agent_run(&store, claimed, prompt(), None, None, None, false);
     let deferred = start.await.unwrap();
     assert_eq!(deferred.status, "deferred", "{deferred:?}");
     assert_eq!(
@@ -282,7 +282,7 @@ async fn unusable_result_thread_moves_its_pin_pg() {
             let run = claimed.run_id.clone();
             let prompt = "nightly report".to_string();
             let start =
-                executor.start_agent_run(&store, claimed, prompt, None, None, None, None, false);
+                executor.start_agent_run(&store, claimed, prompt, None, None, None, false);
             let started = start.await.unwrap();
             let polled = executor.poll_agent_runs(&store, 10, false).await.unwrap();
             assert!(polled.is_empty(), "{polled:?}");

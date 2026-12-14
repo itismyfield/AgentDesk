@@ -112,7 +112,6 @@ async fn admitted_context(strategy: &str) -> Value {
                     None,
                     None,
                     None,
-                    None,
                     false,
                 )
                 .await

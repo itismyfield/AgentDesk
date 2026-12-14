@@ -31,6 +31,13 @@ pub(in crate::services::discord) use entrypoints::*;
 pub(in crate::services::discord) static STARTS_RESOLVED: std::sync::Mutex<Vec<(u64, String)>> =
     std::sync::Mutex::new(Vec::new());
 
+pub(super) fn retired_dm_target(value: &serde_json::Value) -> bool {
+    (!value["is_dm"].is_null() && value["is_dm"] != false)
+        || !value["dm_user_id"].is_null()
+        || !value["dmUserId"].is_null()
+        || value["delivery_bot"] == "dm"
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn start_reserved_headless_turn_admitted(
     ctx: &serenity::Context,
@@ -57,6 +64,9 @@ async fn start_reserved_headless_turn_admitted(
     // A prepared delivery retains later host changes under its existing input owner.
     prepared_herdr: bool,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
+    if is_dm_hint == Some(true) || metadata.as_ref().is_some_and(retired_dm_target) {
+        return Err(HeadlessTurnStartError::InvalidTarget("DM turn targets are retired".into()));
+    }
     let prompt = prompt.trim();
     if prompt.is_empty() {
         return Err(HeadlessTurnStartError::Internal(
@@ -190,7 +200,6 @@ async fn start_reserved_headless_turn_admitted(
         prompt,
         (metadata.as_ref(), result_thread.is_some()),
         tmux_session_label.as_deref(),
-        is_dm_hint,
         || {
             resolve_headless_workspace(
                 channel_id,
@@ -263,7 +272,6 @@ async fn start_reserved_headless_turn_admitted(
     .await?;
     let mailbox_scope = process_mailbox::ProcessMailboxScope::of(
         isolated_run.as_ref().is_some_and(|run| run.takes_primary),
-        is_dm_hint == Some(true),
         early_thread_parent.is_some(),
     );
     let process_mailbox = process_mailbox::capture(

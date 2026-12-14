@@ -11,7 +11,7 @@ mod resume_runtime;
 mod routine_process;
 mod stale_sweep;
 pub use headless_turn::{
-    HeadlessDmTurnStart, HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
+    HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
 };
 pub use queue_cancel::FinishCancelledMailboxResult;
 pub use queue_cancel::QueueCancelPort;

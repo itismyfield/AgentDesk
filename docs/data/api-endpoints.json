@@ -3828,32 +3828,6 @@
     "subcategory": "discord"
   },
   {
-    "category": "integrations",
-    "description": "Register DM reply handler",
-    "example": {
-      "request": {
-        "body": {
-          "channel_id": "example-id-19d-03",
-          "context": {
-            "topic": "followup"
-          },
-          "source_agent": "family-counsel",
-          "ttl_seconds": 3600,
-          "user_id": "example-id-18d-02"
-        }
-      },
-      "response": {
-        "id": 42,
-        "ok": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/dm-reply/register",
-    "subcategory": "discord"
-  },
-  {
     "category": "admin",
     "description": "List skill catalog",
     "example": {

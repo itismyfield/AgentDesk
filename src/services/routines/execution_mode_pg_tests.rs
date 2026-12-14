@@ -186,7 +186,7 @@ async fn in_flight_run_keeps_its_claim_snapshot_while_the_definition_changes_pg(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn explicit_mode_refuses_dynamic_dm_while_legacy_null_mode_keeps_it_pg() {
+async fn explicit_and_legacy_modes_reject_dynamic_dm_before_launch_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     insert_boot_agent(&pool).await;
@@ -226,22 +226,14 @@ async fn explicit_mode_refuses_dynamic_dm_while_legacy_null_mode_keeps_it_pg() {
     let outcomes = run_due_tick(&store, &loader, &dirs, Some(&executor), None, 10, false)
         .await
         .unwrap();
-    let status_of = |routine_id: &str| {
-        let outcome = outcomes
-            .iter()
-            .find(|outcome| outcome.routine_id == routine_id)
-            .expect("outcome per routine");
-        (outcome.status.clone(), outcome.error.clone())
-    };
-    assert_eq!(status_of(&legacy.id).0, "deferred", "{outcomes:?}");
-    let (status, error) = status_of(&explicit.id);
-    assert_eq!(status, "failed", "{outcomes:?}");
-    assert!(
-        error
-            .as_deref()
-            .is_some_and(|error| error.contains("dmUserId")),
-        "{error:?}"
-    );
+    for routine in [&legacy, &explicit] {
+        let outcome = outcomes.iter().find(|outcome| outcome.routine_id == routine.id).expect("outcome per routine");
+        assert_eq!(outcome.status, "failed");
+        assert_eq!(outcome.action, "error");
+        let result = serde_json::to_string(&(&outcome.error, &outcome.result_json)).unwrap();
+        assert!(!result.contains("brief") && !result.contains("4242"));
+    }
+    assert!(store.list_running_agent_runs(10).await.unwrap().is_empty());
 
     pool.close().await;
     db.drop().await;

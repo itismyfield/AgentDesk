@@ -22,7 +22,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("discord.bots.*.auth", Restart, "`src/services/discord/settings/read.rs` load_bot_settings (SharedData.settings at run_bot)"),
     row("discord.guild_id", Restart, "`src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override)"),
     row("discord.decisions", Live, "`src/cli/discord_channel_create.rs` create_forum (config loaded per CLI run)"),
-    row("discord.dm_default_agent", Live, "`src/services/discord/agentdesk_config.rs` resolve_dm_default_agent (validated snapshot per DM)"),
+    row("discord.dm_default_agent", Live, "`src/config/discord.rs` ignore_retired_dm_agent (retired; warns once and ignores the value)"),
     row("discord.message_read_channel_ids", Live, "`src/server/routes/discord.rs` channel_messages (validated snapshot per request)"),
     row("discord.owner_id", Restart, "`src/services/discord/settings/read.rs` load_bot_settings (owner_user_id into SharedData.settings)"),
     row("discord.secretary_channels", Live, "`src/services/discord/settings/content.rs` render_secretary_delegation (live snapshot per prompt)"),

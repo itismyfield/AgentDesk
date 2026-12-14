@@ -301,6 +301,25 @@ fn routines_config_values_preserve_public_contract() {
 }
 
 #[test]
+fn retired_dm_agent_is_ignored_without_changing_owner_settings() {
+    let active = "server: {}\ndiscord:\n  owner_id: '91'\n  guild_id: '92'\n";
+    let current: Config = serde_yaml::from_str(active).unwrap();
+    for value in ["former-agent", "null", "42", "[former-agent]", "{agent: former-agent}"] {
+        let yaml = format!("{active}  dm_default_agent: {value}\n");
+        let loaded: Config = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(loaded.discord.owner_id, Some(91));
+        assert_eq!(loaded.discord, current.discord);
+        assert!(!format!("{:?}", loaded.discord).contains("former-agent"));
+        assert!(
+            serde_yaml::to_value(&loaded.discord)
+                .unwrap()
+                .get("dm_default_agent")
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn retired_cluster_leader_preference_keeps_existing_yaml_parseable() {
     let config: Config = serde_yaml::from_str(
         "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n",

@@ -182,7 +182,6 @@ fn action_detail(action: &RoutineAction) -> Option<String> {
             .or_else(|| result_json_summary(result_json.as_ref())),
         RoutineAction::Agent {
             prompt,
-            dm_user_id,
             checkpoint,
             ..
         } => {
@@ -192,9 +191,6 @@ fn action_detail(action: &RoutineAction) -> Option<String> {
             let mut parts = Vec::new();
             if let Some(summary) = latest_recommendation_summary(checkpoint.as_ref()) {
                 parts.push(summary);
-            }
-            if let Some(dm_user_id) = dm_user_id.as_deref() {
-                parts.push(format!("dm_user_id={dm_user_id}"));
             }
             parts.push(format!(
                 "agent prompt generated ({char_count}자): {preview}{suffix}"
@@ -576,7 +572,6 @@ async fn close_action(
         }
         RoutineAction::Agent {
             prompt,
-            dm_user_id,
             checkpoint,
             last_result,
             next_due_at,
@@ -587,9 +582,6 @@ async fn close_action(
                 Some("agent_action_forbidden")
             } else if agent_executor.is_none() {
                 Some("RoutineAction.agent requires RoutineAgentExecutor")
-            } else if dm_user_id.is_some() && store.run_forbids_dm_override(&claimed.run_id).await?
-            {
-                Some("dmUserId is not accepted for an explicit execution_mode routine")
             } else {
                 None
             };
@@ -621,7 +613,6 @@ async fn close_action(
                     store,
                     claimed,
                     prompt,
-                    dm_user_id,
                     checkpoint,
                     last_result,
                     next_due_at,
@@ -924,7 +915,6 @@ mod tests {
     fn agent_action_detail_includes_checkpoint_decision_summary() {
         let action = RoutineAction::Agent {
             prompt: "# 자동화 후보 추천\n패턴: api-friction".to_string(),
-            dm_user_id: None,
             last_result: None,
             checkpoint: Some(json!({
                 "recommendations": [{

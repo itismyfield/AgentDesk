@@ -84,7 +84,7 @@ async fn start(
 ) -> RoutineRunOutcome {
     let claimed = store.claim_run_now(id).await.unwrap().unwrap();
     let run =
-        executor.start_agent_run(store, claimed, "work".into(), None, None, None, None, false);
+        executor.start_agent_run(store, claimed, "work".into(), None, None, None, false);
     run.await.unwrap()
 }
 
@@ -121,7 +121,6 @@ async fn a_chosen_provider_and_model_reach_the_launch_on_that_providers_channel_
         &store,
         claimed,
         "work".into(),
-        None,
         None,
         None,
         None,
@@ -192,7 +191,6 @@ async fn a_patch_applies_from_the_next_claim_and_an_unset_choice_keeps_the_prima
         &store,
         in_flight,
         "work".into(),
-        None,
         None,
         None,
         None,

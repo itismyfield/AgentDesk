@@ -229,19 +229,26 @@ async fn verify_channel_reads(
             .all(|(method, name)| { !name.starts_with(&path) || *method == Method::GET })
     );
 
-    let restore = |hint| {
-        crate::services::discord::session_runtime::auto_restore_session_force(
-            shared,
-            original.channel_id,
-            &transport.ctx,
-            hint,
-        )
-    };
-    for (hint, expected_reads) in [(Some(false), 2), (Some(true), 2), (None, 3)] {
-        let before = channel_reads();
-        Box::pin(restore(hint)).await;
-        assert_eq!(channel_reads() - before, expected_reads, "DM hint {hint:?}");
-    }
+    let mut retired_dm = original.clone();
+    retired_dm.id = serenity::MessageId::new(retired_dm.id.get() + 6);
+    retired_dm.guild_id = None;
+    let retired_dm_id = retired_dm.id.get();
+    let before = transport.calls.lock().unwrap().len();
+    let event = serenity::FullEvent::Message { new_message: retired_dm };
+    Box::pin(router::handle_event(&transport.ctx, &event, data))
+        .await
+        .unwrap();
+    assert_eq!(transport.calls.lock().unwrap().len(), before);
+    assert!(!shared.dispatch.intake_dedup.contains_key(&format!("mid:{retired_dm_id}")));
+
+    let before = channel_reads();
+    Box::pin(crate::services::discord::session_runtime::auto_restore_session_force(
+        shared,
+        original.channel_id,
+        &transport.ctx,
+    ))
+    .await;
+    assert_eq!(channel_reads() - before, 2);
     verify_channel_policy_fallbacks(transport, data, original.channel_id).await;
     transport.calls.lock().unwrap().clear();
 }

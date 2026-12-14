@@ -97,7 +97,6 @@ pub mod services {
     pub(crate) use adk_engine::services::api_friction;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::discord_config_audit;
-    pub(crate) use adk_engine::services::discord_dm_reply_store;
     pub(crate) use adk_engine::services::dispatched_sessions;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::hang_forensics;
@@ -389,7 +388,7 @@ pub mod services {
         };
         use discord_io::rate_limit_wait;
         pub use discord_io::{
-            retry_failed_dm_notifications, send_file_to_channel, send_message_to_channel,
+            send_file_to_channel, send_message_to_channel,
             send_message_to_user,
         };
         use formatting::{
