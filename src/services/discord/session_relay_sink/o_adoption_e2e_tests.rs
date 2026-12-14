@@ -1002,17 +1002,16 @@ async fn held_answer_over_an_aliased_transcript() {
         cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
     let leg = &pair.legs[0];
     let real = Path::new(&leg.binding.expected_rollout_path);
-    let transcript = pair.root.join("transcript-alias.jsonl");
+    let registry = crate::services::discord::runtime_store::runtime_root()
+        .unwrap()
+        .join("native-held-answer")
+        .join("history.json");
+    std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let transcript = registry.with_extension("jsonl");
     std::os::unix::fs::symlink(real, &transcript).unwrap();
     let mut row = inflight::load_inflight_state(&ProviderKind::Claude, A).unwrap();
     let target = serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"});
-    let f = Fixture::at_message(
-        transcript.with_extension("json"),
-        A,
-        row.user_msg_id,
-        true,
-        target,
-    );
+    let f = Fixture::at_message(registry, A, row.user_msg_id, true, target);
     f.history
         .note_native_any_key("native-fixture", &f.ticket)
         .unwrap();
