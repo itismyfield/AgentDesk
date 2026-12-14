@@ -618,6 +618,20 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
 
         sqlx::query("UPDATE sessions SET hosted_execution=NULL WHERE session_key='agy-recorded-fixture'")
             .execute(&pool).await.unwrap();
+        let prepared = root.path().join("ar").join(&nonce);
+        std::fs::create_dir_all(&prepared).unwrap();
+        let relay = tempfile::Builder::new()
+            .prefix("relay")
+            .rand_bytes(0)
+            .tempdir_in(&prepared)
+            .unwrap();
+        assert_eq!(relay.path(), prepared.join("relay"));
+        recover().await;
+        let kept = inflight::load_inflight_state_read_only_result(&provider, channel.get())
+            .unwrap().unwrap();
+        assert_eq!(kept.hosted_execution_nonce.as_deref(), Some(nonce.as_str()));
+        assert_eq!(sink.0.lock().unwrap().len(), 1);
+        drop(relay);
         for _ in 0..2 {
             recover().await;
         }
