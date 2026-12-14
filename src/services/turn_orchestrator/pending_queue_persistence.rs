@@ -35,7 +35,7 @@ pub struct PendingQueueItem {
     /// Only true is persisted; absent metadata suppresses recovery notices.
     /// Fresh false stays in memory until the notice is claimed.
     #[serde(default, skip_serializing_if = "queue_notice_unclaimed")]
-    pub(crate) queue_notice_claimed: Option<bool>,
+    pub queue_notice_claimed: Option<bool>,
     /// #4180: original wall-clock timestamp for `Intervention::created_at`,
     /// persisted as Unix milliseconds so restart restore can recreate the
     /// monotonic age instead of stamping the item as newly queued.
