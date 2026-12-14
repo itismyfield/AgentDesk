@@ -115,10 +115,12 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
         Err(IdentityError::ChildHeld)
     );
     assert_eq!(undecided.peek(), Adoption::Pending);
-    // A late reservation leaves its open turn to Legacy and counts that send.
     let late = boot.child(48).unwrap().unwrap().candidate;
-    assert_eq!(legacy_sent(48, ClaudeTui).await, Ok(true));
-    assert_eq!((late.peek(), late.sends()), (Adoption::Deferred, (1, 1)));
+    assert!(matches!(
+        legacy_sent(48, ClaudeTui).await,
+        Err(IdentityError::ChildHeld | IdentityError::ChildDeliveryHeld)
+    ));
+    assert_eq!((late.peek(), late.sends()), (Adoption::Deferred, (0, 0)));
     // A thread whose parent O does not select stays an ordinary Legacy channel.
     assert!(boot.child(49).is_none());
     assert_eq!(legacy_sent(49, ClaudeTui).await, Ok(true));

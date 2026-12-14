@@ -1,6 +1,6 @@
 # #8657 Claude 첫 실행 종료 뒤 writer 채택
 
-첫 원장 읽기에 후계 바인딩이 이미 들어 있으면 일반 late takeover의 기준점이 후계를 지나간다. 원장을 읽은 뒤 실행이 바뀌어도 Legacy에서 옛 전사의 전달 범위를 증명할 수 없으면 채택이 보류된다.
+첫 원장 읽기에 후계 바인딩이 이미 들어 있으면 일반 EOF 인수의 기준점이 후계를 지나간다. L1①c에서 Legacy 전달 범위에 묻는 분기는 제거한다. 보호된 첫 후계는 선행 실행의 정확한 종료와 고유한 후계 바인딩으로 따로 판정한다.
 
 일반 채널의 첫 채택은 저장소가 생기기 전에 선행 실행이 출력 없이 끝났음을 증명할 수 있는 경우에 후계 전사를 처음부터 읽는다. 종료 증거는 같은 tmux 이름, 실행 nonce, 전사 식별자, 호스트와 바인딩 범위를 지목하고 후계 바인딩보다 먼저 기록돼야 한다. 새 전사는 첫 출력 전이어야 한다. intake fence를 잡은 뒤 채택 잠금에서 두 전사와 바인딩, 송신 카운터, 저장소를 다시 검사한다.
 
@@ -13,6 +13,6 @@
 
 ## 검사
 
-`WriterClaudeFirstBefore.cfg`는 `LateClaudeEligibleCommits` 위반을 기대한다. `WriterClaudeFirstAfter.cfg`는 첫 출력 전 자격이 유지될 때의 진행, 단일 커밋, 기존 저장소와 미결 출력의 보호를 검사한다. 기대 결과는 `expected.tsv`에 등록한다.
+`WriterClaudeFirstBefore.cfg`는 `LateClaudeEligibleCommits` 위반을 기대한다. `WriterClaudeFirstAfter.cfg`는 첫 출력 전 자격이 유지될 때의 진행, 단일 커밋, 기존 저장소와 미결 출력의 보호를 검사한다. 기대 결과는 `../expected/tui-o-writer/WriterAdoption.tsv`에 등록한다. 이전의 Legacy 대기를 모델 상태에 남기지 않고 Before 변형에서만 같은 진행 실패를 재현한다.
 
 `late_claude_first_output_after_failed_first_session`은 운영 teardown과 바인딩 기록 API로 writer 시작 전후의 실행 교체를 재현한다. 후계 전사가 offset 0에서 열리고 첫 본문이 한 번 게시되는지, 선행 출력이 미결이면 채택을 보류하는지 검사한다.

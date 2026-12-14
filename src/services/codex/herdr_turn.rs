@@ -7,6 +7,7 @@ pub mod busy;
 mod first_input;
 mod replacement;
 pub use replacement::ChangedOptions;
+use replacement::TurnSettings;
 #[cfg(unix)]
 pub mod restart_intent;
 #[cfg(any(test, feature = "test-support"))]
@@ -39,7 +40,7 @@ use crate::services::codex_tui::input::{
     ComposerContent, PROMPT_READY_CANCELLED_ERROR, active_composer_content_in_pane,
     pane_looks_ready_for_codex_prompt, pane_shows_codex_interactive_modal, plan_prompt_submit,
 };
-use crate::services::codex_tui::warm_followup::evidence::{self, LaunchOptionsMismatch};
+use crate::services::codex_tui::warm_followup::evidence;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
     HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort, clear_epoch,
@@ -169,31 +170,33 @@ pub fn execute(
         return Ok(());
     }
     let result = (|| {
+        let settings = TurnSettings::new(&turn);
         let (nonce, lineage) = match turn.row {
             Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
                 not_held(&record.execution_nonce)?;
                 let target = gate(record)?;
                 ports.confirm_bound(&turn.owner, record, &target)?;
                 let plan = plan_prompt_submit(turn.prompt)?;
-                let Some(previous) = replacement::required(&turn, record)? else {
+                let Some(previous) = settings.replacement(record)? else {
+                    drop(settings);
                     attempt.finish_spawn();
                     return followup(&turn, &target, record, plan, sender);
                 };
-                let nonce = fresh_launch(&turn, &runtime, ports, Some(previous))?;
+                let nonce = fresh_launch(&turn, &runtime, ports, settings, Some(previous))?;
                 let previous_nonce = record.execution_nonce.clone();
                 (nonce, Lineage::Replaced { previous_nonce })
             }
             Some(HostedRecord::Known(record)) if record.state == HostedState::Pending => {
                 not_held(&record.execution_nonce)?;
-                options_kept(&turn, &record.execution_nonce)?;
-                let nonce = pending_launch(&turn, &runtime, ports, record)?;
+                settings.kept(&record.execution_nonce)?;
+                let nonce = pending_launch(&turn, &runtime, ports, record, settings)?;
                 (nonce, Lineage::Pending)
             }
             Some(HostedRecord::Unknown(_)) => {
                 return Err("herdr turn: unreadable hosted record".into());
             }
             _ => (
-                fresh_launch(&turn, &runtime, ports, None)?,
+                fresh_launch(&turn, &runtime, ports, settings, None)?,
                 Lineage::Created,
             ),
         };
@@ -258,6 +261,7 @@ fn fresh_launch(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
+    settings: TurnSettings<'_>,
     previous: Option<replacement::Replacement<'_>>,
 ) -> Result<String, String> {
     let launchable = codex_herdr_launch_admissible()
@@ -279,7 +283,7 @@ fn fresh_launch(
                 return Err(format!("herdr bootstrap: {refusal}"));
             }
         }
-        pane_command(turn, prepared, (&launchable, &overlay, &home))
+        pane_command(settings, prepared, (&launchable, &overlay, &home))
     };
     #[cfg(unix)]
     if previous.is_none()
@@ -364,8 +368,8 @@ fn load_operator_resume(
 
 /// The pane command of `prepared`: a resume names the exact thread its incarnation expects, a
 /// fresh launch names none. Its options are kept before the Pending row, for each later prompt.
-pub fn pane_command(
-    turn: &CodexHerdrTurn<'_>,
+fn pane_command(
+    settings: TurnSettings<'_>,
     prepared: &PreparedIncarnation,
     (launchable, overlay, home): (
         &CodexHerdrLaunchable,
@@ -378,11 +382,11 @@ pub fn pane_command(
         .resume_start
         .as_ref()
         .and(context.expected_native_session_id.as_deref());
-    let options = launch_options(turn).with_resume_session_id(resume);
+    let options = settings.options.with_resume_session_id(resume);
     let command = prepare_codex_herdr_launch(prepared, launchable, &options, overlay, home)?;
-    evidence::write(
-        &turn.owner.logical_key,
-        &options,
+    evidence::write_snapshot(
+        settings.logical,
+        &settings.snapshot,
         Some(&context.execution_nonce),
     )?;
     Ok(command)
@@ -395,6 +399,7 @@ fn pending_launch(
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
     record: &HostedExecution,
+    settings: TurnSettings<'_>,
 ) -> Result<String, String> {
     let nonce = &record.execution_nonce;
     if hook_logged(turn, nonce)? {
@@ -414,7 +419,7 @@ fn pending_launch(
         };
         let lease = ports.unplaced_lease(&turn.owner);
         return match unplaced::resolve_for_turn(runtime, lease, target)? {
-            Resolution::Retired => fresh_launch(turn, runtime, ports, None),
+            Resolution::Retired => fresh_launch(turn, runtime, ports, settings, None),
             _ => Ok(nonce.clone()),
         };
     }
@@ -564,7 +569,7 @@ pub fn pane_command_for_test(
         &Path,
     ),
 ) -> Result<HerdrLaunchCommand, String> {
-    pane_command(turn, prepared, launch)
+    pane_command(TurnSettings::new(turn), prepared, launch)
 }
 
 /// The Source execution `nonce`'s own hook recorded, for tests outside this module.
@@ -576,17 +581,7 @@ pub fn logged_source_for_test(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Option<
 /// The launch-options check of a later prompt, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn options_kept_for_test(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Result<(), String> {
-    options_kept(turn, nonce)
-}
-
-fn compare_options(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Result<(), LaunchOptionsMismatch> {
-    let logical = &turn.owner.logical_key;
-    evidence::judge(logical, &launch_options(turn), Some(nonce))
-        .inspect_err(|why| why.log(logical, "Codex Herdr cannot reuse this execution"))
-}
-
-fn options_kept(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Result<(), String> {
-    compare_options(turn, nonce).map_err(|_| refused(PromptRefused::LaunchOptionsChanged))
+    TurnSettings::new(turn).kept(nonce)
 }
 
 /// Whether a run that submitted nothing left the composer as it was: only a refusal or a cancel
