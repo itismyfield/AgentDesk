@@ -395,13 +395,6 @@ pub(crate) fn run_submission(args: &[&str]) -> Result<Output, String> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn actor_command(program: &Path, args: &[&str]) -> std::io::Result<Command> {
-    let mut command = runtime_command(program)?;
-    tmux::input_command(&mut command, args)?;
-    Ok(command)
-}
-
-#[cfg(any(test, feature = "test-support"))]
 fn run_actor(
     program: &Path,
     session: &str,
@@ -419,23 +412,13 @@ fn run_actor(
             ))
         })?;
     }
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let mut command = actor_command(program, args).map_err(BoundedTmuxError::Spawn)?;
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(BoundedTmuxError::Spawn)?
-                    .block_on(run_with_budget(&mut command, budget))
-            })
-            .join()
-            .unwrap_or_else(|_| {
-                Err(BoundedTmuxError::Spawn(std::io::Error::other(
-                    "tmux worker panicked",
-                )))
-            })
-    })
+    let mut command = runtime_command(program).map_err(BoundedTmuxError::Spawn)?;
+    tmux::input_command(&mut command, args).map_err(BoundedTmuxError::Spawn)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(BoundedTmuxError::Spawn)?
+        .block_on(run_with_budget(&mut command, budget))
 }
 
 pub(crate) fn run_busy(
