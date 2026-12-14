@@ -90,7 +90,7 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
 
 async fn route(ctx: Context<'_>) -> Route {
     let channel = ctx.channel_id();
-    if !matches!(ctx.command().name.as_str(), "stop" | "clear")
+    if !matches!(&*ctx.command().name, "stop" | "clear")
         && (crate::config::remote_agents::binding(channel.get()).is_some()
             || session_runtime::known_thread_parent(channel)
                 .is_some_and(|parent| crate::config::remote_agents::binding(parent).is_some()))
@@ -120,7 +120,7 @@ async fn route(ctx: Context<'_>) -> Route {
     let Ok(channel) = channel_policy(ctx).await else {
         return Route::Unverified;
     };
-    if !matches!(ctx.command().name.as_str(), "stop" | "clear")
+    if !matches!(&*ctx.command().name, "stop" | "clear")
         && crate::config::remote_agents::binding(channel.binding.get()).is_some()
     {
         return Route::Unverified;
