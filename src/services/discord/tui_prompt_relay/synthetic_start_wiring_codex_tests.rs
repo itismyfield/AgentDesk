@@ -87,13 +87,16 @@ fn assert_no_legacy_start() {
 
 /// An observation of a channel not yet awaited still persists only under the start lock: while a
 /// confirmation holds it the takeover commits and turn mode is confirmed, so it stands down.
-#[tokio::test(flavor = "current_thread")]
-async fn a_codex_observation_not_yet_awaited_waits_on_the_start_lock_before_persisting() {
+#[test]
+fn a_codex_observation_not_yet_awaited_waits_on_the_start_lock_before_persisting() {
     let temp = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(temp.path());
-    let _dedupe = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    crate::services::tui_prompt_dedupe::run_serial_test(
+        observation_stands_down_after_confirmation(),
+    );
+}
+
+async fn observation_stands_down_after_confirmation() {
     let deferred = adopted_and_selected(Adoption::Deferred);
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (prompt, decision, mut lease) = observed(&shared).await;
