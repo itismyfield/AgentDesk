@@ -180,18 +180,6 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
 
 // idle/턴수와 무관하게 resume id를 보존한다. 명시적 초기화는 !clear 또는 /clear로 한다.
 
-pub(super) fn dispatch_reset_lifecycle_code(
-    reset_provider_state: bool,
-    recreate_tmux: bool,
-) -> &'static str {
-    match (reset_provider_state, recreate_tmux) {
-        (true, true) => "dispatch_provider_reset_recreate_tmux",
-        (true, false) => "dispatch_provider_reset",
-        (false, true) => "dispatch_recreate_tmux",
-        (false, false) => "dispatch_session_reuse",
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct FormattedSessionRetryContext {
     pub(super) raw_context: String,

@@ -73,10 +73,6 @@ pub(super) use self::restore_support::*;
 #[path = "lifecycle/tests.rs"]
 mod tests;
 
-#[path = "lifecycle/ready_failure.rs"]
-mod ready_failure;
-pub use self::ready_failure::fail_dispatch_for_ready_for_input_stall;
-
 #[path = "lifecycle/recovery_markers.rs"]
 mod recovery_markers;
 pub(super) use self::recovery_markers::*;

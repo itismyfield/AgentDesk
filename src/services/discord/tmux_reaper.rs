@@ -16,13 +16,11 @@ use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
 use crate::services::session_host::current_tmux_owner_marker;
 use crate::services::session_host::{self, HostLiveness};
-use crate::services::tmux_diagnostics::{
-    probe_tmux_session_pane_liveness, record_tmux_exit_reason,
-};
+use crate::services::tmux_diagnostics::probe_tmux_session_pane_liveness;
 use finalize::finalize_stale_busy_turn;
 use host_guard::{
     HostGate, REAPER_TMUX_TIMEOUT, keyed_host_gate, kill_reaper_tmux, routine_teardown,
-    tmux_session_not_missing, unified_thread_target, with_reaper_list,
+    tmux_session_not_missing, with_reaper_list,
 };
 use stale_busy_identity::{recorded_inflight_tmux_session_name, stale_busy_turn_is_still_reapable};
 
@@ -193,7 +191,6 @@ pub(super) async fn cleanup_orphan_tmux_sessions(shared: &Arc<SharedData>) {
 async fn clean_orphan_sessions(shared: &Arc<SharedData>, output: &[String]) {
     let provider = shared.settings.read().await.provider.clone();
     let current_owner_marker = current_tmux_owner_marker();
-    let mut protected_dispatch_orphans = Vec::new();
     let orphans: Vec<(String, KeyedTeardown)> = {
         let data = shared.core.lock().await;
         let mut result = Vec::new();
@@ -222,17 +219,6 @@ async fn clean_orphan_sessions(shared: &Arc<SharedData>, output: &[String]) {
             });
 
             if !has_owner {
-                let parsed_channel_name = parse_provider_and_channel_from_tmux_name(session_name)
-                    .as_ref()
-                    .map(|(_, ch_name)| ch_name.clone());
-
-                // #145: skip orphan cleanup for unified-thread sessions with active runs
-                if let Some(ref ch_name) = parsed_channel_name
-                    && crate::dispatch::is_unified_thread_channel_name_active(ch_name)
-                {
-                    continue;
-                }
-
                 let caller = "orphan_cleanup";
                 let teardown = shared_teardown(shared, &provider, 0, session_name, None, caller);
                 let teardown = teardown.await;
@@ -241,8 +227,6 @@ async fn clean_orphan_sessions(shared: &Arc<SharedData>, output: &[String]) {
                 }
 
                 // #181: Don't kill sessions with live processes in their pane.
-                // During restart, dispatch threads may not yet be registered in
-                // data.sessions (recover_orphan_pending_dispatches runs AFTER this).
                 // A tmux pane with a running process is proof the session is in use;
                 // a failed probe is not proof of death either.
                 let pane = probe_tmux_session_pane_liveness(session_name).await;
@@ -252,56 +236,12 @@ async fn clean_orphan_sessions(shared: &Arc<SharedData>, output: &[String]) {
                     continue;
                 }
 
-                if let Some(protection) = super::tmux_lifecycle::resolve_dispatch_tmux_protection(
-                    shared.pg_pool.as_ref(),
-                    &shared.token_hash,
-                    &provider,
-                    session_name,
-                    parsed_channel_name.as_deref(),
-                ) {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    if protection.active_dispatch_id().is_some() {
-                        tracing::warn!(
-                            "  [{ts}] orphan cleanup: active dispatch owns dead session {} — {}",
-                            session_name,
-                            protection.log_reason()
-                        );
-                        protected_dispatch_orphans
-                            .push((session_name.to_string(), protection.clone()));
-                    } else {
-                        tracing::info!(
-                            "  [{ts}] ♻ orphan cleanup: preserving dispatch session {} — {}",
-                            session_name,
-                            protection.log_reason()
-                        );
-                        continue;
-                    }
-                }
-
                 result.push((session_name.to_string(), teardown));
             }
         }
 
         result
     };
-
-    for (session_name, protection) in &protected_dispatch_orphans {
-        if super::tmux_lifecycle::fail_active_dispatch_for_dead_tmux_session(
-            shared.api_port,
-            protection,
-            session_name,
-            "orphan_cleanup",
-        )
-        .await
-        {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!(
-                "  [{ts}] orphan cleanup: failed active dispatch for dead session {} — {}",
-                session_name,
-                protection.log_reason()
-            );
-        }
-    }
 
     if orphans.is_empty() {
         return;
@@ -349,11 +289,6 @@ pub(super) async fn reap_dead_tmux_sessions(shared: &Arc<SharedData>) {
     if !with_reaper_list("periodic", reap).await {
         return;
     }
-
-    // #145: Process kill_unified_thread signals from auto-queue.js
-    // When a unified-thread run completes, the JS policy writes a kv_meta flag
-    // for us to pick up and kill the shared tmux session.
-    process_unified_thread_kill_signals(shared).await;
 
     reap_orphan_tmux_wrapper_processes().await;
 }
@@ -440,37 +375,6 @@ async fn reap_listed_dead_sessions(shared: &Arc<SharedData>, output: &[String]) 
             continue;
         }
 
-        if let Some(protection) = super::tmux_lifecycle::resolve_dispatch_tmux_protection(
-            shared.pg_pool.as_ref(),
-            &shared.token_hash,
-            &provider,
-            session_name,
-            channel_name.as_deref(),
-        ) {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            if super::tmux_lifecycle::fail_active_dispatch_for_dead_tmux_session(
-                api_port,
-                &protection,
-                session_name,
-                "tmux_reaper",
-            )
-            .await
-            {
-                tracing::warn!(
-                    "  [{ts}] reaper: failed active dispatch for dead session {} — {}",
-                    session_name,
-                    protection.log_reason()
-                );
-            } else {
-                tracing::info!(
-                    "  [{ts}] ♻ reaper: preserving dispatch session {} — {}",
-                    session_name,
-                    protection.log_reason()
-                );
-                continue;
-            }
-        }
-
         // Dead session with no watcher — report idle to DB and kill
         let tmux_name =
             provider.build_tmux_session_name(channel_name.as_deref().unwrap_or("unknown"));
@@ -490,12 +394,7 @@ async fn reap_listed_dead_sessions(shared: &Arc<SharedData>, output: &[String]) 
             })
             .is_some();
 
-        // #145: unified-thread sessions should NOT be killed or deleted while
-        // the auto-queue run is still active — mark idle instead and skip kill.
-        let is_unified_active =
-            is_thread && crate::dispatch::is_unified_thread_channel_active(channel_id.get());
-
-        if is_thread && !is_unified_active {
+        if is_thread {
             // Dead/orphan thread sessions: remove the DB row entirely.
             super::adk_session::delete_adk_session(&session_key, api_port).await;
         } else {
@@ -518,15 +417,6 @@ async fn reap_listed_dead_sessions(shared: &Arc<SharedData>, output: &[String]) 
                 api_port,
             )
             .await;
-        }
-
-        if is_unified_active {
-            // Don't kill unified-thread sessions — they'll be reused
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ♻ reaper: skipping kill for unified-thread session {session_name} — run still active"
-            );
-            continue;
         }
 
         // Kill the dead tmux session
@@ -1470,42 +1360,4 @@ agents:
             .active_user_message_id
             .is_some()
     }
-}
-
-/// Kill tmux sessions flagged for cleanup by auto-queue.js after unified run completion.
-async fn process_unified_thread_kill_signals(shared: &Arc<SharedData>) {
-    let channels = tokio::task::spawn_blocking(crate::dispatch::drain_unified_thread_kill_signals)
-        .await
-        .unwrap_or_default();
-
-    for thread_channel_id in channels {
-        let names =
-            tokio::task::spawn_blocking(crate::services::platform::tmux::list_session_names);
-        let names = names.await.ok().and_then(Result::ok).unwrap_or_default();
-        let killed = kill_unified_thread_session(shared, &thread_channel_id, &names).await;
-
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        if let Some(name) = killed {
-            tracing::info!(
-                "  [{ts}] ♻ Killed unified-thread tmux session: {name} (thread: {thread_channel_id})"
-            );
-        }
-    }
-}
-
-/// Kills the listed session of one completed unified-thread run the host guard admits.
-async fn kill_unified_thread_session(
-    shared: &Arc<SharedData>,
-    thread_channel_id: &str,
-    names: &[String],
-) -> Option<String> {
-    let name = unified_thread_target(shared, thread_channel_id, names).await?;
-    let target = name.clone();
-    tokio::task::spawn_blocking(move || {
-        record_tmux_exit_reason(&target, "unified-thread run completed");
-        session_host::TmuxHost.kill(&target, "unified-thread run completed");
-    })
-    .await
-    .ok()?;
-    Some(name)
 }

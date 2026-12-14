@@ -19,12 +19,11 @@ services::tui_prompt_dedupe::hosted_source::tests::
 services::discord::tui_prompt_relay::synthetic_start::claim::admitted::tests::
 
 [High-risk recovery: Operational alert intake admission regressions]
-services::discord::dispatch_policy::allowed_turn_sender_tests
+services::discord::turn_admission::allowed_turn_sender_tests
 services::discord::formatting::delivery::attachment_delivery_tests
 =services::discord::catch_up::classification_order_tests::catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected
 services::discord::router::intake_gate::gate::tests
 server::outbox_actionable_delivery::tests
-server::policy_tick_logging::
 services::observability::events::
 server::maintenance_tick::slo::policy_tick_schedule_tests::
 services::message_outbox::dedupe_key_tests
@@ -100,12 +99,3 @@ db::timestamps::tests::
 [High-risk recovery: O writer restart replay]
 services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::
 services::tui_o::writer::owed::tests::verified::tool_card_provenance::replay_metadata::
-
-[Fast targeted tests: PR tracking owner]
-engine::ops::pr_tracking_owner_tests::
-=engine::ops::pr_tracking_owner_tests::policy_pr_tracking_raw_write_guard_pg
-engine::sql_guard::tests::
-
-[Fast targeted tests: Phase gate owner]
-engine::ops::phase_gate_owner_tests::
-services::krx_db_b_tests::auto_queue_phase_gate_verdict_tests::

@@ -44,8 +44,8 @@ export const APP_ROUTES: AppRouteEntry[] = [
     section: "workspace",
     labelKo: "캠페인",
     labelEn: "Campaigns",
-    descriptionKo: "작업 흐름과 대기열, 자동 진행을 관리해요.",
-    descriptionEn: "Manage task flow, the queue and auto-run.",
+    descriptionKo: "캠페인 작업과 의존성을 관리해요.",
+    descriptionEn: "Manage campaign tasks and dependencies.",
     shortcutKey: "2",
   },
   {
@@ -113,7 +113,6 @@ export const APP_ROUTES: AppRouteEntry[] = [
 
 // Removed pages keep their old URLs working. The ops page now lives in the settings catalog's connections category.
 export const LEGACY_ROUTE_REDIRECTS: Array<{ path: string; to: string }> = [
-  { path: "/kanban", to: "/campaigns?tab=queue" },
   { path: "/meetings", to: "/agents?tab=skills" },
   { path: "/achievements", to: "/stats" },
   { path: "/voice", to: "/home" },

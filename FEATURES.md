@@ -1,6 +1,6 @@
 # AgentDesk Feature Specification
 
-Detailed behavior specification for the kanban pipeline, auto-queue, review automation, dispatch system, and policy engine.
+The kanban, auto-queue, review automation, dispatch and policy engine sections describe behavior retired in #8705.
 
 ## Kanban System
 
@@ -30,7 +30,7 @@ backlog → ready → requested → in_progress → review → done
 
 ## Auto-Queue System
 
-`policies/auto-queue.js` — runs via tiered tick hooks (primarily `onTick30s` for fast dispatch, `onTick5min` for reconciliation).
+`policies/auto-queue.js` (removed) ran via tiered tick hooks (primarily `onTick30s` for fast dispatch, `onTick5min` for reconciliation).
 
 ### Queue Storage
 
@@ -77,7 +77,7 @@ Two tables manage the auto-queue:
 
 ## Review Automation
 
-`policies/review-automation.js` — activates when a card enters `review` status.
+`policies/review-automation.js` (removed) activated when a card entered `review` status.
 
 ### Review Entry (onReviewEnter)
 
@@ -103,7 +103,7 @@ Two tables manage the auto-queue:
 
 ## Timeout Detection
 
-`policies/timeouts.js` — runs via tiered tick hooks (`onTick1min` for non-critical timeouts, `onTick30s` for recovery-critical checks).
+`policies/timeouts.js` (removed) ran via tiered tick hooks (`onTick1min` for non-critical timeouts, `onTick30s` for recovery-critical checks).
 
 | Target | Condition | Result |
 |--------|-----------|--------|
@@ -118,7 +118,7 @@ Two tables manage the auto-queue:
 
 ## Pipeline
 
-`policies/pipeline.js` — multi-stage workflows for cards.
+`policies/pipeline.js` (removed) — multi-stage workflows for cards.
 
 ### How It Works
 
@@ -137,7 +137,7 @@ stage_order=3: "Deployment"       trigger_after="review_pass"
 
 ## Auto-Triage
 
-`policies/triage-rules.js` — label-based card classification.
+`policies/triage-rules.js` (removed) — label-based card classification.
 
 On `onTick`, scans `backlog` cards without `assigned_agent_id`:
 
@@ -150,7 +150,7 @@ On `onTick`, scans `backlog` cards without `assigned_agent_id`:
 
 ## Dispatch System
 
-`src/dispatch/mod.rs` — core mechanism for sending work to agents.
+`src/dispatch/mod.rs` (removed) — core mechanism for sending work to agents.
 
 ### Dispatch Types
 
@@ -187,9 +187,9 @@ On `onTick`, scans `backlog` cards without `assigned_agent_id`:
 - Auto-transition cards when issues are closed on GitHub
 
 ### DoD Mirroring (removed)
-- The GitHub mirror in `dod.rs` (removed) is gone; a card's `deferred_dod_json` checklist is edited through `src/server/routes/kanban.rs` (`apply_deferred_dod_changes`)
+- The former card route handled checklist edits through `apply_deferred_dod_changes`.
 
-### Auto-Triage (triage.rs)
+### Auto-Triage (removed)
 - New issues → auto-create kanban cards
 - Label-based agent/priority assignment
 
@@ -197,7 +197,7 @@ On `onTick`, scans `backlog` cards without `assigned_agent_id`:
 
 ## Session Runtime and Recovery
 
-`src/services/session_host/`, `src/runtime_layout/`, `src/supervisor/mod.rs`, and `src/services/discord/runtime_bootstrap.rs` keep provider runtimes recoverable across restarts.
+`src/services/session_host/`, `src/runtime_layout/`, and `src/services/discord/runtime_bootstrap.rs` keep provider runtimes recoverable across restarts.
 
 ### Runtime Abstraction
 
@@ -212,7 +212,6 @@ On `onTick`, scans `backlog` cards without `assigned_agent_id`:
 
 ### Supervision and Orphan Recovery
 
-- `src/supervisor/mod.rs` exposes a policy bridge for supervisor signals such as orphan, deadlock, or stale inflight candidates.
 - Orphan recovery fails the stale dispatch, returns the card to a dispatchable state, and records an auditable supervisor decision instead of falsely advancing work.
 - Startup recovery in `src/services/discord/runtime_bootstrap.rs` re-delivers truly orphaned pending dispatches after restart when the agent still needs the work.
 
@@ -220,7 +219,7 @@ On `onTick`, scans `backlog` cards without `assigned_agent_id`:
 
 ## Policy Engine
 
-`src/engine/` — QuickJS-based JavaScript execution environment.
+`src/engine/` (removed) — QuickJS-based JavaScript execution environment.
 
 ### Hot-Reload
 

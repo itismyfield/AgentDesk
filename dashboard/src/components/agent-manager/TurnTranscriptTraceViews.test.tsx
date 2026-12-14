@@ -18,10 +18,10 @@ import {
   resolveTranscriptCallStatus,
 } from "./TurnTranscriptTraceViews";
 
-const getCardTranscripts = vi.fn();
+const getAgentTranscripts = vi.fn();
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
-  getCardTranscripts: (...args: unknown[]) => getCardTranscripts(...args),
+  getAgentTranscripts: (...args: unknown[]) => getAgentTranscripts(...args),
 }));
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -76,7 +76,7 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  getCardTranscripts.mockReset();
+  getAgentTranscripts.mockReset();
 });
 
 afterEach(async () => {
@@ -373,11 +373,11 @@ describe("TurnTranscriptPanel trace views & token budget integration", () => {
       }),
     ];
 
-    getCardTranscripts.mockResolvedValue(sampleTranscripts);
+    getAgentTranscripts.mockResolvedValue(sampleTranscripts);
     await act(async () => {
       root.render(
         <TurnTranscriptPanel
-          source={{ type: "card", id: "card-1" }}
+          source={{ type: "agent", id: "agent-1" }}
           tr={trEn}
           isKo={false}
         />,
@@ -509,7 +509,7 @@ describe("TurnTranscriptPanel trace views & token budget integration", () => {
     await act(async () => {
       root.render(
         <TurnTranscriptPanel
-          source={{ type: "card", id: "card-1" }}
+          source={{ type: "agent", id: "agent-1" }}
           tr={trKo}
           isKo={true}
         />,

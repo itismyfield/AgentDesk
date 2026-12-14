@@ -163,10 +163,8 @@ impl PolicyMaintenanceIo for PolicyPg<'_> {
                 let rows = sqlx::query(
                     "SELECT s.session_key,
                         s.active_dispatch_id,
-                        s.active_turn_nonce,
-                        td.status AS active_dispatch_status
+                        s.active_turn_nonce
                  FROM sessions s
-                 LEFT JOIN task_dispatches td ON td.id = s.active_dispatch_id
                  WHERE s.status IN ('turn_active', 'working')
                    AND s.last_heartbeat < NOW() - ($1::int * INTERVAL '1 minute')
                  ORDER BY s.last_heartbeat ASC",
@@ -176,18 +174,7 @@ impl PolicyMaintenanceIo for PolicyPg<'_> {
                 .await
                 .map_err(|error| format!("list stale working sessions: {error}"))?;
 
-                let sessions = rows
-                    .iter()
-                    .map(|row| {
-                        let mut session = session_fields(row);
-                        session["active_dispatch_status"] = json!(
-                            row.try_get::<Option<String>, _>("active_dispatch_status")
-                                .ok()
-                                .flatten()
-                        );
-                        session
-                    })
-                    .collect();
+                let sessions = rows.iter().map(session_fields).collect();
                 Ok(sessions)
             },
             |error| error,

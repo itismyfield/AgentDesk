@@ -26,12 +26,10 @@ use crate::{
 fn app(soft_bytes: Option<u64>, pool: Option<sqlx::PgPool>) -> Router {
     let mut config = Config::default();
     config.runtime.transcript_rotation_soft_bytes = soft_bytes;
-    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     let state = AppState {
         pg_pool: pool,
-        engine,
         config: Arc::new(config),
         broadcast_tx,
         batch_buffer,

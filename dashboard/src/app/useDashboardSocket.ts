@@ -71,7 +71,7 @@ function writePersistedLastEventId(id: string): void {
   }
 }
 
-export function useDashboardSocket(onEvent: (event: WSEvent) => void) {
+export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
   const [wsConnected, setWsConnected] = useState(false);
   // Wall-clock timestamp (ms) of the most recently received WS event. Drives
   // freshness indicators across the dashboard — null until the first event.
@@ -247,7 +247,7 @@ export function useDashboardSocket(onEvent: (event: WSEvent) => void) {
             }
           }
           recordEventMeta(nextCursorId);
-          onEventRef.current(event);
+          onEventRef.current?.(event);
           window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: event }));
         } catch {
           // ignore malformed ws payload
