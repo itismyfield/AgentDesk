@@ -10,6 +10,8 @@ mod intake_dispatch;
 use intake_dispatch::build_intake_inflight_state;
 
 mod adk_thread;
+#[cfg(unix)]
+mod agy_recorded;
 mod claim_bootstrap;
 mod host_refusal;
 pub(crate) mod inflight_create_log;
@@ -114,7 +116,7 @@ pub(super) async fn handle_text_message(
     (durable_reply_context, discord_message): (bool, Option<MessageId>),
 ) -> Result<IntakeExecution, Error> {
     // Keep the intake body on the heap so worker and local caller frames stay small.
-    Box::pin(async move {
+    host_refusal::scope_admission(Box::pin(async move {
         let restore_deadline = crate::utils::bridge_deadline::current();
         let IntakeDeps {
             http,
@@ -195,6 +197,13 @@ pub(super) async fn handle_text_message(
             .unwrap_or_else(|| settings_provider.clone());
         let early_fast_mode_channel_id =
             feature_key(shared, &early_provider, channel_id, early_thread_parent.as_ref()).await;
+        #[cfg(unix)]
+        if early_provider == settings_provider {
+            agy_recorded::capture_admission(
+                (channel_id, user_msg_id),
+                (discord_message, turn_kind, preserve_on_cancel),
+            );
+        }
         let inbound = (channel_id, channel_id, _queued_drain);
         let input = (preloaded_uploads, None);
         let admitted = host_refusal::admitted_owner_uploads(http, shared, &settings_provider, inbound, owner.as_ref(), input);
@@ -800,8 +809,16 @@ pub(super) async fn handle_text_message(
         )
         .await;
         // A confirmed turn-mode channel shows its turn through O and typing, never a spinner.
-        let placeholderless = crate::services::tui_o::turn_mode::transcript_turns(channel_id.get());
-        let placeholder_msg_id = if let Some(existing_notice) = reusable_busy_notice {
+        #[cfg(unix)]
+        let recorded_candidate = owner.is_none().then(|| {
+            agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id), (discord_message, turn_kind, preserve_on_cancel))
+        }).flatten();
+        #[cfg(unix)]
+        let recorded_selected = recorded_candidate.is_some();
+        #[cfg(not(unix))]
+        let recorded_selected = false;
+        let placeholderless = recorded_selected || crate::services::tui_o::turn_mode::transcript_turns(channel_id.get());
+        let placeholder_msg_id = if let Some(existing_notice) = reusable_busy_notice.filter(|_| !recorded_selected) {
             Some(existing_notice)
         } else if placeholderless {
             if let Some(existing) = queued_placeholder_handoff {
@@ -1570,13 +1587,38 @@ pub(super) async fn handle_text_message(
                 return stopped;
             }
         };
-        let turn_host = crate::services::turn_host::for_turn(
-            shared.pg_pool.as_ref(),
-            &provider,
-            channel_id.get(),
-            adk_session_key.as_deref(),
-        )
-        .await;
+        let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
+        let existing_host = || crate::services::turn_host::for_turn(
+            shared.pg_pool.as_ref(), &provider, channel_id.get(), adk_session_key.as_deref(),
+        );
+        #[cfg(not(unix))]
+        let turn_host = existing_host().await;
+        #[cfg(unix)]
+        let (recorded, turn_host) = match recorded_candidate {
+            Some(candidate) => {
+                let input = agy_recorded::Input {
+                    prompt: &context_prompt, system: &system_prompt_owned, model: model_for_turn.as_deref(),
+                    cwd: &current_path, allowed_tools: &allowed_tools, cancel: &cancel_token,
+                    context: &provider_execution_context,
+                };
+                match candidate.prepare(http, shared, &inflight_state, input, &replay_start,
+                    owner.is_none()).await {
+                    Ok((handoff, host)) => (Some(handoff), host),
+                    Err(error) => {
+                        tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded handoff refused before start");
+                        let deferred = replay_start::stop(shared, &provider, &inflight_state, &cancel_token,
+                            crate::services::discord::router::intake_dispatch::replay_admission::StartStop::Deferred(error)).await;
+                        start_placeholder.discard_refused(http, shared, user_msg_id, "agy_recorded_preflight").await;
+                        return deferred;
+                    }
+                }
+            }
+            None => (None, existing_host().await),
+        };
+        #[cfg(unix)]
+        if let Some(recorded) = &recorded {
+            recorded.stamp(&mut inflight_state);
+        }
         emit_planned_session_strategy(
             shared,
             channel_id,
@@ -1726,7 +1768,6 @@ pub(super) async fn handle_text_message(
         // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
         let registration_origin = Some(false);
         let agy_foreground = super::provider_dispatch::AgyForeground::from_http_claim(inflight_saved, &inflight_state, &cancel_token, Some(logical_channel_id)).or_else(|| super::provider_dispatch::AgyForeground::from_claim(discord_message, turn_kind, inflight_saved, &inflight_state, &cancel_token, preserve_on_cancel));
-        let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
         // Run the provider in a blocking thread
         let provider_for_blocking = provider.clone();
         let execution_pool = shared.pg_pool.clone();
@@ -1754,6 +1795,25 @@ pub(super) async fn handle_text_message(
         }).flatten();
         crate::logging::intake_stage::mark(user_msg_id.get(), "turn_start", None);
         super::typing_indicator::start_launched_turn(shared, http.clone(), &provider, &inflight_state, &turn_host, true);
+        #[cfg(unix)]
+        if let Some(recorded) = recorded {
+            intake_latency.mark_input_written();
+            intake_latency.log(channel_id.get(), provider_label, "submitted");
+            let shared = shared.clone();
+            let running = tokio::spawn(async move {
+                let materialized_uploads = materialized_uploads;
+                let result = recorded.run(shared, replay_start).await;
+                drop(materialized_uploads);
+                if let Err(error) = &result {
+                    tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded turn did not settle");
+                }
+                result
+            });
+            if wait_for_completion {
+                running.await.map_err(|error| error.to_string())??;
+            }
+            return Ok(IntakeExecution::Executed);
+        }
         tokio::task::spawn_blocking(move || {
             let mut first_admission = first_admission;
             let _original_registration = producer_registration;
@@ -1868,7 +1928,7 @@ pub(super) async fn handle_text_message(
         }
 
         Ok(IntakeExecution::Executed)
-    })
+    }))
     .await
 }
 
