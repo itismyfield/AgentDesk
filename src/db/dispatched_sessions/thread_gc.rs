@@ -90,7 +90,6 @@ pub async fn load_stale_fixed_working_sessions_pg(pool: &PgPool) -> Vec<StaleFix
     })
 }
 
-/// Recheck and disconnect the stale row using the candidate's session key and active dispatch ID, then fail its dispatch.
 /// First confirm local host ownership, cleared caller occupancy, session death, and that any provider in the key matches the row.
 pub async fn disconnect_stale_fixed_working_session_pg(
     pool: &PgPool,
@@ -111,22 +110,5 @@ pub async fn disconnect_stale_fixed_working_session_pg(
     else {
         return 0;
     };
-    let cleared = result.rows_affected() as usize;
-    if cleared == 0 {
-        return 0;
-    }
-    if let Some(id) = dispatch_id {
-        let _ = sqlx::query(
-            "UPDATE task_dispatches SET status = 'failed', updated_at = NOW(), \
-             last_stuck_alert_at = NULL, completed_at = COALESCE(completed_at, NOW()) \
-             WHERE id = $1 AND status IN ('pending', 'dispatched')",
-        )
-        .bind(id)
-        .execute(pool)
-        .await
-        .inspect_err(|error| {
-            tracing::warn!("[dispatched-sessions] gc fail dispatch {id}: {error}")
-        });
-    }
-    cleared
+    result.rows_affected() as usize
 }

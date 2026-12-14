@@ -203,17 +203,6 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     let delivery_record_rollout = json.get("delivery_record_rollout").cloned();
     let release_source = json.get("release_source").cloned();
     let intake_routing = json.get("intake_routing").cloned();
-    // Only credential-free signal of stranded cleanup. Field by field so new detail fields (run
-    // id, error) cannot leak; kept out of `degraded_reasons`/`status` so it never moves `ok`.
-    let auto_queue_cleanup = json.get("auto_queue_cleanup").map(|block| {
-        serde_json::json!({
-            "pending": block.get("pending").cloned().unwrap_or(serde_json::json!(0)),
-            "dead_lettered": block
-                .get("dead_lettered")
-                .cloned()
-                .unwrap_or(serde_json::json!(0)),
-        })
-    });
     let degraded = status.as_str().is_some_and(|status| status != "healthy");
     // Always an array, so `degraded <=> non-empty degraded_reasons` holds on the public
     // shape and callers need not guess the cause from `startup_degraded_reasons`.
@@ -260,9 +249,6 @@ pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
     }
     if let Some(intake_routing) = intake_routing {
         public["intake_routing"] = intake_routing;
-    }
-    if let Some(auto_queue_cleanup) = auto_queue_cleanup {
-        public["auto_queue_cleanup"] = auto_queue_cleanup;
     }
     if !tui_output_gateway_channels.is_empty() {
         public["tui_output_gateway_channels"] = tui_output_gateway_channels.into();

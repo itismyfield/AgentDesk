@@ -36,7 +36,7 @@ describe("dashboard bootstrap", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ cards: [], dispatches: [] }), { status: 200, headers: { "Content-Type": "application/json" } })),
+      vi.fn(async () => new Response(JSON.stringify({ sessions: [] }), { status: 200, headers: { "Content-Type": "application/json" } })),
     );
   });
   afterEach(async () => {

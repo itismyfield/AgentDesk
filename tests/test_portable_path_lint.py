@@ -78,7 +78,7 @@ class PortablePathLintTests(unittest.TestCase):
             "crates/probe/src/lib.rs": 'const HOME_PATH: &str = r"C:\\Users\\probe-operator\\project";',
             "scripts/deploy-dashboard.sh": 'PG_TUNNEL_SSH_TARGET="mac-mini-probe"',
             "dashboard/src/main.ts": 'const defaultEndpoint = "http://10.92.81.73:8791";',
-            "policies/lib/portable.js": 'const root = home.join("ObsidianVault");',
+            "routines/lib/portable.js": 'const root = home.join("ObsidianVault");',
             "routines/sample.js": 'const privateRepo = "itismyfield/AgentDesk-copy";',
         }
         result = self.scan_checkout(files)

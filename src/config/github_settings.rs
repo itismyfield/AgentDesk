@@ -9,8 +9,6 @@ pub struct GitHubConfig {
     pub repo_dirs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub repo_aliases: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub agent_routes: BTreeMap<String, Vec<GitHubAgentRoute>>,
     #[serde(default = "default_sync_interval")]
     pub sync_interval_minutes: u64,
 }
@@ -21,17 +19,9 @@ impl Default for GitHubConfig {
             repos: Vec::new(),
             repo_dirs: BTreeMap::new(),
             repo_aliases: BTreeMap::new(),
-            agent_routes: BTreeMap::new(),
             sync_interval_minutes: default_sync_interval(),
         }
     }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub struct GitHubAgentRoute {
-    pub agent_id: String,
-    pub signals: Vec<String>,
-    pub confidence: u8,
 }
 
 impl GitHubConfig {
@@ -82,13 +72,6 @@ impl GitHubConfig {
             return Ok(repo.to_owned());
         }
         Err("repo must be ADK, a registered alias, or owner/repo".to_owned())
-    }
-
-    pub fn agent_routes_for(&self, repo: &str) -> &[GitHubAgentRoute] {
-        self.agent_routes
-            .get(repo)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
     }
 }
 

@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed scripts/queue-stability-batch.sh -->
 # launchd → AgentDesk Routine Migration Plan (#2202 §2/§3)
 
 This document tracks the remaining launchd cron jobs migrated to AgentDesk

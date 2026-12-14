@@ -77,10 +77,6 @@ providers:
 data:
   dir: {yaml_string(data_dir)}
 
-policies:
-  dir: "./policies"
-  hot_reload: true
-
 routines:
   enabled: false
   dir: "./routines"

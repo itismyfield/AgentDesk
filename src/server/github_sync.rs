@@ -11,8 +11,7 @@ const GITHUB_SYNC_ADVISORY_LOCK_ID: i64 = 7_801_002;
 const TRACING_TARGET: &str = "agentdesk::server";
 
 /// Background task that periodically syncs GitHub issues for all registered repos.
-pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, github: crate::config::GitHubConfig) {
-    let interval_minutes = github.sync_interval_minutes;
+pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64) {
     use std::time::Duration;
 
     if !crate::github::gh_available() {
@@ -85,24 +84,6 @@ pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, github: crate::config
                     continue;
                 }
             };
-
-            match crate::github::triage::triage_new_issues_pg(
-                &pg_pool,
-                &repo.id,
-                &issues,
-                github.agent_routes_for(&repo.id),
-            )
-            .await
-            {
-                Ok(count) if count > 0 => {
-                    tracing::info!(target: TRACING_TARGET, "[github-sync] Triaged {count} new issues for {}", repo.id);
-                }
-                Err(error) => {
-                    tracing::warn!(target: TRACING_TARGET, "[github-sync] Triage failed for {}: {error}", repo.id);
-                    had_errors = true;
-                }
-                _ => {}
-            }
 
             match crate::github::sync::sync_github_issues_for_repo_pg(&pg_pool, &repo.id, &issues)
                 .await

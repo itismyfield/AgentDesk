@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
 # 루틴 실행 방식 네 가지 설계 r2c 최종 (#8117)
 
 기준 main `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`, worktree `inv/i8117-routine-modes`, 2026-11-12 KST. 조사·설계 산출물이며 **프로덕션 변경·cargo 빌드/시험·운영 실행은 하지 않았다.** 이슈의 「내용」·DoD가 수용 기준이다. 코드 좌표는 이 SHA 기준이다. r1 문서 head는 `e69051beeb6a268aba286461c3fb67c641ffcc2c`이고 r2 head는 `a81f5c9fe8e844cdb02762f51fe5c821a76be230`이며 r2b head는 `067808b903ef3ba10df403e599baa4101d831c23`이며 r2c는 마지막 리뷰 P1 적용·P2 이관으로 설계를 닫는다. 사전 판정 API·키 조회도 실행하지 않았다.

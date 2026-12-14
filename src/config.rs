@@ -47,7 +47,6 @@ mod kanban_review;
 mod mcp_values;
 mod onboarding;
 mod peer_filter;
-mod policy_settings;
 mod prompt_manifest_retention;
 pub mod reload_classes;
 pub mod retired_providers;
@@ -59,12 +58,11 @@ pub use config_path::resolved_config_path;
 pub use database_values::DatabaseConfig;
 pub use disk_write::render_config_for_path;
 pub use disk_write::save_to_path;
-pub use github_settings::{GitHubAgentRoute, GitHubConfig};
-pub use kanban_review::{KanbanConfig, ReviewConfig};
+pub use github_settings::GitHubConfig;
+pub use kanban_review::KanbanConfig;
 pub use mcp_values::{McpServerAuthConfig, McpServerAuthType, McpServerConfig};
 pub use onboarding::OnboardingConfig;
 pub use peer_filter::PeerFilterMode;
-pub use policy_settings::PoliciesConfig;
 pub use prompt_manifest_retention::{PromptManifestRetentionConfig, PromptManifestVisibilityKind};
 pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
@@ -130,8 +128,6 @@ pub struct Config {
     #[serde(default)]
     pub github: GitHubConfig,
     #[serde(default)]
-    pub policies: PoliciesConfig,
-    #[serde(default)]
     pub data: DataConfig,
     #[serde(default)]
     pub database: DatabaseConfig,
@@ -139,8 +135,6 @@ pub struct Config {
     pub cluster: ClusterConfig,
     #[serde(default, skip_serializing_if = "KanbanConfig::is_empty")]
     pub kanban: KanbanConfig,
-    #[serde(default, skip_serializing_if = "ReviewConfig::is_empty")]
-    pub review: ReviewConfig,
     #[serde(default, skip_serializing_if = "PlaceholderConfig::is_default")]
     pub placeholder: PlaceholderConfig,
     #[serde(default, skip_serializing_if = "RuntimeSettingsConfig::is_empty")]
@@ -862,7 +856,6 @@ impl Config {
         let Some(root) = runtime_root else {
             return self;
         };
-        self.policies.dir = resolve_runtime_path(root, &self.policies.dir);
         self.data.dir = resolve_runtime_path(root, &self.data.dir);
         self.routines.dir = resolve_runtime_path(root, &self.routines.dir);
         self.routines.additional_dirs = self
@@ -916,12 +909,10 @@ impl Default for Config {
             review_mcp_allowlist: Vec::new(),
             agents: Vec::new(),
             github: GitHubConfig::default(),
-            policies: PoliciesConfig::default(),
             data: DataConfig::default(),
             database: DatabaseConfig::default(),
             cluster: ClusterConfig::default(),
             kanban: KanbanConfig::default(),
-            review: ReviewConfig::default(),
             placeholder: PlaceholderConfig::default(),
             runtime: RuntimeSettingsConfig::default(),
             routines: RoutinesConfig::default(),

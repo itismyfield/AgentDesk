@@ -10,7 +10,7 @@ use crate::config::GitHubConfig;
 use crate::github::CreatedIssue;
 use crate::services::github_issue_creation::{
     GitHubIssueCreateRequest, GitHubIssueCreationResult, IssueAnnouncementSyncOutcome,
-    IssueCreationMode, KanbanCardSyncOutcome, create_github_issue_with_side_effects,
+    IssueCreationMode, create_github_issue_with_side_effects,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -23,7 +23,6 @@ pub struct ProcessedApiFrictionIssue {
     pub issue_number: i64,
     pub issue_url: String,
     pub issue_creation_mode: IssueCreationMode,
-    pub kanban_card_sync: KanbanCardSyncOutcome,
     pub announcement_sync: IssueAnnouncementSyncOutcome,
 }
 
@@ -114,7 +113,7 @@ async fn process_pattern_issue_pg(
         repo.to_owned(),
         issue_title.clone(),
         issue_body.clone(),
-        "API-friction issue processing persists issue_url in api_friction_issues and intentionally skips kanban/announcement sync",
+        "API-friction issue processing persists issue_url in api_friction_issues and intentionally skips announcement sync",
     );
 
     match create_github_issue_with_side_effects(Some(pg_pool), issue_create_request).await {
@@ -285,7 +284,6 @@ fn processed_issue(
         issue_number: issue.number,
         issue_url: issue.url,
         issue_creation_mode: result.mode,
-        kanban_card_sync: result.kanban,
         announcement_sync: result.announcement,
     }
 }

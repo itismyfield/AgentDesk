@@ -255,33 +255,6 @@ SELECT id, title FROM kanban_cards WHERE status = 'review' AND review_status = '
 
 Recover each one with `POST /api/kanban-cards/{id}/rereview` (body `{"reason": "awaiting_dod cleanup"}`, plus the `Authorization: Bearer` / `X-Channel-Id` headers when `server.auth_token` / `kanban.manager_channel_id` are set). It clears the sub-state and starts a fresh counter-model review; `/resume` rejects this sub-state.
 
-### Policy Tests
-Local policy development now has a dedicated Node runner for the repository copies under `policies/`.
-
-Run the full suite:
-
-```bash
-npm run test:policies
-```
-
-What the harness does:
-- Loads each policy file in a Node VM without booting the Rust server
-- Injects a mocked `agentdesk` bridge so hooks can execute side-effect paths
-- Lets tests assert dispatch creation, status transitions, review state sync, and SQL-driven branches
-
-Where to add tests:
-- `policies/__tests__/kanban-rules.test.js`
-- `policies/__tests__/auto-queue.test.js`
-- `policies/__tests__/review-automation.test.js`
-- `policies/__tests__/timeouts.test.js`
-- Shared helpers live in `policies/__tests__/support/harness.js`
-
-Test-writing rules:
-- Prefer hook-level coverage first (`onCardTransition`, `onDispatchCompleted`, `onReviewEnter`)
-- Mock only the SQL and bridge calls the scenario actually needs
-- Keep assertions on observable side effects: `agentdesk.dispatch.create`, `agentdesk.kanban.setStatus`, `agentdesk.kanban.setReviewStatus`, `agentdesk.reviewState.sync`
-- Export only Node-safe test surfaces from policy files via guarded `module.exports` blocks so QuickJS runtime behavior stays unchanged
-
 ### Tiered Tick System
 Policies hook into a 3-tier periodic tick system running on a dedicated OS thread:
 
@@ -487,23 +460,20 @@ AgentDesk keeps settings in multiple surfaces on purpose. The contract is per-su
 |---------|------------------|----------------------|-----------------------------------|-----|
 | Company settings | General settings UI / callers that own the merged JSON | `kv_meta['settings']` only. No YAML baseline. | Persists until replaced. `PUT /api/settings` is full replace, so callers must merge hidden keys before saving. Retired legacy keys are stripped server-side. | `GET/PUT /api/settings` |
 | Runtime config | Dashboard live-runtime controls | Hardcoded defaults < `agentdesk.yaml` `runtime:` < `kv_meta['runtime-config']` override JSON | Applies immediately. Explicit overrides (`__runtimeConfigExplicitKeys`) survive restart ahead of YAML; non-explicit saved values rebase onto YAML/defaults. `runtime.reset_overrides_on_restart=true` resets the whole surface to baseline. | `GET/PUT /api/settings/runtime-config` |
-| Policy/config keys | Dashboard policy controls and automation helpers | Hardcoded defaults < YAML sections (`review:`, `runtime:`, `kanban:`) < individual `kv_meta` rows | `PATCH` writes live overrides. YAML-backed keys are re-seeded on restart, while hardcoded-only keys keep their DB override unless the reset flag is on. `server_port` is surfaced as read-only config metadata. | `GET/PATCH /api/settings/config` |
+| Config keys | Dashboard context and relay controls | Hardcoded defaults < YAML sections (`runtime:`, `kanban:`) < individual `kv_meta` rows | `PATCH` writes live overrides. YAML-backed keys are re-seeded on restart, while hardcoded-only keys keep their DB override unless the reset flag is on. `server_port` is surfaced as read-only config metadata. | `GET/PATCH /api/settings/config` |
 | Onboarding/secrets | Dedicated onboarding wizard | Dedicated onboarding keys and flows | Tokens and setup secrets stay outside the general settings form. | `/api/onboarding/*` |
 | Channel provider rules | `onboarding.provider_suffix_map` / `default_provider` | Registry defaults, then YAML entries: add a key, replace its provider, or set its value to `null` to remove that suffix. An empty section preserves registry behavior. | Applied from the server config snapshot (including successful hot reload). Explicit provider selections win. | Channel dispatch and onboarding |
 
 <!-- BEGIN GENERATED: runtime setting precedence -->
 <!-- Generated from the key table in src/services/settings/resolve; regenerate: ADK_WRITE_SETTINGS_PRECEDENCE_DOC=1 cargo test --lib services::settings::resolve:: -->
 
-Rust readers and policy `agentdesk.config.get` resolve these keys with `settings::resolve`: the persisted value when it outranks YAML, else the node's YAML snapshot, else the default. An unreadable kv layer falls through to YAML and the default.
+Rust readers resolve these keys with `settings::resolve`: the persisted value when it outranks YAML, else the node's YAML snapshot, else the default. An unreadable kv layer falls through to YAML and the default.
 
 | Persisted value | YAML field | Default | Persisted value outranks YAML when |
 |---|---|---|---|
 | `runtime-config` field `dispatchRateLimitGateEnabled` | `runtime.dispatch_rate_limit_gate_enabled` | `true` | it is listed in `__runtimeConfigExplicitKeys` or differs from the default |
 | `runtime-config` field `dispatchRateLimitGateDangerPct` | `runtime.dispatch_rate_limit_gate_danger_pct` | `100` | it is listed in `__runtimeConfigExplicitKeys` or differs from the default |
 | `runtime-config` field `rateLimitStaleSec` | `runtime.rate_limit_stale_sec` | `600` | it is listed in `__runtimeConfigExplicitKeys` or differs from the default |
-| `runtime-config` field `maxEntryRetries` | `runtime.max_entry_retries` | `3` | it has the expected JSON type |
-| `kv_meta` row `requested_timeout_min` | `runtime.requested_timeout_min` | `45` | it parses as a non-negative integer; every layer is raised to at least 1 |
-| `kv_meta` row `in_progress_stale_min` | `runtime.in_progress_stale_min` | `120` | it parses as a non-negative integer; every layer is raised to at least 1 |
 | `kv_meta` row `context_compact_percent` | `runtime.context_compact_percent` | `60` | it parses as a non-negative integer |
 | `kv_meta` row `context_compact_percent_codex` | `runtime.context_compact_percent_codex` | `100` | it parses as a non-negative integer |
 | `kv_meta` row `context_compact_percent_claude` | `runtime.context_compact_percent_claude` | the `context_compact_percent` value | it parses as a non-negative integer |
@@ -579,9 +549,9 @@ var myPolicy = {
 agentdesk.registerPolicy(myPolicy);
 ```
 
-### Bridge API (available in policy JS)
+### Former policy bridge API
 
-The QuickJS engine installs the `agentdesk.*` global with ~21 namespaces (sources in `src/engine/ops/`). The most commonly used surface:
+The retired QuickJS engine exposed the following calls through the `agentdesk.*` global.
 
 ```javascript
 // Database (Postgres-backed; use ? placeholders, sqlx rebinds them)
@@ -836,9 +806,7 @@ AgentDesk/
 │       ├── dispatches/         # Dispatch service layer
 │       ├── turn_orchestrator.rs # Turn lifecycle management
 │       ├── issue_announcements.rs # Notify-bot routing for issue cards (#1448 follow-up)
-│       ├── retrospectives.rs   # Terminal card retrospectives
 │       └── api_friction/       # API friction reporting
-├── policies/                   # JavaScript policy files (repo canonical; release mirror hot-reload)
 ├── dashboard/                  # React 19 + TypeScript + Vite + Tailwind
 ├── docs/                       # ADRs and design documents
 └── scripts/                    # Install, build, deploy, verify scripts

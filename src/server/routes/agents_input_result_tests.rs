@@ -13,12 +13,10 @@ use tower::ServiceExt;
 use super::super::{AppState, domains};
 
 fn router_with(config: crate::config::Config, pg_pool: Option<sqlx::PgPool>) -> Router {
-    let engine = crate::ke_engine_test_host::policy_engine(&config).expect("policy engine");
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     let state = AppState {
         pg_pool,
-        engine,
         config: Arc::new(config),
         broadcast_tx,
         batch_buffer,
@@ -606,18 +604,15 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     let pool = db.connect_and_migrate().await;
     sqlx::raw_sql(
         "INSERT INTO agents (id, name) VALUES ('usage-agent', 'Usage agent');
-         INSERT INTO kanban_cards (id, title) VALUES ('usage-card', 'Usage card');
-         INSERT INTO task_dispatches (id, kanban_card_id, to_agent_id, status)
-         VALUES ('usage-dispatch', 'usage-card', 'usage-agent', 'completed');
          INSERT INTO turns (turn_id, channel_id, started_at, finished_at,
                             terminal_outcome, terminal_confirmed_at, input_tokens, output_tokens,
                             cache_create_tokens, cache_read_tokens)
          VALUES ('measured', '42', NOW(), NOW(), 'completed', NOW(), 1234, 56, 234, 345),
                 ('partial', '42', NOW(), NOW(), 'completed', NOW(), DEFAULT, 12, DEFAULT, 456),
                 ('unmeasured', '42', NOW(), NOW(), 'completed', NOW(), DEFAULT, DEFAULT, DEFAULT, DEFAULT);
-         INSERT INTO session_transcripts (id, turn_id, agent_id, dispatch_id,
+         INSERT INTO session_transcripts (id, turn_id, agent_id,
                                           user_message, assistant_message, events_json)
-         SELECT id, turn_id, 'usage-agent', 'usage-dispatch', 'question', 'answer',
+         SELECT id, turn_id, 'usage-agent', 'question', 'answer',
                 '[{\"kind\":\"result\",\"content\":\"answer\",\"status\":\"success\"}]'::jsonb
          FROM (VALUES (4, 'measured'), (3, 'partial'), (2, 'unmeasured'), (1, 'legacy'))
               AS fixture(id, turn_id)",
@@ -630,45 +625,41 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
         router_with(crate::config::Config::default(), Some(pool.clone())),
     );
 
-    for uri in [
-        "/api/agents/usage-agent/transcripts",
-        "/api/pipeline/cards/usage-card/transcripts",
-    ] {
-        let (status, body) = local_get(&app, uri).await;
-        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
-        let transcripts = body["transcripts"].as_array().unwrap();
-        let expected = [
-            ("measured", [Some(1234), Some(56), Some(234), Some(345)]),
-            ("partial", [None, Some(12), None, Some(456)]),
-            ("unmeasured", [None; 4]),
-            ("legacy", [None; 4]),
-        ];
-        assert_eq!(transcripts.len(), expected.len(), "{uri}: {body}");
-        for (row, (turn_id, counts)) in transcripts.iter().zip(expected) {
-            assert_eq!(row["turn_id"], turn_id, "{uri}");
-            for (field, count) in [
-                "input_tokens",
-                "output_tokens",
-                "cache_create_tokens",
-                "cache_read_tokens",
-            ]
-            .into_iter()
-            .zip(counts)
-            {
-                assert_eq!(
-                    row.get(field),
-                    count.map(|value| json!(value)).as_ref(),
-                    "{uri}: {row}"
-                );
-            }
-            assert_eq!(row["user_message"], "question", "{uri}: {row}");
-            assert_eq!(row["assistant_message"], "answer", "{uri}: {row}");
+    let uri = "/api/agents/usage-agent/transcripts";
+    let (status, body) = local_get(&app, uri).await;
+    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    let transcripts = body["transcripts"].as_array().unwrap();
+    let expected = [
+        ("measured", [Some(1234), Some(56), Some(234), Some(345)]),
+        ("partial", [None, Some(12), None, Some(456)]),
+        ("unmeasured", [None; 4]),
+        ("legacy", [None; 4]),
+    ];
+    assert_eq!(transcripts.len(), expected.len(), "{uri}: {body}");
+    for (row, (turn_id, counts)) in transcripts.iter().zip(expected) {
+        assert_eq!(row["turn_id"], turn_id, "{uri}");
+        for (field, count) in [
+            "input_tokens",
+            "output_tokens",
+            "cache_create_tokens",
+            "cache_read_tokens",
+        ]
+        .into_iter()
+        .zip(counts)
+        {
             assert_eq!(
-                row["events"],
-                json!([{"kind": "result", "content": "answer", "status": "success"}]),
+                row.get(field),
+                count.map(|value| json!(value)).as_ref(),
                 "{uri}: {row}"
             );
         }
+        assert_eq!(row["user_message"], "question", "{uri}: {row}");
+        assert_eq!(row["assistant_message"], "answer", "{uri}: {row}");
+        assert_eq!(
+            row["events"],
+            json!([{"kind": "result", "content": "answer", "status": "success"}]),
+            "{uri}: {row}"
+        );
     }
 
     pool.close().await;

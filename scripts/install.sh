@@ -24,10 +24,10 @@ INSTALL_PORT="${AGENTDESK_INSTALL_PORT:-}"
 CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:--}"
 CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
 LEGACY_CONFIG_PATH="$INSTALL_DIR/agentdesk.yaml"
-INSTALL_SUPPORT_REF="4f85407f3197e0849f6ac748829a754d2438d50e"
+INSTALL_SUPPORT_REF="cbce3e1741a7fff88078770a8cedae4c778a0a1d"
 INSTALL_SUPPORT_HELPER_SHA256="e9fd618c9739c2065554bba1bb833e7b54e919d6064ce857e1ec241a005c1f45"
-INSTALL_SUPPORT_CONTRACT_SHA256="0ece2ddedf0ffd19ae2c0ade817ef25a4448d94701ff01e28887156bd7506741"
-INSTALL_SUPPORT_PINNED_CONTRACT_SHA256="5614a02a53aec87093c029da9ac2db1489eadb12c93c3770ab4b55ba12f2e13a"
+INSTALL_SUPPORT_CONTRACT_SHA256="f0e6bf10da7889a157eeff23a9e8fb6f217c4e4a6145bdbd0b6adf9812ee71cf"
+INSTALL_SUPPORT_PINNED_CONTRACT_SHA256="c10a0489719d8739da6a549d9897bcf1368133f24c2225e1eae2e74b1396c20b"
 READINESS_TIMEOUT_SECONDS=60
 
 # Read defaults from defaults.json if available (single source of truth)
@@ -435,24 +435,6 @@ install_runtime() {
   chflags uchg "$target"
 }
 
-verify_installed_policies() {
-  local response timeout="$1"
-  [ "$timeout" -gt 0 ] || return 1
-  response=$(curl -fsS --max-time "$timeout" \
-    -H "Origin: http://${DEFAULT_LOOPBACK}:$INSTALL_PORT" \
-    "http://${DEFAULT_LOOPBACK}:$INSTALL_PORT/api/policies") || return 1
-  python3 -c '
-import json, pathlib, sys
-root = pathlib.Path(sys.argv[1]).resolve() / "policies"
-policies = json.load(sys.stdin)["policies"]
-for name in ("auto-queue", "timeouts", "kanban-rules"):
-    expected = str(root / (name + ".js"))
-    if not any(p.get("name") == name and pathlib.Path(p.get("file", "")).is_absolute()
-               and str(pathlib.Path(p["file"]).resolve()) == expected for p in policies):
-        sys.exit("Required policy did not register from installation: " + name)
-' "$INSTALL_DIR" <<< "$response"
-}
-
 read_boot_incarnation() {
   local response timeout="${1:-5}"
   [ "$timeout" -gt 0 ] || return 1
@@ -468,20 +450,17 @@ print(value)
 ' <<< "$response"
 }
 
-wait_for_installed_policies() {
+wait_for_new_boot() {
   local deadline=$((SECONDS + READINESS_TIMEOUT_SECONDS)) current after remaining
   while [ "$SECONDS" -lt "$deadline" ]; do
     remaining=$((deadline - SECONDS))
     if current=$(read_boot_incarnation "$remaining" 2>/dev/null) \
       && [ "$current" != "$PREVIOUS_BOOT_INCARNATION" ]; then
-      remaining=$((deadline - SECONDS))
-      if [ "$remaining" -gt 0 ] && verify_installed_policies "$remaining" 2>/dev/null; then
         remaining=$((deadline - SECONDS))
         if [ "$remaining" -gt 0 ] && after=$(read_boot_incarnation "$remaining" 2>/dev/null) \
           && [ "$current" = "$after" ] && [ "$SECONDS" -lt "$deadline" ]; then
           return 0
         fi
-      fi
     fi
     [ "$SECONDS" -ge "$deadline" ] || sleep 1
   done
@@ -558,7 +537,7 @@ if ! command -v tar &>/dev/null; then
   fail "tar is required but not found"
 fi
 if ! command -v python3 &>/dev/null; then
-  fail "python3 is required for runtime asset installation and policy verification"
+  fail "python3 is required for runtime asset installation"
 fi
 trap finish_install EXIT
 trap 'exit 130' INT
@@ -693,16 +672,6 @@ discord:
 memory:
   backend: auto
 
-# Optional startup baselines for dashboard-managed settings:
-# kanban:
-#   manager_channel_id: "123456789012345678"
-# review:
-#   enabled: true
-# runtime:
-#   max_retries: 3
-#   reset_overrides_on_restart: false
-# automation:
-#   strategy: "squash"
 YAML
   ok "Created default config: $CONFIG_PATH"
 elif [ -f "$CONFIG_PATH" ]; then
@@ -738,8 +707,8 @@ if ! launchctl bootstrap "$LAUNCHD_DOMAIN" "$PLIST_PATH" 2>/dev/null; then
   fail "launchd bootstrap failed. Check logs: $INSTALL_DIR/logs/"
 fi
 
-wait_for_installed_policies || fail "Could not verify a new AgentDesk process and required policies within ${READINESS_TIMEOUT_SECONDS}s. Check logs: $INSTALL_DIR/logs/"
-ok "AgentDesk API and required policies are ready on port $INSTALL_PORT"
+wait_for_new_boot || fail "Could not verify a new AgentDesk process within ${READINESS_TIMEOUT_SECONDS}s. Check logs: $INSTALL_DIR/logs/"
+ok "AgentDesk API is ready on port $INSTALL_PORT"
 INSTALL_COMMITTED=1
 
 # ── Open browser ──────────────────────────────────────────────────────────────

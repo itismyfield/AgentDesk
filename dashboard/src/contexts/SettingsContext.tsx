@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { CompanySettings, DashboardStats, WSEvent } from "../types";
+import type { CompanySettings, DashboardStats } from "../types";
 import { I18nProvider, LANGUAGE_STORAGE_KEY, type UiLanguage } from "../i18n";
 import { writeLocalStorageValue } from "../lib/useLocalStorage";
 import * as api from "../api/client";
@@ -50,33 +50,6 @@ export function SettingsProvider({ initialSettings, initialStats, initialStatsPe
       .catch(() => {})
       .finally(() => { if (read === statsRead.current) setRefreshingStats(false); });
   }, []);
-
-  // #2050 P2 finding 6 — debounce kanban_card_* refresh.
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    function handleWs(e: Event) {
-      const event = (e as CustomEvent<WSEvent>).detail;
-      switch (event.type) {
-        case "kanban_card_created":
-        case "kanban_card_updated":
-        case "kanban_card_deleted":
-          if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-          debounceTimerRef.current = setTimeout(() => {
-            debounceTimerRef.current = null;
-            refreshStats();
-          }, 350);
-          break;
-      }
-    }
-    window.addEventListener("pcd-ws-event", handleWs);
-    return () => {
-      window.removeEventListener("pcd-ws-event", handleWs);
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-    };
-  }, [refreshStats]);
 
   useEffect(() => {
     writeLocalStorageValue(LANGUAGE_STORAGE_KEY, settings.language);

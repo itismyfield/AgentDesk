@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildDiscordChannelLinks,
-  buildDiscordThreadLinks,
   describeDiscordTarget,
   describeDispatchedSession,
   formatDiscordSummary,
@@ -42,28 +41,6 @@ describe("discord-routing", () => {
     expect(summary.title).toBe("리뷰 스레드");
     expect(summary.subtitle).toBe("#adk-cdx");
     expect(summary.deepLink).toBe("discord://discord.com/channels/9000000000000084712/9000000000000084711");
-  });
-
-  it("builds Discord thread web and app links from auto-queue thread URLs", () => {
-    expect(
-      buildDiscordThreadLinks({
-        url: "https://discord.com/channels/9000000000000084712/9000000000000084711",
-      }),
-    ).toEqual({
-      webUrl: "https://discord.com/channels/9000000000000084712/9000000000000084711",
-      deepLink: "discord://discord.com/channels/9000000000000084712/9000000000000084711",
-    });
-  });
-
-  it("does not deeplink auto-queue thread URLs with placeholder guild ids", () => {
-    expect(
-      buildDiscordThreadLinks({
-        url: "https://discord.com/channels/123/9000000000000084711",
-      }),
-    ).toEqual({
-      webUrl: null,
-      deepLink: null,
-    });
   });
 
   it("uses parsed channel names as session fallback text", () => {

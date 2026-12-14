@@ -21,12 +21,8 @@ fn app_with_peer_filter(dashboard_enabled: bool, root: &Path, mode: PeerFilterMo
     } else {
         crate::config::RuntimeProfile::Runner
     };
-    config.policies.dir = root.join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = root.join("data");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = crate::server::routes::AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: None,
         broadcast_tx: crate::eventbus::new_broadcast(),

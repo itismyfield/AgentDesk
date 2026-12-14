@@ -2,21 +2,15 @@
 
 use super::*;
 
-#[cfg(all(test, unix))]
-#[path = "outbox_slot_reset_pg_tests.rs"]
-mod outbox_slot_reset_pg_tests;
-
 impl SupervisedWorkerRegistry {
     pub(crate) fn new(
         config: Config,
-        engine: PolicyEngine,
         health_registry: Option<Arc<HealthRegistry>>,
         pg_pool: Option<Arc<PgPool>>,
         cluster_runtime: ClusterRuntime,
     ) -> Self {
         Self {
             config,
-            engine,
             health_registry,
             pg_pool,
             cluster_runtime,
@@ -27,11 +21,6 @@ impl SupervisedWorkerRegistry {
 
     pub(crate) async fn run_boot_only_steps(&self) -> Result<()> {
         for step in BOOT_ONLY_STEPS {
-            if step.id == BootStepId::RecordServerBoot
-                && !self.config.cluster.runtime_profile.modules().hub_services
-            {
-                continue;
-            }
             tracing::info!(
                 boot_step = step.name,
                 order = step.order,
@@ -41,9 +30,6 @@ impl SupervisedWorkerRegistry {
             match step.id {
                 BootStepId::RefreshMemoryHealth => {
                     super::super::refresh_memory_health_for_startup().await;
-                }
-                BootStepId::RecordServerBoot => {
-                    self.engine.record_server_boot();
                 }
             }
         }
@@ -133,14 +119,6 @@ impl SupervisedWorkerRegistry {
                 let tick_config = Arc::new(self.config.clone());
                 let tick_cluster_runtime = self.cluster_runtime.clone();
                 let shutdown = self.shutdown.clone();
-                // #5142 D-4: hand the tick loop the health registry so the
-                // auto-queue cleanup replay can complete its runtime-side
-                // teardown instead of silently skipping it. Starting the tick
-                // with `None` while the process has a registry is silent: the
-                // DB state still converges and only the in-memory provider
-                // runtime is left behind. `policy_tick_captured_registry` records what the
-                // spawned thread actually captured so that is not a matter of
-                // reading this line.
                 let tick_health_registry = self.health_registry.clone();
                 self.register_thread(spec, "policy-tick", move || {
                     #[cfg(test)]
@@ -163,32 +141,14 @@ impl SupervisedWorkerRegistry {
                         )) {
                             break;
                         }
-                        // #747: build a dedicated tick engine so a stuck tick hook
-                        // cannot back up the main engine's actor queue and starve
-                        // HTTP/Discord hook paths. Recreate it per leader epoch
-                        // because `policy_tick_loop` owns and consumes the engine.
                         let _epoch = LeaderOnlyWorkerEpoch::start(spec);
-                        match PolicyEngine::new_for_tick(
-                            &tick_config,
-                            Some(tick_pg_pool.as_ref().clone()),
-                            crate::services::discord::health::slot_row_host_refusal,
-                        ) {
-                            Ok(tick_engine) => {
-                                rt.block_on(super::super::policy_tick::policy_tick_loop(
-                                    tick_engine,
-                                    Some(tick_pg_pool.clone()),
-                                    Some(tick_cluster_runtime.clone()),
-                                    Some(shutdown.clone()),
-                                    tick_health_registry.clone(),
-                                    tick_config.clone(),
-                                ));
-                            }
-                            Err(error) => {
-                                tracing::warn!(
-                                    "failed to initialize dedicated policy tick engine: {error}"
-                                );
-                            }
-                        }
+                        rt.block_on(super::super::policy_tick::policy_tick_loop(
+                            Some(tick_pg_pool.clone()),
+                            Some(tick_cluster_runtime.clone()),
+                            Some(shutdown.clone()),
+                            tick_health_registry.clone(),
+                            tick_config.clone(),
+                        ));
                         drop(_epoch);
                         if shutdown.load(Ordering::Acquire) {
                             break;
@@ -259,33 +219,6 @@ impl SupervisedWorkerRegistry {
                 };
                 self.register_leader_tokio(spec, move || {
                     crate::services::agents::delegation::result_card_loop(pool.as_ref().clone())
-                });
-                Ok(None)
-            }
-            ServerWorkerId::DispatchOutbox => {
-                let Some(dispatch_outbox_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                let claim_owner = self.cluster_runtime.instance_id().to_string();
-                let cluster_runtime = self.cluster_runtime.clone();
-                let cluster_config = self.config.cluster.clone();
-                let slot_row_guard = self.engine.slot_row_guard();
-                self.register_tokio(spec, move || {
-                    let dispatch_outbox_pg_pool = dispatch_outbox_pg_pool.clone();
-                    let claim_owner = claim_owner.clone();
-                    let cluster_runtime = cluster_runtime.clone();
-                    let cluster_config = cluster_config.clone();
-                    async move {
-                        super::super::routes::dispatches::dispatch_outbox_loop(
-                            dispatch_outbox_pg_pool,
-                            slot_row_guard,
-                            claim_owner,
-                            cluster_runtime,
-                            cluster_config,
-                        )
-                        .await;
-                    }
                 });
                 Ok(None)
             }

@@ -29,7 +29,7 @@ REPO_DEFAULT = re.compile(r"--repo\b|github\.com|(?:repo|repository).{0,25}(?:=|
 PERSONAL_ROLE = re.compile(r"[\"'](?:project-agentdesk|agent:project-agentdesk|adk-dashboard|token-manager|ch-td|obujang|yohoejang)[\"']", re.I)
 ROLE_DEFAULT = re.compile(r"\bfallback|\bdefault|\bconst\b|\b(?:ASSIGNEE|AGENT_ID|agent_id|role|owner|source)\s*[=:]|--(?:arg source|assignee|label)\b", re.I)
 PIN_LEDGER = re.compile(r"scripts/test_only_module_skip_pin\.d/(?:mac-book-7353|mac-mini-(?:6871|7272|7339|7353|8127|8464)|win-wsl-8705)-[a-z0-9_]+\.txt")
-SELECTED_TREES = frozenset(("src", "crates", "scripts", "dashboard", "policies", "routines"))
+SELECTED_TREES = frozenset(("src", "crates", "scripts", "dashboard", "routines"))
 SELECTED_FILES = frozenset(("agentdesk.example.yaml", "Makefile"))
 
 # Report the rule, never the matched value. Operator-specific literals belong in a local list.
