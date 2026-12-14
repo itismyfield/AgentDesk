@@ -1,0 +1,258 @@
+use super::super::tests::{input, key, source};
+use super::super::*;
+use std::io::Write;
+
+fn legacy_journal_entry(path: &Path, id: u64, session: &str) -> Entry {
+    let key = key(id, path, false);
+    let mut entry = Frame::new("7", "migrated receipt").bind(&key, &source(&key, path));
+    entry.session = session.into();
+    entry.events.push(Event {
+        key: format!("codex:row-{id}"),
+        row: Some(format!("row-{id}")),
+        kind: "codex".into(),
+    });
+    entry
+}
+
+fn journal_extent(history: &Registry, shard: u8) -> (PathBuf, Value) {
+    let manifest: Value = serde_json::from_slice(&std::fs::read(&history.path).unwrap()).unwrap();
+    assert_eq!(manifest["version"], 4);
+    let extent = manifest["partitions"][shard.to_string().as_str()].clone();
+    let generation = uuid::Uuid::parse_str(extent["generation"].as_str().unwrap()).unwrap();
+    let filename = format!("{shard:02x}-{}.jsonl", generation.simple());
+    (history.path.with_extension("").join(filename), extent)
+}
+
+#[test]
+fn first_access_migrates_legacy_history_without_losing_any_receipt_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("source.jsonl");
+    std::fs::write(&transcript, "user\n").unwrap();
+    let history = Registry::at(dir.path().join("injected_frames.json"));
+    let original = vec![
+        legacy_journal_entry(&transcript, 1006, "native-a"),
+        legacy_journal_entry(&transcript, 1007, "native-b"),
+    ];
+    let expected: Vec<_> = original.iter().map(|entry| json!(entry)).collect();
+    let raw = serde_json::to_vec(&Store { entries: original }).unwrap();
+    std::fs::write(&history.path, &raw).unwrap();
+    let first = reader::unscoped_store(&history.path).unwrap().unwrap();
+    assert_eq!(
+        first
+            .entries
+            .iter()
+            .map(|entry| json!(entry))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let migrated = history.json().unwrap();
+    assert_eq!(migrated["version"], 2);
+    let rows = migrated["passive"].as_array().unwrap();
+    assert_eq!(rows.len(), expected.len());
+    for (row, expected) in rows.iter().zip(&expected) {
+        assert_eq!(row["state"], "settled");
+        assert_eq!(&row["entry"], expected);
+    }
+    let head = std::fs::read(&history.path).unwrap();
+    assert!(head.starts_with(journal::PREFIX.as_bytes()));
+    let restarted = Registry::at(history.path.clone());
+    assert_eq!(restarted.json().unwrap(), migrated);
+    assert_eq!(std::fs::read(&history.path).unwrap(), head);
+}
+
+#[test]
+fn steady_frame_commit_appends_one_record_and_leaves_the_other_partition_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("source.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    let history = Registry::at(dir.path().join("injected_frames.json"));
+    let target = legacy_journal_entry(&transcript, 1010, "native");
+    let target_shard = journal::entry_shard(&target);
+    let peer = (0..256)
+        .map(|id| legacy_journal_entry(&transcript, 1011, &format!("peer-{id}")))
+        .find(|entry| journal::entry_shard(entry) != target_shard)
+        .unwrap();
+    let peer_shard = journal::entry_shard(&peer);
+    std::fs::write(
+        &history.path,
+        serde_json::to_vec(&Store {
+            entries: vec![target, peer],
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    history.json().unwrap();
+    let (target, target_extent) = journal_extent(&history, target_shard);
+    let (peer, peer_extent) = journal_extent(&history, peer_shard);
+    let peer_file = std::fs::File::options().write(true).open(&peer).unwrap();
+    peer_file
+        .set_modified(
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000),
+        )
+        .unwrap();
+    let peer_time = peer.metadata().unwrap().modified().unwrap();
+    let peer_bytes = std::fs::read(&peer).unwrap();
+    let target_bytes = std::fs::read(&target).unwrap();
+
+    let submission = key(1012, &transcript, false);
+    history
+        .prepare("history-test", &input(&submission, "new input"))
+        .unwrap();
+
+    let (target_after, after_extent) = journal_extent(&history, target_shard);
+    assert_eq!(target, target_after);
+    let after = std::fs::read(&target_after).unwrap();
+    let line = after.strip_prefix(target_bytes.as_slice()).unwrap();
+    assert!(!line.is_empty() && line.ends_with(b"\n"));
+    assert_eq!(line.iter().filter(|&&byte| byte == b'\n').count(), 1);
+    assert_eq!(after.len() as u64, after_extent["bytes"].as_u64().unwrap());
+    assert_eq!(
+        target_extent["records"].as_u64().unwrap() + 1,
+        after_extent["records"].as_u64().unwrap()
+    );
+    assert_eq!(
+        journal_extent(&history, peer_shard),
+        (peer.clone(), peer_extent)
+    );
+    assert_eq!(std::fs::read(&peer).unwrap(), peer_bytes);
+    assert_eq!(peer.metadata().unwrap().modified().unwrap(), peer_time);
+    assert!(Registry::at(history.path.clone()).registered(
+        "history-test",
+        &submission,
+        &transcript,
+        "new input"
+    ));
+}
+
+#[test]
+fn restart_ignores_truncated_uncommitted_tail_and_preserves_committed_frame_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("source.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    let history = Registry::at(dir.path().join("injected_frames.json"));
+    let legacy = legacy_journal_entry(&transcript, 1020, "native");
+    let shard = journal::entry_shard(&legacy);
+    std::fs::write(
+        &history.path,
+        serde_json::to_vec(&Store {
+            entries: vec![legacy],
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let received = history.json().unwrap();
+    let (part, before) = journal_extent(&history, shard);
+    let prefix = std::fs::read(&part).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&part)
+        .unwrap();
+    file.write_all(b"[\"truncated").unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+
+    let restarted = Registry::at(history.path.clone());
+    assert_eq!(restarted.json().unwrap(), received);
+    assert_eq!(journal_extent(&restarted, shard).1, before);
+    restarted
+        .prepare(
+            "history-test",
+            &input(&key(1021, &transcript, false), "after crash"),
+        )
+        .unwrap();
+    let (part, after) = journal_extent(&restarted, shard);
+    let new_bytes = std::fs::read(&part).unwrap();
+    assert!(
+        !new_bytes
+            .windows(b"truncated".len())
+            .any(|bytes| bytes == b"truncated")
+    );
+    assert!(new_bytes.starts_with(&prefix));
+    assert_eq!(new_bytes.len() as u64, after["bytes"].as_u64().unwrap());
+    assert_eq!(
+        Registry::at(history.path.clone()).json().unwrap()["passive"],
+        received["passive"]
+    );
+    let dir = part.parent().unwrap();
+    let orphan = dir.join(format!(
+        "{shard:02x}-{}.jsonl.staged",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let outside = dir.join("do-not-delete.jsonl");
+    std::fs::write(&orphan, "incomplete candidate").unwrap();
+    std::fs::write(&outside, "not a journal generation").unwrap();
+    Registry::at(history.path.clone())
+        .transaction(|_| Ok(()))
+        .unwrap();
+    assert!(!orphan.try_exists().unwrap());
+    assert!(outside.is_file() && part.is_file());
+
+    let file = std::fs::File::options().write(true).open(&part).unwrap();
+    file.set_len(new_bytes.len() as u64 - 1).unwrap();
+    assert!(
+        Registry::at(history.path.clone())
+            .json()
+            .unwrap_err()
+            .contains("committed prefix")
+    );
+}
+
+#[test]
+fn compaction_removes_only_proven_expired_rows_and_keeps_live_and_unknown_receipts() {
+    use std::time::{Duration, SystemTime};
+
+    let _root = TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let history = Registry::at(dir.path().join("injected_frames.json"));
+    let paths = ["expired", "recent", "missing", "active"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, name).unwrap();
+        path
+    });
+    let entries: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(id, path)| legacy_journal_entry(path, 1030 + id as u64, "native"))
+        .collect();
+    let shard = journal::entry_shard(&entries[0]);
+    std::fs::write(
+        &history.path,
+        serde_json::to_vec(&Store { entries }).unwrap(),
+    )
+    .unwrap();
+    let original = history.json().unwrap();
+    history
+        .prepare(
+            "history-test",
+            &input(&key(1040, &paths[3], false), "live input"),
+        )
+        .unwrap();
+    let (retired, before) = journal_extent(&history, shard);
+    let now = SystemTime::now();
+    for (at, days) in [(0, 8), (1, 6), (3, 8)] {
+        std::fs::File::options()
+            .write(true)
+            .open(&paths[at])
+            .unwrap()
+            .set_modified(now - Duration::from_secs(days * 86400))
+            .unwrap();
+    }
+    std::fs::remove_file(&paths[2]).unwrap();
+    history
+        .transaction(|state| {
+            assert_eq!(state.prune_retired(now), 1);
+            Ok(())
+        })
+        .unwrap();
+    let (current, after) = journal_extent(&history, shard);
+    assert_ne!(current, retired);
+    assert_ne!(after["generation"], before["generation"]);
+    assert!(!retired.try_exists().unwrap());
+    assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "expired");
+    let restarted = Registry::at(history.path.clone()).json().unwrap();
+    assert_eq!(restarted["live"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        restarted["passive"],
+        json!(&original["passive"].as_array().unwrap()[1..])
+    );
+}

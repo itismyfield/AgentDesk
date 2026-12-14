@@ -775,10 +775,10 @@ async fn s2b_a_received_queued_head_lets_the_same_body_be_injected_again_pg() {
         .unwrap()
         .join("runtime/injected_frames.json");
     let received = || {
-        let stored: Value = std::fs::read(&ledger)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let stored =
+            crate::services::tui_input::human_frame::history::v2::Registry::at(ledger.clone())
+                .json()
+                .unwrap_or_default();
         stored["passive"].as_array().is_some_and(|passive| {
             passive.iter().map(|p| &p["entry"]).any(|entry| {
                 entry["id"] == nonce.as_str()

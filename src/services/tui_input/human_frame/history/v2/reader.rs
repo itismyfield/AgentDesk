@@ -15,7 +15,12 @@ pub(super) fn view<T>(
 ) -> Result<T, String> {
     let registry = Registry::shared(path.to_path_buf());
     let mut cache = registry.cached.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(apply(cache.current(path)?))
+    let present = cache.refresh_reader(path)?;
+    if cache.needs_import() {
+        drop(cache);
+        return registry.inspect(|state| Ok(apply(Some(state))));
+    }
+    Ok(apply(present.then(|| cache.state()).flatten()))
 }
 
 pub(in super::super) fn known(path: &Path, hashes: &[String]) -> Option<bool> {
@@ -93,9 +98,6 @@ fn owned_store(
     include: impl Fn(&OwnedEntry<'_>) -> bool,
     on_materialize: impl FnMut(),
 ) -> Result<Option<Arc<Store>>, String> {
-    if !is_v2(path)? {
-        return Ok(None);
-    }
     view(path, |state| {
         state.map(|state| {
             let mut candidates = (state.live.iter().map(|b| &b.entry))
