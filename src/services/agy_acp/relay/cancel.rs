@@ -106,20 +106,34 @@ impl State {
             return Ok(false);
         }
         let key = format!("foreground-prompt:{}", target.turn_nonce);
-        let Some(prompt) = self.prompts.latest.as_ref().filter(|prompt| prompt.key == key) else {
+        let Some(prompt) = self
+            .prompts
+            .latest
+            .as_ref()
+            .filter(|prompt| prompt.key == key)
+        else {
             return Ok(false);
         };
         let epoch = *self.seat.borrow();
-        let stop = PromptStop { header: header.clone(), epoch, id: prompt.id, key, force: false };
-        self.stop_prompt(&stop).map(|progress| matches!(progress, PromptStopProgress::Accepted))
+        let stop = PromptStop {
+            header: header.clone(),
+            epoch,
+            id: prompt.id,
+            key,
+            force: false,
+        };
+        self.stop_prompt(&stop)
+            .map(|progress| matches!(progress, PromptStopProgress::Accepted))
     }
 
     fn matches_stop(&self, stop: &PromptStop) -> bool {
         self.header == stop.header
             && self.check_epoch(stop.epoch).is_ok()
-            && self.prompts.latest.as_ref().is_some_and(|prompt| {
-                prompt.id == stop.id && prompt.key == stop.key
-            })
+            && self
+                .prompts
+                .latest
+                .as_ref()
+                .is_some_and(|prompt| prompt.id == stop.id && prompt.key == stop.key)
             && self.prompts.active.keys().all(|id| *id == stop.id)
     }
 

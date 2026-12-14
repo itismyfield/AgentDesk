@@ -298,59 +298,90 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     };
     use crate::services::agy_acp::lifecycle_tests::{eventually, fake_launch};
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
+    use crate::services::provider::ProviderKind;
+    use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
+    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_discord::services::discord::{
-        inflight::{load_inflight_state_read_only_result, model::InflightTurnState, save_inflight_state_create_new},
+        inflight::{
+            load_inflight_state_read_only_result, model::InflightTurnState,
+            save_inflight_state_create_new,
+        },
         make_shared_data_for_tests_with_storage,
         turn_stop::{CommandStop, begin_user_stop, judged_stop::begin_slash_stop},
     };
-    use crate::services::provider::ProviderKind;
-    use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
-    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-    use crate::services::tui_o::store::agy_delivery::TurnKey;
-    use crate::test_support::wait::{WAIT_CAP, await_within};
     use poise::serenity_prelude::ChannelId;
     use serde_json::json;
     use std::{num::NonZeroU64, path::Path, process::Stdio};
     use uuid::Uuid;
 
     async fn prompt(controller: &mut Controller, turn: TurnKey, id: u64, conversation: Uuid) {
-        let cause = controller.intent(output::prompt_intent(turn)).await.unwrap().start;
+        let cause = controller
+            .intent(output::prompt_intent(turn))
+            .await
+            .unwrap()
+            .start;
         let mut raw = serde_json::to_vec(&json!({
             "jsonrpc":"2.0", "id":id, "method":"session/prompt",
             "params":{"sessionId":conversation,"prompt":[]}
-        })).unwrap();
+        }))
+        .unwrap();
         raw.push(b'\n');
-        controller.accept(Action {
-            cause, key: output::prompt_action(turn), members: Vec::new(),
-            direction: Direction::Request, rpc_id: Some(id.into()), raw,
-        }).await.unwrap();
+        controller
+            .accept(Action {
+                cause,
+                key: output::prompt_action(turn),
+                members: Vec::new(),
+                direction: Direction::Request,
+                rpc_id: Some(id.into()),
+                raw,
+            })
+            .await
+            .unwrap();
     }
 
     async fn wait_for_cancelled(dir: &Path, header: &Header, turn: TurnKey) {
         let (dir, header) = (dir.to_owned(), header.clone());
-        assert!(tokio::task::spawn_blocking(move || {
-            eventually(WAIT_CAP, || {
-                output::recorded_prompt(&dir, &header, turn)
-                    .is_ok_and(|prompt| {
-                        prompt.is_some_and(|prompt| matches!(prompt.terminal,
-                            Some((_, output::RecordedTerminal::Stop(output::StopReason::Cancelled)))))
+        assert!(
+            tokio::task::spawn_blocking(move || {
+                eventually(WAIT_CAP, || {
+                    output::recorded_prompt(&dir, &header, turn).is_ok_and(|prompt| {
+                        prompt.is_some_and(|prompt| {
+                            matches!(
+                                prompt.terminal,
+                                Some((
+                                    _,
+                                    output::RecordedTerminal::Stop(output::StopReason::Cancelled)
+                                ))
+                            )
+                        })
                     })
+                })
             })
-        }).await.unwrap());
+            .await
+            .unwrap()
+        );
     }
 
     async fn cancel_after_release(
-        app: &Router, route: &str, auth: (&str, &str),
+        app: &Router,
+        route: &str,
+        auth: (&str, &str),
     ) -> (StatusCode, Value) {
-        await_within(async {
-            loop {
-                let reply = post(app, route, &[auth], "").await;
-                if reply.0 != StatusCode::NOT_FOUND {
-                    return reply;
+        await_within(
+            async {
+                loop {
+                    let reply = post(app, route, &[auth], "").await;
+                    if reply.0 != StatusCode::NOT_FOUND {
+                        return reply;
+                    }
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
-            }
-        }, WAIT_CAP).await
+            },
+            WAIT_CAP,
+        )
+        .await
     }
 
     let temp = tempfile::tempdir_in("/tmp").unwrap();
@@ -476,7 +507,12 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     let auth = ("authorization", bearer.as_str());
     let log = temp.path().join("cancel.log");
     for (claimed_owner, claimed_nonce, claimed_log, claimed_turn) in [
-        ("previous-holder", id.execution_nonce, id.log_id, first.nonce),
+        (
+            "previous-holder",
+            id.execution_nonce,
+            id.log_id,
+            first.nonce,
+        ),
         (node, id.execution_nonce, Uuid::new_v4(), first.nonce),
         (node, Uuid::new_v4(), id.log_id, first.nonce),
         (node, id.execution_nonce, id.log_id, Uuid::new_v4()),
@@ -540,7 +576,10 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         .unwrap();
     });
     let origin = app_with(config, Some(pool.clone()), None, "origin");
-    assert_eq!(post(&owner_app, &route, &[auth], "").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        post(&owner_app, &route, &[auth], "").await.0,
+        StatusCode::NOT_FOUND
+    );
     drop(controller);
     let (status, body) = cancel_after_release(&origin, &route, auth).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -561,28 +600,58 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     prompt(&mut controller, second, 2, conversation).await;
     drop(controller);
     sqlx::query("UPDATE sessions SET status='turn_active' WHERE session_key=$1")
-        .bind(key).execute(&pool).await.unwrap();
-    assert_eq!(post(&owner_app, &route, &[auth], "").await.0, StatusCode::NOT_FOUND);
-    assert!(output::recorded_prompt(&dir, &id, second).unwrap().unwrap().terminal.is_none());
+        .bind(key)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        post(&owner_app, &route, &[auth], "").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        output::recorded_prompt(&dir, &id, second)
+            .unwrap()
+            .unwrap()
+            .terminal
+            .is_none()
+    );
     sqlx::query("UPDATE sessions SET active_turn_nonce=$2 WHERE session_key=$1")
-        .bind(key).bind(second.nonce.to_string()).execute(&pool).await.unwrap();
+        .bind(key)
+        .bind(second.nonce.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
     let former = format!("{}:{}:{}", id.execution_nonce, id.log_id, first.nonce);
     let former_headers = [
-        auth, ("x-agentdesk-forwarded-by", "origin"),
-        ("x-agentdesk-session-owner", node), ("x-agentdesk-acp-execution", former.as_str()),
+        auth,
+        ("x-agentdesk-forwarded-by", "origin"),
+        ("x-agentdesk-session-owner", node),
+        ("x-agentdesk-acp-execution", former.as_str()),
     ];
-    assert_eq!(post(&owner_app, &route, &former_headers, "").await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        post(&owner_app, &route, &former_headers, "").await.0,
+        StatusCode::CONFLICT
+    );
     let (status, body) = cancel_after_release(&origin, &route, auth).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["session_key"], key);
     assert_eq!(body["lifecycle_path"], "recorded-acp-cancel");
     wait_for_cancelled(&dir, &id, second).await;
-    assert_eq!(post(&owner_app, &route, &[auth], "").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        post(&owner_app, &route, &[auth], "").await.0,
+        StatusCode::NOT_FOUND
+    );
 
-    let statuses: (String, Option<String>) = sqlx::query_as(
-        "SELECT status, active_turn_nonce FROM sessions WHERE session_key=$1",
-    ).bind(key).fetch_one(&pool).await.unwrap();
-    assert_eq!(statuses, ("turn_active".into(), Some(second.nonce.to_string())));
+    let statuses: (String, Option<String>) =
+        sqlx::query_as("SELECT status, active_turn_nonce FROM sessions WHERE session_key=$1")
+            .bind(key)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        statuses,
+        ("turn_active".into(), Some(second.nonce.to_string()))
+    );
 
     let provider = ProviderKind::Antigravity;
     let _hosts = crate::config::session_hosts::force_for_test(Some(node), &[]);
@@ -601,8 +670,18 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     prompt(&mut controller, third, 3, conversation).await;
     drop(controller);
     let mut pending = InflightTurnState::new(
-        provider.clone(), channel.get(), None, 7, third.id.get(), 0, "recorded input".into(),
-        None, None, None, None, 0,
+        provider.clone(),
+        channel.get(),
+        None,
+        7,
+        third.id.get(),
+        0,
+        "recorded input".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
     );
     pending.born_generation = 1;
     pending.turn_nonce = Some(third.nonce.to_string());
@@ -613,18 +692,28 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     assert!(matches!(slash, CommandStop::HostRefused));
     assert!(prior_token.is_none());
     sqlx::query("UPDATE sessions SET active_turn_nonce=$2 WHERE session_key=$1")
-        .bind(key).bind(third.nonce.to_string()).execute(&pool).await.unwrap();
-    await_within(async {
-        loop {
-            match begin_user_stop(&restarted, &provider, channel, true, "!stop").await {
-                CommandStop::Observed(true) => break,
-                CommandStop::Observed(false) => tokio::task::yield_now().await,
-                _ => panic!("the original recorded turn was not reached"),
+        .bind(key)
+        .bind(third.nonce.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    await_within(
+        async {
+            loop {
+                match begin_user_stop(&restarted, &provider, channel, true, "!stop").await {
+                    CommandStop::Observed(true) => break,
+                    CommandStop::Observed(false) => tokio::task::yield_now().await,
+                    _ => panic!("the original recorded turn was not reached"),
+                }
             }
-        }
-    }, WAIT_CAP).await;
+        },
+        WAIT_CAP,
+    )
+    .await;
     wait_for_cancelled(&dir, &id, third).await;
-    let kept = load_inflight_state_read_only_result(&provider, channel.get()).unwrap().unwrap();
+    let kept = load_inflight_state_read_only_result(&provider, channel.get())
+        .unwrap()
+        .unwrap();
     assert_eq!(kept.user_msg_id, pending.user_msg_id);
     assert_eq!(kept.hosted_execution_nonce, pending.hosted_execution_nonce);
     assert_eq!(kept.turn_nonce, pending.turn_nonce);
@@ -636,7 +725,8 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|msg| msg["method"] == "session/cancel")
         .collect::<Vec<_>>();
-    let cancelled = json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":conversation}});
+    let cancelled =
+        json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":conversation}});
     assert_eq!(cancels, [cancelled.clone(), cancelled.clone(), cancelled]);
     let survivors = mailbox.snapshot().await.intervention_queue;
     assert_eq!(survivors.len(), 1);
