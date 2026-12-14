@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -45,10 +46,13 @@ impl Branch {
     }
 }
 
+type ChannelReplies = Arc<Mutex<HashMap<u64, (StatusCode, Value)>>>;
+
 #[derive(Clone)]
 struct HttpState {
     calls: Arc<Mutex<Vec<(Method, String)>>>,
     notices: Arc<Mutex<Vec<String>>>,
+    channels: ChannelReplies,
 }
 
 async fn discord_http(State(state): State<HttpState>, request: Request<Body>) -> Response {
@@ -63,9 +67,13 @@ async fn discord_http(State(state): State<HttpState>, request: Request<Body>) ->
         .strip_prefix("/api/v10/channels/")
         .and_then(|rest| rest.split('/').next())
         .and_then(|id| id.parse::<u64>().ok());
-    if method == Method::GET && channel.is_some_and(|id| path.ends_with(&id.to_string())) {
+    if let Some(id) = channel.filter(|id| method == Method::GET && path.ends_with(&id.to_string()))
+    {
+        if let Some((status, body)) = state.channels.lock().unwrap().get(&id).cloned() {
+            return (status, axum::Json(body)).into_response();
+        }
         return axum::Json(json!({
-            "id": channel.unwrap().to_string(), "type": 0,
+            "id": id.to_string(), "type": 0,
             "guild_id": "96326000999", "name": "c2b-live-cc",
             "position": 0, "permission_overwrites": [], "nsfw": false,
             "parent_id": null
@@ -115,6 +123,7 @@ struct Transport {
     ctx: serenity::Context,
     calls: Arc<Mutex<Vec<(Method, String)>>>,
     notices: Arc<Mutex<Vec<String>>>,
+    channels: ChannelReplies,
     http: tokio::task::JoinHandle<()>,
     gateway: tokio::task::JoinHandle<()>,
 }
@@ -132,11 +141,13 @@ impl Transport {
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
         let calls = Arc::new(Mutex::new(Vec::new()));
         let notices = Arc::new(Mutex::new(Vec::new()));
+        let channels = ChannelReplies::default();
         let app = axum::Router::new()
             .fallback(discord_http)
             .with_state(HttpState {
                 calls: calls.clone(),
                 notices: notices.clone(),
+                channels: channels.clone(),
             });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = format!("http://{}", listener.local_addr().unwrap());
@@ -146,10 +157,174 @@ impl Transport {
             ctx,
             calls,
             notices,
+            channels,
             http,
             gateway,
         }
     }
+}
+
+async fn verify_channel_reads(
+    transport: &Transport,
+    data: &Data,
+    original: &serenity::Message,
+    trace: &Trace,
+) {
+    let shared = &data.shared;
+    let guards = {
+        let mut settings = shared.settings.write().await;
+        (
+            std::mem::replace(
+                &mut settings.owner_user_id,
+                Some(original.author.id.get() + 1),
+            ),
+            std::mem::replace(&mut settings.allow_all_users, false),
+            std::mem::take(&mut settings.allowed_user_ids),
+        )
+    };
+    let mut denied = original.clone();
+    denied.id = serenity::MessageId::new(denied.id.get() + 5);
+    let denied_id = denied.id.get();
+    let event = serenity::FullEvent::Message {
+        new_message: denied,
+    };
+    Box::pin(router::handle_event(&transport.ctx, &event, data))
+        .await
+        .unwrap();
+    {
+        let mut settings = shared.settings.write().await;
+        (
+            settings.owner_user_id,
+            settings.allow_all_users,
+            settings.allowed_user_ids,
+        ) = guards;
+    }
+
+    let path = format!("/api/v10/channels/{}", original.channel_id);
+    let channel_reads = || {
+        transport
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, seen)| *method == Method::GET && seen == &path)
+            .count()
+    };
+    assert_eq!(
+        channel_reads(),
+        2,
+        "Decision and policy each read the verified channel once"
+    );
+    assert!(
+        String::from_utf8_lossy(&trace.0.lock().unwrap())
+            .lines()
+            .any(|line| {
+                line.contains(&format!("msg_id={denied_id} stage=auth "))
+                    && line.contains("result=rejected")
+            })
+    );
+    assert!(
+        transport
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(method, name)| { !name.starts_with(&path) || *method == Method::GET })
+    );
+
+    let restore = |hint| {
+        crate::services::discord::session_runtime::auto_restore_session_force(
+            shared,
+            original.channel_id,
+            &transport.ctx,
+            hint,
+        )
+    };
+    for (hint, expected_reads) in [(Some(false), 2), (Some(true), 2), (None, 3)] {
+        let before = channel_reads();
+        Box::pin(restore(hint)).await;
+        assert_eq!(channel_reads() - before, expected_reads, "DM hint {hint:?}");
+    }
+    verify_channel_policy_fallbacks(transport, data, original.channel_id).await;
+    transport.calls.lock().unwrap().clear();
+}
+
+async fn verify_channel_policy_fallbacks(
+    transport: &Transport,
+    data: &Data,
+    parent: serenity::ChannelId,
+) {
+    use crate::services::discord::session_runtime::{
+        RuntimeChannelBindingStatus, observe_intake_channel, resolve_intake_channel_binding_status,
+    };
+
+    let settings = data.shared.settings.read().await.clone();
+    let http = &transport.ctx.http;
+    for (index, kind) in [(20, 10), (21, 11), (22, 12)] {
+        let id = serenity::ChannelId::new(parent.get() + index);
+        transport.channels.lock().unwrap().insert(id.get(), (StatusCode::OK, json!({
+            "id": id.get().to_string(), "type": kind, "guild_id": "96326000999",
+            "name": "child-without-provider-suffix", "parent_id": parent.get().to_string(), "owner_id": "1",
+            "message_count": 0, "member_count": 1, "thread_metadata": {"archived": false,
+                "locked": false, "auto_archive_duration": 1440, "archive_timestamp": "2026-10-12T00:00:00Z"}
+        })));
+        let before = transport.calls.lock().unwrap().len();
+        let observation = observe_intake_channel(http, id).await;
+        assert_eq!(
+            observation.effective_channel_id(),
+            parent,
+            "thread kind {kind}"
+        );
+        assert!(
+            observation
+                .validate_or_read(http, &data.provider, &settings, Some(false))
+                .await
+                .is_ok()
+        );
+        assert!(
+            observation
+                .validate_or_read(http, &ProviderKind::Codex, &settings, Some(false))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            resolve_intake_channel_binding_status(http, &data.provider, &observation).await,
+            RuntimeChannelBindingStatus::Owned,
+        );
+        assert_eq!(
+            transport.calls.lock().unwrap().len() - before,
+            2,
+            "one child and one parent read"
+        );
+    }
+
+    let failed = serenity::ChannelId::new(parent.get() + 23);
+    for id in [parent, failed] {
+        transport.channels.lock().unwrap().insert(
+            id.get(),
+            (
+                StatusCode::FORBIDDEN,
+                json!({"message": "fixture forbidden", "code": 50001}),
+            ),
+        );
+    }
+    for (id, expected) in [
+        (parent, RuntimeChannelBindingStatus::Owned),
+        (failed, RuntimeChannelBindingStatus::Unknown),
+    ] {
+        let before = transport.calls.lock().unwrap().len();
+        let observation = observe_intake_channel(http, id).await;
+        assert_eq!(
+            resolve_intake_channel_binding_status(http, &data.provider, &observation).await,
+            expected
+        );
+        assert_eq!(
+            transport.calls.lock().unwrap().len() - before,
+            2,
+            "a failed observation needs the existing binding lookup"
+        );
+    }
+    transport.channels.lock().unwrap().clear();
 }
 
 struct Outcome {
@@ -311,6 +486,9 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
         token: "test-token".into(),
         provider: ProviderKind::Claude,
     });
+    if matches!(branch, Branch::IdleBacklog) {
+        verify_channel_reads(&transport, &data, &message, trace).await;
+    }
     let ctx = transport.ctx.clone();
     let event = serenity::FullEvent::Message {
         new_message: message,
@@ -557,4 +735,199 @@ fn drain_and_idle_backlog_ask_to_resend_a_lost_input() {
         "drain_and_idle_backlog_ask_to_resend_a_lost_input",
         &[Branch::DrainMode, Branch::IdleBacklog],
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
+    use super::gate::{Arrival, admit_message_id, parent_owns_message};
+    use dashmap::try_result::TryResult;
+    use std::future::{pending, ready};
+    use tokio::sync::{Barrier, mpsc, oneshot};
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let entries = &shared.dispatch.intake_dedup;
+    let provider = ProviderKind::Claude;
+    let parent = serenity::ChannelId::new(940_632_888_000_000);
+    let source = serenity::MessageId::new(parent.get() + 1);
+    let key = format!("mid:{source}");
+    let first = Instant::now();
+    let budget = Duration::from_secs(3);
+    assert_eq!(
+        admit_message_id(entries, &provider, source, None, first, ready(false)).await,
+        Arrival::First
+    );
+
+    let (entered, mut blocked) = mpsc::channel(2);
+    let release = Arc::new(Barrier::new(3));
+    let promote = || {
+        let (shared, entered, release) = (shared.clone(), entered.clone(), release.clone());
+        tokio::spawn(async move {
+            let provider = ProviderKind::Claude;
+            admit_message_id(
+                &shared.dispatch.intake_dedup,
+                &provider,
+                source,
+                Some(parent),
+                Instant::now(),
+                async {
+                    entered.send(()).await.unwrap();
+                    release.wait().await;
+                    parent_owns_message(&shared, Some(parent), source).await
+                },
+            )
+            .await
+        })
+    };
+    let left = promote();
+    tokio::time::timeout(budget, blocked.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(entries.try_get(&key), TryResult::Present(stamp) if *stamp == (first, false)),
+        "an unfinished mailbox probe must not pin its DashMap shard"
+    );
+    let right = promote();
+    tokio::time::timeout(budget, blocked.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(budget, release.wait()).await.unwrap();
+    let outcomes = tokio::time::timeout(budget, async {
+        [left.await.unwrap(), right.await.unwrap()]
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        outcomes,
+        [Arrival::Promoted, Arrival::Changed] | [Arrival::Changed, Arrival::Promoted]
+    ));
+
+    let changed = serenity::MessageId::new(parent.get() + 2);
+    let changed_key = format!("mid:{changed}");
+    entries.insert(changed_key.clone(), (first, false));
+    let (ready_probe, waiting) = oneshot::channel();
+    let (release_probe, wait_for_change) = oneshot::channel();
+    let changed_shared = shared.clone();
+    let old = tokio::spawn(async move {
+        admit_message_id(
+            &changed_shared.dispatch.intake_dedup,
+            &ProviderKind::Claude,
+            changed,
+            Some(parent),
+            Instant::now(),
+            async {
+                ready_probe.send(()).unwrap();
+                wait_for_change.await.unwrap();
+                false
+            },
+        )
+        .await
+    });
+    tokio::time::timeout(budget, waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    let new_stamp = (Instant::now(), false);
+    assert_ne!(new_stamp, (first, false));
+    entries.insert(changed_key.clone(), new_stamp);
+    release_probe.send(()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(budget, old).await.unwrap().unwrap(),
+        Arrival::Changed
+    );
+    assert_eq!(*entries.get(&changed_key).unwrap(), new_stamp);
+
+    let (ready_probe, waiting) = oneshot::channel();
+    let cancelled_shared = shared.clone();
+    let cancelled = tokio::spawn(async move {
+        admit_message_id(
+            &cancelled_shared.dispatch.intake_dedup,
+            &ProviderKind::Claude,
+            changed,
+            Some(parent),
+            Instant::now(),
+            async {
+                ready_probe.send(()).unwrap();
+                pending::<bool>().await
+            },
+        )
+        .await
+    });
+    tokio::time::timeout(budget, waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    cancelled.abort();
+    assert!(cancelled.await.unwrap_err().is_cancelled());
+    assert_eq!(*entries.get(&changed_key).unwrap(), new_stamp);
+
+    let active = serenity::MessageId::new(parent.get() + 3);
+    let merged = serenity::MessageId::new(parent.get() + 4);
+    let head = serenity::MessageId::new(parent.get() + 5);
+    let author = serenity::UserId::new(7);
+    let mailbox = shared.mailbox(parent);
+    assert!(
+        mailbox
+            .try_start_turn(Arc::new(CancelToken::new()), author, active)
+            .await
+    );
+    let queued = Intervention {
+        author_id: author,
+        author_is_bot: false,
+        message_id: head,
+        queued_generation: 0,
+        source_message_ids: vec![head, merged],
+        source_message_queued_generations: Vec::new(),
+        source_text_segments: Vec::new(),
+        text: "parent backlog".into(),
+        mode: InterventionMode::Soft,
+        created_at: first,
+        reply_context: None,
+        has_reply_boundary: false,
+        merge_consecutive: false,
+        pending_uploads: Vec::new(),
+    };
+    crate::services::discord::mailbox_enqueue_intervention(&shared, &provider, parent, queued)
+        .await;
+    let injected = serenity::MessageId::new(parent.get() + 6);
+    let inject_gate = super::busy_inject::test_support::open_gate(parent.get());
+    let injection = crate::services::discord::inject_disposition::claim_source(
+        &provider,
+        injected,
+        Instant::now(),
+    )
+    .unwrap();
+    for original in [active, merged, injected] {
+        entries.insert(format!("mid:{original}"), (first, false));
+        assert_eq!(
+            admit_message_id(
+                entries,
+                &provider,
+                original,
+                Some(parent),
+                Instant::now(),
+                parent_owns_message(&shared, Some(parent), original),
+            )
+            .await,
+            Arrival::ParentOwns,
+        );
+        assert_eq!(
+            admit_message_id(
+                entries,
+                &provider,
+                original,
+                Some(parent),
+                Instant::now(),
+                ready(false)
+            )
+            .await,
+            Arrival::Duplicate,
+        );
+    }
+    drop(injection);
+    drop(inject_gate);
+    shared.mailboxes.remove_fixture_for_test(parent);
+    drop(root);
 }
