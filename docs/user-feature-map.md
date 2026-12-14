@@ -23,7 +23,7 @@ fixture·known-gap·retired와 미구현 witness는 live coverage로 세지 않�
 | cancel-stop / API `POST /api/agents/{id}/turn/stop` |  |  |  |  | 활성 세션을 골라 queue 보존 stop을 실행하고 결과 응답 | `host_unsupported`가 있으면 중단 전 409 `session_host_not_tmux` | 다름 · #8128 H는 현재 Herdr holder 중단 포트를 그대로 소비해 독립 착수 가능. holder 변경은 #7583 S07f | `src/server/routes/domains/runtime.rs:138`, `src/server/routes/agents_stop.rs:4,28,41,68,99,108`, `src/services/queue/herdr_stop.rs:13`, `src/services/discord/commands/stop.rs:98` |
 | cancel-stop / UI·API Terminate/force-kill |  |  |  |  | exact row 및 tmux fence에서 세션 종료 | 별도 exact hosted row·pane identity 검증 후 Herdr 종료. 거절·미확인은 별도 결과 | 같음 · 명시 권한·대상이 검증된 경우에 종료한다는 계약. lifecycle trait 수렴은 #7583 | `src/server/routes/domains/runtime.rs:79–84,103`, `src/services/dispatched_sessions/termination/session.rs:52,195`, `src/services/dispatched_sessions/herdr_kill.rs:20`, `src/services/discord/herdr_terminate.rs:411,447,691` |
 | cancel-stop / `/cancel-queued` |  |  |  |  | 큐에서 exact 입력 ID의 취소 결과 | 동일 owner 큐 절차 | 같음 · #8120 실기 | `src/services/discord/commands/control.rs:771`, `src/services/discord/commands/command_policy.rs:213`. stop/clear와 별도 queued item transition |
-| dm / DM 대화<br>DM 대화·target 격리 | DM 입력의 올바른 provider 응답과 대화 격리를 확인한다. | 독립 instance receipt 지정 E2E: dm; 선언 검사: python3 scripts/generate_user_feature_map.py --validate --base-ref origin/main | 1 / 0 / 1 | src/services/discord / 해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음 | private channel/provider agent 권한 및 outbound bot 분리 | 공통 DM 게이트. host와 무관하게 같은 발신/격리 규칙을 사용 | 같음 · 공통 권한 및 출력 정책. 각 host의 DM/Gateway 실제 실행은 #8120 | `src/services/discord/outbound/send_gate.rs:107,220,334`, `src/services/discord/queue_io/transport.rs:26,34`, `src/services/message_outbox/identity_tests.rs:96`, `src/server/routes/domains/runtime.rs:146` |
+| dm / DM 대화 퇴역·명시 알림<br>DM 대화 퇴역·명시 알림 분리 | DM 입력은 턴을 시작하지 않으며 명시적인 운영 알림 발신만 유지한다. | 공개 턴 시작의 주소 거절, REST 큐 DM 거절, 명시적 알림 계약 | 1 / 0 / 1 | src/services/discord / 해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음 | DM 대화 진입 없음. 명시적 발신 별도 | 공통 DM 대화 거절. 명시적 발신 별도 | 같음 · #8813 공통 진입과 도달 가능한 명시 발신 정책 | `src/services/discord/outbound/send_gate.rs:107,220,334`, `src/services/discord/queue_io/transport.rs:26,34`, `src/services/message_outbox/identity_tests.rs:96`, `src/server/routes/domains/runtime.rs:146` |
 | effort-model / effort·model 변경<br>Claude `/model` | 선택한 effort/model이 다음 턴의 실제 provider 설정에 적용되고 표시와 일치한다. | 독립 instance receipt 지정 E2E: effort-model; 선언 검사: python3 scripts/generate_user_feature_map.py --validate --base-ref origin/main | 1 / 0 / 1 | src/services/discord/commands / 해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음 | 저장 후 필요 시 동일 대화로 TUI 재기동 | 저장 경로, active pane 즉시 적용을 위한 relaunch 조건은 제외 | 다름 · #8128 R2b, #8109 적용 경로 | `src/services/discord/commands/config/provider_settings.rs:182,190,196,229,272`, `src/services/discord/commands/control/relaunch.rs:343`. clear/stop 시 pending 전이 확인 |
 | effort-model / Claude `/effort`·`/fast` |  |  |  |  | 저장·apply 의도 반영. 없는 live pane은 다음 실행 적용 분기 | live pane 직접 적용. live pane 없음의 거절·저장 차이 확인 대상 | 다름 · #8109. 실제 reset이 필요한 fast 설정의 소비는 #8128 R2b | `src/services/discord/commands/tui_passthrough.rs:80,341`, `src/services/discord/commands/fast_mode.rs:54,107`, `src/services/discord/commands/tui_passthrough/herdr_settings.rs:183,282` |
 | effort-model / Codex 메시지 본문 `/model` |  |  |  |  | Codex local 컴포저 안내 | 같은 local 컴포저 안내 | 같음 · #8120 E-37은 안내 뒤 입력 admission의 부분 명세 | `src/services/discord/router/message_handler/pre_admission_control.rs:129,133`, `tests/e2e/tui_relay/scenarios/E-37-codex-model-local-control.yaml:14` |
@@ -118,9 +118,9 @@ needs_live: `true`
 
 ## dm
 
-needs_live: `true`
+needs_live: `false`
 
-- 기존 시험 정의: `src/services/discord/outbound/send_gate.rs::dm_default_agent_allows_headless_private_channel_when_provider_bound`
+- 기존 시험 정의: `src/server/routes/agents_turn_deliver/pg_tests.rs::turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg`
 - 기존 시험 정의: `src/services/discord/queue_io/transport/tests.rs::rest_queue_routing_preserves_thread_parent_and_dm_policy`
 - 기존 시험 정의: `src/services/message_outbox/identity_tests.rs::dm_session_routes_outbox_delivery_through_provider_bot`
 
@@ -128,7 +128,7 @@ needs_live: `true`
 | --- | --- | --- | --- |
 | {"host":"tmux","provider":"claude","qualifiers":{"input_source":"human","output_path":"tui_o","turn_origin":"managed"},"state":"idle","surface":"dm"} | dm_surface_observed | — | unsupported |
 
-- `dm_surface_observed` (#8120; human): 인간 DM routing·provider bot 분리 단위시험은 main에 있다. 기존 TUI runner에는 DM 전용 시나리오가 없고 인간 Gateway→실제 tmux/tui_o 응답 관측은 pending이다.
+- `dm_surface_observed` (#8813; human): 인간 Gateway에서 DM 대화와 provider 응답 경로는 퇴역했다. 명시적 운영 알림은 별도 발신이다.
 
 ## effort-model
 

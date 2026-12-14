@@ -114,9 +114,15 @@ pub(super) fn retired_target(record: &Value) -> bool {
             || v["delivery_bot"] == "dm"
     };
     let context = &record["owner_input"]["context"];
-    [record, &record["runner"], &record["metadata"], context, &context["metadata"]]
-        .into_iter()
-        .any(private)
+    [
+        record,
+        &record["runner"],
+        &record["metadata"],
+        context,
+        &context["metadata"],
+    ]
+    .into_iter()
+    .any(private)
 }
 
 fn reject_unknown_keys(obj: &Map<String, Value>, specific: &[&str]) -> Result<()> {
@@ -337,8 +343,12 @@ mod tests {
             for target in [json!("100000000000000001"), json!(false), Value::Null] {
                 let error = RoutineAction::validate(json!({
                     "action": "agent", "prompt": "private", alias: target
-                })).unwrap_err();
-                assert_eq!(error.to_string(), format!("unsupported RoutineAction field '{alias}'"));
+                }))
+                .unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    format!("unsupported RoutineAction field '{alias}'")
+                );
             }
         }
     }

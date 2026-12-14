@@ -227,7 +227,10 @@ async fn explicit_and_legacy_modes_reject_dynamic_dm_before_launch_pg() {
         .await
         .unwrap();
     for routine in [&legacy, &explicit] {
-        let outcome = outcomes.iter().find(|outcome| outcome.routine_id == routine.id).expect("outcome per routine");
+        let outcome = outcomes
+            .iter()
+            .find(|outcome| outcome.routine_id == routine.id)
+            .expect("outcome per routine");
         assert_eq!(outcome.status, "failed");
         assert_eq!(outcome.action, "error");
         let result = serde_json::to_string(&(&outcome.error, &outcome.result_json)).unwrap();

@@ -18,7 +18,10 @@ pub(super) async fn checked_context(
         .v2_admission_context(front.1.clone(), ticket)
         .await
         .map_err(super::effect::unsent)?;
-    if let Some(context) = kept.as_ref().filter(|context| context["origin"] == "routine") {
+    if let Some(context) = kept
+        .as_ref()
+        .filter(|context| context["origin"] == "routine")
+    {
         use super::super::super::headless_turn::retired_dm_target;
         let retired = retired_dm_target(context) || retired_dm_target(&context["metadata"]);
         let reason = if retired {

@@ -197,6 +197,7 @@ impl RoutineAgentExecutor {
 
         let mut result_json = json!({
             "status": "started",
+            "channel_targets_only": true,
             "execution_mode": execution_mode.as_str(),
             "turn_id": turn_id.clone(),
             "agent_id": agent_id,

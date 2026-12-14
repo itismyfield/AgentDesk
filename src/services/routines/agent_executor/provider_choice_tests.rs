@@ -83,8 +83,7 @@ async fn start(
     id: &str,
 ) -> RoutineRunOutcome {
     let claimed = store.claim_run_now(id).await.unwrap().unwrap();
-    let run =
-        executor.start_agent_run(store, claimed, "work".into(), None, None, None, false);
+    let run = executor.start_agent_run(store, claimed, "work".into(), None, None, None, false);
     run.await.unwrap()
 }
 
@@ -117,15 +116,7 @@ async fn a_chosen_provider_and_model_reach_the_launch_on_that_providers_channel_
         .await
         .unwrap();
     let executor = build_routine_agent_executor(Arc::new(pool.clone()), Some(registry), 60);
-    let run = executor.start_agent_run(
-        &store,
-        claimed,
-        "work".into(),
-        None,
-        None,
-        None,
-        false,
-    );
+    let run = executor.start_agent_run(&store, claimed, "work".into(), None, None, None, false);
     let result = OWNER.scope(handle.clone(), run).await.unwrap();
     assert_eq!(result.status, "running", "{result:?}");
     let run = store
@@ -187,15 +178,7 @@ async fn a_patch_applies_from_the_next_claim_and_an_unset_choice_keeps_the_prima
         ..RoutinePatch::default()
     };
     store.patch_routine(&id, patch).await.unwrap().unwrap();
-    let run = executor.start_agent_run(
-        &store,
-        in_flight,
-        "work".into(),
-        None,
-        None,
-        None,
-        false,
-    );
+    let run = executor.start_agent_run(&store, in_flight, "work".into(), None, None, None, false);
     let outcome = run.await.unwrap();
     let result = outcome.result_json.unwrap();
     assert_eq!(outcome.status, "deferred", "{result}");

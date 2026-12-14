@@ -51,7 +51,6 @@ pub(crate) async fn send_message_with_backends_and_delivery_id_for_caller(
     .await
 }
 
-
 pub(super) fn production_manual_outbound_client(
     http: std::sync::Arc<serenity::Http>,
 ) -> SerenityManualOutboundClient {
@@ -409,8 +408,8 @@ fn routine_hint_authorizes(
 #[cfg(test)]
 mod send_source_tests {
     use super::{
-        is_allowed_send_source_for,
-        rejects_untrusted_message_outbox_delivery_id, routine_hint_authorizes,
+        is_allowed_send_source_for, rejects_untrusted_message_outbox_delivery_id,
+        routine_hint_authorizes,
     };
     use crate::services::message_outbox::source_registry::SendCallerClass;
     use crate::services::provider::ProviderKind;

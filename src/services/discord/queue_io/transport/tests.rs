@@ -148,8 +148,18 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
             &settings,
             ChannelId::new(42003),
             Some(false),
-        ).await,
+        )
+        .await,
         Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+    );
+    assert_eq!(
+        session_runtime::resolve_runtime_channel_binding_status(
+            &http,
+            &ProviderKind::Codex,
+            ChannelId::new(42003),
+        )
+        .await,
+        session_runtime::RuntimeChannelBindingStatus::Unowned
     );
     assert!(count.total.load(Ordering::SeqCst) > 0);
     server.abort();

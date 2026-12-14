@@ -10,9 +10,7 @@ mod queue_cancel;
 mod resume_runtime;
 mod routine_process;
 mod stale_sweep;
-pub use headless_turn::{
-    HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
-};
+pub use headless_turn::{HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart};
 pub use queue_cancel::FinishCancelledMailboxResult;
 pub use queue_cancel::QueueCancelPort;
 #[cfg(unix)]

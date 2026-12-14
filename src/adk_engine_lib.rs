@@ -326,15 +326,8 @@ mod ke_engine_test_host {
             id: &str,
         ) -> RoutineRunOutcome {
             let claimed = store.claim_run_now(id).await.unwrap().unwrap();
-            let run = executor.start_agent_run(
-                store,
-                claimed,
-                "work".into(),
-                None,
-                None,
-                None,
-                false,
-            );
+            let run =
+                executor.start_agent_run(store, claimed, "work".into(), None, None, None, false);
             run.await.unwrap()
         }
 
@@ -410,7 +403,6 @@ mod ke_engine_test_host {
                     Ok(HeadlessTurnStartOutcome::started(reservation.1, None))
                 })
             }
-
         }
 
         impl RoutineLaunchRuntime for MailboxRuntime {

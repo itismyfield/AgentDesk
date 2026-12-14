@@ -7,10 +7,10 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::routine_ports::{
     build_routine_agent_executor, build_routine_discord_logger,
 };
-use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_log::routine_thread_delivery_bot;

@@ -35,12 +35,17 @@ pub struct DiscordConfig {
     pub secretary_channels: Vec<String>,
 }
 
-fn ignore_retired_dm_agent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+fn ignore_retired_dm_agent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(), D::Error> {
     static WARNING: std::sync::Once = std::sync::Once::new();
     serde::de::IgnoredAny::deserialize(deserializer)?;
     if tracing::enabled!(tracing::Level::WARN) {
         WARNING.call_once(|| {
-            tracing::warn!(key = "discord.dm_default_agent", "retired DM setting ignored");
+            tracing::warn!(
+                key = "discord.dm_default_agent",
+                "retired DM setting ignored"
+            );
         });
     }
     Ok(())

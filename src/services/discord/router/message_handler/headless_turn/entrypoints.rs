@@ -50,7 +50,9 @@ pub(in crate::services::discord) async fn start_owner_headless(
     owner: super::super::OwnerTurn,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
     if retired_dm_target(context) {
-        return Err(HeadlessTurnStartError::InvalidTarget("DM turn targets are retired".into()));
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            "DM turn targets are retired".into(),
+        ));
     }
     let text = |key: &str| context[key].as_str().map(str::to_owned);
     let source = text("source");

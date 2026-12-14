@@ -181,9 +181,7 @@ fn action_detail(action: &RoutineAction) -> Option<String> {
             .or_else(|| reason.clone())
             .or_else(|| result_json_summary(result_json.as_ref())),
         RoutineAction::Agent {
-            prompt,
-            checkpoint,
-            ..
+            prompt, checkpoint, ..
         } => {
             let char_count = prompt.chars().count();
             let preview: String = prompt.chars().take(300).collect();
@@ -576,15 +574,14 @@ async fn close_action(
             last_result,
             next_due_at,
         } => {
-            let refusal = if store.run_execution_mode(&claimed.run_id).await?.as_deref()
-                == Some("script")
-            {
-                Some("agent_action_forbidden")
-            } else if agent_executor.is_none() {
-                Some("RoutineAction.agent requires RoutineAgentExecutor")
-            } else {
-                None
-            };
+            let refusal =
+                if store.run_execution_mode(&claimed.run_id).await?.as_deref() == Some("script") {
+                    Some("agent_action_forbidden")
+                } else if agent_executor.is_none() {
+                    Some("RoutineAction.agent requires RoutineAgentExecutor")
+                } else {
+                    None
+                };
             let (Some(agent_executor), None) = (agent_executor, refusal) else {
                 let message = refusal.unwrap_or_default();
                 let result_json = Some(json!({

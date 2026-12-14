@@ -65,7 +65,9 @@ async fn start_reserved_headless_turn_admitted(
     prepared_herdr: bool,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
     if is_dm_hint == Some(true) || metadata.as_ref().is_some_and(retired_dm_target) {
-        return Err(HeadlessTurnStartError::InvalidTarget("DM turn targets are retired".into()));
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            "DM turn targets are retired".into(),
+        ));
     }
     let prompt = prompt.trim();
     if prompt.is_empty() {

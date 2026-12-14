@@ -29,5 +29,4 @@ pub trait HeadlessTurnPort: Send + Sync {
         start: HeadlessTurnStart,
         reservation: Self::Reservation,
     ) -> BoxFuture<'a, Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>>;
-
 }

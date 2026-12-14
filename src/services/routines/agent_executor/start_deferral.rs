@@ -280,6 +280,7 @@ impl RoutineAgentExecutor {
         let message = error.to_string();
         let result_json = json!({
             "status": "deferred",
+            "channel_targets_only": true,
             "execution_mode": start.execution_mode.as_str(),
             "deferred_reason": kind.reason(),
             "deferred_since": since.to_rfc3339(),

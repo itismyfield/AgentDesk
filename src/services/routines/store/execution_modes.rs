@@ -204,7 +204,6 @@ impl RoutineStore {
         .map_err(|e| anyhow!("read routine run {run_id} fallback policy: {e}"))?;
         Ok(forbidden.unwrap_or(false))
     }
-
 }
 
 fn apply_run_spec(routine: &mut RoutineRecord, spec: &Value) {

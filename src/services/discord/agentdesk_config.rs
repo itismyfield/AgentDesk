@@ -7,9 +7,7 @@ use super::DispatchProfile;
 use super::settings::PeerAgentInfo;
 use crate::config::{AgentChannel, AgentChannelConfig, AgentChannels, AgentDef, Config};
 use crate::services::agent_identity::{identity_from_parts, identity_label};
-use crate::services::channel_roles::config_projection::{
-    default_workspace, find_channel_binding,
-};
+use crate::services::channel_roles::config_projection::{default_workspace, find_channel_binding};
 use crate::services::provider::ProviderKind;
 use crate::utils::format::expand_tilde_string as expand_tilde;
 

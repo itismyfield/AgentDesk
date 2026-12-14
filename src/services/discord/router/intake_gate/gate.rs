@@ -227,8 +227,8 @@ pub(super) fn should_skip_for_missing_required_mention(
     bot_user_id: serenity::UserId,
 ) -> bool {
     settings
-            .require_mention_channel_ids
-            .contains(&effective_channel_id.get())
+        .require_mention_channel_ids
+        .contains(&effective_channel_id.get())
         && !content_has_explicit_user_mention(content, bot_user_id)
 }
 

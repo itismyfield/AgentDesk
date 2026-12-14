@@ -1428,7 +1428,10 @@ fn family_profile_probe_agent_action_cannot_fall_back_to_a_channel() {
             },
         )
         .unwrap_err();
-    assert_eq!(error.to_string(), "unsupported RoutineAction field 'dmUserId'");
+    assert_eq!(
+        error.to_string(),
+        "unsupported RoutineAction field 'dmUserId'"
+    );
 }
 
 fn automation_recommender_context(

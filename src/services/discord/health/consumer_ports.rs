@@ -12,9 +12,9 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
 use crate::services::discord::health::health_port::{
-    AxisBSite, FinishCancelledMailboxResult, HeadlessTurnPort,
-    HeadlessTurnReservationView, HeadlessTurnStart, QueueCancelPort, ResumePorts,
-    ResumeRuntimePort, RoutineProcessPort, StaleSweepPort,
+    AxisBSite, FinishCancelledMailboxResult, HeadlessTurnPort, HeadlessTurnReservationView,
+    HeadlessTurnStart, QueueCancelPort, ResumePorts, ResumeRuntimePort, RoutineProcessPort,
+    StaleSweepPort,
 };
 #[cfg(unix)]
 use crate::services::discord::herdr_terminate::{
@@ -147,7 +147,6 @@ impl HeadlessTurnPort for HealthRegistry {
             ),
         )
     }
-
 }
 
 impl RoutineProcessPort for HealthRegistry {

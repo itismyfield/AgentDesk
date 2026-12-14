@@ -22,13 +22,22 @@ pub(super) fn mark_headless(metadata: &mut Value) {
 pub(super) fn unavailable(run: &RunningAgentRoutineRun) -> bool {
     let spec = run.run_spec.as_ref().unwrap_or(&Value::Null);
     let result = run.result_json.as_ref().unwrap_or(&Value::Null);
-    if retired_target(spec) || retired_target(result) ||
-        run.attempts.as_array().is_some_and(|attempts| attempts.iter().any(retired_target)) {
+    if retired_target(spec)
+        || retired_target(result)
+        || run
+            .attempts
+            .as_array()
+            .is_some_and(|attempts| attempts.iter().any(retired_target))
+    {
         return true;
     }
     let bound = spec["channel_targets_only"] == true
-        || matches!(spec["execution_mode"].as_str(), Some("headless" | "thread" | "channel"));
-    let deferred_channel = result["status"] == "deferred"
-        && result.get("dm_user_id") == Some(&Value::Null);
+        || result["channel_targets_only"] == true
+        || matches!(
+            spec["execution_mode"].as_str(),
+            Some("headless" | "thread" | "channel")
+        );
+    let deferred_channel =
+        result["status"] == "deferred" && result.get("dm_user_id") == Some(&Value::Null);
     !bound && (run.retry_count > 0 || (run.turn_id.is_none() && !deferred_channel))
 }

@@ -375,8 +375,13 @@ impl RoutineAgentExecutor {
                 let message = "routine delivery target retired or unverified";
                 let result = json!({"status": "failed", "error": message});
                 if let Some(closed) = fail_running_agent_run(
-                    store, run, (message, Some(result), false), pause_on_terminal_failure,
-                ).await? {
+                    store,
+                    run,
+                    (message, Some(result), false),
+                    pause_on_terminal_failure,
+                )
+                .await?
+                {
                     outcomes.push(closed);
                 }
                 continue;
@@ -1204,6 +1209,7 @@ fn retry_scheduled_result_for_claimed(
 ) -> Value {
     json!({
         "status": "retry_scheduled",
+        "channel_targets_only": true,
         "error": error,
         "failed_agent_id": failed_agent_id,
         "attempt_kind": attempt_kind,
@@ -1292,6 +1298,7 @@ fn retry_scheduled_result(
     preserve_pending_agent_state(&mut retry_result, run.result_json.as_ref());
     if let Some(object) = retry_result.as_object_mut() {
         object.remove("owner_input");
+        object.insert("channel_targets_only".to_string(), Value::Bool(true));
     }
     result_with_fresh_context_guarantee(retry_result, false)
 }
@@ -2164,6 +2171,10 @@ pub(crate) mod tests {
         assert!(!retired_target(&json!({})));
         let mut run = running_run_with_result(json!({"status":"deferred","dm_user_id":null}));
         run.turn_id = None;
+        assert!(!surface::unavailable(&run));
+        let retry = retry_scheduled_result(&run, None, "not started", 1, chrono::Utc::now());
+        run.result_json = Some(retry);
+        run.retry_count = 1;
         assert!(!surface::unavailable(&run));
         run.attempts = json!([{"owner_input":{"context":{"dmUserId":"1"}}}]);
         assert!(surface::unavailable(&run));

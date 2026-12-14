@@ -2,8 +2,7 @@ use poise::serenity_prelude as serenity;
 
 use super::{IntakeAdmission, LocalAdmissionPermit};
 use crate::services::discord::{
-    HistoryItem, HistoryType, auto_restore_session,
-    bootstrap_thread_session,
+    HistoryItem, HistoryType, auto_restore_session, bootstrap_thread_session,
 };
 
 pub(crate) type AttachmentAdmissionGate = Result<LocalAdmissionPermit, IntakeAdmission>;

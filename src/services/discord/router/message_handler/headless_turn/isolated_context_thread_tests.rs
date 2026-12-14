@@ -166,8 +166,7 @@ async fn a_thread_create_nobody_confirmed_is_repeated_by_neither_the_run_nor_its
         let (store, _, claimed, routine_id) =
             routine_claim_with(&fixture, false, None, policy).await;
         let run = claimed.run_id.clone();
-        let start =
-            executor.start_agent_run(&store, claimed, prompt(), None, None, None, false);
+        let start = executor.start_agent_run(&store, claimed, prompt(), None, None, None, false);
         let failed = start.await.unwrap();
         assert_eq!(failed.status, "failed", "{policy:?} {failed:?}");
         // The runtime logs the outcome it got and raises the failure-streak alert the run
@@ -281,8 +280,7 @@ async fn unusable_result_thread_moves_its_pin_pg() {
             let (store, _, claimed, _) = routine_claim_with(fixture, false, Some(old), spare).await;
             let run = claimed.run_id.clone();
             let prompt = "nightly report".to_string();
-            let start =
-                executor.start_agent_run(&store, claimed, prompt, None, None, None, false);
+            let start = executor.start_agent_run(&store, claimed, prompt, None, None, None, false);
             let started = start.await.unwrap();
             let polled = executor.poll_agent_runs(&store, 10, false).await.unwrap();
             assert!(polled.is_empty(), "{polled:?}");
