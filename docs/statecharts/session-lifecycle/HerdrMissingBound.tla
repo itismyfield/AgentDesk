@@ -741,6 +741,8 @@ BlockedA == HeldSameOriginal /\ ~(BoundPublished /\ FrontEligible)
 EligibleB == attach.open /\ ~attach.servedB
 ServedB == attach.servedB
 
+BootWakeable == BoundPublished \/ (attach.retired /\ ~attach.created)
+
 BootIncarnationInit ==
     /\ Init
     /\ \E kind \in {"Ready", "Busy", "Unknown", "Ended"},
@@ -757,7 +759,7 @@ BootIncarnationInit ==
                  retired |-> FALSE, created |-> FALSE, servedB |-> FALSE]
 
 BootMutation ==
-    /\ attach.event # "none" /\ ~attach.changed /\ attach.submits = 0 /\ LivePane
+    /\ attach.event # "none" /\ ~attach.changed /\ ~attach.created /\ attach.submits = 0 /\ LivePane
     /\ attach.captured = CurrentIncarnation
     /\ attach' = [attach EXCEPT
           !.daemon = IF attach.event = "daemon" THEN @ + 1 ELSE @,
@@ -777,20 +779,20 @@ BootBoundaryReleased ==
 BootOpen ==
     /\ ~attach.open
     /\ attach' = [attach EXCEPT !.open = TRUE,
-          !.wake = @ \/ (BoundPublished /\ attach.queueReady /\ attach.front = "queued")]
+          !.wake = @ \/ (BootWakeable /\ attach.queueReady /\ attach.front = "queued")]
     /\ UNCHANGED vars
 
 BootQueueReady ==
     /\ ~attach.queueReady
     /\ attach' = [attach EXCEPT !.queueReady = TRUE,
-          !.wake = @ \/ (BoundPublished /\ attach.open /\ attach.front = "queued")]
+          !.wake = @ \/ (BootWakeable /\ attach.open /\ attach.front = "queued")]
     /\ UNCHANGED vars
 
 BootOriginal ==
     /\ attach.front = "none"
     /\ \E original \in 1..2 :
        attach' = [attach EXCEPT !.front = "queued", !.original = original, !.retained = original,
-          !.wake = @ \/ (BoundPublished /\ attach.open /\ attach.queueReady)]
+          !.wake = @ \/ (BootWakeable /\ attach.open /\ attach.queueReady)]
     /\ UNCHANGED vars
 
 BootObserve ==
@@ -844,17 +846,20 @@ BootRedrive ==
 
 BootEndProof ==
     /\ attach.kind = "Ended" /\ ~attach.retired
-    /\ attach' = [attach EXCEPT !.retired = TRUE]
+    /\ attach' = [attach EXCEPT !.retired = TRUE,
+          !.wake = attach.open /\ attach.queueReady /\ attach.front = "queued"]
     /\ UNCHANGED vars
 
 BootCreateSuccessor ==
-    /\ attach.retired /\ ~attach.created
-    /\ attach' = [attach EXCEPT !.created = TRUE]
+    /\ attach.retired /\ ~attach.created /\ attach.wake
+    /\ attach.open /\ attach.queueReady /\ attach.front = "queued"
+    /\ attach' = [attach EXCEPT !.created = TRUE, !.wake = FALSE,
+          !.execution = @ + 1, !.sourceRev = @ + 1]
     /\ UNCHANGED vars
 
 BootConfirmResume ==
     /\ attach.created /\ attach.restore.evidence = "unconfirmed"
-    /\ attach' = [attach EXCEPT !.restore.evidence = "process_resumed"]
+    /\ attach' = [attach EXCEPT !.kind = "Ready", !.restore.evidence = "process_resumed"]
     /\ UNCHANGED vars
 
 BootOtherChannel ==
@@ -872,6 +877,7 @@ BootIncarnationSpec ==
     /\ BootIncarnationInit /\ [][BootIncarnationNext]_allVars
     /\ WF_attach(BootOpen) /\ WF_attach(BootQueueReady) /\ WF_attach(BootOriginal)
     /\ WF_attach(BootObserve) /\ WF_attach(BootPublish)
+    /\ WF_attach(BootEndProof) /\ WF_attach(BootCreateSuccessor) /\ WF_attach(BootConfirmResume)
     /\ WF_attach(BootClaim) /\ WF_attach(BootSubmit) /\ WF_attach(BootReceipt)
     /\ WF_attach(BootOtherChannel) /\ WF_attach(PublishRestore)
 
@@ -894,8 +900,9 @@ OwnerExactlyOnce ==
 ReadyEvidenceProgresses ==
     [](LivePane /\ (attach.event = "none" \/ attach.changed) => <>BoundPublished)
 EligibleFrontSettles ==
-    [](BoundPublished /\ FrontEligible /\ attach.ackAvailable
-       /\ (attach.event = "none" \/ attach.changed) => <>OnceSettled)
+    /\ [](BoundPublished /\ FrontEligible /\ attach.ackAvailable
+          /\ (attach.event = "none" \/ attach.changed) => <>OnceSettled)
+    /\ [](attach.kind = "Ended" /\ attach.ackAvailable => <>OnceSettled)
 IndependentChannelProgresses == (BlockedA /\ EligibleB) ~> ServedB
 
 ====

@@ -487,6 +487,7 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
     struct Reading<'a> {
         pane: &'a Pane,
         peer_swaps: bool,
+        refusal: Option<usize>,
         current: bool,
         reads: AtomicUsize,
         after_first: &'a (dyn Fn() + Sync),
@@ -502,6 +503,9 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
 
         fn read_pane_with_peer(&self, id: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
             let count = self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.refusal == Some(count) {
+                return (HerdrPaneReading::Missing, None);
+            }
             if count == 1 {
                 (self.after_first)();
             }
@@ -516,6 +520,8 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
 
     for fault in [
         "peer",
+        "refuse-first",
+        "refuse-second",
         "generation",
         "successor",
         "source",
@@ -574,10 +580,19 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
             "closing" => session_host::shut_execution_for_test(&nonce),
             _ => {}
         };
+        let refusal = match fault {
+            "refuse-first" => Some(0),
+            "refuse-second" => Some(1),
+            _ => None,
+        };
+        if refusal.is_some() {
+            dedupe::admit_herdr_execution(&logical, &nonce);
+        }
         let reader = Reading {
             pane: &pane,
+            refusal,
             peer_swaps: fault == "peer",
-            current: fault != "generation",
+            current: fault != "generation" && refusal.is_none(),
             reads: AtomicUsize::new(0),
             after_first: &after_first,
         };
@@ -587,13 +602,19 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
             herdr.channel,
             &reader,
         ));
-        assert_eq!(reader.reads.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            reader.reads.load(Ordering::SeqCst),
+            if refusal == Some(0) { 1 } else { 2 }
+        );
         assert_eq!(
             herdr.log(),
             previous,
             "{fault} cannot append a different source"
         );
-        if fault == "exact" {
+        if refusal.is_some() {
+            assert_eq!(attached, HerdrSourceAttach::Refused(HostReconcile::Missing));
+            assert_eq!(dedupe::herdr_listing(&logical), Some((nonce, false)));
+        } else if fault == "exact" {
             assert!(matches!(
                 attached,
                 HerdrSourceAttach::Published { bound: true, .. }

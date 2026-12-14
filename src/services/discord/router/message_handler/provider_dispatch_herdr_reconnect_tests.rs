@@ -164,21 +164,25 @@ fn forget_launched_process(fx: &Fixture, nonce: &str) {
     dedupe::binding_events::forget_channel_for_tests(CHANNEL);
 }
 
+fn restarted_runtime(fx: &Fixture) -> Arc<crate::services::discord::SharedData> {
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+    let runtime = Arc::get_mut(&mut shared).unwrap();
+    runtime.token_hash = TOKEN.into();
+    runtime.restart.current_generation = 1;
+    shared
+}
+
 /// What a dcserver restart forgets, then its rehydrate pass on this node's endpoint.
 fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> ReconnectCounts {
     use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
     use crate::services::discord::session_transition::SessionTransitionLease;
     use crate::services::discord::{
-        ChannelId, mailbox_snapshot, mailbox_take_next_automatic_intervention, runtime_store,
+        ChannelId, mailbox_snapshot, mailbox_take_next_automatic_intervention,
     };
     use crate::services::turn_orchestrator::{Intervention, InterventionMode};
     use poise::serenity_prelude::{MessageId, UserId};
-    let mut shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
-    let epoch = runtime_store::allocate_and_publish_process_generation_for_tests(true);
-    let runtime = Arc::get_mut(&mut shared).unwrap();
-    runtime.token_hash = TOKEN.into();
-    runtime.restart.current_generation = runtime_store::process_generation_binding().generation;
+    let shared = restarted_runtime(fx);
     forget_launched_process(fx, nonce);
     let _runtime = fx.rt.enter();
     let _registry = fx.rig.registry_on_this_thread();
@@ -261,9 +265,7 @@ fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> Reconn
             .collect::<Vec<_>>(),
         [102]
     );
-    let counts = reconnect_counts();
-    drop(epoch);
-    counts
+    reconnect_counts()
 }
 
 /// The second turn's provider answers its prompt once paste and Enter arrived.
@@ -447,4 +449,126 @@ pub(super) fn clear_pending(fx: &Fixture, cleared: &str) -> std::path::PathBuf {
     let _registry = fx.rig.registry_on_this_thread();
     assert_eq!(cleared_start.hook(fx, "SessionStart", &payload), 202);
     path
+}
+
+fn first_input_runtime(fx: &Fixture, config: crate::config::Config) -> tokio::runtime::Runtime {
+    use crate::services::tui_prompt_dedupe::binding_events;
+    let install = fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION);
+    let root = binding_events::test_root();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            install();
+            binding_events::set_test_root(root.as_deref());
+            std::mem::forget(crate::config::session_hosts::force_config_for_test(&config));
+        })
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
+    use crate::services::discord::ChannelId;
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::discord::turn_presence::activity::unbound::herdr_bound;
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    let fx = Fixture::new("own-clear", None);
+    let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+    let _registry = fx.rig.registry_on_this_thread();
+    let config = restart_hosts(&fx);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    assert!(!clear_pending(&fx, &uuid()).exists());
+    forget_launched_process(&fx, &nonce);
+    let shared = restarted_runtime(&fx);
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(CHANNEL);
+    fx.rig.show_panes(&[PANE]);
+    let runtime = first_input_runtime(&fx, config);
+    assert!(!runtime.block_on(first_input_waits(&shared, &provider, channel)));
+    let admitted = || {
+        fx.rt
+            .block_on(herdr_bound::admitted(&shared, &provider, channel))
+    };
+    assert_eq!(admitted().as_deref(), Some(fx.logical()));
+    let _entered = fx.rt.enter();
+    reconnect_restarted_herdr_with_shared(&shared, &provider);
+    let counts = reconnect_counts();
+    assert_eq!((counts.published, counts.withheld), (1, 0));
+    assert!(!dedupe::admitted_herdr_source_at(
+        CHANNEL,
+        fx.logical(),
+        &nonce
+    ));
+    assert_eq!(admitted().as_deref(), Some(fx.logical()));
+    dedupe::withhold_herdr_execution(fx.logical(), Some(&nonce));
+    assert_eq!(admitted(), None);
+}
+
+#[test]
+fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::discord::{ChannelId, adk_session, host_defer_gate};
+    use crate::services::session_host::herdr_socket_rig_tests::SHELL;
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    for case in ["exited", "missing", "wrong-endpoint"] {
+        let fx = Fixture::new(case, None);
+        let shared = restarted_runtime(&fx);
+        let channel = ChannelId::new(CHANNEL);
+        let config = restart_hosts(&fx);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let _registry = fx.rig.registry_on_this_thread();
+        let _switch = force_switch_for_test(Some(true));
+        let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+        let _admission = open_admission();
+        let runtime = first_input_runtime(&fx, config);
+        let mut record = fx.bound();
+        fx.rig.run_provider(&fx.rig.context(NONCE), false);
+        if case == "wrong-endpoint" {
+            record.location.as_mut().unwrap().named_session = "foreign-session".into();
+        }
+        fx.store(&record);
+        dedupe::withhold_herdr_execution(fx.logical(), Some(NONCE));
+        runtime.block_on(async {
+            let label = fx.logical().strip_prefix("AgentDesk-claude-").unwrap();
+            host_defer_gate::tests::map_channel(&shared, channel, label).await;
+            let key = adk_session::turn_session_key(&shared, channel, &shared.provider)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE sessions SET session_key=$1 WHERE channel_id=$2")
+                .bind(key)
+                .bind(CHANNEL.to_string())
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            let waiting = || first_input_waits(&shared, &shared.provider, channel);
+            fx.rig.answer("session.snapshot", json!({"type":"ok"}));
+            assert_eq!(waiting().await, case != "wrong-endpoint", "{case}");
+            if case == "missing" {
+                fx.rig.show_panes(&[]);
+            } else {
+                fx.rig.show_panes(&[PANE]);
+                fx.rig.foreground(&[SHELL]);
+            }
+            assert!(!waiting().await, "{case}");
+            let context = json!({"origin":"headless","source":"api"});
+            let screen =
+                super::super::OwnerTurn::start_wait_screen_for_test(&shared, channel, &context)
+                    .await;
+            assert_eq!(
+                screen,
+                (case != "wrong-endpoint").then_some(Screen::Ready),
+                "{case}"
+            );
+        });
+        let state = if case == "wrong-endpoint" {
+            HostedState::Bound
+        } else {
+            HostedState::Retired
+        };
+        assert_eq!(fx.row(), Some(state), "{case}");
+        assert!(fx.rig.sends().is_empty());
+    }
 }

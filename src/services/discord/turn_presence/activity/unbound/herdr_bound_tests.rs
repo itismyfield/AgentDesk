@@ -134,19 +134,13 @@ fn unname(rig: &Rig, id: u64) {
 /// A restarted Herdr channel with no watcher yet, a queued head and the transcript `case` leaves;
 /// returns the reason presence settles on and whether the queue gate took the head.
 async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
-    let mut rig = Rig::new_on(
+    let rig = Rig::new_on(
         crate::services::discord::make_shared_data_for_tests_with_storage,
         id,
         true,
         false,
     )
     .await;
-    use crate::services::discord::runtime_store;
-    let _epoch = runtime_store::allocate_and_publish_process_generation_for_tests(true);
-    Arc::get_mut(&mut rig.shared)
-        .unwrap()
-        .restart
-        .current_generation = runtime_store::process_generation_binding().generation;
     let channel = rig.channel;
     // A restart restores no core session for a Herdr channel.
     rig.shared.core.lock().await.sessions.remove(&channel);
@@ -204,24 +198,18 @@ fn publish_restarted_source(id: u64, name: &str, path: &std::path::Path) {
 #[tokio::test(flavor = "current_thread")]
 async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() {
     use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
-    use crate::services::discord::runtime_store;
     use crate::services::session_host::{
         surface_policy::{Relation, force_relation_for_test},
         thread_host,
     };
     let id = 71_340_599;
-    let mut rig = Rig::new_on(
+    let rig = Rig::new_on(
         crate::services::discord::make_shared_data_for_tests_with_storage,
         id,
         true,
         false,
     )
     .await;
-    let epoch = runtime_store::allocate_and_publish_process_generation_for_tests(true);
-    Arc::get_mut(&mut rig.shared)
-        .unwrap()
-        .restart
-        .current_generation = runtime_store::process_generation_binding().generation;
     let name = rig.name();
     seed_row(&rig, &name, Case::Admitted).await;
     let parent = id + 1_000;
@@ -253,7 +241,6 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
     thread_host::record_judged(id, None);
     drop(relation);
     drop(hosts);
-    drop(epoch);
 }
 
 /// The reason presence settles on for the rig's channel, then whether the queue gate took the head
@@ -313,6 +300,62 @@ async fn restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_wat
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn the_next_quiet_supervisor_tick_sees_the_reconnected_run_without_input_pg() {
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+    use tokio::time::Instant;
+
+    let id = 71_340_598;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            std::mem::forget(crate::config::session_hosts::force_for_test(
+                Some("test-node"),
+                &[(id, "test-node")],
+            ));
+            let root = crate::config::runtime_root();
+            crate::services::tui_prompt_dedupe::binding_events::set_test_root(root.as_deref());
+        })
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+        let rig = Rig::new_on(make, id, true, false).await;
+        let provider = ProviderKind::Claude;
+        let name = rig.name();
+        rig.shared.core.lock().await.sessions.remove(&rig.channel);
+        seed_row(&rig, &name, Case::Admitted).await;
+        let path = rig.root.path().join("parent.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"user","uuid":"a","message":{"content":"turn"}}"#,
+                "\n",
+                r#"{"type":"system","subtype":"turn_duration"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        admit_herdr_execution(&name, "restarted");
+        publish_restarted_source(id, &name, &path);
+        assert_eq!(settled_reason(&rig.shared, &provider, id).await, "closed");
+        withhold_herdr_execution(&name, Some("restarted"));
+        let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), id);
+        let now = Instant::now();
+        supervisor.tick_at(now).await;
+        assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
+        let stale = reading_now(&rig.shared, &provider, rig.channel).await;
+        admit_herdr_execution(&name, "restarted");
+        assert!(stale.publish_if_current(|| ()).await.is_none());
+        supervisor
+            .tick_at(now + LiveSupervisor::SUPERVISOR_TICK)
+            .await;
+        assert_ne!(supervisor.state()["reason"], "session_identity_unresolved");
+        assert_eq!(settled_reason(&rig.shared, &provider, id).await, "closed");
+    });
 }
 
 /// Leaves the tmux markers an ended local run of `name` leaves behind.

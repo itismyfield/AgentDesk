@@ -347,11 +347,10 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
     let nonce = stored.execution_nonce.as_str();
     let baseline = pane_records(channel, logical).pop();
     let (verdict, agent, peer) = witnessed(&observed, reader);
-    let fallback = if verdict.admits_reconnect() {
-        HerdrSourceAttach::NotPublished
-    } else {
-        HerdrSourceAttach::Refused(verdict)
-    };
+    if !verdict.admits_reconnect() {
+        withhold_herdr_execution(logical, Some(nonce));
+        return HerdrSourceAttach::Refused(verdict);
+    }
     let codex = owner.provider == "codex";
     let source = baseline
         .as_ref()
@@ -360,20 +359,21 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
     let clearing = !codex && source.is_none() && awaits_own_clear(channel, logical, nonce);
     let checked = load(pool, owner).await;
     if checked != observed {
-        return fallback;
+        return HerdrSourceAttach::NotPublished;
     }
-    let matched = matches!(fallback, HerdrSourceAttach::NotPublished);
-    if matched {
-        let (confirmed, _, current_peer) = witnessed(&checked, reader);
-        if peer.is_none() || current_peer != peer || !confirmed.admits_reconnect() {
-            return fallback;
-        }
+    let (confirmed, _, current_peer) = witnessed(&checked, reader);
+    if !confirmed.admits_reconnect() {
+        withhold_herdr_execution(logical, Some(nonce));
+        return HerdrSourceAttach::Refused(confirmed);
+    }
+    if peer.is_none() || current_peer != peer {
+        return HerdrSourceAttach::NotPublished;
     }
     let order = dedupe::herdr_listing_order(logical);
     let listed = match order.try_lock() {
         Ok(lock) => lock,
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return fallback,
+        Err(std::sync::TryLockError::WouldBlock) => return HerdrSourceAttach::NotPublished,
     };
     let attached = session_host::try_with_tmux_source_authority(logical, |authority| {
         if !reader.reconnect_scope_is_current()
@@ -381,11 +381,7 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
             || dedupe::herdr_listing(logical).is_some_and(|(current, _)| current != nonce)
             || pane_records(channel, logical).last() != baseline.as_ref()
         {
-            return fallback.clone();
-        }
-        if !matched {
-            dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
-            return fallback.clone();
+            return HerdrSourceAttach::NotPublished;
         }
         if !session_host::restore_execution_fence(stored) {
             return HerdrSourceAttach::NotPublished;
@@ -440,7 +436,7 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
         }
     });
     drop(listed);
-    attached.unwrap_or(fallback)
+    attached.unwrap_or(HerdrSourceAttach::NotPublished)
 }
 
 #[cfg(test)]
