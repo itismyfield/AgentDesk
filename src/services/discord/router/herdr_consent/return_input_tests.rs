@@ -266,99 +266,27 @@ fn user_default() -> BootSessionHosts {
     hosts
 }
 
-struct Rows(bool);
-impl migration::RowSource for Rows {
+struct NoRowReads;
+impl migration::RowSource for NoRowReads {
     async fn rows(
         &self,
         _: &std::collections::BTreeSet<u64>,
     ) -> Result<Vec<migration::MigrationRow>, String> {
-        use crate::db::dispatched_sessions::hosted_execution::{self as hosted, test_support};
-        let mut bound = test_support::record(
-            &test_support::owner(&CHANNEL.to_string()),
-            "e",
-            hosted::HostedState::Bound,
-        );
-        bound.location = Some(hosted::HostedLocation {
-            host: "herdr".into(),
-            execution_node: "node".into(),
-            endpoint_config_key: "node-endpoint".into(),
-            socket_addr: SOCKET.into(),
-            named_session: "agentdesk".into(),
-            pane_id: "pane-1".into(),
-        });
-        let row = migration::MigrationRow {
-            id: 7,
-            channel: CHANNEL,
-            record: hosted::HostedRecord::Known(bound),
-        };
-        Ok(self.0.then_some(row).into_iter().collect())
+        panic!("a retired candidate must be rejected before reading rows")
     }
 }
 
-/// Real consent holds whose post-save adoption record is lost, as after a crash right after save.
-struct LostAdoption;
-impl migration::HoldSource for LostAdoption {
-    const INTRODUCED: bool = true;
-
-    async fn unresolved(
-        &self,
-        channels: &std::collections::BTreeSet<u64>,
-    ) -> Result<Vec<u64>, String> {
-        migration::ConsentHolds.unresolved(channels).await
-    }
-    async fn blocking(
-        &self,
-        channels: &std::collections::BTreeSet<u64>,
-        candidate: &BootSessionHosts,
-    ) -> Result<Vec<u64>, String> {
-        migration::ConsentHolds.blocking(channels, candidate).await
-    }
-}
-
-/// Selects and installs one boot through the real approval and consent stores.
-async fn boot(
-    slot: &mut Option<ForcedSessionHosts>,
-    approvals: &FileApprovalStore,
-    candidate: &BootSessionHosts,
-    rows: bool,
-    adopt: bool,
-) -> Option<&'static str> {
-    slot.take();
-    let candidate = candidate.clone();
-    let selected = if adopt {
-        migration::select(
-            candidate,
-            approvals,
-            &Rows(rows),
-            &migration::ConsentHolds,
-            false,
-        )
-        .await
-    } else {
-        migration::select(candidate, approvals, &Rows(rows), &LostAdoption, false).await
-    };
-    *slot = Some(session_hosts::force_selected_for_test(selected));
-    session_hosts::with_boot_migration(|meta| {
-        meta.and_then(|meta| meta.migration()).map(|d| d.reason)
-    })
-}
-
-fn resolution(consent: &Consent, source: u64) -> Option<Resolution> {
-    let latest = store().load(&consent.key).unwrap().unwrap();
-    let intent = latest
-        .intents
-        .iter()
-        .find(|i| i.source_message == source)
-        .unwrap();
-    latest.resolution(intent)
-}
-
-fn consent_for(source: u64) -> Consent {
-    let consents = store().load_all().unwrap();
-    let found = consents
-        .into_iter()
-        .find(|c| c.intents.iter().any(|i| i.source_message == source));
-    found.expect("consent holding the source")
+async fn boot(approvals: &FileApprovalStore, candidate: &BootSessionHosts) -> ForcedSessionHosts {
+    let selected = migration::select(
+        candidate.clone(),
+        approvals,
+        &NoRowReads,
+        &migration::ConsentHolds,
+        false,
+    )
+    .await;
+    selected.check_installable().unwrap();
+    session_hosts::force_selected_for_test(selected)
 }
 
 /// Holds `source` in the channel's consent as admission does, creating it denied when absent.
@@ -396,143 +324,45 @@ fn kicks_drain(ran: &Arc<Mutex<Vec<String>>>) -> queue_io::IdleQueueKickHookRese
     }))
 }
 
-// Return, adoption, legacy FIFO, closure, user-default, then a second return: each original runs
-// once in FIFO order, never under user-default, and a closed return never blocks the next one.
 #[tokio::test(flavor = "current_thread")]
-async fn returned_inputs_roll_back_twice_and_each_original_runs_once_in_fifo() {
-    for (second, adopt) in [("same", true), ("other", true), ("same", false)] {
-        let f = Fixture::new().await;
-        let ran = Arc::new(Mutex::new(Vec::new()));
-        let _kicks = kicks_drain(&ran);
-        let approvals = FileApprovalStore(Some(f.runtime.path().join("approvals")));
-        let user = user_default();
-        approvals.save(&user).unwrap();
-        let mut slot = None;
-        assert_eq!(boot(&mut slot, &approvals, &user, false, true).await, None);
-        let (a, b, c) = (
-            940_487_400_000_301,
-            940_487_400_000_302,
-            940_487_400_000_303,
-        );
-        f.enqueue(a, 17).await;
-        f.enqueue(b, 18).await;
-        hold_denied(a, 17);
-        let held = hold_denied(b, 18);
-        let first = f.legacy(SOCKET);
-        let digest = |hosts: &BootSessionHosts| migration::binding_digest(hosts, CHANNEL);
-        let refused = Some("session_hosts_migration_refused");
+async fn retired_rollbacks_leave_originals_queued_in_fifo() {
+    let f = Fixture::new().await;
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let _kicks = kicks_drain(&ran);
+    let approvals = FileApprovalStore(Some(f.runtime.path().join("approvals")));
+    let user = user_default();
+    approvals.save(&user).unwrap();
+    let (a, b) = (940_487_400_000_301, 940_487_400_000_302);
+    f.enqueue(a, 17).await;
+    f.enqueue(b, 18).await;
+    hold_denied(a, 17);
+    hold_denied(b, 18);
+    let before = store().load_all().unwrap();
+
+    for (id, socket) in [(1, SOCKET), (2, "/adk/herdr/legacy-two.sock"), (3, SOCKET)] {
+        let target = f.legacy(socket);
+        let _boot = boot(&approvals, &target).await;
         assert_eq!(
-            boot(&mut slot, &approvals, &first, false, true).await,
-            refused
-        );
-        let reply = f.command(1, "!herdr consent return").await;
-        assert!(
-            reply.contains("입력 2건") && reply.contains("반환 예약"),
-            "{reply}"
-        );
-        let reserved = Resolution::Returned {
-            target: digest(&first).unwrap(),
-        };
-        assert_eq!(
-            [resolution(&held, a), resolution(&held, b)],
-            [Some(reserved); 2]
-        );
-        let before = store().load_all().unwrap();
-        assert!(
-            f.command(2, "!herdr consent return")
-                .await
-                .contains("입력 2건")
+            session_hosts::with_boot_migration(|meta| {
+                meta.and_then(|meta| meta.migration()).map(|d| d.reason)
+            }),
+            Some("legacy_dedicated_retired"),
         );
         assert_eq!(
-            store().load_all().unwrap(),
-            before,
-            "a repeated return is a no-op"
+            session_hosts::with_boot(|boot| boot.cloned()),
+            Some(user.clone())
         );
+        let reply = f.command(id, "!herdr consent return").await;
+        assert!(reply.contains("거부되지 않았습니다"), "{reply}");
         startup::restore(&f.ctx.http, &f.data.shared, &ProviderKind::Claude)
             .await
             .unwrap();
-        assert!(
-            ran.lock().unwrap().is_empty(),
-            "nothing runs under the user-default mapping"
-        );
-        assert_eq!(
-            boot(&mut slot, &approvals, &first, false, adopt).await,
-            None
-        );
-        assert!(
-            endpoint(CHANNEL).is_none(),
-            "the legacy approval owns the channel"
-        );
-        assert_eq!(
-            boot(&mut slot, &approvals, &user, false, true).await,
-            refused,
-            "originals still queued"
-        );
-        let reply = f.command(3, "!herdr consent return").await;
-        assert!(
-            reply.contains("반환 종료 0건") && reply.contains("반환 2건"),
-            "{reply}"
-        );
-        let unrestored = f
-            .command_as(&restarted().await, 3, "!herdr consent return")
-            .await;
-        assert!(
-            unrestored.contains("반환 종료 0건"),
-            "an unrestored mailbox is no evidence: {unrestored}"
-        );
-        let adopted = Resolution::Adopted {
-            target: digest(&first).unwrap(),
-        };
-        assert_eq!(
-            resolution(&held, a),
-            Some(adopted),
-            "evidence of the approval is kept"
-        );
-        while drain(&f.data.shared, &ran).await {}
-        assert!(
-            f.command(4, "!herdr consent return")
-                .await
-                .contains("반환 종료 2건")
-        );
-        assert_eq!(boot(&mut slot, &approvals, &user, false, true).await, None);
-        f.enqueue(c, 19).await;
-        hold_denied(c, 19);
-        let target = f.legacy(if second == "same" {
-            SOCKET
-        } else {
-            "/adk/herdr/legacy-two.sock"
-        });
-        assert_eq!(
-            boot(&mut slot, &approvals, &target, false, true).await,
-            refused
-        );
-        let reply = f.command(5, "!herdr consent return").await;
-        assert!(
-            reply.contains("입력 1건"),
-            "closed returns are not checked again: {reply}"
-        );
-        assert_eq!(
-            boot(&mut slot, &approvals, &target, false, true).await,
-            None
-        );
-        while drain(&f.data.shared, &ran).await {}
-        assert!(
-            f.command(6, "!herdr consent return")
-                .await
-                .contains("반환 종료 1건")
-        );
-        let closed = Resolution::Closed {
-            target: digest(&target).unwrap(),
-        };
-        assert_eq!(resolution(&held, c), Some(closed));
-        let payloads: Vec<_> = [a, b, c].iter().map(|id| format!("payload {id}")).collect();
-        assert_eq!(*ran.lock().unwrap(), payloads, "{second} adopt={adopt}");
-        assert!(f.queued().await.is_empty());
+        assert_eq!(store().load_all().unwrap(), before);
+        assert_eq!(f.queued().await, vec![a, b]);
+        assert!(ran.lock().unwrap().is_empty());
     }
 }
 
-// Return writes nothing unless it runs on the local gateway, this boot's rollback was refused only
-// by this channel's hold, the config is unchanged since boot and each input waits in both queues.
 #[tokio::test(flavor = "current_thread")]
 async fn return_refuses_and_writes_nothing_until_every_precondition_holds() {
     let f = Fixture::new().await;
@@ -541,7 +371,7 @@ async fn return_refuses_and_writes_nothing_until_every_precondition_holds() {
     approvals.save(&user).unwrap();
     let a = 940_487_400_000_311;
     f.enqueue(a, 17).await;
-    let held = hold_denied(a, 17);
+    hold_denied(a, 17);
     let unchanged = store().load_all().unwrap();
     let remote = session_hosts::force_for_test(Some("gateway"), &[(CHANNEL, "node")])
         .with_mode(EndpointMode::UserDefault);
@@ -553,46 +383,14 @@ async fn return_refuses_and_writes_nothing_until_every_precondition_holds() {
     );
     assert_eq!(STORE_READS.load(std::sync::atomic::Ordering::SeqCst), reads);
     drop(remote);
-    let mut slot = None;
+
     let first = f.legacy(SOCKET);
-    for (case, rows, refusal) in [
-        ("row", true, "거부되지 않았습니다"),
-        ("config", false, "설정이 바뀌었습니다"),
-    ] {
-        boot(&mut slot, &approvals, &first, rows, true).await;
-        if case == "config" {
-            f.legacy("/adk/herdr/edited.sock");
-        }
-        let reply = f.command(2, "!herdr consent return").await;
-        assert!(reply.contains(refusal), "{case}: {reply}");
-        assert_eq!(store().load_all().unwrap(), unchanged, "{case}");
-    }
-    f.legacy(SOCKET);
-    boot(&mut slot, &approvals, &first, false, true).await;
-    let missing = 940_487_400_000_312;
-    hold_denied(missing, 18);
-    let reply = f.command(3, "!herdr consent return").await;
-    assert!(reply.contains(&format!("입력 {missing}")), "{reply}");
-    let consent = consent_for(missing);
-    store()
-        .acknowledge_discard(&consent, &consent.intents[1])
-        .unwrap();
-    let unchanged = store().load_all().unwrap();
-    let queued = f.mailbox().snapshot().await.intervention_queue[0].clone();
-    let channel = serenity::ChannelId::new(CHANNEL);
-    let token = &f.data.shared.token_hash;
-    let provider = ProviderKind::Claude;
-    crate::services::turn_orchestrator::save_channel_pending_dispatch_marker(
-        &provider, token, channel, &queued, None,
-    )
-    .unwrap();
-    let reply = f.command(4, "!herdr consent return").await;
-    assert!(
-        reply.contains(&format!("입력 {a}")),
-        "a drain in transit is not returnable: {reply}"
-    );
+    let _boot = boot(&approvals, &first).await;
+    f.legacy("/adk/herdr/edited.sock");
+    let reply = f.command(2, "!herdr consent return").await;
+    assert!(reply.contains("설정이 바뀌었습니다"), "{reply}");
     assert_eq!(store().load_all().unwrap(), unchanged);
-    assert_eq!(resolution(&held, a), None);
+    assert_eq!(f.queued().await, vec![a]);
 }
 
 // Boot replay of an Applied receipt releases only unreturned input.

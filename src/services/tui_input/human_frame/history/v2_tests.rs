@@ -743,21 +743,52 @@ fn history_v2_next_write_drops_evidence_of_a_deleted_transcript() {
     let gone = dir.path().join("deleted.jsonl");
     std::fs::write(&gone, "").unwrap();
     let (a, b) = (key(700, &gone, false), key(701, &kept, false));
+    let (settled, abandoned) = (key(704, &gone, false), key(705, &gone, false));
     let (ia, ib) = (input(&a, "deleted frame"), input(&b, "kept frame"));
-    history.prepare("history-test", &ia).unwrap();
-    history.prepare("history-test", &ib).unwrap();
-    history.project(&projection(None, &[ia, ib], &[])).unwrap();
+    let settled_input = input(&settled, "settled frame");
+    let abandoned_input = input(&abandoned, "abandoned frame");
+    for submission in [&ia, &ib, &settled_input, &abandoned_input] {
+        history.prepare("history-test", submission).unwrap();
+    }
+    let mut view = projection(None, &[ia, ib], std::slice::from_ref(&settled));
+    view["refused_inputs"] = json!([{"input": abandoned_input}]);
+    history.project(&view).unwrap();
+    let read =
+        || serde_json::from_str::<Value>(&std::fs::read_to_string(&history.path).unwrap()).unwrap();
+    let passive_states = |snapshot: &Value| {
+        snapshot["passive"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["registration"]["key"]["attempt"]["nonce"].clone(),
+                    entry["state"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let retained = [
+        (json!("nonce700"), json!("retained")),
+        (json!("nonce701"), json!("retained")),
+    ];
+    assert_eq!(
+        passive_states(&read()),
+        [
+            retained[0].clone(),
+            retained[1].clone(),
+            (json!("nonce704"), json!("settled")),
+            (json!("nonce705"), json!("abandoned")),
+        ],
+    );
+
     std::fs::remove_file(&gone).unwrap();
     let c = key(702, &kept, false);
     history
         .prepare("history-test", &input(&c, "next frame"))
         .unwrap();
-    let disk: Value =
-        serde_json::from_str(&std::fs::read_to_string(&history.path).unwrap()).unwrap();
-    let nonces: Vec<_> = (disk["passive"].as_array().unwrap().iter())
-        .map(|p| p["registration"]["key"]["attempt"]["nonce"].clone())
-        .collect();
-    assert_eq!(nonces, [json!("nonce701")], "{disk}");
+    let disk = read();
+    assert_eq!(passive_states(&disk), retained, "{disk}");
     assert_eq!(disk["live"][0]["registration"]["key"], c);
 }
 
@@ -852,11 +883,7 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
         ))
     };
     let notices = |file: &Path, session: &str| -> Result<_, String> {
-        Ok(reader::notice_rows(file, session)?
-            .ok_or("no notices")?
-            .into_iter()
-            .map(|(entry, registration)| (entry.is_some(), !registration.is_null()))
-            .collect::<Vec<_>>())
+        reader::notice_rows(file, session)?.ok_or_else(|| "no notices".into())
     };
     eprintln!(
         "source={:?} copy={:?} notices={}/{}",

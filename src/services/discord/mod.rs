@@ -140,15 +140,14 @@ pub(crate) mod session_notice_delivery;
 use adk_discord::services::discord::task_notification_delivery;
 #[cfg(unix)]
 mod subagent_card;
-pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
-use adk_engine::services::discord::synthetic_headless_message_id;
-mod terminal_coordinate;
 #[cfg(unix)]
 use adk_discord::services::discord::execution_identity;
+pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::test_fixtures;
 #[cfg(unix)]
 use adk_discord::services::discord::tmux;
+use adk_engine::services::discord::synthetic_headless_message_id;
 #[cfg(all(test, unix))]
 pub(crate) use test_fixtures::{
     RestGuardForTest, claim_cross_channel_tmux_watcher_for_high_risk_test,
@@ -438,7 +437,6 @@ use session_runtime::{
     rebind_channel_session, resolve_channel_category, resolve_is_dm_channel,
     resolve_reusable_worktree, resolve_runtime_channel_binding_status, resolve_thread_parent,
     synthetic_thread_channel_name, validate_live_channel_routing,
-    validate_live_channel_routing_with_dm_hint,
 };
 
 use adk_discord::services::discord::bot_settings_state;

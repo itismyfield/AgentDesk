@@ -149,7 +149,7 @@ stateDiagram-v2
 | `runserver` 정상 부팅 | `src/launch.rs:52`, `:76` → `src/bootstrap.rs:106`, `:86` → `dcserver`와 같은 쓰기 허용 경로 |
 | `herdr status`, `herdr retire` | `src/cli/herdr.rs:137`, `:104` → `select` 읽기 전용 → `:112`에서 관측용 투영 설치. `retire`의 실행 행 처리는 별도로 `:140`에서 시작한다. |
 | `herdr terminate`, `herdr probe-user-default` | `src/cli/herdr.rs:63`, `:67`에서 각각 서버 API와 서버 소켓 검사로 분기한다. 프로세스의 승인 투영을 이 경로에서 새로 선택하는 일은 없다. |
-| `doctor`, `doctor --fix` | `src/cli/doctor/orchestrator.rs:1244`, `:1237` → `src/cli/doctor/orchestrator/managed_herdr_config.rs:80`, `:52` → `:30`에서 설치된 투영 사용. 설치된 투영이 없으면 `:36`에서 `select` 읽기 전용 호출. |
+| `doctor`, `doctor --fix` (은퇴한 전용 경로) | [과거 관리 설정 doctor](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/cli/doctor/orchestrator/managed_herdr_config.rs#L30-L80)는 설치 투영을 사용하고, 없으면 `select`를 읽기 전용 호출했다. #8705 이후 이 배선은 없다. |
 | `config audit` | `src/services/discord_config_audit.rs:155`에서 TUI 호스트 정책 유효성을 확인한다. 승인 투영 선택은 정상 부팅에 맡긴다. |
 
 ```sh

@@ -1,8 +1,6 @@
 //! Runtime-profile health projection and gateway standby semantics.
 use super::*;
 
-mod managed_herdr;
-
 pub(super) fn attach_runtime_profile(json: &mut serde_json::Value, config: &crate::config::Config) {
     json["runtime_profile"] = serde_json::json!(config.cluster.runtime_profile);
     json["modules"] = serde_json::json!(config.cluster.runtime_profile.modules());
@@ -11,8 +9,6 @@ pub(super) fn attach_runtime_profile(json: &mut serde_json::Value, config: &crat
     json["herdr"] = herdr_health(config);
 }
 
-/// The boot `session_hosts` view and the admission switch. No E7 runs here; `last_e7` is `never`
-/// until the managed config upkeep reads one. Admission is read only once a channel is configured.
 pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value {
     use crate::config::session_hosts::{BootSessionHosts, with_boot, with_boot_migration};
     with_boot_migration(|metadata| {
@@ -29,9 +25,7 @@ pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value 
             for (key, endpoint) in &boot.config().herdr.endpoints {
                 let node = endpoint.execution_node.trim();
                 let local = boot.local_node() == Some(node);
-                let mut entry =
-                    serde_json::json!({"node": node, "local": local, "last_e7": "never"});
-                managed_herdr::endpoint(key, &mut entry);
+                let mut entry = serde_json::json!({"node": node, "local": local});
                 if endpoint.mode == crate::config::session_hosts::EndpointMode::UserDefault {
                     entry["mode"] = "user_default".into();
                     entry["socket"] = endpoint.socket_path.to_string_lossy().into_owned().into();
@@ -63,7 +57,6 @@ pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value 
                 view["candidate_channels"] = serde_json::json!(candidate_channels);
                 view["applied"] = serde_json::json!(boot.config());
             }
-            managed_herdr::summarize(&mut view);
             attach_local_herdr(&mut view);
             view
         };
@@ -180,8 +173,7 @@ mod tests {
         let _off = force_admission(Admission::new(false, None));
         let mut booted = live.clone();
         booted.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
-        let endpoint =
-            |node: &str, local: bool| json!({"node": node, "local": local, "last_e7": "never"});
+        let endpoint = |node: &str, local: bool| json!({"node": node, "local": local});
         let mut expected = json!({"configured_channels": ["41", "42"], "admission": "stopped(env)",
             "endpoints": {"mac-book-endpoint": endpoint("mac-book", false),
                 "mac-mini-endpoint": endpoint("mac-mini", true)},

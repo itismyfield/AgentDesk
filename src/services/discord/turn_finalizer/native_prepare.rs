@@ -323,16 +323,11 @@ pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntr
             ));
         }
         FinalizeMsg::NativeInputs { channel, ack } => {
-            let inputs = ledger
-                .values()
-                .filter(|e| e.turn_key.channel_id == channel)
-                .flat_map(|e| e.native_inputs.values().cloned())
-                .collect();
-            let restored = ledger
-                .values()
-                .filter(|e| e.turn_key.channel_id == channel)
-                .flat_map(|e| e.native_boot_inputs.values().cloned())
-                .collect();
+            let (mut inputs, mut restored) = (Vec::new(), Vec::new());
+            for entry in ledger.values().filter(|e| e.turn_key.channel_id == channel) {
+                inputs.extend(entry.native_inputs.values().cloned());
+                restored.extend(entry.native_boot_inputs.values().cloned());
+            }
             let _ = ack.send((inputs, restored));
         }
         FinalizeMsg::NativeBoot {
@@ -392,7 +387,10 @@ pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntr
                     return Err("native control scope replaced".into());
                 }
                 prepared.install_control(&history, &shared).await?;
-                entry.native_inputs.entry(id.clone()).or_insert(prepared);
+                entry
+                    .native_inputs
+                    .entry(id.clone())
+                    .or_insert_with(|| Arc::new(prepared));
                 if primary {
                     entry.completion_admission.native_input = Some(false);
                 }

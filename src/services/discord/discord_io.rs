@@ -21,7 +21,9 @@ pub async fn check_auth(
     // One read lock yields both the decision and its diagnostic flag from the
     // same settings; the guard drops before logging.
     let (authorized, owner_missing) = {
-        let settings = shared.settings.read().await;
+        let settings =
+            crate::logging::intake_stage::lock_wait("auth_settings_lock", shared.settings.read())
+                .await;
         (
             user_is_authorized(&settings, uid),
             settings.owner_user_id.is_none(),
