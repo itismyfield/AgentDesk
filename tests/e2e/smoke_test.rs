@@ -561,7 +561,7 @@ async fn smoke_health_and_agents() {
     assert_eq!(body["agent"]["name"], updated_name);
 
     let (status, body) = get_agent(&ctx, "nonexistent-id").await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(
         body.get("error").is_some(),
         "non-existent agent should have error field"
