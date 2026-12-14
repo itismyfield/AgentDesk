@@ -136,7 +136,7 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 | `Arrive` | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:188` `execute_request` |
 | `Boot` (path pick) | `src/bootstrap.rs:86` `agy_acp::install` → `src/services/agy_acp/mod.rs:43`; read at `stream_json_turn.rs:226` |
 | `Boot` (open turn settled) | `src/services/discord/recovery_engine/restore_inflight.rs:120` `restore_inflight_states` (existing boot restore) |
-| `Reload` | `src/config_live_reload.rs:146` `reload_from_path`; restart warning `:115`; row `src/config/reload_classes/table.rs:187` |
+| `Reload` | `src/config_live_reload.rs:146` `reload_from_path`; restart warning `:115`; row `src/config/reload_classes/table.rs:175` |
 | `PrintTurn` | `stream_json_turn.rs:215-221` (`execute_recorded` / `execute_streaming`) |
 | `Spawn` | `src/services/agy_acp/mod.rs:110` `actor_for` → `actor.rs:229` `start` → `child.rs:53` `spawn`, record `child.rs:107` |
 | `SweepOrphan` | `actor.rs:251` → `child.rs:133` `sweep_recorded` |
@@ -257,7 +257,7 @@ identity agree. The waiting input remains queued.
 
 | Transition | Code coordinates |
 |---|---|
-| `HttpExpire` | `src/db/dispatched_sessions.rs:1674` |
+| `HttpExpire` | `src/db/dispatched_sessions.rs:1207` |
 | `HttpForward` | `src/services/session_forwarding/acp_cancel.rs:34` and `src/services/session_forwarding/acp_cancel.rs:77` |
 | `HttpOwnerMoves` | The receiver fence compares the advertised owner, current row owner and receiving node at `src/services/session_forwarding.rs:86`. |
 | `HttpSocketReused` | The relay compares the destination, nonce, log ID and owner at `src/services/agy_acp/relay/cancel.rs:44`. |
@@ -268,7 +268,7 @@ identity agree. The waiting input remains queued.
 | Direct HTTP Cancel | `src/server/routes/queue_api.rs:210` → `src/services/queue.rs:364` → `src/services/session_forwarding/acp_cancel.rs:17` |
 | HTTP forwarding | `src/services/session_forwarding/acp_cancel.rs:77` uses the trusted owner route and pins the nonce and log ID at `src/services/session_forwarding/acp_cancel.rs:88`. |
 | Owner revalidation | `src/services/session_forwarding/acp_cancel.rs:34` locks and selects the row. `src/services/session_forwarding/acp_cancel.rs:70` checks the forwarded identity, then `src/services/agy_acp/relay/transport.rs:76` admits the request against live relay state. |
-| Active HTTP Cancel and force | `src/services/queue.rs:375` enters the existing forwarder and `src/services/queue.rs:471` revalidates the selected owner. |
+| Active HTTP Cancel and force | `src/services/queue.rs:375` enters the existing forwarder and `src/services/queue.rs:185` revalidates the selected owner. |
 | Discord `!stop` | `src/services/discord/commands/text_commands.rs:99` → `src/services/discord/commands/text_commands/native_stop.rs:11` → `src/services/discord/commands/text_commands.rs:20`. The direct ACP driver sends its turn-scoped event at `src/services/agy_acp/turn.rs:48`, and `src/services/agy_acp/actor.rs:476` uses the same notification builder as the relay. |
 
 The HTTP regression `http_cancel_reaches_disconnected_live_acp_pg` exercises the

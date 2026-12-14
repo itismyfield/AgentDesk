@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/guard.rs -->
 # Dispatch Delivery Cutover Rollback Runbook
 
 Source issue: #1952
