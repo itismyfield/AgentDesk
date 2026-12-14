@@ -165,8 +165,6 @@ pub(crate) use recovery::StaleSweepWarrantFixture;
 pub(crate) use recovery::TOKEN_SUPERSEDED_PATH;
 #[allow(unused_imports)]
 pub(crate) use recovery::self_watchdog;
-#[cfg(test)]
-pub(crate) use recovery::stop_provider_channel_runtime_with_policy;
 #[allow(unused_imports)]
 pub use recovery::{
     HardStopRuntimeResult, PendingQueueSnapshot, PostCancelDrainOutcome, ProviderMailboxState,
@@ -984,6 +982,3 @@ impl HealthRegistry {
 #[cfg(test)]
 #[path = "health/registry_tests.rs"]
 mod tests;
-
-#[cfg(all(test, unix))]
-pub(crate) use recovery::before_carried_archive_for_tests;

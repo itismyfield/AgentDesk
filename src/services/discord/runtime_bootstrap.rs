@@ -49,12 +49,8 @@ mod shared_data;
 pub(crate) use shared_data::shared_data_without_policy_for_tests;
 mod shutdown;
 mod spawns;
-#[cfg(test)]
-pub(in crate::services::discord) use spawns::{
-    ORPHAN_RETRY_CADENCE_FOR_TESTS, run_bot_spawn_execution_runtime_tasks,
-};
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use spawns::{carried_restart_marked, commit_restart_for_tests};
+pub(in crate::services::discord) use spawns::commit_restart_for_tests;
 mod startup_doctor;
 
 pub(in crate::services::discord) use self::framework_setup::run_bot_build_slash_commands;

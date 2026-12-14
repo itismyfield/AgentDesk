@@ -269,6 +269,26 @@ impl Bench {
 }
 
 #[cfg(unix)]
+async fn judge(worker: &HostWorker, pool: &sqlx::PgPool) -> Result<bool, WorkerError> {
+    let (tx, state) = worker.locked(pool).await?;
+    let node = worker.node().to_owned();
+    if final_acceptance::unmet(&state, &node)
+        .map_err(WorkerError::Rejected)?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    let command = Command::RecordAcceptance {
+        node_id: node,
+        fact: Box::new(AcceptanceFact::Judge),
+    };
+    worker
+        .commit(tx, state.event_sequence, command, Utc::now())
+        .await?;
+    Ok(true)
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn m8_fixed_worker_starts_the_approved_head_once_and_completes_on_real_evidence_pg() {
     let bench = Bench::seed(true).await;
@@ -318,7 +338,7 @@ async fn m8_fixed_worker_starts_the_approved_head_once_and_completes_on_real_evi
     for _ in 0..2 {
         assert_eq!(bench.step(&mut worker).await, DeployProgress::Observing);
     }
-    assert!(!final_acceptance::judge(&worker, &bench.pool).await.unwrap());
+    assert!(!judge(&worker, &bench.pool).await.unwrap());
     // Another source on the host confirms nothing.
     *bench.executor.running.lock().unwrap() = Some(bench.merge.clone());
     assert_eq!(bench.step(&mut worker).await, DeployProgress::Observing);
@@ -330,7 +350,7 @@ async fn m8_fixed_worker_starts_the_approved_head_once_and_completes_on_real_evi
     assert_eq!(bench.starts(), 1);
     assert_eq!(worker.effect_entry(&action_id).unwrap().attempts, 1);
 
-    assert!(!final_acceptance::judge(&worker, &bench.pool).await.unwrap());
+    assert!(!judge(&worker, &bench.pool).await.unwrap());
     let check = AcceptanceFact::Checked(AcceptanceCheck {
         condition_id: "ac-live".into(),
         reference: "https://example.com/live-check".into(),
@@ -342,7 +362,7 @@ async fn m8_fixed_worker_starts_the_approved_head_once_and_completes_on_real_evi
         fact: Box::new(check),
     };
     bench.commit(&worker, command).await;
-    assert!(final_acceptance::judge(&worker, &bench.pool).await.unwrap());
+    assert!(judge(&worker, &bench.pool).await.unwrap());
     let WorkerTurn::Next(NextAction::CompleteNode { key }) =
         worker.poll(&bench.pool, Utc::now()).await.unwrap().turn
     else {

@@ -562,7 +562,7 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
     let (db, pool) = database("user content and unrelated source boundaries").await;
     for (source, reason) in [
         ("system", None),
-        ("scheduled_message", Some("scheduled_message.deliver")),
+        ("headless_turn", Some("headless.delivery")),
         ("routine-runtime", Some("routine.result")),
         ("github_sync", Some("github_sync.terminal_open_issue")),
         ("lifecycle_notifier", Some("lifecycle.not-a-session-status")),

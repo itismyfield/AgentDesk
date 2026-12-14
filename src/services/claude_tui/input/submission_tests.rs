@@ -806,6 +806,7 @@ fn fresh_swallowed_enter_preserves_payload_and_never_retries() {
     }
 }
 
+#[cfg(test)]
 #[path = "first_key_gate_tests.rs"]
 mod first_key_gate;
 
