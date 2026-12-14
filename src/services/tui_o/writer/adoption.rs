@@ -12,9 +12,10 @@ use sha2::{Digest, Sha256};
 
 use super::WriterAlarm;
 use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
-use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match};
+use super::rotation::bound_source;
+use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, file_identity, file_match};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
-use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKind};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceAnomalyKind, SourceId, UnitKind};
 use crate::services::tui_o::store::InitSource;
 
 mod child_debt;
@@ -562,6 +563,159 @@ fn pin_late_mode(
     })
 }
 
+pub(super) enum PrelaunchPin {
+    Readable(Snapshot),
+    Missing(Box<MissingPrelaunch>),
+}
+
+pub(super) struct MissingPrelaunch {
+    binding: BindingEvent,
+    end: Option<String>,
+    seq: u64,
+    past: Vec<Pinned>,
+    named: Vec<SourceId>,
+}
+
+pub(super) fn prelaunch_absent(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+pub(super) fn missing_source(source: &SourceId) -> bool {
+    matches!(
+        Fingerprint::path(source),
+        Err((SourceAnomalyKind::Missing, _))
+    )
+}
+
+pub(super) fn prelaunch_needs_absence(events: &[BindingEvent]) -> bool {
+    let has_missing = |event: &BindingEvent| {
+        bound_source(event).is_some_and(missing_source)
+            || matches!(&event.record, BindingRecord::Bound {
+                new: BindingTarget::Pending { payload_transcript_path, .. }, ..
+            } if !payload_transcript_path.as_os_str().is_empty()
+                && prelaunch_absent(payload_transcript_path))
+    };
+    match logged(events) {
+        Ok((bound, _)) => bound.last().is_some_and(|source| missing_source(source)),
+        Err(refused) => refused.hold == Hold::Binding && events.iter().any(has_missing),
+    }
+}
+
+pub(super) fn prelaunch_ended(
+    legacy: &dyn LegacyView,
+    event: &BindingEvent,
+    native: &str,
+    absent_nonce: Option<&str>,
+) -> bool {
+    event.provider == ShadowProvider::Claude
+        && !event.tmux_session.is_empty()
+        && legacy
+            .late_epoch(event.channel_id)
+            .is_ok_and(|epoch| epoch.delivery.is_none() && epoch.turn.is_none())
+        && !legacy.tail_running(&event.tmux_session)
+        && (legacy.session_ended(&event.tmux_session) == Ok(true)
+            || (!event.execution_nonce.is_empty()
+                && absent_nonce == Some(event.execution_nonce.as_str())
+                && crate::services::tui_o::cutover::claude_thread::matches_prelaunch_source(
+                    event, native,
+                )))
+}
+
+pub(super) fn pin_for_prelaunch(
+    legacy: &dyn LegacyView,
+    events: &[BindingEvent],
+    channel: u64,
+    at: At,
+    absent_nonce: Option<String>,
+) -> Result<PrelaunchPin, Refused> {
+    let (bound, named) = logged(events)?;
+    let current = *bound
+        .last()
+        .ok_or_else(|| Refused::retry("no source is bound"))?;
+    if !missing_source(current) {
+        let pinned = match at {
+            At::Cleared => pin_at(legacy, events, channel, at),
+            _ => pin_late_clearing(legacy, events, channel, at),
+        };
+        return pinned.map(PrelaunchPin::Readable);
+    }
+    let binding = events
+        .iter()
+        .rev()
+        .find(|event| event.channel_id == channel && bound_source(event) == Some(current))
+        .ok_or_else(|| Refused::retry("no event binds the missing source"))?;
+    if !prelaunch_ended(
+        legacy,
+        binding,
+        &current.session_id,
+        absent_nonce.as_deref(),
+    ) {
+        let path = current.path.display();
+        return Err(Refused::retry(format!(
+            "source {path} is missing but its producer or delivery has not settled"
+        )));
+    }
+    verify_named(named.iter().copied())?;
+    Ok(PrelaunchPin::Missing(Box::new(MissingPrelaunch {
+        binding: binding.clone(),
+        end: absent_nonce,
+        seq: events.last().map_or(0, |event| event.seq),
+        past: pin_past(&bound)?,
+        named: named.into_iter().cloned().collect(),
+    })))
+}
+
+impl PrelaunchPin {
+    pub(super) fn recheck<B: BindingEvents>(
+        &self,
+        legacy: &dyn LegacyView,
+        bindings: &B,
+        channel: u64,
+    ) -> Result<Vec<InitSource>, Refused> {
+        let missing = match self {
+            Self::Readable(snapshot) => return snapshot.recheck(legacy, bindings, channel),
+            Self::Missing(missing) => missing,
+        };
+        let events = bindings
+            .binding_events_since(channel, 0)
+            .map(super::renumbered::first_named)
+            .map_err(|error| Refused::retry(format!("binding log: {error}")))?;
+        if events.last().map_or(0, |event| event.seq) != missing.seq
+            || !events.contains(&missing.binding)
+        {
+            return Err(Refused::new(
+                Hold::Binding,
+                "the missing source binding changed",
+            ));
+        }
+        let source = bound_source(&missing.binding)
+            .ok_or_else(|| Refused::retry("missing source is no longer bound"))?;
+        if !missing_source(source)
+            || !prelaunch_ended(
+                legacy,
+                &missing.binding,
+                &source.session_id,
+                missing.end.as_deref(),
+            )
+        {
+            return Err(Refused::retry(
+                "the missing source or its settlement changed",
+            ));
+        }
+        verify_named(&missing.named)?;
+        for pinned in &missing.past {
+            pinned.unchanged().map_err(Refused::retry)?;
+        }
+        Ok(missing.past.iter().map(Pinned::init).collect())
+    }
+
+    pub(super) fn log_skipped(&self, channel: u64) {
+        if let Self::Readable(snapshot) = self {
+            snapshot.log_skipped(channel);
+        }
+    }
+}
+
 /// As `pin`, starting the current source where `at` says. The frontier is checked before the turn,
 /// so an open turn either pin reports already has a frontier on a record within its start.
 pub fn pin_at(
@@ -675,10 +829,26 @@ fn pin_at_mode(
         (head, turns.undelivered, frontier)
     };
     let mut pinned = vec![head];
-    // Only the newest past sources within budget that still exist are pinned; a later bind of any
-    // other has no cursor, so O's rotation holds it as a pending boundary instead of posting it.
+    pinned.extend(pin_past(&bound)?);
+    verify_named(named.iter().copied())?;
+    Ok(Snapshot {
+        seq,
+        tmux,
+        #[cfg(test)]
+        cursor,
+        pinned,
+        named: named.into_iter().cloned().collect(),
+        undelivered,
+        frontier,
+        late: origin,
+        skipped,
+    })
+}
+
+fn pin_past(bound: &[&SourceId]) -> Result<Vec<Pinned>, Refused> {
+    let mut pinned = Vec::new();
     let mut total = 0;
-    for source in past_of(&bound).into_iter().take(PAST_BUDGET_SOURCES) {
+    for source in past_of(bound).into_iter().take(PAST_BUDGET_SOURCES) {
         let len = match std::fs::metadata(&source.path) {
             Ok(meta) => meta.len(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -698,22 +868,15 @@ fn pin_at_mode(
             }
         }
     }
-    for source in &named {
+    Ok(pinned)
+}
+
+fn verify_named<'a>(sources: impl IntoIterator<Item = &'a SourceId>) -> Result<(), Refused> {
+    for source in sources {
         let still = super::activation::still_empty(source);
         still.map_err(|detail| Refused::new(Hold::Final, detail))?;
     }
-    Ok(Snapshot {
-        seq,
-        tmux,
-        #[cfg(test)]
-        cursor,
-        pinned,
-        named: named.into_iter().cloned().collect(),
-        undelivered,
-        frontier,
-        late: origin,
-        skipped,
-    })
+    Ok(())
 }
 
 /// The sources bound before the current one, newest first and each once.
@@ -834,10 +997,7 @@ impl Snapshot {
         for pinned in past {
             pinned.unchanged().map_err(Refused::retry)?;
         }
-        for source in &self.named {
-            let still = super::activation::still_empty(source);
-            still.map_err(|detail| Refused::new(Hold::Final, detail))?;
-        }
+        verify_named(&self.named)?;
         Ok(self.pinned.iter().map(Pinned::init).collect())
     }
 

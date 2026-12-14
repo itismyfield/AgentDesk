@@ -84,6 +84,133 @@ fn bound(seq: u64, channel: u64, old: Option<&SourceId>, new: &SourceId) -> Bind
     }
 }
 
+struct Historical {
+    ended: Result<bool, String>,
+    owns_tail: bool,
+}
+
+impl LegacyView for Historical {
+    fn started(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, _: &str) -> LegacyCursor {
+        LegacyCursor::NoPane
+    }
+
+    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
+        None
+    }
+
+    fn tail_running(&self, _: &str) -> bool {
+        self.owns_tail
+    }
+
+    fn session_ended(&self, _: &str) -> Result<bool, String> {
+        self.ended.clone()
+    }
+}
+
+#[test]
+fn deleted_prelaunch_source_requires_ended_custody_and_stays_missing_through_init() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("projects");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("old.jsonl");
+    std::fs::write(&path, turn("old")).unwrap();
+    let source = source_id_for("source", &path).unwrap();
+    let alias = SourceId {
+        dev: source.dev ^ 1,
+        ..source.clone()
+    };
+    let log = Log(vec![
+        bound(1, 92_991, None, &source),
+        bound(2, 92_991, Some(&source), &alias),
+    ]);
+    let named = super::super::renumbered::first_named(log.0.clone());
+    assert_ne!(named[1], log.0[1]);
+    let ended = Historical {
+        ended: Ok(true),
+        owns_tail: false,
+    };
+    std::fs::remove_file(&path).unwrap();
+    let pin = || pin_for_prelaunch(&ended, &named, 92_991, At::Cleared, None);
+    let missing = pin().unwrap();
+    assert!(missing.recheck(&ended, &log, 92_991).unwrap().is_empty());
+    for legacy in [
+        Historical {
+            ended: Ok(false),
+            owns_tail: false,
+        },
+        Historical {
+            ended: Err("unreadable host".into()),
+            owns_tail: false,
+        },
+        Historical {
+            ended: Ok(true),
+            owns_tail: true,
+        },
+    ] {
+        assert!(pin_for_prelaunch(&legacy, &log.0, 92_991, At::Cursor, None).is_err());
+        assert!(missing.recheck(&legacy, &log, 92_991).is_err());
+    }
+    std::fs::write(&path, turn("stale")).unwrap();
+    assert!(missing.recheck(&ended, &log, 92_991).is_err());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::write(&dir, b"not a transcript directory").unwrap();
+    assert!(pin().is_err());
+    assert!(missing.recheck(&ended, &log, 92_991).is_err());
+}
+
+#[test]
+fn deleted_hosted_prelaunch_source_needs_the_exact_observed_nonce_and_local_context() {
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, PreparedIncarnation,
+    };
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let path = root.path().join("old.jsonl");
+    std::fs::write(&path, turn("retired")).unwrap();
+    let source = source_id_for("old-native", &path).unwrap();
+    let channel = 92_992;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let mut event = bound(1, channel, None, &source);
+    event.tmux_session = format!("cold-herdr-{channel}");
+    event.execution_nonce = nonce.clone();
+    std::fs::remove_file(&path).unwrap();
+    let log = Log(vec![event]);
+    let prior = &log.0[0];
+    let legacy = Historical {
+        ended: Ok(false),
+        owns_tail: false,
+    };
+    let pin = |nonce| pin_for_prelaunch(&legacy, &log.0, channel, At::Cursor, nonce);
+    assert!(pin(Some(nonce.clone())).is_err());
+    let context = PreparedIncarnation::create(BindingContext {
+        schema: 1,
+        provider: "claude".into(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: nonce.clone(),
+        tmux_session: prior.tmux_session.clone(),
+        channel_id: Some(channel),
+        owner_runtime_root: crate::services::session_host::current_tmux_owner_marker(),
+        host: None,
+        expected_native_session_id: Some("old-native".into()),
+        launch_mode: "fresh".into(),
+        provider_root: Some(root.path().to_owned()),
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap();
+    assert!(pin(Some(uuid::Uuid::new_v4().simple().to_string())).is_err());
+    let settled = pin(Some(nonce)).unwrap();
+    assert!(settled.recheck(&legacy, &log, channel).unwrap().is_empty());
+    std::fs::remove_file(context.path).unwrap();
+    assert!(settled.recheck(&legacy, &log, channel).is_err());
+}
+
 fn turn(key: &str) -> String {
     let rows = [
         serde_json::json!({"type":"user", "uuid":format!("{key}-q"), "message":{"content":"question"}}),

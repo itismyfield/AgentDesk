@@ -1,9 +1,10 @@
 //! A missing-source host keeps its claim until stable evidence changes or it is stopped.
+pub(super) use super::super::adoption::missing_source as missing;
 use super::super::binding::{BindingCause, BindingEvent, BindingRecord, BindingTarget};
 use super::super::rotation::bound_source;
 use super::super::{ProducerObservation, ProducerPresence};
 use super::*;
-use crate::services::tui_o::shadow::{SourceAnomalyKind, SourceId, capture::Fingerprint};
+use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::{StoreError, spool::source_key};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 
@@ -14,13 +15,6 @@ pub(super) struct ClaudeMissing {
     pane: String,
     nonce: String,
     floor: u64,
-}
-
-pub(super) fn missing(source: &SourceId) -> bool {
-    matches!(
-        Fingerprint::path(source),
-        Err((SourceAnomalyKind::Missing, _))
-    )
 }
 
 impl ClaudeMissing {

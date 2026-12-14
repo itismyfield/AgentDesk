@@ -22,7 +22,7 @@ use crate::services::tui_o::writer::binding::{
 };
 use crate::services::tui_o::writer::codex_adoption::scan::{Scanned, scan};
 use crate::services::tui_o::writer::codex_adoption::{Parse, Suffix};
-use crate::services::tui_o::writer::{deferred, late_adopt, renumbered};
+use crate::services::tui_o::writer::{ProducerPresence, deferred, late_adopt, renumbered};
 
 use super::recover::{Recovered, recover_boot};
 
@@ -95,11 +95,11 @@ pub(super) async fn start<I: HostIo>(
             let decided = match legacy.clone() {
                 None if provider == ShadowProvider::Codex => {
                     let sources = || codex_sources(&*log, channel);
-                    admitted(channel, gate, || {
+                    admitted(channel, gate, None, || {
                         activation::activate_with(&fresh, channel, facts, local, candidate, sources)
                     })
                 }
-                None => admitted(channel, gate, || {
+                None => admitted(channel, gate, None, || {
                     activation::activate(&fresh, channel, facts, &*log, local, candidate)
                 }),
                 Some(legacy) => 'held: {
@@ -159,7 +159,7 @@ pub(super) async fn start<I: HostIo>(
                             .recheck(&*legacy, &*log, channel)
                             .map_err(String::from)
                     };
-                    admitted(channel, gate, || {
+                    admitted(channel, gate, None, || {
                         activation::activate_with(&fresh, channel, facts, local, candidate, sources)
                     })
                 }
@@ -203,22 +203,29 @@ pub(super) async fn start<I: HostIo>(
 fn admitted(
     _channel: u64,
     gate: &OwnershipGate,
+    expected: Option<u64>,
     activate: impl FnOnce() -> Result<(), String>,
 ) -> Option<Result<(), String>> {
+    let activate = |epoch| {
+        if expected.is_some_and(|expected| expected != epoch) {
+            return Err("gateway ownership changed".into());
+        }
+        activate()
+    };
     #[cfg(any(test, feature = "test-support"))]
     {
         use activation::test_hook::{Step, note_refused, run};
         if let Err(detail) = run(_channel, Step::BeforeAdmit) {
             return Some(Err(detail));
         }
-        let admitted = gate.admit(|_| activate());
+        let admitted = gate.admit(activate);
         if admitted.is_none() {
             note_refused(_channel);
         }
         admitted
     }
     #[cfg(not(any(test, feature = "test-support")))]
-    gate.admit(|_| activate())
+    gate.admit(activate)
 }
 
 /// A Codex init judged under the adoption lock: none while the typed log names no source, else
@@ -311,7 +318,7 @@ async fn activate_owner<I: HostIo>(
         }
     };
     let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
-    let created = admitted(channel, gate, || {
+    let created = admitted(channel, gate, None, || {
         activation::activate_with(store, channel, Ok(fenced.facts), local, candidate, sources)
     });
     let released = fenced.hold.release().await;
@@ -379,15 +386,35 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     };
     let events = history()?;
     let legacy = io.legacy();
-    let judged = events.last().map_or(0, |event| event.seq);
-    // A pending bind may still name output: only a log binding no source starts O with none.
-    let dead = || only_dead_pending(&*legacy, &events, channel);
-    let pinned = match logged(&events) {
-        Ok(_) => Some(pin_prelaunch(Arc::clone(&legacy), events, channel).await?),
-        Err(r) if r.hold == adoption::Hold::Binding && !dead() => return Err(r.to_string()),
-        Err(_) => None,
+    let judged = settled_prefix(&events, channel)?;
+    let producer_end = if prelaunch
+        && provider == ShadowProvider::Claude
+        && adoption::prelaunch_needs_absence(&events)
+    {
+        let epoch = gate.current();
+        Box::pin(io.producer_observation(channel, provider))
+            .await
+            .filter(|noted| noted.presence == ProducerPresence::Absent)
+            .and_then(|noted| noted.incarnation)
+            .map(|nonce| (epoch, nonce))
+    } else {
+        None
     };
-    let expected = gate.current();
+    let absent = producer_end.as_ref().map(|(_, nonce)| nonce.to_owned());
+    let (pinned, dead_pending) = match logged(&events) {
+        Ok(_) => (
+            Some(pin_prelaunch(Arc::clone(&legacy), events, channel, absent.clone()).await?),
+            false,
+        ),
+        Err(r) if r.hold == adoption::Hold::Binding => {
+            if !only_dead_pending(&*legacy, &events, channel, absent.as_deref()) {
+                return Err(r.to_string());
+            }
+            (None, true)
+        }
+        Err(_) => (None, false),
+    };
+    let expected = producer_end.map_or_else(|| gate.current(), |(epoch, _)| epoch);
     let fenced = match prelaunch {
         true => io.prelaunch_fence(channel, provider).await?,
         false => io.intake_fence(channel, provider).await?,
@@ -397,19 +424,24 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     let blocker = fenced.facts.final_blocker().filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
     let local = || {
-        if settled_prefix(&history()?, channel)? != judged {
+        let current = history()?;
+        if settled_prefix(&current, channel)? != judged {
             return Err(format!("the binding log moved past seq {judged}"));
+        }
+        if dead_pending && !only_dead_pending(&*legacy, &current, channel, absent.as_deref()) {
+            return Err("the pending launch or its settlement changed".into());
         }
         Ok(io.local_custody(channel, provider)? != Custody::Free)
     };
-    let recheck = |pinned: &adoption::Snapshot| pinned.recheck(&*legacy, log, channel);
+    let recheck = |pinned: &adoption::PrelaunchPin| pinned.recheck(&*legacy, log, channel);
     let settled = || {
         let sources = pinned.as_ref().map(recheck).transpose()?;
         Ok((sources.unwrap_or_default(), judged))
     };
     let activate =
         || activation::activate_prelaunch(store, channel, facts, local, candidate, settled);
-    let created = (current && blocker.is_none()).then(|| admitted(channel, gate, activate));
+    let created =
+        (current && blocker.is_none()).then(|| admitted(channel, gate, expected.epoch(), activate));
     if let Err(error) = fenced.hold.release().await {
         tracing::warn!(channel, %error, "[tui_o] prelaunch fence release failed");
     }
@@ -434,13 +466,17 @@ async fn pin_prelaunch(
     legacy: Arc<dyn adoption::LegacyView>,
     events: Vec<BindingEvent>,
     channel: u64,
-) -> Result<adoption::Snapshot, String> {
+    absent: Option<String>,
+) -> Result<adoption::PrelaunchPin, String> {
     let events = renumbered::first_named(events);
-    let current = adoption::current(&events);
-    let cleared = current.is_some_and(|(_, tmux)| cleared(&*legacy, &tmux, channel));
-    let pinned = tokio::task::spawn_blocking(move || match cleared {
-        true => adoption::pin_at(&*legacy, &events, channel, adoption::At::Cleared),
-        false => adoption::pin_late_clearing(&*legacy, &events, channel, adoption::At::Cursor),
+    let pinned = tokio::task::spawn_blocking(move || {
+        let current = adoption::current(&events);
+        let at = if current.is_some_and(|(_, tmux)| cleared(&*legacy, &tmux, channel)) {
+            adoption::At::Cleared
+        } else {
+            adoption::At::Cursor
+        };
+        adoption::pin_for_prelaunch(&*legacy, &events, channel, at, absent)
     });
     let pinned = pinned.await.map_err(|error| format!("pin task: {error}"))?;
     pinned.map_err(|refused| format!("Legacy may still owe output: {refused}"))
@@ -454,21 +490,40 @@ fn cleared(legacy: &dyn LegacyView, tmux: &str, channel: u64) -> bool {
     idle && legacy.session_ended(tmux) == Ok(true)
 }
 
-/// Whether `path` holds no byte, where a missing file counts as `absent`.
-fn bare(p: &Path, absent: bool) -> bool {
-    (absent && p.try_exists().is_ok_and(|e| !e)) || std::fs::metadata(p).is_ok_and(|m| m.len() == 0)
+fn bare(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0)
 }
 
 /// Whether every Pending in `events` is of a cleared session and no transcript holds a byte:
 /// a launch that died before its transcript leaves nothing for O to start at.
-fn only_dead_pending(legacy: &dyn LegacyView, events: &[BindingEvent], channel: u64) -> bool {
-    let dead = |event: &BindingEvent| match &event.record {
-        BindingRecord::Bound { new, .. } if matches!(new, BindingTarget::Pending { .. }) => {
-            let unwritten = matches!(new, BindingTarget::Pending { payload_transcript_path: p, .. } if bare(p, true));
-            unwritten && cleared(legacy, &event.tmux_session, channel)
+fn only_dead_pending(
+    legacy: &dyn LegacyView,
+    events: &[BindingEvent],
+    channel: u64,
+    absent_nonce: Option<&str>,
+) -> bool {
+    let dead = |event: &BindingEvent| {
+        if let BindingRecord::Bound {
+            new:
+                BindingTarget::Pending {
+                    payload_session_id,
+                    payload_transcript_path,
+                },
+            ..
+        } = &event.record
+        {
+            let path = payload_transcript_path;
+            if path.as_os_str().is_empty() {
+                return cleared(legacy, &event.tmux_session, channel);
+            }
+            return (bare(path) || adoption::prelaunch_absent(path))
+                && adoption::prelaunch_ended(legacy, event, payload_session_id, absent_nonce);
         }
-        _ => crate::services::tui_o::writer::rotation::bound_source(event)
-            .is_none_or(|source| bare(&source.path, false)),
+        crate::services::tui_o::writer::rotation::bound_source(event).is_none_or(|source| {
+            activation::still_empty(source).is_ok()
+                || (adoption::missing_source(source)
+                    && adoption::prelaunch_ended(legacy, event, &source.session_id, absent_nonce))
+        })
     };
     events.iter().all(dead)
 }
