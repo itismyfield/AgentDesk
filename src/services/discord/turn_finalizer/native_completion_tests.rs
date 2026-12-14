@@ -64,7 +64,7 @@ mod settle_cases {
             NativeEffectPorts, capture_classifier_result, capture_result,
         };
         use crate::services::discord::turn_view_reconciler::{
-            note_intake_queue_marker_added, note_intake_turn_started,
+            note_intake_queue_marker_added, note_intake_turn_started_current,
         };
         use crate::services::tui_o::cutover::test_override::force_channels;
         use crate::services::turn_orchestrator::native_settlement::{self as owner, EffectReason};
@@ -127,12 +127,11 @@ mod settle_cases {
                 assert_ne!(row.born_generation, queued_generation);
             }
             assert!(
-                note_intake_turn_started(
+                note_intake_turn_started_current(
                     &shared,
                     &http,
                     key.channel_id,
                     message,
-                    row.born_generation,
                     "refusal_fixture_start",
                 )
                 .await
