@@ -9,11 +9,11 @@ use sqlx::PgPool;
 use super::input_result::{
     AnswerState, InputResult, WorkerResultProjection, WorkerStatus, project_worker_result,
 };
-use super::origin_metadata::{
-    ORIGIN_PREFIX, REFERENCE_PREFIX, is_receipt_reference, receipt_reference, valid_worker,
-};
 pub use super::origin_metadata::{
     HandoffOrigin, handoff_origin, names_delegation, request_fingerprint, validate_delegated_start,
+};
+use super::origin_metadata::{
+    ORIGIN_PREFIX, REFERENCE_PREFIX, is_receipt_reference, receipt_reference, valid_worker,
 };
 use crate::config::{AgentChannel, Config};
 use crate::db::turns::OriginReceipt;
@@ -187,7 +187,9 @@ impl ReservedRun {
 
 impl CallerRoute {
     pub(super) fn unreserved(
-        origin_id: String, (requester, channel, provider): (&str, u64, &ProviderKind), worker: &str,
+        origin_id: String,
+        (requester, channel, provider): (&str, u64, &ProviderKind),
+        worker: &str,
     ) -> Self {
         Self {
             origin_id,
@@ -219,7 +221,12 @@ impl CallerRoute {
         receipt_reference(&self.origin_id)
     }
 
-    pub(super) fn same_requester_and_worker(&self, origin: &str, requester: &str, worker: &str) -> bool {
+    pub(super) fn same_requester_and_worker(
+        &self,
+        origin: &str,
+        requester: &str,
+        worker: &str,
+    ) -> bool {
         self.origin_id == origin && self.requester_agent == requester && self.worker_agent == worker
     }
 
@@ -407,7 +414,10 @@ impl CallerRoute {
     }
 }
 
-pub(super) async fn read_route(pool: &PgPool, reference: &str) -> Result<Option<CallerRoute>, sqlx::Error> {
+pub(super) async fn read_route(
+    pool: &PgPool,
+    reference: &str,
+) -> Result<Option<CallerRoute>, sqlx::Error> {
     let row: Option<sqlx::types::Json<CallerRoute>> =
         sqlx::query_scalar("SELECT value::JSONB FROM kv_meta WHERE key = $1")
             .bind(reference)
