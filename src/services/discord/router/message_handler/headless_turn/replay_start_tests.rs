@@ -30,6 +30,11 @@ struct Host {
 }
 
 impl Host {
+    fn set_env_path(&self, key: &str, path: &std::path::Path) -> crate::config::TestEnvVarGuard {
+        let _ = &self.root;
+        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(key, path)
+    }
+
     async fn new(channels: &[ChannelId]) -> Self {
         Self::with_storage(channels, true).await
     }

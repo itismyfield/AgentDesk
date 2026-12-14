@@ -40,10 +40,7 @@ print(json.dumps(dict(event='init', conversation_id=conversation)))
 print(json.dumps(dict(event='result', status='SUCCESS', conversation_id=conversation, response='fixture answer')))
 "#, calls = host.calls, args = args)).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_AGY_PATH",
-            &cli,
-        );
+        let _cli = host.set_env_path("AGENTDESK_AGY_PATH", &cli);
         let store = RoutineStore::new_with_timezone_and_checkpoint_limit(Arc::new(host.pool.clone()), "UTC", 4096);
         let routine = store.attach_routine_with_choice(
             NewRoutine {
@@ -141,8 +138,7 @@ fn antigravity_routine_posts_no_body_for_a_repeated_no_reply_pg() {
             .unwrap();
         let host = Host::with_provider(&channels, true, ProviderKind::Antigravity).await;
         let cli = host._workspace.path().join("agy");
-        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-        let _cli = set("AGENTDESK_AGY_PATH", &cli);
+        let _cli = host.set_env_path("AGENTDESK_AGY_PATH", &cli);
         let answers = ["점검 결과입니다.\n점검 결과입니다.\n모두 정상입니다.", "NO_REPLY"];
         for (index, (channel, answer)) in channels.into_iter().zip(answers).enumerate() {
             std::fs::write(&cli, format!(r#"#!/usr/bin/env python3
