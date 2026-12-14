@@ -969,7 +969,7 @@ mod tests {
             with_isolated_runtime_root(|_| {
                 test_rt().block_on(async {
                     let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
-                    let channel = |offset| ChannelId::new(3_334_000 + offset);
+                    let channel = |offset: u64| ChannelId::new(3_334_000 + offset);
                     let origin = channel(origin);
                     let parent = parent.map(channel);
                     let tid = real_message_id(message_offset);
