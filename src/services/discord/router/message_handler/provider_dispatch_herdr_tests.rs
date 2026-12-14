@@ -873,11 +873,12 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         owner_node: NODE.into(),
         runtime_root: "/fixture".into(),
     };
+    let provider = ProviderKind::Claude;
     let mut turn = StreamingTurn {
         pool: Some(&pool),
         working_dir: "/fixture",
         ..streaming_fixture(
-            &ProviderKind::Claude,
+            &provider,
             &host,
             CHANNEL,
             "question",

@@ -104,17 +104,13 @@ fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
         workdir.path(),
         "short",
     ));
+    let provider = ProviderKind::Antigravity;
+    let host = TurnHost::Tmux;
     let turn = StreamingTurn {
         registration_origin: Some(false),
         agy_foreground: Some(input),
         working_dir: workdir.path().to_str().unwrap(),
-        ..streaming_fixture(
-            &ProviderKind::Antigravity,
-            &TurnHost::Tmux,
-            DESTINATION,
-            "hello",
-            Arc::clone(&cancel),
-        )
+        ..streaming_fixture(&provider, &host, DESTINATION, "hello", Arc::clone(&cancel))
     };
     let request = ProviderTurnRequest {
         provider: ProviderKind::Antigravity,

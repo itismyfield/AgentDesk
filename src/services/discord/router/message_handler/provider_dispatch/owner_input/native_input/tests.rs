@@ -814,15 +814,10 @@ mod pre_key_row {
             }
             let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
             let host = TurnHost::Tmux;
+            let provider = ProviderKind::Claude;
             let turn = StreamingTurn {
                 shared: Some(&shared),
-                ..streaming_fixture(
-                    &ProviderKind::Claude,
-                    &host,
-                    channel.get(),
-                    "our input",
-                    token.clone(),
-                )
+                ..streaming_fixture(&provider, &host, channel.get(), "our input", token.clone())
             };
             assert_eq!(
                 failure.finish(&turn, watch, Err(HELD.into())),

@@ -121,10 +121,11 @@ mod unwind {
         }
         let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
         let host = TurnHost::Tmux;
+        let provider = ProviderKind::Claude;
         let turn = StreamingTurn {
             shared: Some(&shared),
             ..streaming_fixture(
-                &ProviderKind::Claude,
+                &provider,
                 &host,
                 channel.get(),
                 "exact original",
