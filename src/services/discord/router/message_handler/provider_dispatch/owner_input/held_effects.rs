@@ -1,5 +1,5 @@
-//! A person's refused front owes its queue-hold notice and handback marker once per hold: a
-//! re-judgement of the hold the drive already ended in repeats neither.
+//! A person's refused front owes its handback marker once per hold, and its queue-hold notice at
+//! once only while it waits for a person: a re-judgement of the hold repeats neither.
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
@@ -26,9 +26,7 @@ pub(super) async fn settle(
         return;
     }
     let id = ChannelId::new(channel);
-    if error != "NotSent(\"owner_start_failed\")"
-        && let Some(hold) = ingress::Hold::from_refusal(error)
-    {
+    if let Some(hold) = ingress::owed_notice(shared, error).filter(|hold| hold.waits_for_person()) {
         #[cfg(any(test, feature = "test-support"))]
         spy::note(channel, 0);
         ingress::handoff_held(shared, provider, id, original, hold).await;

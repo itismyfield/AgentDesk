@@ -130,7 +130,7 @@ fn arrival(message: u64, author: u64, bot: bool, merge: bool) -> Intervention {
     }
 }
 
-/// Catch-up's queue seam during a restart window, which owes the arrival its queue notice.
+/// Catch-up's queue seam during a restart window.
 async fn catch_up_enqueue(shared: &Arc<SharedData>, item: &Intervention) {
     shared.restart.reconcile_done.store(false, Relaxed);
     let queued =
@@ -254,8 +254,8 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
     };
     assert_eq!(
         queue_notices(&posts),
-        1,
-        "the standby noticed its hold once"
+        0,
+        "admission during a restart window posts no queue notice"
     );
     let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let keys = |value: &Value| {
@@ -303,7 +303,7 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
         "the first retained queue item must persist channel 42_101"
     );
     assert_eq!(kept["items"][0]["message_id"], MESSAGE);
-    assert_eq!(kept["items"][0]["queue_notice_claimed"], true);
+    assert_eq!(kept["items"][0]["queue_notice_claimed"], false);
     assert_eq!(kept["admission_binds"][0]["at"]["kind"], "queued");
     let receipt = kept["admission_receipts"][0].as_str().unwrap();
     assert!(receipt.starts_with(&format!("{KEPT_TICKET}:")), "{receipt}");
@@ -324,7 +324,7 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
         owed, 0,
         "a Discord input carries no origin to owe a receipt to"
     );
-    assert_eq!(queue_notices(&posts), 1, "retiring posts no second notice");
+    assert_eq!(queue_notices(&posts), 0, "retiring posts no notice");
     set_owner_wake_for_tests(channel, previous);
     pool.close().await;
     db.drop().await;

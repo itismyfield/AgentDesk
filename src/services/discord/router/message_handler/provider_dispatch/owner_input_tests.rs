@@ -1236,7 +1236,6 @@ mod early_hourglass {
             &request,
             Vec::new(),
             ingress::IntakeSource::Live,
-            false,
         )
         .await
     }

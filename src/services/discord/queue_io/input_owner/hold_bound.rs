@@ -8,8 +8,9 @@ use super::queue_io::input_owner::{
     drive::{self, Drive, Front},
     origin::InputOrigin,
 };
+use crate::services::discord::queue_io::{input_ingress as ingress, retained_notice};
+use crate::services::discord::turn_lease;
 use crate::services::discord::{ChannelId, SharedData, session_transition::SessionTransitionLease};
-use crate::services::discord::{queue_io::retained_notice, turn_lease};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
@@ -39,6 +40,7 @@ fn same_front(expected: &Front, current: &Front) -> bool {
 
 struct Clock {
     hold: Arc<Hold>,
+    notice: Option<ingress::Hold>,
     // None while the deadline task owns the observation window.
     due: Option<Instant>,
     declined: HashSet<&'static str>,
@@ -75,8 +77,8 @@ pub(in crate::services::discord) fn attach(
             );
             Box::pin(async move {
                 let result = handoff(front.clone()).await;
-                if result.is_err() {
-                    record(&shared, provider, channel, mailbox, front).await;
+                if let Err(error) = &result {
+                    record(&shared, provider, channel, mailbox, front, error).await;
                 }
                 result
             })
@@ -91,6 +93,7 @@ async fn record(
     channel: u64,
     mailbox: ChannelMailboxHandle,
     front: Front,
+    error: &str,
 ) {
     let since = Instant::now();
     if clocks().get(&channel).is_some_and(|clock| {
@@ -121,9 +124,11 @@ async fn record(
     {
         return;
     }
+    let notice = ingress::owed_notice(shared, error).filter(|hold| !hold.waits_for_person());
     clocks().insert(
         channel,
         Clock {
+            notice,
             hold: Arc::new(Hold {
                 mailbox,
                 front,
@@ -131,7 +136,7 @@ async fn record(
                 runtime: Arc::downgrade(shared),
                 provider,
             }),
-            due: Some(since + BOUND),
+            due: Some(since + notice.map_or(BOUND, |_| ingress::NOTICE_GRACE)),
             declined: HashSet::new(),
             waiting: false,
         },
@@ -173,7 +178,7 @@ use Decline::{NoLease, Reset, Retry};
 
 pub(super) async fn check(drive: &Drive) {
     let channel = drive.channel;
-    let hold = {
+    let (hold, notice) = {
         let mut all = clocks();
         let Some(clock) = all.get_mut(&channel) else {
             return;
@@ -183,13 +188,19 @@ pub(super) async fn check(drive: &Drive) {
         {
             return;
         }
-        clock.due = None;
-        clock.hold.clone()
+        let notice = clock.notice.take();
+        clock.due = notice.map(|_| clock.hold.since + BOUND);
+        (clock.hold.clone(), notice)
     };
     let Some(shared) = hold.runtime.upgrade() else {
         finish(channel, &hold);
         return;
     };
+    if let Some(notice) = notice {
+        let (provider, id) = (&hold.provider, ChannelId::new(channel));
+        ingress::handoff_held(&shared, provider, id, &hold.front, notice).await;
+        return;
+    }
     match release(&shared, channel, &hold).await {
         Ok((expected, witness)) => {
             finish(channel, &hold);
@@ -432,7 +443,7 @@ async fn gate(shared: &SharedData, channel: u64, hold: &Arc<Hold>) -> Result<Opt
         hold.provider.as_str(),
         &shared.token_hash,
         channel,
-    ) || super::queue_io::input_owner::ingress::ingress_hold(shared, false).is_some()
+    ) || ingress::restart_held(shared)
         || crate::services::discord::router::writer_boot_held(
             None,
             &hold.provider,

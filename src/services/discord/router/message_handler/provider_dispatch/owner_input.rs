@@ -304,15 +304,8 @@ pub(in crate::services::discord) fn owner_drive(
                                     .lock(ChannelId::new(channel))
                                     .try_lock_owned()
                             });
-                            if let Some(hold) = runtime
-                                .as_ref()
-                                .and_then(|shared| ingress::ingress_hold(shared, false))
-                            {
-                                let reason = match hold {
-                                    ingress::Hold::RestartRecovery => "restart_recovery",
-                                    _ => "upload_materialization_failed",
-                                };
-                                Err(effect::unsent(reason.into()))
+                            if runtime.as_deref().is_some_and(ingress::restart_held) {
+                                Err(effect::unsent("restart_recovery".into()))
                             } else if matches!(transition, Some(Err(_))) {
                                 Err(effect::unsent("session_transition_busy".into()))
                             } else {

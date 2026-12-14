@@ -921,12 +921,9 @@ fn busy_hold_case(
         .local_note_posts
         .load(std::sync::atomic::Ordering::SeqCst);
     if let Some(hold) = hold {
-        assert_eq!(posts, 1, "one POST after repeated real refusals: {texts:?}");
-        assert!(!notices.is_empty(), "plain queue notice: {texts:?}");
-        assert!(
-            texts.contains(&hold.notice()),
-            "the actual refusal is explained: {texts:?}"
-        );
+        let owed = usize::from(hold.waits_for_person());
+        assert_eq!(posts, owed, "a notice at once only for a person: {texts:?}");
+        assert_eq!(notices.len(), owed, "{texts:?}");
         assert!(
             rig.events().is_empty(),
             "a refused input sent keys: {:?}",

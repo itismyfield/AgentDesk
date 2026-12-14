@@ -260,8 +260,8 @@ mod held_once_tests {
         );
         assert_eq!(
             after[8].3,
-            (4, 4),
-            "one notice candidate and marker per hold"
+            (3, 4),
+            "one marker per hold; a notice candidate only per hold waiting for a person"
         );
         let (file, rest, ops, _) = &after[1];
         // The first hold claimed its notice durably, tried its post once and added its marker.

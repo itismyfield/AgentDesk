@@ -15,7 +15,7 @@ tokio::task_local! { static EXISTING_RETRY: bool; static NOTICE_CLAIMED: bool; }
 #[path = "ingress_hook_test_support.rs"]
 mod ingress_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use ingress_hook_tests::{ADOPTS, BEFORE_INGRESS_HOLD, BEFORE_RESUME};
+pub use ingress_hook_tests::{ADOPTS, BEFORE_RESUME};
 
 /// Whether a local TUI channel's seams adopt its queue: always in production.
 fn adopts() -> bool {
@@ -90,7 +90,9 @@ impl Intake {
 pub enum Hold {
     #[cfg(any(unix, test, feature = "test-support"))]
     SessionSwitch,
+    #[cfg(any(unix, test, feature = "test-support"))]
     RestartRecovery,
+    #[cfg(any(unix, test, feature = "test-support"))]
     Uploads,
     #[cfg(any(unix, test, feature = "test-support"))]
     ScreenMissing,
@@ -103,16 +105,19 @@ pub enum Hold {
     /// A dialog, such as a permission prompt, covers the composer until someone answers it.
     #[cfg(any(unix, test, feature = "test-support"))]
     Dialog,
+    #[cfg(any(unix, test, feature = "test-support"))]
+    Draft,
 }
 
 pub const TRANSIENT_HELD: &str = "NotSent(\"intake_transient_held\")";
+pub const WRITER_HELD: &str = "NotSent(\"writer_boot_held\")";
 
 const QUEUE_NOTICE: &str = "큐에 들어갔습니다";
 const DIALOG_NOTICE: &str = "큐에 들어갔습니다 · 승인 창 응답 대기";
 
 impl Hold {
     #[cfg(any(test, feature = "test-support"))]
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::SessionSwitch,
         Self::RestartRecovery,
         Self::Uploads,
@@ -121,6 +126,7 @@ impl Hold {
         Self::ScreenContention,
         Self::OwnerChange,
         Self::Dialog,
+        Self::Draft,
     ];
 
     pub fn notice(self) -> String {
@@ -129,6 +135,13 @@ impl Hold {
             Self::Dialog => DIALOG_NOTICE.into(),
             _ => QUEUE_NOTICE.into(),
         }
+    }
+
+    pub fn waits_for_person(self) -> bool {
+        #[cfg(any(unix, test, feature = "test-support"))]
+        return matches!(self, Self::Dialog | Self::Modal | Self::Draft);
+        #[cfg(not(any(unix, test, feature = "test-support")))]
+        false
     }
 
     /// Whether a posted text is a hold notice, whatever hold posted it.
@@ -163,10 +176,11 @@ impl Hold {
             || error.contains("owner_front_not_admitted")
         {
             Self::OwnerChange
+        } else if error.contains("draft") {
+            Self::Draft
         } else if error.contains("unobserved")
             || error.contains("unavailable")
             || error.contains("unread")
-            || error.contains("draft")
             || error.contains("notbusy")
             || error.contains("notsteerable")
             || error.contains("copymode")
@@ -181,15 +195,24 @@ impl Hold {
     }
 }
 
-/// The holds an ingress seam can see itself; the rest come from the owner's preparation.
-pub fn ingress_hold(shared: &SharedData, uploads_pending: bool) -> Option<Hold> {
+pub fn restart_held(shared: &SharedData) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     let restart = &shared.restart;
-    if !restart.reconcile_done.load(Relaxed) || restart.restart_pending.load(Relaxed) {
-        return Some(Hold::RestartRecovery);
-    }
-    uploads_pending.then_some(Hold::Uploads)
+    !restart.reconcile_done.load(Relaxed) || restart.restart_pending.load(Relaxed)
 }
+
+/// The queue notice a refused person front owes: one that waits for a person posts at once, any
+/// other only once the front is still undelivered after [`NOTICE_GRACE`].
+#[cfg(unix)]
+pub fn owed_notice(shared: &SharedData, error: &str) -> Option<Hold> {
+    match error {
+        "NotSent(\"owner_start_failed\")" => None,
+        WRITER_HELD => restart_held(shared).then_some(Hold::RestartRecovery),
+        _ => Hold::from_refusal(error),
+    }
+}
+
+pub const NOTICE_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A real handoff refused this front: notify each still-unattempted original in its merged unit.
 #[cfg(unix)]
@@ -252,6 +275,7 @@ pub async fn held(
     held_once(shared, handle, channel, original, hold).await
 }
 
+#[cfg(any(unix, test, feature = "test-support"))]
 async fn held_once(
     shared: &SharedData,
     handle: &ChannelMailboxHandle,
@@ -298,12 +322,9 @@ impl Original {
         super::admission::admit(handle, &self.item, self.ticket.clone()).await
     }
 
-    /// Resumes the stored original by its stable ticket. Reports the first observed commit
-    /// and whether that admission opened an idle head.
-    async fn admit_first(&mut self, handle: &ChannelMailboxHandle) -> (Intake, bool, bool) {
+    /// Resumes the stored original by its stable ticket; whether that admission opened an idle head.
+    async fn resume(&self, handle: &ChannelMailboxHandle) -> (Intake, bool) {
         use super::admission::AdmissionState;
-        let before = super::admission::status(handle, &self.ticket).await;
-        let first = before.is_ok_and(|state| state != AdmissionState::Committed);
         let ticket = self.ticket.as_str().to_string();
         #[cfg(any(test, feature = "test-support"))]
         if let Ok(Some((entered, release))) =
@@ -316,24 +337,18 @@ impl Original {
             .v2_resume_ticket_at_head(self.item.clone(), ticket, same_input)
             .await
         {
-            Ok((_, stored, idle_head)) => {
-                self.item = stored;
-                (Intake::Accepted, first, idle_head)
+            Ok((_, _, idle_head)) => (Intake::Accepted, idle_head),
+            Err(error) if error.is_pending() => {
+                (Intake::Pending(OwnerPending(self.ticket.clone())), false)
             }
-            Err(error) if error.is_pending() => (
-                Intake::Pending(OwnerPending(self.ticket.clone())),
-                false,
-                false,
-            ),
             Err(error) => {
-                // A committed Discord ticket survives delivery removing its stored original.
                 let committed = super::admission::status(handle, &self.ticket)
                     .await
                     .is_ok_and(|state| state == AdmissionState::Committed);
                 if committed {
-                    (Intake::Accepted, false, false)
+                    (Intake::Accepted, false)
                 } else {
-                    (Intake::Rejected(error.into()), false, false)
+                    (Intake::Rejected(error.into()), false)
                 }
             }
         }
@@ -426,7 +441,6 @@ pub async fn intake(
     request: &crate::services::cluster::intake_turn::IntakeRequest,
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     source: IntakeSource,
-    uploads_pending: bool,
 ) -> Option<Intake> {
     if EXISTING_RETRY.try_with(|value| *value).unwrap_or(false) {
         return None;
@@ -449,15 +463,7 @@ pub async fn intake(
         ),
     };
     let raw = (shared.router_ports.owned_original)(request, bot, uploads, durable_context);
-    admit_raw(
-        shared,
-        provider,
-        request.channel_id,
-        &raw,
-        uploads_pending,
-        live,
-    )
-    .await
+    admit_raw(shared, provider, request.channel_id, &raw, live).await
 }
 
 async fn admit_raw(
@@ -465,7 +471,6 @@ async fn admit_raw(
     provider: &ProviderKind,
     channel: ChannelId,
     raw: &Intervention,
-    uploads_pending: bool,
     live: bool,
 ) -> Option<Intake> {
     let admission = shared
@@ -479,32 +484,20 @@ async fn admit_raw(
                 .role_overrides
                 .get(&channel)
                 .map(|value| value.get());
-            let mut original = original(provider, channel, role, raw)?;
-            let admitted = original.admit_first(&handle).await;
-            Ok(Some((handle, original, admitted)))
+            let original = original(provider, channel, role, raw)?;
+            Ok(Some(original.resume(&handle).await))
         })
         .await;
-    let (handle, original, (intake, first, idle_head)) = match admission {
+    let (intake, idle_head) = match admission {
         Ok(row) => row?,
         Err(error) => return Some(Intake::Rejected(error)),
     };
-    let hold = ingress_hold(shared, uploads_pending);
-    if first && let Some(hold) = hold {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Ok(Some((entered, release))) =
-            BEFORE_INGRESS_HOLD.try_with(|pause| pause.borrow_mut().take())
-        {
-            let _ = entered.send(());
-            let _ = release.await;
-        }
-        held_once(shared, &handle, channel, &original, hold).await;
-    }
     #[cfg(not(unix))]
     let _ = (live, idle_head);
     #[cfg(unix)]
     if intake == Intake::Accepted {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Owner);
-        if live && idle_head && hold.is_none() && super::early_pending::eligible(raw) {
+        if live && idle_head && !restart_held(shared) && super::early_pending::eligible(raw) {
             super::early_pending::note(shared, channel, raw.message_id).await;
         }
         (shared.router_ports.owner_wake)(shared, channel);
@@ -593,7 +586,7 @@ pub async fn enqueue(
     channel: ChannelId,
     intervention: &Intervention,
 ) -> Option<MailboxEnqueueOutcome> {
-    let intake = admit_raw(shared, provider, channel, intervention, false, false).await?;
+    let intake = admit_raw(shared, provider, channel, intervention, false).await?;
     let owner_pending = matches!(intake, Intake::Pending(_));
     let (enqueued, persistence_error) = match intake {
         Intake::Accepted => (true, None),
