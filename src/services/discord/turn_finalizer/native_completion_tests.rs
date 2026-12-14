@@ -512,7 +512,10 @@ async fn native_classifier_stop_clears_only_the_owned_intake_hourglass() {
     ];
     for (i, (terminal, closes, clears)) in cases.into_iter().enumerate() {
         let f = Fixture::at(
-            runtime.path().join("runtime").join(format!("classifier-{i}.json")),
+            runtime
+                .path()
+                .join("runtime")
+                .join(format!("classifier-{i}.json")),
             base + i as u64,
             true,
         );
@@ -594,7 +597,10 @@ async fn native_classifier_cleanup_retries_after_restart_but_never_clears_a_succ
     for successor in [false, true] {
         let channel = 1_400_000_000_010_008_748 + u64::from(successor);
         let f = Fixture::at(
-            runtime.path().join("runtime").join(format!("retry-{channel}.json")),
+            runtime
+                .path()
+                .join("runtime")
+                .join(format!("retry-{channel}.json")),
             channel,
             true,
         );
