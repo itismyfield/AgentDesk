@@ -1012,23 +1012,34 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     const CH: u64 = 8_657_009;
     const PARENT: u64 = 8_657_010;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let mut f = reservation(Harness::before_adoption(CH), Some(PARENT), Custody::Free, |h, _| {
-        h._runtime.path().join("first-thread.jsonl")
-    });
+    let mut f = reservation(
+        Harness::before_adoption(CH),
+        Some(PARENT),
+        Custody::Free,
+        |h, _| h._runtime.path().join("first-thread.jsonl"),
+    );
     assert!(!f.path.exists());
     assert!(!f.harness.store.has_channel_dir(CH));
-    assert!(ChannelBindingLog::new(CH, ShadowProvider::Claude)
-        .binding_history(CH)
-        .unwrap()
-        .is_empty());
+    assert!(
+        ChannelBindingLog::new(CH, ShadowProvider::Claude)
+            .binding_history(CH)
+            .unwrap()
+            .is_empty()
+    );
     f.harness.gate = crate::services::tui_o::ownership::gate("claude");
     f.harness.gate.acquired();
-    assert_eq!(classify_input_placement("claude", CH).await, Err(WriterStarting));
+    assert_eq!(
+        classify_input_placement("claude", CH).await,
+        Err(WriterStarting)
+    );
 
     *f.io.custody.lock().unwrap() = Err("fixture custody unreadable".into());
     f.start_host_with(process_readiness());
     polls(3).await;
-    assert_eq!(classify_input_placement("claude", CH).await, Err(WriterStarting));
+    assert_eq!(
+        classify_input_placement("claude", CH).await,
+        Err(WriterStarting)
+    );
     assert!(f.harness.store.read_init(CH).unwrap().is_none());
     f.stop_host().await;
 
@@ -1036,8 +1047,14 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     f.io.busy.store(true, Ordering::SeqCst);
     f.start_host_with(process_readiness());
     polls(3).await;
-    assert!(channel_accepts(CH), "the writer must be ready before the first bind");
-    assert_eq!(classify_input_placement("claude", CH).await, Ok(IntakeRoute::Gateway));
+    assert!(
+        channel_accepts(CH),
+        "the writer must be ready before the first bind"
+    );
+    assert_eq!(
+        classify_input_placement("claude", CH).await,
+        Ok(IntakeRoute::Gateway)
+    );
     assert_prelaunch_init(&f, 0, &[]);
     let init = f.harness.store.read_init(CH).unwrap().unwrap();
     assert_eq!(init.policy_parent, Some(PARENT));
@@ -1046,7 +1063,10 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     std::fs::write(&f.path, prompted()).unwrap();
     launched(&f, SESSION, &f.path, "startup");
     polls(3).await;
-    append(&f.path, &[answer("first-thread", "first thread answer"), turn_end()].concat());
+    append(
+        &f.path,
+        &[answer("first-thread", "first thread answer"), turn_end()].concat(),
+    );
     polls(6).await;
     assert_eq!(f.body_posts(), ["first thread answer"]);
     f.stop_host().await;
