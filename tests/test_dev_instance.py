@@ -143,6 +143,28 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual((environment["AGENTDESK_AGY_PATH"], environment["HOME"]), (login["cli"], str(root / "home")))
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
 
+    def test_live_channels_pin_cheap_models_and_older_roots_still_tear_down(self):
+        manifest = self.prepare()
+        root = self.base / self.instance_id
+        path = root / "config/agentdesk.yaml"
+        declared = read_json(path)
+        self.assertEqual({agent["provider"]: {key: channel.get(key) for key in ("model", "reasoning_effort")}
+                          for agent in declared["agents"] for channel in agent["channels"].values()},
+                         {"claude": {"model": "haiku", "reasoning_effort": "low"},
+                          "codex": {"model": "gpt-6-luna", "reasoning_effort": "low"}})
+        self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+        legacy = copy.deepcopy(declared)
+        for agent in legacy["agents"]:
+            for channel in agent["channels"].values():
+                channel.pop("model", None)
+                channel.pop("reasoning_effort", None)
+        path.write_text(json.dumps(legacy))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {})
+        result = self.cli("down", "--instance", self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
+
     def test_agy_acp_dry_run_declares_a_separate_relay_instance(self):
         login = agy_login(self.home)
         headless = agy_profile()
