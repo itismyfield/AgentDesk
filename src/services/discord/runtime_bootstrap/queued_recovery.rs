@@ -23,7 +23,6 @@ pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &P
         );
         return;
     };
-    register_candidates(shared, provider, Vec::new());
     let stale_cards = restore_queued_and_inflight_work(&http, shared, provider).await;
     delete_stale_queued_placeholder_cards(&http, shared, &stale_cards).await;
     complete_active_reconcile(shared).await;
@@ -36,6 +35,7 @@ pub(super) async fn restore_queued_and_inflight_work(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
+    register_candidates(shared, provider, Vec::new());
     agy_shadow::observe(http, provider).await;
     let (stale_cards, held) = restore_and_hold(http, shared, provider).await;
     #[cfg(unix)]

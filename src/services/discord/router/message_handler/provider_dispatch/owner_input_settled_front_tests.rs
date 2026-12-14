@@ -288,7 +288,6 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
             "merge_consecutive",
             "message_id",
             "override_channel_id",
-            "queue_notice_claimed",
             "queued_generation",
             "reply_context",
             "source_message_ids",
@@ -302,7 +301,7 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
         "the first retained queue item must persist channel 42_101"
     );
     assert_eq!(kept["items"][0]["message_id"], MESSAGE);
-    assert_eq!(kept["items"][0]["queue_notice_claimed"], false);
+    assert!(kept["items"][0].get("queue_notice_claimed").is_none());
     assert_eq!(kept["admission_binds"][0]["at"]["kind"], "queued");
     let receipt = kept["admission_receipts"][0].as_str().unwrap();
     assert!(receipt.starts_with(&format!("{KEPT_TICKET}:")), "{receipt}");
