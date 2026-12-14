@@ -64,8 +64,6 @@ pub trait DeliveryLease {
         effect: &mut dyn FnMut() -> LeaseOutcome,
     ) -> Option<LeaseOutcome>;
     fn release(&self, epoch: LeaseToken) -> bool;
-    #[cfg(test)]
-    fn read(&self) -> super::super::LeaseSnapshot;
 }
 
 impl DeliveryLease for DeliveryLeaseCell {
@@ -88,10 +86,6 @@ impl DeliveryLease for DeliveryLeaseCell {
     }
     fn release(&self, epoch: LeaseToken) -> bool {
         DeliveryLeaseCell::release(self, epoch)
-    }
-    #[cfg(test)]
-    fn read(&self) -> super::super::LeaseSnapshot {
-        DeliveryLeaseCell::read(self)
     }
 }
 
@@ -117,10 +111,6 @@ impl DeliveryLease for NoLease {
     }
     fn release(&self, _epoch: LeaseToken) -> bool {
         false
-    }
-    #[cfg(test)]
-    fn read(&self) -> super::super::LeaseSnapshot {
-        super::super::LeaseSnapshot::Unleased
     }
 }
 
@@ -811,10 +801,7 @@ mod tests {
                     revoke(&pool, &origin).await;
                 }
                 let lease = Arc::new(RecordingLease::new(channel));
-                let mut gateway = ObservingGateway::new(
-                    lease.clone() as Arc<dyn DeliveryLease + Send + Sync>,
-                    true,
-                );
+                let mut gateway = ObservingGateway::new(lease.clone(), true);
                 gateway.source_pool = Some(single.clone());
                 let controller = PlaceholderController::default();
                 let msg = MessageId::new(700);
@@ -965,6 +952,10 @@ mod tests {
         fn attach_clock(&self, clock: Arc<AtomicUsize>) {
             *self.clock.lock().unwrap() = Some(clock);
         }
+
+        fn read(&self) -> LeaseSnapshot {
+            self.inner.read()
+        }
     }
 
     impl DeliveryLease for RecordingLease {
@@ -1012,9 +1003,6 @@ mod tests {
         fn release(&self, epoch: LeaseToken) -> bool {
             self.release_calls.fetch_add(1, Ordering::SeqCst);
             self.inner.release(epoch)
-        }
-        fn read(&self) -> LeaseSnapshot {
-            self.inner.read()
         }
     }
 
@@ -1075,11 +1063,7 @@ mod tests {
     /// await observes it AFTER.
     struct ObservingGateway {
         source_pool: Option<sqlx::PgPool>,
-        /// Shared with the controller (same object) so a gateway await reads the
-        /// exact lease state the controller is driving. Held behind the
-        /// `DeliveryLease` trait so the recorder-wrapping `RecordingLease` and
-        /// the bare `DeliveryLeaseCell` are interchangeable here.
-        lease: Arc<dyn DeliveryLease + Send + Sync>,
+        lease: Arc<RecordingLease>,
         /// step counter — proves the temporal order of the observations. Held in
         /// an `Arc` so A2a owner-callback / heartbeat recorders can share the SAME
         /// step clock and order their events against the send / post-send-await
@@ -1125,7 +1109,7 @@ mod tests {
     }
 
     impl ObservingGateway {
-        fn new(lease: Arc<dyn DeliveryLease + Send + Sync>, transport_ok: bool) -> Self {
+        fn new(lease: Arc<RecordingLease>, transport_ok: bool) -> Self {
             Self {
                 source_pool: None,
                 lease,
@@ -1393,9 +1377,7 @@ mod tests {
     async fn edit_failure_fresh_committed_proof_suppresses_fallback_post() {
         let channel = ChannelId::new(4508);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true)
-                .with_deferred_edit_failure();
+        let gateway = ObservingGateway::new(lease.clone(), true).with_deferred_edit_failure();
         let controller = PlaceholderController::default();
         let placeholder_msg = MessageId::new(4508);
         let revalidation_calls = AtomicUsize::new(0);
@@ -1451,9 +1433,7 @@ mod tests {
     async fn edit_failure_without_committed_proof_posts_once_and_commits() {
         let channel = ChannelId::new(4509);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true)
-                .with_deferred_edit_failure();
+        let gateway = ObservingGateway::new(lease.clone(), true).with_deferred_edit_failure();
         let controller = PlaceholderController::default();
         let placeholder_msg = MessageId::new(4509);
         let revalidate = || false;
@@ -1517,8 +1497,7 @@ mod tests {
     async fn i1_commit_advance_is_before_any_post_send_await() {
         let channel = ChannelId::new(100);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
+        let gateway = ObservingGateway::new(lease.clone(), true);
         let controller = PlaceholderController::default();
         let body = "hello turn output";
         let placeholder_msg = MessageId::new(7777);
@@ -1663,8 +1642,7 @@ mod tests {
         let channel = ChannelId::new(101);
         let lease = Arc::new(RecordingLease::new(channel));
         // transport fails → controller classifies conservatively as Unknown.
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, false);
+        let gateway = ObservingGateway::new(lease.clone(), false);
         let controller = PlaceholderController::default();
         let body = "ambiguous turn output";
         let placeholder_msg = MessageId::new(8888);
@@ -1964,8 +1942,7 @@ mod tests {
         let lease = Arc::new(RecordingLease::new(channel));
         // transport_ok so the (default) send returns Ok(one id) — a SHORT write
         // relative to chunk_count=3.
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
+        let gateway = ObservingGateway::new(lease.clone(), true);
         let controller = PlaceholderController::default();
         let body = "split body that should have spanned three chunks";
 
@@ -2014,8 +1991,7 @@ mod tests {
     async fn split_anchor_delete_runs_after_full_chunk_send_before_commit() {
         let channel = ChannelId::new(112);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
+        let gateway = ObservingGateway::new(lease.clone(), true);
         let controller = PlaceholderController::default();
         let placeholder_msg = MessageId::new(4242);
 
@@ -2081,8 +2057,7 @@ mod tests {
     async fn split_anchor_send_failure_commits_not_delivered_without_delete() {
         let channel = ChannelId::new(114);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, false);
+        let gateway = ObservingGateway::new(lease.clone(), false);
         let controller = PlaceholderController::default();
         let placeholder_msg = MessageId::new(4444);
 
@@ -2138,8 +2113,7 @@ mod tests {
     async fn edit_fail_delete_if_proven_stale_deletes_original() {
         let channel = ChannelId::new(107);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
+        let gateway = ObservingGateway::new(lease.clone(), true);
         let controller = PlaceholderController::default();
         let placeholder_msg = MessageId::new(22222);
         let key = placeholder_key(channel, placeholder_msg);
@@ -2200,8 +2174,7 @@ mod tests {
     async fn edit_fail_preserve_always_keeps_original() {
         let channel = ChannelId::new(108);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
+        let gateway = ObservingGateway::new(lease.clone(), true);
         let controller = PlaceholderController::default();
         let placeholder_msg = MessageId::new(33333);
         let key = placeholder_key(channel, placeholder_msg);
@@ -2292,7 +2265,7 @@ mod tests {
     /// so a test can prove the controller STOPS the heartbeat before the inline
     /// commit (#3151).
     struct RecordingHeartbeat {
-        lease: Arc<dyn DeliveryLease + Send + Sync>,
+        lease: Arc<RecordingLease>,
         clock: Arc<AtomicUsize>,
         ticks: u64,
         started: AtomicUsize,
@@ -2302,7 +2275,7 @@ mod tests {
     }
 
     impl RecordingHeartbeat {
-        fn new(lease: Arc<dyn DeliveryLease + Send + Sync>, clock: Arc<AtomicUsize>) -> Self {
+        fn new(lease: Arc<RecordingLease>, clock: Arc<AtomicUsize>) -> Self {
             Self {
                 lease,
                 clock,
@@ -2362,8 +2335,7 @@ mod tests {
     async fn advance_callback_false_returns_not_delivered_without_advancing() {
         let channel = ChannelId::new(123);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
+        let gateway = ObservingGateway::new(lease.clone(), true);
         let controller = PlaceholderController::default();
         let placeholder_msg = MessageId::new(66666);
         let key = placeholder_key(channel, placeholder_msg);
@@ -2436,8 +2408,7 @@ mod tests {
     async fn post_heartbeat_renews_held_lease_and_stops_before_commit() {
         let channel = ChannelId::new(125);
         let lease = Arc::new(RecordingLease::new(channel));
-        let gateway =
-            ObservingGateway::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, true);
+        let gateway = ObservingGateway::new(lease.clone(), true);
         let controller = PlaceholderController::default();
         let placeholder_msg = MessageId::new(77777);
         let key = placeholder_key(channel, placeholder_msg);
@@ -2448,8 +2419,7 @@ mod tests {
         // `Drop` — the basis for the mutation-sensitive `drop_step < commit_step`
         // assertion below.
         lease.attach_clock(clock.clone());
-        let heartbeat =
-            RecordingHeartbeat::new(lease.clone() as Arc<dyn DeliveryLease + Send + Sync>, clock);
+        let heartbeat = RecordingHeartbeat::new(lease.clone(), clock);
         let body = "long POST kept alive by the heartbeat";
 
         let ctx = TurnOutputCtx {

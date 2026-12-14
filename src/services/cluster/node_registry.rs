@@ -12,8 +12,7 @@ use crate::services::cluster::session_routing::worker_api_base_url_from_capabili
 pub mod force_kill;
 mod leader_lease;
 mod registration;
-pub(super) use leader_lease::LeaderAuthority;
-use leader_lease::LeaderLease;
+use leader_lease::{LeaderAuthority, LeaderLease};
 use registration::{WorkerNodeRegistration, upsert_worker_node};
 
 pub const CLUSTER_LEADER_ADVISORY_LOCK_ID: i64 = 7_801_100;
@@ -306,11 +305,11 @@ fn spawn_heartbeat_loop(
     let leadership = leader_lease.authority();
     let interval_secs = heartbeat_interval_secs.max(1);
     let stale_threshold_secs = lease_ttl_secs.max(interval_secs.saturating_mul(3));
-    let resource_recorder = super::machine_resources::store::spawn_recorder(
-        pool.clone(),
-        instance_id.clone(),
-        leadership.clone(),
-    );
+    let resource_recorder =
+        super::machine_resources::store::spawn_recorder(pool.clone(), instance_id.clone(), {
+            let leadership = leadership.clone();
+            move || leadership.epoch()
+        });
     crate::services::resident_loops::spawn_resident("cluster_node_heartbeat", async move {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
