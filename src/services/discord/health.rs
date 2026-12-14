@@ -349,7 +349,7 @@ pub(in crate::services::discord) fn startup_doctor_saw_empty_registry() -> bool 
 /// Also holds Discord HTTP clients for agent-to-agent message routing.
 pub struct HealthRegistry {
     channel_home_seed_issues: tokio::sync::Mutex<Vec<channel_home_seed::Issue>>,
-    providers: tokio::sync::Mutex<Vec<ProviderEntry>>,
+    providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
     /// Monotonic count of accepted provider registrations. `providers` has no
     /// notify/watch channel and every one of its observers is a pull-mode
     /// reader, so the startup doctor polls this counter to notice a
@@ -431,7 +431,7 @@ impl HealthRegistry {
         super::delivery_journal::install_exact_append();
         Self {
             channel_home_seed_issues: tokio::sync::Mutex::new(Vec::new()),
-            providers: tokio::sync::Mutex::new(Vec::new()),
+            providers: Arc::default(),
             registrations: AtomicU64::new(0),
             started_at: Instant::now(),
             started_at_unix: chrono::Utc::now().timestamp(),
@@ -623,13 +623,7 @@ impl HealthRegistry {
         &self,
         provider: &ProviderKind,
     ) -> Vec<Arc<SharedData>> {
-        self.providers
-            .lock()
-            .await
-            .iter()
-            .filter(|entry| entry.name.eq_ignore_ascii_case(provider.as_str()))
-            .map(|entry| entry.shared.clone())
-            .collect()
+        consumer_ports::provider_runtimes_named(&self.providers, provider).await
     }
 
     /// Bot token hashes of the runtimes registered under `provider`, sorted and deduplicated.
