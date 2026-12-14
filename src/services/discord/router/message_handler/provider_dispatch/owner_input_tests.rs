@@ -1486,6 +1486,7 @@ mod early_hourglass {
                     }
                     let mut expected = vec![Method::PUT, Method::DELETE];
                     if !overlap {
+                        expected.push(Method::GET);
                         expected.push(Method::DELETE);
                     }
                     assert_eq!(*discord.calls.lock().unwrap(), expected);

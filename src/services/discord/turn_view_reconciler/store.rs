@@ -93,6 +93,47 @@ impl TurnViewReconciler {
         }
     }
 
+    fn identity_lookup<'a>(
+        &'a self,
+        shared: &'a SharedData,
+    ) -> impl Fn(Option<&str>) -> Option<Arc<serenity::Http>> + 'a {
+        let lookup = move |hash: Option<&str>| match hash {
+            Some(hash) => settings::resolve_discord_token_by_hash(hash)
+                .map(|token| Arc::new(serenity::Http::new(&token))),
+            None => shared.serenity_http_or_token_fallback(),
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        let lookup = move |hash: Option<&str>| {
+            if hash.is_some() {
+                return None;
+            }
+            if let Some(route) = self.test_reaction_route.get() {
+                return Some(route.http().clone());
+            }
+            if self.test_http_reactions.load(Ordering::Relaxed) {
+                if !shared.http.cached_serenity_ctx.initialized()
+                    && shared.http.cached_bot_token.initialized()
+                {
+                    return None;
+                }
+                return lookup(None);
+            }
+            Some(
+                self.test_recording_http
+                    .get_or_init(|| {
+                        Arc::new(
+                            serenity::HttpBuilder::new("test-recording")
+                                .proxy("http://127.0.0.1:0")
+                                .ratelimiter_disabled(true)
+                                .build(),
+                        )
+                    })
+                    .clone(),
+            )
+        };
+        lookup
+    }
+
     pub(super) fn resolve_identity(
         &self,
         shared: &SharedData,
@@ -100,90 +141,9 @@ impl TurnViewReconciler {
         identity: TurnViewIdentity,
         source: &'static str,
     ) -> Option<ResolvedIdentity> {
-        #[cfg(any(test, feature = "test-support"))]
-        let _ = (shared, target_kind, source);
-        match identity {
-            TurnViewIdentity::IntakeHttp(http) => {
-                #[cfg(any(test, feature = "test-support"))]
-                let _ = &http;
-                Some(ResolvedIdentity {
-                    label: TurnViewTargetKind::IntakeUserMessage
-                        .identity_label()
-                        .to_string(),
-                    token_hash: Some(shared.token_hash.clone()),
-                    #[cfg(not(any(test, feature = "test-support")))]
-                    http,
-                })
-            }
-            TurnViewIdentity::IntakeShared => {
-                #[cfg(not(any(test, feature = "test-support")))]
-                {
-                    let Some(http) = shared.serenity_http_or_token_fallback() else {
-                        tracing::warn!(
-                            target_kind = ?target_kind,
-                            source,
-                            "turn view reaction skipped; intake serenity http unavailable"
-                        );
-                        return None;
-                    };
-                    Some(ResolvedIdentity {
-                        label: TurnViewTargetKind::IntakeUserMessage
-                            .identity_label()
-                            .to_string(),
-                        token_hash: Some(shared.token_hash.clone()),
-                        http,
-                    })
-                }
-                #[cfg(any(test, feature = "test-support"))]
-                {
-                    let _ = shared;
-                    Some(ResolvedIdentity {
-                        label: TurnViewTargetKind::IntakeUserMessage
-                            .identity_label()
-                            .to_string(),
-                        token_hash: Some(shared.token_hash.clone()),
-                    })
-                }
-            }
-            TurnViewIdentity::ProviderBot => {
-                #[cfg(not(any(test, feature = "test-support")))]
-                {
-                    let Some(http) = shared.serenity_http_or_token_fallback() else {
-                        tracing::warn!(
-                            target_kind = ?target_kind,
-                            source,
-                            "turn view reaction skipped; provider serenity http unavailable"
-                        );
-                        return None;
-                    };
-                    Some(ResolvedIdentity {
-                        label: TurnViewTargetKind::TuiDirectBotAnchor
-                            .identity_label()
-                            .to_string(),
-                        token_hash: Some(shared.token_hash.clone()),
-                        http,
-                    })
-                }
-                #[cfg(any(test, feature = "test-support"))]
-                {
-                    let _ = shared;
-                    Some(ResolvedIdentity {
-                        label: TurnViewTargetKind::TuiDirectBotAnchor
-                            .identity_label()
-                            .to_string(),
-                        token_hash: Some(shared.token_hash.clone()),
-                    })
-                }
-            }
-            #[cfg(any(test, feature = "test-support"))]
-            TurnViewIdentity::Test(label) => {
-                let _ = (shared, target_kind, source);
-                Some(ResolvedIdentity {
-                    label: label.to_string(),
-                    token_hash: None,
-                })
-            }
-        }
+        ResolvedIdentity::live(&shared.token_hash, target_kind, identity, source, || {
+            self.identity_lookup(shared)(None)
+        })
     }
 
     pub(super) fn resolve_persisted_identity(
@@ -192,38 +152,12 @@ impl TurnViewReconciler {
         shared: &SharedData,
         source: &'static str,
     ) -> Option<ResolvedIdentity> {
-        #[cfg(not(any(test, feature = "test-support")))]
-        {
-            let http = match record.token_hash.as_deref() {
-                Some(token_hash) if token_hash != shared.token_hash => {
-                    match settings::resolve_discord_token_by_hash(token_hash) {
-                        Some(token) => Arc::new(serenity::http::Http::new(&token)),
-                        None => {
-                            tracing::warn!(
-                                token_hash,
-                                source,
-                                "turn view persisted reaction identity token hash could not be resolved; falling back to current runtime identity"
-                            );
-                            shared.serenity_http_or_token_fallback()?
-                        }
-                    }
-                }
-                _ => shared.serenity_http_or_token_fallback()?,
-            };
-            Some(ResolvedIdentity {
-                label: record.identity_label.clone(),
-                token_hash: record.token_hash.clone(),
-                http,
-            })
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            let _ = (shared, source);
-            Some(ResolvedIdentity {
-                label: record.identity_label.clone(),
-                token_hash: record.token_hash.clone(),
-            })
-        }
+        ResolvedIdentity::persisted(
+            record,
+            &shared.token_hash,
+            source,
+            self.identity_lookup(shared),
+        )
     }
 
     pub(super) fn persisted_target_path(target: TurnViewTarget) -> Option<PathBuf> {
@@ -402,5 +336,69 @@ impl TurnViewReconciler {
                 "turn view persisted reaction state delete failed"
             );
         }
+    }
+}
+
+impl ResolvedIdentity {
+    pub(super) fn live(
+        token_hash: &str,
+        target_kind: TurnViewTargetKind,
+        identity: TurnViewIdentity,
+        source: &'static str,
+        current: impl FnOnce() -> Option<Arc<serenity::Http>>,
+    ) -> Option<Self> {
+        let (kind, http) = match identity {
+            TurnViewIdentity::IntakeHttp(http) => {
+                (TurnViewTargetKind::IntakeUserMessage, Some(http))
+            }
+            TurnViewIdentity::IntakeShared => (TurnViewTargetKind::IntakeUserMessage, current()),
+            TurnViewIdentity::ProviderBot => (TurnViewTargetKind::TuiDirectBotAnchor, current()),
+            #[cfg(any(test, feature = "test-support"))]
+            TurnViewIdentity::Test(label) => {
+                return Some(Self {
+                    label: label.into(),
+                    token_hash: None,
+                    http: current()?,
+                });
+            }
+        };
+        let Some(http) = http else {
+            tracing::warn!(
+                target_kind = ?target_kind,
+                source,
+                "turn view reaction skipped; {} serenity http unavailable",
+                kind.identity_label()
+            );
+            return None;
+        };
+        Some(Self {
+            label: kind.identity_label().into(),
+            token_hash: Some(token_hash.into()),
+            http,
+        })
+    }
+
+    pub(super) fn persisted(
+        record: &PersistedTargetState,
+        current_hash: &str,
+        source: &'static str,
+        mut lookup: impl FnMut(Option<&str>) -> Option<Arc<serenity::Http>>,
+    ) -> Option<Self> {
+        let http = match record.token_hash.as_deref() {
+            Some(token_hash) if token_hash != current_hash => lookup(Some(token_hash)).or_else(|| {
+                tracing::warn!(
+                    token_hash,
+                    source,
+                    "turn view persisted reaction identity token hash could not be resolved; falling back to current runtime identity"
+                );
+                lookup(None)
+            })?,
+            _ => lookup(None)?,
+        };
+        Some(Self {
+            label: record.identity_label.clone(),
+            token_hash: record.token_hash.clone(),
+            http,
+        })
     }
 }

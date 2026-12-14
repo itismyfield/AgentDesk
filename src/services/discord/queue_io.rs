@@ -551,10 +551,8 @@ async fn kick_queue_channel_if_context_available(
         }
     };
     #[cfg(any(test, feature = "test-support"))]
-    {
-        queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(reason, kickoff).await
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
+    let kickoff =
+        queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(reason, kickoff);
     kickoff.await
 }
 

@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::{Future, poll_fn};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -87,34 +88,24 @@ fn note_posted(channel: u64, msg_id: u64) {
     *last = (*last).max(msg_id);
 }
 
-type Counts = Mutex<BTreeMap<u64, Arc<AtomicUsize>>>;
+type CountScope = (Option<PathBuf>, u64);
+type Counts = Mutex<BTreeMap<CountScope, Weak<AtomicUsize>>>;
 
-/// POSTs started per channel in this process and not ended yet. A channel's
-/// writers share one count, so a POST that outlives its writer still counts. Tests keep one per thread.
-#[cfg(not(any(test, feature = "test-support")))]
-static IN_FLIGHT: Counts = Mutex::new(BTreeMap::new());
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static IN_FLIGHT: Counts = const { Mutex::new(BTreeMap::new()) };
-}
+static POST_SCOPES: Counts = Mutex::new(BTreeMap::new());
 
-fn with_in_flight<R>(use_counts: impl FnOnce(&mut BTreeMap<u64, Arc<AtomicUsize>>) -> R) -> R {
-    let locked =
-        |counts: &Counts| use_counts(&mut counts.lock().unwrap_or_else(PoisonError::into_inner));
-    #[cfg(not(any(test, feature = "test-support")))]
-    return locked(&IN_FLIGHT);
-    #[cfg(any(test, feature = "test-support"))]
-    IN_FLIGHT.with(locked)
-}
-
-/// The POSTs of `channel` started and not ended in this process; `None` until a writer of the
-/// channel counted them.
-pub fn posts_in_flight(channel: u64) -> Option<usize> {
-    with_in_flight(|counts| {
-        counts
-            .get(&channel)
-            .map(|count| count.load(Ordering::SeqCst))
-    })
+fn shared_post_count(store: &ChannelStore) -> Arc<AtomicUsize> {
+    let scope = (
+        store.restart_notice_root().map(Path::to_path_buf),
+        store.init().channel,
+    );
+    let mut counts = POST_SCOPES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(count) = counts.get(&scope).and_then(Weak::upgrade) {
+        return count;
+    }
+    counts.retain(|_, count| count.strong_count() != 0);
+    let count = Arc::default();
+    counts.insert(scope, Arc::downgrade(&count));
+    count
 }
 
 /// Counts one POST from before its request exists until the request is dropped, ended or aborted.
@@ -247,10 +238,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     ) -> Self {
         let channel = store.init().channel;
         let (stopped, paused) = (None, false);
-        let shared = |counts: &mut BTreeMap<_, Arc<AtomicUsize>>| {
-            Arc::clone(counts.entry(channel).or_default())
-        };
-        let posts = Some(with_in_flight(shared));
+        let posts = Some(shared_post_count(&store));
         let mut writer = Self {
             notice_owners: Default::default(),
             notice_cache: Default::default(),
@@ -362,6 +350,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 
     pub fn channel(&self) -> u64 {
         self.channel
+    }
+
+    pub(super) fn posts_in_flight(&self) -> Option<usize> {
+        self.posts
+            .as_ref()
+            .map(|count| count.load(Ordering::SeqCst))
     }
 
     pub fn is_stopped(&self) -> bool {

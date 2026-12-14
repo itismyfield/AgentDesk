@@ -73,23 +73,52 @@ pub fn spawn_cancel_watchdog(
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
     };
+    Some(CancelWatchdog::new(done, spawn_worker(work)))
+}
+
+fn spawn_worker<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
     #[cfg(any(test, feature = "test-support"))]
-    let real_pid_kill = super::cancel_token_cleanup::executor::real_pid_kill_enabled_for_test();
-    #[cfg(not(any(test, feature = "test-support")))]
-    let handle = std::thread::spawn(work);
-    #[cfg(any(test, feature = "test-support"))]
-    let handle = std::thread::spawn(move || {
-        if real_pid_kill {
-            super::cancel_token_cleanup::executor::with_real_pid_kill(work);
-            return;
+    let work = {
+        use super::cancel_token_cleanup::executor::{
+            real_pid_kill_enabled_for_test, with_real_pid_kill,
+        };
+        let real_pid_kill = real_pid_kill_enabled_for_test();
+        move || {
+            if real_pid_kill {
+                with_real_pid_kill(work)
+            } else {
+                work()
+            }
         }
-        work();
-    });
-    Some(CancelWatchdog::new(done, handle))
+    };
+    std::thread::spawn(work)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn watchdog_inherits_only_the_scoped_pid_opt_in_and_restores_it_on_unwind() {
+        use crate::services::provider::cancel_token_cleanup::executor::{
+            real_pid_kill_enabled_for_test as enabled, with_real_pid_kill,
+        };
+        use crate::test_support::wait::{WAIT_CAP, join_within};
+        assert!(!enabled());
+        assert!(!join_within(spawn_worker(enabled), WAIT_CAP));
+        let child = with_real_pid_kill(|| {
+            assert!(enabled());
+            with_real_pid_kill(|| assert!(enabled()));
+            assert!(enabled());
+            let unwind = std::panic::catch_unwind(|| with_real_pid_kill(|| panic!("restore")));
+            assert!(unwind.is_err());
+            assert!(enabled());
+            assert!(!join_within(std::thread::spawn(enabled), WAIT_CAP));
+            spawn_worker(enabled)
+        });
+        assert!(!enabled());
+        assert!(join_within(child, WAIT_CAP));
+        assert!(!join_within(spawn_worker(enabled), WAIT_CAP));
+    }
+
     #[test]
     fn live_token_never_dispatches_cleanup_without_cancel() {
         with_executor_dispatch_seam(|| {

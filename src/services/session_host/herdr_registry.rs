@@ -3,9 +3,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::PathBuf;
-use std::sync::Arc;
-#[cfg(not(test))]
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use super::herdr::contract::{HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed};
 #[cfg(unix)]
@@ -559,25 +557,32 @@ impl Registered {
 }
 
 static EMPTY: HerdrRegistry = HerdrRegistry::EMPTY;
-#[cfg(not(any(test, feature = "test-support")))]
-static REGISTRY: OnceLock<HerdrRegistry> = OnceLock::new();
+type Build<'a> = dyn Fn(&BootSessionHosts) -> &'a HerdrRegistry + 'a;
 
-/// The registry of the boot section, fixed on first use after boot installed it.
-#[cfg(not(any(test, feature = "test-support")))]
-pub fn registry() -> &'static HerdrRegistry {
-    if let Some(registry) = REGISTRY.get() {
+fn cached_registry<'a>(
+    cell: &'a OnceLock<HerdrRegistry>,
+    supply: impl FnOnce(&Build<'a>) -> Option<&'a HerdrRegistry>,
+) -> &'a HerdrRegistry {
+    if let Some(registry) = cell.get() {
         return registry;
     }
-    crate::config::session_hosts::with_boot(|boot| match boot {
-        Some(boot) => REGISTRY.get_or_init(|| HerdrRegistry::build(boot)),
-        None => &EMPTY,
-    })
+    supply(&move |boot| cell.get_or_init(|| HerdrRegistry::build(boot))).unwrap_or(&EMPTY)
 }
 
-/// Tests see only a registry they installed on their own thread.
-#[cfg(any(test, feature = "test-support"))]
 pub fn registry() -> &'static HerdrRegistry {
-    FORCED.with(|forced| forced.get()).unwrap_or(&EMPTY)
+    static REGISTRY: OnceLock<HerdrRegistry> = OnceLock::new();
+    let supply =
+        |build: &Build<'static>| crate::config::session_hosts::with_boot(|boot| boot.map(build));
+    #[cfg(any(test, feature = "test-support"))]
+    let supply = isolated_supply(supply);
+    cached_registry(&REGISTRY, supply)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn isolated_supply(
+    _boot: impl FnOnce(&Build<'static>) -> Option<&'static HerdrRegistry>,
+) -> impl FnOnce(&Build<'static>) -> Option<&'static HerdrRegistry> {
+    |_| FORCED.with(|forced| forced.get())
 }
 
 #[cfg(any(test, feature = "test-support"))]

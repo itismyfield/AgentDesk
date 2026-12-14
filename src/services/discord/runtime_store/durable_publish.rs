@@ -7,9 +7,30 @@ use std::path::Path;
 
 use super::durable_ancestors::fsync_created_ancestors;
 use super::{AtomicWriteContext, PARENT_DIR_FSYNC_FLUSHES, classify_io_error};
+use publish_outcome::Step;
 
 mod publish_outcome {
-    use super::FlushStatus;
+    use super::{FlushStatus, SyncStage};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Step {
+        CreateTemp,
+        Write,
+        FileSync,
+        ParentOpen,
+        ParentSync,
+        Ancestors,
+    }
+
+    impl Step {
+        pub(super) fn of(stage: SyncStage) -> Self {
+            match stage {
+                SyncStage::ParentOpen => Step::ParentOpen,
+                SyncStage::ParentSync => Step::ParentSync,
+                SyncStage::Ancestors => Step::Ancestors,
+            }
+        }
+    }
 
     /// Step that failed before the rename made the new bytes visible.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +116,39 @@ fn publish_durable_with(
     })
 }
 
+trait Observer {
+    fn before(&self, _step: Step) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn record(&self, _target: &Path, _step: Step, _dir: &Path, _ok: bool) {}
+}
+
+struct Direct;
+
+impl Observer for Direct {}
+
+fn with_observer<T>(_target: &Path, run: impl FnOnce(&dyn Observer) -> T) -> T {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(entry) = flush_probe::selected(_target) {
+        return run(entry.as_ref());
+    }
+    run(&Direct)
+}
+
+fn file_step<T>(
+    target: &Path,
+    tmp: &Path,
+    step: Step,
+    run: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    with_observer(target, |observer| {
+        let result = observer.before(step).and_then(|()| run());
+        observer.record(target, step, tmp, result.is_ok());
+        result
+    })
+}
+
 fn write_and_rename(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
@@ -111,19 +165,11 @@ fn write_and_rename(
     let unique = uuid::Uuid::new_v4().simple();
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = path.with_file_name(format!(".{file_name}.{unique}.tmp"));
-    #[cfg(any(test, feature = "test-support"))]
-    flush_probe::inject(path, flush_probe::Step::CreateTemp, &tmp)
+    let mut file = file_step(path, &tmp, Step::CreateTemp, || fs::File::create(&tmp))
         .map_err(failed(PrePublishStage::CreateTemp, "create_tmp"))?;
-    let mut file =
-        fs::File::create(&tmp).map_err(failed(PrePublishStage::CreateTemp, "create_tmp"))?;
-    #[cfg(any(test, feature = "test-support"))]
-    flush_probe::inject(path, flush_probe::Step::Write, &tmp)
+    file_step(path, &tmp, Step::Write, || write(&mut file))
         .map_err(failed(PrePublishStage::Write, "write_all"))?;
-    write(&mut file).map_err(failed(PrePublishStage::Write, "write_all"))?;
-    #[cfg(any(test, feature = "test-support"))]
-    flush_probe::inject(path, flush_probe::Step::FileSync, &tmp)
-        .map_err(failed(PrePublishStage::FileSync, "sync_all"))?;
-    file.sync_all()
+    file_step(path, &tmp, Step::FileSync, || file.sync_all())
         .map_err(failed(PrePublishStage::FileSync, "sync_all"))?;
     super::log_discord_inflight_atomic_replace(path);
     #[cfg(any(test, feature = "test-support"))]
@@ -169,23 +215,21 @@ pub(super) fn flush_dir(
     open_stage: SyncStage,
     sync_stage: SyncStage,
 ) -> Result<(), (SyncStage, io::Error)> {
-    #[cfg(any(test, feature = "test-support"))]
-    match flush_probe::dir_decision(target, open_stage, dir) {
-        flush_probe::Decision::Proceed => {}
-        flush_probe::Decision::Fail(stage, error) => return Err((stage, error)),
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    let _ = target;
-    let opened = fs::File::open(dir).map_err(|error| (open_stage, error));
-    let synced = opened.and_then(|file| file.sync_all().map_err(|error| (sync_stage, error)));
-    #[cfg(any(test, feature = "test-support"))]
-    flush_probe::record(
-        target,
-        synced.as_ref().err().map_or(sync_stage, |e| e.0),
-        dir,
-        synced.is_ok(),
-    );
-    synced
+    with_observer(target, |observer| {
+        let opened = observer
+            .before(Step::of(open_stage))
+            .and_then(|()| fs::File::open(dir))
+            .map_err(|error| (open_stage, error));
+        let synced = opened.and_then(|file| {
+            observer
+                .before(Step::of(sync_stage))
+                .and_then(|()| file.sync_all())
+                .map_err(|error| (sync_stage, error))
+        });
+        let stage = synced.as_ref().err().map_or(sync_stage, |e| e.0);
+        observer.record(target, Step::of(stage), dir, synced.is_ok());
+        synced
+    })
 }
 
 /// Flushes `path`'s parent and the directories up to `root` before `path` is published, so
@@ -391,27 +435,8 @@ pub mod flush_probe {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Condvar, Mutex};
 
-    use super::SyncStage;
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Step {
-        CreateTemp,
-        Write,
-        FileSync,
-        ParentOpen,
-        ParentSync,
-        Ancestors,
-    }
-
-    impl Step {
-        fn of(stage: SyncStage) -> Self {
-            match stage {
-                SyncStage::ParentOpen => Step::ParentOpen,
-                SyncStage::ParentSync => Step::ParentSync,
-                SyncStage::Ancestors => Step::Ancestors,
-            }
-        }
-    }
+    use super::Observer;
+    pub use super::publish_outcome::Step;
 
     /// One write or flush step, with the target's bytes as they stood when it ran.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -464,38 +489,37 @@ pub mod flush_probe {
         pub block: Option<Arc<Gate>>,
     }
 
-    struct Entry {
+    pub(super) struct Entry {
         scope: PathBuf,
         plan: Plan,
-        events: Vec<Event>,
+        events: Mutex<Vec<Event>>,
     }
 
-    static WATCHED: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+    static WATCHED: Mutex<Vec<Arc<Entry>>> = Mutex::new(Vec::new());
 
     /// Applies `plan` to every target under `scope` until dropped.
-    pub struct Watch(PathBuf);
+    pub struct Watch(Arc<Entry>);
 
     impl Watch {
         pub fn new(scope: &Path, plan: Plan) -> Self {
+            let entry = Arc::new(Entry {
+                scope: scope.to_path_buf(),
+                plan,
+                events: Mutex::new(Vec::new()),
+            });
             WATCHED
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push(Entry {
-                    scope: scope.to_path_buf(),
-                    plan,
-                    events: Vec::new(),
-                });
-            Self(scope.to_path_buf())
+                .push(entry.clone());
+            Self(entry)
         }
 
         pub fn events(&self) -> Vec<Event> {
-            WATCHED
+            self.0
+                .events
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .find(|entry| entry.scope == self.0)
-                .map(|entry| entry.events.clone())
-                .unwrap_or_default()
+                .clone()
         }
 
         /// Successful `step`s for targets under `scope`, as the directories they ran on.
@@ -514,80 +538,48 @@ pub mod flush_probe {
 
     impl Drop for Watch {
         fn drop(&mut self) {
-            let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(index) = watched.iter().position(|entry| entry.scope == self.0) {
-                watched.remove(index);
-            }
+            WATCHED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|entry| !Arc::ptr_eq(entry, &self.0));
         }
     }
 
-    fn plan_for(target: &Path) -> Option<Plan> {
+    pub(super) fn selected(target: &Path) -> Option<Arc<Entry>> {
         WATCHED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .rev()
             .find(|entry| target.starts_with(&entry.scope))
-            .map(|entry| entry.plan.clone())
+            .cloned()
     }
 
-    fn eio() -> std::io::Error {
-        std::io::Error::from_raw_os_error(5)
-    }
-
-    /// Injected failure of a pre-publication step; every attempt is recorded.
-    pub(super) fn inject(target: &Path, step: Step, tmp: &Path) -> std::io::Result<()> {
-        let fail = plan_for(target).is_some_and(|plan| plan.fail.contains(&step));
-        push(target, step, tmp, !fail);
-        if fail { Err(eio()) } else { Ok(()) }
-    }
-
-    pub(super) enum Decision {
-        Proceed,
-        Fail(SyncStage, std::io::Error),
-    }
-
-    pub(super) fn dir_decision(target: &Path, open_stage: SyncStage, dir: &Path) -> Decision {
-        let Some(plan) = plan_for(target) else {
-            return Decision::Proceed;
-        };
-        if open_stage == SyncStage::ParentOpen
-            && let Some(gate) = &plan.block
-        {
-            gate.pass();
-        }
-        let sync_stage = match open_stage {
-            SyncStage::ParentOpen => SyncStage::ParentSync,
-            other => other,
-        };
-        for stage in [open_stage, sync_stage] {
-            if plan.fail.contains(&Step::of(stage)) {
-                record(target, stage, dir, false);
-                return Decision::Fail(stage, eio());
+    impl Observer for Entry {
+        fn before(&self, step: Step) -> std::io::Result<()> {
+            if step == Step::ParentOpen
+                && let Some(gate) = &self.plan.block
+            {
+                gate.pass();
             }
+            if self.plan.fail.contains(&step) {
+                return Err(std::io::Error::from_raw_os_error(5));
+            }
+            Ok(())
         }
-        Decision::Proceed
-    }
 
-    pub(super) fn record(target: &Path, stage: SyncStage, dir: &Path, ok: bool) {
-        push(target, Step::of(stage), dir, ok);
-    }
-
-    fn push(target: &Path, step: Step, dir: &Path, ok: bool) {
-        let target_bytes = std::fs::read_to_string(target).ok();
-        let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = watched
-            .iter_mut()
-            .rev()
-            .find(|entry| target.starts_with(&entry.scope))
-        {
-            entry.events.push(Event {
+        fn record(&self, target: &Path, step: Step, dir: &Path, ok: bool) {
+            let event = Event {
                 target: target.to_path_buf(),
                 step,
                 dir: dir.to_path_buf(),
                 ok,
-                target_bytes,
-            });
+                target_bytes: std::fs::read_to_string(target).ok(),
+            };
+            self.events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(event);
         }
     }
 }

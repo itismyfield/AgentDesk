@@ -37,16 +37,69 @@ async fn a_piece_is_prepared_under_ownership_then_posted_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn post_count_is_shared_across_threads_until_request_finishes() {
+    use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
+
+    let harness = Harness::new();
+    let other = Harness::new();
+    assert_eq!(harness.channel_id, other.channel_id);
+    let other_writer = other.writer();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    assert_eq!(writer.posts_in_flight(), Some(0));
+    assert_eq!(other_writer.posts_in_flight(), Some(0));
+    harness.port.lazy.store(true, Ordering::SeqCst);
+    let (release, hold) = tokio::sync::oneshot::channel();
+    *harness.port.hold.lock().unwrap() = Some(hold);
+    let item = piece("shared", "held");
+    let (observed, started) = std::sync::mpsc::channel();
+    let (finished, done) = std::sync::mpsc::channel();
+    let observer = {
+        let mut sending = std::pin::pin!(writer.deliver(&item));
+        assert!(futures::poll!(&mut sending).is_pending());
+        assert_eq!(*harness.port.started.lock().unwrap(), ["http"]);
+        let replacement = harness.writer();
+        let observer = std::thread::spawn(move || {
+            let counts = || {
+                (
+                    replacement.posts_in_flight(),
+                    other_writer.posts_in_flight(),
+                )
+            };
+            observed.send(counts()).unwrap();
+            recv_within(&done, WAIT_CAP);
+            counts()
+        });
+        assert_eq!(recv_within(&started, WAIT_CAP), (Some(1), Some(0)));
+        release.send(()).unwrap();
+        assert_eq!(sending.await, Step::Done);
+        observer
+    };
+    finished.send(()).unwrap();
+    assert_eq!(join_within(observer, WAIT_CAP), (Some(0), Some(0)));
+    assert_eq!(harness.port.posts(), ["held"]);
+    assert_eq!(*harness.port.prepared_before_post.lock().unwrap(), [true]);
+    assert_eq!(
+        writer.store().ledger().piece(0).unwrap().outcome,
+        Some(PieceOutcome::Posted(1000))
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn settlement_ignores_empty_bot_messages_when_matching_payload() {
     use crate::test_support::wait::await_within;
 
     const PAYLOAD: &str = "-# 아래에 응답이 이어집니다.";
     let port = FakePort::default();
+    let seconds = std::time::Duration::from_secs;
+    assert_eq!(port.settlement_look_delays(), (seconds(10), seconds(30)));
     let cap = confirm::LAST_LOOK + confirm::READ_TIMEOUT;
     let settle = || await_within(confirm::settle(&port, CHANNEL, 0, PAYLOAD, false, &[]), cap);
 
     port.say(BOT, "");
+    let start = tokio::time::Instant::now();
     assert_eq!(settle().await, Verdict::NotFound);
+    assert_eq!(start.elapsed(), seconds(30));
     let fallback = port.say(BOT, "different text");
     assert!(matches!(settle().await, Verdict::Unresolved(_)));
     let is_attributed_fallback = |message: &SeenMessage| message.id == fallback.id;
@@ -61,7 +114,9 @@ async fn settlement_ignores_empty_bot_messages_when_matching_payload() {
     );
     assert_eq!(await_within(filtered, cap).await, Verdict::NotFound);
     let posted = port.say(BOT, PAYLOAD);
+    let start = tokio::time::Instant::now();
     assert_eq!(settle().await, Verdict::Posted(posted.id));
+    assert_eq!(start.elapsed(), seconds(10));
 }
 
 /// Answers every history read with a full page of chatter just inside the read timeout.

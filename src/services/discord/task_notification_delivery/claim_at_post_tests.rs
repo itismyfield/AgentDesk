@@ -65,6 +65,39 @@ pub(super) async fn owned(channel: u64) -> ResponseDeliveryClaim {
     claim
 }
 
+#[tokio::test]
+async fn response_claim_requires_authority_before_creating_a_lease() {
+    use super::super::store::{MemoryStore, Sources, claim_response_delivery};
+
+    let channel = 9_106_325_426;
+    let session = format!("AgentDesk-claude-c1a-post-{channel}");
+    let scope = super::super::TaskCardScope::new(channel, "claude", &session, "c1a-post-event");
+    let key = super::super::durable_response_turn_key(
+        channel, "claude", &session, 0, "", None, 4_300, BODY,
+    );
+    let claim = |memory| {
+        claim_response_delivery(
+            Sources { pool: None, memory },
+            &scope,
+            &key,
+            None,
+            None,
+            None,
+            None,
+            channel + 1,
+            ResponseDeliveryOwner::Sink,
+        )
+    };
+    assert_eq!(
+        claim(None).await.unwrap_err(),
+        "task card PostgreSQL authority is unavailable without a database pool"
+    );
+    assert!(matches!(
+        claim(Some(MemoryStore)).await.unwrap(),
+        ResponseDeliveryClaimOutcome::Owned(_)
+    ));
+}
+
 /// Journals the response's only chunk as a send attempt would, with `hash` as its content.
 async fn prepared(claim: &ResponseDeliveryClaim, hash: &str) -> PreparedResponseChunk {
     let nonce = response_chunk_nonce_for_generation(

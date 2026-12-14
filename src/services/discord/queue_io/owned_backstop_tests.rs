@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::services::discord::queue_io::backstop::hook_tests::{
-    OwnerAnsweredHook, set_owner_answered_hook,
+    OwnerAnsweredHook, request_unobserved, set_owner_answered_hook,
 };
 use crate::services::discord::queue_io::backstop::{
     DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY, arm_event_backstop_after_no_start_if_queue_nonempty,
@@ -283,12 +283,21 @@ async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once
 /// Finishing the first kick cannot acknowledge a request that arrived during that kick.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_coalesced_request_is_acknowledged_only_after_its_own_evaluation() {
+    joined_requests(ChannelId::new(7_676_206), false).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn an_unobserved_request_joins_the_next_evaluation_without_an_ack() {
+    joined_requests(ChannelId::new(7_676_207), true).await;
+}
+
+async fn joined_requests(channel: ChannelId, unobserved: bool) {
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel = ChannelId::new(7_676_206);
     let provider = ProviderKind::Claude;
-    let waiting =
-        crate::services::turn_orchestrator::ChannelMailboxRegistry::queued_for_test(76_762_060);
+    let waiting = crate::services::turn_orchestrator::ChannelMailboxRegistry::queued_for_test(
+        channel.get() * 10,
+    );
     let context =
         crate::services::discord::queue_dispatch::persistence_context(&shared, &provider, channel);
     shared
@@ -333,6 +342,10 @@ async fn a_coalesced_request_is_acknowledged_only_after_its_own_evaluation() {
         Some(())
     );
     assert_eq!(completion.pending_requests(), 1);
+    if unobserved {
+        request_unobserved(&shared, channel);
+        assert_eq!(completion.pending_requests(), 1);
+    }
     schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, "coalesced");
     assert_eq!(completion.pending_requests(), 2);
     first.send(()).unwrap();
@@ -352,4 +365,7 @@ async fn a_coalesced_request_is_acknowledged_only_after_its_own_evaluation() {
         .processed(0, std::time::Duration::from_secs(55))
         .await;
     assert_eq!(completion.pending_requests(), 0);
+    assert_eq!(completion.started_requests(), 2);
+    assert_eq!(cancel_backstop_test_support::owner_wakes(channel), 0);
+    assert!(entries.try_recv().is_err());
 }
