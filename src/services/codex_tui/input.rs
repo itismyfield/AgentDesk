@@ -114,6 +114,8 @@ mod herdr_cancel;
 pub use herdr_cancel::herdr_turn_in_progress;
 mod inline_banner;
 pub(crate) use composer_content::active_composer_visible_prompt_draft_in_pane;
+#[cfg(unix)]
+pub(crate) use composer_content::pane_has_codex_active_turn_in_pane;
 pub use composer_content::{
     ComposerContent, active_composer_content_in_pane, submission_busy_in_pane,
     submission_draft_in_pane, submission_modal_in_pane,
