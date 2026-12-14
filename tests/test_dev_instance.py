@@ -125,7 +125,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         config, org = read_json(root / "config/agentdesk.yaml"), read_json(root / "config/org.yaml")
         channel = config["agents"][0]["channels"]["antigravity"]
         self.assertEqual((list(config["discord"]["bots"]), channel.get("runtime"), channel["model"]),
-                         (["antigravity"], None, "gemini-3.8-flash-low"))
+                         (["antigravity"], None, "gemini-4-hydrogen-low"))
         self.assertNotIn("runtime", config["providers"]["antigravity"])
         self.assertEqual(org["provider_auth_profiles"],
                          {"test-antigravity": {"provider": "antigravity", "home": login["login_home"], "env": {}}})

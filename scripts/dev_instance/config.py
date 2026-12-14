@@ -135,7 +135,7 @@ class BlockedAgyLogin(InstanceError):
 
 
 AGY_CLI_CANDIDATES = ('/opt/homebrew/bin/agy', '/usr/local/bin/agy')
-AGY_MODEL = 'gemini-3.8-flash-low'
+AGY_MODEL = 'gemini-4-hydrogen-low'
 CHANNEL_MODELS = {
     'claude': {'model': 'haiku', 'reasoning_effort': 'low'},
     'codex': {'model': 'gpt-6-luna', 'reasoning_effort': 'low'},
