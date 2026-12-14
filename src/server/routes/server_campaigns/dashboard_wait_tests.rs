@@ -95,40 +95,34 @@ async fn dashboard_v3_gate_projection_is_bound_to_the_view_sequence_pg() {
         }
     });
     let approve_path = "/server-campaigns/campaign/commands";
-    for (field, invalid) in [
-        ("decision_ref", " "),
-        ("response_ref", "http://forum.example/r/2"),
+    for (key, field, invalid) in [
+        ("decision_ref", "decision_ref", Some(" ")),
+        (
+            "response_ref",
+            "response_ref",
+            Some("http://forum.example/r/2"),
+        ),
+        ("missing-time", "response_at", None),
     ] {
         let mut rejected = approval.clone();
-        rejected["evidence"][field] = json!(invalid);
+        if let Some(invalid) = invalid {
+            rejected["evidence"][field] = json!(invalid);
+        } else {
+            rejected["evidence"].as_object_mut().unwrap().remove(field);
+        }
         assert_eq!(
             request(
                 &h.app,
                 "POST",
                 approve_path,
-                Some(command_body(field, rejected))
+                Some(command_body(key, rejected))
             )
             .await
             .0,
-            StatusCode::BAD_REQUEST
+            StatusCode::BAD_REQUEST,
+            "{key}"
         );
     }
-    let mut missing_time = approval.clone();
-    missing_time["evidence"]
-        .as_object_mut()
-        .unwrap()
-        .remove("response_at");
-    assert_eq!(
-        request(
-            &h.app,
-            "POST",
-            approve_path,
-            Some(command_body("missing-time", missing_time))
-        )
-        .await
-        .0,
-        StatusCode::BAD_REQUEST
-    );
     approval["evidence"]["response_at"] = json!(reopened_at);
     assert_eq!(
         request(
@@ -151,7 +145,7 @@ async fn dashboard_v3_gate_projection_is_bound_to_the_view_sequence_pg() {
 }
 
 mod human_waits {
-    use std::{net::SocketAddr, sync::Arc};
+    use std::net::SocketAddr;
 
     use axum::{
         Router,
@@ -165,18 +159,15 @@ mod human_waits {
     use sqlx::PgPool;
     use tower::ServiceExt;
 
+    use super::super::{Harness, test_state};
     use crate::{
-        db::dispatch_test_db::DispatchPostgresTestDb,
         db::server_campaigns as store,
         domain::campaign::{
             decision_item::{ApprovalBinding, ForumApproval},
             model::{CampaignControl, Command, CommandEnvelope},
             workflow_options::ApprovalGate,
         },
-        server::routes::{
-            AppState,
-            domains::admin::{self, human_waits::project_page},
-        },
+        server::routes::domains::admin::{self, human_waits::project_page},
         services::campaign_execution::{
             commands,
             control::{self, test_support as domain},
@@ -187,18 +178,7 @@ mod human_waits {
     const TOKEN: &str = "human-waits-test-token";
 
     fn app(pool: Option<PgPool>) -> (Router, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = crate::config::Config::default();
-        config.data.dir = dir.path().join("data");
-        config.server.auth_token = Some(TOKEN.into());
-        let state = AppState {
-            config: Arc::new(config),
-            pg_pool: pool,
-            broadcast_tx: crate::eventbus::new_broadcast(),
-            batch_buffer: Default::default(),
-            health_registry: None,
-            cluster_instance_id: None,
-        };
+        let (state, dir) = test_state(pool, TOKEN);
         let admin = admin::router(state.clone()).with_state(state);
         (Router::new().nest("/api", admin), dir)
     }
@@ -230,31 +210,8 @@ mod human_waits {
         body["waits"].as_array().unwrap().clone()
     }
 
-    struct Harness {
-        fixture: DispatchPostgresTestDb,
-        pool: PgPool,
-        app: Router,
-        _dir: tempfile::TempDir,
-    }
-
-    impl Harness {
-        async fn new() -> Self {
-            let fixture =
-                DispatchPostgresTestDb::create("human_waits", "human waits HTTP tests").await;
-            let pool = fixture.connect_and_migrate_with_max_connections(4).await;
-            let (app, dir) = app(Some(pool.clone()));
-            Self {
-                fixture,
-                pool,
-                app,
-                _dir: dir,
-            }
-        }
-
-        async fn close(self) {
-            self.pool.close().await;
-            self.fixture.drop().await;
-        }
+    async fn harness() -> Harness {
+        Harness::with_app("human_waits", "human waits HTTP tests", app).await
     }
 
     async fn seed(pool: &PgPool, id: &str, control: CampaignControl) {
@@ -333,7 +290,7 @@ mod human_waits {
 
     #[tokio::test]
     async fn human_waits_reads_beyond_first_campaign_page_pg() {
-        let h = Harness::new().await;
+        let h = harness().await;
         for n in 1..=201 {
             let control = match n {
                 9 | 201 => CampaignControl::Running,
@@ -357,7 +314,7 @@ mod human_waits {
 
     #[tokio::test]
     async fn human_waits_matches_current_gate_and_snapshot_sequence_pg() {
-        let h = Harness::new().await;
+        let h = harness().await;
         seed(&h.pool, "7438", CampaignControl::Running).await;
         let first = waits(&h.app).await;
         assert_eq!(first.len(), 1);
@@ -419,7 +376,7 @@ mod human_waits {
 
     #[tokio::test]
     async fn human_waits_reports_empty_and_query_failure_pg() {
-        let h = Harness::new().await;
+        let h = harness().await;
         assert!(waits(&h.app).await.is_empty());
         seed(&h.pool, "7438", CampaignControl::Prepared).await;
         sqlx::query(

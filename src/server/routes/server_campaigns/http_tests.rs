@@ -12,10 +12,20 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 fn app(pool: Option<sqlx::PgPool>) -> (axum::Router, tempfile::TempDir) {
+    let (state, dir) = test_state(pool, "server-campaign-test-token");
+    (
+        super::super::domains::admin::router(state.clone())
+            .merge(super::super::domains::ops::router(state.clone()))
+            .with_state(state),
+        dir,
+    )
+}
+
+fn test_state(pool: Option<sqlx::PgPool>, token: &str) -> (AppState, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = crate::config::Config::default();
     config.data.dir = dir.path().join("data");
-    config.server.auth_token = Some("server-campaign-test-token".into());
+    config.server.auth_token = Some(token.into());
     let state = AppState {
         config: Arc::new(config),
         pg_pool: pool,
@@ -24,12 +34,7 @@ fn app(pool: Option<sqlx::PgPool>) -> (axum::Router, tempfile::TempDir) {
         health_registry: None,
         cluster_instance_id: None,
     };
-    (
-        super::super::domains::admin::router(state.clone())
-            .merge(super::super::domains::ops::router(state.clone()))
-            .with_state(state),
-        dir,
-    )
+    (state, dir)
 }
 
 async fn raw(
@@ -117,9 +122,15 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Self {
-        let fixture =
-            DispatchPostgresTestDb::create("server_campaign_http", "server campaign HTTP tests")
-                .await;
+        Self::with_app("server_campaign_http", "server campaign HTTP tests", app).await
+    }
+
+    async fn with_app(
+        prefix: &str,
+        description: &str,
+        app: fn(Option<sqlx::PgPool>) -> (axum::Router, tempfile::TempDir),
+    ) -> Self {
+        let fixture = DispatchPostgresTestDb::create(prefix, description).await;
         let pool = fixture.connect_and_migrate_with_max_connections(4).await;
         let (app, dir) = app(Some(pool.clone()));
         Self {
@@ -142,6 +153,15 @@ impl Harness {
     async fn close(self) {
         self.pool.close().await;
         self.fixture.drop().await;
+    }
+
+    async fn create(&self) {
+        assert_eq!(
+            request(&self.app, "POST", "/server-campaigns", Some(create_body()))
+                .await
+                .0,
+            StatusCode::CREATED
+        );
     }
 
     // Only this isolated fixture supplies execution state until run creation is available.
@@ -209,12 +229,7 @@ async fn authenticated_admin_registration_and_missing_pool_have_json_errors() {
 async fn read_envelope_matches_f8_fixture_and_definition_view_share_identity_pg() {
     let h = Harness::new().await;
     let before = Utc::now();
-    assert_eq!(
-        request(&h.app, "POST", "/server-campaigns", Some(create_body()))
-            .await
-            .0,
-        StatusCode::CREATED
-    );
+    h.create().await;
     let (status, mut detail) = request(&h.app, "GET", "/server-campaigns/campaign", None).await;
     assert_eq!(status, StatusCode::OK);
     let (status, mut list) =
@@ -465,12 +480,7 @@ async fn create_edit_command_receipts_replay_exact_status_body_after_new_pool_pg
 #[tokio::test]
 async fn internal_commands_and_unknown_nested_execution_fields_are_400_without_mutation_pg() {
     let h = Harness::new().await;
-    assert_eq!(
-        request(&h.app, "POST", "/server-campaigns", Some(create_body()))
-            .await
-            .0,
-        StatusCode::CREATED
-    );
+    h.create().await;
     let state = domain::with_action(ActionState::Planned, false);
     let binding = domain::binding(&state);
     let internal = [
@@ -556,63 +566,42 @@ async fn internal_commands_and_unknown_nested_execution_fields_are_400_without_m
         "PASS",
         "unknown",
     ] {
-        let mut body = create_body();
-        body[field] = json!(true);
-        bodies.push(body);
-        let mut body = create_body();
-        body["definition"][field] = json!(true);
-        bodies.push(body);
-        let mut body = create_body();
-        body["definition"]["nodes"][0][field] = json!(true);
-        bodies.push(body);
-        let mut body = create_body();
-        body["definition"]["nodes"][0]["acceptance"][0][field] = json!(true);
-        bodies.push(body);
-        let mut body = command_body(
+        for pointer in [
+            "",
+            "/definition",
+            "/definition/nodes/0",
+            "/definition/nodes/0/acceptance/0",
+        ] {
+            let mut body = create_body();
+            body.pointer_mut(pointer).unwrap()[field] = json!(true);
+            bodies.push(body);
+        }
+        let start = command_body(
             "forged",
             json!({"command":"start","expected_definition_revision":1}),
         );
-        body["command"][field] = json!(true);
-        assert_eq!(
-            request(
-                &h.app,
+        for (method, path, mut body, pointer) in [
+            (
                 "POST",
                 "/server-campaigns/campaign/commands",
-                Some(body)
-            )
-            .await
-            .0,
-            StatusCode::BAD_REQUEST
-        );
-        let mut body = edit_body("forged", 1, "Unsafe");
-        body[field] = json!(true);
-        assert_eq!(
-            request(
-                &h.app,
+                start.clone(),
+                "/command",
+            ),
+            (
                 "PUT",
                 "/server-campaigns/campaign/definition",
-                Some(body)
-            )
-            .await
-            .0,
-            StatusCode::BAD_REQUEST
-        );
-        let mut body = command_body(
-            "forged",
-            json!({"command":"start","expected_definition_revision":1}),
-        );
-        body[field] = json!(true);
-        assert_eq!(
-            request(
-                &h.app,
-                "POST",
-                "/server-campaigns/campaign/commands",
-                Some(body)
-            )
-            .await
-            .0,
-            StatusCode::BAD_REQUEST
-        );
+                edit_body("forged", 1, "Unsafe"),
+                "",
+            ),
+            ("POST", "/server-campaigns/campaign/commands", start, ""),
+        ] {
+            body.pointer_mut(pointer).unwrap()[field] = json!(true);
+            assert_eq!(
+                request(&h.app, method, path, Some(body)).await.0,
+                StatusCode::BAD_REQUEST,
+                "{method} {path} {pointer} {field}"
+            );
+        }
     }
     for body in bodies {
         assert_eq!(
@@ -637,39 +626,26 @@ async fn internal_commands_and_unknown_nested_execution_fields_are_400_without_m
 #[tokio::test]
 async fn request_ids_keys_revision_bounds_and_change_reason_are_closed_pg() {
     let h = Harness::new().await;
-    let mut invalid_id = create_body();
-    invalid_id["id"] = json!("bad id");
-    assert_eq!(
-        request(&h.app, "POST", "/server-campaigns", Some(invalid_id))
-            .await
-            .0,
-        StatusCode::BAD_REQUEST
-    );
-    let mut empty_key = create_body();
-    empty_key["idempotency_key"] = json!(" ");
-    assert_eq!(
-        request(&h.app, "POST", "/server-campaigns", Some(empty_key))
-            .await
-            .0,
-        StatusCode::BAD_REQUEST
-    );
-    let mut missing_key = create_body();
-    missing_key
-        .as_object_mut()
-        .unwrap()
-        .remove("idempotency_key");
-    assert_eq!(
-        request(&h.app, "POST", "/server-campaigns", Some(missing_key))
-            .await
-            .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        request(&h.app, "POST", "/server-campaigns", Some(create_body()))
-            .await
-            .0,
-        StatusCode::CREATED
-    );
+    for (field, value) in [
+        ("id", Some(json!("bad id"))),
+        ("idempotency_key", Some(json!(" "))),
+        ("idempotency_key", None),
+    ] {
+        let mut body = create_body();
+        if let Some(value) = value {
+            body[field] = value;
+        } else {
+            body.as_object_mut().unwrap().remove(field);
+        }
+        assert_eq!(
+            request(&h.app, "POST", "/server-campaigns", Some(body))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "{field}"
+        );
+    }
+    h.create().await;
     for revision in [0, u64::MAX] {
         assert_eq!(
             request(
@@ -728,12 +704,7 @@ async fn request_ids_keys_revision_bounds_and_change_reason_are_closed_pg() {
 #[tokio::test]
 async fn strict_pagination_paths_missing_targets_and_empty_event_pages_pg() {
     let h = Harness::new().await;
-    assert_eq!(
-        request(&h.app, "POST", "/server-campaigns", Some(create_body()))
-            .await
-            .0,
-        StatusCode::CREATED
-    );
+    h.create().await;
     for path in [
         "/server-campaigns?limit=0",
         "/server-campaigns?limit=101",

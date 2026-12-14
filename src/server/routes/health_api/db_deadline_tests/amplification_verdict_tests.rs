@@ -647,24 +647,23 @@ fn metric(
     latencies: impl Fn(&RunSummary) -> Vec<Option<u64>>,
     valid: bool,
 ) -> MetricComparison {
-    let p99 = |run: &RunSummary| percentile(&latencies(run), 990);
-    let incomplete = |runs: &[RunSummary]| {
-        runs.iter()
+    let summarize = |runs: &[RunSummary]| {
+        let mut pooled = Vec::new();
+        let mut incomplete = 0;
+        let p99: Vec<_> = runs
+            .iter()
             .map(|run| {
-                latencies(run)
-                    .iter()
-                    .filter(|value| value.is_none())
-                    .count()
+                let series = latencies(run);
+                incomplete += series.iter().filter(|value| value.is_none()).count();
+                let p99 = percentile(&series, 990);
+                pooled.extend(series);
+                p99
             })
-            .sum::<usize>()
+            .collect();
+        (p99, incomplete, percentile(&pooled, 990))
     };
-    let pooled_p99 = |runs: &[RunSummary]| {
-        let all: Vec<Option<u64>> = runs.iter().flat_map(&latencies).collect();
-        percentile(&all, 990)
-    };
-    let base_runs: Vec<Stat> = base.iter().map(p99).collect();
-    let candidate_runs: Vec<Stat> = candidate.iter().map(p99).collect();
-    let (base_incomplete, candidate_incomplete) = (incomplete(base), incomplete(candidate));
+    let (base_runs, base_incomplete, base_pooled) = summarize(base);
+    let (candidate_runs, candidate_incomplete, candidate_pooled) = summarize(candidate);
     let verdict = if valid {
         metric_verdict(
             &base_runs,
@@ -677,8 +676,8 @@ fn metric(
     };
     MetricComparison {
         verdict,
-        base_pooled: pooled_p99(base),
-        candidate_pooled: pooled_p99(candidate),
+        base_pooled,
+        candidate_pooled,
         base_runs,
         candidate_runs,
         base_incomplete,

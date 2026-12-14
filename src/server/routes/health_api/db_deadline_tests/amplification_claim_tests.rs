@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::amplification_profile_tests::read_response;
 use super::amplification_verdict_tests::{
     BlockingRead, CLAIM_RPS_KEY, CONFIG_BYTES_KEY, CONFIG_SHA_KEY, ClaimAttempt, ClaimOutcome,
     Plan, WATCHERS_KEY,
@@ -24,7 +24,6 @@ const CLAIM_TTL_SECS: u64 = 1;
 const CLAIM_OWNER: &str = "amp-claim-node";
 /// The semaphore the copied config adds: a claim that did not parse the file skips every row.
 const SEMAPHORE: &str = "amp_claim";
-const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Blocking threads started beyond one per watcher, for claims and reads that meet them.
 const SPARE_BLOCKING_THREADS: usize = 16;
 
@@ -166,20 +165,7 @@ async fn claim(addr: SocketAddr, origin: Instant, mut attempt: ClaimAttempt) -> 
         body.len()
     );
     attempt.sent = Some(micros_since(origin));
-    let read = tokio::time::timeout(CLIENT_TIMEOUT, async {
-        let mut stream = tokio::net::TcpStream::connect(addr).await?;
-        stream.write_all(request.as_bytes()).await?;
-        let (mut raw, mut last, mut chunk) = (Vec::new(), None, [0u8; 8192]);
-        loop {
-            let read = stream.read(&mut chunk).await?;
-            if read == 0 {
-                return Ok::<_, std::io::Error>((raw, last));
-            }
-            raw.extend_from_slice(&chunk[..read]);
-            last = Some(micros_since(origin));
-        }
-    })
-    .await;
+    let read = read_response(addr, origin, &request).await;
     attempt.outcome = match read {
         Err(_) => ClaimOutcome::Timeout,
         Ok(Err(error)) => ClaimOutcome::Failed(format!("{:?}", error.kind())),

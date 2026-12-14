@@ -19,117 +19,102 @@ fn transition(id: &str, from: &str, to: &str, priority: u32) -> Value {
         "condition":{"field":"state.outcome","op":"eq","value":"succeeded"}})
 }
 
-async fn diagnostic(pipeline: Value, code: &str, path: &str, state: Value, transition: Value) {
-    let (app, _dir) = app(None);
-    let (status, body) = request(&app, "POST", VALIDATE, Some(json!({"pipeline":pipeline}))).await;
+type Diagnostic = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+);
+
+async fn validate(app: &axum::Router, pipeline: &Value, expected: &[Diagnostic]) {
+    let (status, body) = request(app, "POST", VALIDATE, Some(json!({"pipeline":pipeline}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let expected = json!({"code":code,"path":path,"state_id":state,"transition_id":transition});
-    assert!(
-        body["errors"].as_array().unwrap().contains(&expected),
-        "{body}"
-    );
+    if expected.is_empty() {
+        assert_eq!(body, json!({"errors":[],"warnings":[]}));
+    }
+    let errors = body["errors"].as_array().unwrap();
+    for &(code, path, state, transition) in expected {
+        let error = json!({"code":code,"path":path,"state_id":state,"transition_id":transition});
+        assert!(errors.contains(&error), "missing {error}: {body}");
+    }
 }
 
 #[tokio::test]
-async fn pipeline_v1_has_one_existing_start() {
+async fn pipeline_validation_covers_graph_and_condition_diagnostics() {
+    let (app, _dir) = app(None);
+    let check =
+        async |pipeline: &Value, expected: &[Diagnostic]| validate(&app, pipeline, expected).await;
+    let start = "requirements";
+    let finish = Some("finish");
+
     let mut pipeline = graph();
     pipeline.as_object_mut().unwrap().remove("start");
-    diagnostic(pipeline, "START_MISSING", "/start", json!(""), Value::Null).await;
-    let mut pipeline = graph();
+    check(&pipeline, &[("START_MISSING", "/start", "", None)]).await;
     pipeline["start"] = json!("missing");
-    diagnostic(
-        pipeline,
-        "START_NOT_FOUND",
-        "/start",
-        json!("missing"),
-        Value::Null,
-    )
-    .await;
+    check(&pipeline, &[("START_NOT_FOUND", "/start", "missing", None)]).await;
     let mut pipeline = graph();
     pipeline["states"][1]["id"] = json!("requirements");
-    diagnostic(
-        pipeline,
-        "INVALID_STATE_ID",
-        "/states/1/id",
-        json!("requirements"),
-        Value::Null,
+    check(
+        &pipeline,
+        &[("INVALID_STATE_ID", "/states/1/id", start, None)],
     )
     .await;
-}
 
-#[tokio::test]
-async fn pipeline_v2_rejects_unreachable_states() {
     let mut pipeline = graph();
     pipeline["states"]
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"isolated","kind":"end_failure"}));
-    diagnostic(
-        pipeline.clone(),
-        "STATE_UNREACHABLE",
-        "/states/2",
-        json!("isolated"),
-        Value::Null,
+    check(
+        &pipeline,
+        &[("STATE_UNREACHABLE", "/states/2", "isolated", None)],
     )
     .await;
-
     pipeline["transitions"][0]["retry"] =
         json!({"budget_id":"repairs","max":1,"then_to":"isolated"});
-    let (app, _dir) = app(None);
-    assert_eq!(
-        request(&app, "POST", VALIDATE, Some(json!({"pipeline":pipeline}))).await,
-        (StatusCode::OK, json!({"errors":[],"warnings":[]}))
-    );
-}
+    check(&pipeline, &[]).await;
 
-#[tokio::test]
-async fn pipeline_v3_names_bad_targets_and_references() {
     let mut pipeline = graph();
     pipeline["transitions"][0]["to"] = json!("missing");
-    diagnostic(
-        pipeline.clone(),
-        "TRANSITION_TARGET_MISSING",
-        "/transitions/0/to",
-        json!("missing"),
-        json!("finish"),
+    check(
+        &pipeline,
+        &[(
+            "TRANSITION_TARGET_MISSING",
+            "/transitions/0/to",
+            "missing",
+            finish,
+        )],
     )
     .await;
     pipeline["transitions"][0]["retry"] =
         json!({"budget_id":"repairs","max":1,"then_to":"nowhere"});
-    diagnostic(
-        pipeline,
-        "RETRY_TARGET_MISSING",
-        "/transitions/0/retry/then_to",
-        json!("nowhere"),
-        json!("finish"),
+    check(
+        &pipeline,
+        &[(
+            "RETRY_TARGET_MISSING",
+            "/transitions/0/retry/then_to",
+            "nowhere",
+            finish,
+        )],
     )
     .await;
-}
 
-#[tokio::test]
-async fn pipeline_v4_requires_exits_and_keeps_ends_terminal() {
     let mut pipeline = graph();
     pipeline["transitions"] = json!([transition("back", "complete", "requirements", 20)]);
-    diagnostic(
-        pipeline.clone(),
-        "STATE_NO_EXIT",
-        "/states/0",
-        json!("requirements"),
-        Value::Null,
+    check(
+        &pipeline,
+        &[
+            ("STATE_NO_EXIT", "/states/0", start, None),
+            (
+                "TERMINAL_HAS_EXIT",
+                "/transitions/0/from",
+                "complete",
+                Some("back"),
+            ),
+        ],
     )
     .await;
-    diagnostic(
-        pipeline,
-        "TERMINAL_HAS_EXIT",
-        "/transitions/0/from",
-        json!("complete"),
-        json!("back"),
-    )
-    .await;
-}
 
-#[tokio::test]
-async fn pipeline_v5_rejects_unbounded_cycles_beside_bounded_retries() {
     let mut pipeline = graph();
     let mut bounded = transition("retry", "requirements", "requirements", 10);
     bounded["retry"] = json!({"budget_id":"repairs","max":3,"then_to":"complete"});
@@ -137,80 +122,64 @@ async fn pipeline_v5_rejects_unbounded_cycles_beside_bounded_retries() {
         .as_array_mut()
         .unwrap()
         .push(bounded);
-    let (app, _dir) = app(None);
-    assert_eq!(
-        request(&app, "POST", VALIDATE, Some(json!({"pipeline":pipeline}))).await,
-        (StatusCode::OK, json!({"errors":[],"warnings":[]}))
-    );
+    check(&pipeline, &[]).await;
     pipeline["transitions"]
         .as_array_mut()
         .unwrap()
         .push(transition("free", "requirements", "requirements", 11));
-    diagnostic(
-        pipeline.clone(),
-        "UNBOUNDED_CYCLE",
-        "/transitions/2/to",
-        json!("requirements"),
-        json!("free"),
+    check(
+        &pipeline,
+        &[("UNBOUNDED_CYCLE", "/transitions/2/to", start, Some("free"))],
     )
     .await;
     pipeline["transitions"].as_array_mut().unwrap().pop();
     pipeline["transitions"][1]["retry"]["then_to"] = json!("requirements");
-    diagnostic(
-        pipeline,
-        "UNBOUNDED_CYCLE",
-        "/transitions/1/retry/then_to",
-        json!("requirements"),
-        json!("retry"),
+    check(
+        &pipeline,
+        &[(
+            "UNBOUNDED_CYCLE",
+            "/transitions/1/retry/then_to",
+            start,
+            Some("retry"),
+        )],
     )
     .await;
-}
 
-#[tokio::test]
-async fn pipeline_v6_requires_reachable_success_and_a_way_out() {
     let mut pipeline = graph();
     pipeline["states"][1]["kind"] = json!("end_failure");
-    diagnostic(
-        pipeline.clone(),
-        "SUCCESS_UNREACHABLE",
-        "/start",
-        json!("requirements"),
-        Value::Null,
-    )
-    .await;
+    check(&pipeline, &[("SUCCESS_UNREACHABLE", "/start", start, None)]).await;
     pipeline["transitions"][0]["to"] = json!("requirements");
-    diagnostic(
-        pipeline,
-        "NO_TERMINAL_PATH",
-        "/states/0",
-        json!("requirements"),
-        Value::Null,
-    )
-    .await;
-}
+    check(&pipeline, &[("NO_TERMINAL_PATH", "/states/0", start, None)]).await;
 
-#[tokio::test]
-async fn pipeline_v7_checks_capability_operator_and_enum_at_nested_path() {
     let mut pipeline = graph();
     pipeline["transitions"][0]["condition"] = json!({"all":[
         {"field":"review.verdict","op":"lt","value":"unknown"}
     ]});
-    for (code, field) in [
-        ("FIELD_NOT_ALLOWED", "field"),
-        ("OP_NOT_ALLOWED", "op"),
-        ("VALUE_TYPE_MISMATCH", "value"),
-    ] {
-        diagnostic(
-            pipeline.clone(),
-            code,
-            &format!("/transitions/0/condition/all/0/{field}"),
-            json!("requirements"),
-            json!("finish"),
-        )
-        .await;
-    }
+    check(
+        &pipeline,
+        &[
+            (
+                "FIELD_NOT_ALLOWED",
+                "/transitions/0/condition/all/0/field",
+                start,
+                finish,
+            ),
+            (
+                "OP_NOT_ALLOWED",
+                "/transitions/0/condition/all/0/op",
+                start,
+                finish,
+            ),
+            (
+                "VALUE_TYPE_MISMATCH",
+                "/transitions/0/condition/all/0/value",
+                start,
+                finish,
+            ),
+        ],
+    )
+    .await;
     pipeline["states"][0]["kind"] = json!("unknown_kind");
-    let (app, _dir) = app(None);
     assert_eq!(
         request(&app, "POST", VALIDATE, Some(json!({"pipeline":pipeline})))
             .await

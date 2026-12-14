@@ -8,6 +8,14 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use super::super::{AppState, domains};
+#[cfg(unix)]
+use crate::services::{
+    discord::SharedData,
+    provider::ProviderKind,
+    turn_orchestrator::{ChannelMailboxHandle, pending_queue_item_to_intervention},
+};
+#[cfg(unix)]
+use poise::serenity_prelude::ChannelId;
 
 const TOKEN: &str = "home-stop-route-token";
 
@@ -41,24 +49,23 @@ pub(crate) async fn post(
     headers: &[(&str, &str)],
     body: &str,
 ) -> (StatusCode, Value) {
-    post_from_peer(app, uri, headers, body, "192.0.2.1:1234").await
-}
-
-async fn post_from_peer(
-    app: &Router,
-    uri: &str,
-    headers: &[(&str, &str)],
-    body: &str,
-    peer: &str,
-) -> (StatusCode, Value) {
     let mut request = Request::builder().method(Method::POST).uri(uri);
     for (key, value) in headers {
         request = request.header(*key, *value);
     }
-    let mut request = request.body(Body::from(body.to_owned())).unwrap();
-    request.extensions_mut().insert(axum::extract::ConnectInfo(
-        peer.parse::<std::net::SocketAddr>().unwrap(),
-    ));
+    let request = request
+        .extension(axum::extract::ConnectInfo(
+            "192.0.2.1:1234".parse::<std::net::SocketAddr>().unwrap(),
+        ))
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    route_json_response(app, request).await
+}
+
+pub(in crate::server::routes) async fn route_json_response(
+    app: &Router,
+    request: Request<Body>,
+) -> (StatusCode, Value) {
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
@@ -119,23 +126,15 @@ async fn call_queued_inputs(
     uri: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
     let request = Request::builder()
         .method(method)
         .uri(uri)
-        .header("content-type", "application/json");
-    let request = request.extension(super::super::auth::loopback_peer());
-    let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
-    let response = app
-        .clone()
-        .oneshot(request.body(body).unwrap())
-        .await
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(super::super::auth::loopback_peer())
+        .body(body)
         .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
+    route_json_response(app, request).await
 }
 
 #[tokio::test]
@@ -231,13 +230,38 @@ async fn queued_input_routes_are_mounted_and_documented() {
     }
 }
 
+#[cfg(unix)]
+async fn queue_input(
+    shared: &SharedData,
+    provider: ProviderKind,
+    channel: ChannelId,
+    message: u64,
+    text: &str,
+) -> ChannelMailboxHandle {
+    let pending = serde_json::from_value(serde_json::json!({
+        "author_id": 7, "message_id": message, "source_message_ids": [message],
+        "channel_id": channel.get(), "queued_generation": 5, "text": text
+    }))
+    .unwrap();
+    let queued = pending_queue_item_to_intervention(
+        pending,
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+    );
+    let mailbox = shared.mailbox(channel);
+    let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
+        shared, &provider, channel,
+    );
+    assert!(mailbox.enqueue(queued, persistence).await.enqueued);
+    mailbox
+}
+
 // The inject runtime helpers are unix-only (health::turn_deliver::inject_tests).
 #[cfg(unix)]
 #[tokio::test]
 async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
-    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-    use poise::serenity_prelude::{ChannelId, MessageId};
+    use poise::serenity_prelude::MessageId;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -254,23 +278,14 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     .unwrap();
     let owner = Arc::new(HealthRegistry::new());
     let shared = register_inject_runtime(&owner, &[channel.get()], Some(pool.clone())).await;
-    let pending = serde_json::from_value(serde_json::json!({
-        "author_id": 7, "message_id": message.get(), "source_message_ids": [message.get()],
-        "channel_id": channel.get(), "queued_generation": 5, "text": "remote input"
-    }))
-    .unwrap();
-    let queued = pending_queue_item_to_intervention(
-        pending,
-        std::time::SystemTime::now(),
-        std::time::Instant::now(),
-    );
-    let mailbox = shared.mailbox(channel);
-    let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
+    let mailbox = queue_input(
         &shared,
-        &crate::services::provider::ProviderKind::Claude,
+        ProviderKind::Claude,
         channel,
-    );
-    assert!(mailbox.enqueue(queued, persistence).await.enqueued);
+        message.get(),
+        "remote input",
+    )
+    .await;
 
     let other = app_with(
         crate::config::Config::default(),
@@ -299,9 +314,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     use crate::services::agy_acp::lifecycle_tests::{eventually, fake_launch};
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay};
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
-    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     use crate::test_support::wait::WAIT_CAP;
-    use poise::serenity_prelude::ChannelId;
     use serde_json::json;
     use std::process::Stdio;
     use uuid::Uuid;
@@ -404,24 +417,17 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         &registry,
         &[channel.get()],
         Some(pool.clone()),
-        crate::services::provider::ProviderKind::Antigravity,
+        ProviderKind::Antigravity,
     )
     .await;
-    let mailbox = shared.mailbox(channel);
-    let queued = pending_queue_item_to_intervention(
-        serde_json::from_value(json!({"author_id": 7, "message_id": message,
-            "source_message_ids": [message], "channel_id": channel.get(),
-            "queued_generation": 5, "text": "waiting ACP input"}))
-        .unwrap(),
-        std::time::SystemTime::now(),
-        std::time::Instant::now(),
-    );
-    let persistence = adk_discord::services::discord::queue_dispatch::persistence_context(
+    let mailbox = queue_input(
         &shared,
-        &crate::services::provider::ProviderKind::Antigravity,
+        ProviderKind::Antigravity,
         channel,
-    );
-    assert!(mailbox.enqueue(queued, persistence).await.enqueued);
+        message,
+        "waiting ACP input",
+    )
+    .await;
 
     let mut config = crate::config::Config::default();
     config.server.auth_token = Some(TOKEN.into());

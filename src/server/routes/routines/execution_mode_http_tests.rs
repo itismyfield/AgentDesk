@@ -12,6 +12,17 @@ use crate::services::routines::execution_mode::{
 };
 use crate::services::routines::store::{NewRoutine, RoutineStore};
 
+async fn routine_test_db() -> (TestPostgresDb, sqlx::PgPool) {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    (db, pool)
+}
+
+async fn close_test_db(db: TestPostgresDb, pool: sqlx::PgPool) {
+    pool.close().await;
+    db.drop().await;
+}
+
 async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
     sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r ORDER BY id")
         .fetch_all(pool)
@@ -21,8 +32,7 @@ async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn unavailable_modes_are_refused_and_headless_and_script_are_created_and_claimed_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = routine_test_db().await;
     let state = pg_route_state(pool.clone(), None);
 
     let (status, _, Json(created)) = attach_routine(
@@ -93,14 +103,12 @@ async fn unavailable_modes_are_refused_and_headless_and_script_are_created_and_c
         assert_eq!(mode, body["execution_mode"].as_str().map(str::to_string));
     }
 
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn provider_choices_an_agent_cannot_run_are_refused_and_the_view_marks_inherited_values_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = routine_test_db().await;
     sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx) VALUES ('duo','Duo','claude','7101','7102'), ('solo','Solo','claude','7201',NULL)")
         .execute(&pool).await.unwrap();
     let state = pg_route_state(pool.clone(), None);
@@ -166,8 +174,7 @@ async fn provider_choices_an_agent_cannot_run_are_refused_and_the_view_marks_inh
         (&routine["provider_source"], &routine["model_source"]),
         (&json!("inherited"), &json!("inherited"))
     );
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }
 
 use axum::{
@@ -200,16 +207,59 @@ fn conditional_router(state: AppState) -> Router {
     )
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn routine_placement_survives_definition_edits_in_run_history_pg() {
+fn install_routine_owner() {
+    use crate::services::discord::{health, runtime_store};
+
+    let generation = runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    health::runtime_registry::install_owner_actor();
+}
+
+fn placement_scripts() -> tempfile::TempDir {
     let scripts = tempfile::tempdir().unwrap();
     std::fs::write(
         scripts.path().join("placement.js"),
         "agentdesk.routines.register({name:'placement',tick(){return {action:'complete'};}});",
     )
     .unwrap();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    scripts
+}
+
+#[cfg(unix)]
+fn executable_script(path: &FsPath, command: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::write(path, format!("#!/bin/sh\n{command}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn run_placement<'a>(runs: &'a [Value], run_id: &str) -> &'a Value {
+    &runs.iter().find(|run| run["id"] == run_id).unwrap()["run_spec"]["placement"]
+}
+
+fn placement_expectation(
+    node: Option<&str>,
+    instance: Option<&str>,
+    status: Option<&str>,
+    ready: Option<bool>,
+    fallback: Option<&str>,
+) -> Value {
+    json!({
+        "requested_node": node,
+        "requested_instance_id": instance,
+        "requested_node_status": status,
+        "requested_node_ready": ready,
+        "execution_instance_id": "routine-instance",
+        "execution_node_ready": true,
+        "fallback_reason": fallback,
+    })
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_placement_survives_definition_edits_in_run_history_pg() {
+    let scripts = placement_scripts();
+    let (db, pool) = routine_test_db().await;
     let state = conditional_state(pool.clone(), scripts.path());
     let store = super::helpers::routine_store(&state).unwrap();
     let app = conditional_router(state);
@@ -275,50 +325,37 @@ async fn routine_placement_survives_definition_edits_in_run_history_pg() {
     let (_, _, history) = conditional_request(&app, "GET", &format!("{path}/runs"), peer, "").await;
     let runs = history["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 3);
-    let placement = |run_id: &str| {
-        &runs.iter().find(|run| run["id"] == run_id).unwrap()["run_spec"]["placement"]
-    };
+    let placement = |run_id: &str| run_placement(runs, run_id);
     assert_eq!(
         placement(&claimed.run_id),
-        &json!({
-            "requested_node": "worker-label",
-            "requested_instance_id": "worker-instance",
-            "requested_node_status": "online",
-            "requested_node_ready": null,
-            "execution_instance_id": "routine-instance",
-            "execution_node_ready": true,
-            "fallback_reason": "placement_inactive",
-        })
+        &placement_expectation(
+            Some("worker-label"),
+            Some("worker-instance"),
+            Some("online"),
+            None,
+            Some("placement_inactive"),
+        )
     );
     assert_eq!(
         placement(manual["outcome"]["run_id"].as_str().unwrap()),
-        &json!({
-            "requested_node": "routine-instance",
-            "requested_instance_id": "routine-instance",
-            "requested_node_status": "local",
-            "requested_node_ready": true,
-            "execution_instance_id": "routine-instance",
-            "execution_node_ready": true,
-            "fallback_reason": null,
-        })
+        &placement_expectation(
+            Some("routine-instance"),
+            Some("routine-instance"),
+            Some("local"),
+            Some(true),
+            None,
+        )
     );
     let unassigned = placement(unassigned["outcome"]["run_id"].as_str().unwrap());
     assert_eq!(unassigned.get("requested_node"), Some(&Value::Null));
     assert_eq!(unassigned.get("fallback_reason"), Some(&Value::Null));
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn routine_placement_label_ignores_stale_offline_node_pg() {
-    let scripts = tempfile::tempdir().unwrap();
-    std::fs::write(
-        scripts.path().join("placement.js"),
-        "agentdesk.routines.register({name:'placement',tick(){return {action:'complete'};}});",
-    )
-    .unwrap();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let scripts = placement_scripts();
+    let (db, pool) = routine_test_db().await;
     let app = conditional_router(conditional_state(pool.clone(), scripts.path()));
     let peer = "100.64.0.1:1";
 
@@ -385,82 +422,59 @@ async fn routine_placement_label_ignores_stale_offline_node_pg() {
 
     let (_, _, history) = conditional_request(&app, "GET", &format!("{path}/runs"), peer, "").await;
     let runs = history["runs"].as_array().unwrap();
-    let placement = |run_id: &str| {
-        &runs.iter().find(|run| run["id"] == run_id).unwrap()["run_spec"]["placement"]
-    };
-    let expect = |node: Option<&str>,
-                  instance: Option<&str>,
-                  status: Option<&str>,
-                  ready: Option<bool>,
-                  fallback: Option<&str>| {
-        json!({
-            "requested_node": node,
-            "requested_instance_id": instance,
-            "requested_node_status": status,
-            "requested_node_ready": ready,
-            "execution_instance_id": "routine-instance",
-            "execution_node_ready": true,
-            "fallback_reason": fallback,
-        })
-    };
-    for (run_id, expected) in [
+    let placement = |run_id: &str| run_placement(runs, run_id);
+    for (run_id, node, instance, status, ready, fallback) in [
         (
             &remote_run,
-            expect(
-                Some("worker-label"),
-                Some("worker-new"),
-                Some("online"),
-                None,
-                Some("placement_inactive"),
-            ),
+            "worker-label",
+            Some("worker-new"),
+            "online",
+            None,
+            Some("placement_inactive"),
         ),
         (
             &local_run,
-            expect(
-                Some("local-label"),
-                Some("routine-instance"),
-                Some("local"),
-                Some(true),
-                None,
-            ),
+            "local-label",
+            Some("routine-instance"),
+            "local",
+            Some(true),
+            None,
         ),
         (
             &ambiguous_run,
-            expect(
-                Some("worker-label"),
-                None,
-                Some("ambiguous"),
-                None,
-                Some("placement_inactive"),
-            ),
+            "worker-label",
+            None,
+            "ambiguous",
+            None,
+            Some("placement_inactive"),
         ),
         (
             &offline_run,
-            expect(
-                Some("offline-label"),
-                Some("worker-only-offline"),
-                Some("offline"),
-                None,
-                Some("placement_inactive"),
-            ),
+            "offline-label",
+            Some("worker-only-offline"),
+            "offline",
+            None,
+            Some("placement_inactive"),
         ),
         (
             &missing_run,
-            expect(
-                Some("no-such-node"),
-                None,
-                Some("missing"),
-                None,
-                Some("placement_inactive"),
-            ),
+            "no-such-node",
+            None,
+            "missing",
+            None,
+            Some("placement_inactive"),
         ),
-        (&blank_run, expect(None, None, None, None, None)),
     ] {
+        let expected = placement_expectation(Some(node), instance, Some(status), ready, fallback);
         assert_eq!(placement(run_id), &expected, "{run_id}");
     }
+    assert_eq!(
+        placement(&blank_run),
+        &placement_expectation(None, None, None, None, None),
+        "{blank_run}"
+    );
 
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }
 
 async fn conditional_request(
@@ -493,11 +507,8 @@ async fn conditional_request(
 #[cfg(unix)]
 #[tokio::test]
 async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_pg() {
-    use std::os::unix::fs::PermissionsExt;
-
     let root = tempfile::tempdir().unwrap();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = routine_test_db().await;
     let app = conditional_router(conditional_state(pool.clone(), root.path()));
     let loader = RoutineScriptLoader::new().unwrap();
     let store = super::helpers::routine_store(&pg_route_state(pool.clone(), None)).unwrap();
@@ -513,8 +524,7 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
     ] {
         let entry = format!("{mode}.sh");
         let path = root.path().join(&entry);
-        std::fs::write(&path, format!("#!/bin/sh\n{command}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        executable_script(&path, command);
         let script = root.path().join(format!("{mode}.js"));
         std::fs::write(
             &script,
@@ -568,8 +578,7 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
             assert!(start.elapsed() < WAIT_CAP);
         }
     }
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }
 
 #[cfg(unix)]
@@ -590,13 +599,10 @@ async fn check_window_settlement(empty_response: bool) {
     use crate::services::routines::{CHECK_NOW, poll_agent_turns};
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use poise::serenity_prelude::ChannelId;
-    use std::{cell::RefCell, os::unix::fs::PermissionsExt};
+    use std::cell::RefCell;
 
     let root = crate::config::TestRuntimeRootGuard::new();
-    let generation = runtime_store::generation_path().unwrap();
-    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
-    std::fs::write(generation, "5").unwrap();
-    health::runtime_registry::install_owner_actor();
+    install_routine_owner();
     let channel = ChannelId::new(78595002 + u64::from(empty_response));
     let owner = ChannelMailboxRegistry::default().handle(channel);
     owner
@@ -609,13 +615,10 @@ async fn check_window_settlement(empty_response: bool) {
         .await
         .unwrap();
 
-    let check = root.path().join("check.sh");
-    std::fs::write(
-        &check,
-        "#!/bin/sh\nprintf 'check\\n' >> calls\nprintf alert-A\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o700)).unwrap();
+    executable_script(
+        &root.path().join("check.sh"),
+        "printf 'check\\n' >> calls\nprintf alert-A",
+    );
     let calls =
         || std::fs::read_to_string(root.path().join("calls")).map_or(0, |log| log.lines().count());
     std::fs::write(root.path().join("quiet.js"), r#"
@@ -631,8 +634,7 @@ async fn check_window_settlement(empty_response: bool) {
             }
         });
     "#).unwrap();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = routine_test_db().await;
     sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('quiet-agent', 'Quiet', 'claude', $1)")
         .bind(channel.to_string()).execute(&pool).await.unwrap();
     let state = || conditional_state(pool.clone(), root.path());
@@ -790,8 +792,7 @@ async fn check_window_settlement(empty_response: bool) {
         1
     );
 
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }
 
 #[tokio::test]
@@ -806,10 +807,7 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     use std::cell::RefCell;
 
     let root = crate::config::TestRuntimeRootGuard::new();
-    let generation = runtime_store::generation_path().unwrap();
-    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
-    std::fs::write(generation, "5").unwrap();
-    health::runtime_registry::install_owner_actor();
+    install_routine_owner();
     let channel = ChannelId::new(78595001);
     let owner = ChannelMailboxRegistry::default().handle(channel);
     owner
@@ -838,8 +836,7 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
             }
         });
     "#).unwrap();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = routine_test_db().await;
     sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('hook-agent', 'Hook', 'claude', '78595001')")
         .execute(&pool).await.unwrap();
     let app = conditional_router(conditional_state(pool.clone(), root.path()));
@@ -949,15 +946,13 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
         started.lines().any(|line| line == "entry_path: hook"),
         "{started}"
     );
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }
 
 #[tokio::test]
 async fn conditional_routine_hook_refuses_unauthorized_requests_with_uniform_not_found_pg() {
     let root = tempfile::tempdir().unwrap();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = routine_test_db().await;
     let app = conditional_router(conditional_state(pool.clone(), root.path()));
     let (_, _, attached) = conditional_request(
         &app,
@@ -1004,8 +999,7 @@ async fn conditional_routine_hook_refuses_unauthorized_requests_with_uniform_not
     )
     .await;
     assert_eq!(updated["routine"]["checkpoint"], json!({"count":1}));
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }
 
 async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) {
@@ -1035,8 +1029,7 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
 
 #[tokio::test(flavor = "current_thread")]
 async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = routine_test_db().await;
     let state = pg_route_state(pool.clone(), None);
     let (_, _, Json(created)) = attach_routine(
         State(state.clone()),
@@ -1098,8 +1091,7 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {body}");
         assert_eq!(body["code"], "database", "{name}: {body}");
     }
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }
 
 fn command_routine() -> NewRoutine {
@@ -1128,8 +1120,7 @@ async fn get_view(state: &AppState, id: &str) -> Value {
 
 #[tokio::test(flavor = "current_thread")]
 async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = routine_test_db().await;
     let state = pg_route_state(pool.clone(), None);
     let store =
         RoutineStore::new_with_timezone_and_checkpoint_limit(Arc::new(pool.clone()), "UTC", 4096);
@@ -1154,13 +1145,12 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
             .unwrap();
     assert_eq!(stored, None);
 
+    let expected_runner =
+        json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"});
     let view = get_view(&state, &attached.id).await;
     assert_eq!(view["script_ref"], Value::Null, "{view}");
     assert_eq!(view["execution_mode"], "script");
-    assert_eq!(
-        view["runner"],
-        json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
-    );
+    assert_eq!(view["runner"], expected_runner);
 
     let Json(_) = resume_routine(
         State(state.clone()),
@@ -1178,10 +1168,7 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
     )
     .await
     .expect("an omitted runner keeps the stored command runner");
-    assert_eq!(
-        patched["routine"]["runner"],
-        json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
-    );
+    assert_eq!(patched["routine"]["runner"], expected_runner);
 
     let scripts = tempfile::tempdir().unwrap();
     let runnable = conditional_state(pool.clone(), scripts.path());
@@ -1217,14 +1204,12 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
         );
     }
 
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn quickjs_routine_view_bytes_are_unchanged_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = routine_test_db().await;
     let state = pg_route_state(pool.clone(), None);
     sqlx::query(
         "INSERT INTO routines (id, script_ref, name, status, execution_strategy, created_at, updated_at)
@@ -1252,14 +1237,12 @@ async fn quickjs_routine_view_bytes_are_unchanged_pg() {
         serde_json::to_string(&expected).unwrap()
     );
 
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn malformed_command_runners_are_refused_with_422_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = routine_test_db().await;
     let state = pg_route_state(pool.clone(), None);
     let cases = [
         (
@@ -1301,6 +1284,5 @@ async fn malformed_command_runners_are_refused_with_422_pg() {
         .unwrap();
     assert_eq!(rows, 0, "refused requests must not write");
 
-    pool.close().await;
-    db.drop().await;
+    close_test_db(db, pool).await;
 }

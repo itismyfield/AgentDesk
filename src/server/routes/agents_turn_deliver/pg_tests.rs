@@ -5,10 +5,28 @@ use serde_json::{Value, json};
 
 use super::tests::{deliver, get, post, router};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::server::routes::api_transport_tests::migrated_database;
 use crate::services::discord::health::{
     HealthRegistry, register_bot_auth_for_tests, seed_external_turn_row_for_tests,
 };
 use crate::services::provider::ProviderKind;
+
+pub(super) async fn seed_claude_agent(pool: &sqlx::PgPool, agent: &str, channel: u64) {
+    crate::db::agents::insert_agent_channels_for_tests(
+        pool,
+        agent,
+        Some(&channel.to_string()),
+        None,
+    )
+    .await;
+}
+
+async fn busy_claude_router(pool: sqlx::PgPool, channel: u64) -> axum::Router {
+    let registry = Arc::new(HealthRegistry::new());
+    register_bot_auth_for_tests(&registry, "claude", channel, Some(100), vec![200], false).await;
+    seed_external_turn_row_for_tests(&ProviderKind::Claude, channel);
+    router(Some(pool), Some(registry))
+}
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
@@ -16,16 +34,9 @@ async fn owner_channel_external_hold_deliver_is_admitted_pg() {
     use crate::services::discord::health::{register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = migrated_database().await;
     let channel = 7_896_402;
-    crate::db::agents::insert_agent_channels_for_tests(
-        &pool,
-        "owner-deliver-agent",
-        Some(&channel.to_string()),
-        None,
-    )
-    .await;
+    seed_claude_agent(&pool, "owner-deliver-agent", channel).await;
     let registry = Arc::new(HealthRegistry::new());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
     let _gateway = test_support::gateway_ready_for_tests(&shared, &[channel]).await;
@@ -122,22 +133,12 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
     use std::sync::atomic::Ordering;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = migrated_database().await;
     let channel = 7_896_403;
     let agent = "audit-retry-agent";
     let origin = "audit-retry-origin";
-    crate::db::agents::insert_agent_channels_for_tests(
-        &pool,
-        agent,
-        Some(&channel.to_string()),
-        None,
-    )
-    .await;
-    let registry = Arc::new(HealthRegistry::new());
-    register_bot_auth_for_tests(&registry, "claude", channel, Some(100), vec![200], false).await;
-    seed_external_turn_row_for_tests(&ProviderKind::Claude, channel);
-    let app = router(Some(pool.clone()), Some(registry));
+    seed_claude_agent(&pool, agent, channel).await;
+    let app = busy_claude_router(pool.clone(), channel).await;
     let body = json!({
         "text": "deliver once", "author_discord_user_id": "200",
         "source": "imessage", "origin_id": origin,
@@ -203,20 +204,10 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
 #[tokio::test(flavor = "current_thread")]
 async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = migrated_database().await;
     let channel = 7_896_401;
-    crate::db::agents::insert_agent_channels_for_tests(
-        &pool,
-        "equal-origin-agent",
-        Some(&channel.to_string()),
-        None,
-    )
-    .await;
-    let registry = Arc::new(HealthRegistry::new());
-    register_bot_auth_for_tests(&registry, "claude", channel, Some(100), vec![200], false).await;
-    seed_external_turn_row_for_tests(&ProviderKind::Claude, channel);
-    let app = router(Some(pool.clone()), Some(registry));
+    seed_claude_agent(&pool, "equal-origin-agent", channel).await;
+    let app = busy_claude_router(pool.clone(), channel).await;
     let mut turns = Vec::new();
     for origin in ["equal-origin-first", "equal-origin-second"] {
         let input = json!({"text":"한 번 더 확인해 줘", "author_discord_user_id":"200",
@@ -254,47 +245,6 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
     db.drop().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn an_external_tui_turn_row_is_busy_for_start_and_deliver_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let cc = 6_245_111_u64;
-    crate::db::agents::insert_agent_channels_for_tests(
-        &pool,
-        "busy-agent",
-        Some(&cc.to_string()),
-        None,
-    )
-    .await;
-    let registry = Arc::new(HealthRegistry::new());
-    register_bot_auth_for_tests(&registry, "claude", cc, Some(100), vec![200], false).await;
-    // The TUI-direct turn holds only its durable row; the mailbox stays free.
-    seed_external_turn_row_for_tests(&ProviderKind::Claude, cc);
-    let app = router(Some(pool), Some(registry));
-
-    let start = json!({"prompt": "status?"}).to_string();
-    let input = json!({"text": "status?", "author_discord_user_id": "200"}).to_string();
-    let (start_status, started) = post(&app, "/agents/busy-agent/turn/start", &start).await;
-    let (deliver_status, delivered) = deliver(&app, "busy-agent", &input).await;
-    let shape = |status: StatusCode, body: &Value, key: &str| {
-        let field = |name: &str| body[name].as_str().unwrap_or("-").to_string();
-        format!("{} {} {}", status.as_u16(), field(key), field("reason"))
-    };
-    let observed = [
-        shape(start_status, &started, "status"),
-        shape(deliver_status, &delivered, "delivery"),
-    ];
-    assert_eq!(
-        observed,
-        [
-            "409 conflict external_turn_active",
-            "200 queued external_turn_active"
-        ],
-        "{started} {delivered}"
-    );
-}
-
 /// A reply queued behind a TUI-direct turn is, as the live enqueue normalized it, a singleton the
 /// queued-head claim reserves durably.
 #[tokio::test(flavor = "current_thread")]
@@ -306,23 +256,37 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let cc = 6_813_001_u64;
-    let seed = crate::db::agents::insert_agent_channels_for_tests;
-    seed(&pool, "head-agent", Some(&cc.to_string()), None).await;
-    let registry = Arc::new(HealthRegistry::new());
-    register_bot_auth_for_tests(&registry, "claude", cc, Some(100), vec![200], false).await;
-    seed_external_turn_row_for_tests(&ProviderKind::Claude, cc);
-    let app = router(Some(pool), Some(registry));
+    seed_claude_agent(&pool, "head-agent", cc).await;
+    let app = busy_claude_router(pool, cc).await;
 
     let start = json!({"prompt": "status?"}).to_string();
     let input = json!({"text": "status?", "author_discord_user_id": "200"}).to_string();
-    let (start_status, _) = post(&app, "/agents/head-agent/turn/start", &start).await;
-    let (_, delivered) = deliver(&app, "head-agent", &input).await;
-    assert_eq!(start_status, StatusCode::CONFLICT);
-    assert_eq!(delivered["delivery"], "queued", "{delivered}");
+    let (start_status, started) = post(&app, "/agents/head-agent/turn/start", &start).await;
+    let (deliver_status, delivered) = deliver(&app, "head-agent", &input).await;
+    assert_eq!(
+        (start_status, &started["status"], &started["reason"]),
+        (
+            StatusCode::CONFLICT,
+            &json!("conflict"),
+            &json!("external_turn_active")
+        ),
+        "{started}",
+    );
+    assert_eq!(
+        (deliver_status, &delivered["delivery"], &delivered["reason"]),
+        (
+            StatusCode::OK,
+            &json!("queued"),
+            &json!("external_turn_active")
+        ),
+        "{delivered}",
+    );
 
     let channel = poise::serenity_prelude::ChannelId::new(cc);
     let handle = ChannelMailboxRegistry::global_handle(channel).expect("intake mailbox");
-    let head = handle.snapshot().await.intervention_queue.remove(0);
+    let mut queue = handle.snapshot().await.intervention_queue;
+    assert_eq!(queue.len(), 1);
+    let head = queue.remove(0);
     let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "test-token-hash", None);
     let claim = handle
         .claim_queued_head(QueueIdentity::of(&head), persistence)
@@ -352,13 +316,7 @@ async fn the_route_stashes_an_attached_persons_draft_only_on_the_allowlisted_cha
         ("stash-outside", 6_845_612),
     ];
     for (agent, channel) in agents {
-        crate::db::agents::insert_agent_channels_for_tests(
-            &pool,
-            agent,
-            Some(&channel.to_string()),
-            None,
-        )
-        .await;
+        seed_claude_agent(&pool, agent, channel).await;
     }
     let registry = Arc::new(HealthRegistry::new());
     let shared = register_inject_runtime(
@@ -419,16 +377,9 @@ async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
     };
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = migrated_database().await;
     let channel = 6_845_304_u64;
-    crate::db::agents::insert_agent_channels_for_tests(
-        &pool,
-        "dm-start-agent",
-        Some(&channel.to_string()),
-        None,
-    )
-    .await;
+    seed_claude_agent(&pool, "dm-start-agent", channel).await;
     let registry = Arc::new(HealthRegistry::new());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
     let app = router(Some(pool.clone()), Some(registry));
@@ -474,8 +425,7 @@ async fn a_turn_mode_direct_turn_queues_deliver_and_refuses_start_pg() {
         ("tm-missing", 6_845_303, String::new(), "binding_unreadable"),
     ];
     for (agent, channel, _, _) in &agents {
-        let seed = crate::db::agents::insert_agent_channels_for_tests;
-        seed(&pool, agent, Some(&channel.to_string()), None).await;
+        seed_claude_agent(&pool, agent, *channel).await;
     }
     let registry = Arc::new(HealthRegistry::new());
     let channels = agents.each_ref().map(|(_, channel, _, _)| *channel);
@@ -546,8 +496,7 @@ async fn a_turn_mode_direct_turn_queues_deliver_and_refuses_start_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn target_and_author_gates_run_at_the_route_boundary_pg() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
+    let (pg_db, pool) = migrated_database().await;
     let (cc, cdx) = (6_245_101_u64, 6_245_102_u64);
     let (cc_id, cdx_id) = (cc.to_string(), cdx.to_string());
     let seed = crate::db::agents::insert_agent_channels_for_tests;
@@ -615,7 +564,7 @@ mod s1a {
 
     use super::super::DeliveryProbe;
     use super::super::tests::deliver_with_probe;
-    use super::{Arc, TestPostgresDb, router};
+    use super::{Arc, TestPostgresDb, migrated_database, router, seed_claude_agent};
     use crate::db::imsg_reply::{
         AckOutcome, ActionAck, ClaimAction, Obligation, Purpose, ack_action, claim_action,
         read_obligation,
@@ -644,8 +593,7 @@ mod s1a {
     impl Fixture {
         async fn create(channel: u64) -> Self {
             let root = crate::config::TestRuntimeRootGuard::new();
-            let db = TestPostgresDb::create().await;
-            let pool = db.connect_and_migrate().await;
+            let (db, pool) = migrated_database().await;
             let peer = db.connect_and_migrate().await;
             let tables: (bool, bool) = sqlx::query_as(
                 "SELECT to_regclass('imsg_reply_obligations') IS NOT NULL,
@@ -655,13 +603,7 @@ mod s1a {
             .await
             .unwrap();
             assert_eq!(tables, (true, true), "the real S0 migration must execute");
-            crate::db::agents::insert_agent_channels_for_tests(
-                &pool,
-                "s1a-agent",
-                Some(&channel.to_string()),
-                None,
-            )
-            .await;
+            seed_claude_agent(&pool, "s1a-agent", channel).await;
             let registry = Arc::new(HealthRegistry::new());
             let shared =
                 register_inject_runtime(&registry, &[channel, channel + 100], Some(pool.clone()))

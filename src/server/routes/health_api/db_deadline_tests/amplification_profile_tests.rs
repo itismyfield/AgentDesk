@@ -353,20 +353,7 @@ async fn exchange(addr: SocketAddr, origin: Instant, mut attempt: Attempt) -> At
     attempt.sent = Some(micros_since(origin));
     let path = attempt.endpoint.path();
     let request = format!("GET {path} HTTP/1.1\r\nhost: {addr}\r\nconnection: close\r\n\r\n");
-    let read = tokio::time::timeout(CLIENT_TIMEOUT, async {
-        let mut stream = tokio::net::TcpStream::connect(addr).await?;
-        stream.write_all(request.as_bytes()).await?;
-        let (mut raw, mut last, mut chunk) = (Vec::new(), None, [0u8; 8192]);
-        loop {
-            let read = stream.read(&mut chunk).await?;
-            if read == 0 {
-                return Ok::<_, std::io::Error>((raw, last));
-            }
-            raw.extend_from_slice(&chunk[..read]);
-            last = Some(micros_since(origin));
-        }
-    })
-    .await;
+    let read = read_response(addr, origin, &request).await;
     attempt.outcome = match read {
         Err(_) => Outcome::Timeout,
         Ok(Err(error)) => Outcome::Failed(format!("{:?}", error.kind())),
@@ -379,6 +366,27 @@ async fn exchange(addr: SocketAddr, origin: Instant, mut attempt: Attempt) -> At
         }
     };
     attempt
+}
+
+pub(super) async fn read_response(
+    addr: SocketAddr,
+    origin: Instant,
+    request: &str,
+) -> Result<std::io::Result<(Vec<u8>, Option<u64>)>, tokio::time::error::Elapsed> {
+    tokio::time::timeout(CLIENT_TIMEOUT, async {
+        let mut stream = tokio::net::TcpStream::connect(addr).await?;
+        stream.write_all(request.as_bytes()).await?;
+        let (mut raw, mut last, mut chunk) = (Vec::new(), None, [0u8; 8192]);
+        loop {
+            let read = stream.read(&mut chunk).await?;
+            if read == 0 {
+                return Ok::<_, std::io::Error>((raw, last));
+            }
+            raw.extend_from_slice(&chunk[..read]);
+            last = Some(micros_since(origin));
+        }
+    })
+    .await
 }
 
 fn answer(raw: &[u8]) -> Option<Answer> {

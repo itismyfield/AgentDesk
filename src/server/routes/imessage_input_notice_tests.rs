@@ -2,6 +2,7 @@ use super::agents_turn_deliver::{
     ADMISSION_ENABLED_FOR_TEST, DELIVERY_PROBE_FOR_TEST, DeliveryProbe,
 };
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::server::routes::api_transport_tests::migrated_database;
 use crate::services::discord::OWNER_ADOPTS_FOR_TEST as ADOPTS;
 use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
 use crate::services::provider::ProviderKind;
@@ -26,6 +27,17 @@ pub(super) const ENVELOPE: &str =
 
 tokio::task_local! {
     pub(super) static ENQUEUE_ATTEMPTS: Arc<AtomicUsize>;
+}
+
+fn remote_announce_request(path: &str, token: &str) -> axum::http::request::Builder {
+    Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .extension(axum::extract::ConnectInfo(
+            "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
+        ))
 }
 
 struct Fixture {
@@ -68,14 +80,7 @@ impl Fixture {
     }
 
     async fn post_announce(&self, token: &str, message: &str) -> axum::response::Response {
-        let request = Request::builder()
-            .method("POST")
-            .uri("/agents/imessage-notice-agent/message")
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {token}"))
-            .extension(axum::extract::ConnectInfo(
-                "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
-            ))
+        let request = remote_announce_request("/agents/imessage-notice-agent/message", token)
             .body(Body::from(
                 json!({"from_agent_id":"imessage-sender", "message":message}).to_string(),
             ))
@@ -104,22 +109,19 @@ impl Fixture {
         if !generation.exists() {
             std::fs::write(generation, "5").unwrap();
         }
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        crate::db::agents::insert_agent_channels_for_tests(
-            &pool,
-            "imessage-notice-agent",
-            Some(&channel.to_string()),
-            None,
-        )
-        .await;
-        crate::db::agents::insert_agent_channels_for_tests(
-            &pool,
-            "imessage-sender",
-            Some(&(channel + 100).to_string()),
-            None,
-        )
-        .await;
+        let (db, pool) = migrated_database().await;
+        for (agent, channel) in [
+            ("imessage-notice-agent", channel),
+            ("imessage-sender", channel + 100),
+        ] {
+            crate::db::agents::insert_agent_channels_for_tests(
+                &pool,
+                agent,
+                Some(&channel.to_string()),
+                None,
+            )
+            .await;
+        }
         let registry = Arc::new(HealthRegistry::new());
         let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
         let discord_posts = Arc::new(AtomicUsize::new(0));
@@ -283,10 +285,13 @@ impl Fixture {
             .fetch_all(&self.pool).await.unwrap()
     }
 
-    async fn one(&self, expected: &str) {
+    async fn assert_one_notice(&self) {
         let rows = self.notices().await;
         assert_eq!(rows.len(), 1, "one durable echo: {rows:?}");
-        assert_eq!(rows[0].0, expected);
+        assert_eq!(
+            rows[0].0,
+            "-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```"
+        );
         assert_eq!(
             rows[0].1,
             crate::domain::bot_role::UtilityBotRole::Notify.alias()
@@ -363,15 +368,8 @@ async fn announce_audit_records_verified_actor_once_pg() {
                 .await
                 .unwrap();
         }
-        let request = Request::builder()
-            .method("POST")
-            .uri(path)
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {TOKEN}"))
+        let request = remote_announce_request(path, TOKEN)
             .header("x-agent-id", "claimed-header-actor")
-            .extension(axum::extract::ConnectInfo(
-                "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
-            ))
             .body(Body::from(body.to_string()))
             .unwrap();
         let response = f.app.clone().oneshot(request).await.unwrap();
@@ -617,8 +615,7 @@ async fn imessage_start_echoes_one_input_notice_line_pg() {
         );
         assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
         assert_eq!(f.dm_creations.load(Ordering::SeqCst), 0);
-        f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-            .await;
+        f.assert_one_notice().await;
         drop(pane);
         f.close().await;
     }
@@ -738,8 +735,7 @@ async fn imessage_deliver_unconfirmed_still_echoes_pg() {
     assert_eq!(body["delivery"], "unconfirmed", "{body}");
     assert_eq!(f.backend.load(Ordering::SeqCst), 1);
     assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
+    f.assert_one_notice().await;
     drop(pane);
     f.close().await;
 }
@@ -758,8 +754,7 @@ async fn imessage_handoff_echoes_one_input_notice_line_pg() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["channel_id"], f.channel.to_string());
     assert_eq!(body["status"], "accepted");
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
+    f.assert_one_notice().await;
     f.close().await;
 }
 
@@ -843,8 +838,7 @@ async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
         f.call("turn/deliver", &request, false).await.0,
         StatusCode::OK
     );
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
+    f.assert_one_notice().await;
     let before = f.notices().await;
     let changed = input(
         &ENVELOPE.replace("요청 본문", "다른 본문"),
@@ -909,8 +903,7 @@ async fn imessage_deliver_concurrent_origin_has_one_backend_and_enqueue_pg() {
         assert_eq!(f.call("turn/deliver", &request, obligations).await, winner);
         assert_eq!(f.backend.load(Ordering::SeqCst), 1);
         assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
-        f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-            .await;
+        f.assert_one_notice().await;
         f.close().await;
     }
 }

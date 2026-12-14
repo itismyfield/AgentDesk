@@ -1,40 +1,26 @@
 //! HTTP diagnostics and provider-auth routes on every stored host case, through their handlers.
 
-use crate::services::session_host;
-use std::sync::Arc;
+use crate::services::{provider::ProviderKind, session_host};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 
-use super::AppState;
+use super::super::api_transport_tests::pg_route_state;
 use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
 use crate::services::discord::host_teardown_gate::test_support::Stored;
 
-fn state(pool: sqlx::PgPool) -> AppState {
-    let config = crate::config::Config::default();
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    AppState {
-        pg_pool: Some(pool),
-        config: Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    }
-}
-
-/// Seeds `case` as a working turn of `agent` on `host`, with a fresh heartbeat.
-async fn seed_turn(
+async fn seed_legacy_turn(
     pool: &sqlx::PgPool,
-    case: Case,
-    (agent, name): (&str, &str),
+    agent: &str,
+    name: &str,
     host: &str,
     channel: u64,
 ) -> i64 {
     let key = format!("claude/p4c2/{host}:{name}");
-    case.seed(pool, &key, name, channel).await;
+    Case::Stored(Stored::Legacy)
+        .seed(pool, &key, name, channel)
+        .await;
     sqlx::query("INSERT INTO agents (id, name, provider) VALUES ($1, $1, 'claude')")
         .bind(agent)
         .execute(pool)
@@ -54,6 +40,13 @@ async fn seed_turn(
     .expect("working session row")
 }
 
+fn mark_herdr(name: &str) -> String {
+    let marker = session_host::session_temp_path(name, "host_kind");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(&marker, "herdr").unwrap();
+    marker
+}
+
 async fn row_status(pool: &sqlx::PgPool, id: i64) -> String {
     let status = sqlx::query_scalar("SELECT status FROM sessions WHERE id = $1").bind(id);
     status.fetch_one(pool).await.expect("session status")
@@ -70,13 +63,11 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
     let scratch_home = tempfile::tempdir().expect("scratch home");
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
     let _home = set("HOME", scratch_home.path());
-    let provider = crate::services::provider::ProviderKind::Claude;
+    let provider = ProviderKind::Claude;
     let profile = "p4c2-herdr-login";
     let session =
         crate::services::provider_auth_profile::login_tmux_session_name(&provider, profile);
-    let marker = session_host::session_temp_path(&session, "host_kind");
-    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-    std::fs::write(&marker, "herdr").unwrap();
+    let marker = mark_herdr(&session);
     let home = crate::services::provider_auth_profile::extra_account_home(&provider, profile);
 
     let body = Some(Json(LoginStartBody {
@@ -109,9 +100,9 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
     let _tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
     let (shared, registry) = runtime(&pool).await;
-    let mut state = state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     state.health_registry = Some(registry.clone());
-    let provider = crate::services::provider::ProviderKind::Claude;
+    let provider = ProviderKind::Claude;
     // A remote row reads working by its heartbeat, so no tmux probe decides the route.
     let remote = "p6asb-remote";
     for (n, other_host) in [true, false].into_iter().enumerate() {
@@ -120,8 +111,7 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
             provider.build_tmux_session_name(&format!("p6asb-stop-{n}")),
         );
         let channel = 1_479_671_302_387_066_000 + n as u64;
-        let legacy = Case::Stored(Stored::Legacy);
-        let id = seed_turn(&pool, legacy, (&agent, &name), remote, channel).await;
+        let id = seed_legacy_turn(&pool, &agent, &name, remote, channel).await;
         sqlx::query("UPDATE sessions SET provider = 'claude' WHERE id = $1")
             .bind(id)
             .execute(&pool)
@@ -132,9 +122,7 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
         if other_host {
             // The runtime's turn moved to a session whose marker names another host.
             let moved = format!("{name}-moved");
-            let marker = session_host::session_temp_path(&moved, "host_kind");
-            std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-            std::fs::write(&marker, "herdr").unwrap();
+            mark_herdr(&moved);
             token.bind_claude_tmux_session(&moved);
         }
 
@@ -180,7 +168,7 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     )
     .await;
     let host = crate::services::platform::hostname_short();
-    let claude = crate::services::provider::ProviderKind::Claude;
+    let claude = ProviderKind::Claude;
     // (parent channel name, parent channel id sent by the runtime, thread id, seed agentless thread row)
     let cases = [
         ("adk-cc", None, THREAD_ID, false),
@@ -218,7 +206,7 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
             "status": "turn_active", "channel_id": thread_id,
             "parent_channel_id": parent_channel});
         let answer = super::super::dispatched_sessions::hook_session(
-            State(state(pool.clone())),
+            State(pg_route_state(pool.clone(), None)),
             Query(Default::default()),
             Json(serde_json::from_value(body).unwrap()),
         );
@@ -300,7 +288,6 @@ const THREAD: &str = "remote-i8489:AgentDesk-claude-adk-cc-t1489000000000000001"
 #[tokio::test(flavor = "current_thread")]
 async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     use crate::server::routes::stats::memento_feedback_stats_pg_tests::count_statements;
-    use crate::services::provider::ProviderKind;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_discord::services::discord::inflight::o_seed_observation::Guard;
 
@@ -317,7 +304,7 @@ async fn turn_status_pg_queries_do_not_grow_with_session_history() {
     .await;
     seed_session(&pool, MAIN, "idle", None, 5).await;
     let host_reads = Guard::new(&ProviderKind::Claude, channel);
-    let state = state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let read = || {
         await_within(
             super::agent_turn(State(state.clone()), Path(agent.into())),
@@ -442,21 +429,17 @@ async fn agent_diag_legacy_row_omits_retired_tmux_probe_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
-    let provider = crate::services::provider::ProviderKind::Claude;
+    let provider = ProviderKind::Claude;
     let name = provider.build_tmux_session_name("i8709-diag");
     let agent = "i8709-diag-agent";
-    let legacy = Case::Stored(Stored::Legacy);
-    seed_turn(
-        &pool,
-        legacy,
-        (agent, &name),
-        "i8709-host",
-        1_479_671_302_387_087_090,
-    )
-    .await;
+    seed_legacy_turn(&pool, agent, &name, "i8709-host", 1_479_671_302_387_087_090).await;
     tmux.take_calls();
 
-    let diag = super::agent_diag(State(state(pool.clone())), Path(agent.to_string())).await;
+    let diag = super::agent_diag(
+        State(pg_route_state(pool.clone(), None)),
+        Path(agent.to_string()),
+    )
+    .await;
     let (status, Json(body)) = diag.expect("diag answers");
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(

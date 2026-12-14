@@ -1,6 +1,8 @@
 //! `POST /api/decisions` stores an ask under the hash of its requester's capability and posts
 //! nothing; `GET /api/decisions/{id}` reads it back without the capability.
+
 use super::*;
+use crate::server::routes::api_transport_tests::migrated_database;
 use axum::{
     body::{Body, to_bytes},
     extract::ConnectInfo,
@@ -18,16 +20,7 @@ fn app(root: &std::path::Path, pool: sqlx::PgPool) -> Router {
     let mut config = crate::config::Config::default();
     config.server.host = "127.0.0.1".into();
     config.data.dir = root.join("data");
-    let state = AppState {
-        config: Arc::new(config),
-        pg_pool: Some(pool),
-        broadcast_tx: crate::eventbus::new_broadcast(),
-        batch_buffer: Default::default(),
-        health_registry: None,
-        cluster_instance_id: None,
-    };
-    let access = crate::server::dashboard_auth::DashboardAccess::new(&state.config);
-    Router::new().nest("/api", api_router_with_dashboard_access(state, access))
+    super::api_transport_tests::public_api_fixture(config, Some(pool))
 }
 
 /// One request from a local process, with the requester capability when given.
@@ -76,8 +69,7 @@ const REQUESTS: &str = "SELECT COUNT(*) FROM decision_requests";
 #[tokio::test]
 async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = migrated_database().await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id)
          VALUES ('decision-asker', 'decision-asker', 'claude', $1)",

@@ -99,6 +99,14 @@ fn setup_fixture(root: &Path) -> AgentSetupBody {
 }
 
 fn expected_steps(root: &Path) -> [ExpectedStep; 7] {
+    let [first_skill, second_skill] = ["first", "second"].map(|skill| {
+        (
+            "skill_mapping",
+            "map_skill_to_agent_workspace",
+            format!("skills:{skill}"),
+            "skill mapped to agent workspace",
+        )
+    });
     [
         (
             "agentdesk_yaml",
@@ -136,18 +144,8 @@ fn expected_steps(root: &Path) -> [ExpectedStep; 7] {
             format!("agents:{AGENT}"),
             "agent row inserted",
         ),
-        (
-            "skill_mapping",
-            "map_skill_to_agent_workspace",
-            "skills:first".into(),
-            "skill mapped to agent workspace",
-        ),
-        (
-            "skill_mapping",
-            "map_skill_to_agent_workspace",
-            "skills:second".into(),
-            "skill mapped to agent workspace",
-        ),
+        first_skill,
+        second_skill,
     ]
     .map(|(name, action, target, created)| ExpectedStep {
         name,
@@ -157,15 +155,16 @@ fn expected_steps(root: &Path) -> [ExpectedStep; 7] {
     })
 }
 
+async fn setup_database(name: &str, label: &str) -> (DispatchPostgresTestDb, sqlx::PgPool) {
+    let db = await_within(DispatchPostgresTestDb::create(name, label), WAIT_CAP).await;
+    let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
+    (db, pool)
+}
+
 #[tokio::test]
 async fn setup_dry_run_returns_ordered_plan_without_writing_pg() {
     let root = TestRuntimeRootGuard::with_isolated_config();
-    let db = await_within(
-        DispatchPostgresTestDb::create("setup_plan", "setup plan"),
-        WAIT_CAP,
-    )
-    .await;
-    let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
+    let (db, pool) = setup_database("setup_plan", "setup plan").await;
     let state = pg_route_state(pool.clone(), None);
     let request = setup_fixture(root.path());
     let steps = expected_steps(root.path());
@@ -198,12 +197,7 @@ async fn setup_dry_run_returns_ordered_plan_without_writing_pg() {
 #[tokio::test]
 async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
     let runtime = TestRuntimeRootGuard::with_isolated_config();
-    let db = await_within(
-        DispatchPostgresTestDb::create("setup_rollback", "setup rollback"),
-        WAIT_CAP,
-    )
-    .await;
-    let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
+    let (db, pool) = setup_database("setup_rollback", "setup rollback").await;
     let state = pg_route_state(pool.clone(), None);
 
     // Change the fixture after preflight so each failure reaches the executor.
@@ -232,26 +226,20 @@ async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
         assert!(plan.errors.is_empty(), "{:?}", plan.errors);
 
         let mut apply_state = state.clone();
+        let target = &steps[failed].target;
         let (kind, message) = match failed {
             0 => {
                 std::fs::create_dir_all(config_path).unwrap();
                 (
                     "io",
-                    format!(
-                        "write '{}': Failed to read config {}",
-                        config_path.display(),
-                        config_path.display()
-                    ),
+                    format!("write '{target}': Failed to read config {target}"),
                 )
             }
             2 => {
                 std::fs::create_dir_all(prompt_path).unwrap();
                 (
                     "conflict",
-                    format!(
-                        "prompt destination '{}' is a directory",
-                        prompt_path.display()
-                    ),
+                    format!("prompt destination '{target}' is a directory"),
                 )
             }
             3 => {
@@ -259,10 +247,7 @@ async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
                 std::fs::write(workspace_path, "fixture obstruction").unwrap();
                 (
                     "conflict",
-                    format!(
-                        "workspace target '{}' exists and is not a directory",
-                        workspace_path.display()
-                    ),
+                    format!("workspace target '{target}' exists and is not a directory"),
                 )
             }
             4 => {
@@ -349,12 +334,7 @@ async fn agents_read_omits_retired_departments_pg() {
     let prompt_path = root.path().join("config/agents/dept-agent/IDENTITY.md");
     std::fs::create_dir_all(prompt_path.parent().unwrap()).unwrap();
     std::fs::write(&prompt_path, "Dept Agent prompt").unwrap();
-    let db = await_within(
-        DispatchPostgresTestDb::create("agents_read_departments", "agents read departments"),
-        WAIT_CAP,
-    )
-    .await;
-    let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
+    let (db, pool) = setup_database("agents_read_departments", "agents read departments").await;
     await_within(
         sqlx::raw_sql(
             "INSERT INTO departments (id, name, name_ko, color) VALUES ('eng', 'Engineering', '개발', '#123456');

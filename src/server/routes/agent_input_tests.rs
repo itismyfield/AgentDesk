@@ -44,15 +44,15 @@ async fn assert_list_agents_db_error(pool: Option<sqlx::PgPool>, status: StatusC
 }
 
 #[tokio::test]
-async fn list_agents_returns_503_without_a_pool() {
-    assert_list_agents_db_error(None, StatusCode::SERVICE_UNAVAILABLE).await;
-}
-
-#[tokio::test]
-async fn list_agents_returns_500_when_the_query_fails() {
+async fn list_agents_keeps_database_error_shape_without_a_pool_or_after_query_failure() {
     let pool = sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused").unwrap();
     pool.close().await;
-    assert_list_agents_db_error(Some(pool), StatusCode::INTERNAL_SERVER_ERROR).await;
+    for (pool, status) in [
+        (None, StatusCode::SERVICE_UNAVAILABLE),
+        (Some(pool), StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        assert_list_agents_db_error(pool, status).await;
+    }
 }
 
 #[tokio::test]
@@ -389,16 +389,7 @@ const PROBE: &str = "ADK_TEST_DECISION_HTTP";
 fn app() -> Router {
     let mut config = Config::default();
     config.server.auth_token = Some("decision-api-server-fixture".into());
-    let state = AppState {
-        config: Arc::new(config),
-        pg_pool: None,
-        broadcast_tx: crate::eventbus::new_broadcast(),
-        batch_buffer: Default::default(),
-        health_registry: None,
-        cluster_instance_id: None,
-    };
-    let access = crate::server::dashboard_auth::DashboardAccess::new(&state.config);
-    Router::new().nest("/api", api_router_with_dashboard_access(state, access))
+    super::api_transport_tests::public_api_fixture(config, None)
 }
 
 async fn call(app: &Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
@@ -807,13 +798,16 @@ print(json.dumps({"ok": True}))
             json_body(send(&app, "GET", "/api/handoffs", LOCAL, &auth, Value::Null).await).await["active"].clone()
         };
         assert_eq!(active().await, 1);
-        let at = |op: &str| format!("{link}/{op}");
+        let frame = format!("{link}/frame");
+        let get_frame = async |headers: &[(&str, &str)]| {
+            send(&app, "GET", &frame, TAILNET, headers, Value::Null).await
+        };
 
         std::fs::write(root.path().join("get_window_state.fail"), "").unwrap();
-        let failed = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
+        let failed = get_frame(&[]).await;
         assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(!failed.headers().contains_key(header::SET_COOKIE));
-        let first = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
+        let first = get_frame(&[]).await;
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(first.headers()[header::CONTENT_TYPE], "image/png");
         let set_cookie = first.headers()[header::SET_COOKIE].to_str().unwrap();
@@ -826,20 +820,15 @@ print(json.dumps({"ok": True}))
             .unwrap()
             .parse()
             .unwrap();
-        let second_device = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
+        let second_device = get_frame(&[]).await;
         assert_eq!(second_device.status(), StatusCode::GONE);
 
-        let next = send(&app, "GET", &at("frame"), TAILNET, &viewer, Value::Null).await;
+        let next = get_frame(&viewer).await;
         assert_eq!(next.status(), StatusCode::OK);
-        let stale = send(
-            &app,
-            "POST",
-            &at("input"),
-            TAILNET,
-            &viewer,
-            json!({"u": 1.0, "v": 0.0, "frame_seq": seq}),
-        )
-        .await;
+        let input = format!("{link}/input");
+        let post_input =
+            async |payload| send(&app, "POST", &input, TAILNET, &viewer, payload).await;
+        let stale = post_input(json!({"u": 1.0, "v": 0.0, "frame_seq": seq})).await;
         assert_eq!(stale.status(), StatusCode::CONFLICT);
         let latest: u64 = stale.headers()["x-frame-seq"]
             .to_str()
@@ -847,39 +836,20 @@ print(json.dumps({"ok": True}))
             .parse()
             .unwrap();
         let tap = json!({"u": 1.0, "v": 0.0, "frame_seq": latest});
-        assert_eq!(
-            send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone())
-                .await
-                .status(),
-            StatusCode::OK
-        );
+        assert_eq!(post_input(tap.clone()).await.status(), StatusCode::OK);
         for payload in [
             json!({"u": 0.0, "v": 0.0, "frame_seq": seq, "pid": 99}),
             json!({"text": "fixture", "window_id": 999}),
             json!({"key": "Home"}),
         ] {
-            let response = send(
-                &app,
-                "POST",
-                &at("input"),
-                TAILNET,
-                &viewer,
-                payload.clone(),
-            )
-            .await;
+            let response = post_input(payload.clone()).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{payload}");
         }
         for payload in [json!({"text": "fixture"}), json!({"key": "Return"})] {
-            assert_eq!(
-                send(&app, "POST", &at("input"), TAILNET, &viewer, payload)
-                    .await
-                    .status(),
-                StatusCode::OK
-            );
+            assert_eq!(post_input(payload).await.status(), StatusCode::OK);
         }
 
-        let done = at("done");
-        let input = at("input");
+        let done = format!("{link}/done");
         let after = |millis: u64| tokio::time::sleep(std::time::Duration::from_millis(millis));
         let finish = async || {
             after(100).await;
@@ -887,27 +857,12 @@ print(json.dumps({"ok": True}))
         };
         std::fs::write(root.path().join("press_key.slow"), "").unwrap();
         let (busy, left, right, late) = tokio::join!(
-            send(
-                &app,
-                "POST",
-                &input,
-                TAILNET,
-                &viewer,
-                json!({"key": "Return"})
-            ),
+            post_input(json!({"key": "Return"})),
             finish(),
             finish(),
             async {
                 after(200).await;
-                send(
-                    &app,
-                    "POST",
-                    &input,
-                    TAILNET,
-                    &viewer,
-                    json!({"text": "late"}),
-                )
-                .await
+                post_input(json!({"text": "late"})).await
             }
         );
         assert_eq!(busy.status(), StatusCode::OK);
@@ -929,7 +884,7 @@ print(json.dumps({"ok": True}))
             (Some("failed"), Some("inject_unconfirmed"))
         );
         assert_eq!(active().await, 0);
-        let closed = send(&app, "POST", &at("input"), TAILNET, &viewer, tap).await;
+        let closed = post_input(tap).await;
         assert_eq!(closed.status(), StatusCode::GONE);
 
         let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();

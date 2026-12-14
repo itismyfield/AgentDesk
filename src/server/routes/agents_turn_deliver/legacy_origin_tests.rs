@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+use crate::server::routes::api_transport_tests::migrated_database;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -10,8 +12,8 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::Notify;
 
-use super::DeliveryProbe;
 use super::tests::{deliver_with_probe, imsg_reply_obligation_count, router};
+use super::{DeliveryProbe, pg_tests::seed_claude_agent};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::{
@@ -36,15 +38,8 @@ struct Fixture {
 impl Fixture {
     async fn create(channel: u64) -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        crate::db::agents::insert_agent_channels_for_tests(
-            &pool,
-            AGENT,
-            Some(&channel.to_string()),
-            None,
-        )
-        .await;
+        let (db, pool) = migrated_database().await;
+        seed_claude_agent(&pool, AGENT, channel).await;
         let registry = Arc::new(HealthRegistry::new());
         let shared =
             register_inject_runtime(&registry, &[channel, channel + 100], Some(pool.clone())).await;

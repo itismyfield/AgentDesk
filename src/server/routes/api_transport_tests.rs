@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::test_postgres_db::TestPostgresDb;
 use axum::{
     body::{Body, to_bytes},
     extract::ConnectInfo,
@@ -115,7 +116,6 @@ fn quota_contract_projects_local_cli_observations() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn quota_overview_preserves_reachable_nodes_when_a_peer_fails() {
-    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::{Json, response::IntoResponse, routing::get};
@@ -294,9 +294,16 @@ fn app(root: &std::path::Path, pool: sqlx::PgPool, token: Option<&str>, host: &s
     config.server.host = host.into();
     config.server.auth_token = token.map(str::to_owned);
     config.data.dir = root.join("data");
+    public_api_fixture(config, Some(pool))
+}
+
+pub(super) fn public_api_fixture(
+    config: crate::config::Config,
+    pg_pool: Option<sqlx::PgPool>,
+) -> Router {
     let state = AppState {
         config: Arc::new(config),
-        pg_pool: Some(pool),
+        pg_pool,
         broadcast_tx: crate::eventbus::new_broadcast(),
         batch_buffer: Default::default(),
         health_registry: None,
@@ -304,6 +311,12 @@ fn app(root: &std::path::Path, pool: sqlx::PgPool, token: Option<&str>, host: &s
     };
     let access = crate::server::dashboard_auth::DashboardAccess::new(&state.config);
     Router::new().nest("/api", api_router_with_dashboard_access(state, access))
+}
+
+pub(super) async fn migrated_database() -> (TestPostgresDb, sqlx::PgPool) {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    (db, pool)
 }
 
 fn request(method: &str, path: &str, peer: &str, body: &str) -> Request<Body> {
@@ -461,11 +474,30 @@ fn claude_accounts_public_response_omits_raw_identity() {
     assert_eq!(switch["rateLimitRefresh"]["triggered"], true);
 }
 
+async fn get_remote_fixture_reply(
+    app: &Router,
+    path: &str,
+    authenticated: bool,
+) -> axum::response::Response {
+    let mut req = request("GET", path, "192.168.1.7:1", "");
+    if authenticated {
+        req.headers_mut().insert(
+            header::AUTHORIZATION,
+            "Bearer fixture-token".parse().unwrap(),
+        );
+    }
+    app.clone().oneshot(req).await.unwrap()
+}
+
+async fn json_fixture_body(response: axum::response::Response) -> serde_json::Value {
+    let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
 #[tokio::test]
 async fn search_requires_auth_and_redacts_results_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
+    let (fixture, pool) = migrated_database().await;
     sqlx::raw_sql(
         r#"
         INSERT INTO agents (id, name, name_ko) VALUES
@@ -503,19 +535,9 @@ async fn search_requires_auth_and_redacts_results_pg() {
     .unwrap();
 
     let app = app(root.path(), pool.clone(), Some("fixture-token"), "0.0.0.0");
-    let get = async |path: &str, authenticated: bool| {
-        let mut req = request("GET", path, "192.168.1.7:1", "");
-        if authenticated {
-            req.headers_mut().insert(
-                header::AUTHORIZATION,
-                "Bearer fixture-token".parse().unwrap(),
-            );
-        }
-        app.clone().oneshot(req).await.unwrap()
-    };
     let path = "/api/search?q=SEARCH-contract";
     let started = std::time::Instant::now();
-    let response = get(path, true).await;
+    let response = get_remote_fixture_reply(&app, path, true).await;
     let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
     assert_eq!(response.status(), StatusCode::OK);
     eprintln!("search fixture first request {elapsed_ms:.2} ms (target 50 ms)");
@@ -562,36 +584,36 @@ async fn search_requires_auth_and_redacts_results_pg() {
             "missing {kind} result"
         );
     }
-    assert_eq!(get(path, false).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        get_remote_fixture_reply(&app, path, false).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
 
     let started = std::time::Instant::now();
-    let warm_status = get(path, true).await.status();
+    let warm_status = get_remote_fixture_reply(&app, path, true).await.status();
     let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
     assert_eq!(warm_status, StatusCode::OK);
     eprintln!("search fixture warm request {elapsed_ms:.2} ms (target 50 ms)");
 
     for path in ["/api/search?q=%20%20", "/api/search?q=%25_"] {
-        let response = get(path, true).await;
+        let response = get_remote_fixture_reply(&app, path, true).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let body = json_fixture_body(response).await;
         assert_eq!(body["results"], json!([]));
     }
 
-    let response = get("/api/search?q=cap-check", true).await;
+    let response = get_remote_fixture_reply(&app, "/api/search?q=cap-check", true).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let body = json_fixture_body(response).await;
     let results = body["results"].as_array().unwrap();
     assert_eq!(results.len(), 30);
     for kind in ["agent", "campaign", "routine"] {
         assert!(results.iter().filter(|hit| hit["kind"] == kind).count() <= 10);
     }
 
-    let response = get("/api/docs?format=flat", true).await;
+    let response = get_remote_fixture_reply(&app, "/api/docs?format=flat", true).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let body = json_fixture_body(response).await;
     assert!(
         body["endpoints"]
             .as_array()
@@ -605,10 +627,9 @@ async fn search_requires_auth_and_redacts_results_pg() {
     );
 
     pool.close().await;
-    let response = get(path, true).await;
+    let response = get_remote_fixture_reply(&app, path, true).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let body = json_fixture_body(response).await;
     assert_eq!(body["code"], "database");
     fixture.drop().await;
 }
@@ -616,8 +637,7 @@ async fn search_requires_auth_and_redacts_results_pg() {
 #[tokio::test]
 async fn session_audit_logs_filters_and_counts_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
+    let (fixture, pool) = migrated_database().await;
     sqlx::raw_sql(
         r#"
         INSERT INTO agents (id, name) VALUES ('audit-agent', 'Audit agent');
@@ -638,22 +658,14 @@ async fn session_audit_logs_filters_and_counts_pg() {
     .unwrap();
 
     let app = app(root.path(), pool, Some("fixture-token"), "0.0.0.0");
-    let get = async |path: &str, authenticated: bool| {
-        let mut req = request("GET", path, "192.168.1.7:1", "");
-        if authenticated {
-            req.headers_mut().insert(
-                header::AUTHORIZATION,
-                "Bearer fixture-token".parse().unwrap(),
-            );
-        }
-        app.clone().oneshot(req).await.unwrap()
-    };
     let path = "/api/audit-logs?entity=session&entityId=session-a&actor=api%3Aoperator&since=2026-12-04T23:59:59%2B09:00&limit=1";
-    assert_eq!(get(path, false).await.status(), StatusCode::UNAUTHORIZED);
-    let response = get(path, true).await;
+    assert_eq!(
+        get_remote_fixture_reply(&app, path, false).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = get_remote_fixture_reply(&app, path, true).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let body = json_fixture_body(response).await;
     assert_eq!(
         body["daily_counts"],
         json!([
@@ -667,21 +679,22 @@ async fn session_audit_logs_filters_and_counts_pg() {
     assert_eq!(body["logs"][0]["actor"], "api:operator");
     assert_eq!(body["logs"][0]["action"], "reset");
 
-    let response = get(
+    let response = get_remote_fixture_reply(
+        &app,
         "/api/audit-logs?entity=session&since=2026-12-04T23:59:59",
         true,
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
-    let response = get(
+    let response = get_remote_fixture_reply(
+        &app,
         "/api/audit-logs?entityType=kanban_card&entityId=session-a&agentId=audit-agent",
         true,
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let body = json_fixture_body(response).await;
     assert_eq!(body["logs"].as_array().unwrap().len(), 1);
     assert_eq!(body["logs"][0]["entity_type"], "kanban_card");
     assert_eq!(body["logs"][0]["card_title"], "Audit card");
@@ -692,8 +705,7 @@ async fn session_audit_logs_filters_and_counts_pg() {
 #[tokio::test]
 async fn tailnet_read_and_control_route_matrix_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
+    let (fixture, pool) = migrated_database().await;
     let reads = [
         "/api/health/detail",
         "/api/doctor/startup/latest",
@@ -841,8 +853,7 @@ fn varies_encoding(headers: &HeaderMap) -> bool {
 #[tokio::test]
 async fn api_gzip_sse_and_conditional_response_matrix_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
+    let (fixture, pool) = migrated_database().await;
     let app = app(root.path(), pool.clone(), None, "0.0.0.0");
     let mut create = request(
         "POST",
@@ -1356,16 +1367,7 @@ mod pg_less_contracts {
         let root = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.data.dir = root.path().join("data");
-        let state = AppState {
-            config: Arc::new(config),
-            pg_pool: None,
-            broadcast_tx: crate::eventbus::new_broadcast(),
-            batch_buffer: Default::default(),
-            health_registry: None,
-            cluster_instance_id: None,
-        };
-        let access = crate::server::dashboard_auth::DashboardAccess::new(&state.config);
-        let router = Router::new().nest("/api", api_router_with_dashboard_access(state, access));
+        let router = public_api_fixture(config, None);
         PgLess {
             _root: root,
             router,
@@ -1415,11 +1417,16 @@ mod pg_less_contracts {
         assert!(public.get("route_calls").is_none());
     }
 
-    async fn assert_cases(cases: Vec<(&str, &str, &str, StatusCode, Value)>) {
-        let app = pg_less();
+    type RouteCase<'a> = (&'a str, &'a str, &'a str, StatusCode, Value);
+
+    fn get_case(path: &str, status: StatusCode, expected: Value) -> RouteCase<'_> {
+        ("GET", path, "", status, expected)
+    }
+
+    async fn assert_cases(app: &Router, cases: Vec<RouteCase<'_>>) {
         let mut mismatches = Vec::new();
         for (method, path, body, status, expected) in cases {
-            let actual = call(&app.router, method, path, body).await;
+            let actual = call(app, method, path, body).await;
             if actual != (status, expected.clone()) {
                 mismatches.push(format!(
                     "{method} {path}: expected {status} {expected}, got {} {}",
@@ -1439,12 +1446,32 @@ mod pg_less_contracts {
     }
 
     #[tokio::test]
-    async fn pg_less_simple_error_bodies() {
+    async fn pg_less_routes_keep_exact_status_and_error_bodies() {
         use StatusCode as S;
-        assert_cases(vec![
-            ("GET", "/api/maintenance/jobs", "", S::SERVICE_UNAVAILABLE, pool_503()),
-            ("GET", "/api/home/kpi-trends", "", S::SERVICE_UNAVAILABLE, pool_503()),
-            ("GET", "/api/prompt-manifest/retention", "", S::SERVICE_UNAVAILABLE, pool_503()),
+        let app = pg_less();
+        let pool = || app_error("postgres pool unavailable", "config");
+        let fail = |error: &str| json!({"ok": false, "error": error});
+        let long_origin = format!(
+            "/api/agents/a-1/input-result?origin_id={}",
+            "o".repeat(1024)
+        );
+        let mut cases = Vec::new();
+        for path in [
+            "/api/maintenance/jobs",
+            "/api/home/kpi-trends",
+            "/api/prompt-manifest/retention",
+        ] {
+            cases.push(get_case(path, S::SERVICE_UNAVAILABLE, pool_503()));
+        }
+        for path in [
+            "/api/stats",
+            "/api/messages",
+            "/api/agents/a-1/prompt-audit",
+            "/api/agents/a-1/anchors",
+        ] {
+            cases.push(get_case(path, S::SERVICE_UNAVAILABLE, pool()));
+        }
+        cases.extend([
             (
                 "POST",
                 "/api/sessions/s-1/resume-previous",
@@ -1452,17 +1479,13 @@ mod pg_less_contracts {
                 S::INTERNAL_SERVER_ERROR,
                 pool_503(),
             ),
-            (
-                "GET",
+            get_case(
                 "/api/session-termination-events",
-                "",
                 S::OK,
                 json!({"error": "PostgreSQL pool unavailable for termination events", "events": []}),
             ),
-            (
-                "GET",
+            get_case(
                 "/api/github-issues",
-                "",
                 S::OK,
                 json!({"issues": [], "repo": "", "error": "query param 'repo' is required"}),
             ),
@@ -1480,10 +1503,8 @@ mod pg_less_contracts {
                 S::BAD_REQUEST,
                 json!({"status": "error", "error": "description is required"}),
             ),
-            (
-                "GET",
+            get_case(
                 "/api/channels/870000000000000001/monitoring",
-                "",
                 S::OK,
                 json!({"status": "ok", "active_count": 0, "entries": []}),
             ),
@@ -1494,18 +1515,7 @@ mod pg_less_contracts {
                 S::BAD_REQUEST,
                 json!({"error": "decision_no_answer", "reason": "invalid_request"}),
             ),
-            ("GET", "/api/discord/bindings", "", S::OK, json!({"bindings": []})),
-        ])
-        .await;
-    }
-
-    #[tokio::test]
-    async fn pg_less_app_error_bodies() {
-        use StatusCode as S;
-        let pool = || app_error("postgres pool unavailable", "config");
-        assert_cases(vec![
-            ("GET", "/api/stats", "", S::SERVICE_UNAVAILABLE, pool()),
-            ("GET", "/api/messages", "", S::SERVICE_UNAVAILABLE, pool()),
+            get_case("/api/discord/bindings", S::OK, json!({"bindings": []})),
             (
                 "POST",
                 "/api/messages",
@@ -1513,31 +1523,13 @@ mod pg_less_contracts {
                 S::SERVICE_UNAVAILABLE,
                 pool(),
             ),
-            (
-                "GET",
-                "/api/agents/a-1/prompt-audit",
-                "",
-                S::SERVICE_UNAVAILABLE,
-                pool(),
-            ),
-            (
-                "GET",
-                "/api/agents/a-1/anchors",
-                "",
-                S::SERVICE_UNAVAILABLE,
-                pool(),
-            ),
-            (
-                "GET",
+            get_case(
                 "/api/search?q=x",
-                "",
                 S::INTERNAL_SERVER_ERROR,
                 app_error("search database unavailable", "database"),
             ),
-            (
-                "GET",
+            get_case(
                 "/api/agents/a-1/session-evidence",
-                "",
                 S::INTERNAL_SERVER_ERROR,
                 app_error("postgres required", "internal"),
             ),
@@ -1548,160 +1540,96 @@ mod pg_less_contracts {
                 S::INTERNAL_SERVER_ERROR,
                 app_error("Postgres pool unavailable", "database"),
             ),
-            (
-                "GET",
+            get_case(
                 "/api/discord/channels/x/messages",
-                "",
                 S::BAD_REQUEST,
                 app_error("invalid channel id", "validation"),
             ),
-            (
-                "GET",
+            get_case(
                 "/api/channels/x/watcher-state",
-                "",
                 S::BAD_REQUEST,
                 app_error(
                     "channel_id must be a numeric Discord channel ID",
                     "validation",
                 ),
             ),
-            (
-                "GET",
+            get_case(
                 "/api/channels/1/watcher-state",
-                "",
                 S::SERVICE_UNAVAILABLE,
                 app_error("health registry unavailable in this runtime", "config"),
             ),
-        ])
-        .await;
-    }
-
-    #[tokio::test]
-    async fn pg_less_human_input_reads_keep_ok_false_shape() {
-        use StatusCode as S;
-        let fail = |error: &str| json!({"ok": false, "error": error});
-        assert_cases(vec![
-            (
-                "GET",
+            get_case(
                 "/api/decisions/00000000-0000-0000-0000-000000000001",
-                "",
                 S::SERVICE_UNAVAILABLE,
                 fail("postgres pool unavailable"),
             ),
-            (
-                "GET",
+            get_case(
                 "/api/agents/a-1/input-result",
-                "",
                 S::BAD_REQUEST,
                 fail("origin_id_required"),
             ),
-            (
-                "GET",
-                &format!(
-                    "/api/agents/a-1/input-result?origin_id={}",
-                    "o".repeat(1024)
-                ),
-                "",
+            get_case(
+                long_origin.as_str(),
                 S::BAD_REQUEST,
                 fail("origin_id_too_long"),
             ),
-            (
-                "GET",
+            get_case(
                 "/api/agents/a-1/input-result?origin_id=o-1",
-                "",
                 S::SERVICE_UNAVAILABLE,
                 fail("postgres pool unavailable"),
             ),
-        ])
-        .await;
-    }
-
-    #[tokio::test]
-    async fn pg_less_turn_entry_refusals_keep_ok_false_shape() {
-        use StatusCode as S;
-        let fail = |error: &str| json!({"ok": false, "error": error});
-        assert_cases(vec![
-            (
-                "POST",
-                "/api/agents/a-1/turn/start",
-                r#"{"prompt":" "}"#,
-                S::BAD_REQUEST,
-                fail("prompt is required"),
-            ),
-            (
-                "POST",
-                "/api/agents/a-1/turn/start",
-                r#"{"prompt":"p","origin_id":"dlg:x"}"#,
-                S::BAD_REQUEST,
-                fail("origin_id_reserved"),
-            ),
-            (
-                "POST",
-                "/api/agents/a-1/turn/start",
-                r#"{"prompt":"p","source":"decision"}"#,
-                S::BAD_REQUEST,
-                fail("decision_source_not_allowed"),
-            ),
-            (
-                "POST",
-                "/api/agents/a-1/handoff",
-                r#"{"from_agent_id":"a-0","prompt":"p","source":"decision"}"#,
-                S::BAD_REQUEST,
-                fail("decision_source_not_allowed"),
-            ),
-            (
-                "POST",
-                "/api/agents/a-1/turn/deliver",
-                "{",
-                S::BAD_REQUEST,
-                fail("invalid_body"),
-            ),
-            (
-                "POST",
-                "/api/agents/a-1/turn/deliver",
-                r#"{"text":" ","author_discord_user_id":"1"}"#,
-                S::BAD_REQUEST,
-                fail("text_required"),
-            ),
-            (
-                "POST",
-                "/api/agents/a-1/turn/deliver",
-                r#"{"text":"t","author_discord_user_id":"1","origin_id":"dlg:x"}"#,
-                S::BAD_REQUEST,
-                fail("origin_id_reserved"),
-            ),
-        ])
-        .await;
-    }
-
-    #[tokio::test]
-    async fn pg_less_docs_and_cron_bodies() {
-        use StatusCode as S;
-        assert_cases(vec![
-            ("GET", "/api/cron-jobs", "", S::OK, json!({"jobs":[]})),
-            ("GET", "/api/agents/a-1/cron", "", S::OK, json!({"jobs":[]})),
-            (
-                "GET",
+            get_case("/api/cron-jobs", S::OK, json!({"jobs":[]})),
+            get_case("/api/agents/a-1/cron", S::OK, json!({"jobs":[]})),
+            get_case(
                 "/api/docs/no-such-segment",
-                "",
                 S::NOT_FOUND,
                 json!({"error": "unknown docs group or category: no-such-segment"}),
             ),
-            (
-                "GET",
+            get_case(
                 "/api/docs/no-such-group/kanban",
-                "",
                 S::NOT_FOUND,
                 json!({"error": "unknown docs group: no-such-group"}),
             ),
-            (
-                "GET",
+            get_case(
                 "/api/docs/runtime/no-such-category",
-                "",
                 S::NOT_FOUND,
                 json!({"error": "category no-such-category does not belong to group runtime"}),
             ),
-        ])
-        .await;
+        ]);
+        let start = "/api/agents/a-1/turn/start";
+        let deliver = "/api/agents/a-1/turn/deliver";
+        cases.extend(
+            [
+                (start, r#"{"prompt":" "}"#, "prompt is required"),
+                (
+                    start,
+                    r#"{"prompt":"p","origin_id":"dlg:x"}"#,
+                    "origin_id_reserved",
+                ),
+                (
+                    start,
+                    r#"{"prompt":"p","source":"decision"}"#,
+                    "decision_source_not_allowed",
+                ),
+                (
+                    "/api/agents/a-1/handoff",
+                    r#"{"from_agent_id":"a-0","prompt":"p","source":"decision"}"#,
+                    "decision_source_not_allowed",
+                ),
+                (deliver, "{", "invalid_body"),
+                (
+                    deliver,
+                    r#"{"text":" ","author_discord_user_id":"1"}"#,
+                    "text_required",
+                ),
+                (
+                    deliver,
+                    r#"{"text":"t","author_discord_user_id":"1","origin_id":"dlg:x"}"#,
+                    "origin_id_reserved",
+                ),
+            ]
+            .map(|(path, body, error)| ("POST", path, body, S::BAD_REQUEST, fail(error))),
+        );
+        assert_cases(&app.router, cases).await;
     }
 }

@@ -3,13 +3,10 @@ use crate::services::routines::session_control::{CONTROL_TEST_PAUSE, ControlPaus
 use crate::services::routines::store::{NewRoutine, NextDueAtUpdate, RoutineStore};
 
 #[tokio::test(flavor = "current_thread")]
-async fn persistent_kill_blocks_fallback_during_its_physical_effect_pg() {
-    persistent_kill_fences_turn(ControlPause::BeforeEffect).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn persistent_kill_interrupts_before_the_retry_can_replace_its_turn_pg() {
-    persistent_kill_fences_turn(ControlPause::AfterCommit).await;
+async fn persistent_kill_fences_the_turn_before_and_after_its_effect_pg() {
+    for pause in [ControlPause::BeforeEffect, ControlPause::AfterCommit] {
+        persistent_kill_fences_turn(pause).await;
+    }
 }
 
 async fn persistent_kill_fences_turn(stage: ControlPause) {
@@ -186,13 +183,10 @@ async fn persistent_kill_fences_turn(stage: ControlPause) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_persistent_kill_after_provider_or_agent_patch_keeps_the_other_session_pg() {
-    persistent_kill_after_patch(None).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn an_idle_persistent_kill_after_provider_patch_keeps_the_other_session_pg() {
-    persistent_kill_after_patch(Some("provider")).await;
+async fn persistent_kill_after_patch_keeps_the_other_session_while_busy_or_idle_pg() {
+    for idle_patch in [None, Some("provider")] {
+        persistent_kill_after_patch(idle_patch).await;
+    }
 }
 
 async fn persistent_kill_after_patch(idle_case: Option<&str>) {

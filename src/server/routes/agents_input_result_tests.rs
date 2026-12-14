@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     extract::ConnectInfo,
     http::{Request, StatusCode},
 };
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
-use super::super::{AppState, domains};
+use super::super::{AppState, domains, queue_api::forwarding_tests::route_json_response};
+use crate::db::test_postgres_db::TestPostgresDb;
 
 fn router_with(config: crate::config::Config, pg_pool: Option<sqlx::PgPool>) -> Router {
     let broadcast_tx = crate::eventbus::new_broadcast();
@@ -41,18 +41,27 @@ async fn get_from(
     if let Some(peer) = peer {
         request = request.extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
     }
-    let response = app
-        .clone()
-        .oneshot(request.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    route_json_response(app, request.body(Body::empty()).unwrap()).await
 }
 
 async fn local_get(app: &Router, uri: &str) -> (StatusCode, Value) {
     get_from(app, uri, Some("127.0.0.1:50000"), &[]).await
+}
+
+async fn result_fixture() -> (TestPostgresDb, sqlx::PgPool, Router) {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let app = router_with(crate::config::Config::default(), Some(pool.clone()));
+    (db, pool, app)
+}
+
+async fn assert_lookup_error(app: &Router, uri: &str, status: StatusCode, error: &str) {
+    let (actual, body) = local_get(app, uri).await;
+    assert_eq!(
+        (actual, body["error"].as_str()),
+        (status, Some(error)),
+        "{uri}: {body}"
+    );
 }
 
 /// A request's peer, its headers and the status and error it gets back.
@@ -128,12 +137,17 @@ async fn an_origin_the_contract_cannot_name_is_refused_before_any_lookup() {
 
 /// An inflight row in the runtime the server reads, written as the execution's owner leaves it.
 fn write_row(provider: &str, channel: u64, contents: &str) {
-    let dir = crate::config::runtime_root()
+    let path = row_path(provider, channel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, contents).unwrap();
+}
+
+fn row_path(provider: &str, channel: u64) -> std::path::PathBuf {
+    crate::config::runtime_root()
         .unwrap()
         .join("runtime/discord_inflight")
-        .join(provider);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{channel}.json")), contents).unwrap();
+        .join(provider)
+        .join(format!("{channel}.json"))
 }
 
 fn running_row(message: u64, origins: &[&str]) -> String {
@@ -146,8 +160,7 @@ fn running_row(message: u64, origins: &[&str]) -> String {
 #[tokio::test(flavor = "current_thread")]
 async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool, app) = result_fixture().await;
     let (primary, counterpart) = (7_340_101_u64, 7_340_102_u64);
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
@@ -156,7 +169,6 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
         Some(&counterpart.to_string()),
     )
     .await;
-    let app = router_with(crate::config::Config::default(), Some(pool.clone()));
     let ask = |origin: &str| format!("/agents/origin-agent/input-result?origin_id={origin}");
 
     write_row("claude", primary, &running_row(55, &["G-primary"]));
@@ -244,33 +256,31 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     .await
     .unwrap();
     for origin in ["G-status-only", "G-never"] {
-        let (status, body) = local_get(&app, &ask(origin)).await;
-        assert_eq!(
-            (status, body["error"].as_str()),
-            (StatusCode::NOT_FOUND, Some("origin_not_found")),
-            "{origin}: {body}"
-        );
+        assert_lookup_error(
+            &app,
+            &ask(origin),
+            StatusCode::NOT_FOUND,
+            "origin_not_found",
+        )
+        .await;
     }
-    let (status, body) = local_get(
+    assert_lookup_error(
         &app,
         "/agents/no-such-agent/input-result?origin_id=G-primary",
+        StatusCode::NOT_FOUND,
+        "agent_not_found",
     )
     .await;
-    assert_eq!(
-        (status, body["error"].as_str()),
-        (StatusCode::NOT_FOUND, Some("agent_not_found"))
-    );
 
     // An unreadable owner record is an error, never "unknown".
     write_row("claude", primary, "{not json");
-    let (status, body) = local_get(&app, &ask("G-never")).await;
-    assert_eq!(
-        (status, body["error"].as_str()),
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Some("input_result_unavailable")
-        )
-    );
+    assert_lookup_error(
+        &app,
+        &ask("G-never"),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "input_result_unavailable",
+    )
+    .await;
     pool.close().await;
     db.drop().await;
 }
@@ -283,12 +293,10 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
     use poise::serenity_prelude::ChannelId;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool, app) = result_fixture().await;
     let channel = 7_340_601_u64;
     let insert = crate::db::agents::insert_agent_channels_for_tests;
     insert(&pool, "owed-agent", Some(&channel.to_string()), None).await;
-    let app = router_with(crate::config::Config::default(), Some(pool.clone()));
     let uri = "/agents/owed-agent/input-result?origin_id=G-owed";
 
     let persistence =
@@ -334,14 +342,13 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     assert_eq!(confirmed, at);
 
     pool.close().await;
-    let (status, body) = local_get(&app, uri).await;
-    assert_eq!(
-        (status, body["error"].as_str()),
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Some("input_result_unavailable")
-        )
-    );
+    assert_lookup_error(
+        &app,
+        uri,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "input_result_unavailable",
+    )
+    .await;
     db.drop().await;
 }
 
@@ -434,14 +441,21 @@ async fn ask_answer(app: &Router, origin: &str) -> Value {
     body
 }
 
+fn answer_fields(terminal: &Value) -> [&Value; 3] {
+    [
+        &terminal["final_answer_text"],
+        &terminal["final_answer_boundary"],
+        &terminal["final_answer_source"],
+    ]
+}
+
 /// A completed agy headless execution reports the exact body its terminal `Done` carried, bound
 /// to that execution's own transcript record; every other end, or no end yet, reports null.
 #[tokio::test(flavor = "current_thread")]
 async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     use crate::db::turns::TerminalOutcome;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool, app) = result_fixture().await;
     let channel = 7_340_801_u64;
     // The production agy binding: the primary channel alone, provider antigravity.
     sqlx::query(
@@ -452,7 +466,6 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let app = router_with(crate::config::Config::default(), Some(pool.clone()));
     let turn = |message: u64| format!("discord:{channel}:{message}");
 
     let answer = agy_done_body(&[
@@ -468,10 +481,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     write_row("antigravity", channel, &running_row(10, &["G-running"]));
     persist_transcript(&pool, &turn(10), "antigravity", &[&answer]).await;
     assert_eq!(ask_answer(&app, "G-running").await["terminal"], Value::Null);
-    std::fs::remove_file(crate::config::runtime_root().unwrap().join(format!(
-        "runtime/discord_inflight/antigravity/{channel}.json"
-    )))
-    .unwrap();
+    std::fs::remove_file(row_path("antigravity", channel)).unwrap();
 
     commit_receipt(
         &pool,
@@ -484,30 +494,18 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     let body = ask_answer(&app, "G-running").await;
     assert_eq!(body["terminal"]["outcome"], "completed", "{body}");
     assert_eq!(
-        (
-            &body["terminal"]["final_answer_text"],
-            &body["terminal"]["final_answer_boundary"],
-            &body["terminal"]["final_answer_source"],
-        ),
-        (
+        answer_fields(&body["terminal"]),
+        [
             &json!("The answer is 42."),
             &json!({"turn_id": turn(10), "result_event_index": 2}),
             &json!("agy_terminal_result"),
-        ),
+        ],
         "{body}"
     );
 
     // Cancelled, failed and empty ends report null, never an empty string, even when the
     // transcript holds a result event.
-    let nulls = json!([null, null, null]);
-    let answer_fields = |body: &Value| {
-        let t = &body["terminal"];
-        json!([
-            t["final_answer_text"],
-            t["final_answer_boundary"],
-            t["final_answer_source"]
-        ])
-    };
+    let nulls = [&Value::Null; 3];
     for (message, origin, outcome) in [
         (11, "G-cancelled", TerminalOutcome::Cancelled),
         (12, "G-failed", TerminalOutcome::Failed),
@@ -517,42 +515,35 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         commit_receipt(&pool, &turn(message), "antigravity", origin, outcome).await;
         let body = ask_answer(&app, origin).await;
         assert_eq!(body["terminal"]["outcome"], outcome.as_str(), "{body}");
-        assert_eq!(answer_fields(&body), nulls, "{origin}: {body}");
+        assert_eq!(answer_fields(&body["terminal"]), nulls, "{origin}: {body}");
     }
 
     // Only the execution's own record answers; two results are ambiguous, and Claude/Codex
     // results are not yet a verified final record.
     persist_transcript(&pool, &turn(20), "antigravity", &["other turn"]).await;
-    commit_receipt(
-        &pool,
-        &turn(21),
-        "antigravity",
-        "G-no-record",
-        TerminalOutcome::Completed,
-    )
-    .await;
-    persist_transcript(&pool, &turn(22), "antigravity", &["first", "second"]).await;
-    commit_receipt(
-        &pool,
-        &turn(22),
-        "antigravity",
-        "G-two-results",
-        TerminalOutcome::Completed,
-    )
-    .await;
-    persist_transcript(&pool, &turn(23), "claude", &["claude final"]).await;
-    commit_receipt(
-        &pool,
-        &turn(23),
-        "claude",
-        "G-claude",
-        TerminalOutcome::Completed,
-    )
-    .await;
-    for origin in ["G-no-record", "G-two-results", "G-claude"] {
+    let ambiguous: [(u64, &str, &str, &[&str]); 3] = [
+        (21, "antigravity", "G-no-record", &[]),
+        (22, "antigravity", "G-two-results", &["first", "second"]),
+        (23, "claude", "G-claude", &["claude final"]),
+    ];
+    for (message, provider, origin, results) in ambiguous {
+        let turn_id = turn(message);
+        if !results.is_empty() {
+            persist_transcript(&pool, &turn_id, provider, results).await;
+        }
+        commit_receipt(
+            &pool,
+            &turn_id,
+            provider,
+            origin,
+            TerminalOutcome::Completed,
+        )
+        .await;
+    }
+    for (_, _, origin, _) in ambiguous {
         let body = ask_answer(&app, origin).await;
         assert_eq!(body["terminal"]["outcome"], "completed", "{body}");
-        assert_eq!(answer_fields(&body), nulls, "{origin}: {body}");
+        assert_eq!(answer_fields(&body["terminal"]), nulls, "{origin}: {body}");
     }
 
     // Retention moves the transcript; the archived record still answers.
@@ -600,8 +591,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool, app) = result_fixture().await;
     sqlx::raw_sql(
         "INSERT INTO agents (id, name) VALUES ('usage-agent', 'Usage agent');
          INSERT INTO turns (turn_id, channel_id, started_at, finished_at,
@@ -620,10 +610,7 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let app = Router::new().nest(
-        "/api",
-        router_with(crate::config::Config::default(), Some(pool.clone())),
-    );
+    let app = Router::new().nest("/api", app);
 
     let uri = "/api/agents/usage-agent/transcripts";
     let (status, body) = local_get(&app, uri).await;

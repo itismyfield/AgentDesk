@@ -45,6 +45,12 @@ impl Db {
         }
     }
 
+    async fn seeded(max_connections: u32) -> Self {
+        let db = Self::start(Duration::ZERO, max_connections).await;
+        db.seed_blocks().await;
+        db
+    }
+
     async fn finish(self) {
         self.proxy.release();
         self.pool.close().await;
@@ -205,8 +211,7 @@ fn health_handler_acquire_budget_public_and_detail() {
 
 async fn health_handler_acquire_budget_public_and_detail_body() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = Db::start(Duration::ZERO, 8).await;
-    db.seed_blocks().await;
+    let db = Db::seeded(8).await;
     let mailboxes = registry_with_mailboxes(&[6_871_200_001, 6_871_200_002, 6_871_200_003]).await;
     let empty = || Some(Arc::new(HealthRegistry::new()));
     let cases: [BudgetCase; 6] = [
@@ -609,8 +614,7 @@ fn mailboxes(test: u64) -> [u64; 3] {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_handler_parallel_db_preserves_complete_results() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = Db::start(Duration::ZERO, 10).await;
-    db.seed_blocks().await;
+    let db = Db::seeded(10).await;
     db.warm(8).await;
     db.proxy.set_delay(RTT);
     let channels = mailboxes(1);
@@ -671,8 +675,7 @@ async fn health_handler_db_deadline_covers_late_queries() {
     db.finish().await;
 
     // One stalled statement costs only its own block.
-    let db = Db::start(Duration::ZERO, 8).await;
-    db.seed_blocks().await;
+    let db = Db::seeded(8).await;
     db.proxy.stall("FROM kv_meta");
     let addr = serve(app(&db.pool, Some(registry.clone()), Default::default())).await;
     let (_, body, elapsed) = http_get(addr, "/health/detail").await;
@@ -687,8 +690,7 @@ async fn health_handler_db_deadline_covers_late_queries() {
     db.finish().await;
 
     // A snapshot that takes 1 s leaves the late reads only the remaining 0.5 s.
-    let db = Db::start(Duration::ZERO, 8).await;
-    db.seed_blocks().await;
+    let db = Db::seeded(8).await;
     db.proxy.stall("DISTINCT ON (thread_channel_id)");
     let detail = state(&db.pool, Some(registry.clone()), Default::default());
     let (_, body, elapsed) = registry_body_after(&detail, true, Duration::from_secs(1), None).await;
@@ -772,8 +774,7 @@ async fn health_handler_select1_timeout_is_unhealthy() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_handler_snapshot_delay_marks_bulk_unmeasured() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = Db::start(Duration::ZERO, 8).await;
-    db.seed_blocks().await;
+    let db = Db::seeded(8).await;
     let channels = mailboxes(3);
     let registry = registry_with_mailboxes(&channels).await;
     let state = state(&db.pool, Some(registry), Default::default());
@@ -816,8 +817,7 @@ fn health_handler_timeout_drops_all_db_guards() {
 
 async fn health_handler_timeout_drops_all_db_guards_body() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = Db::start(Duration::ZERO, 8).await;
-    db.seed_blocks().await;
+    let db = Db::seeded(8).await;
     let registry = registry_with_mailboxes(&mailboxes(4)).await;
     let addr = serve(app(&db.pool, Some(registry.clone()), Default::default())).await;
     resource_regression_tests::repeated_requests_keep_resources(&db, addr).await;
