@@ -334,6 +334,30 @@ async fn native_claude_tool_offsets_persist_pg() {
             close.clone(),
             prompt("own", "한국어 원본 입력", opener_time),
             tool("first", Some("toolu_first"), Some(started_at)),
+            assistant(
+                "agent-a",
+                json!({"type":"tool_use","id":"toolu_agent_a","name":"Agent",
+                "input":{"description":"first child"}}),
+                Some("2026-12-05T03:00:00.300Z"),
+            ),
+            assistant(
+                "agent-b",
+                json!({"type":"tool_use","id":"toolu_agent_b","name":"Task",
+                "input":{"description":"second child"}}),
+                Some("2026-12-05T03:00:00.400Z"),
+            ),
+            json!({"type":"progress","sessionId":"native","parentToolUseID":"toolu_agent_a",
+            "data":{"type":"agent_progress","agentId":"unrelated-child","message":{
+                "type":"assistant","sessionId":"different-parent-session",
+                "message":{"content":[{"type":"tool_use","id":"toolu_foreign_progress","name":"Read"}]}
+            }}}),
+            json!({"type":"user","sessionId":"native","timestamp":"2026-12-05T03:00:01.300Z",
+            "sourceToolAssistantUUID":"agent-a","toolUseResult":{"agentId":"child-a"},
+            "message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"toolu_agent_a","content":"done"},
+                {"type":"tool_result","tool_use_id":"toolu_agent_b","content":"done",
+                 "sourceToolAssistantUUID":"agent-b","toolUseResult":{"agentId":"child-b"}}
+            ]}}),
             tool(
                 "second",
                 Some("toolu_second"),
@@ -354,6 +378,34 @@ async fn native_claude_tool_offsets_persist_pg() {
         ];
         let transcript: String = records.iter().map(|record| format!("{record}\n")).collect();
         std::fs::write(&source.transcript, &transcript).unwrap();
+        let child_dir = source.transcript.with_extension("").join("subagents");
+        std::fs::create_dir_all(&child_dir).unwrap();
+        for (agent, id, at) in [
+            ("child-a", "toolu_child_a", "2026-12-05T03:00:00.500Z"),
+            ("child-b", "toolu_child_b", "2026-12-05T03:00:00.600Z"),
+        ] {
+            let child = |id, at| {
+                json!({
+                    "type":"assistant","isSidechain":true,"agentId":agent,"sessionId":"native",
+                    "timestamp":at,"message":{"role":"assistant","content":[
+                        {"type":"tool_use","id":id,"name":"Read","input":{"file_path":"child-private-argument"}},
+                        {"type":"text","text":"not the parent answer"}
+                    ]}
+                })
+            };
+            let outside = child("toolu_after_run", "2026-12-05T03:00:06Z");
+            let mut inside = child(id, at);
+            if agent == "child-b" && opener_time.is_none() {
+                inside["sessionId"] = json!("different-parent-session");
+            }
+            let mut wrong_parent = child("toolu_wrong_parent", at);
+            wrong_parent["parentToolUseID"] = json!("different-parent-tool");
+            std::fs::write(
+                child_dir.join(format!("agent-{agent}.jsonl")),
+                format!("{inside}\n{wrong_parent}\n{outside}\n"),
+            )
+            .unwrap();
+        }
 
         let binding = SourceBinding {
             channel_id: channel,
@@ -381,12 +433,13 @@ async fn native_claude_tool_offsets_persist_pg() {
         let settlement = durable(&f, evidence);
         record(&shared, &settlement, evidence, key, Some(&row), None).await;
 
-        let events: serde_json::Value =
-            sqlx::query_scalar("SELECT events_json FROM session_transcripts WHERE turn_id = $1")
-                .bind(turn(&row))
-                .fetch_one(&fixture.pool)
-                .await
-                .unwrap();
+        let (answer, events): (String, serde_json::Value) = sqlx::query_as(
+            "SELECT assistant_message, events_json FROM session_transcripts WHERE turn_id = $1",
+        )
+        .bind(turn(&row))
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap();
         let tools = events
             .as_array()
             .unwrap()
@@ -397,23 +450,34 @@ async fn native_claude_tool_offsets_persist_pg() {
                 (
                     event.get("span_id").cloned(),
                     event.get("offset_ms").cloned(),
+                    event.get("parent_span_id").cloned(),
                 )
             })
             .collect();
         let expected = [
-            (Some("toolu_first"), Some(0)),
-            (Some("toolu_second"), Some(1356)),
-            (Some("toolu_untimed"), None),
-            (Some("toolu_reversed"), None),
-            (None, Some(2000)),
+            (Some("toolu_first"), Some(0), None),
+            (Some("toolu_agent_a"), Some(200), None),
+            (Some("toolu_child_a"), Some(400), Some("toolu_agent_a")),
+            (Some("toolu_agent_b"), Some(300), None),
+            (Some("toolu_child_b"), Some(500), Some("toolu_agent_b")),
+            (Some("toolu_second"), Some(1356), None),
+            (Some("toolu_untimed"), None, None),
+            (Some("toolu_reversed"), None, None),
+            (None, Some(2000), None),
         ]
-        .map(|(id, offset)| {
+        .into_iter()
+        .filter(|(id, _, _)| opener_time.is_some() || *id != Some("toolu_child_b"))
+        .map(|(id, offset, parent)| {
             (
                 id.map(|id| json!(id)),
                 opener_time.and(offset).map(|ms| json!(ms)),
+                parent.map(|id| json!(id)),
             )
-        });
+        })
+        .collect::<Vec<_>>();
         assert_eq!(actual, expected, "{host} in {channel}: {events}");
+        assert_eq!(answer, "own answer");
+        assert!(!events.to_string().contains("child-private-argument"));
     }
     fixture.close().await;
 }

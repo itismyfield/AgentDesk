@@ -27,56 +27,89 @@ fn parse_lines(
 fn native_claude_tool_parent_span_roundtrips() {
     use serde_json::json;
 
-    let cases = [
-        (
-            "one",
-            json!({"parent_tool_use_id": " task-a "}),
-            Some("task-a"),
-        ),
-        ("top", json!({}), None),
-        ("two", json!({"parentToolUseId": "task-b"}), Some("task-b")),
-        ("blank", json!({"parent_tool_use_id": " \t "}), None),
-        ("root", json!({"parent_tool_use_id": null}), None),
+    let tool = |ms, id: &str, name| {
+        json!({
+            "type":"assistant","sessionId":"native","uuid":format!("record-{id}"),
+            "timestamp":format!("2026-12-05T03:00:00.{ms:03}Z"),
+            "message":{"role":"assistant","content":[
+                {"type":"tool_use","id":id,"name":name,"input":{"command":"pwd"}}
+            ]}
+        })
+    };
+    let mut direct = tool(2, "one", "Bash");
+    direct["parent_tool_use_id"] = json!(" task-a ");
+    let mut conflicting = tool(4, "ambiguous", "Bash");
+    conflicting["parentToolUseId"] = json!("task-a");
+    conflicting["parentToolUseID"] = json!("task-b");
+    let mut orphan = tool(5, "orphan", "Read");
+    orphan["parentToolUseId"] = json!("absent");
+    let mut sidechain = tool(6, "unproved", "Read");
+    sidechain["isSidechain"] = json!(true);
+    sidechain["message"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"text","text":"not the parent answer"}));
+    let mut ordinary = tool(8, "top", "Bash");
+    ordinary["parent_tool_use_id"] = json!(null);
+    let rows = [
+        tool(0, "task-a", "Agent"),
+        tool(1, "task-b", "Task"),
+        direct,
+        json!({"type":"progress","sessionId":"native","parentToolUseID":"task-b",
+            "data":{"type":"agent_progress","message":tool(3, "two", "Bash")}}),
+        conflicting,
+        orphan,
+        sidechain,
+        ordinary,
     ];
-    let mut buffer = String::new();
-    for (index, (id, metadata, _)) in cases.iter().enumerate() {
-        let mut record = metadata.clone();
-        record["type"] = json!("assistant");
-        record["timestamp"] = json!(format!("2026-12-05T03:00:00.{index:03}Z"));
-        record["message"] = json!({"role":"assistant", "content":[{
-            "type":"tool_use", "id":id, "name":"Bash", "input":{"command":"pwd"}
-        }]});
-        buffer.push_str(&format!("{record}\n"));
-    }
+    let mut buffer: String = rows.iter().map(|row| format!("{row}\n")).collect();
     let (_, _, watcher, _) = parse_lines(&buffer);
-    let mut tools =
-        WatcherToolState::for_native_claude_run(Some("2026-12-05T03:00:00Z".parse().unwrap()));
+    let mut tools = WatcherToolState::for_native_claude_run(
+        Some("2026-12-05T03:00:00Z".parse().unwrap()),
+        "native",
+    );
+    let mut response = String::new();
     process_watcher_lines_for_turn(
         &mut buffer,
         &mut StreamLineState::new(),
-        &mut String::new(),
+        &mut response,
         &mut tools,
         None,
         None,
     );
+    let temp = tempfile::tempdir().unwrap();
+    tools.attach_native_claude_tools(&temp.path().join("native.jsonl"));
+    assert!(response.is_empty());
 
     let events = serde_json::to_value(&tools.transcript_events).unwrap();
+    let cases = [
+        ("task-a", None, 0),
+        ("one", Some("task-a"), 2),
+        ("task-b", None, 1),
+        ("two", Some("task-b"), 3),
+        ("top", None, 8),
+    ];
     assert_eq!(events.as_array().unwrap().len(), cases.len());
-    for (index, (id, _, parent)) in cases.into_iter().enumerate() {
-        let event = &events[index];
+    for (event, (span, parent, ms)) in events.as_array().unwrap().iter().zip(cases) {
         assert_eq!(event["kind"], "tool_use");
-        assert_eq!(event["span_id"], id);
-        assert_eq!(event["offset_ms"], index);
+        assert_eq!(event["span_id"], span);
+        assert_eq!(event["offset_ms"], ms);
         assert_eq!(
             event.get("parent_span_id").cloned(),
-            parent.map(|p| json!(p)),
-            "{id}"
+            parent.map(|id| json!(id))
         );
-        assert_eq!(event["content"], r#"{"command":"pwd"}"#);
-        assert_eq!(event["status"], "running");
-        let ordinary = serde_json::to_value(&watcher.transcript_events[index]).unwrap();
-        assert!(ordinary.get("parent_span_id").is_none());
+        if span == "two" {
+            assert!(event.get("content").is_none());
+        } else {
+            assert_eq!(event["content"], r#"{"command":"pwd"}"#);
+        }
     }
+    assert!(
+        watcher
+            .transcript_events
+            .iter()
+            .all(|event| event.parent_span_id.is_none())
+    );
     let decoded: Vec<SessionTranscriptEvent> = serde_json::from_value(events.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), events);
     let legacy = json!({"kind":"tool_use","tool_name":"Bash","is_error":false});
