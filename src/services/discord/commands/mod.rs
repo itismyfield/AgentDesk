@@ -78,10 +78,11 @@ pub(in crate::services::discord) use config::{
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
 pub(in crate::services::discord) use control::clear_channel_session_state;
-pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
 pub(in crate::services::discord) use control::{
-    reset_channel_provider_state, reset_managed_process_session, reset_provider_session_if_pending,
+    ResetStart, reset_channel_provider_state, reset_managed_process_session,
+    reset_provider_session_if_pending,
 };
+pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
 #[cfg(test)]
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
 pub(super) use diagnostics::{cmd_health, cmd_inflight, cmd_queue, cmd_status};

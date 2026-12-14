@@ -1405,11 +1405,14 @@ pub async fn clear_session_id_by_key_pg(
                  raw_provider_transcript_len_watermark = 0,
                  raw_provider_transcript_watermark_session_id = NULL,
                  raw_provider_transcript_growth_proven = FALSE,
-                 status = CASE WHEN $3::TEXT IS NULL THEN status ELSE 'disconnected' END,
-                 active_dispatch_id = CASE WHEN $3::TEXT IS NULL THEN active_dispatch_id END
+                 tokens = 0, (status, active_dispatch_id) = (
+                     SELECT CASE WHEN ended THEN 'disconnected' ELSE sessions.status END,
+                            CASE WHEN ended THEN NULL ELSE sessions.active_dispatch_id END
+                     FROM (SELECT $3::TEXT IS NOT NULL AND (active_turn_nonce = $3
+                         OR (active_turn_nonce IS NULL AND active_dispatch_id IS NULL)) AS ended) actor
+                 )
              WHERE id = $1
                AND hosted_execution IS NULL
-               AND ($3::TEXT IS NULL OR ($3 <> '' AND active_turn_nonce = $3))
                AND COALESCE(channel_id, '') <> ALL($2::TEXT[])
                AND COALESCE(thread_channel_id, '') <> ALL($2::TEXT[])",
         )

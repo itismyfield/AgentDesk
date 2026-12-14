@@ -50,29 +50,6 @@ pub(super) async fn write_boundary(
     report.attempt("pg_boundary", write).await;
 }
 
-/// Forgets the stored provider session so the next launch starts fresh instead of resuming it.
-async fn forget_selector(
-    shared: &SharedData,
-    key: Option<&str>,
-    ended_nonce: Option<&str>,
-    report: &mut ClearReport,
-) {
-    use super::super::super::adk_session;
-    let Some(key) = key else {
-        report.fail(
-            "session_selector",
-            "no session key resolved for the channel",
-        );
-        return;
-    };
-    let forget = || async {
-        adk_session::finish_provider_reset(shared, key, ended_nonce)
-            .await
-            .map_err(anyhow::Error::msg)
-    };
-    report.attempt("session_selector", forget).await;
-}
-
 /// Ends a live Herdr execution's provider CLI through the terminate service, otherwise the managed
 /// process and tmux; the clear's transition guard is held until then (terminate takes its own).
 /// Unless the host is tmux, the stored Herdr row is ended first; a held host ends nothing else.
@@ -121,8 +98,8 @@ pub(super) async fn end_session(
         &mut transition,
         clear_epoch,
     );
-    let mut ended_legacy = false;
-    if let Some(name) = tmux.filter(|_| provider.uses_managed_tmux_backend()) {
+    let mut row_end_confirmed = !provider.uses_managed_tmux_backend();
+    if let Some(name) = tmux.filter(|_| !row_end_confirmed) {
         use crate::services::tui_prompt_dedupe::clear_relaunch;
         let captured = if matches!(provider, ProviderKind::Codex) && !herdr {
             match clear_relaunch::capture(name) {
@@ -142,7 +119,7 @@ pub(super) async fn end_session(
         let codex_end =
             codex_end_record::capture_for(provider, (channel_id.get(), herdr), name, &transition);
         let ended = super::managed_reset::end_managed_process_session(name);
-        ended_legacy = !ended.tmux_unconfirmed && transition.is_some() && !herdr;
+        row_end_confirmed = !ended.tmux_unconfirmed && transition.is_some() && !herdr;
         if ended.tmux_unconfirmed {
             tracing::warn!(tmux_session = name, "clear could not confirm its tmux end");
             report.end_unconfirmed = true;
@@ -174,13 +151,22 @@ pub(super) async fn end_session(
             Err(error) => report.fail("codex_retirement_capture", &error),
         }
     }
-    forget_selector(
-        shared,
-        session_key,
-        ended_nonce.filter(|_| ended_legacy),
-        report,
-    )
-    .await;
+    if let Some(key) = session_key {
+        let ended_nonce = ended_nonce.filter(|_| row_end_confirmed);
+        let finish = super::super::super::adk_session::finish_provider_reset;
+        report
+            .attempt("session_selector", || async {
+                finish(shared, key, ended_nonce)
+                    .await
+                    .map_err(anyhow::Error::msg)
+            })
+            .await;
+    } else {
+        report.fail(
+            "session_selector",
+            "no session key resolved for the channel",
+        );
+    }
 }
 
 /// What a clear's end found stored for a Herdr execution.

@@ -24,16 +24,14 @@ pub async fn finish_provider_reset(
         clear_provider_session_id(key, shared.api_port).await;
         return Ok(());
     };
-    use crate::db::dispatched_sessions::clear_session_id_by_key_pg;
-    let mut n = clear_session_id_by_key_pg(pool, key, ended_nonce).await?;
-    if (ended_nonce.is_none() || n == 0)
+    let clear = crate::db::dispatched_sessions::clear_session_id_by_key_pg;
+    let affected = clear(pool, key, ended_nonce).await?;
+    if (ended_nonce.is_none() || affected == 0)
         && let Some(legacy_key) = legacy_session_key_from_namespaced(key)
     {
-        n += clear_session_id_by_key_pg(pool, &legacy_key, ended_nonce).await?;
+        clear(pool, &legacy_key, ended_nonce).await?;
     }
-    (ended_nonce.is_none() || n == 1)
-        .then_some(())
-        .ok_or_else(|| "ended session owner changed".into())
+    Ok(())
 }
 
 /// Save a provider session selector to DB so it survives dcserver restarts.

@@ -176,6 +176,7 @@ impl Request<'_> {
         session_id: &mut Option<String>,
         memento_context_loaded: &mut bool,
         session_strategy_reason: &mut &'static str,
+        start: crate::services::discord::commands::ResetStart<'_>,
     ) {
         // The effort continuation resumes the session its restart already relaunched; a pending
         // reset waits for the next input instead of starting it over.
@@ -188,6 +189,7 @@ impl Request<'_> {
                 self.provider,
                 self.channel,
                 fast_mode_channel_id,
+                Some(start),
             )
             .await;
             refresh_session_strategy_after_pending_reset(

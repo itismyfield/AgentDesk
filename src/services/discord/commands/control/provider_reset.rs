@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::session_transition::SessionTransitionLease;
 
 pub(in crate::services::discord) async fn reset_channel_provider_state(
     http: &Arc<serenity::Http>,
@@ -9,7 +10,14 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
     reset_provider_state: bool,
     clear_history: bool,
     recreate_tmux: bool,
+    start: Option<ResetStart<'_>>,
 ) -> ManagedReset {
+    let Ok(_transition) = (match start {
+        Some((guard, _)) => SessionTransitionLease::borrow(shared.as_ref(), channel_id, guard),
+        None => SessionTransitionLease::try_acquire(shared.as_ref(), channel_id),
+    }) else {
+        return ManagedReset::Refused("세션 전환 중이라 초기화하지 않았어요".into());
+    };
     if let Some(reason) = verified_codex_reset_refusal(shared, provider, channel_id).await {
         return ManagedReset::Refused(reason.to_owned());
     }
@@ -18,11 +26,18 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
     if let Some(reason) = refusal(shared, provider, channel_id, reset, recreate, None).await {
         return ManagedReset::Refused(reason);
     }
+    let expected = start.and_then(|(_, token)| token);
+    let active = match shared.mailbox_peek(channel_id) {
+        Some(mailbox) => mailbox.cancel_token().await,
+        None => Ok(None),
+    };
+    if !active.is_ok_and(|token| token.as_ref().map(Arc::as_ptr) == expected.map(Arc::as_ptr)) {
+        return ManagedReset::Refused("활성 턴 소유권이 확인되지 않아 세션을 유지했어요".into());
+    }
     let tmux_name = {
         let mut data = shared.core.lock().await;
         data.sessions.get_mut(&channel_id).and_then(|session| {
             if reset_provider_state {
-                session.session_id = None;
                 session.clear_provider_session();
             }
             if clear_history {
@@ -41,10 +56,8 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
             .as_deref()
             .filter(|_| provider.uses_managed_tmux_backend())
             .and_then(|name| {
-                let row = crate::services::discord::inflight::load_inflight_state_read_only(
-                    provider,
-                    channel_id.get(),
-                );
+                let load = crate::services::discord::inflight::load_inflight_state_read_only;
+                let row = load(provider, channel_id.get());
                 let ended = reset_managed_process_session(name);
                 row.filter(|row| {
                     ended
@@ -53,13 +66,9 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
                 })
                 .and_then(|row| row.turn_nonce)
             });
+        let finish = crate::services::discord::adk_session::finish_provider_reset;
         if let Some(key) = key
-            && let Err(error) = crate::services::discord::adk_session::finish_provider_reset(
-                shared,
-                &key,
-                ended_nonce.as_deref(),
-            )
-            .await
+            && let Err(error) = finish(shared, &key, ended_nonce.as_deref()).await
         {
             tracing::warn!(%error, "session reset write failed");
         }

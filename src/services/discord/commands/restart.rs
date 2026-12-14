@@ -255,6 +255,7 @@ where
             !provider_supports_resume(provider),
             false, // do NOT clear history
             true,  // recreate (kill) the tmux session so the seed turn fully respawns provider
+            None,
         )
         .await;
         Ok(match reset {

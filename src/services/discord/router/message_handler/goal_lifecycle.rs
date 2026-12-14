@@ -178,6 +178,7 @@ pub(super) async fn consume_codex_goal_lifecycle_command(
                 true,
                 false,
                 false,
+                None,
             )
             .await;
             if reset.report(http, channel_id, "/goal clear").await {

@@ -46,8 +46,15 @@ async fn herdr_saved_fast_and_goals_resets_are_consumed_with_one_notice() {
     shared.overrides.model_session_reset_pending.insert(channel);
 
     for _ in 0..3 {
-        reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
-            .await;
+        reset_provider_session_if_pending(
+            &discord.http,
+            &shared,
+            &provider,
+            channel,
+            channel,
+            None,
+        )
+        .await;
     }
 
     let notices = discord.take();
@@ -171,7 +178,8 @@ impl Fixture {
     async fn consume_on(&self, channel: ChannelId) -> Option<ManagedReset> {
         let http = &self.discord.http;
         let provider = &ProviderKind::Claude;
-        reset_provider_session_if_pending(http, &self.shared, provider, channel, self.channel).await
+        reset_provider_session_if_pending(http, &self.shared, provider, channel, self.channel, None)
+            .await
     }
 
     /// The provider context a turn on `channel` runs its launch under.

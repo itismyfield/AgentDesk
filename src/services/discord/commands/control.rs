@@ -2,9 +2,7 @@ use poise::serenity_prelude as serenity;
 use serenity::MessageId;
 use std::sync::Arc;
 
-#[cfg(test)]
-use crate::services::provider::CancelToken;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{CancelToken, ProviderKind};
 
 use super::super::admin_host_guard::{ManagedReset, host_decision_of};
 use super::super::catch_up::retry_state::clear_channel_discarding_catch_up_backlog;
@@ -192,6 +190,11 @@ mod codex_verified_clear_tests;
 mod provider_reset;
 pub(in crate::services::discord) use provider_reset::reset_channel_provider_state;
 
+pub(in crate::services::discord) type ResetStart<'a> = (
+    &'a tokio::sync::OwnedMutexGuard<()>,
+    Option<&'a Arc<CancelToken>>,
+);
+
 /// Apply pending launch settings, or defer them to a new session when the channel uses Herdr.
 /// A reset refused for an unconfirmed host keeps its flags for a later turn.
 pub(in crate::services::discord) async fn reset_provider_session_if_pending(
@@ -200,6 +203,7 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
     fast_mode_channel_id: serenity::ChannelId,
+    start: Option<ResetStart<'_>>,
 ) -> Option<ManagedReset> {
     let fast_mode_reset_pending =
         fast_mode_reset_pending_for_provider(shared, fast_mode_channel_id, provider);
@@ -314,6 +318,7 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         true,
         false,
         plan.recreate_tmux,
+        start,
     )
     .await;
     // A refused reset keeps its pending flags; the channel is told why it did not apply.

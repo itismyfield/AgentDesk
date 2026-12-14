@@ -738,12 +738,12 @@ async fn compare_and_set_pg<'e>(
     let updated = sqlx::query(
         "UPDATE sessions SET hosted_execution = $2, (status, active_dispatch_id) = (
             SELECT CASE WHEN terminal THEN 'disconnected' ELSE sessions.status END,
-                   CASE WHEN NOT terminal THEN sessions.active_dispatch_id END
-            FROM (SELECT COALESCE(
-                active_turn_nonce = $7::TEXT AND active_dispatch_id IS NOT DISTINCT FROM $8::TEXT
-                AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id),
-                FALSE
-            ) AS terminal) AS ended_actor
+                   CASE WHEN terminal THEN NULL ELSE sessions.active_dispatch_id END
+            FROM (SELECT $7::TEXT IS NOT NULL
+                AND (active_turn_nonce IS NULL OR active_turn_nonce = $7::TEXT)
+                AND (active_dispatch_id IS NULL OR active_dispatch_id = $8::TEXT)
+                AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)
+                AS terminal) AS ended_actor
          ) WHERE id = $1
            AND hosted_execution::TEXT IS NOT DISTINCT FROM $3::JSONB::TEXT
            AND identity_kind = 'discord_channel'

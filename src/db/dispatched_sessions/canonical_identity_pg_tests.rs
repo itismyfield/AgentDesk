@@ -2662,6 +2662,89 @@ async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg()
     db.drop().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn exact_host_end_accepts_absent_occupancy_but_keeps_other_turns_pg() {
+    let Some(db) = CanonicalIdentityPgDatabase::create().await else {
+        return;
+    };
+    let pool = db.migrate().await;
+    let (key, channel) = ("claude/k06-end-occupancy", "436");
+    let id = insert_session(&pool, key, "turn_active", None).await;
+    set_identity(&pool, key, channel).await;
+    let owner = owner(channel);
+    let bound = record(&owner, "ended-execution", HostedState::Bound);
+    let retired = record(&owner, "ended-execution", HostedState::Retired);
+    for (turn, dispatch, exact_end, closes) in [
+        (None, Some("ended-dispatch"), true, true),
+        (Some("ended-turn"), None, true, true),
+        (None, None, true, true),
+        (Some("other-turn"), Some("ended-dispatch"), true, false),
+        (Some("ended-turn"), Some("other-dispatch"), true, false),
+        (None, None, false, false),
+    ] {
+        for already_retired in [false, true] {
+            set_raw(
+                &pool,
+                key,
+                Some(wire(if already_retired { &retired } else { &bound })),
+            )
+            .await;
+            sqlx::query("UPDATE sessions SET status = 'turn_active', active_turn_nonce = $2, active_dispatch_id = $3 WHERE id = $1")
+                .bind(id).bind(turn).bind(dispatch).execute(&pool).await.unwrap();
+            let ended = ("ended-turn", Some("ended-dispatch"));
+            if already_retired {
+                if !exact_end {
+                    continue;
+                }
+                assert_eq!(
+                    http_force::disconnect_retired_pg(
+                        &pool,
+                        id,
+                        &retired,
+                        (ended.1, Some(ended.0)),
+                        true
+                    )
+                    .await,
+                    Ok(closes)
+                );
+            } else {
+                let observed = observe(&pool, key).await;
+                assert_eq!(
+                    retire_turn_pg(
+                        &pool,
+                        &observed,
+                        &owner,
+                        "ended-execution",
+                        exact_end.then_some(ended)
+                    )
+                    .await,
+                    Ok(HostedCasOutcome::Written)
+                );
+            }
+            let stored: (String, Option<String>, Option<String>) = sqlx::query_as(
+                "SELECT status, active_dispatch_id, active_turn_nonce FROM sessions WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let expected = if closes {
+                ("disconnected", None)
+            } else {
+                ("turn_active", dispatch)
+            };
+            assert_eq!(
+                (stored.0.as_str(), stored.1.as_deref(), stored.2.as_deref()),
+                (expected.0, expected.1, turn),
+                "{already_retired} {turn:?} {dispatch:?} {exact_end}"
+            );
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 /// A late active hook on a row whose execution was retired and disconnected leaves it ended; a turn
 /// start under a new nonce reopens it, and a row whose execution is pending again takes writes.
 #[cfg(unix)]
