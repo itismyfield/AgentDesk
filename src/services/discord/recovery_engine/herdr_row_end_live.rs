@@ -86,7 +86,7 @@ pub(super) async fn end_live(
     if release_hold(&nonce) != HoldRelease::Released {
         return keep(&row, "retired, hold release incomplete");
     }
-    let notice_key = (nonce, row.save_generation);
+    let notice_key = nonce;
     let notices = || {
         state
             .recovery_notices
