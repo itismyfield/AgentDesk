@@ -78,7 +78,6 @@ async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
             Default::default(),
             axum::extract::Path(rig.asked(alias).to_owned()),
             axum::Json(crate::services::dispatched_sessions::ForceKillOptions {
-                retry: false,
                 reason: Some("manual: isolated stop".into()),
             }),
         )
@@ -93,35 +92,6 @@ async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
         rig.assert_queue(&before).await;
         rig.finish().await;
     }
-}
-
-#[tokio::test]
-async fn key_promotion_current_primary_queue_cancel_preserves_input_pg() {
-    let rig = PromotionRig::new(81190303).await;
-    let before = rig.queue().await;
-    sqlx::query("INSERT INTO task_dispatches(id,status) VALUES ('s2-dispatch','dispatched')")
-        .execute(&rig.pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE sessions SET active_dispatch_id='s2-dispatch', status='turn_active', thread_channel_id=channel_id WHERE id=$1")
-        .bind(rig.id)
-        .execute(&rig.pool)
-        .await
-        .unwrap();
-    crate::services::queue::QueueService::new(Some(rig.pool.clone()))
-        .cancel_dispatch(Some(&rig.registry), "s2-dispatch")
-        .await
-        .unwrap();
-    assert!(
-        rig.root.path().join("interrupt.received").exists(),
-        "the wrapper must receive the real interrupt"
-    );
-    assert!(
-        !rig.present(),
-        "queue cancel must end the new physical session"
-    );
-    rig.assert_queue(&before).await;
-    rig.finish().await;
 }
 
 #[tokio::test]

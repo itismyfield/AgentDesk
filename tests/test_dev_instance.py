@@ -91,9 +91,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.worktree.mkdir()
         self.git("init", "-q")
         (self.worktree / "fixture").write_text("committed fixture\n")
-        (self.worktree / "policies").mkdir()
-        (self.worktree / "policies/default-pipeline.yaml").write_text("name: fixture-pipeline\n")
-        self.git("add", "fixture", "policies")
+        self.git("add", "fixture")
         self.git("commit", "-qm", "fixture")
         self.instance_id = str(uuid.uuid4())
 
@@ -119,14 +117,6 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertFalse(any("config" in command for command in commands))
         self.assertEqual(fixture.git("log", "-1", "--format=%an <%ae>"), "Test Fixture <test@example.invalid>")
         self.prepare()
-        policy = "policies/default-pipeline.yaml"
-        self.assertEqual((self.base / self.instance_id / policy).read_bytes(), (self.worktree / policy).read_bytes())
-        self.git("rm", "-q", policy)
-        self.git("commit", "-qm", "drop policy")
-        self.instance_id = str(uuid.uuid4())
-        with self.assertRaisesRegex(InstanceError, "pipeline policy"):
-            self.prepare()
-        self.assertFalse((self.base / self.instance_id).exists())
 
     def test_agy_profile_declares_one_default_runtime_agent_run_from_its_login_home(self):
         login = agy_login(self.home)

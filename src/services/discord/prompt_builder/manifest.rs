@@ -9,7 +9,6 @@ use std::sync::LazyLock;
 
 use super::DispatchProfile;
 use super::channel_recent_context::ChannelRecentContextManifestInput;
-use super::dispatch_contract::{CurrentTaskContext, render_dispatch_contract};
 use crate::db::prompt_manifests::{
     PromptContentVisibility, PromptManifest, PromptManifestBuilder, PromptManifestLayer,
     estimate_tokens_from_chars,
@@ -19,10 +18,7 @@ use crate::services::observability::recovery_audit::{
     RecoveryAuditRecord, recovery_context_sha256,
 };
 
-pub(super) const DISPATCH_CONTRACT_LAYER_NAME: &str = "dispatch_contract";
-pub(super) const DISPATCH_CONTRACT_LAYER_SOURCE: &str = "prompt_builder.render_dispatch_contract";
-pub(super) const CURRENT_TASK_LAYER_NAME: &str = "current_task";
-pub(super) const CURRENT_TASK_REDACTED_PREVIEW_MAX_BYTES: usize = 2_000;
+pub(super) const REDACTED_PREVIEW_MAX_BYTES: usize = 2_000;
 pub(super) const RECOVERY_CONTEXT_LAYER_NAME: &str = "recovery_context";
 pub(super) const RECOVERY_CONTEXT_LAYER_SOURCE: &str = "Discord recent N messages";
 pub(super) const RECOVERY_CONTEXT_LAYER_REASON: &str = "provider-native resume failed";
@@ -60,72 +56,6 @@ pub(super) fn prompt_manifest_layer(
 pub struct RecoveryContextManifestInput<'a> {
     pub raw_context: &'a str,
     pub audit_record: Option<&'a RecoveryAuditRecord>,
-}
-
-pub(super) fn current_task_manifest_layer(
-    current_task: &CurrentTaskContext<'_>,
-    rendered_section: &str,
-) -> PromptManifestLayer {
-    let dispatch_id = current_task
-        .dispatch_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let (source, reason) = match dispatch_id {
-        Some(dispatch_id) => (
-            "task_dispatches.context".to_string(),
-            format!("dispatch_id={dispatch_id}"),
-        ),
-        None => ("discord_message".to_string(), "freeform".to_string()),
-    };
-    let (chars, tokens_est, content_sha256) = prompt_manifest_content_stats(rendered_section);
-
-    let mut layer = PromptManifestLayer::from_content(
-        CURRENT_TASK_LAYER_NAME,
-        true,
-        Some(source),
-        Some(reason),
-        PromptContentVisibility::UserDerived,
-        rendered_section.to_string(),
-    );
-    layer.chars = chars;
-    layer.tokens_est = tokens_est;
-    layer.content_sha256 = content_sha256;
-    layer.redacted_preview = Some(redacted_prompt_manifest_preview(rendered_section));
-    layer.full_content = None;
-    layer
-}
-
-pub(super) fn dispatch_contract_manifest_layer(
-    dispatch_type: Option<&str>,
-    current_task: Option<&CurrentTaskContext<'_>>,
-) -> PromptManifestLayer {
-    let dispatch_type_reason = dispatch_type
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("none");
-    let full_content = current_task.and_then(|task| render_dispatch_contract(dispatch_type, task));
-    let (chars, tokens_est, content_sha256) =
-        prompt_manifest_content_stats(full_content.as_deref().unwrap_or(""));
-
-    let mut layer = PromptManifestLayer::from_content(
-        DISPATCH_CONTRACT_LAYER_NAME,
-        full_content.is_some(),
-        Some(DISPATCH_CONTRACT_LAYER_SOURCE),
-        Some(format!("dispatch_type={dispatch_type_reason}")),
-        PromptContentVisibility::AdkProvided,
-        full_content.clone().unwrap_or_default(),
-    );
-    layer.chars = chars;
-    layer.tokens_est = tokens_est;
-    layer.content_sha256 = content_sha256;
-    layer.redacted_preview = full_content
-        .as_deref()
-        .filter(|content| !content.trim().is_empty())
-        .map(|content| {
-            truncate_prompt_manifest_preview(content, ADK_PROMPT_MANIFEST_PREVIEW_MAX_BYTES)
-        });
-    layer.full_content = full_content;
-    layer
 }
 
 pub(super) fn recovery_context_manifest_layer(
@@ -242,7 +172,7 @@ pub(super) fn redacted_prompt_manifest_preview(input: &str) -> String {
     let redacted = EMAIL_RE.replace_all(input, "[redacted-email]");
     let redacted =
         crate::services::discord::formatting::redact_sensitive_for_placeholder(&redacted);
-    truncate_prompt_manifest_preview(&redacted, CURRENT_TASK_REDACTED_PREVIEW_MAX_BYTES)
+    truncate_prompt_manifest_preview(&redacted, REDACTED_PREVIEW_MAX_BYTES)
 }
 
 pub(super) fn truncate_prompt_manifest_preview(input: &str, max_bytes: usize) -> String {
@@ -294,7 +224,6 @@ pub(super) fn build_prompt_manifest(
     turn_id: Option<&str>,
     channel_id: ChannelId,
     profile: DispatchProfile,
-    current_task: Option<&CurrentTaskContext<'_>>,
     layers: Vec<PromptManifestLayer>,
 ) -> Option<PromptManifest> {
     if layers.is_empty() {
@@ -306,9 +235,6 @@ pub(super) fn build_prompt_manifest(
 
     let mut builder = PromptManifestBuilder::new(turn_id, channel_id.get().to_string())
         .profile(prompt_manifest_profile(profile));
-    if let Some(dispatch_id) = current_task.and_then(|task| task.dispatch_id) {
-        builder = builder.dispatch_id(dispatch_id);
-    }
     for layer in layers {
         builder = builder.layer(layer);
     }

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::AppState;
 use crate::db::campaigns::issue_sync::drift_entries;
 use crate::db::campaigns::stale::{closed_issue_waits, open_issues_without_node, stale_nodes};
-use crate::db::campaigns::{self, Campaign, CampaignError, CampaignInput, CampaignStatus};
+use crate::db::campaigns::{self, Campaign, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 
 /// A ledger write carries the whole DAG, so campaign routes need far more than the
@@ -239,10 +239,7 @@ pub async fn create(
     let campaign = campaigns::create(pool, id, body.campaign)
         .await
         .map_err(error)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(saved_with_handoff(&state, pool, campaign).await),
-    ))
+    Ok((StatusCode::CREATED, Json(json!({ "campaign": campaign }))))
 }
 
 pub async fn replace(
@@ -256,7 +253,7 @@ pub async fn replace(
             "summary view documents cannot be saved; GET /api/campaigns/{id} first",
         ));
     }
-    replace_with_handoff(&state, &id, body.expected_revision, body.campaign).await
+    replace_campaign(&state, &id, body.expected_revision, body.campaign).await
 }
 
 /// Responds with JSON like every other campaign route, so clients parse one body shape.
@@ -333,10 +330,10 @@ pub async fn patch_node(
         auto_queue: Some(campaign.auto_queue),
         nodes: campaign.nodes.into_iter().map(|node| node.input).collect(),
     };
-    replace_with_handoff(&state, &id, body.expected_revision, input).await
+    replace_campaign(&state, &id, body.expected_revision, input).await
 }
 
-async fn replace_with_handoff(
+async fn replace_campaign(
     state: &AppState,
     id: &str,
     expected_revision: i64,
@@ -346,27 +343,7 @@ async fn replace_with_handoff(
     let campaign = campaigns::replace(pool, id, expected_revision, input)
         .await
         .map_err(error)?;
-    Ok(Json(saved_with_handoff(state, pool, campaign).await))
-}
-
-/// A saved write already succeeded, so a failed handoff is reported beside it, not as an error.
-async fn saved_with_handoff(state: &AppState, pool: &sqlx::PgPool, campaign: Campaign) -> Value {
-    if !campaign.auto_queue || campaign.status != CampaignStatus::Active {
-        return json!({ "campaign": campaign });
-    }
-    match crate::services::auto_queue::route::hand_off_ready_nodes_pg(
-        pool,
-        &state.engine,
-        &campaign,
-    )
-    .await
-    {
-        Ok(handoff) => json!({ "campaign": campaign, "handoff": handoff }),
-        Err(message) => {
-            tracing::warn!(campaign = %campaign.id, %message, "campaign handoff after save failed");
-            json!({ "campaign": campaign, "handoff_error": message })
-        }
-    }
+    Ok(Json(json!({ "campaign": campaign })))
 }
 
 #[cfg(test)]
@@ -385,11 +362,9 @@ mod tests {
     fn router_with_pool(pool: Option<sqlx::PgPool>) -> Router {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some("campaign-test-token".into());
-        let engine = crate::ke_engine_test_host::policy_engine(&config).expect("test engine");
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: pool,
-            engine,
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,
@@ -424,11 +399,9 @@ mod tests {
     fn app(pool: sqlx::PgPool) -> Router {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some("campaign-test-token".into());
-        let engine = crate::ke_engine_test_host::policy_engine(&config).expect("test engine");
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: Some(pool),
-            engine,
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,
@@ -516,11 +489,6 @@ mod tests {
             request(&app, Method::PUT, "/campaigns/api-test", Some(opt_in), true).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(saved["campaign"]["auto_queue"], true);
-        assert_eq!(
-            saved["handoff"],
-            json!({"queued": [], "waiting": []}),
-            "an active opted-in save hands off in the same response"
-        );
         assert_eq!(
             request(&app, Method::GET, "/campaigns/absent", None, true)
                 .await

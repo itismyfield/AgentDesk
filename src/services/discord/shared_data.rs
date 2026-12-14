@@ -15,8 +15,8 @@ use super::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{
-    ChannelMailboxRegistry, CoreState, PolicyRuntime, ProviderKind, placeholder_cleanup,
-    placeholder_controller, placeholder_live_events,
+    ChannelMailboxRegistry, CoreState, ProviderKind, placeholder_cleanup, placeholder_controller,
+    placeholder_live_events,
 };
 
 /// Shared state for the Discord bot — split into independently-lockable groups.
@@ -171,11 +171,6 @@ impl SharedData {
     #[cfg(unix)]
     pub fn token_hash_for_test(&self) -> &str {
         &self.token_hash
-    }
-
-    #[cfg(unix)]
-    pub fn has_policy_engine_for_tests(&self) -> bool {
-        self.engine.policy.engine.is_some()
     }
 }
 
@@ -353,25 +348,18 @@ pub fn make_shared_data_for_tests_with_ports(
 ) -> Arc<SharedData> {
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
-    let engine_runtime = EngineRuntime::new(
-        ProviderKind::Claude,
-        9,
-        pg_pool,
-        PolicyRuntime { engine: None },
-        Vec::new(),
-        || {
-            let core = tokio::sync::Mutex::new(CoreState {
-                sessions: std::collections::HashMap::new(),
-            });
-            let mailboxes = ChannelMailboxRegistry::default();
-            let settings = tokio::sync::RwLock::new(DiscordBotSettings::default());
-            let api_timestamps = dashmap::DashMap::new();
-            let registry =
-                Arc::new(crate::services::discord::health::relay_state::RegistryState::new());
-            prepared_bot_state = Some((settings, api_timestamps));
-            (core, mailboxes, registry)
-        },
-    );
+    let engine_runtime = EngineRuntime::new(ProviderKind::Claude, 9, pg_pool, Vec::new(), || {
+        let core = tokio::sync::Mutex::new(CoreState {
+            sessions: std::collections::HashMap::new(),
+        });
+        let mailboxes = ChannelMailboxRegistry::default();
+        let settings = tokio::sync::RwLock::new(DiscordBotSettings::default());
+        let api_timestamps = dashmap::DashMap::new();
+        let registry =
+            Arc::new(crate::services::discord::health::relay_state::RegistryState::new());
+        prepared_bot_state = Some((settings, api_timestamps));
+        (core, mailboxes, registry)
+    });
     let (settings, api_timestamps) =
         prepared_bot_state.expect("bootstrap storage initialized once");
     let tmux_watchers = TmuxWatcherRegistry::from_storage(

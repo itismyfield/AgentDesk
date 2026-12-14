@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/engine/ops/exec_ops.rs -->
 # #8472 설계 4판 — Claude 전사 크기에 따른 협조적 세션 회전
 
 - 상태: 설계 4판 확정(독립 리뷰 rv-i8472-d4 P0 0·P1 0·P2 5). 구현 전. 제품 코드·상태 차트 모형은 이 문서로 바뀌지 않았다.

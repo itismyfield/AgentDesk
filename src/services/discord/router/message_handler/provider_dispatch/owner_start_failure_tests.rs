@@ -126,14 +126,7 @@ fn request(
 
 /// `live` enables the acceptance oracle when the production policy lands. Both modes use the
 /// same ingress, owner drive, intake, producer, bridge and completion listener.
-async fn fixture(
-    failure: &'static str,
-    held: bool,
-    live: bool,
-    recover: bool,
-    policy_early: bool,
-    confirmed: u8,
-) {
+async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, confirmed: u8) {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -325,28 +318,6 @@ async fn fixture(
             "only ingress wakes precede the first drive"
         );
     }
-    let (facts, mut observed_facts) = mpsc::unbounded_channel();
-    if policy_early {
-        *dispatch::start_failure::FACTS.lock().unwrap() = Some((channel.get(), facts));
-    }
-    let (bridge_entered, bridge_release) = if policy_early {
-        let (entered, waiting) = tokio::sync::oneshot::channel();
-        let (release, gate) = tokio::sync::oneshot::channel();
-        *dispatch::start_failure::BRIDGE_GATE.lock().unwrap() =
-            Some((channel.get(), entered, gate));
-        (Some(waiting), Some(release))
-    } else {
-        (None, None)
-    };
-    let (commit_entered, commit_release) = if policy_early {
-        let (entered, waiting) = tokio::sync::oneshot::channel();
-        let (release, gate) = tokio::sync::oneshot::channel();
-        *dispatch::start_failure::COMMIT_GATE.lock().unwrap() =
-            Some((channel.get(), entered, gate));
-        (Some(waiting), Some(release))
-    } else {
-        (None, None)
-    };
     let mut notice_lock = if std::env::var_os("I7787_NOTICE_BLOCKED").is_some() {
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("LOCK TABLE message_outbox IN ACCESS EXCLUSIVE MODE")
@@ -358,122 +329,6 @@ async fn fixture(
         None
     };
     crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-    if let (Some(entered), Some(release)) = (commit_entered, commit_release) {
-        tokio::time::timeout(BUDGET, entered)
-            .await
-            .unwrap()
-            .unwrap();
-        let before = mailbox
-            .v2_request(|slot| {
-                let owner = slot.as_ref().ok_or("owner")?;
-                Ok(json!({"snapshot":owner.json()?,"front_blocked":owner.front().is_none()}))
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            before["front_blocked"], true,
-            "actor closing committed before removal"
-        );
-        assert!(mailbox.has_active_turn().await.unwrap());
-        crate::services::discord::install_engine_probes();
-        let rt = rquickjs::Runtime::new().unwrap();
-        let ctx = rquickjs::Context::full(&rt).unwrap();
-        let remove = || {
-            ctx.with(|ctx| {
-                crate::engine::ops::register_globals_with_supervisor_and_pg(
-                    &ctx,
-                    None,
-                    crate::supervisor::BridgeHandle::new(),
-                )
-                .unwrap();
-                ctx.eval(format!(
-                    "JSON.stringify(agentdesk.inflight.remove('claude','{}'))",
-                    channel.get()
-                ))
-                .unwrap()
-            })
-        };
-        let mut removed: String = remove();
-        for _ in 0..4 {
-            let result = serde_json::from_str::<Value>(&removed).unwrap();
-            println!("POLICY_REMOVE_RESULT {result}");
-            if result["ok"] == true {
-                break;
-            }
-            assert_eq!(result["reason"], "Busy", "policy removal refused: {result}");
-            assert!(
-                observed_facts.try_recv().is_err(),
-                "Busy supplies no cleanup fact"
-            );
-            let path = crate::services::discord::runtime_store::discord_inflight_root()
-                .unwrap()
-                .join("claude")
-                .join(format!("{channel}.json"));
-            tokio::task::spawn_blocking(move || {
-                let lock = crate::services::discord::inflight::lock_inflight_state_path(&path)?;
-                drop(lock);
-                Ok::<(), String>(())
-            })
-            .await
-            .unwrap()
-            .unwrap();
-            removed = remove();
-        }
-        assert_eq!(
-            serde_json::from_str::<Value>(&removed).unwrap()["ok"],
-            true,
-            "policy removal never succeeded: {removed}"
-        );
-        loop {
-            let (_, fact) = tokio::time::timeout(BUDGET, observed_facts.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            if fact == "row_removed" {
-                break;
-            }
-        }
-        assert!(mailbox.has_active_turn().await.unwrap());
-        release.send(()).unwrap();
-        tokio::time::timeout(BUDGET, bridge_entered.unwrap())
-            .await
-            .unwrap()
-            .unwrap();
-        loop {
-            let event = tokio::time::timeout(BUDGET, received.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            if matches!(event, Signal::Pass) {
-                break;
-            }
-            assert!(
-                !matches!(event, Signal::Wake),
-                "row alone must not wake the drive"
-            );
-            println!("POLICY_EARLY_PENDING {event:?}");
-        }
-        assert!(mailbox.has_active_turn().await.unwrap());
-        let blocked = mailbox
-            .v2_request(|slot| Ok(slot.as_ref().ok_or("owner")?.front().is_none()))
-            .await
-            .unwrap();
-        assert!(blocked, "row deletion alone cannot clear closing");
-        while let Ok(event) = received.try_recv() {
-            assert!(
-                !matches!(event, Signal::Wake),
-                "no wake before exact token release"
-            );
-        }
-        println!(
-            "POLICY_EARLY_ROW_REMOVAL token_active=true actor_committed=true wake_pass_finished=true state={}",
-            mailbox
-                .v2_request(|slot| slot.as_ref().ok_or("owner")?.json())
-                .await
-                .unwrap()
-        );
-        bridge_release.unwrap().send(()).unwrap();
-    }
     let mut payloads = Vec::new();
     let mut closes = 0;
     let mut closed_ids = Vec::new();
@@ -777,24 +632,9 @@ async fn start_failure_repeated_retains_once_and_delivers_b_pg() {
         false,
         true,
         false,
-        false,
         0,
     )
     .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn start_failure_policy_removal_before_token_release_keeps_progress_pg() {
-    if !isolated(
-        concat!(
-            module_path!(),
-            "::start_failure_policy_removal_before_token_release_keeps_progress_pg"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    fixture("opaque before input", false, true, false, true, 0).await;
 }
 
 #[tokio::test]
@@ -808,7 +648,7 @@ async fn start_failure_discord_preserves_typed_confirmed_refusal_pg() {
     ) {
         return;
     }
-    fixture("unused typed refusal", false, true, false, false, 1).await;
+    fixture("unused typed refusal", false, true, false, 1).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_failure_blocked_notice_does_not_block_b_pg() {
@@ -824,7 +664,7 @@ async fn start_failure_blocked_notice_does_not_block_b_pg() {
     unsafe {
         std::env::set_var("I7787_NOTICE_BLOCKED", "1");
     }
-    fixture("opaque before input", false, true, false, false, 0).await;
+    fixture("opaque before input", false, true, false, 0).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -838,5 +678,5 @@ async fn start_failure_own_timeout_waits_for_its_due_and_counts_no_failed_start_
     ) {
         return;
     }
-    fixture(OWN_TIMEOUT, true, false, false, false, 0).await;
+    fixture(OWN_TIMEOUT, true, false, false, 0).await;
 }
