@@ -118,6 +118,84 @@ fn native_claude_tool_parent_span_roundtrips() {
 }
 
 #[test]
+fn native_claude_deduplicates_proven_children_before_the_span_limit() {
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("native/subagents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let row = |name: &str, ids: Vec<String>| {
+        let blocks: Vec<_> = ids
+            .into_iter()
+            .map(|id| json!({"type":"tool_use","name":name,"id":id,"input":{}}))
+            .collect();
+        json!({"type":"assistant","sessionId":"native","timestamp":"2026-12-05T03:00:00Z",
+            "message":{"role":"assistant","content":blocks}})
+    };
+    let ids = |prefix: &str, n: usize| (0..n).map(|i| format!("{prefix}-{i}")).collect::<Vec<_>>();
+    let progress = |parent: &str, child: &str, message: serde_json::Value| {
+        json!({"type":"progress","sessionId":"native","parentToolUseID":parent,
+            "data":{"type":"agent_progress","agentId":child,"message":message}})
+    };
+    let mut outer = progress("a", "first", row("Read", ids("outer", 1)));
+    outer["agentId"] = json!("unrelated");
+    let mut nested = progress("a", "first", row("Read", ids("nested", 1)));
+    nested["data"]["message"]["agentId"] = json!("unrelated");
+    let agents = [
+        ("a", "first"),
+        ("b", "second"),
+        ("c", "shared"),
+        ("d", "shared"),
+    ];
+    let mut records = vec![
+        row(
+            "Agent",
+            agents.iter().map(|(id, _)| id.to_string()).collect(),
+        ),
+        progress("a", "unrelated", row("Read", ids("wrong", 1))),
+        outer,
+        nested,
+        progress("c", "shared", row("Read", ids("duplicate", 1))),
+        progress("a", "first", row("Read", ids("conflict", 1))),
+        progress("b", "second", row("Read", ids("conflict", 1))),
+        progress("a", "first", row("Read", ids("first", 260))),
+        progress("a", "first", row("Read", ids("first", 260))),
+        progress("a", "first", row("Read", ids("inline", 1))),
+    ];
+    for (parent, child) in agents {
+        records.push(json!({"type":"user","sessionId":"native","toolUseResult":{"agentId":child},
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":parent,"content":"done"}]}}));
+    }
+    let mut expected = Vec::new();
+    for (parent, child, count) in [("a", "first", 270), ("b", "second", 10)] {
+        let spans = ids(child, count);
+        let message = row("Read", spans.clone());
+        std::fs::write(
+            dir.join(format!("agent-{child}.jsonl")),
+            format!("{message}\n"),
+        )
+        .unwrap();
+        expected.extend(spans.into_iter().map(|span| (span, parent.to_owned())));
+    }
+    let mut buffer: String = records.iter().map(|r| format!("{r}\n")).collect();
+    let mut tools = WatcherToolState::for_native_claude_run(None, "native");
+    process_watcher_lines(
+        &mut buffer,
+        &mut StreamLineState::new(),
+        &mut String::new(),
+        &mut tools,
+    );
+    tools.attach_native_claude_tools(&temp.path().join("native.jsonl"));
+    let actual: Vec<_> = tools
+        .transcript_events
+        .into_iter()
+        .filter_map(|e| Some((e.span_id?, e.parent_span_id?)))
+        .collect();
+    expected.insert(260, ("inline-0".to_string(), "a".to_string()));
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn thinking_redaction_keeps_private_text_out_of_transcript_and_response() {
     let private = "private-thinking-8705";
     let start = serde_json::json!({

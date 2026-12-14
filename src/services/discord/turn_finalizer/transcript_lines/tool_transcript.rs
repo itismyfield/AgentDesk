@@ -66,7 +66,7 @@ struct ClaudeTools {
     started_at: Option<DateTime<Utc>>,
     through: Option<DateTime<Utc>>,
     calls: BTreeMap<String, AgentCall>,
-    inline: Vec<SessionTranscriptEvent>,
+    inline: Vec<(Option<String>, SessionTranscriptEvent)>,
 }
 
 fn session_id(record: &Value) -> Option<&str> {
@@ -157,7 +157,7 @@ impl ClaudeTools {
     }
 
     fn child_tools<'a>(
-        &'a self,
+        started_at: Option<DateTime<Utc>>,
         parent: &'a str,
         record: &'a Value,
         retain_input: bool,
@@ -181,7 +181,7 @@ impl ClaudeTools {
                 status: Some("running".into()),
                 span_id: Some(span.to_owned()),
                 parent_span_id: Some(parent.to_owned()),
-                offset_ms: offset_ms(self.started_at, record),
+                offset_ms: offset_ms(started_at, record),
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
             })
         })
@@ -206,31 +206,33 @@ impl ClaudeTools {
             || child_id(record).is_some()
         {
             if let Some(parent) = parent
-                && let Some(call) = self.calls.get(parent).filter(|call| !call.ambiguous)
+                && self.calls.get(parent).is_some_and(|call| !call.ambiguous)
             {
                 let row = if progress {
                     &record["data"]["message"]
                 } else {
                     record
                 };
-                let nested = child_id(row);
-                let hinted = progress.then(|| child_id(&record["data"])).flatten();
-                let matches_child = nested
-                    .zip(hinted)
-                    .is_none_or(|(inner, outer)| inner == outer)
-                    && call.child.as_deref().is_none_or(|child| {
-                        [nested, hinted].into_iter().flatten().all(|id| id == child)
-                    });
+                let mut ids = [record, &record["data"], row]
+                    .into_iter()
+                    .filter_map(child_id);
+                let child = ids.next();
                 if session_id(row).is_none_or(|session| session == self.session)
-                    && matches_child
+                    && ids.all(|id| Some(id) == child)
                     && row["type"] == "assistant"
                 {
-                    let room = MAX_CHILD_TOOLS.saturating_sub(self.inline.len());
-                    let events: Vec<_> = self
-                        .child_tools(parent, row, !progress)
-                        .take(room)
-                        .collect();
-                    self.inline.extend(events);
+                    for event in Self::child_tools(self.started_at, parent, row, !progress) {
+                        if self.inline.len() >= MAX_CHILD_TOOLS {
+                            break;
+                        }
+                        if !self.inline.iter().any(|(id, old)| {
+                            id.as_deref() == child
+                                && old.span_id == event.span_id
+                                && old.parent_span_id == event.parent_span_id
+                        }) {
+                            self.inline.push((child.map(str::to_owned), event));
+                        }
+                    }
                 }
             }
             return true;
@@ -260,6 +262,7 @@ impl ClaudeTools {
         *remaining -= limit;
         let mut read = BufReader::new(file.take(limit));
         let mut events = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut first = true;
         let mut line = Vec::new();
         loop {
@@ -283,7 +286,11 @@ impl ClaudeTools {
                     .is_some_and(|at| (launched..=through).contains(&at))
             {
                 let room = MAX_CHILD_TOOLS.saturating_sub(events.len());
-                events.extend(self.child_tools(parent, &row, false).take(room));
+                events.extend(
+                    Self::child_tools(self.started_at, parent, &row, false)
+                        .filter(|event| seen.insert(event.span_id.clone()))
+                        .take(room),
+                );
             }
         }
         let now = open_child(&path)?;
@@ -303,63 +310,68 @@ impl ClaudeTools {
             return;
         }
         let mut remaining = TURN_CHILD_BYTES;
-        let mut duplicates = BTreeSet::new();
-        let mut seen = BTreeSet::new();
-        for child in self.calls.values().filter_map(|call| call.child.as_deref()) {
-            if !seen.insert(child) {
-                duplicates.insert(child);
+        let mut agents = BTreeMap::new();
+        for (parent, call) in &self.calls {
+            if let Some(id) = call.child.as_deref() {
+                agents
+                    .entry(id)
+                    .and_modify(|owner| *owner = None)
+                    .or_insert(Some(parent.as_str()));
+            }
+        }
+        let matches = |parent: &str, child: Option<&str>| {
+            self.calls.get(parent).is_some_and(|call| {
+                let known = call.child.as_deref();
+                !call.ambiguous
+                    && known.zip(child).is_none_or(|(a, b)| a == b)
+                    && known
+                        .or(child)
+                        .is_none_or(|id| agents.get(id).is_none_or(|owner| *owner == Some(parent)))
+            })
+        };
+        let occupied: BTreeSet<_> = events.iter().filter_map(|e| e.span_id.as_deref()).collect();
+        let mut positions = BTreeMap::<String, usize>::new();
+        let mut unique = Vec::<SessionTranscriptEvent>::new();
+        let mut insert = |event: SessionTranscriptEvent| {
+            let Some(span) = event
+                .span_id
+                .as_ref()
+                .filter(|id| !occupied.contains(id.as_str()))
+            else {
+                return;
+            };
+            if let Some(&index) = positions.get(span) {
+                let old = &mut unique[index];
+                if old.parent_span_id != event.parent_span_id {
+                    old.parent_span_id = None;
+                }
+            } else if unique.len() < MAX_CHILD_TOOLS {
+                positions.insert(span.clone(), unique.len());
+                unique.push(event);
+            }
+        };
+        for (child, event) in std::mem::take(&mut self.inline) {
+            if let Some(parent) = event.parent_span_id.as_deref()
+                && matches(parent, child.as_deref())
+            {
+                insert(event);
             }
         }
         for (parent, call) in &self.calls {
-            if remaining == 0 || self.inline.len() >= MAX_CHILD_TOOLS {
+            if remaining == 0 {
                 break;
             }
-            let Some(child) = call
-                .child
-                .as_deref()
-                .filter(|child| !duplicates.contains(child))
-            else {
-                continue;
-            };
-            if !call.ambiguous
+            if let Some(child) = call.child.as_deref()
+                && matches(parent, Some(child))
                 && let Some(found) =
                     self.read_child(transcript, parent, call, child, &mut remaining)
             {
-                let room = MAX_CHILD_TOOLS - self.inline.len();
-                self.inline.extend(found.into_iter().take(room));
+                found.into_iter().for_each(&mut insert);
             }
-        }
-        if self.inline.is_empty() {
-            return;
-        }
-        let occupied: BTreeSet<_> = events.iter().filter_map(|e| e.span_id.as_deref()).collect();
-        let mut owners = BTreeMap::<String, Option<String>>::new();
-        for event in &self.inline {
-            let (Some(span), Some(parent)) =
-                (event.span_id.as_ref(), event.parent_span_id.as_ref())
-            else {
-                continue;
-            };
-            if occupied.contains(span.as_str())
-                || self.calls.get(parent).is_none_or(|call| call.ambiguous)
-            {
-                continue;
-            }
-            owners
-                .entry(span.clone())
-                .and_modify(|old| {
-                    if old.as_ref() != Some(parent) {
-                        *old = None;
-                    }
-                })
-                .or_insert_with(|| Some(parent.clone()));
         }
         let mut children = BTreeMap::<String, Vec<_>>::new();
-        for child in self.inline {
-            if let (Some(span), Some(parent)) = (&child.span_id, &child.parent_span_id)
-                && owners.get(span).and_then(Option::as_ref) == Some(parent)
-            {
-                owners.remove(span);
+        for child in unique {
+            if let Some(parent) = &child.parent_span_id {
                 children.entry(parent.clone()).or_default().push(child);
             }
         }
