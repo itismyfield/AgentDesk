@@ -315,7 +315,7 @@ describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettin
       "GET /api/settings/config": () => ({
         body: {
           entries: [
-            { key: "review_enabled", value: "true", baseline: "false", baseline_source: "hardcoded", override_active: true, category: "review", label_ko: "리뷰 활성화", label_en: "Enable review", restart_behavior: "persist-live-override" },
+            { key: "context_compact_percent", value: "80", baseline: "70", baseline_source: "hardcoded", override_active: true, category: "context", label_ko: "압축 기준", label_en: "Compact threshold", restart_behavior: "persist-live-override" },
             { key: "server_port", value: "8791", baseline: "8791", baseline_source: "yaml", category: "system", label_ko: "서버 포트", label_en: "Server port", editable: false, restart_behavior: "config-only" },
           ],
         },
@@ -324,11 +324,11 @@ describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettin
         body: {
           current: {
             dispatchRateLimitGateEnabled: true,
-            staleDispatchedTerminalStatuses: "completed,failed,cancelled",
+            rateLimitStaleSec: 180,
           },
           defaults: {
             dispatchRateLimitGateEnabled: true,
-            staleDispatchedTerminalStatuses: "completed,failed",
+            rateLimitStaleSec: 300,
           },
         },
       }),
@@ -391,14 +391,14 @@ describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettin
     const advToggle = view.querySelector<HTMLButtonElement>("[data-testid='settings-advanced-toggle']")!;
     expect(advToggle.getAttribute("aria-expanded")).toBe("false");
 
-    const chipsWrap = view.querySelector("[data-testid='setting-chips-review_enabled']")!;
+    const chipsWrap = view.querySelector("[data-testid='setting-chips-context_compact_percent']")!;
     expect(chipsWrap.className).toContain("flex-nowrap");
     expect(chipsWrap.className).not.toContain("flex-col");
 
     const searchInput = view.querySelector<HTMLInputElement>("[data-testid='settings-search-input']")!;
-    await act(async () => typeInto(searchInput, "staleDispatchedTerminalStatuses"));
+    await act(async () => typeInto(searchInput, "rateLimitStaleSec"));
     await settle(2);
-    expect(view.querySelector("[data-testid='setting-row-staleDispatchedTerminalStatuses']")).not.toBeNull();
+    expect(view.querySelector("[data-testid='setting-row-rateLimitStaleSec']")).not.toBeNull();
   });
 
   it("defers /api/skills/* calls on StatsPageView mount and isolates skill errors from top-level stats banner", async () => {

@@ -1,4 +1,15 @@
+<!-- doc-path-refs: removed dispatches/thread_reuse.rs src/db/auto_queue/entries.rs src/db/auto_queue/entries/dispatch_failure.rs src/db/auto_queue/phase_gate_verdict.rs src/db/auto_queue/phase_gates.rs -->
+<!-- doc-path-refs: removed src/db/auto_queue/tests.rs src/db/dispatches/mod.rs src/db/kanban_cards src/dispatch src/dispatch/dispatch_context.rs src/dispatch/dispatch_create.rs src/dispatch/dispatch_status.rs -->
+<!-- doc-path-refs: removed src/engine/intent.rs src/engine/loader.rs src/engine/mod.rs src/engine/ops src/engine/ops/db_ops.rs src/kanban src/kanban/state_machine.rs src/phase_gate.rs src/pipeline.rs -->
+<!-- doc-path-refs: removed src/reconcile.rs src/server/routes/auto_queue.rs src/server/routes/escalation.rs src/server/routes/kanban.rs src/server/routes/review_verdict/decision_route.rs src/server/routes/tests -->
+<!-- doc-path-refs: removed src/services/auto_queue src/services/auto_queue.rs src/services/auto_queue/activate_command.rs src/services/auto_queue/cleanup_tasks.rs src/services/discord/dispatch_policy.rs -->
+<!-- doc-path-refs: removed src/services/discord/tmux_lifecycle.rs src/services/discord/turn_bridge/completion_guard.rs src/services/discord/turn_bridge/completion_guard/completion_context.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/completion_guard/completion_postgres.rs src/services/dispatches/discord_delivery/orchestration.rs -->
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/thread_reuse.rs src/services/dispatches/outbox_route.rs src/services/pipeline_override.rs src/services/review_decision -->
+<!-- doc-path-refs: removed src/services/review_decision.rs -->
 # Change Surfaces
+
+Session watchers retain turn ownership, host reconciliation and mailbox wakeups. The former card and dispatch callbacks were removed in #8466 and #8705.
 
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/voice_announcement_scope.rs src/services/discord/router/message_handler/voice_announcement_route.rs src/services/discord/runtime_bootstrap/voice.rs -->
 
@@ -2016,7 +2027,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   `src/github/sync.rs`, `src/reconcile.rs` (dispatch-delivery, auto-queue, and
   queue-review reconciliation), `src/high_risk_recovery.rs` (PG recovery
   harness for delivery
-  outbox/notify), `src/server/task_dispatch_claims.rs` (cluster-aware
+  outbox/notify), `src/services/cluster/task_claims/claim.rs` (cluster-aware
   task-dispatch claim coordination), `src/services/cluster/node_registry.rs`
   (cluster role/leader-failover coordination), `src/server/worker_registry.rs`
   (supervised-worker registry / leader-only lifecycle), and
@@ -2441,24 +2452,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
 - `src/config/test_instance/environment.rs`
-- `src/db/auto_queue/entries.rs`
-- `src/db/dispatched_sessions.rs`
-- `src/db/dispatches/mod.rs`
 - `src/db/postgres.rs`
-- `src/dispatch/dispatch_context.rs`
-- `src/dispatch/dispatch_create.rs`
-- `src/dispatch/dispatch_status.rs`
 - `src/domain/campaign/verification_run.rs`
-- `src/engine/loader.rs`
-- `src/engine/mod.rs`
-- `src/engine/ops/db_ops.rs`
-- `src/pipeline.rs`
 - `src/receipt.rs`
-- `src/server/routes/agents_crud.rs`
-- `src/server/routes/kanban.rs`
-- `src/services/auto_queue.rs`
-- `src/services/auto_queue/activate_command.rs`
-- `src/services/auto_queue/cleanup_tasks.rs`
 - `src/services/claude.rs`
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
@@ -2483,8 +2479,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_presence/supervisor.rs`
-- `src/services/dispatches/discord_delivery/orchestration.rs`
-- `src/services/dispatches/outbox_route.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/message_outbox.rs`
 - `src/services/onboarding/mod.rs`

@@ -24,7 +24,6 @@ vi.mock("../../api", () => ({
   getAgentTimeline: vi.fn(async () => []),
   getAuditLogs: vi.fn(async () => []),
   getDiscordChannelInfo: vi.fn(async () => null),
-  getTaskDispatches: vi.fn(async () => []),
   updateAgent: vi.fn(async () => ({})),
   setupAgent: vi.fn(async () => ({ ok: true })),
   duplicateAgent: vi.fn(async () => ({ ok: true })),
@@ -34,7 +33,6 @@ vi.mock("../../api/agentsSetup", async (importOriginal) => ({
   dryRunSetupAgent: vi.fn(async () => ({ ok: true })),
   dryRunDuplicateAgent: vi.fn(async () => ({ ok: true })),
 }));
-vi.mock("../../contexts/KanbanContext", () => ({ useKanban: () => ({ kanbanCards: [], kanbanCardsState: "ready" }) }));
 vi.mock("../home/useHomeData", () => ({ useAgentTurns: () => new Map() }));
 vi.mock("../../api/providers", () => ({
   catalogLabel: (_entries: unknown, id: string) => id,

@@ -96,7 +96,6 @@ class ScriptCheckShardOwnership(unittest.TestCase):
             "scripts/check-ci-runner-hardening.sh": JUDGE_JOB,
             "scripts/check_writer_gate_ci_wiring.py": JUDGE_JOB,
             "scripts/check_contract_symbol_refs.py": "aggregate",
-            "policies/__tests__/timeouts.test.js": "lint",
         }
         for gate, owner in owners.items():
             with self.subTest(gate=gate):
@@ -109,7 +108,6 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                 sites += ["aggregate"] * len(command.findall(aggregate))
                 if owner == "lint":
                     self.assertEqual(sites, [])
-                    self.assertIn({"name": "Policy JS unit tests", "run": "npm run test:policies"}, jobs["lint"]["steps"])
                 else:
                     self.assertEqual(sites, [owner, "aggregate"] if owner == JUDGE_JOB else [owner])
 

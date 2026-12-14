@@ -36,10 +36,6 @@ pub(super) async fn prepare_receipt_disposition(
         && (receipt_disposition != rowless_receipt::TerminalReceiptDisposition::AlreadyDelivered
             || ctx.cancelled)
     {
-        let cancel_source = state
-            .cancel_token
-            .cancel_source()
-            .unwrap_or_else(|| turn_stop::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON.to_string());
         if ctx.cancelled
             && (ctx.bridge_output_owner.is_some()
                 || receipt_disposition
@@ -47,8 +43,6 @@ pub(super) async fn prepare_receipt_disposition(
         {
             preserve |= cancel_prompt_replace::settle_cancelled_episode_work(
                 &state.shared_owned,
-                state.dispatch_id.as_deref(),
-                &cancel_source,
                 &mut state.active_background_child_session_ids,
             )
             .await;
@@ -73,13 +67,6 @@ pub(super) async fn prepare_receipt_disposition(
                 state.gateway.as_ref(),
                 state.terminal_empty_response_notice.as_deref(),
             );
-            // A protected request's custody settles its dispatch only after an ordinary classification.
-            let replay_ordinary = crate::services::discord::replay_policy::ordinary_outcome(
-                state.shared_owned.pg_pool.as_ref(),
-                &state.cancel_token,
-                &state.inflight_state,
-            )
-            .await;
             outcome = match preserve_or_publish(Handoff {
                 provider: &state.provider,
                 local: &state.inflight_state,
@@ -99,15 +86,7 @@ pub(super) async fn prepare_receipt_disposition(
                 watcher_owner_channel_id: ctx.watcher_owner_channel_id,
                 tmux_last_offset: ctx.tmux_last_offset,
                 cancelled: ctx.cancelled,
-                cancel_source,
                 children: &state.active_background_child_session_ids,
-                dispatch_id: state.dispatch_id.as_deref(),
-                adk_cwd: state.adk_cwd.as_deref(),
-                should_complete: ctx.should_complete_work_dispatch_after_delivery
-                    && replay_ordinary,
-                should_fail: ctx.should_fail_dispatch_after_delivery && replay_ordinary,
-                resume_failure: state.resume_failure_detected,
-                recovery_retry: ctx.recovery_retry,
             })
             .await
             {
@@ -181,14 +160,7 @@ pub(super) struct RetrySnapshot {
     watcher_owner_channel_id: u64,
     tmux_last_offset: Option<u64>,
     cancelled: bool,
-    cancel_source: String,
     children: Vec<i64>,
-    dispatch_id: Option<String>,
-    adk_cwd: Option<String>,
-    should_complete: bool,
-    should_fail: bool,
-    resume_failure: bool,
-    recovery_retry: bool,
     delivery_receipts: Vec<u64>,
     /// The stored body is a guidance notice, not the turn's answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -252,14 +224,7 @@ pub(super) struct Handoff<'a> {
     pub watcher_owner_channel_id: ChannelId,
     pub tmux_last_offset: Option<u64>,
     pub cancelled: bool,
-    pub cancel_source: String,
     pub children: &'a [i64],
-    pub dispatch_id: Option<&'a str>,
-    pub adk_cwd: Option<&'a str>,
-    pub should_complete: bool,
-    pub should_fail: bool,
-    pub resume_failure: bool,
-    pub recovery_retry: bool,
 }
 
 pub(super) enum Outcome {
@@ -329,14 +294,7 @@ pub(super) async fn preserve_or_publish(ctx: Handoff<'_>) -> Outcome {
         watcher_owner_channel_id: ctx.watcher_owner_channel_id.get(),
         tmux_last_offset: ctx.tmux_last_offset,
         cancelled: ctx.cancelled,
-        cancel_source: ctx.cancel_source,
         children: ctx.children.to_vec(),
-        dispatch_id: ctx.dispatch_id.map(str::to_owned),
-        adk_cwd: ctx.adk_cwd.map(str::to_owned),
-        should_complete: ctx.should_complete,
-        should_fail: ctx.should_fail,
-        resume_failure: ctx.resume_failure,
-        recovery_retry: ctx.recovery_retry,
         delivery_receipts: Vec::new(),
         notice: Some(ctx.notice),
         notice_post_attempted: false,
@@ -395,14 +353,7 @@ pub mod custody_test_adapter {
             watcher_owner_channel_id: ChannelId::new(local.delivery_record_owner_channel_id()),
             tmux_last_offset: Some(admitted.complete_record_end()),
             cancelled: false,
-            cancel_source: String::new(),
             children: &[],
-            dispatch_id: None,
-            adk_cwd: None,
-            should_complete: false,
-            should_fail: false,
-            resume_failure: false,
-            recovery_retry: false,
         })
         .await
         {
@@ -712,48 +663,11 @@ pub(super) async fn resume_with_gateway(
     if snapshot.cancelled {
         return Ok(!cancel_prompt_replace::settle_cancelled_episode_work(
             shared,
-            snapshot.dispatch_id.as_deref(),
-            &snapshot.cancel_source,
             &mut snapshot.children,
         )
         .await);
     }
-    let dispatch_requires_settlement = delivery_epilogue::settle_terminal_dispatch(
-        delivery_epilogue::TerminalDispatchSettlement {
-            shared,
-            dispatch_id: snapshot.dispatch_id.as_deref(),
-            adk_cwd: snapshot.adk_cwd.as_deref(),
-            full_response: &snapshot.full_response,
-            should_complete: snapshot.should_complete,
-            should_fail: snapshot.should_fail,
-            committed: true,
-            preserve: false,
-            resume_failure: snapshot.resume_failure,
-            recovery_retry: snapshot.recovery_retry,
-        },
-    )
-    .await;
-    if !dispatch_requires_settlement {
-        return Ok(true);
-    }
-    let Some(dispatch_id) = snapshot.dispatch_id.as_deref() else {
-        return Ok(true);
-    };
-    let status = if let Some(pool) = shared.pg_pool.as_ref() {
-        sqlx::query_scalar::<_, String>("SELECT status FROM task_dispatches WHERE id=$1")
-            .bind(dispatch_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| e.to_string())?
-    } else {
-        super::super::completion_guard::fetch_dispatch_snapshot(shared.api_port, dispatch_id)
-            .await
-            .map(|s| s.status)
-    };
-    Ok(
-        status
-            .is_some_and(|status| matches!(status.as_str(), "completed" | "failed" | "cancelled")),
-    )
+    Ok(true)
 }
 
 /// The same custody chunk always carries the same Discord nonce across restarts.

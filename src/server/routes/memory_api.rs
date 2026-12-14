@@ -430,7 +430,6 @@ async fn memento_remember(body: &RememberBody) -> Result<(), String> {
 #[cfg(test)]
 mod request_body_tests {
     use super::*;
-    use crate::server::routes::api_transport_tests::pg_policy_engine;
 
     const PG_TEST_LABEL: &str = "memory API local fallback migration test";
     const TEST_MEMENTO_ACCESS_KEY_ENV: &str = "ADK_TEST_MEMENTO_ACCESS_KEY_3743";
@@ -558,7 +557,6 @@ mod request_body_tests {
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: Some(pg_pool.clone()),
-            engine: pg_policy_engine(pg_pool),
             config: std::sync::Arc::new(crate::config::Config::default()),
             broadcast_tx: tx,
             batch_buffer: buf,

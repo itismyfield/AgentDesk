@@ -248,8 +248,7 @@ pub use self::terminal_text_idempotency::RecoveryDeliveryContext;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::analytics_transcript::recovered_transcript_turn_id;
 use self::analytics_transcript::{
-    extract_turn_analytics_from_output, lookup_turn_finished_dispatch_kind,
-    persist_recovered_transcript, recovered_turn_duration_ms,
+    extract_turn_analytics_from_output, persist_recovered_transcript, recovered_turn_duration_ms,
 };
 
 /// #2428 H5: exponential backoff (+ jitter) for the 3-attempt recovery retry

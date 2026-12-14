@@ -599,8 +599,6 @@ impl TerminalDeliveryDriver {
                 watcher_owner_channel_id: channel_id,
                 bridge_relay_delegated_to_watcher: false,
                 bridge_output_owner: None,
-                should_complete_work_dispatch_after_delivery: false,
-                should_fail_dispatch_after_delivery: false,
                 single_message_panel_footer_mode: false,
                 is_prompt_too_long: false,
                 claude_tui_followup_pre_submit_requeue_candidate: false,
@@ -634,7 +632,6 @@ impl TerminalDeliveryDriver {
                 long_running_placeholder_active: None,
                 inflight_state: self.inflight.clone(),
                 api_friction_reports: Vec::new(),
-                review_dispatch_warning: None,
                 last_edit_text: String::new(),
                 terminal_empty_response_notice: None,
                 // Drives the epilogue's post-commit prefix drain, which is the
@@ -658,7 +655,6 @@ impl TerminalDeliveryDriver {
         let (mut ctx, mut state) = self.parts();
         ctx.user_msg_id = None;
         ctx.tmux_last_offset = tmux_last_offset;
-        ctx.should_complete_work_dispatch_after_delivery = dispatch_id.is_some();
         state.provider = provider;
         state.dispatch_id = dispatch_id.map(str::to_string);
         if dispatch_id.is_none() {

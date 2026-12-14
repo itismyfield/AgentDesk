@@ -5,10 +5,9 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::Row;
 
 use super::AppState;
-use super::respond::{POOL_UNAVAILABLE, Reply, ok};
+use super::respond::{Reply, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::github;
 
@@ -112,54 +111,3 @@ pub async fn close_issue(
 }
 
 // ── GET /api/github-closed-today ────────────────────────────────
-
-/// Returns kanban cards marked "done" today that have a github_issue_url.
-pub async fn closed_today(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Json(json!({
-            "count": 0,
-            "issues": [],
-            "error": POOL_UNAVAILABLE
-        }));
-    };
-
-    let rows = match sqlx::query(
-        "SELECT id, title, github_issue_url, github_issue_number, updated_at::text AS updated_at
-         FROM kanban_cards
-         WHERE status = 'done'
-           AND github_issue_url IS NOT NULL
-           AND updated_at::date = CURRENT_DATE
-         ORDER BY updated_at DESC",
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(e) => {
-            return Json(json!({
-                "count": 0,
-                "issues": [],
-                "error": format!("query: {e}")
-            }));
-        }
-    };
-
-    let rows: Vec<serde_json::Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id": row.try_get::<String, _>("id").unwrap_or_default(),
-                "title": row.try_get::<String, _>("title").unwrap_or_default(),
-                "github_issue_url": row.try_get::<Option<String>, _>("github_issue_url").ok().flatten(),
-                "github_issue_number": row.try_get::<Option<i64>, _>("github_issue_number").ok().flatten(),
-                "updated_at": row.try_get::<Option<String>, _>("updated_at").ok().flatten(),
-            })
-        })
-        .collect();
-
-    let count = rows.len();
-    Json(json!({
-        "count": count,
-        "issues": rows,
-    }))
-}

@@ -9,9 +9,9 @@ pub async fn rate_limits_pg(pool: &PgPool, now: i64) -> RateLimitsResponse {
 }
 
 pub async fn build_rate_limit_provider_payloads_pg(pool: &PgPool, now: i64) -> Vec<Value> {
-    let stale_sec = crate::services::dispatch_gate::effective_stale_sec_pg(pool)
+    let stale_sec = crate::services::provider_usage::policy::effective_stale_sec_pg(pool)
         .await
-        .unwrap_or_else(crate::services::dispatch_gate::stale_sec);
+        .unwrap_or_else(crate::services::provider_usage::policy::stale_sec);
 
     let rows = match sqlx::query(
         "SELECT provider, COALESCE(profile_id, 'default') AS profile_id, data, fetched_at

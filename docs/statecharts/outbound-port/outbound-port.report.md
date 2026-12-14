@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/transport.rs src/services/dispatches/outbox_route.rs -->
 # outbound-port: intent → reservation → nonce → 게시 → receipt
 
 모델 `OutboundPort.tla`.

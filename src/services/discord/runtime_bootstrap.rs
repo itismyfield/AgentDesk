@@ -97,7 +97,6 @@ pub(crate) struct RunBotContext {
     pub(crate) health_registry: Arc<health::HealthRegistry>,
     pub(crate) api_port: u16,
     pub(crate) pg_pool: Option<sqlx::PgPool>,
-    pub(crate) engine: Option<crate::engine::PolicyEngine>,
     /// #3805 P2: two-message panel rollout gate (default OFF). Scaffolding —
     /// threaded from config into shared UI state, not read by any path in PR-A.
     pub(crate) two_message_panel_enabled: bool,
@@ -181,7 +180,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         health_registry,
         api_port,
         pg_pool,
-        engine,
         two_message_panel_enabled,
     } = context;
 
@@ -304,7 +302,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             api_port,
             health_registry: health_registry.clone(),
             pg_pool,
-            engine,
         },
         ProcessLifecycleCounters {
             global_active,
@@ -988,7 +985,6 @@ mod restart_lifecycle_characterization_tests {
                 api_port: 9,
                 health_registry,
                 pg_pool: None,
-                engine: None,
             },
             ProcessLifecycleCounters {
                 global_active: Arc::new(AtomicUsize::new(0)),

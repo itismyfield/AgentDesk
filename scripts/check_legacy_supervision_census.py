@@ -23,8 +23,8 @@ ENTRIES = {}
 # Boot activation sites are pinned per function so unrelated edits elsewhere in a file pass;
 # "*" pins a whole file.
 PROTECTED = {
-    'src/cli/dcserver.rs': {'handle_dcserver': 'aca43d00817f694110e43fd6821339a9b7fd97b01e5a62e04d9b1155e4969f15'},
-    'src/services/discord/runtime_bootstrap.rs': {'run_bot': '8f7aeb403ab3357e983fce4bca30c20b55fbe696213c3a60e926c241f0db1471',
+    'src/cli/dcserver.rs': {'handle_dcserver': 'cabaad1d2e9af427a1e78c87905a54c4de197d97eab712d12d90985a03f0ff19'},
+    'src/services/discord/runtime_bootstrap.rs': {'run_bot': 'd1cae2196ca98c0b270f79f58c864876239de8e451116981ebaaf74458825b4f',
         'start_standby_runtime': 'fe2e996b7e5fa48866d44cf039ba3d975dd5fbd15fceac68309f5db2b1cd3b6d'},
     'src/services/discord/inflight/removal/boot_reaper.rs': {
         'run_once': '6364c6e13da83bbf08092a6460de03dda10281c0af81b5f1293ab51b3ace9858',

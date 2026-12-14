@@ -122,9 +122,6 @@ pub async fn run_terminal_outcome_delivery(
     let watcher_owner_channel_id = ctx.watcher_owner_channel_id;
     let bridge_relay_delegated_to_watcher = ctx.bridge_relay_delegated_to_watcher;
     let bridge_output_owner = ctx.bridge_output_owner;
-    let should_complete_work_dispatch_after_delivery =
-        ctx.should_complete_work_dispatch_after_delivery;
-    let should_fail_dispatch_after_delivery = ctx.should_fail_dispatch_after_delivery;
     let can_deliver_directly = state.gateway.can_deliver_directly();
     let single_message_panel_footer_mode = ctx.single_message_panel_footer_mode;
     let is_prompt_too_long = ctx.is_prompt_too_long;
@@ -157,7 +154,6 @@ pub async fn run_terminal_outcome_delivery(
     let mut inflight_state = state.inflight_state;
     let admitted = ctx.codex_tui_terminal_range.as_ref();
     let mut api_friction_reports = state.api_friction_reports;
-    let review_dispatch_warning = state.review_dispatch_warning;
     let last_edit_text = state.last_edit_text;
     let mut terminal_empty_response_notice = state.terminal_empty_response_notice;
     let mut terminal_full_replay_cleanup_msg_ids = state.terminal_full_replay_cleanup_msg_ids;
@@ -392,7 +388,6 @@ pub async fn run_terminal_outcome_delivery(
                 claude_tui_followup_busy_readiness_timeout,
                 rx_disconnected,
                 turn_start,
-                review_dispatch_warning: &review_dispatch_warning,
                 watcher_owner_channel_id,
                 tmux_last_offset,
             },
@@ -948,21 +943,17 @@ pub async fn run_terminal_outcome_delivery(
             DeliveryEpilogueContext {
                 shared_owned: &shared_owned,
                 gateway: &gateway,
-                cancel_token: &cancel_token,
                 provider: &provider,
                 channel_id,
                 user_msg_id,
                 current_msg_id,
                 adk_session_key: &adk_session_key,
-                adk_cwd: &adk_cwd,
                 dispatch_id: &dispatch_id,
                 turn_id: &turn_id,
                 full_response: &full_response,
                 delivery_response: &delivery_response,
                 transport_error,
                 provider_failure,
-                recovery_retry,
-                resume_failure_detected,
                 busy_attempt_cost,
                 claude_tui_followup_pre_submit_requeue_candidate,
                 claude_tui_busy_requeue_pending,
@@ -973,8 +964,6 @@ pub async fn run_terminal_outcome_delivery(
                 already_receipted,
                 terminal_body_visible,
                 preserve_inflight_for_cleanup_retry,
-                should_complete_work_dispatch_after_delivery,
-                should_fail_dispatch_after_delivery,
                 bridge_relay_delegated_to_watcher,
                 watcher_delivery_pin: ctx.watcher_delivery_pin.as_ref(),
                 inflight_generation,

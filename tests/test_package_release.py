@@ -33,12 +33,9 @@ class ReleasePackagingTests(unittest.TestCase):
         for name, text in {
             "Cargo.toml": '[package]\nname="agentdesk"\nversion="1.2.3"\n',
             "Cargo.lock": "version = 4\n",
-            "policies/default-pipeline.yaml": "stages: []\n",
-            "policies/lib/shared.js": "module.exports = { enabled: true };\n",
-            "policies/timeouts/default.js": "module.exports = 30;\n",
-            "policies/auto-queue.capabilities.yaml": "allow: []\n",
+            "routines/lib/shared.js": "module.exports = { enabled: true };\n",
+            "routines/timeouts/default.js": "module.exports = 30;\n",
             "routines/queue.js": "module.exports = {};\n",
-            "scripts/queue-stability-batch.sh": "#!/bin/sh\nexit 0\n",
             "scripts/_defaults.sh": "# defaults\n",
             "migrations/postgres/0001_initial.sql": "SELECT 1;\n",
         }.items():
@@ -47,7 +44,7 @@ class ReleasePackagingTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
         for relative in runtime_assets.runtime_assets(ROOT):
             path = cls.seed / relative
-            if relative in {"policies", "routines", "skills", "scripts/launchd-migrated"} or (ROOT / relative).is_dir():
+            if relative in {"routines", "skills", "scripts/launchd-migrated"} or (ROOT / relative).is_dir():
                 path = path / "contract-fixture.dat"
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
@@ -62,7 +59,7 @@ class ReleasePackagingTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(cls.seed), *args], check=True, capture_output=True)
         # These local files must never leak into packages, even under assets.
         (cls.seed / "agentdesk.yaml").write_text("private configuration")
-        (cls.seed / "policies/operator-local.yaml").write_text("private policy")
+        (cls.seed / "routines/operator-local.yaml").write_text("private routine")
         dashboard = cls.seed / "dashboard/dist"
         dashboard.mkdir(parents=True)
         (dashboard / "index.html").write_text("<html>test</html>")
@@ -130,9 +127,8 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertEqual(manifest["version"], "1.2.3")
                 self.assertTrue(manifest["dashboard_included"])
                 self.assertIn("dashboard/dist/index.html", manifest["files"])
-                self.assertIn("scripts/queue-stability-batch.sh", manifest["files"])
                 self.assertNotIn("agentdesk.yaml", manifest["files"])
-                self.assertNotIn("policies/operator-local.yaml", manifest["files"])
+                self.assertNotIn("routines/operator-local.yaml", manifest["files"])
                 for relative, digest in manifest["files"].items():
                     self.assertEqual(hashlib.sha256(files[prefix + relative]).hexdigest(), digest)
                 runtime = json.loads(files[prefix + "runtime/release-source.json"])
@@ -146,7 +142,7 @@ class ReleasePackagingTests(unittest.TestCase):
 
     def test_packaged_source_provenance_requires_matching_ci_and_binary(self):
         (self.root / ".git/info/exclude").write_text(
-            "/agentdesk.yaml\n/policies/operator-local.yaml\n/dashboard/dist/\n")
+            "/agentdesk.yaml\n/routines/operator-local.yaml\n/dashboard/dist/\n")
         head = packaging.git(self.root, "rev-parse", "HEAD").strip()
         lock = hashlib.sha256(subprocess.check_output(
             ["git", "--no-replace-objects", "-C", str(self.root), "show", f"{head}:Cargo.lock"],
@@ -284,7 +280,7 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertEqual(set(ledger), expected)
                 for relative in expected:
                     self.assertEqual((destination / relative).read_bytes(), (source / relative).read_bytes())
-                self.assertFalse((destination / "policies/operator-local.yaml").exists())
+                self.assertFalse((destination / "routines/operator-local.yaml").exists())
 
     def test_old_release_uses_external_helper_contract_and_preserves_operator_edits(self):
         archive = packaging.package(self.root, self.binary("darwin"), "aarch64-apple-darwin", self.output)
@@ -309,7 +305,7 @@ class ReleasePackagingTests(unittest.TestCase):
                                     *runtime_assets.runtime_assets(self.root)).split("\0")) - {""} - bootstrap
         ledger = destination / "runtime/install-assets.json"
         self.assertEqual(set(json.loads(ledger.read_text())), expected)
-        owned = "policies/lib/shared.js"
+        owned = "routines/lib/shared.js"
         edited = destination / "routines/queue.js"
         edited.write_text("operator edit")
         (release / owned).write_text("module.exports = { updated: true };\n")
@@ -328,8 +324,6 @@ class ReleasePackagingTests(unittest.TestCase):
             "config/agentdesk.yaml": "operator config",
             "credentials/token": "operator credential",
             "workspaces/example/file": "operator workspace",
-            "policies/default-pipeline.yaml": "operator override",
-            "policies/operator.js": "operator policy",
             "routines/operator.js": "operator routine",
         }
         for relative, content in private.items():
@@ -340,13 +334,13 @@ class ReleasePackagingTests(unittest.TestCase):
         edited = destination / "routines/queue.js"
         edited.write_text("operator edit")
         private["routines/queue.js"] = "operator edit"
-        owned = "policies/lib/shared.js"
+        owned = "routines/lib/shared.js"
         (self.root / owned).write_text("module.exports = { updated: true };\n")
         (self.root / "routines/queue.js").write_text("upstream change")
         outside = Path(self.temp.name) / "outside"
         outside.mkdir()
         (outside / "default.js").write_text("operator symlink target")
-        timeout = destination / "policies/timeouts"
+        timeout = destination / "routines/timeouts"
         shutil.rmtree(timeout)
         timeout.symlink_to(outside, target_is_directory=True)
         result = self.install_assets(self.root, destination)

@@ -274,30 +274,6 @@ pub(super) fn turn_bridge_replace_outcome_committed(
     committed
 }
 
-pub(super) fn should_complete_work_dispatch_after_terminal_delivery(
-    completion_candidate: bool,
-    terminal_delivery_committed: bool,
-    preserve_inflight_for_cleanup_retry: bool,
-    resume_failure_detected: bool,
-    recovery_retry: bool,
-    full_response: &str,
-) -> bool {
-    completion_candidate
-        && terminal_delivery_committed
-        && !preserve_inflight_for_cleanup_retry
-        && !resume_failure_detected
-        && !recovery_retry
-        && !full_response.trim().is_empty()
-}
-
-pub(super) fn should_fail_dispatch_after_terminal_delivery(
-    fail_candidate: bool,
-    terminal_delivery_committed: bool,
-    preserve_inflight_for_cleanup_retry: bool,
-) -> bool {
-    fail_candidate && terminal_delivery_committed && !preserve_inflight_for_cleanup_retry
-}
-
 pub(super) fn empty_sink_preserves_retry(
     full_response: &str,
     resume_retry_queued: bool,
@@ -896,8 +872,7 @@ mod tests {
         bridge_epilogue_skip_save_is_identity_guarded, empty_sink_commits_fully_consumed_response,
         empty_sink_preserves_retry, mirror_frozen_prefix_ids,
         record_stopped_turn_terminal_replace_delivery, replace_outcome_commits_terminal_delivery,
-        send_ordered_long_terminal_chunks, should_complete_work_dispatch_after_terminal_delivery,
-        should_fail_dispatch_after_terminal_delivery, terminal_delivery_should_send_new_chunks,
+        send_ordered_long_terminal_chunks, terminal_delivery_should_send_new_chunks,
     };
     use crate::services::discord::formatting;
     use crate::services::discord::formatting::ReplaceLongMessageOutcome;
@@ -1024,74 +999,6 @@ mod tests {
         fn bot_owner_provider(&self) -> Option<ProviderKind> {
             Some(ProviderKind::Codex)
         }
-    }
-
-    #[test]
-    fn work_dispatch_completion_requires_terminal_delivery_commit() {
-        assert!(should_complete_work_dispatch_after_terminal_delivery(
-            true,
-            true,
-            false,
-            false,
-            false,
-            "visible final response",
-        ));
-
-        assert!(!should_complete_work_dispatch_after_terminal_delivery(
-            true,
-            false,
-            false,
-            false,
-            false,
-            "visible final response",
-        ));
-        assert!(!should_complete_work_dispatch_after_terminal_delivery(
-            true,
-            true,
-            true,
-            false,
-            false,
-            "visible final response",
-        ));
-        assert!(!should_complete_work_dispatch_after_terminal_delivery(
-            true,
-            true,
-            false,
-            true,
-            false,
-            "visible final response",
-        ));
-        assert!(!should_complete_work_dispatch_after_terminal_delivery(
-            true,
-            true,
-            false,
-            false,
-            true,
-            "visible final response",
-        ));
-        assert!(!should_complete_work_dispatch_after_terminal_delivery(
-            true, true, false, false, false, "   ",
-        ));
-    }
-
-    #[test]
-    fn final_completion_delivery_stays_blocked_until_terminal_message_commits() {
-        assert!(!should_complete_work_dispatch_after_terminal_delivery(
-            true,
-            false,
-            false,
-            false,
-            false,
-            "final response waiting for Discord delivery",
-        ));
-        assert!(should_complete_work_dispatch_after_terminal_delivery(
-            true,
-            true,
-            false,
-            false,
-            false,
-            "final response delivered",
-        ));
     }
 
     // #3041 P1-2 (codex P1-c): every bridge skip arm sets
@@ -1225,22 +1132,6 @@ mod tests {
 
         // The commit predicate: a fallback-after-edit-failure is NOT a commit.
         assert!(!replace_outcome_commits_terminal_delivery(&outcome));
-        // And so the downstream dispatch gates do not complete the work
-        // dispatch on a non-committed terminal delivery.
-        assert!(!should_complete_work_dispatch_after_terminal_delivery(
-            true,
-            replace_outcome_commits_terminal_delivery(&outcome),
-            false,
-            false,
-            false,
-            "final response delivered via fallback after edit failure",
-        ));
-        assert!(!should_fail_dispatch_after_terminal_delivery(
-            true,
-            replace_outcome_commits_terminal_delivery(&outcome),
-            false,
-        ));
-
         // Contrast: an actual edit IS a commit (the only committing variant).
         assert!(replace_outcome_commits_terminal_delivery(
             &ReplaceLongMessageOutcome::EditedOriginal
@@ -1259,19 +1150,6 @@ mod tests {
         };
 
         assert!(!replace_outcome_commits_terminal_delivery(&outcome));
-        assert!(!should_complete_work_dispatch_after_terminal_delivery(
-            true,
-            replace_outcome_commits_terminal_delivery(&outcome),
-            false,
-            false,
-            false,
-            "final response with missing continuation",
-        ));
-        assert!(!should_fail_dispatch_after_terminal_delivery(
-            true,
-            replace_outcome_commits_terminal_delivery(&outcome),
-            false,
-        ));
     }
 
     #[test]
@@ -1401,22 +1279,6 @@ mod tests {
                 .is_empty(),
             "placeholder cleanup must wait until all chunks commit"
         );
-    }
-
-    #[test]
-    fn transport_error_dispatch_failure_requires_terminal_delivery_commit() {
-        assert!(should_fail_dispatch_after_terminal_delivery(
-            true, true, false,
-        ));
-        assert!(!should_fail_dispatch_after_terminal_delivery(
-            true, false, false,
-        ));
-        assert!(!should_fail_dispatch_after_terminal_delivery(
-            true, true, true,
-        ));
-        assert!(!should_fail_dispatch_after_terminal_delivery(
-            false, true, false,
-        ));
     }
 
     // #4353: drives `discord::tmux` (cfg(unix)) directly.

@@ -16,7 +16,7 @@ use super::super::inflight::{KeyedTeardown, keyed_teardown};
 use super::super::session_identity::tmux_name_from_session_key;
 use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
 use crate::services::platform::tmux::list_session_names_with_timeout;
-use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
+use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
 };
@@ -223,30 +223,4 @@ async fn routine_owned_session_keys(
         }
     }
     Ok(owned)
-}
-
-/// The listed session of one completed unified-thread run, once the host guard admits
-/// it; the thread channel keys its sessions row and inflight row.
-pub(super) async fn unified_thread_target(
-    shared: &SharedData,
-    thread_channel_id: &str,
-    names: &[String],
-) -> Option<String> {
-    // The kill signal carries the raw thread channel ID. Thread tmux sessions
-    // are named "{parent_channel_name}-t{thread_channel_id}{env_suffix}".
-    // We must find the matching tmux session by scanning for the exact suffix
-    // including env isolation to avoid killing sessions from other environments.
-    let env_suffix = crate::services::provider::tmux_env_suffix();
-    let full_suffix = format!("-t{thread_channel_id}{env_suffix}");
-    let prefix = format!(
-        "{}-",
-        crate::domain::provider::naming::tmux_session_prefix()
-    );
-    let name = names
-        .iter()
-        .find(|name| name.starts_with(&prefix) && name.ends_with(&full_suffix))?;
-    let (provider, _) = parse_provider_and_channel_from_tmux_name(name)?;
-    let channel_id = thread_channel_id.parse::<u64>().ok()?;
-    let gate = shared_teardown(shared, &provider, channel_id, name, None, "unified_kill");
-    (!matches!(gate.await, KeyedTeardown::Kept)).then(|| name.clone())
 }
