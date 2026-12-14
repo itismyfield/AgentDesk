@@ -301,8 +301,6 @@ async fn settle_as(
     }
 }
 
-/// Runs the owner's handoff of `front`. A Decision front is first checked against its PG
-/// event and journaled: an unapproved or closed one leaves unrun, and the result settles it.
 #[cfg(unix)]
 pub async fn hand_front<F: std::future::Future<Output = Result<(), String>>>(
     pool: Option<&PgPool>,

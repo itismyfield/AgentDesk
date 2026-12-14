@@ -1,4 +1,3 @@
-//! Codex starts on the pane's own rollout and refuses when the execution cannot be proven.
 use super::*;
 use crate::services::session_host;
 
@@ -72,7 +71,6 @@ fn abort(turn: Option<&str>) -> String {
     )
 }
 
-/// A start line Codex has not finished writing, and the rest it writes next.
 const TORN_START: (&str, &str) = (
     "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_sta",
     "rted\",\"turn_id\":\"t1\",\"root_turn_id\":\"t1\"}}\n",

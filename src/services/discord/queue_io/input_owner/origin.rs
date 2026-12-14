@@ -1,5 +1,3 @@
-//! The execution decides whether the TUI owner takes an input.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputOrigin {
     Discord,

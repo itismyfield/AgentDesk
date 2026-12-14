@@ -1,4 +1,3 @@
-//! A Claude start holds a pane whose native execution cannot be read, before and after claim.
 use super::*;
 use discord::queue_io::input_owner::drive::wake;
 use tokio::sync::oneshot;

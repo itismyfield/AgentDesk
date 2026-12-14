@@ -1165,19 +1165,25 @@ async fn join_native_front(
     context: &Value,
     front: Front,
     legacy: Option<NativeTarget>,
-) -> Result<(), String> {
+) -> Result<Option<()>, String> {
     let _transition = busy_transition(Some(shared), channel.get())?;
     let provider = shared.provider.clone();
     let origin = InputOrigin::from_context(Some(context));
     let pool = shared.pg_pool.clone();
     let mailbox = shared.mailbox(channel);
-    let target = super::super::headless_turn::owner_start_pane(shared, channel, context)
-        .await
-        .map_err(|_| TARGET_WAITS.to_string())?;
-    let (session, _) = target.ok_or(TARGET_WAITS)?;
-    let key = super::super::headless_turn::owner_start_session_key(shared, channel, context)
-        .await
-        .ok_or(TARGET_WAITS)?;
+    let Some((session, _)) =
+        super::super::headless_turn::owner_start_pane(shared, channel, context)
+            .await
+            .ok()
+            .flatten()
+    else {
+        return Ok(None);
+    };
+    let Some(key) =
+        super::super::headless_turn::owner_start_session_key(shared, channel, context).await
+    else {
+        return Ok(None);
+    };
     let host =
         crate::services::turn_host::for_turn(pool.as_ref(), &provider, channel.get(), Some(&key))
             .await;
@@ -1186,23 +1192,26 @@ async fn join_native_front(
         row.session_key.as_deref() != Some(key.as_str())
             || row.tmux_session_name.as_deref() != Some(session.as_str())
     }) {
-        return Err(TARGET_WAITS.into());
+        return Ok(None);
     }
     let live = match (&host, legacy) {
         (TurnHost::Tmux, Some(target))
             if target.tmux == session && native_read(&provider, &target) == Screen::ActiveTurn =>
         {
-            Some(busy_source::legacy(&provider, &target).ok_or(TARGET_WAITS)?)
+            busy_source::legacy(&provider, &target).map(Some)
         }
         (TurnHost::Herdr(plan), None)
             if provider == ProviderKind::Claude && bound_herdr(plan).is_some() =>
         {
-            None
+            Some(None)
         }
         (TurnHost::Herdr(_), None) if provider == ProviderKind::Codex => {
-            Some(busy_source::bound_codex_herdr(&provider, &host, &session).ok_or(TARGET_WAITS)?)
+            busy_source::bound_codex_herdr(&provider, &host, &session).map(Some)
         }
-        _ => return Err(TARGET_WAITS.into()),
+        _ => None,
+    };
+    let Some(live) = live else {
+        return Ok(None);
     };
     submit_busy_front(
         (mailbox, pool, provider, Some(shared.clone())),
@@ -1212,6 +1221,7 @@ async fn join_native_front(
         (row, false),
     )
     .await
+    .map(Some)
 }
 
 /// An idle channel's front: the owner claims it, then a queued start presenting that claim runs
@@ -1240,29 +1250,22 @@ async fn start_idle(
     let wait = match wait {
         Wait::Join(legacy) => {
             let context = kept.as_ref().ok_or(TARGET_WAITS)?;
-            let result = join_native_front(&shared, channel, context, front.clone(), legacy).await;
-            if result.as_ref().is_err_and(|error| error == TARGET_WAITS) {
-                start_wait::note_wait(
-                    Some(Screen::Unknown),
-                    &shared,
-                    channel,
-                    (&mailbox, &front),
-                    Some(context),
-                )
-                .await;
-                let (shared, context) = (shared.clone(), context.clone());
-                let probe = move || {
-                    tokio::runtime::Handle::current().block_on(async {
-                        match start_waits(&shared, channel, &context, true).await {
-                            Wait::Go | Wait::Join(_) | Wait::Reject(_) => Screen::Ready,
-                            _ => Screen::Unknown,
-                        }
-                    })
-                };
-                held_watch::arm(channel.get(), Box::new(probe));
-                hold_start(&mailbox, channel, &front).await;
+            if join_native_front(&shared, channel, context, front.clone(), legacy)
+                .await?
+                .is_some()
+            {
+                return Ok(());
             }
-            return result;
+            let (shared, context) = (shared.clone(), context.clone());
+            let probe = move || {
+                tokio::runtime::Handle::current().block_on(async {
+                    match start_waits(&shared, channel, &context, true).await {
+                        Wait::Go | Wait::Join(_) | Wait::Reject(_) => Screen::Ready,
+                        _ => Screen::Unknown,
+                    }
+                })
+            };
+            Wait::Watch(Screen::Unknown, Box::new(probe))
         }
         wait => wait,
     };
