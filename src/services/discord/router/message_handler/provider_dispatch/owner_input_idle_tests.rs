@@ -6,7 +6,7 @@ use crate::services::agent_protocol::StreamMessage;
 use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, register_tmux_runtime_binding};
 use std::io::Write;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 
 use crate::services::claude_tui::input::submission::tests::{
     append_turn_answer, assert_turn_completed, wait,

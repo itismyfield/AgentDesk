@@ -3,8 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
-#[cfg(test)]
-use std::time::Duration;
 
 use super::*;
 use crate::services::discord::inflight::{self, GuardedClearOutcome, InflightTurnState};
@@ -507,8 +505,3 @@ async fn tell_unverified_close(
 #[cfg(test)]
 #[path = "carried_turn_close_tests.rs"]
 mod tests;
-
-#[cfg(all(test, unix))]
-pub(crate) fn before_carried_archive_for_tests(channel: u64, hook: impl FnOnce() + 'static) {
-    tests::on_archive(channel, hook);
-}

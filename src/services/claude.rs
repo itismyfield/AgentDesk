@@ -2386,10 +2386,12 @@ mod local_tmux_lifecycle_tests {
 #[cfg(all(test, unix))]
 mod claude_tui_session_resolution_tests {
     use super::*;
-    use crate::services::claude_tui::hosting::{
-        ClaudeTuiDraftRecoveryOutcome, ClaudeTuiRecreateState, ClaudeTuiStrandedPromptDraftState,
-        claude_tui_followup_busy_before_submit_from_snapshot,
+    use crate::services::claude_tui::hosting::test_support::{
+        ClaudeTuiStrandedPromptDraftState, claude_tui_followup_busy_before_submit_from_snapshot,
         claude_tui_followup_stranded_prompt_draft_state, claude_tui_warm_followup_submit_plan,
+    };
+    use crate::services::claude_tui::hosting::{
+        ClaudeTuiDraftRecoveryOutcome, ClaudeTuiRecreateState,
     };
 
     #[test]
