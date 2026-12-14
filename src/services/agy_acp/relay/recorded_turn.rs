@@ -368,8 +368,7 @@ async fn reattach_prompt(
     if ended {
         return read_prompt(relay).await;
     }
-    let control =
-        controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
+    let control = controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
     let mut driver = Driver {
         controller,
         prefix,
@@ -655,9 +654,13 @@ impl Driver<'_> {
         params: &Value,
     ) -> Result<(), String> {
         let permission = method == "session/request_permission";
-        let authorised = permission && self.session.as_deref()
-            .is_some_and(|session| params["sessionId"] == session)
-            && !self.cancelling && !cancel_requested(self.cancel);
+        let authorised = permission
+            && self
+                .session
+                .as_deref()
+                .is_some_and(|session| params["sessionId"] == session)
+            && !self.cancelling
+            && !cancel_requested(self.cancel);
         let reply = if permission {
             rpc::response(id, wire::permission_outcome(params, !authorised))
         } else {
@@ -665,14 +668,25 @@ impl Driver<'_> {
         };
         let key = format!("reply:{cause}");
         let mut started = false;
-        let result = self.send(
-            key.clone(), cause, Direction::Response, reply, authorised.then_some(&mut started),
-        ).await;
+        let result = self
+            .send(
+                key.clone(),
+                cause,
+                Direction::Response,
+                reply,
+                authorised.then_some(&mut started),
+            )
+            .await;
         if authorised && !started && cancel_requested(self.cancel) {
-            return self.send(
-                key, cause, Direction::Response, rpc::response(id, wire::permission_outcome(params, true)),
-                None,
-            ).await;
+            return self
+                .send(
+                    key,
+                    cause,
+                    Direction::Response,
+                    rpc::response(id, wire::permission_outcome(params, true)),
+                    None,
+                )
+                .await;
         }
         result
     }
@@ -980,7 +994,8 @@ done"#,
     async fn recovered_prompt_after_300s_timeout_forwards_mailbox_stop_and_denies_permission() {
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let cancel = CancelToken::new();
-        let mut relay = TestRelay::scripted(root.path(),
+        let mut relay = TestRelay::scripted(
+            root.path(),
             r#"while IFS= read -r frame; do
   case "$frame" in
     *'"method":"initialize"'*)
@@ -997,12 +1012,17 @@ done"#,
 ' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}' ;;
     *'"id":"permission"'*) exit 3 ;;
   esac
-done"#, []);
+done"#,
+            [],
+        );
         relay.key.nonce = cancel.turn_nonce().unwrap().parse().unwrap();
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
         let written = std::sync::Arc::new(tokio::sync::Notify::new());
-        let mut seen = Observation { written: Some(written.clone()), ..Observation::default() };
+        let mut seen = Observation {
+            written: Some(written.clone()),
+            ..Observation::default()
+        };
         let request = RecordedRequest {
             budget: Duration::from_secs(300),
             ..relay.request(Some(&cancel))
@@ -1025,15 +1045,28 @@ done"#, []);
         let source = (relay.launch.dir(), relay.launch.header(), relay.key);
         let open = read_prompt(source).await.unwrap().unwrap();
         assert!(open.terminal.is_none());
-        let done = await_within(async {
-            loop {
-                if let Some(done) = recover_prompt(source, &open, Some(&cancel), (&gate, epoch)).await.unwrap() {
-                    break done;
+        let done = await_within(
+            async {
+                loop {
+                    if let Some(done) = recover_prompt(source, &open, Some(&cancel), (&gate, epoch))
+                        .await
+                        .unwrap()
+                    {
+                        break done;
+                    }
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
-            }
-        }, WAIT_CAP).await;
-        assert!(matches!(done.terminal, Some((_, output::RecordedTerminal::Stop(wire::StopReason::Cancelled)))));
+            },
+            WAIT_CAP,
+        )
+        .await;
+        assert!(matches!(
+            done.terminal,
+            Some((
+                _,
+                output::RecordedTerminal::Stop(wire::StopReason::Cancelled)
+            ))
+        ));
         assert_eq!(relay.accepted("session/prompt"), 1);
         assert_eq!(relay.accepted("session/cancel"), 1);
     }

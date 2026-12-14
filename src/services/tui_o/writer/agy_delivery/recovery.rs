@@ -132,9 +132,13 @@ pub async fn recover_custody(
             let (mut prompt, unsent) =
                 snapshot(dir, header, key, host == Some(HostRecovery::Gone)).await?;
             let same_turn = cancel.is_none_or(|token| {
-                token.turn_nonce().and_then(|nonce| Uuid::parse_str(nonce).ok()) == Some(key.nonce)
+                token
+                    .turn_nonce()
+                    .and_then(|nonce| Uuid::parse_str(nonce).ok())
+                    == Some(key.nonce)
             });
-            if same_turn && host == Some(HostRecovery::SameExecution)
+            if same_turn
+                && host == Some(HostRecovery::SameExecution)
                 && let Some(open) = prompt.as_ref().filter(|prompt| prompt.terminal.is_none())
             {
                 match recover_prompt((dir, header, key), open, cancel, (gate, epoch)).await {
@@ -158,8 +162,11 @@ pub async fn recover_custody(
                     })?);
                 }
             } else {
-                let vacant = if !unsent && same_turn && host == Some(HostRecovery::SameExecution)
-                    && state.last_seq == 0 && activity.slots() == 0
+                let vacant = if !unsent
+                    && same_turn
+                    && host == Some(HostRecovery::SameExecution)
+                    && state.last_seq == 0
+                    && activity.slots() == 0
                 {
                     RecordedPrompt::hold_if_unadmitted(dir, header, key).await?
                 } else {
@@ -220,16 +227,26 @@ pub(super) fn seal_unbound(
     execution: Uuid,
 ) -> Result<UnboundRecovery, StoreError> {
     let states = survey(root, lease.key.destination.get())?;
-    let Some(state) = states.iter().find(|state| state.lease().key.id == lease.key.id) else {
-        return Ok(if states.iter().all(|state| state.ended == Some(Stage::Complete)) {
-            UnboundRecovery::Unreserved
-        } else {
-            UnboundRecovery::Held
-        });
+    let Some(state) = states
+        .iter()
+        .find(|state| state.lease().key.id == lease.key.id)
+    else {
+        return Ok(
+            if states
+                .iter()
+                .all(|state| state.ended == Some(Stage::Complete))
+            {
+                UnboundRecovery::Unreserved
+            } else {
+                UnboundRecovery::Held
+            },
+        );
     };
-    let Some(live) = state.live.as_ref().filter(|live| {
-        live.execution_nonce == execution && live.cards.is_empty()
-    }) else {
+    let Some(live) = state
+        .live
+        .as_ref()
+        .filter(|live| live.execution_nonce == execution && live.cards.is_empty())
+    else {
         return Ok(UnboundRecovery::Held);
     };
     if state.lease() != lease || state.last_seq != 0 {

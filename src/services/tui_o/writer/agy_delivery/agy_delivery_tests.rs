@@ -710,81 +710,113 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
     use crate::services::session_host::HostRecovery;
     use std::process::Stdio;
 
-    await_within(async {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        let dir = root.path().join("relay");
-        let execution = Uuid::new_v4();
-        let header = Header::new(7, execution, "fixture".into());
-        let relay = Relay::create(&dir, header.clone()).unwrap();
-        let child = tokio::process::Command::new("/bin/sh")
-            .args(["-c", "IFS= read -r frame"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let task = tokio::spawn(relay.run(child));
-        let old = TurnLease {
-            key: TurnKey { destination: id(7), id: id(100), nonce: Uuid::new_v4() },
-            revision: id(1),
-        };
-        let gate = OwnershipGate::default();
-        let epoch = gate.acquired();
-        let mut reservation =
-            LiveReplay::reserve_recorded(root.path(), &gate, epoch, old, execution, None).unwrap();
-        let controller = Controller::attach(&dir, &header).await.unwrap();
-        gate.lost();
-        assert!(matches!(reservation.seal_unsent(), Err(Error::Authority)));
-        drop(reservation);
-        let epoch = gate.acquired();
-        record_custody_scan(root.path(), [7]);
-        let port = Wire::default();
-        let effects = Effects::default();
-        effects.inflight.set(Some(old));
-        effects.active.set(Some(old));
-        effects.queued.set(true);
-        let recover = || recover_custody(
-            root.path(), 7, (&dir, &header, Some(HostRecovery::SameExecution), None),
-            &gate, &port, &Delivery, &effects,
-        );
-        assert!(!recover().await.unwrap());
-        assert_eq!(effects.inflight.get(), Some(old));
-        assert_eq!(port.calls.load(Ordering::Relaxed), 0);
-        drop(controller);
-        while !recover().await.unwrap() {
-            tokio::task::yield_now().await;
-        }
-        assert!(recover().await.unwrap());
-        assert_eq!(port.calls.load(Ordering::Relaxed), 1);
-        assert_eq!(port.messages.lock().unwrap()[0].content, "-# Antigravity 실행 실패");
-        assert!(effects.inflight.get().is_none());
-        assert_eq!(effects.releases.get(), 1);
-        assert_eq!(effects.wake_requests.get(), 1);
-        assert_eq!(effects.claims.get(), 1);
-        assert!(idle_clear(root.path(), 7, execution));
-
-        let next = TurnLease {
-            key: TurnKey { id: id(101), nonce: Uuid::new_v4(), ..old.key },
-            ..old
-        };
-        drop(LiveReplay::reserve_recorded(root.path(), &gate, epoch, next, execution, None).unwrap());
-        effects.inflight.set(Some(next));
-        let mut controller = Controller::attach(&dir, &header).await.unwrap();
-        let intent = controller.intent(output::prompt_intent(next.key)).await.unwrap();
-        drop(controller);
-        loop {
-            assert!(!recover().await.unwrap(), "a durable prompt intent must remain held");
-            let end = Prefix::open(&dir, &header).unwrap().durable_end().unwrap();
-            if end > intent.end {
-                break;
+    await_within(
+        async {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = root.path().join("relay");
+            let execution = Uuid::new_v4();
+            let header = Header::new(7, execution, "fixture".into());
+            let relay = Relay::create(&dir, header.clone()).unwrap();
+            let child = tokio::process::Command::new("/bin/sh")
+                .args(["-c", "IFS= read -r frame"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let task = tokio::spawn(relay.run(child));
+            let old = TurnLease {
+                key: TurnKey {
+                    destination: id(7),
+                    id: id(100),
+                    nonce: Uuid::new_v4(),
+                },
+                revision: id(1),
+            };
+            let gate = OwnershipGate::default();
+            let epoch = gate.acquired();
+            let mut reservation =
+                LiveReplay::reserve_recorded(root.path(), &gate, epoch, old, execution, None)
+                    .unwrap();
+            let controller = Controller::attach(&dir, &header).await.unwrap();
+            gate.lost();
+            assert!(matches!(reservation.seal_unsent(), Err(Error::Authority)));
+            drop(reservation);
+            let epoch = gate.acquired();
+            record_custody_scan(root.path(), [7]);
+            let port = Wire::default();
+            let effects = Effects::default();
+            effects.inflight.set(Some(old));
+            effects.active.set(Some(old));
+            effects.queued.set(true);
+            let recover = || {
+                recover_custody(
+                    root.path(),
+                    7,
+                    (&dir, &header, Some(HostRecovery::SameExecution), None),
+                    &gate,
+                    &port,
+                    &Delivery,
+                    &effects,
+                )
+            };
+            assert!(!recover().await.unwrap());
+            assert_eq!(effects.inflight.get(), Some(old));
+            assert_eq!(port.calls.load(Ordering::Relaxed), 0);
+            drop(controller);
+            while !recover().await.unwrap() {
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(effects.inflight.get(), Some(next));
-        assert_eq!(port.calls.load(Ordering::Relaxed), 1);
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-    }, WAIT_CAP).await;
+            assert!(recover().await.unwrap());
+            assert_eq!(port.calls.load(Ordering::Relaxed), 1);
+            assert_eq!(
+                port.messages.lock().unwrap()[0].content,
+                "-# Antigravity 실행 실패"
+            );
+            assert!(effects.inflight.get().is_none());
+            assert_eq!(effects.releases.get(), 1);
+            assert_eq!(effects.wake_requests.get(), 1);
+            assert_eq!(effects.claims.get(), 1);
+            assert!(idle_clear(root.path(), 7, execution));
+
+            let next = TurnLease {
+                key: TurnKey {
+                    id: id(101),
+                    nonce: Uuid::new_v4(),
+                    ..old.key
+                },
+                ..old
+            };
+            drop(
+                LiveReplay::reserve_recorded(root.path(), &gate, epoch, next, execution, None)
+                    .unwrap(),
+            );
+            effects.inflight.set(Some(next));
+            let mut controller = Controller::attach(&dir, &header).await.unwrap();
+            let intent = controller
+                .intent(output::prompt_intent(next.key))
+                .await
+                .unwrap();
+            drop(controller);
+            loop {
+                assert!(
+                    !recover().await.unwrap(),
+                    "a durable prompt intent must remain held"
+                );
+                let end = Prefix::open(&dir, &header).unwrap().durable_end().unwrap();
+                if end > intent.end {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(effects.inflight.get(), Some(next));
+            assert_eq!(port.calls.load(Ordering::Relaxed), 1);
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        },
+        WAIT_CAP,
+    )
+    .await;
 }
 
 #[tokio::test]

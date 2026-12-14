@@ -72,7 +72,9 @@ impl RecordedPrompt {
                 while let Some(entry) = prefix.next_until(end)? {
                     match entry.record {
                         Record::Intent { body, .. } if body == intent => return Ok(true),
-                        Record::Accepted { action, .. } if action.key == accepted => return Ok(true),
+                        Record::Accepted { action, .. } if action.key == accepted => {
+                            return Ok(true);
+                        }
                         _ => {}
                     }
                 }

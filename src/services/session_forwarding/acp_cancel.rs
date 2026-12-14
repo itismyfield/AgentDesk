@@ -61,15 +61,22 @@ async fn locked_target(
     .await
     .map_err(db_error)?;
     let [(key, Some(owner), token, raw, turn)] = rows.as_slice() else {
-        return if rows.is_empty() { Ok(None) } else { Err(moved()) };
+        return if rows.is_empty() {
+            Ok(None)
+        } else {
+            Err(moved())
+        };
     };
     let selected = cancel_lookup::select(&mut **tx, channel, |row| {
         let hash = row.try_get::<Option<String>, _>("discord_token_hash")?;
         let hosted = row.try_get::<Option<Value>, _>("hosted_execution")?;
         Ok(hash.as_ref() == Some(token) && hosted.as_ref() == Some(raw))
-    }).await?;
+    })
+    .await?;
     if selected.is_some_and(|(row, same_source)| {
-        !same_source || row.match_rank != 0 || row.session_key != *key
+        !same_source
+            || row.match_rank != 0
+            || row.session_key != *key
             || row.provider_name.as_deref() != Some("antigravity")
             || row.owner_instance_id.as_ref() != Some(owner)
     }) {
@@ -79,10 +86,17 @@ async fn locked_target(
     let record = herdr_execution(Some(raw), &identity)
         .filter(|record| record.state == HostedState::Bound && record.owner.owner_node == *owner)
         .ok_or_else(missed)?;
-    let (log, dir) = record.source_ref.initial_source.as_deref()
-        .and_then(|source| source.split_once(':')).ok_or_else(missed)?;
+    let (log, dir) = record
+        .source_ref
+        .initial_source
+        .as_deref()
+        .and_then(|source| source.split_once(':'))
+        .ok_or_else(missed)?;
     let uuid = |value: &str| {
-        Uuid::parse_str(value).ok().filter(|id| !id.is_nil()).ok_or_else(missed)
+        Uuid::parse_str(value)
+            .ok()
+            .filter(|id| !id.is_nil())
+            .ok_or_else(missed)
     };
     let dir = PathBuf::from(dir);
     if !dir.is_absolute() {
@@ -110,7 +124,9 @@ async fn admit(
 ) -> ServiceResult<bool> {
     tokio::spawn(async move {
         let operate = async {
-            let channel = NonZeroU64::new(execution.destination).ok_or_else(moved)?.into();
+            let channel = NonZeroU64::new(execution.destination)
+                .ok_or_else(moved)?
+                .into();
             if let Some(mailbox) = ChannelMailboxRegistry::global_handle(channel) {
                 let snapshot = mailbox.try_snapshot().await.map_err(|_| moved())?;
                 if !ChannelMailboxRegistry::global_handle(channel)
@@ -120,20 +136,26 @@ async fn admit(
                 }
                 if let Some(token) = snapshot.cancel_token {
                     let same_turn = |value: Option<&str>| {
-                        value.and_then(|value| Uuid::parse_str(value).ok()) == Some(execution.turn_nonce)
+                        value.and_then(|value| Uuid::parse_str(value).ok())
+                            == Some(execution.turn_nonce)
                     };
-                    if !allow_current_token || !same_turn(token.turn_nonce())
+                    if !allow_current_token
+                        || !same_turn(token.turn_nonce())
                         || !same_turn(snapshot.active_turn_nonce.as_deref())
                         || snapshot.active_user_message_id.is_none()
                     {
                         return Err(moved());
                     }
-                    let result = mailbox.cancel_active_turn_if_current_with_reason(
-                        token, "user_cancel_recorded_acp".into(),
-                    ).await;
+                    let result = mailbox
+                        .cancel_active_turn_if_current_with_reason(
+                            token,
+                            "user_cancel_recorded_acp".into(),
+                        )
+                        .await;
                     return result.token.map_or_else(|| Err(moved()), |_| Ok(true));
                 }
-                if snapshot.active_turn_nonce.is_some() || snapshot.active_user_message_id.is_some() {
+                if snapshot.active_turn_nonce.is_some() || snapshot.active_user_message_id.is_some()
+                {
                     return Err(moved());
                 }
             }
@@ -160,16 +182,26 @@ pub async fn cancel_recovered_local(
     (execution, turn): (Uuid, Uuid),
 ) -> ServiceResult<Option<bool>> {
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let Some(target) = locked_target(&mut tx, &destination.to_string(), destination, Some(token_hash)).await?
+    let Some(target) = locked_target(
+        &mut tx,
+        &destination.to_string(),
+        destination,
+        Some(token_hash),
+    )
+    .await?
     else {
         return Ok(None);
     };
-    if target.execution.owner_node != node || Path::new(&target.runtime_root) != root
-        || target.execution.nonce != execution || target.execution.turn_nonce != turn
+    if target.execution.owner_node != node
+        || Path::new(&target.runtime_root) != root
+        || target.execution.nonce != execution
+        || target.execution.turn_nonce != turn
     {
         return Err(moved());
     }
-    admit(tx, target.dir, target.execution, false).await.map(Some)
+    admit(tx, target.dir, target.execution, false)
+        .await
+        .map(Some)
 }
 
 pub async fn cancel(
@@ -183,20 +215,29 @@ pub async fn cancel(
         return pinned.map_or(Ok(None), |_| Err(moved()));
     }
     let (Some(pool), Some(destination)) = (
-        state.pg_pool_ref(), channel.parse::<u64>().ok().and_then(NonZeroU64::new),
+        state.pg_pool_ref(),
+        channel.parse::<u64>().ok().and_then(NonZeroU64::new),
     ) else {
         return Ok(None);
     };
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let Some(Target { key, dir, execution, .. }) =
-        locked_target(&mut tx, channel, destination, None).await?
+    let Some(Target {
+        key,
+        dir,
+        execution,
+        ..
+    }) = locked_target(&mut tx, channel, destination, None).await?
     else {
         return pinned.map_or(Ok(None), |_| Err(moved()));
     };
     let owner = &execution.owner_node;
-    let proof = format!("{}:{}:{}", execution.nonce, execution.log_id, execution.turn_nonce);
+    let proof = format!(
+        "{}:{}:{}",
+        execution.nonce, execution.log_id, execution.turn_nonce
+    );
     if pinned.is_some_and(|header| header.to_str().ok() != Some(&proof))
-        || enforce_receiver_fence(headers, Some(owner), state.cluster_instance_id.as_deref()).is_err()
+        || enforce_receiver_fence(headers, Some(owner), state.cluster_instance_id.as_deref())
+            .is_err()
     {
         return Err(moved());
     }
@@ -224,6 +265,8 @@ pub async fn cancel(
     if !admit(tx, dir, execution, true).await? {
         return Err(missed());
     }
-    Ok(Some(json!({"ok": true, "channel_id": channel, "session_key": key,
-        "lifecycle_path": "recorded-acp-cancel"})))
+    Ok(Some(
+        json!({"ok": true, "channel_id": channel, "session_key": key,
+        "lifecycle_path": "recorded-acp-cancel"}),
+    ))
 }

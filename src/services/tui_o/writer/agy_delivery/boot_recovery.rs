@@ -317,8 +317,7 @@ pub async fn recover_pending<P, O>(
     lease: &impl crate::services::tui_o::writer::DeliveryLease,
     projection: &(impl super::Projection + Sync),
     observe: impl Fn(u64) -> O + Send + Sync,
-)
-where
+) where
     P: super::LiveTransport + Send,
     O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
 {
@@ -477,7 +476,9 @@ where
         {
             continue;
         }
-        if let Err(error) = finish_unbound(&scope, (&gate, epoch), channel, &node, &observe, projection).await {
+        if let Err(error) =
+            finish_unbound(&scope, (&gate, epoch), channel, &node, &observe, projection).await
+        {
             tracing::warn!(channel, %error, "agy pre-prompt custody could not be settled");
         }
         let plans = match unsent_plans(root, channel) {
@@ -518,18 +519,23 @@ async fn finish_unbound<O>(
 where
     O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
 {
-    use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
     use super::recovery::{UnboundRecovery, seal_unbound};
+    use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
 
-    let Some(turn) = observe(channel).await?.filter(|turn| {
-        turn.restarted && turn.lease.key.destination.get() == channel
-    }) else {
+    let Some(turn) = observe(channel)
+        .await?
+        .filter(|turn| turn.restarted && turn.lease.key.destination.get() == channel)
+    else {
         return Ok(());
     };
     if !no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string())? {
         return Ok(());
     }
-    let mut tx = scope.pool.begin().await.map_err(|error| error.to_string())?;
+    let mut tx = scope
+        .pool
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
     let rows: Vec<Option<Value>> = sqlx::query_scalar(
         "SELECT s.hosted_execution FROM sessions s
           WHERE s.provider=$1 AND s.identity_kind='discord_channel' AND s.channel_id=$2
@@ -563,9 +569,12 @@ where
         }
         HostedRecord::Unknown(_) => false,
     };
-    if !unbound || !observe(channel).await?.is_some_and(|current| {
-        current.restarted && current.lease == turn.lease && current.execution == turn.execution
-    }) || !no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string())? {
+    if !unbound
+        || !observe(channel).await?.is_some_and(|current| {
+            current.restarted && current.lease == turn.lease && current.execution == turn.execution
+        })
+        || !no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string())?
+    {
         return Ok(());
     }
     let settled = seal_unbound(scope.root, gate, epoch, turn.lease, turn.execution)

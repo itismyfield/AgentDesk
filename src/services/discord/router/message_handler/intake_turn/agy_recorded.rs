@@ -428,8 +428,10 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     };
     let channel_name = channel.to_string();
     let _hosts = crate::config::session_hosts::force_for_test(
-        Some("agy-fixture"), &[(channel.get(), "agy-fixture")],
-    ).with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+        Some("agy-fixture"),
+        &[(channel.get(), "agy-fixture")],
+    )
+    .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
     assert!(recorded_endpoint(channel.get()).is_some());
     let config = serde_json::from_value(json!({
         "server": {},
@@ -545,19 +547,23 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     let sink = Sink::default();
     let leases = ChannelLeases::from_shared(shared.clone());
     let projection = AgyProjection(shared.clone());
-    let recover = || boot_recovery::recover_pending(
-        RecoveryScope {
-            inflight_root: &inflight_root,
-            root: root.path(),
-            pool: &pool,
-            provider: &provider,
-            token_hash: &shared.token_hash,
-        },
-        std::future::ready(Some(sink.clone())),
-        &leases,
-        &projection,
-        |channel| inflight::removal::boot_reaper::recorded_recovery::observe_turn(&shared, channel),
-    );
+    let recover = || {
+        boot_recovery::recover_pending(
+            RecoveryScope {
+                inflight_root: &inflight_root,
+                root: root.path(),
+                pool: &pool,
+                provider: &provider,
+                token_hash: &shared.token_hash,
+            },
+            std::future::ready(Some(sink.clone())),
+            &leases,
+            &projection,
+            |channel| {
+                inflight::removal::boot_reaper::recorded_recovery::observe_turn(&shared, channel)
+            },
+        )
+    };
     for _ in 0..2 {
         recover().await;
     }
@@ -608,16 +614,26 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         }
 
         let pending = test_support::record(&owner, &nonce, HostedState::Pending);
-        sqlx::query("UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'")
-            .bind(sqlx::types::Json(&pending)).execute(&pool).await.unwrap();
+        sqlx::query(
+            "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
+        )
+        .bind(sqlx::types::Json(&pending))
+        .execute(&pool)
+        .await
+        .unwrap();
         recover().await;
         let kept = inflight::load_inflight_state_read_only_result(&provider, channel.get())
-            .unwrap().unwrap();
+            .unwrap()
+            .unwrap();
         assert_eq!(kept.hosted_execution_nonce.as_deref(), Some(nonce.as_str()));
         assert_eq!(sink.0.lock().unwrap().len(), 1);
 
-        sqlx::query("UPDATE sessions SET hosted_execution=NULL WHERE session_key='agy-recorded-fixture'")
-            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "UPDATE sessions SET hosted_execution=NULL WHERE session_key='agy-recorded-fixture'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let prepared = root.path().join("ar").join(&nonce);
         std::fs::create_dir_all(&prepared).unwrap();
         let relay = tempfile::Builder::new()
@@ -628,15 +644,19 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         assert_eq!(relay.path(), prepared.join("relay"));
         recover().await;
         let kept = inflight::load_inflight_state_read_only_result(&provider, channel.get())
-            .unwrap().unwrap();
+            .unwrap()
+            .unwrap();
         assert_eq!(kept.hosted_execution_nonce.as_deref(), Some(nonce.as_str()));
         assert_eq!(sink.0.lock().unwrap().len(), 1);
         drop(relay);
         for _ in 0..2 {
             recover().await;
         }
-        assert!(inflight::load_inflight_state_read_only_result(&provider, channel.get())
-            .unwrap().is_none());
+        assert!(
+            inflight::load_inflight_state_read_only_result(&provider, channel.get())
+                .unwrap()
+                .is_none()
+        );
         if reserved {
             let state: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
@@ -647,7 +667,15 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         }
         assert_eq!(sink.0.lock().unwrap().len(), 1 + usize::from(reserved));
     }
-    assert!(shared.mailbox(channel).try_snapshot().await.unwrap().cancel_token.is_none());
+    assert!(
+        shared
+            .mailbox(channel)
+            .try_snapshot()
+            .await
+            .unwrap()
+            .cancel_token
+            .is_none()
+    );
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
     gate.close();
     drop(shared);

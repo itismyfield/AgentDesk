@@ -117,7 +117,8 @@ pub async fn recover_pending(
     let projection = AgyProjection(shared.clone());
     boot_recovery::recover_pending(scope, connect, &lease, &projection, |channel| {
         observe_turn(shared, channel)
-    }).await;
+    })
+    .await;
 }
 
 #[cfg(unix)]
@@ -134,7 +135,8 @@ pub(in crate::services::discord) async fn observe_turn(
     let mailbox = shared.mailbox_peek(channel_id);
     let snapshot = match &mailbox {
         Some(mailbox) => Some(
-            tokio::time::timeout(std::time::Duration::from_secs(2), mailbox.try_snapshot()).await
+            tokio::time::timeout(std::time::Duration::from_secs(2), mailbox.try_snapshot())
+                .await
                 .map_err(|_| "agy mailbox observation timed out")?
                 .map_err(|_| "agy mailbox is unreachable")?,
         ),
@@ -153,7 +155,8 @@ pub(in crate::services::discord) async fn observe_turn(
         channel,
     )?;
     let active = snapshot.as_ref().is_some_and(|snapshot| {
-        snapshot.cancel_token.is_some() || snapshot.active_turn_nonce.is_some()
+        snapshot.cancel_token.is_some()
+            || snapshot.active_turn_nonce.is_some()
             || snapshot.active_user_message_id.is_some()
     });
     let Some(row) = row.filter(|row| row.agy_recorded_output) else {
@@ -166,8 +169,11 @@ pub(in crate::services::discord) async fn observe_turn(
     if row.channel_id != channel || row.provider_kind() != Some(ProviderKind::Antigravity) {
         return Err("agy recorded turn identity changed".into());
     }
-    let parse = |value: Option<&str>| value.and_then(|value| Uuid::parse_str(value).ok())
-        .filter(|value| !value.is_nil());
+    let parse = |value: Option<&str>| {
+        value
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .filter(|value| !value.is_nil())
+    };
     let key = TurnKey {
         destination: channel_id.into(),
         id: NonZeroU64::new(row.user_msg_id).ok_or("agy recorded original id is missing")?,
@@ -176,20 +182,28 @@ pub(in crate::services::discord) async fn observe_turn(
     let execution = parse(row.hosted_execution_nonce.as_deref())
         .ok_or("agy recorded execution nonce is missing")?;
     let cancel = if active {
-        snapshot.and_then(|snapshot| {
-            let token = snapshot.cancel_token?;
-            (snapshot.active_user_message_id == Some(key.id.into())
-                && parse(snapshot.active_turn_nonce.as_deref()) == Some(key.nonce)
-                && parse(token.turn_nonce()) == Some(key.nonce)).then_some(token)
-        }).ok_or("agy recorded mailbox turn changed").map(Some)?
+        snapshot
+            .and_then(|snapshot| {
+                let token = snapshot.cancel_token?;
+                (snapshot.active_user_message_id == Some(key.id.into())
+                    && parse(snapshot.active_turn_nonce.as_deref()) == Some(key.nonce)
+                    && parse(token.turn_nonce()) == Some(key.nonce))
+                .then_some(token)
+            })
+            .ok_or("agy recorded mailbox turn changed")
+            .map(Some)?
     } else {
         None
     };
     Ok(Some(boot_recovery::RecoveryTurn {
-        lease: TurnLease { key, revision: NonZeroU64::MIN },
+        lease: TurnLease {
+            key,
+            revision: NonZeroU64::MIN,
+        },
         execution,
         cancel,
-        restarted: !active && row.born_generation != 0
+        restarted: !active
+            && row.born_generation != 0
             && row.born_generation < shared.restart.current_generation,
     }))
 }
