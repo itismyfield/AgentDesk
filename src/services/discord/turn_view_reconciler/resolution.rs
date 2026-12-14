@@ -27,13 +27,9 @@ impl TurnViewReconciler {
     ) -> TurnViewDelivery {
         let effect =
             self.note_state_delivery_with_attempt(shared, target, owner, identity, desired, source);
-        let (delivery, _) = if target.kind == TurnViewTargetKind::IntakeUserMessage
-            && (desired == TurnViewState::Pending || desired.is_queue_marker())
-        {
-            crate::logging::intake_stage::after(effect).await
-        } else {
-            effect.await
-        };
+        let observe = target.kind == TurnViewTargetKind::IntakeUserMessage
+            && (desired == TurnViewState::Pending || desired.is_queue_marker());
+        let (delivery, _) = crate::logging::intake_stage::after_if(observe, effect).await;
         delivery
     }
 

@@ -10,6 +10,54 @@ fn owner(generation: u64, suffix: &str) -> TurnViewOwner {
     TurnViewOwner::new(generation, format!("turn-{suffix}"))
 }
 
+#[tokio::test]
+async fn intake_reaction_futures_keep_small_inline_frames() {
+    let _root = scoped_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let view = &shared.turn_view_reconciler;
+    let target = target();
+    let future_sizes = [
+        (
+            "accept",
+            std::mem::size_of_val(&view.note_accept_pending(&shared, target, "frame_budget")),
+        ),
+        (
+            "queued",
+            std::mem::size_of_val(&view.note_queue_marker_added(
+                &shared,
+                target,
+                owner(1, "queued"),
+                TurnViewIdentity::IntakeShared,
+                '📬',
+                "frame_budget",
+            )),
+        ),
+        (
+            "started",
+            std::mem::size_of_val(&view.note_turn_started_with_attempt(
+                &shared,
+                target,
+                owner(1, "started"),
+                TurnViewIdentity::IntakeShared,
+                "frame_budget",
+            )),
+        ),
+        (
+            "untracked",
+            std::mem::size_of_val(&view.note_untracked_reaction_added(
+                &shared,
+                target,
+                TurnViewIdentity::IntakeShared,
+                '➕',
+                "frame_budget",
+            )),
+        ),
+    ];
+    for (path, bytes) in future_sizes {
+        assert!(bytes <= 1024, "intake {path} future frame: {bytes} bytes");
+    }
+}
+
 fn expected(emoji: char, identity: &str) -> (char, String) {
     (emoji, identity.to_string())
 }

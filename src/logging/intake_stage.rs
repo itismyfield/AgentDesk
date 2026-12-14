@@ -233,12 +233,22 @@ pub fn defer_reaction(message: u64, stage: &'static str, wait_ms: Option<u64>, r
 }
 
 /// Runs `locked`, which may hold locks, and writes the lines it deferred once it returns.
-pub async fn after<F: Future>(locked: F) -> F::Output {
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let output = DEFERRED.scope(lines.clone(), locked).await;
-    let lines = std::mem::take(&mut *lines.lock().unwrap_or_else(|e| e.into_inner()));
-    lines.into_iter().for_each(emit);
-    output
+pub fn after<F: Future>(locked: F) -> impl Future<Output = F::Output> {
+    after_if(true, locked)
+}
+
+pub fn after_if<F: Future>(observe: bool, locked: F) -> impl Future<Output = F::Output> {
+    let locked = Box::pin(locked);
+    async move {
+        if !observe {
+            return locked.await;
+        }
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let output = DEFERRED.scope(lines.clone(), locked).await;
+        let lines = std::mem::take(&mut *lines.lock().unwrap_or_else(|e| e.into_inner()));
+        lines.into_iter().for_each(emit);
+        output
+    }
 }
 
 /// A lock guard that logs its acquisition wait after release, so the line never lengthens a hold.
@@ -311,6 +321,24 @@ async fn lock_wait_for_message<F: Future>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intake_stage_future_keeps_the_effect_out_of_its_inline_frame() {
+        for observe in [false, true] {
+            let payload = [0_u8; 32 * 1024];
+            let effect = async move {
+                std::future::ready(()).await;
+                let _ = std::hint::black_box(&payload);
+            };
+            assert!(std::mem::size_of_val(&effect) >= payload.len());
+            let future = after_if(observe, effect);
+            let bytes = std::mem::size_of_val(&future);
+            assert!(
+                bytes <= 256,
+                "deferred intake frame: {bytes} bytes (observe={observe})"
+            );
+        }
+    }
 
     #[test]
     fn since_created_counts_from_snowflake_and_floors_future_at_zero() {

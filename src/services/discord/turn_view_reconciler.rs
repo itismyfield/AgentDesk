@@ -575,11 +575,8 @@ impl TurnViewReconciler {
             }
             TurnViewDelivery::Delivered
         };
-        if add && target.kind == TurnViewTargetKind::IntakeUserMessage {
-            crate::logging::intake_stage::after(effect).await
-        } else {
-            effect.await
-        }
+        let observe = add && target.kind == TurnViewTargetKind::IntakeUserMessage;
+        crate::logging::intake_stage::after_if(observe, effect).await
     }
 
     async fn note_start_rolled_back_to_queued_delivery(

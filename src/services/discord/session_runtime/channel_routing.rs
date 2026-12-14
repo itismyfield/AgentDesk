@@ -251,45 +251,49 @@ pub async fn observe_intake_channel(
         parent: None,
         facts: None,
     };
-    let facts = match timed_channel_read(http, channel_id, "policy_http_target").await {
-        Ok(serenity::Channel::Private(channel)) if channel.id == channel_id => IntakeRouteFacts {
-            channel_name: None,
-            parent_name: None,
-            is_dm: true,
-        },
-        Ok(serenity::Channel::Guild(channel))
-            if channel.id == channel_id && !matches!(channel.kind, ChannelType::Unknown(_)) =>
-        {
-            let parent_name = if is_actual_thread_kind(channel.kind) {
-                let Some(parent_id) = channel.parent_id.filter(|parent| *parent != channel_id)
-                else {
-                    return observed;
-                };
-                remember_thread_parent(channel_id, parent_id);
-                observed.parent = Some(parent_id);
-                match timed_channel_read(http, parent_id, "policy_http_parent").await {
-                    Ok(serenity::Channel::Guild(parent))
-                        if parent.id == parent_id
-                            && parent.guild_id == channel.guild_id
-                            && !is_actual_thread_kind(parent.kind)
-                            && !matches!(parent.kind, ChannelType::Unknown(_)) =>
-                    {
-                        Some(parent.name)
-                    }
-                    _ => return observed,
-                }
-            } else {
-                None
-            };
-            IntakeRouteFacts {
-                channel_name: Some(channel.name),
-                parent_name,
-                is_dm: false,
+    let (channel_name, is_dm, parent_lookup) =
+        match timed_channel_read(http, channel_id, "policy_http_target").await {
+            Ok(serenity::Channel::Private(channel)) if channel.id == channel_id => {
+                (None, true, None)
             }
+            Ok(serenity::Channel::Guild(channel))
+                if channel.id == channel_id && !matches!(channel.kind, ChannelType::Unknown(_)) =>
+            {
+                let parent_lookup = if is_actual_thread_kind(channel.kind) {
+                    let Some(parent_id) = channel.parent_id.filter(|parent| *parent != channel_id)
+                    else {
+                        return observed;
+                    };
+                    Some((parent_id, channel.guild_id))
+                } else {
+                    None
+                };
+                (Some(channel.name), false, parent_lookup)
+            }
+            _ => return observed,
+        };
+    let parent_name = if let Some((parent_id, guild_id)) = parent_lookup {
+        remember_thread_parent(channel_id, parent_id);
+        observed.parent = Some(parent_id);
+        match timed_channel_read(http, parent_id, "policy_http_parent").await {
+            Ok(serenity::Channel::Guild(parent))
+                if parent.id == parent_id
+                    && parent.guild_id == guild_id
+                    && !is_actual_thread_kind(parent.kind)
+                    && !matches!(parent.kind, ChannelType::Unknown(_)) =>
+            {
+                Some(parent.name)
+            }
+            _ => return observed,
         }
-        _ => return observed,
+    } else {
+        None
     };
-    observed.facts = Some(facts);
+    observed.facts = Some(IntakeRouteFacts {
+        channel_name,
+        parent_name,
+        is_dm,
+    });
     observed
 }
 
