@@ -150,6 +150,8 @@ async fn clear_reply_counts_each_waiting_source_once() {
         episode: None,
         targets: target.clone(),
         selector: SelectorExpectation::VerifiedAbsent,
+        queue: None,
+        host: None,
     };
     let candidate = SettlementEvent::Clear(ClearEvent::Fence(Box::new(fence)));
     let first = owner.apply(1, candidate.clone()).unwrap().unwrap();
@@ -238,6 +240,8 @@ async fn clear_reply_counts_each_waiting_source_once() {
         episode: None,
         targets: ClearTargets::default(),
         selector: SelectorExpectation::VerifiedAbsent,
+        queue: None,
+        host: None,
     };
     confirm(
         &mut owner,
@@ -394,6 +398,8 @@ fn clear_fence_rejects_live_no_key_transitions_on_reserved_inputs() {
         episode: None,
         targets: targets.clone(),
         selector: SelectorExpectation::VerifiedAbsent,
+        queue: None,
+        host: None,
     };
     apply(
         &mut owner,
@@ -506,6 +512,8 @@ fn clear_holds_retired_owner_and_removed_reservation_until_confirmation() {
         episode: Some(episode.clone()),
         targets: targets.clone(),
         selector: SelectorExpectation::VerifiedAbsent,
+        queue: None,
+        host: None,
     };
     apply(
         &mut owner,

@@ -13,6 +13,76 @@ use Refusal::ImportBlocked;
 use sha2::{Digest, Sha256};
 
 impl ChannelStore {
+    #[cfg(unix)]
+    pub async fn recover_revert_no_key(
+        &mut self,
+        persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
+        mailbox: impl FnOnce() -> ChannelMailboxHandle,
+    ) -> Result<(), StoreError> {
+        if !self.is_activated() {
+            return Err(StoreError::Refused(Refusal::ForeignSource));
+        }
+        let channel = self.settlement().channel();
+        let mut debts = Vec::new();
+        for (id, input) in self.settlement().attempts() {
+            let Some((attr, live, debt)) = input.attribution.as_ref().and_then(|attr| {
+                let live = attr.live.as_ref()?;
+                Some((attr, live, live.queue_refusal.as_ref()?))
+            }) else {
+                continue;
+            };
+            let (expected_id, ticket) = attr.ids(&self.namespace);
+            let reason = match (debt, &input.phase) {
+                (NoKeyQueueDebt::Refused(reason), AttemptPhase::NotSent { .. }) => {
+                    Some(reason.clone())
+                }
+                (NoKeyQueueDebt::Interrupted, AttemptPhase::Abandoned { .. }) => None,
+                _ => return Err(StoreError::Refused(Refusal::EffectMismatch)),
+            };
+            if *id != expected_id
+                || input.ticket != ticket
+                || live.ticket.channel_id != channel
+                || live.ticket.owning_episode != attr.owning_episode
+            {
+                return Err(StoreError::Refused(Refusal::ForeignSource));
+            }
+            debts.push((
+                id.clone(),
+                attr.key.clone(),
+                attr.members().cloned().collect::<Vec<_>>(),
+                live.ticket.clone(),
+                reason,
+            ));
+        }
+        if debts.is_empty() {
+            return Ok(());
+        }
+        let mailbox = mailbox();
+        mailbox
+            .v2_ensure_revert_channel(
+                persistence,
+                poise::serenity_prelude::ChannelId::new(channel),
+            )
+            .await
+            .map_err(StoreError::Unconfirmed)?;
+        for (id, key, members, ticket, reason) in debts {
+            mailbox
+                .v2_request(move |slot| {
+                    slot.as_mut()
+                        .ok_or("activated native queue missing")?
+                        .replay_committed_no_key(&key, &members, &ticket, reason)
+                })
+                .await
+                .map_err(StoreError::Unconfirmed)?;
+            self.commit_new(
+                self.settlement().epoch(),
+                SettlementEvent::RevertNoKeyAcknowledged(id),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub async fn with_first_key<R>(
         &mut self,
         epoch: u64,
@@ -38,6 +108,7 @@ impl ChannelStore {
             followers: expected.followers.clone(),
             owning_episode: expected.episode.clone(),
             history_digest: None,
+            live: None,
         };
         for input in attribution.originals() {
             state
@@ -103,6 +174,28 @@ pub struct Attribution {
     pub owning_episode: Option<Episode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     history_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) live: Option<Box<LiveRegistration>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct LiveRegistration {
+    pub(super) ticket: native::Ticket,
+    exact_frame_hash: String,
+    frame_class_hash: String,
+    pub(super) receipts: Vec<(String, Receipt)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) queue_refusal: Option<NoKeyQueueDebt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) source_grant: Option<super::SourceGrant>,
+    #[serde(default)]
+    pub(super) planned_epoch: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum NoKeyQueueDebt {
+    Refused(String),
+    Interrupted,
 }
 
 impl Attribution {
@@ -285,6 +378,7 @@ mod history {
                 followers: self.followers.clone(),
                 owning_episode: reg.owning_episode.clone(),
                 history_digest: Some(blake3::hash(&bytes).to_hex().to_string()),
+                live: None,
             });
             let (id, ticket) = attribution.ids(&self.namespace);
             attribution.validate(&id, ticket)?;

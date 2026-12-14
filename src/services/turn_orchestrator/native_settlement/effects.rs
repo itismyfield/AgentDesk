@@ -6,7 +6,12 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectReason {
     Outcome,
-    ClassifierRefused { notice_key: String },
+    ClassifierRefused {
+        notice_key: String,
+    },
+    OperatorReleased {
+        hold_bound_notice: Option<uuid::Uuid>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +46,11 @@ impl EffectCapture {
             }
             (None, None) if self.origins.is_empty() => {}
             _ => return Err(Refusal::EffectMismatch),
+        }
+        if matches!(&self.reason, EffectReason::OperatorReleased { .. })
+            && (outcome.disposition != Disposition::OperatorReleased || self.row.is_none())
+        {
+            return Err(Refusal::EffectMismatch);
         }
         if let EffectReason::ClassifierRefused { notice_key } = &self.reason
             && (attribution.key.attempt.provider != "claude"
@@ -234,6 +244,9 @@ impl ChannelSettlement {
                 Ok(true)
             }
             EffectEvent::Claim(attempt) => {
+                if !self.effect_ready(&attempt) {
+                    return Ok(false);
+                }
                 let debt = next
                     .effects
                     .get_mut(&attempt)
@@ -272,7 +285,11 @@ impl ChannelSettlement {
                         None
                     }
                     (WithdrawalNotice | CloseRefusal, Done) => {
-                        debt.primary.then_some(TerminalReceipt)
+                        if debt.primary {
+                            Some(TerminalReceipt)
+                        } else {
+                            self.activated.then_some(ObserveAck)
+                        }
                     }
                     (TerminalReceipt, Done) => Some(Projection),
                     (Projection, ProjectionRetired | ProjectionSuperseded) => {
@@ -300,6 +317,9 @@ impl ChannelSettlement {
                 }
                 if done {
                     self.transition(next, id, &Command::AckCleanup, Origin::Effect)?;
+                    if let Some(clear) = next.clear.as_mut() {
+                        clear.finished_effects(id);
+                    }
                 }
                 Ok(true)
             }
@@ -350,6 +370,18 @@ impl ChannelSettlement {
             },
         );
         Ok(())
+    }
+
+    pub fn effect_ready(&self, id: &AttemptId) -> bool {
+        !self.committed.clear.as_ref().is_some_and(|clear| {
+            clear.holds_cancel_effect(id)
+                && self.committed.attempts.get(id).is_some_and(|attempt| {
+                    matches!(
+                        attempt.phase.control(),
+                        Some(super::Control::Cancelled { .. })
+                    )
+                })
+        })
     }
 
     pub fn effect_claim(&self, id: &AttemptId) -> Option<EffectClaim> {
@@ -414,6 +446,15 @@ impl ChannelStore {
         self.commit_event(SettlementEvent::Effect(EffectEvent::Claim(attempt.clone())))
             .await?;
         Ok(self.settlement().effect_claim(attempt))
+    }
+
+    pub async fn retire_effect(&mut self, attempt: &AttemptId) -> Result<(), StoreError> {
+        self.commit_event(SettlementEvent::Attempt {
+            attempt: attempt.clone(),
+            command: Command::Retire,
+        })
+        .await
+        .map(|_| ())
     }
 
     pub async fn ack_effect(

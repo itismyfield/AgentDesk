@@ -372,6 +372,8 @@ mod settle_cases {
                 episode: Some(episode.clone()),
                 targets: removed.clone(),
                 selector: owner::SelectorExpectation::VerifiedAbsent,
+                queue: None,
+                host: None,
             };
             let epoch = owner.epoch();
             store

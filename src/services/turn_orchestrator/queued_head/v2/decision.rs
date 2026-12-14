@@ -28,6 +28,9 @@ impl Owner {
         }
         let kept = (s.retained_inputs.iter()).find(|entry| entry.input.members().any(names));
         if let Some(entry) = kept {
+            if entry.native_held() {
+                return Held::InFlight;
+            }
             return match &entry.reason {
                 RetainedReason::Unconfirmed => Held::Unconfirmed,
                 RetainedReason::Rejected { reason, .. } => Held::NotSent(reason.clone()),
@@ -69,7 +72,13 @@ impl Owner {
     /// of it owes a notice. An attempted head and a unit carrying another input are not touched.
     pub fn discard_decision(&mut self, message: u64, origin: &str) -> Result<(), String> {
         let queued = (self.snapshot.items.iter())
-            .chain((self.snapshot.retained_inputs.iter()).flat_map(|entry| entry.input.members()))
+            .chain(
+                self.snapshot
+                    .retained_inputs
+                    .iter()
+                    .filter(|entry| !entry.native_held())
+                    .flat_map(|entry| entry.input.members()),
+            )
             .find(|item| named(item, message, origin))
             .map(|item| item.message_id);
         if let Some(id) = queued {
@@ -80,14 +89,17 @@ impl Owner {
         }
         let mut next = self.snapshot.clone();
         let own = |entry: &RetainedInput| {
-            (entry.input.members()).all(|item| named(item, message, origin))
+            !entry.native_held()
+                && entry
+                    .input
+                    .members()
+                    .all(|item| named(item, message, origin))
         };
         let gone: Vec<InputAttempt> = (next.retained_inputs.iter())
             .filter(|entry| own(*entry))
             .map(|entry| entry.input.clone())
             .collect();
         next.retained_inputs.retain(|entry| !own(entry));
-        // The tickets of a removed original end with it; their receipts keep a retry a duplicate.
         let digests: Vec<String> = (gone.iter())
             .map(|input| source_admission::digest(&source_admission::canonical(&input.original)))
             .collect();
@@ -106,10 +118,11 @@ impl Owner {
         }
         let kept = (next.retained_inputs.iter_mut())
             .filter(|entry| {
-                entry
-                    .input
-                    .members()
-                    .any(|item| named(item, message, origin))
+                !entry.native_held()
+                    && entry
+                        .input
+                        .members()
+                        .any(|item| named(item, message, origin))
             })
             .map(|entry| &mut entry.notice);
         let refused = (next.refused_inputs.iter_mut())

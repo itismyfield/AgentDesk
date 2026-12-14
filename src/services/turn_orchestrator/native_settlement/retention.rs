@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::phase::SourceId;
-use super::{Attempt, AttemptId, AttemptPhase, MigrationDrain, State};
+use super::{Attempt, AttemptId, AttemptPhase, MigrationDrain, SourceRoute, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
@@ -37,6 +37,12 @@ pub enum Provenance {
 pub(super) struct Floor {
     #[serde(with = "super::store::pairs")]
     pub(super) sources: BTreeMap<SourceId, u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "super::store::pairs"
+    )]
+    pub(super) routes: BTreeMap<SourceId, SourceRoute>,
     closed: BTreeSet<u64>,
     through: u64,
 }
@@ -84,8 +90,16 @@ pub(super) enum Obligation {
     Compressible,
 }
 
-pub(super) fn obligation(floor: &Floor, phase: &AttemptPhase) -> Obligation {
-    match phase {
+pub(super) fn obligation(floor: &Floor, attempt: &Attempt) -> Obligation {
+    if attempt
+        .attribution
+        .as_ref()
+        .and_then(|value| value.live.as_ref())
+        .is_some_and(|live| live.queue_refusal.is_some() || live.source_grant.is_some())
+    {
+        return Obligation::Debt;
+    }
+    match &attempt.phase {
         AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. } => Obligation::Compressible,
         AttemptPhase::Retired { .. }
             if phase
@@ -118,7 +132,7 @@ impl MigrationDrain {
         let mut remaining_barriers = 0;
         for (id, attempt) in &state.attempts {
             let phase = &attempt.phase;
-            if obligation(&state.floor, phase) == Obligation::Debt {
+            if obligation(&state.floor, attempt) == Obligation::Debt {
                 bytes += PHASE_AND_ROW_FIELDS;
             }
             let source = match phase.source() {
@@ -159,7 +173,7 @@ impl Budget {
         let passive = state
             .attempts
             .iter()
-            .filter(|(_, a)| obligation(&state.floor, &a.phase) == Obligation::Compressible);
+            .filter(|(_, a)| obligation(&state.floor, a) == Obligation::Compressible);
         passive.clone().count() <= self.passive
             && passive.map(size).sum::<usize>() <= self.passive_bytes
     }
@@ -168,9 +182,7 @@ impl Budget {
         let held: Vec<usize> = state
             .attempts
             .iter()
-            .filter(|(_, attempt)| {
-                obligation(&state.floor, &attempt.phase) != Obligation::Compressible
-            })
+            .filter(|(_, attempt)| obligation(&state.floor, attempt) != Obligation::Compressible)
             .map(size)
             .collect();
         let effect_bytes: usize = state
@@ -190,7 +202,7 @@ impl Budget {
             .attempts
             .iter()
             .filter(|(id, attempt)| {
-                obligation(&state.floor, &attempt.phase) == Obligation::Compressible
+                obligation(&state.floor, attempt) == Obligation::Compressible
                     && !state
                         .clear
                         .as_ref()

@@ -7,7 +7,7 @@ use poise::serenity_prelude as serenity;
 use super::super::super::SharedData;
 
 /// The cleared channel's in-memory provider session, history, uploads and role override.
-pub(super) async fn clear_session_memory(
+pub(in crate::services::discord) async fn clear_session_memory(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
 ) {
@@ -26,7 +26,7 @@ pub(super) async fn clear_session_memory(
 
 /// A process reset applies the pending fast-mode, goals and model resets and relaunches, so their
 /// markers go.
-pub(super) async fn clear_process_reset_pending(
+pub(in crate::services::discord) async fn clear_process_reset_pending(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
 ) {

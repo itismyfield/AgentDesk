@@ -54,6 +54,7 @@ where
                 false,
                 ExplicitProof::Recorded,
                 None,
+                None,
             );
             match scoped.await {
                 Ok((exclusion, wake)) => {

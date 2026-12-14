@@ -36,7 +36,35 @@ struct Envelope<S> {
     channel: u64,
     epoch: u64,
     digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lineage: Option<uuid::Uuid>,
     state: S,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ActivationStamp {
+    pub(super) namespace: String,
+    pub(super) channel: u64,
+    pub(super) epoch: u64,
+    pub(super) revision: u64,
+    pub(super) digest: String,
+}
+
+impl ActivationStamp {
+    fn accepts(&self, envelope: &Envelope<State>, lineage: uuid::Uuid) -> bool {
+        !lineage.is_nil()
+            && self.channel != 0
+            && self.epoch != 0
+            && self.revision == 0
+            && self.digest.len() == 64
+            && self.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && envelope.lineage == Some(lineage)
+            && envelope.namespace == self.namespace
+            && envelope.channel == self.channel
+            && envelope.epoch >= self.epoch
+            && envelope.state.revision >= self.revision
+            && (envelope.state.revision > self.revision || envelope.digest == self.digest)
+    }
 }
 
 struct Slot(PathBuf);
@@ -61,6 +89,7 @@ pub struct ChannelStore {
     settlement: ChannelSettlement,
     flight: Option<(u64, usize, Worker)>,
     size: usize,
+    lineage: Option<uuid::Uuid>,
     slot: Arc<Slot>,
 }
 
@@ -72,17 +101,55 @@ impl ChannelStore {
         channel: u64,
         budget: Budget,
     ) -> Result<Self, StoreError> {
+        Self::open_inner(root, runtime_root, namespace, channel, budget, None)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn reopen_activated(
+        root: &OwnedRuntimeRoot,
+        runtime_root: &Path,
+        stamp: &ActivationStamp,
+        lineage: uuid::Uuid,
+    ) -> Result<Self, StoreError> {
+        Self::open_inner(
+            root,
+            runtime_root,
+            &stamp.namespace,
+            stamp.channel,
+            Budget::default(),
+            Some((lineage, stamp)),
+        )
+    }
+
+    fn open_inner(
+        root: &OwnedRuntimeRoot,
+        runtime_root: &Path,
+        namespace: &str,
+        channel: u64,
+        budget: Budget,
+        activation: Option<(uuid::Uuid, &ActivationStamp)>,
+    ) -> Result<Self, StoreError> {
         let (runtime, slot) = reserve_slot(root, runtime_root, namespace, channel)?;
-        let mut settlement = load(&slot.0, namespace, channel, budget)?;
-        let bytes = opening_snapshot(namespace, &mut settlement)?;
-        confirmed(write(&runtime, &slot.0, &bytes))?;
+        let current = load_existing(&slot.0, namespace, channel)?;
+        let envelope = claimed_envelope(current.as_ref(), activation)?;
+        let lineage = envelope.and_then(|envelope| envelope.lineage);
+        let size = current.as_ref().map_or(0, |(_, size)| *size);
+        let mut settlement = load(current.map(|(envelope, _)| envelope), channel, budget)?;
+        let size = if lineage.is_some() {
+            size
+        } else {
+            let bytes = opening_snapshot(namespace, None, &mut settlement)?;
+            confirmed(write(&runtime, &slot.0, &bytes))?;
+            bytes.len()
+        };
         Ok(Self {
             _root: root.clone(),
             runtime,
             namespace: namespace.into(),
             settlement,
             flight: None,
-            size: bytes.len(),
+            size,
+            lineage,
             slot,
         })
     }
@@ -100,6 +167,10 @@ impl ChannelStore {
 
     pub fn runtime_base(&self) -> &Path {
         &self.runtime
+    }
+
+    pub fn is_activated(&self) -> bool {
+        self.lineage.is_some()
     }
 
     pub fn namespace(&self) -> &str {
@@ -127,6 +198,7 @@ impl ChannelStore {
             &mut self.settlement,
             self.size,
             initial_import,
+            self.lineage,
         );
         let (root, path) = (self.runtime.clone(), self.slot.0.clone());
         let refused = match encoded {
@@ -270,7 +342,8 @@ pub(super) fn inspect_boot(
     let Some((envelope, size)) = load_existing(&slot.0, namespace, channel)? else {
         return Ok(None);
     };
-    if envelope.epoch == 0
+    if envelope.lineage.is_some()
+        || envelope.epoch == 0
         || envelope
             .state
             .migration_drain
@@ -285,6 +358,7 @@ pub(super) fn inspect_boot(
         ChannelSettlement {
             channel,
             epoch: envelope.epoch,
+            activated: false,
             budget,
             issued: envelope.state.revision,
             committed: envelope.state,
@@ -323,18 +397,29 @@ fn confirmed(written: Result<FlushStatus, String>) -> Result<(), StoreError> {
     }
 }
 
-fn digest(state: &State) -> Result<String, String> {
-    let bytes = serde_json::to_vec(state).map_err(|error| error.to_string())?;
+fn digest(state: &State, lineage: Option<uuid::Uuid>) -> Result<String, String> {
+    let bytes = match lineage {
+        Some(lineage) => serde_json::to_vec(&(lineage, state)),
+        None => serde_json::to_vec(state),
+    }
+    .map_err(|error| error.to_string())?;
     Ok(blake3::hash(&bytes).to_hex().to_string())
 }
 
-fn encode(namespace: &str, channel: u64, epoch: u64, state: &State) -> Result<String, String> {
+fn encode(
+    namespace: &str,
+    channel: u64,
+    epoch: u64,
+    lineage: Option<uuid::Uuid>,
+    state: &State,
+) -> Result<String, String> {
     let envelope = Envelope {
         format: FORMAT,
         namespace: namespace.into(),
         channel,
         epoch,
-        digest: digest(state)?,
+        digest: digest(state, lineage)?,
+        lineage,
         state,
     };
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
@@ -342,12 +427,14 @@ fn encode(namespace: &str, channel: u64, epoch: u64, state: &State) -> Result<St
 
 fn opening_snapshot(
     namespace: &str,
+    lineage: Option<uuid::Uuid>,
     settlement: &mut ChannelSettlement,
 ) -> Result<String, StoreError> {
     let (channel, epoch) = (settlement.channel, settlement.epoch);
     let state = &mut settlement.committed;
-    let snapshot =
-        |state: &State| encode(namespace, channel, epoch, state).map_err(StoreError::PublishFailed);
+    let snapshot = |state: &State| {
+        encode(namespace, channel, epoch, lineage, state).map_err(StoreError::PublishFailed)
+    };
     let bytes = snapshot(state)?;
     if let Some(drain) = &state.migration_drain {
         if bytes.len() as u64 > drain.quota {
@@ -368,14 +455,16 @@ fn candidate(
     settlement: &mut ChannelSettlement,
     size: usize,
     initial_import: bool,
+    lineage: Option<uuid::Uuid>,
 ) -> Result<String, StoreError> {
     let (channel, epoch, budget) = (settlement.channel, settlement.epoch, settlement.budget);
     let state = settlement
         .pending
         .as_mut()
         .ok_or_else(|| StoreError::PublishFailed("candidate missing".into()))?;
-    let snapshot =
-        |state: &State| encode(namespace, channel, epoch, state).map_err(StoreError::PublishFailed);
+    let snapshot = |state: &State| {
+        encode(namespace, channel, epoch, lineage, state).map_err(StoreError::PublishFailed)
+    };
     if initial_import && state.migration_drain.is_none() {
         let bytes = snapshot(state)?;
         if budget.normal(state, bytes.len() as u128) {
@@ -425,12 +514,11 @@ fn candidate(
 }
 
 fn load(
-    path: &Path,
-    namespace: &str,
+    current: Option<Envelope<State>>,
     channel: u64,
     budget: Budget,
 ) -> Result<ChannelSettlement, StoreError> {
-    let Some((envelope, _)) = load_existing(path, namespace, channel)? else {
+    let Some(envelope) = current else {
         return Ok(ChannelSettlement::new(channel, 1, budget));
     };
     Ok(ChannelSettlement {
@@ -439,6 +527,7 @@ fn load(
             .epoch
             .checked_add(1)
             .ok_or_else(|| StoreError::Corrupt("native owner epoch exhausted".into()))?,
+        activated: envelope.lineage.is_some(),
         budget,
         issued: envelope.state.revision,
         committed: envelope.state,
@@ -446,22 +535,133 @@ fn load(
     })
 }
 
+pub(super) fn read_owned(path: &Path) -> Result<Option<String>, StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(StoreError::ForeignRoot),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(StoreError::Unreadable(error.to_string())),
+    }
+    let current = path
+        .canonicalize()
+        .map_err(|error| StoreError::Unreadable(error.to_string()))?;
+    if current != path {
+        return Err(StoreError::ForeignRoot);
+    }
+    std::fs::read_to_string(path)
+        .map(Some)
+        .map_err(|error| StoreError::Unreadable(error.to_string()))
+}
+
+fn claimed_envelope<'a>(
+    current: Option<&'a (Envelope<State>, usize)>,
+    activation: Option<(uuid::Uuid, &ActivationStamp)>,
+) -> Result<Option<&'a Envelope<State>>, StoreError> {
+    match (current, activation) {
+        (None, None) => Ok(None),
+        (Some((envelope, _)), None) if envelope.lineage.is_none() => Ok(Some(envelope)),
+        (Some((envelope, size)), Some((lineage, stamp))) if stamp.accepts(envelope, lineage) => {
+            let state = &envelope.state;
+            if state
+                .migration_drain
+                .as_ref()
+                .is_some_and(|frozen| *size as u64 > frozen.quota)
+                || state.attempts.iter().any(|(id, input)| {
+                    matches!(input.phase, super::AttemptPhase::OutcomeCommitted { .. })
+                        && !state.effects.contains_key(id)
+                })
+            {
+                return Err(StoreError::Corrupt(
+                    "native boot obligations invalid".into(),
+                ));
+            }
+            if let Some(clear) = &state.clear
+                && !clear.validates_activated(envelope.epoch, state.revision)
+            {
+                return Err(StoreError::Corrupt(
+                    "native revert clear fence invalid".into(),
+                ));
+            }
+            Ok(Some(envelope))
+        }
+        _ => Err(StoreError::Corrupt("native boot lineage mismatch".into())),
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn unstamped_lineage_unconfirmed(
+    path: &Path,
+    namespace: &str,
+    channel: u64,
+    manifest: Option<uuid::Uuid>,
+) -> Result<bool, StoreError> {
+    Ok(
+        load_existing(path, namespace, channel)?.is_some_and(|(envelope, _)| {
+            envelope.lineage.is_some()
+                && (envelope.lineage != manifest
+                    || envelope.state.revision != 0
+                    || revert_obligations(&envelope.state))
+        }),
+    )
+}
+
+#[cfg(unix)]
+pub(super) fn inspect_revert_custody(
+    root: &OwnedRuntimeRoot,
+    runtime: &Path,
+    stamp: &ActivationStamp,
+    lineage: uuid::Uuid,
+) -> Result<(bool, Vec<serde_json::Value>), StoreError> {
+    let (_, slot) = reserve_slot(root, runtime, &stamp.namespace, stamp.channel)?;
+    let current = load_existing(&slot.0, &stamp.namespace, stamp.channel)?;
+    let state = &claimed_envelope(current.as_ref(), Some((lineage, stamp)))?
+        .ok_or_else(|| StoreError::Corrupt("native revert snapshot missing".into()))?
+        .state;
+    let keys = state
+        .attempts
+        .values()
+        .filter_map(|input| input.attribution.as_ref())
+        .map(|attr| serde_json::to_value(&attr.key))
+        .collect::<Result<_, _>>()
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    Ok((revert_obligations(state), keys))
+}
+
+pub(super) fn revert_obligations(state: &State) -> bool {
+    state.clear.as_ref().is_some_and(|clear| !clear.confirmed())
+        || state.effects.values().any(|debt| debt.next().is_some())
+        || state.attempts.values().any(|input| {
+            let Some(attr) = input.attribution.as_ref() else {
+                return false;
+            };
+            !matches!(
+                input.phase,
+                super::AttemptPhase::Retired { .. }
+                    | super::AttemptPhase::NotSent { .. }
+                    | super::AttemptPhase::Abandoned { .. }
+            ) || attr
+                .live
+                .as_ref()
+                .is_some_and(|live| live.queue_refusal.is_some() || live.source_grant.is_some())
+        })
+}
+
 fn load_existing(
     path: &Path,
     namespace: &str,
     channel: u64,
 ) -> Result<Option<(Envelope<State>, usize)>, StoreError> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(StoreError::Unreadable(error.to_string())),
+    let Some(raw) = read_owned(path)? else {
+        return Ok(None);
     };
     let envelope: Envelope<State> =
         serde_json::from_str(&raw).map_err(|error| StoreError::Corrupt(error.to_string()))?;
     if envelope.format != FORMAT
         || envelope.namespace != namespace
         || envelope.channel != channel
-        || envelope.digest != digest(&envelope.state).map_err(StoreError::Corrupt)?
+        || envelope.lineage.is_some_and(|lineage| lineage.is_nil())
+        || envelope.digest
+            != digest(&envelope.state, envelope.lineage).map_err(StoreError::Corrupt)?
     {
         return Err(StoreError::Corrupt(
             "native settlement envelope mismatch".into(),

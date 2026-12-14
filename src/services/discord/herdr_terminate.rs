@@ -378,7 +378,18 @@ pub async fn terminate_explicit_herdr(
         proof,
     } = request.into();
     let resume_retired = after.is_some();
-    match terminate_scoped(request, shared, pool, None, resume_retired, proof, None).await {
+    match terminate_scoped(
+        request,
+        shared,
+        pool,
+        None,
+        resume_retired,
+        proof,
+        None,
+        None,
+    )
+    .await
+    {
         Ok((exclusion, wake)) => {
             let result = match after {
                 Some(after) => after(exclusion).await,
@@ -392,6 +403,39 @@ pub async fn terminate_explicit_herdr(
         }
         Err(result) => result,
     }
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) async fn resume_activated_clear_host(
+    shared: Arc<SharedData>,
+    pool: &PgPool,
+    host: &crate::services::turn_orchestrator::native_settlement::ClearHostTarget,
+) -> Result<RetiredExclusion, TerminationResult> {
+    if shared
+        .restart
+        .reconcile_done
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err(TerminationResult::Refused(
+            "native revert intake already open".into(),
+        ));
+    }
+    let request = OperatorTerminate {
+        session_key: host.locator.clone(),
+        execution_nonce: host.execution.execution_nonce.clone(),
+    };
+    terminate_scoped(
+        request,
+        shared,
+        pool,
+        None,
+        true,
+        ExplicitProof::Clear,
+        None,
+        Some(host),
+    )
+    .await
+    .map(|(held, _)| held)
 }
 
 /// Lets Unix integration tests drive the Discord-scoped service.
@@ -415,6 +459,7 @@ async fn terminate_scoped(
     resume_retired: bool,
     proof: ExplicitProof,
     never_started: Option<&NeverStartedTerminate>,
+    clear_host: Option<&crate::services::turn_orchestrator::native_settlement::ClearHostTarget>,
 ) -> Result<(RetiredExclusion, retired_wake::RetiredWake), TerminationResult> {
     use TerminationResult::{Indeterminate, Refused};
     if !terminate_enabled() {
@@ -424,6 +469,15 @@ async fn terminate_scoped(
     let HostedRecord::Known(record) = &row.record else {
         return Err(Refused("unknown execution".into()));
     };
+    if clear_host.is_some_and(|host| {
+        let mut expected = host.execution.clone();
+        if record.state == HostedState::Retired {
+            expected.state = HostedState::Retired;
+        }
+        row.session_id() != host.row || *record != expected
+    }) {
+        return Err(Refused("native revert clear host changed".into()));
+    }
     if record.execution_nonce != request.execution_nonce
         || expected.as_ref().is_some_and(|e| e.owner != record.owner)
         || (record.state == HostedState::Retired && !resume_retired)
@@ -454,6 +508,11 @@ async fn terminate_scoped(
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
+    if clear_host.is_some() && turn.is_some() {
+        return Err(Refused(
+            "native revert clear has a live mailbox actor".into(),
+        ));
+    }
     let placed_pending = record.state == HostedState::Pending
         && record.expected.is_none()
         && provider == ProviderKind::Claude

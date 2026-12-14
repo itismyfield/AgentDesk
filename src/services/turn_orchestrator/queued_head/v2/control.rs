@@ -427,7 +427,7 @@ impl Owner {
 
 /// A retained entry a clear takes: every one an earlier clear has not already answered.
 fn clears_retained(entry: &RetainedInput) -> bool {
-    entry.notice.kind != super::retained::CLEARED_NOTICE
+    !entry.native_held() && entry.notice.kind != super::retained::CLEARED_NOTICE
 }
 
 /// Only a proven-unsent attempt without an earlier terminal notice can acquire cancellation debt.

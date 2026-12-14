@@ -1,5 +1,8 @@
 use super::*;
-use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscriptEvent};
+use crate::db::session_transcripts::{
+    NativeTranscriptRevision, NativeTranscriptWrite, PersistSessionTranscript,
+    SessionTranscriptEvent, capture_native_transcript_revision, persist_native_completion_cas_db,
+};
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::outbound::completed_turn_ledger::o_pending;
@@ -335,14 +338,33 @@ async fn persist_transcript(
     events: &[SessionTranscriptEvent],
     turn_id: &str,
     channel_context: bool,
-) -> anyhow::Result<bool> {
+    expected: Option<&NativeTranscriptRevision>,
+) -> anyhow::Result<NativeTranscriptWrite> {
     let channel = ChannelId::new(row.channel_id);
+    let channel_text = row.channel_id.to_string();
+    let observed;
+    let expected = match expected {
+        Some(expected) => expected,
+        None => {
+            let pool = pool.ok_or_else(|| {
+                anyhow::anyhow!("postgres pool is required to persist transcript")
+            })?;
+            observed = capture_native_transcript_revision(pool, turn_id, &channel_text)
+                .instrument(crate::logging::pg_census::path(
+                    "native_completion.transcript_revision",
+                ))
+                .await?;
+            if !owns_transcript_projection(row)? {
+                return Ok(NativeTranscriptWrite::Changed);
+            }
+            &observed
+        }
+    };
     let binding = crate::services::discord::settings::resolve_role_binding(
         channel,
         row.channel_name.as_deref(),
     );
-    let channel_text = row.channel_id.to_string();
-    crate::db::session_transcripts::persist_native_completion_db(
+    persist_native_completion_cas_db(
         pool,
         PersistSessionTranscript {
             turn_id,
@@ -363,11 +385,31 @@ async fn persist_transcript(
                 )),
         },
         channel_context,
+        expected,
     )
     .instrument(crate::logging::pg_census::path(
         "native_completion.transcript",
     ))
     .await
+}
+
+fn owns_transcript_projection(row: &InflightTurnState) -> anyhow::Result<bool> {
+    use crate::services::discord::inflight::InflightTurnIdentity;
+    let latest = crate::services::discord::inflight::load_inflight_state_read_only_result(
+        &ProviderKind::Claude,
+        row.channel_id,
+    )
+    .map_err(anyhow::Error::msg)?;
+    Ok(latest.is_some_and(|current| {
+        InflightTurnIdentity::from_state(row).matches_state(&current)
+            && current.provider == row.provider
+            && current.channel_id == row.channel_id
+            && current.born_generation == row.born_generation
+            && current.turn_nonce == row.turn_nonce
+            && current.hosted_execution_nonce == row.hosted_execution_nonce
+            && current.session_id == row.session_id
+            && current.output_path == row.output_path
+    }))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -402,9 +444,10 @@ impl CompletionPayload {
         &self,
         shared: &Arc<SharedData>,
         row: &InflightTurnState,
-    ) -> Result<(), String> {
-        if self.body.trim().is_empty() {
-            return Ok(());
+        expected: Option<&NativeTranscriptRevision>,
+    ) -> Result<bool, String> {
+        if self.body.trim().is_empty() && expected.is_none() {
+            return Ok(true);
         }
         let channel = ChannelId::new(row.channel_id);
         let turn_id = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
@@ -412,7 +455,7 @@ impl CompletionPayload {
             shared, channel, &turn_id, row,
         )
         .await;
-        if routine || !isolated {
+        if !self.body.trim().is_empty() && (routine || !isolated) {
             let written = persist_transcript(
                 shared.pg_pool.as_ref(),
                 row,
@@ -420,12 +463,40 @@ impl CompletionPayload {
                 &self.events,
                 &turn_id,
                 !row.routine_presentation.isolated_run(),
+                expected,
             )
             .await
             .map_err(|error| error.to_string())?;
-            if !written {
-                return Err("native completion transcript not committed".into());
+            if written != NativeTranscriptWrite::Committed {
+                return Err("native completion transcript revision changed".into());
             }
+        }
+        Ok(isolated)
+    }
+
+    pub(in crate::services::discord::turn_finalizer) async fn restore_metadata(
+        shared: &Arc<SharedData>,
+        row: &InflightTurnState,
+        session: &str,
+        isolated: bool,
+        clear_protected: bool,
+    ) -> Result<(), String> {
+        if !owns_transcript_projection(row).map_err(|error| error.to_string())? {
+            return Ok(());
+        }
+        o_pending::mark_done(
+            shared,
+            row,
+            MessageId::new(row.user_msg_id),
+            "native_input_turn_done",
+        )
+        .await;
+        if row.replay_receipt_id.is_some() || row.replay_rerun_blocked() {
+            return Ok(());
+        }
+        let owns_channel = !isolated && !row.routine_presentation.isolated_run();
+        if owns_channel && !clear_protected {
+            record_selector(shared, row, session).await;
         }
         Ok(())
     }
@@ -450,9 +521,15 @@ async fn write(
     .await;
     let isolated_run = row.routine_presentation.isolated_run();
     if answered && (routine || !isolated) {
-        let persisted = persist_transcript(pool, row, body, events, &turn_id, !isolated_run).await;
-        if let Err(error) = persisted {
-            tracing::warn!(%turn_id, %error, "native completion transcript not persisted");
+        match persist_transcript(pool, row, body, events, &turn_id, !isolated_run, None).await {
+            Ok(NativeTranscriptWrite::Committed) => {}
+            Ok(NativeTranscriptWrite::Changed) => {
+                tracing::warn!(%turn_id, "native completion transcript revision changed");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%turn_id, %error, "native completion transcript not persisted");
+            }
         }
     }
     let owns_channel = !isolated && !isolated_run;

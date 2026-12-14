@@ -188,6 +188,7 @@ pub async fn terminate_never_started(
         false,
         ExplicitProof::Recorded,
         Some(&request),
+        None,
     )
     .await
     {

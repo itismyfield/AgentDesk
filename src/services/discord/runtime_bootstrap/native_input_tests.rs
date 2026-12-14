@@ -976,3 +976,324 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         }
     }
 }
+
+#[tokio::test]
+async fn b2_activated_clear_and_observe_debt_resume_through_b1_boot_pg() {
+    use crate::services::turn_orchestrator::{
+        native_settlement::{
+            AttemptId, Attribution, Budget, ChannelStore, ClearEvent, ClearFence, ClearTargets,
+            Command, Control, EffectCapture, EffectReason, Frame, FrameHash, SelectorExpectation,
+            SettlementEvent, StoreError, Ticket, boot::RevertRecovery,
+        },
+        pending_queue_persistence::pending_queue_file_path,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::ChannelId;
+    use serde_json::{Value, json};
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(base.join("runtime")).unwrap();
+    let runtime = crate::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        &base,
+    );
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let shared = || {
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        assert!(shared.restart.replay_restart.set(runtime.clone()).is_ok());
+        shared
+    };
+    let first = shared();
+    let token = &first.token_hash;
+    let scope = format!("claude/{token}");
+    let channel = ChannelId::new(271);
+    let file_dir = base
+        .join("runtime/native-settlement")
+        .join(format!("claude~{token}"));
+    let snapshot = file_dir.join("271.json");
+    let queue = pending_queue_file_path(&ProviderKind::Claude, token, channel).unwrap();
+
+    let identity = |input| {
+        json!({
+            "primary": input, "queued_generation": 7,
+            "sources": [{"message_id": input, "queued_generation": 7}]
+        })
+    };
+    let key = |input, nonce| {
+        json!({
+            "identity": identity(input),
+            "attempt": {
+                "nonce": nonce, "provider": "claude", "source": {"kind": "pre_source"},
+                "target": {"host": "herdr", "owner": "pane", "root": "/fixture", "execution_nonce": "execution"}
+            }
+        })
+    };
+    let observed = key(123, "observed-input");
+    let reserved = key(124, "reserved-input");
+    let interrupted = key(126, "interrupted-input");
+    let observed_id = AttemptId {
+        namespace: scope.clone(),
+        key: "observed-input".into(),
+    };
+    let reserved_id = AttemptId {
+        namespace: scope.clone(),
+        key: "reserved-input".into(),
+    };
+    let interrupted_id = AttemptId {
+        namespace: scope.clone(),
+        key: "interrupted-input".into(),
+    };
+    let mut store = ChannelStore::open(&runtime, &base, &scope, 271, Budget::default()).unwrap();
+    let read_state = || {
+        let bytes = std::fs::read_to_string(&snapshot).unwrap();
+        bytes
+            .split_once(",\"state\":")
+            .unwrap()
+            .1
+            .strip_suffix('}')
+            .unwrap()
+            .to_owned()
+    };
+    let stamp_state = read_state();
+    let epoch = store.settlement().epoch();
+    for (id, input, key) in [
+        (&observed_id, 123, observed.clone()),
+        (&reserved_id, 124, reserved.clone()),
+        (&interrupted_id, 126, interrupted.clone()),
+    ] {
+        let mut attribution = json!({"key": key, "owning_episode": null});
+        if id == &interrupted_id {
+            attribution["live"] = json!({
+                "ticket": {"key": key, "channel_id": 271, "source": null, "owning_episode": null},
+                "exact_frame_hash": "a".repeat(64), "frame_class_hash": "b".repeat(64),
+                "receipts": [], "queue_refusal": "Interrupted", "planned_epoch": epoch
+            });
+        }
+        let attribution: Attribution = serde_json::from_value(attribution).unwrap();
+        let revision = store
+            .apply(
+                epoch,
+                SettlementEvent::Plan {
+                    attempt: id.clone(),
+                    ticket: Ticket {
+                        input,
+                        generation: 7,
+                    },
+                    frame: Frame {
+                        hash: FrameHash::Sha256([9; 32]),
+                        offset: 0,
+                    },
+                    attribution: Some(Box::new(attribution)),
+                },
+            )
+            .unwrap();
+        assert_eq!(store.wait_commit().unwrap(), revision);
+    }
+    for (attempt, command) in [
+        (observed_id.clone(), Command::MarkKeyed),
+        (interrupted_id, Command::MarkAbandoned),
+    ] {
+        let revision = store
+            .apply(epoch, SettlementEvent::Attempt { attempt, command })
+            .unwrap();
+        assert_eq!(store.wait_commit().unwrap(), revision);
+    }
+    store
+        .publish_effect(
+            observed_id,
+            Command::CommitControl(Control::Cancelled { row: None }),
+            EffectCapture {
+                row: None,
+                proof: None,
+                origins: vec![],
+                confirmed_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                reason: EffectReason::Outcome,
+            },
+        )
+        .await
+        .unwrap();
+    let request = uuid::Uuid::from_u128(99);
+    let revision = store.settlement().revision();
+    store
+        .commit_clear(ClearEvent::Fence(Box::new(ClearFence {
+            request,
+            epoch,
+            revision,
+            episode: None,
+            targets: ClearTargets {
+                originals: [124].into_iter().collect(),
+                reservations: [reserved_id].into_iter().collect(),
+                markers: Default::default(),
+            },
+            selector: SelectorExpectation::VerifiedAbsent,
+            queue: None,
+            host: None,
+        })))
+        .await
+        .unwrap();
+    drop(store);
+
+    let ident = r#"{"primary":124,"queued_generation":7,"sources":[{"message_id":124,"queued_generation":7}]}"#;
+    let captured = format!(
+        r#"{{"identity":{ident},"attempt":{{"nonce":"reserved-input","provider":"claude","target":{{"host":"herdr","owner":"pane","root":"/fixture","execution_nonce":"execution"}},"source":{{"kind":"pre_source"}}}}}}"#
+    );
+    let a = read_state();
+    assert!(a.contains(r#""selector":"VerifiedAbsent"}"#));
+    assert!(a.contains(r#""removed":null,"selector":null,"host":null"#));
+    let b2_state = a
+        .replacen(
+            r#""selector":"VerifiedAbsent"}"#,
+            &format!(r#""selector":"VerifiedAbsent","queue":{{"originals":[{ident}],"reservation":{captured},"retained":[],"marker":null}}}}"#),
+            1,
+        )
+        .replacen(
+            r#""removed":null,"selector":null,"host":null"#,
+            r#""removed":null,"selector":null,"host":null,"effects_finished":false"#,
+            1,
+        );
+    let lineage = uuid::Uuid::from_u128(23);
+    let digest = |state: &str| {
+        blake3::hash(format!(r#"["{lineage}",{state}]"#).as_bytes())
+            .to_hex()
+            .to_string()
+    };
+    let marker = |payload: Value| {
+        let payload = payload.to_string();
+        let checksum = blake3::hash(payload.as_bytes()).to_hex().to_string();
+        serde_json::to_string(&(payload, checksum)).unwrap()
+    };
+    std::fs::write(
+        file_dir.join("activation"),
+        marker(json!({"namespace": scope, "lineage": lineage})),
+    )
+    .unwrap();
+    std::fs::write(
+        file_dir.join("271.active"),
+        marker(json!({
+            "namespace": scope, "channel": 271, "epoch": epoch, "revision": 0,
+            "digest": digest(&stamp_state)
+        })),
+    )
+    .unwrap();
+    let valid = format!(
+        r#"{{"format":4,"namespace":"{scope}","channel":271,"epoch":{epoch},"digest":"{}","lineage":"{lineage}","state":{b2_state}}}"#,
+        digest(&b2_state),
+    );
+    std::fs::create_dir_all(queue.parent().unwrap()).unwrap();
+    let pending = |input, text| {
+        json!({
+            "author_id": 7, "message_id": input, "queued_generation": 7, "text": text, "channel_id": 271
+        })
+    };
+    let item = pending(124, "clear just this original");
+    let prior_queue = json!({
+        "version": 2, "namespace": scope,
+        "items": [item, pending(125, "keep the later original"), pending(126, "unissued original")],
+        "head_injection": {
+            "identity": reserved["identity"], "original": item, "phase": "reserved",
+            "attempt": reserved["attempt"]
+        },
+        "retained_inputs": [],
+        "terminal_identities": [{
+            "identity": observed["identity"], "settled_at_ms": 8000, "native_attempt": "observed-input"
+        }]
+    }).to_string();
+    std::fs::write(&queue, &prior_queue).unwrap();
+
+    let invalid = valid.replace("observed-input", "different-input");
+    std::fs::write(&snapshot, &invalid).unwrap();
+    assert!(matches!(
+        RevertRecovery::discover(Some(&runtime), &base, &scope),
+        Err(StoreError::Corrupt(_))
+    ));
+    assert_eq!(std::fs::read_to_string(&queue).unwrap(), prior_queue);
+    assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), invalid);
+    std::fs::write(&snapshot, &valid).unwrap();
+    let unstamped = format!(
+        r#"{{"format":4,"namespace":"{scope}","channel":272,"epoch":{epoch},"digest":"{}","lineage":"{lineage}","state":{stamp_state}}}"#,
+        digest(&stamp_state),
+    );
+    let unstamped_file = file_dir.join("272.json");
+    std::fs::write(&unstamped_file, &unstamped).unwrap();
+    let found = RevertRecovery::discover(Some(&runtime), &base, &scope).unwrap();
+    assert_eq!(found.pending().collect::<Vec<_>>(), [271]);
+    let mut legacy: crate::domain::human_input::native_source::Ticket = serde_json::from_value(
+        json!({"channel_id": 271, "key": observed, "source": null, "owning_episode": null}),
+    )
+    .unwrap();
+    assert!(found.covers_legacy_ticket(&scope, &legacy));
+    assert!(!found.covers_legacy_ticket("claude/other-token", &legacy));
+    drop(found);
+    assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), valid);
+
+    assert!(
+        await_within(
+            super::prepare_native_boot(&first, &ProviderKind::Claude),
+            WAIT_CAP
+        )
+        .await
+    );
+    let after = std::fs::read_to_string(&snapshot).unwrap();
+    let queue_after = std::fs::read_to_string(&queue).unwrap();
+    let settled: Value = serde_json::from_str(&after).unwrap();
+    assert_eq!(settled["lineage"], json!(lineage));
+    assert!(settled["state"].get("effects").is_none());
+    assert_eq!(
+        settled["state"]["clear"]["removed"]["originals"],
+        json!([124])
+    );
+    assert_eq!(settled["state"]["clear"]["host"], json!("VerifiedAbsent"));
+    let attempts = settled["state"]["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 3);
+    assert_eq!(attempts[0][0]["key"], "interrupted-input");
+    assert!(attempts[0][1]["phase"].get("Abandoned").is_some());
+    assert!(
+        attempts[0][1]["attribution"]["live"]
+            .get("queue_refusal")
+            .is_none()
+    );
+    assert!(attempts[1][1]["phase"].get("Retired").is_some());
+    assert!(attempts[2][1]["phase"].get("Abandoned").is_some());
+    let retained: Value = serde_json::from_str(&queue_after).unwrap();
+    assert_eq!(retained["items"].as_array().unwrap().len(), 2);
+    assert_eq!(retained["items"][0]["message_id"], 125);
+    assert_eq!(retained["items"][1]["message_id"], 126);
+    assert!(retained["head_injection"].is_null());
+    assert_eq!(retained["terminal_identities"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        retained["terminal_identities"][0]["identity"],
+        identity(123)
+    );
+    assert!(
+        retained["terminal_identities"][0]
+            .get("native_attempt")
+            .is_none()
+    );
+
+    drop(first);
+    let restarted = shared();
+    assert!(
+        await_within(
+            super::prepare_native_boot(&restarted, &ProviderKind::Claude),
+            WAIT_CAP
+        )
+        .await
+    );
+    assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), after);
+    assert_eq!(std::fs::read_to_string(&queue).unwrap(), queue_after);
+    let done = RevertRecovery::discover(Some(&runtime), &base, &scope).unwrap();
+    assert_eq!(done.pending().count(), 0);
+    assert!(done.covers_legacy_ticket(&scope, &legacy));
+    legacy.key["attempt"]["nonce"] = json!("successor-input");
+    assert!(!done.covers_legacy_ticket(&scope, &legacy));
+    assert_eq!(std::fs::read_to_string(&unstamped_file).unwrap(), unstamped);
+    assert!(!file_dir.join("272.active").exists());
+    drop(restarted);
+    pool.close().await;
+    fixture.drop().await;
+}

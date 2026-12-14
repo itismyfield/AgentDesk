@@ -392,9 +392,34 @@ impl BootInputs {
             .map_err(|error| error.to_string())?
     }
 
+    pub(in crate::services::discord) async fn prepare_revert_off_worker(
+        root: std::path::PathBuf,
+        generation: u64,
+        recovery: Arc<crate::services::turn_orchestrator::native_settlement::boot::RevertRecovery>,
+    ) -> Result<Self, String> {
+        tokio::task::spawn_blocking(move || Self::prepare_with(&root, generation, Some(&recovery)))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
     pub fn prepare(root: &std::path::Path, generation: u64) -> Result<Self, String> {
-        let (records, held, _) =
+        Self::prepare_with(root, generation, None)
+    }
+
+    fn prepare_with(
+        root: &std::path::Path,
+        generation: u64,
+        recovery: Option<
+            &crate::services::turn_orchestrator::native_settlement::boot::RevertRecovery,
+        >,
+    ) -> Result<Self, String> {
+        let (mut records, held, _) =
             inflight::native_boot_records_held(root, &ProviderKind::Claude, |_, _| Ok(()))?;
+        if let Some(recovery) = recovery {
+            records.retain(|record| {
+                !recovery.covers_legacy_ticket(&record.namespace, &record.settlement.ticket)
+            });
+        }
         for (channel, error) in &held {
             tracing::warn!(channel_id = channel, %error, "native boot record refused; channel held");
         }

@@ -73,11 +73,20 @@ impl Owner {
 }
 
 pub(super) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> {
+    restore_queue(raw, namespace, false)
+}
+
+pub(super) fn restore_queue(
+    raw: &str,
+    namespace: &str,
+    reverting: bool,
+) -> Result<SnapshotV2, String> {
     let mut snapshot = match super::super::compat::inspect(raw)? {
         super::super::compat::SnapshotRead::ReadOnlyV2(snapshot) => *snapshot,
-        super::super::compat::SnapshotRead::Legacy(items, meta) => {
+        super::super::compat::SnapshotRead::Legacy(items, meta) if !reverting => {
             super::migration::legacy(items, meta)
         }
+        _ => return Err("activated native queue has no V2 state".into()),
     };
     if snapshot
         .namespace
@@ -95,9 +104,20 @@ pub(super) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> 
             return Err("original source identity mismatch".into());
         }
     }
+    let displaced = snapshot
+        .head_injection
+        .as_ref()
+        .is_some_and(|head| !super::front_holds(&snapshot.items, head));
+    if reverting {
+        if snapshot.namespace.as_deref() != Some(namespace) || displaced {
+            return Err("activated native queue custody changed".into());
+        }
+        validate_source_bindings(&snapshot)?;
+        return Ok(snapshot);
+    }
     // An unmatched reserved unit goes back to its single originals; an armed or unknown one stays held.
     if let Some(head) = &snapshot.head_injection
-        && !super::front_holds(&snapshot.items, head)
+        && displaced
     {
         if head.phase != HeadPhase::Reserved {
             return Err("active original differs from queue head".into());

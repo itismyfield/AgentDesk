@@ -14,6 +14,8 @@ pub mod abandon;
 mod herdr_row_end;
 pub mod identity;
 pub(in crate::services::discord) use identity::operator_disposition_remove_pinned;
+#[cfg(unix)]
+pub(in crate::services::discord) mod native_rollback;
 mod reconcile_gate;
 mod snapshot;
 #[cfg(unix)]
@@ -309,7 +311,7 @@ pub(super) fn archive_inflight_state_if_matches_identity_generation_in_root(
     );
     #[cfg(unix)]
     let removed_pin = super::row_removed::capture(&path);
-    match fs::rename(&path, &archive_path) {
+    match rename_locked_row(&path, &archive_path) {
         Ok(()) => {
             sync_moved(root.parent().unwrap_or(root), &path, &archive_path);
             #[cfg(unix)]
@@ -594,11 +596,19 @@ fn remove_row(path: &std::path::Path) -> std::io::Result<GuardedClearOutcome> {
     remove_locked_row(path, None)
 }
 
+fn rename_locked_row(path: &Path, target: &Path) -> std::io::Result<()> {
+    fs::rename(path, target)
+}
+
+fn unlink_locked_row(path: &Path) -> std::io::Result<()> {
+    fs::remove_file(path)
+}
+
 fn remove_locked_row(
     path: &Path,
     native: Option<(&Path, InflightEpisodePin)>,
 ) -> std::io::Result<GuardedClearOutcome> {
-    let unlink = || fs::remove_file(path);
+    let unlink = || unlink_locked_row(path);
     let result = match native {
         #[cfg(unix)]
         Some((root, pin)) => unlink().and_then(|()| {

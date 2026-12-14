@@ -1,6 +1,10 @@
 //! Native boot custody settles before this runtime opens any intake surface.
 use super::*;
 
+#[cfg(unix)]
+#[path = "native_input/revert.rs"]
+mod revert;
+
 /// Retry interval while a native boot restore is held.
 #[cfg(unix)]
 const NATIVE_RESTORE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -34,9 +38,20 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
         // Set by a peer runtime's SIGTERM handler; this runtime has none yet and registers none.
         let sigterm = super::super::boot_sigterm::watch();
         let attempt = || async move {
+            use crate::services::turn_orchestrator::native_settlement::StoreError;
+            let recovered = match revert::recover(shared).await {
+                Ok(recovered) => recovered,
+                Err(StoreError::Unconfirmed(reason)) => return NativeBoot::RestoreHeld(reason),
+                Err(error) => return NativeBoot::Refused(format!("{error:?}")),
+            };
             let prepared = match crate::services::discord::runtime_store::runtime_root() {
                 Some(root) => {
-                    BootInputs::prepare_off_worker(root, shared.restart.current_generation).await
+                    BootInputs::prepare_revert_off_worker(
+                        root,
+                        shared.restart.current_generation,
+                        Arc::clone(&recovered),
+                    )
+                    .await
                 }
                 None => Err("native boot root unavailable".to_string()),
             };

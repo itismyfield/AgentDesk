@@ -9,6 +9,7 @@ pub mod actor;
 mod attempt;
 pub(crate) mod claude_handoff;
 pub(crate) mod clear;
+pub use clear::NativeQueueClear;
 #[cfg(unix)]
 mod cold_source;
 mod commit;
@@ -53,6 +54,8 @@ pub struct Owner {
     pub pending: Option<(String, SnapshotV2)>,
     pub fault: Fault,
     native_reservation: Option<uuid::Uuid>,
+    #[cfg(unix)]
+    reverting: bool,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
     unacknowledged: Vec<(String, source_admission::Admitted)>,
     /// The front the drive handed to a turn by exact ticket and original; one owner claim spends it.
@@ -224,6 +227,10 @@ impl Owner {
     }
 
     pub fn adopt(path: PathBuf, namespace: String) -> Result<Self, String> {
+        Self::adopt_queue(path, namespace, false)
+    }
+
+    fn adopt_queue(path: PathBuf, namespace: String, reverting: bool) -> Result<Self, String> {
         let bytes = match std::fs::read_to_string(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -232,7 +239,8 @@ impl Owner {
         // Only state an earlier incarnation committed makes this adoption a restart.
         let warm = bytes.is_none();
         let snapshot = match bytes.as_deref() {
-            Some(raw) => sources::restore(raw, &namespace)?,
+            Some(raw) => sources::restore_queue(raw, &namespace, reverting)?,
+            None if reverting => return Err("activated native queue missing".into()),
             None => SnapshotV2 {
                 version: 2,
                 admission_receipts: vec![],
@@ -249,6 +257,7 @@ impl Owner {
                 hold_notices: vec![],
                 refused_fronts: vec![],
                 terminal_identities: vec![],
+                native_clear: None,
                 source_bindings: Vec::new(),
                 namespace: Some(namespace),
                 owed_drop_receipts: Vec::new(),
@@ -265,6 +274,8 @@ impl Owner {
             pending: None,
             fault: Fault::None,
             native_reservation: None,
+            #[cfg(unix)]
+            reverting,
             unacknowledged: Vec::new(),
             front_grant: None,
             front_claim: None,
@@ -285,6 +296,9 @@ impl Owner {
             #[cfg(unix)]
             drive_changes: tokio::sync::watch::channel(()).0,
         };
+        if reverting {
+            return Ok(owner);
+        }
         // A restored bootstrap is possibly sent; missing deadline never proves NotSent.
         let mut restored = owner.snapshot.clone();
         owner.restore_effort_receipt(&mut restored)?;

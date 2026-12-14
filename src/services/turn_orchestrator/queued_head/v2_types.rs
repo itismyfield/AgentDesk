@@ -49,6 +49,8 @@ pub struct SnapshotV2 {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) refused_fronts: Vec<RefusedFront>,
     pub terminal_identities: Vec<TerminalIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) native_clear: Option<(uuid::Uuid, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_bindings: Vec<cold_source::BindingIntent>,
     #[serde(default)]
@@ -219,6 +221,7 @@ pub struct RetainedInput {
 pub(crate) enum RetainedDisposition {
     OpaqueUnsent,
     KnownNotSent,
+    NativeHeld,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -283,6 +286,8 @@ pub(crate) struct NoticeIntent {
 pub struct TerminalIdentity {
     pub(crate) identity: QueueIdentity,
     pub(crate) settled_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) native_attempt: Option<String>,
 }
 
 /// Caller provenance follows the ticket through reservation and settlement.

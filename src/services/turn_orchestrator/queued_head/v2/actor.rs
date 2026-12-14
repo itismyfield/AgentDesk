@@ -67,6 +67,45 @@ impl ChannelMailboxHandle {
         self.v2_ensure(path, namespace).await
     }
 
+    #[cfg(unix)]
+    pub async fn v2_ensure_revert_channel(
+        &self,
+        persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
+        channel: poise::serenity_prelude::ChannelId,
+    ) -> Result<(), String> {
+        let (path, namespace) = v2_queue(persistence, channel)?;
+        self.v2_turn(move |slot, v1_holds| match slot {
+            Some(owner)
+                if owner.reverting
+                    && owner.path == path
+                    && owner.snapshot.namespace.as_deref() == Some(namespace.as_str()) =>
+            {
+                Ok(())
+            }
+            None if !v1_holds => {
+                *slot = Some(Owner::adopt_queue(path, namespace, true)?);
+                Ok(())
+            }
+            _ => Err("activated native queue held by a different owner".into()),
+        })
+        .await
+    }
+
+    #[cfg(unix)]
+    pub async fn v2_release_revert_channel(&self) -> Result<(), String> {
+        self.v2_request(|slot| match slot {
+            Some(owner) if owner.reverting && owner.pending.is_none() => {
+                *slot = None;
+                Ok(())
+            }
+            Some(owner) if owner.reverting => {
+                Err("activated native queue commit unconfirmed".into())
+            }
+            _ => Ok(()),
+        })
+        .await
+    }
+
     /// Adopts the channel's queue file when it parses as V2 and nothing holds the channel yet, so
     /// a queue kept only on disk answers through its owner; whether an owner then holds it.
     pub async fn v2_adopt_kept_file(

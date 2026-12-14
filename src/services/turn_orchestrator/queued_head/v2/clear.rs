@@ -6,7 +6,8 @@ use crate::services::turn_orchestrator::{
     clear_channel::ActivePolicy,
     clear_pending_user_dispatch, pending_queue_item_to_intervention,
     pending_queue_persistence::{
-        load_channel_pending_dispatch_marker_checked, remove_channel_pending_dispatch_marker,
+        capture_clear_marker, clear_exact_marker, load_channel_pending_dispatch_marker_checked,
+        remove_channel_pending_dispatch_marker,
     },
     release_active_turn_anchor,
 };
@@ -174,6 +175,14 @@ impl Owner {
         active: ActivePolicy,
     ) -> Result<Cleared, String> {
         self.recover()?;
+        if self
+            .snapshot
+            .retained_inputs
+            .iter()
+            .any(RetainedInput::native_held)
+        {
+            return Err("clear requires native owner".into());
+        }
         let mut next = self.snapshot.clone();
         let at = origin::now_ms();
         let head = next.head_injection.take().filter(|head| {
@@ -261,5 +270,163 @@ impl Owner {
             .map(|source| MessageId::new(source.message_id))
             .collect();
         Ok((ids, removed))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ClearMarker {
+    identity: QueueIdentity,
+    digest: String,
+}
+
+fn clear_marker(
+    provider: &ProviderKind,
+    token: &str,
+    channel: ChannelId,
+) -> Result<Option<ClearMarker>, String> {
+    capture_clear_marker(provider, token, channel).map(|marker| {
+        marker.map(|(item, digest)| ClearMarker {
+            identity: sources::identity(&item),
+            digest,
+        })
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NativeQueueClear {
+    originals: Vec<QueueIdentity>,
+    reservation: Option<AttemptRef>,
+    retained: Vec<(AttemptRef, Vec<QueueIdentity>)>,
+    marker: Option<ClearMarker>,
+}
+
+impl NativeQueueClear {
+    pub fn originals(&self) -> std::collections::BTreeSet<u64> {
+        self.originals
+            .iter()
+            .chain(self.retained.iter().flat_map(|(_, items)| items))
+            .chain(self.marker.iter().map(|marker| &marker.identity))
+            .flat_map(|item| item.sources.iter().map(|source| source.message_id))
+            .collect()
+    }
+
+    pub fn reservation(&self) -> Option<&AttemptRef> {
+        self.reservation.as_ref()
+    }
+
+    pub fn markers(&self) -> std::collections::BTreeSet<u64> {
+        self.marker
+            .iter()
+            .map(|marker| marker.identity.primary)
+            .collect()
+    }
+}
+
+impl Owner {
+    pub fn remove_native_clear(
+        &mut self,
+        persistence: &QueuePersistenceContext,
+        channel: ChannelId,
+        request: uuid::Uuid,
+        expected: &NativeQueueClear,
+    ) -> Result<(), String> {
+        self.recover()?;
+        let (provider, token) = (&persistence.provider, persistence.token_hash.as_str());
+        let bytes = serde_json::to_vec(expected).map_err(|error| error.to_string())?;
+        let digest = blake3::hash(&bytes).to_hex().to_string();
+        let marker_digest = expected
+            .marker
+            .as_ref()
+            .map(|marker| marker.digest.as_str());
+        if let Some((prior, proof)) = &self.snapshot.native_clear
+            && *prior == request
+        {
+            if proof != &digest {
+                return Err("native clear removal proof changed".into());
+            }
+            return clear_exact_marker(provider, token, channel, marker_digest);
+        }
+        if clear_marker(provider, token, channel)? != expected.marker {
+            return Err("native clear marker superseded before removal".into());
+        }
+        let mut next = self.snapshot.clone();
+        let at = origin::now_ms();
+        let mut protected = next
+            .head_injection
+            .as_ref()
+            .map_or(0, |input| input.members().count());
+        if let Some(key) = &expected.reservation {
+            let input = next
+                .head_injection
+                .as_ref()
+                .filter(|input| input.phase == HeadPhase::Reserved && key.matches(input))
+                .ok_or("native clear reservation changed")?
+                .clone();
+            if !input.members().map(sources::identity).eq(expected
+                .originals
+                .iter()
+                .take(protected)
+                .cloned())
+            {
+                return Err("native clear reserved originals changed".into());
+            }
+            next.owe_attempt(&input, TerminalOutcome::Cancelled, at);
+            next.head_injection = None;
+            next.admission_binds.retain(|bind| !matches!(&bind.at, BindAt::Attempt { attempt, .. } if *attempt == key.attempt));
+            protected = 0;
+        }
+        let indices = expected
+            .originals
+            .iter()
+            .map(|wanted| {
+                let mut found = next
+                    .items
+                    .iter()
+                    .enumerate()
+                    .skip(protected)
+                    .filter(|(_, item)| sources::identity(item) == *wanted);
+                let index = found.next().ok_or("native clear original changed")?.0;
+                if found.next().is_some() {
+                    return Err("native clear original ambiguous");
+                }
+                Ok(index)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if !indices.windows(2).all(|pair| pair[0] < pair[1]) {
+            return Err("native clear original order changed".into());
+        }
+        for index in indices.into_iter().rev() {
+            next.owe_queued(index..index + 1, TerminalOutcome::Cancelled, at);
+            next.items.remove(index);
+            next.unbind_item(index);
+        }
+        for (key, members) in &expected.retained {
+            let entry = next
+                .retained_inputs
+                .iter_mut()
+                .find(|entry| {
+                    matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
+                        && key.matches(&entry.input)
+                        && entry
+                            .input
+                            .members()
+                            .map(sources::identity)
+                            .eq(members.iter().cloned())
+                })
+                .ok_or("native clear retained original changed")?;
+            let debt = control::owes_cancelled(entry).then(|| entry.input.clone());
+            entry.notice.enqueued = true;
+            entry.notice.kind = super::retained::CLEARED_NOTICE.into();
+            if let Some(debt) = debt {
+                next.owe_attempt(&debt, TerminalOutcome::Cancelled, at);
+            }
+        }
+        next.handoff_fronts_left();
+        next.prune_readiness_holds();
+        next.native_clear = Some((request, digest));
+        self.commit(next)?;
+        self.revoke_front();
+        self.project_slots();
+        clear_exact_marker(provider, token, channel, marker_digest)
     }
 }

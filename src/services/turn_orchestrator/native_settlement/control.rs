@@ -35,6 +35,14 @@ pub enum SelectorResult {
 pub enum ClearHostResult {
     Ended(Box<ClearEpisode>),
     VerifiedAbsent,
+    ExactEnd(Box<ClearHostTarget>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearHostTarget {
+    pub locator: String,
+    pub row: i64,
+    pub execution: crate::db::dispatched_sessions::hosted_execution::HostedExecution,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +53,10 @@ pub struct ClearFence {
     pub episode: Option<ClearEpisode>,
     pub targets: ClearTargets,
     pub selector: SelectorExpectation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<crate::services::turn_orchestrator::queued_head::v2::NativeQueueClear>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<ClearHostTarget>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +67,8 @@ pub struct ClearProgress {
     removed: Option<ClearTargets>,
     selector: Option<SelectorResult>,
     host: Option<ClearHostResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effects_finished: Option<bool>,
 }
 
 impl ClearProgress {
@@ -65,12 +79,25 @@ impl ClearProgress {
         self.removed.as_ref().map(|targets| &targets.originals)
     }
 
+    pub fn host_result(&self) -> Option<&ClearHostResult> {
+        self.host.as_ref()
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+
     pub fn selector_result(&self) -> Option<SelectorResult> {
         self.selector
     }
 
     pub fn confirmed(&self) -> bool {
-        self.removed.is_some() && self.selector.is_some() && self.host.is_some()
+        self.removed.is_some()
+            && self.selector.is_some()
+            && self.host.is_some()
+            && (self.fence.queue.is_none()
+                || self.fence.episode.is_none()
+                || self.effects_finished == Some(true))
     }
 
     pub(super) fn covers(&self, attempt: &AttemptId) -> bool {
@@ -88,6 +115,74 @@ impl ClearProgress {
                 .episode
                 .as_ref()
                 .is_some_and(|owner| &owner.attempt == attempt)
+    }
+
+    pub(super) fn validates_activated(&self, epoch: u64, revision: u64) -> bool {
+        let target = &self.fence;
+        self.effects_finished.is_some()
+            && !target.request.is_nil()
+            && target.epoch != 0
+            && target.epoch <= epoch
+            && target.revision < self.published_revision
+            && self.published_revision <= revision
+            && target.queue.as_ref().is_some_and(|queue| {
+                queue.originals() == target.targets.originals
+                    && queue.markers() == target.targets.markers
+            })
+            && self
+                .removed
+                .as_ref()
+                .is_none_or(|removed| removed == &target.targets)
+            && self.selector.is_none_or(|selector| {
+                self.removed.is_some()
+                    && matches!(
+                        (&target.selector, selector),
+                        (
+                            SelectorExpectation::VerifiedAbsent,
+                            SelectorResult::VerifiedAbsent
+                        ) | (
+                            SelectorExpectation::Captured(_),
+                            SelectorResult::Reset | SelectorResult::Superseded
+                        )
+                    )
+            })
+            && self.host.as_ref().is_none_or(|host| {
+                self.selector.is_some()
+                    && match host {
+                        ClearHostResult::VerifiedAbsent => {
+                            target.host.is_none() && target.episode.is_none()
+                        }
+                        ClearHostResult::ExactEnd(host) => {
+                            target.host.as_ref() == Some(host.as_ref())
+                        }
+                        ClearHostResult::Ended(episode) => {
+                            target.host.is_none()
+                                && target.episode.as_ref() == Some(episode.as_ref())
+                        }
+                    }
+            })
+    }
+
+    pub(super) fn holds_cancel_effect(&self, attempt: &AttemptId) -> bool {
+        self.fence.queue.is_some()
+            && self.host.is_none()
+            && self
+                .fence
+                .episode
+                .as_ref()
+                .is_some_and(|owner| &owner.attempt == attempt)
+    }
+
+    pub(super) fn finished_effects(&mut self, attempt: &AttemptId) {
+        if self.effects_finished.is_some()
+            && self
+                .fence
+                .episode
+                .as_ref()
+                .is_some_and(|owner| &owner.attempt == attempt)
+        {
+            self.effects_finished = Some(true);
+        }
     }
 
     pub(super) fn withholds_wake(&self, attempt: &AttemptId) -> bool {
@@ -230,6 +325,7 @@ impl ChannelSettlement {
                     }
                 }
                 next.clear = Some(ClearProgress {
+                    effects_finished: self.activated.then_some(false),
                     fence: *fence,
                     published_revision: self.issued.checked_add(1).ok_or(Refusal::OverBudget)?,
                     cancelled: false,
@@ -291,9 +387,12 @@ impl ChannelSettlement {
                     }
                     ClearAck::Host(result) => {
                         if !match (&clear.fence.episode, &result) {
-                            (None, ClearHostResult::VerifiedAbsent) => true,
+                            (None, ClearHostResult::VerifiedAbsent) => clear.fence.host.is_none(),
                             (Some(expected), ClearHostResult::Ended(actual)) => {
-                                expected == actual.as_ref()
+                                expected == actual.as_ref() && clear.fence.host.is_none()
+                            }
+                            (_, ClearHostResult::ExactEnd(host)) => {
+                                clear.fence.host.as_ref() == Some(host.as_ref())
                             }
                             _ => false,
                         } {

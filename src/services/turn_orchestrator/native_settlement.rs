@@ -7,6 +7,7 @@ mod phase;
 mod retention;
 #[cfg(test)]
 mod settlement_tests;
+mod source;
 mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use control::NativeControls;
 pub use control::{
-    ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult, ClearPermit, ClearProgress,
-    ClearTargets, SelectorExpectation, SelectorResult,
+    ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult, ClearHostTarget, ClearPermit,
+    ClearProgress, ClearTargets, SelectorExpectation, SelectorResult,
 };
 pub use control::{
     ControlFence, NativeControlEvent, NativeControlKind, NativeControlPermit, NativeControlResult,
@@ -34,6 +35,7 @@ pub use phase::{
 };
 use retention::Obligation;
 pub use retention::{Budget, Provenance};
+pub use source::{SourceBinding, SourceGrant, SourceRelease, SourceRoute, SourceSeal};
 pub use store::{ChannelStore, StoreError};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -76,6 +78,8 @@ pub enum SettlementEvent {
     Effect(EffectEvent),
     Clear(ClearEvent),
     NativeControl(NativeControlEvent),
+    #[cfg(unix)]
+    RevertNoKeyAcknowledged(AttemptId),
     CompactDrain,
 }
 
@@ -173,6 +177,8 @@ impl MigrationDrain {
             }
             SettlementEvent::CloseSource { ordinal } => self.sources.values().any(|n| n == ordinal),
             SettlementEvent::Effect(event) => self.attempts.contains(event.attempt()),
+            #[cfg(unix)]
+            SettlementEvent::RevertNoKeyAcknowledged(id) => self.attempts.contains(id),
             SettlementEvent::Clear(_) | SettlementEvent::NativeControl(_) => true,
             SettlementEvent::CompactDrain => true,
             #[cfg(unix)]
@@ -185,6 +191,7 @@ impl MigrationDrain {
 pub struct ChannelSettlement {
     channel: u64,
     epoch: u64,
+    activated: bool,
     budget: Budget,
     issued: u64,
     committed: State,
@@ -196,6 +203,7 @@ impl ChannelSettlement {
         Self {
             channel,
             epoch,
+            activated: false,
             budget,
             issued: 0,
             committed: State::default(),
@@ -211,8 +219,16 @@ impl ChannelSettlement {
         self.epoch
     }
 
+    pub fn revert_obligations(&self) -> bool {
+        self.activated && store::revert_obligations(&self.committed)
+    }
+
     pub fn revision(&self) -> u64 {
         self.committed.revision
+    }
+
+    pub fn attempts(&self) -> impl Iterator<Item = (&AttemptId, &Attempt)> {
+        self.committed.attempts.iter()
     }
 
     pub fn attempt(&self, id: &AttemptId) -> Option<&Attempt> {
@@ -271,11 +287,32 @@ impl ChannelSettlement {
             SettlementEvent::Effect(event) => self.apply_effect(&mut next, event)?,
             SettlementEvent::Clear(event) => self.apply_clear(&mut next, event)?,
             SettlementEvent::NativeControl(event) => self.apply_native_control(&mut next, event)?,
+            #[cfg(unix)]
+            SettlementEvent::RevertNoKeyAcknowledged(id) => {
+                let input = next.attempts.get_mut(&id).ok_or(Refusal::UnknownAttempt)?;
+                if !self.activated
+                    || !matches!(
+                        input.phase,
+                        AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. }
+                    )
+                {
+                    return Err(Refusal::EffectMismatch);
+                }
+                input
+                    .attribution
+                    .as_mut()
+                    .and_then(|attr| attr.live.as_mut())
+                    .ok_or(Refusal::EffectMismatch)?
+                    .queue_refusal
+                    .take()
+                    .is_some()
+            }
             SettlementEvent::CompactDrain => {
                 next.migration_drain.is_some()
-                    && next.attempts.values().any(|a| {
-                        retention::obligation(&next.floor, &a.phase) == Obligation::Compressible
-                    })
+                    && next
+                        .attempts
+                        .values()
+                        .any(|a| retention::obligation(&next.floor, a) == Obligation::Compressible)
             }
         };
         if !changed {
@@ -568,7 +605,7 @@ fn close_source(state: &mut State, ordinal: u64) -> Result<bool, Refusal> {
             .phase
             .source()
             .is_some_and(|source| source.ordinal == ordinal)
-            && retention::obligation(&state.floor, &attempt.phase) == Obligation::Debt
+            && retention::obligation(&state.floor, attempt) == Obligation::Debt
     });
     if live {
         return Err(Refusal::SourceLive);

@@ -16,7 +16,8 @@ use super::{Arc, ChannelId, SharedData};
 use crate::db::turns::TerminalOutcome;
 use crate::services::discord::{
     inflight::{
-        InflightTurnState, PersistedHostLocator, clear_store::NativeProjectionRetirement,
+        InflightTurnState, PersistedHostLocator,
+        clear_store::{NativeProjectionRetirement, native_rollback as projection},
         parse_started_at_unix,
     },
     receipt_settle, turn_view_reconciler,
@@ -29,14 +30,16 @@ use crate::services::tui_o::{
     writer::pieces::{Derived, UnitDeriver},
 };
 use crate::services::turn_orchestrator::native_settlement::{
-    Attempt, AttemptId, ChannelSettlement, ChannelStore, Command, Disposition, EffectCapture,
-    EffectClaim, EffectConfirmation, EffectReason, EffectStep, Outcome, ReceiptKind,
+    Attempt, AttemptId, AttemptPhase, ChannelSettlement, ChannelStore, Command, Disposition,
+    EffectCapture, EffectClaim, EffectConfirmation, EffectReason, EffectStep, Outcome, ReceiptKind,
 };
 
 #[derive(Serialize, Deserialize)]
 struct CapturedProof {
     evidence: Evidence,
     transcript: Option<CompletionPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transcript_version: Option<crate::db::session_transcripts::NativeTranscriptRevision>,
 }
 
 pub fn capture_result(
@@ -154,6 +157,7 @@ fn capture(
     let proof = CapturedProof {
         evidence: evidence.clone(),
         transcript,
+        transcript_version: None,
     };
     let confirmed_at = row
         .and_then(|row| row.terminal_receipt.map(|stamp| stamp.confirmed_at))
@@ -311,6 +315,23 @@ impl<'a> NativeEffectPorts<'a> {
         if root.as_deref() != Some(store.runtime_base()) {
             return Err("native effect runtime root changed".into());
         }
+        if store.is_activated() && store.namespace() != format!("claude/{}", self.shared.token_hash)
+        {
+            return Err("native revert settlement namespace changed".into());
+        }
+        if store.is_activated()
+            && store
+                .settlement()
+                .attempt(id)
+                .is_some_and(|input| matches!(input.phase, AttemptPhase::CleanupDone { .. }))
+        {
+            self.settle_original(store, id, true).await?;
+            store
+                .retire_effect(id)
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+            return Ok(None);
+        }
         let Some(claim) = store
             .claim_effect(id)
             .await
@@ -320,6 +341,25 @@ impl<'a> NativeEffectPorts<'a> {
         };
         let step = claim.step();
         let confirmation = self.run(store, &claim).await?;
+        if store.is_activated() && matches!(step, EffectStep::ObserveAck | EffectStep::ReleaseLease)
+        {
+            self.settle_original(store, id, false).await?;
+        }
+        if store.is_activated()
+            && step == EffectStep::ReleaseLease
+            && let EffectReason::OperatorReleased {
+                hold_bound_notice: Some(id),
+            } = &claim.capture().reason
+        {
+            let (token, id) = (self.shared.token_hash.clone(), *id);
+            tokio::task::spawn_blocking(move || {
+                crate::services::discord::queue_io::retained_notice::confirm_native_hold_bound(
+                    &token, id,
+                )
+            })
+            .await
+            .map_err(|error| error.to_string())??;
+        }
         let wake = (step == EffectStep::QueueEligible).then(|| {
             (
                 claim.channel(),
@@ -331,11 +371,53 @@ impl<'a> NativeEffectPorts<'a> {
             .await
             .map_err(|error| format!("{error:?}"))?;
         if let Some((channel, message)) = wake
+            && !store.is_activated()
             && store.settlement().queue_eligible(id)
         {
             self.wake(channel, message).await;
         }
         Ok(Some(step))
+    }
+
+    async fn settle_original(
+        &self,
+        store: &ChannelStore,
+        id: &AttemptId,
+        acknowledge: bool,
+    ) -> Result<(), String> {
+        let owner = store
+            .settlement()
+            .attempt(id)
+            .and_then(|attempt| attempt.attribution.as_ref())
+            .ok_or("native effect original missing")?;
+        let key = owner.key.clone();
+        let members: Vec<_> = std::iter::once(key.identity.clone())
+            .chain(owner.followers.iter().cloned())
+            .collect();
+        let channel = ChannelId::new(store.settlement().channel());
+        let persistence = crate::services::discord::queue_dispatch::persistence_context(
+            self.shared,
+            &ProviderKind::Claude,
+            channel,
+        );
+        let mailbox = self.shared.mailbox(channel);
+        mailbox
+            .v2_ensure_revert_channel(&persistence, channel)
+            .await?;
+        mailbox
+            .v2_request(move |slot| {
+                let slot = slot.as_mut().ok_or("native original queue not adopted")?;
+                if acknowledge {
+                    slot.ack_native_terminal(&key, &members)
+                } else {
+                    slot.settle_native(
+                        &key,
+                        &members,
+                        chrono::Utc::now().timestamp_millis().max(0) as u64,
+                    )
+                }
+            })
+            .await
     }
 
     async fn wake(&self, channel: u64, message: Option<u64>) {
@@ -370,14 +452,33 @@ impl<'a> NativeEffectPorts<'a> {
             Step::TerminalReceipt | Step::Projection | Step::ReleaseLease => {}
         }
         let row = claim_row(claim)?;
+        if store.is_activated()
+            && !claim.episode().is_some_and(|episode| {
+                row.provider == "claude"
+                    && row.channel_id == claim.channel()
+                    && row.user_msg_id == episode.user_message_id
+                    && row.born_generation == episode.generation
+                    && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
+                    && row.hosted_execution_nonce.as_deref() == Some(claim.execution_nonce())
+            })
+        {
+            return Err("native revert effect projection owner changed".into());
+        }
         match claim.step() {
             Step::TerminalReceipt => {
                 let transcript = if claim.outcome().disposition == Disposition::Executed {
-                    Some(
-                        claim_proof(claim)?
-                            .transcript
-                            .ok_or("uncaptured native completion transcript")?,
-                    )
+                    let proof = claim_proof(claim)?;
+                    let transcript = proof
+                        .transcript
+                        .ok_or("uncaptured native completion transcript")?;
+                    if store.is_activated() && proof.transcript_version.is_none() {
+                        return Err("native transcript revision not captured".into());
+                    }
+                    let session = proof.evidence.ticket.source.map(|source| source.session_id);
+                    if store.is_activated() && session.is_none() {
+                        return Err("native transcript source not captured".into());
+                    }
+                    Some((transcript, proof.transcript_version, session))
                 } else {
                     None
                 };
@@ -395,10 +496,41 @@ impl<'a> NativeEffectPorts<'a> {
                 )
                 .instrument(crate::logging::pg_census::path("native_completion.receipt"))
                 .await?;
-                if let Some(transcript) = transcript {
-                    transcript.persist(self.shared, &row).await?;
+                if let Some((transcript, version, session)) = transcript {
+                    let isolated = transcript
+                        .persist(self.shared, &row, version.as_ref())
+                        .await?;
+                    if store.is_activated() {
+                        let session = session
+                            .as_deref()
+                            .ok_or("native transcript source missing")?;
+                        let clear_protected =
+                            store.settlement().clear_fence().is_some_and(|clear| {
+                                clear
+                                    .fence()
+                                    .episode
+                                    .as_ref()
+                                    .is_some_and(|episode| &episode.attempt == claim.attempt())
+                            });
+                        CompletionPayload::restore_metadata(
+                            self.shared,
+                            &row,
+                            session,
+                            isolated,
+                            clear_protected,
+                        )
+                        .await?;
+                    }
                 }
                 Ok(Confirm::Done)
+            }
+            Step::Projection if store.is_activated() => {
+                let effect = projection_effect(claim, &row)?;
+                let base = store.runtime_base().to_path_buf();
+                store
+                    .effect_io(move || projection::stage(&base, &row, effect))
+                    .await
+                    .map_err(|error| error.to_string())?
             }
             Step::Projection => {
                 let provider = row
@@ -424,7 +556,49 @@ impl<'a> NativeEffectPorts<'a> {
                     }
                 }
             }
-            Step::ReleaseLease => self.release(claim, &row).await,
+            Step::ReleaseLease => {
+                if store.is_activated() {
+                    let effect = projection_effect(claim, &row)?;
+                    let base = store.runtime_base().to_path_buf();
+                    let projected = row.clone();
+                    store
+                        .effect_io(move || projection::discard(&base, &projected, effect))
+                        .await
+                        .map_err(|error| error.to_string())??;
+                }
+                let released = self.release(claim, &row).await?;
+                if store.is_activated()
+                    && claim.outcome().disposition == Disposition::OperatorReleased
+                {
+                    let pool = self
+                        .shared
+                        .pg_pool
+                        .as_ref()
+                        .ok_or("native revert operator release PG unavailable")?;
+                    let session =
+                        row.session_key
+                            .as_deref()
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                row.tmux_session_name.as_deref().map(|session| {
+                            crate::services::discord::adk_session::build_namespaced_session_key(
+                                &self.shared.token_hash, &ProviderKind::Claude, session,
+                            )
+                        })
+                            })
+                            .ok_or("native revert operator release session unavailable")?;
+                    let episode = claim.episode().ok_or("native release without a primary")?;
+                    crate::db::dispatched_sessions::idle_released_turn_pg(
+                        pool,
+                        &session,
+                        "claude",
+                        &episode.turn_nonce,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                }
+                Ok(released)
+            }
             _ => Err("unsupported native effect".into()),
         }
     }
@@ -567,6 +741,17 @@ impl<'a> NativeEffectPorts<'a> {
         }
         Ok(LeaseReleased)
     }
+}
+
+fn projection_effect(claim: &EffectClaim, row: &InflightTurnState) -> Result<blake3::Hash, String> {
+    let scope = serde_json::to_vec(&(
+        claim.attempt(),
+        claim.execution_nonce(),
+        &row.updated_at,
+        row.save_generation,
+    ))
+    .map_err(|error| error.to_string())?;
+    Ok(blake3::hash(&scope))
 }
 
 fn claim_proof(claim: &EffectClaim) -> Result<CapturedProof, String> {
