@@ -16,15 +16,6 @@ thread_local! {
     static WITHHOLD: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
-#[cfg(unix)]
-pub(super) fn on_archive(channel: u64, hook: impl FnOnce() + 'static) {
-    HOOKS.with(|hooks| {
-        hooks
-            .borrow_mut()
-            .insert(("archive", channel), Box::new(hook))
-    });
-}
-
 /// Whether this pass's finalize for `channel` is withheld once, as a finalizer that never ran.
 pub(super) fn withhold_finalize(channel: u64) -> bool {
     WITHHOLD.with(|withhold| {
