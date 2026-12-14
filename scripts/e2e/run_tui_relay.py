@@ -3964,7 +3964,7 @@ def run_one_cell(
             _ack_send(sent, response)
             if reaction_watch is not None:
                 reaction_watch.on_send(record, read_after=after_id)
-            if scenario_id == "E-50" and last_sent_prompt.startswith("!clear "):
+            if scenario_id == "E-50" and last_sent_prompt.strip() == "!clear":
                 clear_after = str(response.get("message_id") or response.get("id") or "")
             if scenario.get("durable_delivery_probe"):
                 record["durable_record_probe"]["inbound_prompt_id"] = str(

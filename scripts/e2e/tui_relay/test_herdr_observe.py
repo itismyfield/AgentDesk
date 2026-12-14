@@ -595,7 +595,7 @@ class HerdrTextClear(unittest.TestCase):
         # The send response shape of POST /api/discord/send; the !clear message id bounds its replies.
         self.client.send.return_value = sent if sent is not None else {"ok": True, "message_id": "160" if before else "101"}
         steps = [*({"wait_for_raw_discord_text": "READY", "timeout_s": 5} for _ in before),
-                 {"send_discord_prompt": "!clear [E2E:CLEAR]"}, {"wait_for_raw_discord_text": CLEARED, "timeout_s": 20},
+                 {"send_discord_prompt": "!clear"}, {"wait_for_raw_discord_text": CLEARED, "timeout_s": 20},
                  {"send_discord_prompt": "Reply with [E2E:AFTER]"}, {"wait_for_discord_text": "[E2E:AFTER]"}]
         self.client.fetch_messages.side_effect = [*before, *fetches] + [list(fetches[-1])] * 20 if fetches else [*before] + [[]] * 20
         scenario = dict(id="E-50", agent_mode="real_live", coverage_class="live", steps=steps, assertions=[])
@@ -608,7 +608,7 @@ class HerdrTextClear(unittest.TestCase):
                 self.client.reset_mock()
                 self.sleep.reset_mock()
                 self.client.send_control.return_value = {"id": "100"}
-                result = self.run_clear([bot(101, "!clear [E2E:CLEAR]"), bot(102, refusal)])
+                result = self.run_clear([bot(101, "!clear"), bot(102, refusal)])
                 self.assertEqual(result["status"], "fail", result)
                 self.assertIn(f"text !clear refused by the server: {refusal}", result["reason"])
                 self.assertEqual(self.client.send.call_count, 1)
@@ -616,7 +616,7 @@ class HerdrTextClear(unittest.TestCase):
                 self.sleep.assert_not_called()
 
     def test_completion_reply_continues_to_the_next_turn(self):
-        result = self.run_clear([bot(101, "!clear [E2E:CLEAR]"), bot(102, CLEARED)])
+        result = self.run_clear([bot(101, "!clear"), bot(102, CLEARED)])
         self.assertEqual(result["status"], "pass", result)
         self.assertEqual(self.client.send.call_args.args[1], "Reply with [E2E:AFTER]")
 
