@@ -185,11 +185,11 @@ The kept check runs before the owed-origin failed receipt at both removal bounda
 
 | Transition | Code |
 |---|---|
-| `Find` | `src/services/discord/inflight/removal/boot_reaper.rs:90` → `boot_reaper/recorded_recovery.rs:102` `discover_before_reap`; failure published as held `:124`; header `:212` → `src/services/agy_acp/relay/journal.rs:309` `Prefix::header`; host read `recorded_recovery.rs:240` `InteractiveSessionHost::recover`; kept `:221`, held `:227` |
-| `Reap` (loader verdict) | `src/services/discord/inflight/removal.rs:637` → `recorded_recovery.rs:77` `mark_owed`: kept check before `keep_owed_row_marked` |
-| `Reap` (boot reaper) | `boot_reaper.rs:279`/`:283` under the row lock, before unlink `:313` |
+| `Find` | `src/services/discord/inflight/removal/boot_reaper.rs:90` → `src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs:58` → `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:107` `discover_before_reap`; a failed scan publishes a held verdict. The owner's `classify` validates `Prefix::header` (`src/services/agy_acp/relay/journal.rs:309`) and calls `InteractiveSessionHost::recover` before preserving a matching execution; unreadable evidence is held. |
+| `Reap` (loader verdict) | `src/services/discord/inflight/removal.rs:632` → `src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs:33` `mark_owed`: kept check before `keep_owed_row_marked` |
+| `Reap` (boot reaper) | `src/services/discord/inflight/removal/boot_reaper.rs:278` checks `recorded_recovery::verdict` under the row lock, before unlink at `:313` |
 | `Reap` (generation invalidation) | `removal.rs:351` `recorded_recovery::keeps` under the row lock, before the failed receipt `:352` and unlink `:363` |
-| `Restore` | `src/services/discord/receipt_settle.rs:362` → `recorded_recovery.rs:89` `without_recorded` |
+| `Restore` | `src/services/discord/receipt_settle.rs:361` → `src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs:45` `without_recorded` |
 | `Boot` | `src/services/discord/runtime_bootstrap/native_input.rs:51,75` → `reap_inflight_rows_at_boot_blocking` |
 | `Crash` | Process exit (no code) |
 
