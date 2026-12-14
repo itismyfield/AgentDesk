@@ -53,7 +53,8 @@ impl Fixture {
             offset: 0,
             binding_watermark: None,
         };
-        let key = json!({"identity":{"primary":8000000000000814811_u64,"sources":[{"message_id":8000000000000814811_u64,"queued_generation":1}]},
+        let message_id = 8000000000000814811_u64 + u64::from(primary);
+        let key = json!({"identity":{"primary":message_id,"sources":[{"message_id":message_id,"queued_generation":1}]},
             "attempt":{"nonce":nonce,"provider":"claude","target":source.target,
                 "source":{"kind":"existing","session_id":"parent","transcript":source.transcript,"file":source.file,"offset":0}}});
         self.history
@@ -90,18 +91,21 @@ impl Fixture {
             writeln!(file, "{row}").unwrap();
         }
     }
+    fn reopen(&self) -> Projection {
+        let bytes = std::fs::read(&self.binding.source.path).unwrap();
+        let hash = hex::encode(sha2::Sha256::digest(&bytes));
+        let (_, projection) =
+            Projection::reopen(self.binding.clone(), bytes.len() as u64, &hash).unwrap();
+        projection.unwrap()
+    }
     fn read(&self) -> Vec<Evidence> {
         let mut facts = InputFacts::open(self.binding.clone()).unwrap();
         facts.observe_native().unwrap();
         facts.poll(u64::MAX).unwrap();
         let registrations = self.history.native_evidence_registrations().unwrap();
         let expected = facts.native_evidence(&registrations).unwrap();
-        let bytes = std::fs::read(&self.binding.source.path).unwrap();
-        let hash = hex::encode(sha2::Sha256::digest(&bytes));
-        let (_, projection) =
-            Projection::reopen(self.binding.clone(), bytes.len() as u64, &hash).unwrap();
         assert_eq!(
-            projection.unwrap().evidence(&registrations).unwrap(),
+            self.reopen().evidence(&registrations).unwrap(),
             expected,
             "independent B1 batch oracle"
         );
@@ -171,14 +175,7 @@ impl Fixture {
             facts.observation_progress().0,
         )
         .unwrap();
-        let bytes = std::fs::read(&self.binding.source.path).unwrap();
-        let (_, projection) = Projection::reopen(
-            self.binding.clone(),
-            bytes.len() as u64,
-            &hex::encode(sha2::Sha256::digest(&bytes)),
-        )
-        .unwrap();
-        let actual = projection.unwrap().analyze(&registrations).unwrap();
+        let actual = self.reopen().analyze(&registrations).unwrap();
         assert_eq!(actual, expected, "B1 batch and compact barrier must agree");
         actual
     }
@@ -217,4 +214,143 @@ fn native_8487_an_enqueue_without_content_keeps_its_fifo_slot_for_a_later_absorp
     let found = proof.iter().find(|p| p.ticket == ticket).unwrap();
     assert_eq!(found.disposition, Disposition::Executed);
     assert_eq!(found.run.as_ref().unwrap().native_id.as_deref(), Some("u2"));
+}
+
+#[test]
+fn native_9054_fifo_terminal_boundary() {
+    const NS: &str = "native-b1";
+    let dequeue = || queue("dequeue", "");
+    let enqueue = || queue("enqueue", "second");
+    let prompt = || user("b", "second");
+    let empty = json!({"type":"queue-operation","operation":"enqueue"});
+    for (case, first, rows, expected) in [
+        (
+            "anonymous",
+            "first",
+            vec![dequeue(), prompt(), close()],
+            Some(("user", "b")),
+        ),
+        (
+            "joined command",
+            "first",
+            vec![
+                dequeue(),
+                user("other", "external"),
+                command("b", "second"),
+                close(),
+            ],
+            Some(("command", "other")),
+        ),
+        (
+            "empty head",
+            "first",
+            vec![empty.clone(), enqueue(), dequeue(), prompt(), close()],
+            None,
+        ),
+        (
+            "unconfirmed head",
+            "first",
+            vec![
+                queue("enqueue", "first"),
+                enqueue(),
+                dequeue(),
+                prompt(),
+                close(),
+            ],
+            None,
+        ),
+        (
+            "second dequeue",
+            "first",
+            vec![empty, enqueue(), dequeue(), dequeue(), prompt(), close()],
+            Some(("user", "b")),
+        ),
+        (
+            "unresolved twin",
+            "second",
+            vec![enqueue(), dequeue(), prompt(), close()],
+            None,
+        ),
+        (
+            "unrelated opener",
+            "first",
+            vec![enqueue(), dequeue(), user("other", "external"), close()],
+            None,
+        ),
+    ] {
+        let f = Fixture::new();
+        let primary = f.register_as("primary", first, true);
+        let observe = f.register("observe", "second");
+        f.history.note_native_any_key(NS, &observe).unwrap();
+        let before = f.history.native_settlement(NS, &primary).unwrap();
+        f.append(&rows);
+        let projection = f.reopen();
+        let registrations = f.history.native_classification_registrations().unwrap();
+        let analysis = projection
+            .analyze_for_settlement(&registrations, None)
+            .unwrap();
+        assert!(analysis.evidence.is_empty(), "{case}: {analysis:?}");
+        let candidates = projection.receipts(&registrations);
+        let Some((kind, opener)) = expected else {
+            assert!(candidates.is_empty(), "{case}: {candidates:?}");
+            continue;
+        };
+        let [candidate] = candidates.as_slice() else {
+            panic!("{case}: {candidates:?}")
+        };
+        assert_eq!(candidate.identity(), (NS, &observe));
+        let (actual, row, range, hash) = candidate.record();
+        assert_eq!((actual, row), (kind, "b"));
+        let stamp = registrations_fingerprint(&registrations).unwrap();
+        f.history
+            .try_native_receipt(
+                NS,
+                &observe,
+                (kind, row, range, projection.through(), hash),
+                &stamp,
+            )
+            .unwrap();
+
+        let history = Registry::at(f.root.path().join("frames.json"));
+        let registrations = history.native_classification_registrations().unwrap();
+        let projection = f.reopen();
+        assert!(projection.receipts(&registrations).is_empty());
+        let analysis = projection
+            .analyze_for_settlement(&registrations, None)
+            .unwrap();
+        let [e] = analysis.evidence.as_slice() else {
+            panic!("{case}: {analysis:?}")
+        };
+        assert_eq!(
+            (&e.ticket, &e.disposition),
+            (&observe, &Disposition::Executed)
+        );
+        assert_eq!(e.run.as_ref().unwrap().native_id.as_deref(), Some(opener));
+        assert_eq!(
+            (e.membership_row.as_deref(), e.membership_range),
+            (Some(row), Some(range))
+        );
+        let outcome = serde_json::from_value(
+            json!({"disposition":e.disposition,"range":e.range,"native_proof":e}),
+        )
+        .unwrap();
+        let stamp = registrations_fingerprint(&registrations).unwrap();
+        assert!(
+            history
+                .record_native_outcome_at_stamp(NS, &e.ticket, &outcome, &stamp)
+                .unwrap()
+        );
+        assert!(history.ack_native_cleanup(NS, &e.ticket, &outcome).unwrap());
+        let reopened = Registry::at(f.root.path().join("frames.json"));
+        assert!(!reopened.ack_native_cleanup(NS, &observe, &outcome).unwrap());
+        assert_eq!(reopened.native_settlement(NS, &primary).unwrap(), before);
+        let current = reopened.native_classification_registrations().unwrap();
+        assert!(
+            f.reopen()
+                .analyze_for_settlement(&current, None)
+                .unwrap()
+                .evidence
+                .is_empty()
+        );
+    }
 }
