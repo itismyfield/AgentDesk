@@ -27,8 +27,11 @@ pub(super) fn spawn_claude_idle_transcript_relay(shared: Arc<SharedData>) {
                             candidates = super::source_tick::claude_source_phase(&shared).await;
                         }
                         ClaudeIdleTickPhase::InputAndRecovery => {
-                            relay_claude_inputs_and_recovery(&shared, std::mem::take(&mut candidates))
-                                .await;
+                            relay_claude_inputs_and_recovery(
+                                &shared,
+                                std::mem::take(&mut candidates),
+                            )
+                            .await;
                         }
                     }
                 }

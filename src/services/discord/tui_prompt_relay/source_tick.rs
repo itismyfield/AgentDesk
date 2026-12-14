@@ -51,9 +51,7 @@ pub(super) async fn claude_rehydrate_source_phase(
     }
 }
 
-pub(super) async fn claude_source_phase(
-    shared: &Arc<SharedData>,
-) -> Vec<ClaudeIdleSource> {
+pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) -> Vec<ClaudeIdleSource> {
     let mut candidates = Vec::new();
     for (tmux_session_name, binding) in
         super::background_child_completion::claude_bindings_after_child_completions(shared).await
@@ -83,36 +81,37 @@ pub(super) async fn claude_source_phase(
         let transcript_turns =
             crate::services::tui_o::turn_mode::transcript_turns(channel_id.get());
         // Source publication keeps the existing EOF or bounded last-prompt boundary.
-        let transcript_path = super::claude_source::resolved_claude_idle_relay_transcript_with_scan_offset(
-            shared,
-            &tmux_session_name,
-            channel_id,
-            &binding,
-            |path| {
-                let eof = claude_tui_rehydrate_start_offset(path);
-                if transcript_turns {
-                    return Some(eof);
-                }
-                match scan_claude_idle_transcript_for_last_prompt(
-                    path,
-                    eof.saturating_sub(CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES),
-                ) {
-                    Ok(ClaudeIdleTranscriptScan::Prompt {
-                        prompt_start_offset,
-                        ..
-                    }) => Some(prompt_start_offset),
-                    Ok(
-                        ClaudeIdleTranscriptScan::NoPrompt { offset }
-                        | ClaudeIdleTranscriptScan::CompactionReanchor { offset },
-                    ) => Some(offset),
-                    Err(error) => {
-                        tracing::debug!(%error, transcript_path = %path.display(),
-                            "deferred Claude source registration until its initial prompt scan succeeds");
-                        None
+        let transcript_path =
+            super::claude_source::resolved_claude_idle_relay_transcript_with_scan_offset(
+                shared,
+                &tmux_session_name,
+                channel_id,
+                &binding,
+                |path| {
+                    let eof = claude_tui_rehydrate_start_offset(path);
+                    if transcript_turns {
+                        return Some(eof);
                     }
-                }
-            },
-        );
+                    match scan_claude_idle_transcript_for_last_prompt(
+                        path,
+                        eof.saturating_sub(CLAUDE_IDLE_FRESH_TRANSCRIPT_LOOKBACK_BYTES),
+                    ) {
+                        Ok(ClaudeIdleTranscriptScan::Prompt {
+                            prompt_start_offset,
+                            ..
+                        }) => Some(prompt_start_offset),
+                        Ok(
+                            ClaudeIdleTranscriptScan::NoPrompt { offset }
+                            | ClaudeIdleTranscriptScan::CompactionReanchor { offset },
+                        ) => Some(offset),
+                        Err(error) => {
+                            tracing::debug!(%error, transcript_path = %path.display(),
+                            "deferred Claude source registration until its initial prompt scan succeeds");
+                            None
+                        }
+                    }
+                },
+            );
         if let Some(path) = transcript_path.as_deref() {
             super::super::subagent_card::observe(shared, channel_id, path);
         }
@@ -234,7 +233,9 @@ pub(super) async fn codex_source_phase(
             channel_id,
             binding,
             rollout_path,
-            scan_legacy_inputs: !crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()),
+            scan_legacy_inputs: !crate::services::tui_o::turn_mode::transcript_turns(
+                channel_id.get(),
+            ),
         });
     }
     candidates

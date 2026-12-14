@@ -137,11 +137,6 @@ pub(super) fn signal_bridge_entry_abort_completion(
 /// keeps the readout able to say WHICH fence carried the durable bytes in.
 /// #5938 r3 P0-2: record the BIRTH of the bridge-local body.
 ///
-/// Nothing downstream can report these seeds: [`adopt_full_response_from_inflight_row`]
-/// skips `local == durable`, which means the first reconcile after such a seed
-/// is structurally guaranteed to be silent, and the watcher bytes already in the
-/// row would never appear in the readout at all.
-///
 /// Called from `turn_bridge/mod.rs` as a ONE-LINE replacement for the former
 /// `bridge.full_response.clone()`, because that file sits at its 968-line
 /// `scripts/hotfile_ratchet.toml` ceiling and this PR does not raise caps.

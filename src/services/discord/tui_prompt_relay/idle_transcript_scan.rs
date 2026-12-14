@@ -267,13 +267,6 @@ pub(super) fn scan_claude_idle_transcript_for_last_prompt(
                 // newest COMPLETE prompt found so far; otherwise leave the cursor
                 // at the partial line so the next tick re-reads it once complete.
                 //
-                // #2843 (codex round-3/round-4): deferring here — returning the
-                // scan start so a later tick re-picks the newest prompt once the
-                // partial completes — is NOT viable: `resolved_claude_idle_relay_transcript_with_scan_offset`
-                // re-registers the binding to the fresh path with `last_offset`
-                // pinned at EOF BEFORE this scan runs, so the next tick has
-                // `path_changed == false` and the first-prompt scanner starts at
-                // that pinned EOF, dropping the deferred (current) turn entirely.
                 // Returning the last complete prompt instead never drops the
                 // current turn: the relayed prompt advances the cursor to its
                 // own line end, and any prompt written after it (e.g. one that
@@ -604,6 +597,4 @@ mod tests {
             crate::services::tui_prompt_dedupe::PromptObservation::SuppressedReplayedEntry
         );
     }
-
-
 }

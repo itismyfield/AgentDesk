@@ -95,11 +95,9 @@ use self::relay_ownership::resolved_codex_idle_relay_binding;
 use self::relay_ownership::{
     RelayEmissionKind, TuiDirectObservedLeaseEarlyReturnGuard, claim_should_adopt_relay_owner,
     clear_external_input_bridge_lease_if_current, clear_observed_external_turn_lease_if_current,
-    external_input_relay_binding,
-    external_input_relay_output_path, external_input_relay_start_offset,
-    parse_external_input_relay_owner,
-    record_observed_external_turn_lease,
-    session_bound_discord_delivery_enabled,
+    external_input_relay_binding, external_input_relay_output_path,
+    external_input_relay_start_offset, parse_external_input_relay_owner,
+    record_observed_external_turn_lease, session_bound_discord_delivery_enabled,
 };
 
 mod synthetic_orphan_reclaim; // #3982 orphan-at-birth reclaim trigger (see module doc)
@@ -542,9 +540,7 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
         );
     }
     observed_lease_early_return_guard.disarm();
-    if !deferred_synthetic_start
-        && let Some(provider) = ProviderKind::from_str(&prompt.provider)
-    {
+    if !deferred_synthetic_start && let Some(provider) = ProviderKind::from_str(&prompt.provider) {
         clear_external_input_bridge_lease_if_current(
             &provider,
             &prompt.tmux_session_name,

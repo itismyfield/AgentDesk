@@ -1,6 +1,3 @@
-//! Legacy's Claude relay state in this process as the O writer's adoption reads it: cursors, the
-//! delivered frontier. Nothing here decides or writes.
-
 use crate::services::session_host::{TmuxSourceAuthority, try_with_tmux_source_authority};
 use std::sync::Arc;
 

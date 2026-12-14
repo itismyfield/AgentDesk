@@ -14,14 +14,11 @@ pub(in crate::services::discord) use claim::build_tui_direct_synthetic_inflight_
 pub(super) use claim::claim_tui_direct_synthetic_turn;
 pub(super) use claim::claim_tui_direct_synthetic_turn_inner;
 pub(in crate::services::discord) use ownership::synthetic_start_offset_carry_forward;
+#[cfg(unix)]
+pub(super) use ownership::wait_for_tui_direct_synthetic_non_bridge_claim;
 pub(super) use ownership::{
     TuiDirectSyntheticTurnClaim, tui_direct_synthetic_inflight_active_for_prompt,
-    tui_direct_synthetic_relay_owner,
-    tui_direct_watcher_can_own_output,
-};
-#[cfg(unix)]
-pub(super) use ownership::{
-    wait_for_tui_direct_synthetic_non_bridge_claim,
+    tui_direct_synthetic_relay_owner, tui_direct_watcher_can_own_output,
 };
 use stale_reclaim::release_reclaimable_stale_synthetic_mailbox_owner_if_current;
 pub(super) use stale_reclaim::release_stale_ownerless_tui_direct_mailbox_if_current;

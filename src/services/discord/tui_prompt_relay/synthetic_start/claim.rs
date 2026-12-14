@@ -213,7 +213,10 @@ pub(in crate::services::discord::tui_prompt_relay) fn tui_direct_watcher_covers_
 
 impl TuiDirectSyntheticTurnClaim {
     pub(super) fn new(relay_owner: ExternalInputRelayOwner, claimed: bool) -> Self {
-        Self { relay_owner, claimed }
+        Self {
+            relay_owner,
+            claimed,
+        }
     }
 }
 

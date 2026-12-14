@@ -83,7 +83,6 @@ fn user_line_for(text: &str) -> String {
         "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}))
 }
 
-/// A turn's opening records through its prompt: `task_started`, `turn_context`, the prompt.
 pub(super) fn opening(turn: &str, text: &str) -> String {
     rollout_line(serde_json::json!({"type": "event_msg", "payload": {
         "type": "task_started", "turn_id": turn}}))
@@ -91,7 +90,6 @@ pub(super) fn opening(turn: &str, text: &str) -> String {
         + &user_line_for(text)
 }
 
-/// A turn's answer and its `task_complete`.
 pub(super) fn answer_for(turn: &str, text: &str) -> String {
     rollout_line(serde_json::json!({"type": "response_item", "payload": {
         "type": "message", "id": format!("msg_{turn}"), "role": "assistant",
@@ -379,28 +377,51 @@ async fn check_claims_unchanged(root: PathBuf) {
     let (first, next, later) = (turn(1), turn(2), turn(3));
     let earlier_turn = opening(&first, PROMPT) + &answer_for(&first, "previous answer");
     let repeat = CodexChannel::with_history(
-        &shared, &root, 5_704_600, "AgentDesk-codex-5704-repeat", &earlier_turn,
+        &shared,
+        &root,
+        5_704_600,
+        "AgentDesk-codex-5704-repeat",
+        &earlier_turn,
     );
     let (requests, http, _server) = recording_discord(repeat.channel.get()).await;
     let _rest = crate::services::discord::shared_state::test_rest::install(http);
     append(&repeat.rollout, &opening(&next, PROMPT));
     let cursor = std::fs::metadata(&repeat.rollout).unwrap().len();
-    append(&repeat.rollout, &(answer_for(&next, RESPONSE) + &opening(&later, PROMPT)));
+    append(
+        &repeat.rollout,
+        &(answer_for(&next, RESPONSE) + &opening(&later, PROMPT)),
+    );
     let mut lease = repeat.lease(&shared);
     lease.relay_owner = ExternalInputRelayOwner::BridgeAdapter;
     let lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-        "codex", &repeat.tmux, lease,
+        "codex",
+        &repeat.tmux,
+        lease,
     );
-    assert!(synthetic_start::claim_tui_direct_synthetic_turn_inner::<false>(
-        &shared, &ProviderKind::Codex, repeat.channel, &repeat.tmux,
-        (PROMPT, MessageId::new(5_704_601)), &lease, (None, Some(&next)),
-    ).await.0.claimed);
+    assert!(
+        synthetic_start::claim_tui_direct_synthetic_turn_inner::<false>(
+            &shared,
+            &ProviderKind::Codex,
+            repeat.channel,
+            &repeat.tmux,
+            (PROMPT, MessageId::new(5_704_601)),
+            &lease,
+            (None, Some(&next)),
+        )
+        .await
+        .0
+        .claimed
+    );
     let row_before = repeat.row().expect("claim");
     assert_eq!(row_before.turn_start_offset, Some(cursor));
     assert_eq!(row_before.native_turn_id.as_deref(), Some(next.as_str()));
-    let live_lease = || crate::services::tui_prompt_dedupe::external_input_relay_lease(
-        "codex", &repeat.tmux, repeat.channel.get(),
-    );
+    let live_lease = || {
+        crate::services::tui_prompt_dedupe::external_input_relay_lease(
+            "codex",
+            &repeat.tmux,
+            repeat.channel.get(),
+        )
+    };
     let lease_before = live_lease();
     let mut rebind_row = build_tui_direct_synthetic_inflight_state(
         ProviderKind::Codex,

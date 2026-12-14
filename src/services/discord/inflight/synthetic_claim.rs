@@ -90,8 +90,6 @@ impl TuiDirectExternalInputLeaseGuard {
 
 impl Drop for TuiDirectExternalInputLeaseGuard {
     fn drop(&mut self) {
-        // Match the exact lease so a slow timeout cannot clear a newer direct-input turn
-        // that reused the same provider/session/channel.
         self.clear_if_current();
     }
 }

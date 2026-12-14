@@ -65,10 +65,16 @@ fn deferred_claim_adopts_watcher_owner_exactly_one_relayer_no_gap() {
     );
 
     assert!(!clear_external_input_bridge_lease_if_current(
-        &ProviderKind::Claude, tmux, ChannelId::new(channel_id), &lease,
+        &ProviderKind::Claude,
+        tmux,
+        ChannelId::new(channel_id),
+        &lease,
     ));
     assert!(!clear_external_input_bridge_lease_if_current(
-        &ProviderKind::Claude, tmux, ChannelId::new(channel_id), &stored,
+        &ProviderKind::Claude,
+        tmux,
+        ChannelId::new(channel_id),
+        &stored,
     ));
     assert_eq!(
         crate::services::tui_prompt_dedupe::external_input_relay_lease(provider, tmux, channel_id),
@@ -894,11 +900,16 @@ fn contending_turn_identities_keep_exactly_one_relay_owner() {
     );
     assert_eq!(live.relay_owner, resolved);
     assert!(!clear_external_input_bridge_lease_if_current(
-        &ProviderKind::Claude, tmux, channel, &synthetic_lease,
+        &ProviderKind::Claude,
+        tmux,
+        channel,
+        &synthetic_lease,
     ));
     assert_eq!(
         crate::services::tui_prompt_dedupe::external_input_relay_lease(
-            ProviderKind::Claude.as_str(), tmux, channel.get(),
+            ProviderKind::Claude.as_str(),
+            tmux,
+            channel.get(),
         ),
         Some(live),
     );
