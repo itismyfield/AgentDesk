@@ -11,7 +11,7 @@ use crate::services::tui_o::store::ledger::Unsent;
 use crate::services::tui_o::store::{ChannelStore, OStore, StoreConfig, StoreError, transient_io};
 
 pub(super) enum Recovered {
-    Store(ChannelStore),
+    Store(Box<ChannelStore>),
     /// Neither the era nor an `init` names the channel: only a first activation may create it.
     Fresh(OStore),
 }
@@ -76,7 +76,7 @@ pub(super) fn recover(
             format!("store names channel {stored}"),
             None,
         )),
-        _ => Ok(Recovered::Store(opened)),
+        _ => Ok(Recovered::Store(Box::new(opened))),
     }
 }
 

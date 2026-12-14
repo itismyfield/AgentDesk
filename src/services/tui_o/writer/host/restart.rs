@@ -142,7 +142,7 @@ impl<I: HostIo> Hosted<'_, I> {
 
     fn replay(&self, cause: &StopCause) -> Option<ChannelStore> {
         match recover(self.runtime_root, self.channel, cause.unsent.as_ref()) {
-            Ok(Recovered::Store(store)) => self.safe_replay(store),
+            Ok(Recovered::Store(store)) => self.safe_replay(*store),
             Ok(Recovered::Fresh(_)) => {
                 hold(&self.alarms, self.channel, "init missing on resume");
                 None
@@ -188,7 +188,7 @@ impl<I: HostIo> Hosted<'_, I> {
             let recovered = recover(self.runtime_root, self.channel, cause.unsent.as_ref());
             phase.finish(if recovered.is_ok() { "ok" } else { "held" });
             match recovered {
-                Ok(Recovered::Store(store)) => return self.safe_replay(store),
+                Ok(Recovered::Store(store)) => return self.safe_replay(*store),
                 Err(error) if error.transient => {
                     tracing::warn!(
                         channel = self.channel,

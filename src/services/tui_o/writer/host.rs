@@ -650,7 +650,7 @@ async fn host_channel<I: HostIo>(
                 "Legacy took the channel before its store was seen",
             );
         }
-        Ok(Recovered::Store(store)) => store,
+        Ok(Recovered::Store(store)) => *store,
         Ok(Recovered::Fresh(fresh)) => {
             let phase = boot.phase("activate");
             let ids = (channel, provider);

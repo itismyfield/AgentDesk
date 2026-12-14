@@ -50,7 +50,7 @@ impl Backoff {
     }
 }
 
-pub(super) async fn with_proof_budget<T>(
+pub async fn with_proof_budget<T>(
     proof: impl Future<Output = T>,
     alarm: impl FnOnce(Alarm),
 ) -> Option<T> {

@@ -139,7 +139,10 @@ pub(super) async fn start<I: HostIo>(
         Ok(Recovered::Store(store)) => {
             io.adopted(channel, provider);
             let bindings = log;
-            Some(Started { store, bindings })
+            Some(Started {
+                store: *store,
+                bindings,
+            })
         }
         Ok(Recovered::Fresh(_)) => {
             claim.record_startup_failure("init missing after activation");
