@@ -5,7 +5,7 @@ use crate::services::tui_input::human_frame::history::v2::{
     Registry,
     native::{Disposition, Outcome, Ticket, control::Intent},
 };
-use crate::services::turn_orchestrator::policy_close::ControlCustody;
+use crate::services::turn_orchestrator::policy_close::{ClearRowPin, ControlCustody};
 
 struct Custody {
     input: String,
@@ -42,17 +42,73 @@ impl ControlCustody for Custody {
         self.admit_release(operator, None)
     }
 
+    fn admit_clear(&self) -> Result<Option<ClearRowPin>, String> {
+        let intent = self
+            .history
+            .try_native_clear(&self.namespace, &self.ticket, self.row()?)?;
+        if !intent.validates_clear(&self.namespace, &intent.ticket) {
+            return Ok(None);
+        }
+        let row = intent.row.clone().ok_or("native clear row missing")?;
+        let row = serde_json::from_value(row).map_err(|error| error.to_string())?;
+        let owner = intent
+            .ticket
+            .owning_episode
+            .as_ref()
+            .ok_or("native clear owner missing")?;
+        let source = intent
+            .ticket
+            .source
+            .as_ref()
+            .ok_or("native clear source missing")?;
+        Ok(Some(ClearRowPin {
+            message: owner.user_message_id,
+            generation: owner.generation,
+            turn_nonce: owner.turn_nonce.clone(),
+            execution_nonce: source.target["execution_nonce"]
+                .as_str()
+                .ok_or("native clear execution missing")?
+                .into(),
+            receipt_signature: clear_receipt_signature(&row)?,
+        }))
+    }
+
     fn admit_hold_bound(&self, notice_id: uuid::Uuid) -> Result<(), String> {
         self.admit_release(true, Some(notice_id))
     }
 }
 
+pub fn clear_receipt_signature(
+    row: &crate::services::discord::inflight::InflightTurnState,
+) -> Result<String, String> {
+    let bytes = serde_json::to_vec(&(
+        &row.started_at,
+        row.turn_start_offset,
+        &row.session_id,
+        &row.output_path,
+        row.logical_channel_id,
+        &row.session_key,
+        &row.input_origin_ids,
+        &row.source_message_ids,
+        &row.terminal_receipt,
+        row.silent_turn,
+    ))
+    .map_err(|error| error.to_string())?;
+    Ok(blake3::hash(&bytes).to_hex().to_string())
+}
+
 impl Custody {
-    fn admit_release(&self, operator: bool, notice_id: Option<uuid::Uuid>) -> Result<(), String> {
-        let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
+    fn row(&self) -> Result<Option<serde_json::Value>, String> {
+        crate::services::discord::inflight::load_inflight_state_read_only_result(
             &ProviderKind::Claude,
             self.key.channel_id.get(),
-        )?;
+        )?
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| error.to_string())
+    }
+
+    fn admit_release(&self, operator: bool, notice_id: Option<uuid::Uuid>) -> Result<(), String> {
         self.history.try_native_control_with_notice(
             &self.namespace,
             &self.ticket,
@@ -61,9 +117,7 @@ impl Custody {
             } else {
                 Disposition::Cancelled
             },
-            row.map(serde_json::to_value)
-                .transpose()
-                .map_err(|e| e.to_string())?,
+            self.row()?,
             notice_id,
         )
     }
@@ -175,13 +229,19 @@ impl NativePrepared {
             return Ok(None);
         };
         let ticket = settlement.ticket;
-        let outcome = settlement
-            .outcome
-            .as_ref()
-            .ok_or("native control outcome absent")?;
         if intent.namespace != self.namespace || intent.ticket != ticket {
             return Err("native control settlement identity changed".into());
         }
+        let outcome = match settlement.outcome {
+            Some(outcome) => outcome,
+            None => {
+                let Some(outcome) = resolve_pending_clear(history, &intent).await? else {
+                    return Ok(None);
+                };
+                outcome
+            }
+        };
+        let outcome = &outcome;
         if !outcome.extra.contains_key("native_proof")
             && !intent.validates(&self.namespace, &ticket, outcome)
         {
@@ -194,6 +254,24 @@ impl NativePrepared {
             intent.row.clone(),
             intent.hold_bound_notice,
         )?;
+        let committed = if outcome.disposition == Disposition::Executed || intent.clear.is_some() {
+            let record = history.try_native_boot_record(&self.namespace, &ticket)?;
+            let Some(committed) =
+                super::native_supply::native_completion::settle_controlled_outcome(
+                    shared,
+                    &record,
+                    &intent,
+                    self.key,
+                    self.row_witness.as_ref(),
+                )
+                .await?
+            else {
+                return Ok(None);
+            };
+            Some(committed)
+        } else {
+            None
+        };
         let slot = shared.mailbox(self.key.channel_id).snapshot().await;
         if slot
             .cancel_token
@@ -226,16 +304,22 @@ impl NativePrepared {
                 if slot.cancel_token.is_some() {
                     return Err("native control row authority changed".into());
                 }
-                if super::record_native_terminal(shared, &row, &outcome.disposition)
-                    .await
-                    .is_none()
-                {
-                    return Ok(None);
-                }
+                let committed = match committed {
+                    Some(committed) => committed,
+                    None => {
+                        if super::record_native_terminal(shared, &row, &outcome.disposition)
+                            .await
+                            .is_none()
+                        {
+                            return Ok(None);
+                        }
+                        false
+                    }
+                };
                 let (clear, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
                     &ProviderKind::Claude,
                     &row,
-                    false,
+                    committed,
                 );
                 if !matches!(
                     (clear, detail.reason),
@@ -263,6 +347,138 @@ impl NativePrepared {
             .await?;
         Ok(Some(wake))
     }
+}
+
+pub(in crate::services::discord::turn_finalizer) async fn resolve_pending_clear(
+    history: &Registry,
+    intent: &Intent,
+) -> Result<Option<Outcome>, String> {
+    if !intent.validates_clear(&intent.namespace, &intent.ticket) {
+        return Err("native clear settlement identity changed".into());
+    }
+    let history = history.clone();
+    let intent = intent.clone();
+    tokio::task::spawn_blocking(move || resolve_clear_blocking(&history, &intent))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn resolve_clear_blocking(history: &Registry, intent: &Intent) -> Result<Option<Outcome>, String> {
+    use crate::services::discord::outbound::completed_turn_ledger::o_pending;
+    use crate::services::tui_input::human_frame::history::v2::native::{
+        Shared, registrations_fingerprint,
+    };
+
+    let ticket = &intent.ticket;
+    let current = history.try_native_settlement(&intent.namespace, ticket)?;
+    if current.outcome.is_some() {
+        return Ok(current.outcome);
+    }
+    let through = intent
+        .clear
+        .as_ref()
+        .ok_or("native clear boundary missing")?
+        .through;
+    let Some(replay) = o_pending::clear_projection(ticket, through)? else {
+        return Ok(None);
+    };
+    let scoped = || -> Result<Vec<Shared>, String> {
+        Ok(history
+            .native_classification_for_channel(ticket.channel_id)?
+            .registrations
+            .into_iter()
+            .filter(|registration| {
+                registration.ticket.source.is_none() || registration.matches(&replay.binding)
+            })
+            .collect())
+    };
+    let exact = |scoped: &[Shared]| {
+        let mut evidence = replay
+            .projection
+            .analyze(scoped)?
+            .evidence
+            .into_iter()
+            .filter(|evidence| {
+                evidence.namespace == intent.namespace && evidence.ticket == *ticket
+            });
+        match (evidence.next(), evidence.next()) {
+            (first, None) => Ok(first),
+            _ => Err("native clear completion evidence ambiguous".to_string()),
+        }
+    };
+    let mut scoped_rows = scoped()?;
+    let mut evidence = exact(&scoped_rows)?;
+    let receipt_needed = match &evidence {
+        Some(proof) if proof.disposition == Disposition::Executed => {
+            proof.membership_row.as_ref().is_some_and(|row| {
+                !scoped_rows.iter().any(|known| {
+                    known.namespace == intent.namespace
+                        && known.ticket == *ticket
+                        && known.receipts.contains(row)
+                })
+            })
+        }
+        None => true,
+        _ => false,
+    };
+    if receipt_needed {
+        let mut receipts =
+            replay
+                .projection
+                .receipts(&scoped_rows)
+                .into_iter()
+                .filter(|candidate| {
+                    let (namespace, owner) = candidate.identity();
+                    let (_, row, range, _) = candidate.record();
+                    namespace == intent.namespace
+                        && owner == ticket
+                        && range.1 <= through
+                        && evidence.as_ref().is_none_or(|proof| {
+                            proof.membership_row.as_deref() == Some(row)
+                                && proof.membership_range == Some(range)
+                        })
+                });
+        if let Some(receipt) = receipts.next() {
+            if receipts.next().is_some() {
+                return Err("native clear membership evidence ambiguous".into());
+            }
+            drop(receipts);
+            let (kind, row, range, hash) = receipt.record();
+            let stamp = registrations_fingerprint(&scoped_rows)?;
+            history.try_scoped_native_receipt(
+                &intent.namespace,
+                ticket,
+                (kind, row, range, through, hash),
+                (&stamp, &[]),
+                &mut None,
+            )?;
+            scoped_rows = scoped()?;
+            evidence = exact(&scoped_rows)?;
+        }
+    }
+    match evidence {
+        Some(evidence) if evidence.disposition == Disposition::Executed => {
+            let outcome = Outcome {
+                disposition: Disposition::Executed,
+                range: Some([evidence.range.0, evidence.range.1]),
+                extra: serde_json::Map::from_iter([(
+                    "native_proof".into(),
+                    serde_json::to_value(evidence).map_err(|error| error.to_string())?,
+                )]),
+            };
+            let fingerprint = registrations_fingerprint(&scoped_rows)?;
+            history.record_scoped_native_outcome_at_stamp(
+                &intent.namespace,
+                ticket,
+                &outcome,
+                (&fingerprint, &[]),
+            )?;
+        }
+        Some(_) | None => history.finish_native_clear(intent)?,
+    }
+    Ok(history
+        .try_native_settlement(&intent.namespace, ticket)?
+        .outcome)
 }
 
 pub(in crate::services::discord::turn_finalizer) fn publish_hold_bound_notice(

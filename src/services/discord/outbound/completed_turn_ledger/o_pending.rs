@@ -132,6 +132,85 @@ async fn build_from_source(
         .flatten()
 }
 
+pub(in crate::services::discord) struct ClearProjection {
+    pub binding: crate::services::tui_o::shadow::SourceBinding,
+    pub projection: crate::services::tui_o::writer::input_facts::native::Projection,
+}
+
+pub(in crate::services::discord) fn clear_projection(
+    ticket: &crate::services::tui_input::human_frame::history::v2::native::Ticket,
+    through: u64,
+) -> Result<Option<ClearProjection>, String> {
+    use crate::services::tui_o::shadow::{
+        CaptureOutcome, CaptureSource, ShadowProvider, SourceBinding, SourceId,
+        capture::SourceCapture,
+    };
+    use crate::services::tui_o::writer::input_facts::native::Projection;
+
+    let source = ticket
+        .source
+        .as_ref()
+        .ok_or("native clear source missing")?;
+    source.validate(&ticket.key)?;
+    let binding = SourceBinding {
+        channel_id: ticket.channel_id,
+        provider: ShadowProvider::Claude,
+        source: SourceId {
+            session_id: source.session_id.clone(),
+            path: source.transcript.clone(),
+            dev: source.file[0],
+            ino: source.file[1],
+        },
+    };
+    let cursor = crate::config::runtime_root()
+        .and_then(|root| {
+            delivery_evidence::source_cursor(
+                &root,
+                ticket.channel_id,
+                &source.transcript,
+                (source.file[0], source.file[1]),
+            )
+        })
+        .filter(|cursor| cursor.source == binding.source && cursor.captured_through <= through);
+    let err = |error: std::io::Error| error.to_string();
+    let mut capture = SourceCapture::open(binding.source.clone(), 0).map_err(err)?;
+    for limit in [
+        cursor.as_ref().map(|cursor| cursor.captured_through),
+        Some(through),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        while capture.read_through() < limit {
+            let before = capture.read_through();
+            let count = (limit - before).min(1024 * 1024);
+            let CaptureOutcome::Batch(_) = capture.poll(count) else {
+                return Ok(None);
+            };
+            if capture.read_through() == before {
+                return Ok(None);
+            }
+        }
+        if let Some(cursor) = cursor
+            .as_ref()
+            .filter(|cursor| cursor.captured_through == limit)
+            && (capture.captured_through() != limit || capture.prefix_hash() != cursor.prefix_hash)
+        {
+            return Err("native clear delivery prefix changed".into());
+        }
+    }
+    let (_, projection) = Projection::reopen(
+        binding.clone(),
+        capture.captured_through(),
+        &capture.prefix_hash(),
+    )
+    .map_err(err)?;
+    Ok(Some(ClearProjection {
+        binding,
+        projection: projection?,
+    }))
+}
+
 fn can_mark_input_done(row: &InflightTurnState) -> bool {
     row.user_msg_id != 0
         && !row.silent_turn

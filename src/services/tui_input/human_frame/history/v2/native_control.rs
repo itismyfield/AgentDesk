@@ -20,6 +20,37 @@ pub struct Intent {
     pub row: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_bound_notice: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<ClearBoundary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearBoundary {
+    pub through: u64,
+}
+
+impl ClearBoundary {
+    const PREFIX_CAP: u64 = 64 * 1024 * 1024;
+
+    fn capture(source: &Source) -> Result<Self, String> {
+        let meta = std::fs::metadata(&source.transcript).map_err(|error| error.to_string())?;
+        let through = meta.len();
+        if !meta.is_file()
+            || crate::services::tui_o::shadow::capture::file_identity(&meta)
+                != (source.file[0], source.file[1])
+            || !(source.offset..=Self::PREFIX_CAP).contains(&through)
+        {
+            return Err("native clear source boundary unavailable".into());
+        }
+        Ok(Self { through })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Control<'a> {
+    Release(Option<uuid::Uuid>),
+    Clear,
+    FinishClear(&'a Intent),
 }
 
 impl Intent {
@@ -48,6 +79,38 @@ impl Intent {
             })
     }
 
+    pub fn validates_clear(&self, namespace: &str, ticket: &Ticket) -> bool {
+        self.namespace == namespace
+            && self.ticket == *ticket
+            && self.disposition == Disposition::Cancelled
+            && self.hold_bound_notice.is_none()
+            && self.clear.as_ref().is_some_and(|clear| {
+                ticket.source.as_ref().is_some_and(|source| {
+                    source.provider == "claude"
+                        && source.validate_stored_identity(&ticket.key).is_ok()
+                        && (source.offset..=ClearBoundary::PREFIX_CAP).contains(&clear.through)
+                })
+            })
+            && self.row.as_ref().is_some_and(|row| self.owns_row(row))
+    }
+
+    fn admits_clear_outcome(&self, outcome: &Outcome) -> Result<(), String> {
+        if let Some(clear) = &self.clear {
+            let proof = outcome
+                .extra
+                .get("native_proof")
+                .ok_or("native clear result proof missing")?;
+            if outcome.disposition != Disposition::Executed
+                || outcome.range.is_none_or(|range| range[1] > clear.through)
+                || proof["range"] != serde_json::json!(outcome.range)
+                || proof["disposition"] != serde_json::json!(Disposition::Executed)
+            {
+                return Err("native result exceeds retained clear execution boundary".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn validates(&self, namespace: &str, ticket: &Ticket, outcome: &Outcome) -> bool {
         self.namespace == namespace
             && self.ticket == *ticket
@@ -66,9 +129,37 @@ impl Intent {
             )
             && (self.hold_bound_notice.is_none()
                 || self.disposition == Disposition::OperatorReleased)
+            && (self.clear.is_none() || self.validates_clear(namespace, ticket))
             && outcome.disposition == self.disposition
             && outcome.range.is_none()
             && outcome.extra.get("control_proof") == serde_json::to_value(self).ok().as_ref()
+    }
+}
+
+impl Settlement {
+    pub fn clear_intent(&self, namespace: &str) -> Result<Option<Intent>, String> {
+        let Some(raw) = self
+            .extra
+            .get("control_intent")
+            .filter(|raw| !raw["clear"].is_null())
+        else {
+            return Ok(None);
+        };
+        let intent: Intent =
+            serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?;
+        if !intent.validates_clear(namespace, &self.ticket)
+            || self.extra.get("any_key") != Some(&Value::Bool(true))
+        {
+            return Err("native clear intent mismatch".into());
+        }
+        Ok(Some(intent))
+    }
+
+    pub fn admits_native_outcome(&self, namespace: &str, outcome: &Outcome) -> Result<(), String> {
+        if let Some(intent) = self.clear_intent(namespace)? {
+            intent.admits_clear_outcome(outcome)?;
+        }
+        self.admits_native(namespace, outcome)
     }
 }
 
@@ -153,6 +244,26 @@ impl Registry {
         ticket: &Ticket,
         outcome: &Outcome,
     ) -> Result<bool, String> {
+        self.try_ack_cleanup(namespace, ticket, outcome, true)
+    }
+
+    #[track_caller]
+    pub fn try_ack_uncontrolled_native_cleanup(
+        &self,
+        namespace: &str,
+        ticket: &Ticket,
+        outcome: &Outcome,
+    ) -> Result<bool, String> {
+        self.try_ack_cleanup(namespace, ticket, outcome, false)
+    }
+
+    fn try_ack_cleanup(
+        &self,
+        namespace: &str,
+        ticket: &Ticket,
+        outcome: &Outcome,
+        allow_control: bool,
+    ) -> Result<bool, String> {
         self.try_control_transaction_checked(
             ticket,
             |snapshot| {
@@ -166,6 +277,7 @@ impl Registry {
                 current.validate(registration)?;
                 if current.ticket != *ticket
                     || current.outcome.as_ref() != Some(outcome)
+                    || (!allow_control && current.extra.contains_key("control_intent"))
                     || (outcome.disposition == Disposition::WithdrawnNotExecuted
                         && !current.withdrawal_notice)
                 {
@@ -284,6 +396,56 @@ impl Registry {
         row: Option<Value>,
         hold_bound_notice: Option<uuid::Uuid>,
     ) -> Result<(), String> {
+        self.try_control(
+            namespace,
+            ticket,
+            disposition,
+            row,
+            Control::Release(hold_bound_notice),
+        )
+        .map(drop)
+    }
+
+    #[track_caller]
+    pub fn try_native_clear(
+        &self,
+        namespace: &str,
+        ticket: &Ticket,
+        row: Option<Value>,
+    ) -> Result<Intent, String> {
+        self.try_control(
+            namespace,
+            ticket,
+            Disposition::Cancelled,
+            row,
+            Control::Clear,
+        )
+    }
+
+    #[track_caller]
+    pub fn finish_native_clear(&self, intent: &Intent) -> Result<(), String> {
+        self.try_control(
+            &intent.namespace,
+            &intent.ticket,
+            Disposition::Cancelled,
+            None,
+            Control::FinishClear(intent),
+        )
+        .map(drop)
+    }
+
+    fn try_control(
+        &self,
+        namespace: &str,
+        ticket: &Ticket,
+        disposition: Disposition,
+        row: Option<Value>,
+        control: Control<'_>,
+    ) -> Result<Intent, String> {
+        let hold_bound_notice = match control {
+            Control::Release(notice) => notice,
+            _ => None,
+        };
         if hold_bound_notice.is_some() && disposition != Disposition::OperatorReleased {
             return Err("hold-bound notice requires operator release".into());
         }
@@ -317,45 +479,84 @@ impl Registry {
                 {
                     return Err("native control ownership/key evidence missing".into());
                 }
-                let intent = Intent {
-                    namespace: namespace.into(),
-                    ticket: expected,
-                    disposition,
-                    row,
-                    hold_bound_notice,
-                };
-                merge_source(&intent.ticket.key, None, intent.ticket.source.as_ref())?;
-                let control_intent = if let Some(saved) = current.extra.get("control_intent") {
-                    let saved: Intent =
-                        serde_json::from_value(saved.clone()).map_err(|e| e.to_string())?;
+                let existing: Option<Intent> = current
+                    .extra
+                    .get("control_intent")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|error| error.to_string())?;
+                let (intent, control_intent) = if let Some(saved) = existing {
                     if saved.namespace != namespace
-                        || saved.ticket != intent.ticket
+                        || saved.ticket != expected
                         || saved.row.as_ref().is_some_and(|row| !saved.owns_row(row))
+                        || (saved.clear.is_some() && !saved.validates_clear(namespace, &expected))
                     {
                         return Err("native control intent changed".into());
                     }
                     if hold_bound_notice.is_some()
                         && (saved.hold_bound_notice != hold_bound_notice
                             || !current.outcome.as_ref().is_some_and(|outcome| {
-                                saved.validates(namespace, &intent.ticket, outcome)
+                                saved.validates(namespace, &expected, outcome)
                             }))
                     {
                         return Err("native hold-bound control proof changed".into());
                     }
-                    None
+                    if let Control::FinishClear(original) = control
+                        && (&saved != original || !saved.validates_clear(namespace, &expected))
+                    {
+                        return Err("native clear intent changed".into());
+                    }
+                    (saved, None)
                 } else {
+                    if matches!(control, Control::FinishClear(_)) {
+                        return Err("native clear intent missing".into());
+                    }
                     if hold_bound_notice.is_some() && current.outcome.is_some() {
                         return Err(
                             "native outcome already committed without this hold-bound notice"
                                 .into(),
                         );
                     }
-                    if intent.row.as_ref().is_some_and(|row| !intent.owns_row(row)) {
+                    let clear = if matches!(control, Control::Clear)
+                        && row.is_some()
+                        && current
+                            .outcome
+                            .as_ref()
+                            .is_none_or(|outcome| outcome.disposition == Disposition::Executed)
+                    {
+                        let source = expected
+                            .source
+                            .as_ref()
+                            .ok_or("native clear source missing")?;
+                        Some(ClearBoundary::capture(source)?)
+                    } else {
+                        None
+                    };
+                    let intent = Intent {
+                        namespace: namespace.into(),
+                        ticket: expected,
+                        disposition,
+                        row,
+                        hold_bound_notice,
+                        clear,
+                    };
+                    merge_source(&intent.ticket.key, None, intent.ticket.source.as_ref())?;
+                    if intent.row.as_ref().is_some_and(|row| !intent.owns_row(row))
+                        || (intent.clear.is_some()
+                            && !intent.validates_clear(namespace, &intent.ticket))
+                    {
                         return Err("native control row belongs to another execution".into());
                     }
-                    Some(serde_json::to_value(&intent).map_err(|e| e.to_string())?)
+                    if let Some(outcome) = current.outcome.as_ref() {
+                        intent.admits_clear_outcome(outcome)?;
+                    }
+                    let value = serde_json::to_value(&intent).map_err(|error| error.to_string())?;
+                    (intent, Some(value))
                 };
-                let outcome = if current.outcome.is_none() {
+                let outcome = if current.outcome.is_none()
+                    && (intent.clear.is_none() || matches!(control, Control::FinishClear(_)))
+                {
                     Some(Outcome {
                         disposition: intent.disposition.clone(),
                         range: None,
@@ -367,9 +568,9 @@ impl Registry {
                 } else {
                     None
                 };
-                Ok((control_intent, outcome))
+                Ok((control_intent, outcome, intent))
             },
-            |state, (control_intent, outcome)| {
+            |state, (control_intent, outcome, intent)| {
                 with_settlement(state, namespace, &ticket.key, |native| {
                     if let Some(control_intent) = control_intent {
                         native.extra.insert("control_intent".into(), control_intent);
@@ -379,7 +580,7 @@ impl Registry {
                     }
                 })?;
                 state.version = 3;
-                Ok(())
+                Ok(intent)
             },
         )
     }

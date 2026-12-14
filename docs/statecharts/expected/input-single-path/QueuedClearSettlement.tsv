@@ -1,0 +1,6 @@
+input-single-path/QueuedClearSettlementExecuted.cfg	QueuedClearSettlement	-	-
+input-single-path/QueuedClearSettlementExecutedBefore.cfg	QueuedClearSettlement	NoLostCompletionCustody,NoUnsatisfiedAck	ProofEventuallySettles
+input-single-path/QueuedClearSettlementPosted.cfg	QueuedClearSettlement	-	-
+input-single-path/QueuedClearSettlementPostedBefore.cfg	QueuedClearSettlement	NoFalseCancellation,NoLostCompletionCustody,NoUnsatisfiedAck	ProofEventuallySettles
+input-single-path/QueuedClearSettlementRunning.cfg	QueuedClearSettlement	-	-
+input-single-path/QueuedClearSettlementSuccessorMutant.cfg	QueuedClearSettlement	NoSuccessorEffects	ProofEventuallySettles

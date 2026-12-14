@@ -373,7 +373,7 @@ mod projection {
             }
             Ok(analysis)
         }
-        pub(crate) fn receipts(&self, registrations: &[Registration]) -> Vec<MembershipReceipt> {
+        pub fn receipts(&self, registrations: &[Registration]) -> Vec<MembershipReceipt> {
             receipt::candidates(
                 &self.binding,
                 &self

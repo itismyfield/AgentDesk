@@ -525,6 +525,26 @@ impl NativePrepared {
         if settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true)) {
             return Err("native original has no key receipt".into());
         }
+        if let Some(intent) = settlement.clear_intent(&self.namespace)? {
+            let evidence =
+                native_supply::source_evidence(observed, current, index, current_target)?;
+            if evidence.namespace != self.namespace || evidence.ticket != ticket {
+                return Err("native offer does not prove the retained clear execution".into());
+            }
+            let actor = self.actor.as_ref().ok_or("native clear actor missing")?;
+            let admission = NativeAdmission {
+                evidence,
+                registrations_fingerprint: observed.registrations_fingerprint.clone(),
+                devices: observed.devices.clone(),
+                cleanup: Some((self.key, actor.clone())),
+            };
+            let row = intent
+                .row
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            return NativeCleanup::capture(admission, row, self.started_before);
+        }
         let current_actor = match shared.mailbox_peek(self.key.channel_id) {
             Some(mailbox) => mailbox.snapshot().await.cancel_token,
             None => None,
@@ -759,6 +779,9 @@ impl NativeCleanup {
         if settlement.cleanup_complete {
             return Ok(true);
         }
+        if self.admission.cleanup.is_some() && settlement.extra.contains_key("control_intent") {
+            return Ok(false);
+        }
         if outcome.disposition == Disposition::WithdrawnNotExecuted && !settlement.withdrawal_notice
         {
             return Err("native withdrawal notice pending".into());
@@ -777,7 +800,11 @@ impl NativeCleanup {
                     && token.is_some_and(|current| Arc::ptr_eq(current, actor))
             });
             if !owns_lease && self.row_snapshot(key, token.is_none())?.is_none() {
-                history.try_ack_native_cleanup(&evidence.namespace, &evidence.ticket, &outcome)?;
+                history.try_ack_uncontrolled_native_cleanup(
+                    &evidence.namespace,
+                    &evidence.ticket,
+                    &outcome,
+                )?;
                 return Ok(true);
             }
             if let Some(mailbox) = shared.mailbox_peek(key.channel_id) {
@@ -829,8 +856,11 @@ impl NativeCleanup {
                 return Ok(false);
             }
         }
-        let first =
-            history.try_ack_native_cleanup(&evidence.namespace, &evidence.ticket, &outcome)?;
+        let first = history.try_ack_uncontrolled_native_cleanup(
+            &evidence.namespace,
+            &evidence.ticket,
+            &outcome,
+        )?;
         if first && let Some((key, _)) = &self.admission.cleanup {
             super::super::turn_completion_events::publish_queue_eligible_completion_event(
                 shared,

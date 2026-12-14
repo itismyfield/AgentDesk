@@ -79,6 +79,23 @@ pub(super) async fn end_session(
 ) {
     let host = crate::services::discord::admin_host_guard::host_decision_of;
     let decision = host(shared, provider, channel_id.get()).await;
+    if let Some(pin) = report.native_row_custody.take() {
+        #[cfg(unix)]
+        {
+            let provider = provider.clone();
+            match tokio::task::spawn_blocking(move || {
+                detach_native_row(&provider, channel_id.get(), &pin)
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => report.fail("native_inflight", &error),
+                Err(error) => report.fail("native_inflight", &error.to_string()),
+            }
+        }
+        #[cfg(not(unix))]
+        drop(pin);
+    }
     let herdr = decision.is_herdr();
     #[cfg(unix)]
     if decision.tmux_refusal().is_some() {
@@ -269,6 +286,36 @@ async fn end_herdr(
         report.end_unconfirmed = true;
     }
     HerdrEnd::Ended
+}
+
+#[cfg(unix)]
+fn detach_native_row(
+    provider: &ProviderKind,
+    channel: u64,
+    pin: &crate::services::turn_orchestrator::policy_close::ClearRowPin,
+) -> Result<(), String> {
+    use crate::services::discord::inflight::{self, GuardedClearOutcome};
+    let Some(row) = inflight::load_inflight_state_read_only_result(provider, channel)? else {
+        return Ok(());
+    };
+    if row.user_msg_id != pin.message
+        || row.born_generation != pin.generation
+        || row.turn_nonce.as_deref() != Some(pin.turn_nonce.as_str())
+        || row.hosted_execution_nonce.as_deref() != Some(pin.execution_nonce.as_str())
+    {
+        return Ok(());
+    }
+    if crate::services::discord::turn_finalizer::terminal_handler::native_policy::clear_receipt_signature(&row)?
+        != pin.receipt_signature
+    {
+        return Err("native clear receipt custody changed".into());
+    }
+    let (outcome, detail) =
+        GuardedClearOutcome::for_native_snapshot_with_detail(provider, &row, false);
+    match (outcome, detail.reason) {
+        (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found") => Ok(()),
+        _ => Err(detail.reason.into()),
+    }
 }
 
 /// Records a retired execution's selector the exact clear could not forget.

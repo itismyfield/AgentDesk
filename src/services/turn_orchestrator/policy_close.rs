@@ -34,9 +34,22 @@ pub trait ControlCustody: Send + Sync {
     ) -> bool;
     fn admit(&self, operator: bool) -> Result<(), String>;
 
+    fn admit_clear(&self) -> Result<Option<ClearRowPin>, String> {
+        self.admit(false).map(|()| None)
+    }
+
     fn admit_hold_bound(&self, _notice_id: uuid::Uuid) -> Result<(), String> {
         Err("native custody cannot bind a hold-bound notice".into())
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClearRowPin {
+    pub message: u64,
+    pub generation: u64,
+    pub turn_nonce: String,
+    pub execution_nonce: String,
+    pub receipt_signature: String,
 }
 
 pub(super) struct InstallCustody {
@@ -87,21 +100,41 @@ pub(super) fn admit_control_with_notice(
     operator: bool,
     notice_id: Option<uuid::Uuid>,
 ) -> Result<(), String> {
-    if let Some(custody) = &state.control_custody {
-        if !custody.owns(
-            channel,
-            state.cancel_token.as_ref(),
-            state.active_user_message_id,
-            state.active_turn_nonce.as_deref(),
-        ) {
-            return Err("native control custody superseded".into());
-        }
-        return match notice_id {
-            Some(id) => custody.admit_hold_bound(id),
-            None => custody.admit(operator),
-        };
+    let Some(custody) = checked_custody(state, channel)? else {
+        return Ok(());
+    };
+    match notice_id {
+        Some(id) => custody.admit_hold_bound(id),
+        None => custody.admit(operator),
     }
-    Ok(())
+}
+
+pub(super) fn admit_clear(
+    state: &ChannelMailboxState,
+    channel: ChannelId,
+) -> Result<Option<ClearRowPin>, String> {
+    match checked_custody(state, channel)? {
+        Some(custody) => custody.admit_clear(),
+        None => Ok(None),
+    }
+}
+
+fn checked_custody(
+    state: &ChannelMailboxState,
+    channel: ChannelId,
+) -> Result<Option<&dyn ControlCustody>, String> {
+    let Some(custody) = &state.control_custody else {
+        return Ok(None);
+    };
+    if !custody.owns(
+        channel,
+        state.cancel_token.as_ref(),
+        state.active_user_message_id,
+        state.active_turn_nonce.as_deref(),
+    ) {
+        return Err("native control custody superseded".into());
+    }
+    Ok(Some(custody.as_ref()))
 }
 
 pub trait PolicyReceipt: Send {

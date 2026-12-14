@@ -105,6 +105,10 @@ impl RestoredInput {
         Ok(current)
     }
 
+    pub(in crate::services::discord::turn_finalizer) fn has_pending_clear(&self) -> bool {
+        pending_clear(&self.record.settlement) && !self.record.settlement.cleanup_complete
+    }
+
     pub(in crate::services::discord::turn_finalizer) async fn settle_saved(
         &self,
         shared: &Arc<SharedData>,
@@ -220,13 +224,42 @@ impl RestoredInput {
         history: &Registry,
     ) -> Result<bool, String> {
         let (namespace, ticket) = self.identity();
-        let settlement = super::super::terminal_handler::prepare_saved_notice(
+        let mut settlement = super::super::terminal_handler::prepare_saved_notice(
             history, namespace, ticket, shared,
         )
         .await?;
+        if settlement.outcome.is_none() && pending_clear(&settlement) {
+            let intent = serde_json::from_value(settlement.extra["control_intent"].clone())
+                .map_err(|error| error.to_string())?;
+            match super::super::terminal_handler::native_policy::resolve_pending_clear(
+                history, &intent,
+            )
+            .await
+            {
+                Ok(Some(_)) => settlement = history.try_native_settlement(namespace, ticket)?,
+                Ok(None) => return Ok(false),
+                Err(error) => {
+                    tracing::debug!(channel_id = ticket.channel_id, %error, "boot clear evidence retained");
+                    return Ok(false);
+                }
+            }
+        }
         let mut current = self.record.clone();
         current.settlement = settlement;
         validate_record(&current)?;
+        if let Some(value) = current.settlement.extra.get("control_intent")
+            && current.settlement.outcome.as_ref().is_some_and(|outcome| {
+                outcome.disposition == Disposition::Executed || value["clear"].is_object()
+            })
+            && !current.settlement.cleanup_complete
+        {
+            let intent =
+                serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+            let done = super::super::terminal_handler::native_supply::native_completion::settle_controlled_outcome(
+                shared, &current, &intent, self.key, self.row.as_ref().filter(|row| self.owns_row(row)),
+            ).await?;
+            return Ok(done.is_some());
+        }
         if let Some(proof) = current
             .settlement
             .outcome
@@ -690,15 +723,30 @@ impl TurnFinalizer {
 #[path = "native_restore_gc_tests.rs"]
 mod gc_tests;
 
+fn pending_clear(
+    settlement: &crate::services::tui_input::human_frame::history::v2::native::Settlement,
+) -> bool {
+    settlement
+        .extra
+        .get("control_intent")
+        .is_some_and(|intent| intent["clear"].is_object())
+}
+
 pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {
     let Some(outcome) = record.settlement.outcome.as_ref() else {
+        record.settlement.clear_intent(&record.namespace)?;
         record.settlement.barrier(&record.namespace)?;
         return Ok(());
     };
     if let Some(value) = outcome.extra.get("control_proof") {
         let intent: crate::services::tui_input::human_frame::history::v2::native::control::Intent =
             serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-        if !intent.validates(&record.namespace, &record.settlement.ticket, outcome)
+        if outcome.extra.contains_key("native_proof")
+            || !intent.validates(&record.namespace, &record.settlement.ticket, outcome)
+            || record
+                .settlement
+                .clear_intent(&record.namespace)?
+                .is_some_and(|saved| saved != intent)
             || record.settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
             || intent.row.as_ref().is_some_and(|row| !intent.owns_row(row))
         {
@@ -744,7 +792,7 @@ pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {
     }
     record
         .settlement
-        .admits_native(&record.namespace, outcome)?;
+        .admits_native_outcome(&record.namespace, outcome)?;
     match outcome.disposition {
         Disposition::Executed | Disposition::Cancelled => {
             let member = evidence
