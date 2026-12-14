@@ -26,7 +26,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
 
@@ -39,7 +39,7 @@ use tokio::time::Instant;
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind, subscribe_hook_events};
 use crate::services::claude_tui::host_input;
 use crate::services::claude_tui::input::validate_prompt_text;
-use crate::services::session_host::HostKey;
+use crate::services::session_host::{HostKey, SubmitPayload};
 
 /// Hard ceiling on `claude_tui_wait` timeout so a misbehaving caller cannot
 /// pin a dcserver task indefinitely.
@@ -78,58 +78,6 @@ fn resolve_wait_not_before(
     explicit: Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
     explicit.or_else(|| last_send_not_before(session_name))
-}
-
-pub trait SendBackend: Send + Sync {
-    fn has_session(&self, session_name: &str) -> bool;
-    fn load_buffer(&self, buffer_name: &str, text: &str) -> Result<(), String>;
-    fn paste_buffer(
-        &self,
-        session_name: &str,
-        buffer_name: &str,
-        delete: bool,
-    ) -> Result<(), String>;
-    fn send_enter(&self, session_name: &str) -> Result<(), String>;
-    /// The pane with its attributes (`capture-pane -e`) for the draft-protection check; a backend
-    /// that cannot read it so keeps a protected pane held.
-    fn capture(&self, _session_name: &str) -> Option<String> {
-        None
-    }
-}
-
-struct TmuxSendBackend;
-
-impl SendBackend for TmuxSendBackend {
-    fn has_session(&self, session_name: &str) -> bool {
-        host_input::legacy_present(session_name)
-    }
-
-    fn load_buffer(&self, buffer_name: &str, text: &str) -> Result<(), String> {
-        host_input::legacy_load_buffer(buffer_name, text).map(|_| ())
-    }
-
-    fn paste_buffer(
-        &self,
-        session_name: &str,
-        buffer_name: &str,
-        delete: bool,
-    ) -> Result<(), String> {
-        host_input::legacy_write(session_name, |transport| {
-            transport.paste_buffer(session_name, buffer_name, delete)
-        })
-        .map(|_| ())
-    }
-
-    fn send_enter(&self, session_name: &str) -> Result<(), String> {
-        host_input::legacy_write(session_name, |transport| {
-            transport.send_keys(session_name, &[HostKey::Enter])
-        })
-        .map(|_| ())
-    }
-
-    fn capture(&self, session_name: &str) -> Option<String> {
-        host_input::observe_draft(session_name)
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -212,20 +160,20 @@ fn default_true() -> bool {
 }
 
 pub fn router() -> Router {
-    router_with_send_backend(Arc::new(TmuxSendBackend))
+    send_routes(handle_send_with_backend)
 }
 
-pub fn router_with_send_backend(backend: Arc<dyn SendBackend>) -> Router {
+type SendReply = (StatusCode, Json<Value>);
+type SendHandler = fn(SendRequest) -> SendReply;
+
+fn send_routes(send: SendHandler) -> Router {
     Router::new()
         .route("/tui/send", post(handle_send))
         .route("/tui/wait", post(handle_wait))
-        .with_state(backend)
+        .with_state(send)
 }
 
-async fn handle_send(
-    State(backend): State<Arc<dyn SendBackend>>,
-    Json(req): Json<SendRequest>,
-) -> (StatusCode, Json<Value>) {
+async fn handle_send(State(send): State<SendHandler>, Json(req): Json<SendRequest>) -> SendReply {
     // P3 #4616: `handle_send_with_backend` acquires the per-pane composer mutation
     // lock (a `std::sync::Mutex`) and holds it across the blocking tmux paste +
     // Enter, which can wait several seconds behind a busy-pane auto `/compact`.
@@ -233,8 +181,7 @@ async fn handle_send(
     // run the whole blocking section on a blocking thread — matching the other
     // composer holders, which already offload via `spawn_blocking`
     // (`claude_stop_delivery`, `claude_compact_trigger`).
-    let outcome =
-        tokio::task::spawn_blocking(move || handle_send_with_backend(req, backend.as_ref())).await;
+    let outcome = tokio::task::spawn_blocking(move || send(req)).await;
     match outcome {
         Ok(response) => response,
         Err(join_error) => (
@@ -246,10 +193,7 @@ async fn handle_send(
     }
 }
 
-fn handle_send_with_backend(
-    req: SendRequest,
-    backend: &dyn SendBackend,
-) -> (StatusCode, Json<Value>) {
+fn handle_send_with_backend(req: SendRequest) -> SendReply {
     let session_name = req.session_name.trim().to_string();
     if session_name.is_empty() {
         return bad_request_json("session_name is required");
@@ -257,7 +201,7 @@ fn handle_send_with_backend(
     if let Err(error) = validate_prompt_text(&req.text) {
         return bad_request_json(&error);
     }
-    if !backend.has_session(&session_name) {
+    if !host_input::legacy_present(&session_name) {
         return ok_error_json(&format!("tmux session not found: {session_name}"));
     }
     if req.text.is_empty() && !req.submit {
@@ -278,17 +222,17 @@ fn handle_send_with_backend(
     // deadlock). The hold is narrowed to just the paste + Enter mutation.
     let mutation = crate::services::claude_tui::composer_lock::with_composer_mutation_lock(
         &session_name,
-        || -> Result<(bool, Option<DateTime<Utc>>), (StatusCode, Json<Value>)> {
+        || -> Result<(bool, Option<DateTime<Utc>>), SendReply> {
             let protected = crate::services::claude_tui::composer_lock::admit_composer_write(
                 &session_name,
-                || backend.capture(&session_name),
+                || host_input::observe_draft(&session_name),
             );
             if protected.is_err() {
                 return Err(draft_recovery_hold_json());
             }
             // A new message submitted to a Claude pane must not carry text already in its composer.
             if req.submit && !req.text.is_empty() && !foreign_provider_pane(&session_name) {
-                let capture = backend.capture(&session_name);
+                let capture = host_input::observe_draft(&session_name);
                 let refusal = crate::services::claude_tui::input::composer_refusal(
                     &session_name,
                     capture.as_deref(),
@@ -299,9 +243,14 @@ fn handle_send_with_backend(
             }
             if !req.text.is_empty() {
                 let buffer_name = allocate_buffer_name();
-                backend
-                    .load_buffer(&buffer_name, &req.text)
-                    .map_err(|error| ok_error_json(&format!("tmux load-buffer failed: {error}")))?;
+                host_input::legacy_write(
+                    &session_name,
+                    SubmitPayload::LoadText {
+                        buffer: &buffer_name,
+                        text: &req.text,
+                    },
+                )
+                .map_err(|error| ok_error_json(&format!("tmux load-buffer failed: {error}")))?;
 
                 // `paste-buffer -p -r -d` pastes in bracketed-paste mode (so the
                 // TUI recognises it as a paste, not many tiny keystrokes),
@@ -309,20 +258,24 @@ fn handle_send_with_backend(
                 // deletes the buffer after pasting. A failed paste skips
                 // best-effort orphan-buffer cleanup: tmux removes buffers when the
                 // server exits and we never reuse the UUID-suffixed name.
-                backend
-                    .paste_buffer(&session_name, &buffer_name, true)
-                    .map_err(|error| {
-                        ok_error_json(&format!("tmux paste-buffer failed: {error}"))
-                    })?;
+                host_input::legacy_write(
+                    &session_name,
+                    SubmitPayload::Paste {
+                        buffer: &buffer_name,
+                        delete: true,
+                    },
+                )
+                .map_err(|error| ok_error_json(&format!("tmux paste-buffer failed: {error}")))?;
             }
 
             let mut submitted = false;
             let mut not_before = None;
             if req.submit {
                 let turn_boundary = Utc::now();
-                backend.send_enter(&session_name).map_err(|error| {
-                    ok_error_json(&format!("tmux send-keys Enter failed: {error}"))
-                })?;
+                host_input::legacy_write(&session_name, SubmitPayload::Keys(&[HostKey::Enter]))
+                    .map_err(|error| {
+                        ok_error_json(&format!("tmux send-keys Enter failed: {error}"))
+                    })?;
                 submitted = true;
                 not_before = Some(turn_boundary);
                 remember_send_not_before(&session_name, turn_boundary);
@@ -627,39 +580,24 @@ fn draft_recovery_hold_json() -> (StatusCode, Json<Value>) {
     )
 }
 
-/// Test-only `SendBackend` exposed to the crate so the server-layer
-/// auth-boundary integration tests (which own the middleware wiring) can mount
-/// `/tui/send` without touching tmux. Kept next to the trait it implements; the
-/// auth-boundary assertions live under `crate::server` because middleware
-/// composition is a server-layer responsibility (#3311).
 #[cfg(any(test, feature = "test-support"))]
-pub struct FakeSendBackend;
+pub fn router_for_test() -> Router {
+    send_routes(simulated_send)
+}
 
 #[cfg(any(test, feature = "test-support"))]
-impl SendBackend for FakeSendBackend {
-    fn has_session(&self, _session_name: &str) -> bool {
-        true
-    }
+fn simulated_send(req: SendRequest) -> (StatusCode, Json<Value>) {
+    let guard = host_input::SpyGuard::install(empty_pane());
+    let response = handle_send_with_backend(req);
+    drop(guard);
+    response
+}
 
-    fn load_buffer(&self, _buffer_name: &str, _text: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn paste_buffer(
-        &self,
-        _session_name: &str,
-        _buffer_name: &str,
-        _delete: bool,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn send_enter(&self, _session_name: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn capture(&self, _session_name: &str) -> Option<String> {
-        Some(empty_composer_for_tests())
+#[cfg(any(test, feature = "test-support"))]
+fn empty_pane() -> host_input::SpyState {
+    host_input::SpyState {
+        captures: (0..2).map(|_| Some(empty_composer_for_tests())).collect(),
+        ..Default::default()
     }
 }
 
@@ -688,8 +626,7 @@ mod tests {
 
     #[test]
     fn handle_send_rejects_control_characters_with_bad_request() {
-        let (status, body) =
-            handle_send_with_backend(send_request("hello\u{1b}[31m", true), &FakeSendBackend);
+        let (status, body) = simulated_send(send_request("hello\u{1b}[31m", true));
 
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(
@@ -702,7 +639,7 @@ mod tests {
     fn handle_send_records_not_before_for_followup_waits() {
         let mut req = send_request("hello", true);
         req.session_name = "not-before-session".to_string();
-        let (status, body) = handle_send_with_backend(req, &FakeSendBackend);
+        let (status, body) = simulated_send(req);
 
         assert_eq!(status, StatusCode::OK);
         let recorded = body.0["not_before"]
@@ -737,33 +674,6 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        struct SignalingBackend {
-            paste_reached: mpsc::Sender<()>,
-        }
-        impl SendBackend for SignalingBackend {
-            fn has_session(&self, _session_name: &str) -> bool {
-                true
-            }
-            fn load_buffer(&self, _buffer_name: &str, _text: &str) -> Result<(), String> {
-                Ok(())
-            }
-            fn paste_buffer(
-                &self,
-                _session_name: &str,
-                _buffer_name: &str,
-                _delete: bool,
-            ) -> Result<(), String> {
-                self.paste_reached.send(()).expect("signal paste reached");
-                Ok(())
-            }
-            fn send_enter(&self, _session_name: &str) -> Result<(), String> {
-                Ok(())
-            }
-            fn capture(&self, _session_name: &str) -> Option<String> {
-                Some(empty_composer_for_tests())
-            }
-        }
-
         // A Claude-named session resolves its provider from the name: no tmux probe before the paste
         // stretches past the 50ms window and hides a send that skips the lock.
         let session = crate::services::provider::ProviderKind::Claude
@@ -794,10 +704,16 @@ mod tests {
                 text: "hello".to_string(),
                 submit: true,
             };
-            let backend = SignalingBackend {
-                paste_reached: paste_tx,
-            };
-            let _ = handle_send_with_backend(req, &backend);
+            let guard = host_input::SpyGuard::install(host_input::SpyState {
+                on_send: Some(Box::new(move |call| {
+                    if call.starts_with("paste:") {
+                        paste_tx.send(()).expect("signal paste reached");
+                    }
+                })),
+                ..empty_pane()
+            });
+            let _ = handle_send_with_backend(req);
+            drop(guard);
         });
 
         assert!(
@@ -871,13 +787,12 @@ mod tests {
 
         // Drive the async handler; awaiting it must free the worker (fix) so the
         // runtime can poll the canary while the blocking paste waits off-worker.
-        let backend: Arc<dyn SendBackend> = Arc::new(FakeSendBackend);
         let req = SendRequest {
             session_name: session.clone(),
             text: "hello".to_string(),
             submit: true,
         };
-        let (status, body) = handle_send(State(backend), Json(req)).await;
+        let (status, body) = handle_send(State(simulated_send), Json(req)).await;
 
         let observed_mid_window = observed_rx
             .recv()
