@@ -68,7 +68,8 @@ async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
     let absent = [read(missing).await, read(blank).await, read(stale).await];
     let explicit = with_scoped_for_tests(0, None, current_working_dir(&fallback, stale)).await;
     let expired = {
-        let _deadline = crate::utils::bridge_deadline::ScopedWorkDeadline::install(Instant::now());
+        let _deadline =
+            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(Instant::now());
         read(path).await
     };
     map_channel(&shared, path, "saved-path").await;

@@ -116,9 +116,6 @@
   "src/services/discord/turn_finalizer/native_prepare.rs": {
     "==": 1
   },
-  "src/services/discord_config_audit.rs": {
-    "contains": 2
-  },
   "src/services/git/repo_resolver.rs": {
     "starts_with": 1
   },

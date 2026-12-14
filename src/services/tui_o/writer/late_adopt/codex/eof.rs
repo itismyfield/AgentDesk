@@ -1,63 +1,32 @@
-use tokio::time::Instant;
-
-use super::{Taken, Takeover};
-use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::writer::host::{FencedFacts, HostIo};
-use crate::services::tui_o::writer::{activation, adoption, deferred};
-
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Progress {
-    source: SourceId,
-    version: adoption::ReadVersion,
-    sends: (u64, u64),
-}
-
-#[derive(Default)]
-pub(super) struct Stall {
-    seen: Option<(Progress, Instant)>,
-}
-
-impl Stall {
-    pub(super) fn expired<I: HostIo>(&mut self, takeover: &Takeover<'_, I>) -> Option<Progress> {
-        let Some(now) = progress(takeover) else {
-            self.seen = None;
-            return None;
-        };
-        match &self.seen {
-            Some((seen, since)) if *seen == now => {
-                (since.elapsed() >= deferred::STALLED).then_some(now)
-            }
-            _ => {
-                self.seen = Some((now, Instant::now()));
-                None
-            }
-        }
-    }
-}
-
-fn progress<I: HostIo>(takeover: &Takeover<'_, I>) -> Option<Progress> {
-    let events = takeover.events().ok()?;
-    let (source, _) = adoption::current(&events)?;
-    let version = adoption::ReadVersion::of(&source.path)?;
-    let _adoption = takeover.candidate.lock();
-    Some(Progress {
-        version,
-        source,
-        sends: takeover.candidate.sends(),
-    })
-}
+use super::{Baseline, Taken, Takeover};
+use crate::services::tui_o::writer::host::{Custody, FencedFacts, HostIo};
+use crate::services::tui_o::writer::{activation, adoption};
 
 pub(super) async fn take<I: HostIo>(
     takeover: &Takeover<'_, I>,
-    progress: Progress,
-) -> Result<(), Taken> {
+    at: Baseline,
+) -> Result<bool, Taken> {
     let (io, channel, provider) = (takeover.io, takeover.channel, takeover.provider);
     let (candidate, gate, store) = (takeover.candidate, takeover.gate, takeover.store);
-    if activation::body_in_flight(progress.sends) {
-        return Err(Taken::Retry("Legacy body send in flight".into()));
+    let still_host = || candidate.first_ready() && takeover.newest(at) == at;
+    let sends = {
+        let _adoption = candidate.lock();
+        if !still_host() {
+            return Ok(false);
+        }
+        candidate.sends()
+    };
+    if activation::body_in_flight(sends) {
+        return Err(Taken::Retry("body send in flight".into()));
     }
-    let source = progress.source.clone();
-    let pin = tokio::task::spawn_blocking(move || adoption::at_end(&source, &progress.version));
+    let events = takeover.events()?;
+    let Some((source, binding)) =
+        adoption::current_binding(&events).filter(|(_, binding)| binding.seq <= at.seq)
+    else {
+        return Ok(false);
+    };
+    let (source, binding) = (source.clone(), binding.clone());
+    let pin = tokio::task::spawn_blocking(move || adoption::codex_end(&source));
     let pinned = pin
         .await
         .map_err(|error| Taken::Retry(error.to_string()))?
@@ -77,8 +46,7 @@ pub(super) async fn take<I: HostIo>(
             return Err(Taken::Final(detail));
         }
         if queued_bodies != 0 {
-            let detail = format!("{queued_bodies} queued Legacy bodies");
-            return Err(Taken::Retry(detail));
+            return Err(Taken::Retry(format!("{queued_bodies} queued bodies")));
         }
         let mut failure = None;
         let sources = || {
@@ -87,29 +55,26 @@ pub(super) async fn take<I: HostIo>(
                 failure = Some(taken);
                 detail
             })?;
-            let current = adoption::current(&events).map(|(current, _)| current);
-            if current != Some(progress.source) || candidate.sends() != progress.sends {
-                return Err("Legacy moved before O took the rollout".to_owned());
+            let current = adoption::current_binding(&events).map(|(_, event)| event);
+            if current != Some(&binding) || candidate.sends() != sends || !still_host() {
+                return Err("the bound rollout changed before EOF activation".into());
             }
             pinned.unchanged()?;
             Ok(vec![pinned.init()])
         };
-        let local = || {
-            let custody = io.local_custody(channel, provider)?;
-            Ok(custody.blocks_takeover() || io.relaying(channel))
-        };
-        let result = gate.admit(|epoch| {
+        let local =
+            || Ok(io.local_custody(channel, provider)? != Custody::Free || io.relaying(channel));
+        gate.admit(|epoch| {
             (epoch == expected).then(|| {
                 activation::activate_with(store, channel, Ok(facts), local, candidate, sources)
             })
-        });
-        result
-            .flatten()
-            .ok_or_else(changed)?
-            .map_err(|detail| failure.unwrap_or(Taken::Retry(detail)))
+        })
+        .flatten()
+        .ok_or_else(changed)?
+        .map_err(|detail| failure.unwrap_or(Taken::Retry(detail)))
     })();
     if let Err(error) = hold.release().await {
         tracing::warn!(channel, %error, "[tui_o] intake fence rollback failed");
     }
-    taken
+    taken.map(|()| true)
 }

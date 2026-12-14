@@ -76,11 +76,8 @@ impl<I: HostIo> HostIo for Paused<I> {
     ) -> Result<host::Custody, String> {
         self.io.local_custody(channel, provider)
     }
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.io.legacy()
-    }
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.io.legacy_busy(channel)
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+        self.io.intake_busy(channel)
     }
     fn relaying(&self, channel: u64) -> bool {
         self.io.relaying(channel)
