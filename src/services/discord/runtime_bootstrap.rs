@@ -49,12 +49,8 @@ mod shared_data;
 pub(crate) use shared_data::shared_data_without_policy_for_tests;
 mod shutdown;
 mod spawns;
-#[cfg(test)]
-pub(in crate::services::discord) use spawns::{
-    ORPHAN_RETRY_CADENCE_FOR_TESTS, run_bot_spawn_execution_runtime_tasks,
-};
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use spawns::{carried_restart_marked, commit_restart_for_tests};
+pub(in crate::services::discord) use spawns::commit_restart_for_tests;
 mod startup_doctor;
 
 pub(in crate::services::discord) use self::framework_setup::run_bot_build_slash_commands;
@@ -165,7 +161,6 @@ mod snapshot_reader_tests;
 
 /// Entry point: start the Discord bot
 pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext) {
-    crate::services::legacy_body_census::ensure_ready().await;
     if crate::services::codex::codex_source_mode_snapshot()
         == crate::services::codex::CodexSourceMode::Invalid
     {
@@ -290,7 +285,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         restored_fast_mode_enabled_channels_for_provider(&bot_settings, &provider);
     let restored_fast_mode_reset_entries = restored_fast_mode_reset_entries(&bot_settings);
     let restored_fast_mode_reset_channels = restored_fast_mode_reset_channels(&bot_settings);
-    let restored_codex_goals_channels = restored_codex_goals_enabled_channels(&bot_settings);
     let restored_codex_goals_reset_channels = restored_codex_goals_reset_channels(&bot_settings);
 
     owner_execution::prepare(&provider, pg_pool.as_ref()).await;
@@ -318,7 +312,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             fast_mode_channels: &restored_fast_mode_channels,
             fast_mode_reset_entries: &restored_fast_mode_reset_entries,
             fast_mode_reset_channels: &restored_fast_mode_reset_channels,
-            codex_goals_channels: &restored_codex_goals_channels,
             codex_goals_reset_channels: &restored_codex_goals_reset_channels,
         },
     );
@@ -608,14 +601,6 @@ mod bootstrap_tests {
         settings
             .channel_fast_mode_reset_pending
             .insert("bad-reset-entry".to_string());
-        settings.channel_codex_goals.insert("70".to_string(), true);
-        settings.channel_codex_goals.insert("600".to_string(), true);
-        settings
-            .channel_codex_goals
-            .insert("800".to_string(), false);
-        settings
-            .channel_codex_goals
-            .insert("bad-goals".to_string(), true);
         settings
             .channel_codex_goals_reset_pending
             .insert("900".to_string());
@@ -645,10 +630,6 @@ mod bootstrap_tests {
         assert_eq!(
             sorted_channel_ids(restored_fast_mode_reset_channels(&settings)),
             vec![400, 500]
-        );
-        assert_eq!(
-            sorted_channel_ids(restored_codex_goals_enabled_channels(&settings)),
-            vec![70, 600]
         );
         assert_eq!(
             sorted_channel_ids(restored_codex_goals_reset_channels(&settings)),
@@ -1001,7 +982,6 @@ mod restart_lifecycle_characterization_tests {
                 fast_mode_channels: &[],
                 fast_mode_reset_entries: &[],
                 fast_mode_reset_channels: &[],
-                codex_goals_channels: &[],
                 codex_goals_reset_channels: &[],
             },
         )

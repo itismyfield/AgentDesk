@@ -69,7 +69,7 @@ pub(super) const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
 ];
 
 /// Removed text command names, each with the registered slash command that replaces it.
-const RETIRED_TEXT_COMMANDS: [(&str, Option<&str>); 30] = [
+const RETIRED_TEXT_COMMANDS: [(&str, Option<&str>); 29] = [
     ("!help", Some("/help")),
     ("!pwd", Some("/pwd")),
     ("!health", Some("/health")),
@@ -82,7 +82,6 @@ const RETIRED_TEXT_COMMANDS: [(&str, Option<&str>); 30] = [
     ("!cc", Some("/skill")),
     ("!model", Some("/model")),
     ("!fast", Some("/fast")),
-    ("!goals", Some("/goals")),
     ("!allowall", Some("/allowall")),
     ("!vc", None),
     ("!metrics", None),
@@ -207,7 +206,6 @@ pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
         ("/fast", Mutating),
         ("/tool-call", Mutating),
         ("/usage-footer", Mutating),
-        ("/goals", Mutating),
         ("/effort", Mutating),
         ("/compact", Mutating),
         ("/clear", Mutating),

@@ -1,5 +1,4 @@
 use crate::db::dispatch_test_db::DispatchPostgresTestDb;
-use crate::services::legacy_body_census::request_context::census_scope;
 use crate::services::message_outbox::{OutboxEnqueueError, OutboxMessage, enqueue_outbox_pg_on_tx};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::{Value, json};
@@ -37,7 +36,6 @@ impl Isolation {
     }
 }
 
-/// `source_agent` makes an agent id collide with the notice source, which withholds the census.
 fn config(default_provider: &str, source_agent: bool) -> crate::config::Config {
     let mut config = crate::config::Config::default();
     config.onboarding.default_provider = Some(default_provider.to_string());
@@ -102,7 +100,6 @@ async fn lock_table(
     gate
 }
 
-/// A reload while the provider rows are pending reaches D; one after the INSERT reaches C.
 #[tokio::test]
 async fn plain_enqueue_reads_default_after_rows_and_census_after_insert_pg() {
     let _isolation = Isolation::new(config("claude", true));
@@ -135,8 +132,8 @@ async fn plain_enqueue_reads_default_after_rows_and_census_after_insert_pg() {
     outbox_gate.commit().await.unwrap();
     let id = await_within(producer, WAIT_CAP).await.unwrap();
 
-    let (designation, census): (Option<Value>, Option<Value>) =
-        sqlx::query_as("SELECT session_notice, body_census FROM message_outbox WHERE id = $1")
+    let designation: Option<Value> =
+        sqlx::query_scalar("SELECT session_notice FROM message_outbox WHERE id = $1")
             .bind(id)
             .fetch_one(&pool)
             .await
@@ -146,16 +143,10 @@ async fn plain_enqueue_reads_default_after_rows_and_census_after_insert_pg() {
         "codex",
         "the legacy-primary default is read after the provider rows arrive"
     );
-    assert_eq!(
-        census.as_ref().and_then(|c| c["notice_kind"].as_str()),
-        Some("lifecycle_notifier"),
-        "the census sees the config installed after the INSERT"
-    );
     pool.close().await;
     db.drop().await;
 }
 
-/// D, INSERT and C run on the caller's transaction and C keeps the caller task's census tag.
 #[tokio::test]
 async fn plain_enqueue_stays_on_caller_tx_and_task_and_propagates_provider_errors_pg() {
     let _isolation = Isolation::new(config("claude", false));
@@ -172,47 +163,40 @@ async fn plain_enqueue_stays_on_caller_tx_and_task_and_propagates_provider_error
     let designated = enqueue_outbox_pg_on_tx(&mut tx, notice("channel:72280732"))
         .await
         .unwrap();
-    let tag = json!({"site": "plain-fixture", "binding_mode": "TUI"});
-    let headless = census_scope(
-        Some(tag.clone()),
-        enqueue_outbox_pg_on_tx(
-            &mut tx,
-            OutboxMessage {
-                target: "channel:72280733",
-                content: "stored answer",
-                bot: "claude",
-                source: "headless_turn",
-                reason_code: Some("headless.delivery"),
-                session_key: None,
-            },
-        ),
+    enqueue_outbox_pg_on_tx(
+        &mut tx,
+        OutboxMessage {
+            target: "channel:72280733",
+            content: "stored answer",
+            bot: "claude",
+            source: "headless_turn",
+            reason_code: Some("headless.delivery"),
+            session_key: None,
+        },
     )
     .await
     .unwrap();
     let read = |id: i64| {
-        sqlx::query_as::<_, (Option<Value>, Option<Value>)>(
-            "SELECT session_notice, body_census FROM message_outbox WHERE id = $1",
+        sqlx::query_scalar::<_, Option<Value>>(
+            "SELECT session_notice FROM message_outbox WHERE id = $1",
         )
         .bind(id)
     };
-    let (designation, _) = read(designated).fetch_one(&mut *tx).await.unwrap();
+    let designation = read(designated).fetch_one(&mut *tx).await.unwrap();
     assert_eq!(
         designation.expect("eligible notice is designated")["provider_hint"],
         "codex",
         "provider rows come from the caller's uncommitted transaction"
-    );
-    let (_, census) = read(headless).fetch_one(&mut *tx).await.unwrap();
-    assert_eq!(
-        census.expect("headless census is stored")["tag"],
-        tag,
-        "the census is captured in the producer task"
     );
     tx.rollback().await.unwrap();
     let durable: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(durable, 0, "INSERT and census belong to the rolled-back tx");
+    assert_eq!(
+        durable, 0,
+        "both rows belong to the rolled-back transaction"
+    );
 
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("ALTER TABLE agents RENAME COLUMN discord_channel_cdx TO cdx_renamed")

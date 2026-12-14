@@ -4,7 +4,6 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::{CancelToken, cancel_requested};
 
 mod attachments;
-pub mod body_census;
 mod diagnostics;
 mod identity;
 pub mod mentions;
@@ -324,7 +323,7 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     );
     let notice =
         session_notice::designation(&mut **tx, message, attachment.is_some(), false).await?;
-    let (id, inserted) = sqlx::query_as::<_, (i64, bool)>(
+    let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO message_outbox
          (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
           attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin)
@@ -333,7 +332,7 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
              WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
          DO UPDATE SET dedupe_expires_at = NULL
            WHERE (message_outbox.output_origin->'origin') IS NOT DISTINCT FROM (excluded.output_origin->'origin')
-         RETURNING id, (xmax = 0)",
+          RETURNING id",
     )
     .bind(message.target)
     .bind(message.content)
@@ -349,10 +348,6 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     .bind(encoded_output_origin(origin)?)
     .fetch_one(&mut **tx)
     .await?;
-    if inserted {
-        let census = body_census::capture(message.source);
-        body_census::store(tx, id, census.as_ref()).await?;
-    }
     Ok(id)
 }
 
@@ -422,7 +417,7 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
     )
     .await?;
     let mut tx = pool.begin().await?;
-    let (id, inserted) = sqlx::query_as::<_, (i64, bool)>(
+    let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO message_outbox
          (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
           attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin,
@@ -432,7 +427,7 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
              WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
          DO UPDATE SET dedupe_key = EXCLUDED.dedupe_key
           WHERE (message_outbox.output_origin->'origin') IS NOT DISTINCT FROM (excluded.output_origin->'origin')
-         RETURNING id, (xmax = 0)",
+          RETURNING id",
     )
     .bind(message.target)
     .bind(message.content)
@@ -449,10 +444,6 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
     .bind(producer_turn_nonce)
     .fetch_one(&mut *tx)
     .await?;
-    if inserted {
-        let census = body_census::capture(message.source);
-        body_census::store(&mut tx, id, census.as_ref()).await?;
-    }
     tx.commit().await?;
     Ok(OutboxEnqueueOutcome::Enqueued { id })
 }
@@ -646,10 +637,6 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
     .bind(producer_turn_nonce)
     .fetch_optional(&mut **tx)
     .await?;
-    if let Some(id) = id {
-        let census = body_census::capture(message.source);
-        body_census::store(tx, id, census.as_ref()).await?;
-    }
     Ok(id)
 }
 
@@ -749,10 +736,6 @@ pub(crate) async fn stage_outbox_pg_with_ttl_and_attachment(
     .bind(notice)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(id) = inserted {
-        let census = body_census::capture(message.source);
-        body_census::store(&mut tx, id, census.as_ref()).await?;
-    }
     let id = match inserted {
         Some(id) => id,
         None => {
@@ -899,7 +882,6 @@ pub async fn enqueue_outbox_pg_on_tx_with_attachment(
     enqueue_plain_on_tx(tx, message, attachment, false).await
 }
 
-// V and D stay here; the plain child inserts and records the census on the same transaction.
 async fn enqueue_plain_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
@@ -985,10 +967,6 @@ pub async fn enqueue_lifecycle_notification_pg(
     .bind(notice)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(id) = inserted {
-        let census = body_census::capture(LIFECYCLE_NOTIFIER_SOURCE);
-        body_census::store(&mut tx, id, census.as_ref()).await?;
-    }
     tx.commit().await?;
 
     if inserted.is_none() {
