@@ -4,8 +4,6 @@ pub(crate) use super::super::rowless_receipt_test_support::{receipt_parts, run, 
 use super::*;
 use crate::services::session_host;
 
-#[cfg(test)]
-mod pg_tests;
 mod preloop_cleanup_tests;
 use crate::services::{
     agent_protocol::RuntimeHandoffKind,

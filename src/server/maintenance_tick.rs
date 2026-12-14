@@ -5,10 +5,9 @@ use super::{
     release_pg_singleton_lock, stale_sweep_port, try_acquire_pg_singleton_lock,
 };
 use crate::services::{
-    discord::health::health_port::{AxisBSite, SlotRowGuard, slot_runtime_health},
+    discord::health::health_port::AxisBSite,
     discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name,
-    dispatched_sessions::IdleCleanupScan,
-    session_forwarding::ForwardCallerContext,
+    dispatched_sessions::IdleCleanupScan, session_forwarding::ForwardCallerContext,
 };
 use slo::{run_leader_epoch_slo_api_friction_kickstart, should_run_slo_api_friction_aggregation};
 
@@ -23,18 +22,13 @@ pub(super) struct MaintenanceEpoch<'a> {
     pub(super) cluster_runtime: Option<&'a node_registry::ClusterRuntime>,
     pub(super) shutdown: Option<&'a AtomicBool>,
     pub(super) health_registry: Option<Arc<HealthRegistry>>,
-    pub(super) slot_guard: SlotRowGuard,
     pub(super) config: Arc<crate::config::Config>,
 }
 
 pub(super) enum Work<'a> {
     Slo(&'static str),
-    ThirtySeconds,
     Minute,
     FiveMinutes(&'a ForwardCallerContext, &'a mut IdleCleanupScan),
-    ReplayCompletions(&'a PgPool),
-    ReviewDrift(&'a PgPool),
-    Legacy,
 }
 
 pub(super) async fn run_maintenance_epoch(
@@ -120,7 +114,9 @@ impl MaintenanceEpoch<'_> {
             .await;
             state.slo_pending = false;
         }
-        work(Work::ThirtySeconds).await;
+        if let Some(pool) = self.pool {
+            crate::services::maintenance::run_thirty_second_maintenance_pg(pool).await;
+        }
         if count % 2 == 0 {
             work(Work::Minute).await;
             if let Some(pool) = self.pool {
@@ -139,7 +135,6 @@ impl MaintenanceEpoch<'_> {
             refresh_memory_health_for_five_min_tick().await;
             cleanup_stale_pending_queue_tmp_files_for_five_min_tick().await;
             if let Some(pool) = self.pool {
-                work(Work::ReplayCompletions(pool)).await;
                 match crate::db::idempotency::gc_expired(pool).await {
                     Ok(0) => {}
                     Ok(deleted) => {
@@ -155,27 +150,7 @@ impl MaintenanceEpoch<'_> {
                         );
                     }
                 }
-                work(Work::ReviewDrift(pool)).await;
-                match crate::reconcile::reconcile_dispatch_delivery_events_pg(pool).await {
-                    Ok(stats) if stats.touched() => {
-                        tracing::warn!(target: LOG_TARGET,
-                            mismatch_count = stats.mismatch_count,
-                            missing_typed = stats.missing_typed,
-                            notified_status_mismatch = stats.notified_status_mismatch,
-                            missing_kv_meta = stats.missing_kv_meta,
-                            "[policy-tick] dispatch delivery event reconcile found mismatches"
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(target: LOG_TARGET,
-                            "[policy-tick] dispatch delivery event reconcile failed: {error}"
-                        );
-                    }
-                }
             }
-
-            work(Work::Legacy).await;
         }
         if let Some(conn) = advisory_lock {
             release_pg_singleton_lock(conn, POLICY_TICK_ADVISORY_LOCK_ID, "policy-tick").await;
@@ -202,47 +177,6 @@ impl MaintenanceEpoch<'_> {
             Err(error) => {
                 tracing::warn!(target: LOG_TARGET,
                     "[policy-tick] stale busy session reconcile failed: {error}"
-                );
-            }
-        }
-
-        match crate::services::auto_queue::cleanup_tasks::replay_pending_run_cleanup_tasks_pg(
-            self.slot_guard,
-            slot_runtime_health(self.health_registry.clone()),
-            pool,
-        )
-        .await
-        {
-            Ok(stats) if stats.touched() => {
-                tracing::warn!(target: LOG_TARGET,
-                    drained = stats.drained,
-                    completed = stats.completed,
-                    dead_lettered = stats.dead_lettered,
-                    unrecorded_failures = stats.unrecorded_failures,
-                    "[policy-tick] replayed auto-queue run cleanup tasks left by an earlier process"
-                );
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET,
-                    "[policy-tick] auto-queue run cleanup replay failed: {error}"
-                );
-            }
-        }
-
-        match crate::reconcile::reconcile_auto_queue_pending_delivery_orphans_pg(pool).await {
-            Ok(stats) if stats.touched() => {
-                tracing::info!(target: LOG_TARGET,
-                    candidates = stats.candidates,
-                    requeued_notify = stats.requeued_notify,
-                    skipped = stats.skipped,
-                    "[policy-tick] auto-queue pending delivery orphan reconcile repaired notify rows"
-                );
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET,
-                    "[policy-tick] auto-queue pending delivery orphan reconcile failed: {error}"
                 );
             }
         }
@@ -319,7 +253,6 @@ mod tests {
             cluster_runtime: None,
             shutdown: None,
             health_registry: None,
-            slot_guard: crate::services::discord::health::slot_row_host_refusal,
             config: Arc::default(),
         };
         let mut state = TickState::default();
@@ -342,22 +275,15 @@ mod tests {
                 assert_eq!(*owner.get_or_insert(pid), pid);
                 trace.push(match work {
                     Work::Slo(reason) => reason,
-                    Work::ThirtySeconds => "30s",
                     Work::Minute => "60s",
                     Work::FiveMinutes(_, current) => {
                         assert!(std::ptr::eq(scan, current));
                         "300s"
                     }
-                    Work::ReplayCompletions(_) => "completions",
-                    Work::ReviewDrift(_) => "drift",
-                    Work::Legacy => "legacy",
                 });
             };
             epoch.run_due(&mut state, &mut record).await;
-            assert_eq!(
-                trace.join(" "),
-                "five_min_tick 30s 60s 300s completions drift legacy"
-            );
+            assert_eq!(trace.join(" "), "five_min_tick 60s 300s");
         }
         pool.close().await;
         db.drop().await;

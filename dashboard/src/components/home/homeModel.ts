@@ -16,12 +16,11 @@ import {
 } from "../../lib/agentObservability";
 import { aggregateDegradedReasons } from "../../lib/healthReasons";
 import { withInferredLinkedAgents } from "../../contexts/session-overlay";
-import type { Agent, DispatchedSession, KanbanCard } from "../../types";
+import type { Agent, DispatchedSession } from "../../types";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
-import { cardTitle, coerceTimestampMs, isOpenKanbanCard } from "../agent-manager/kanban-utils";
+import { cardTitle, coerceTimestampMs } from "../agent-manager/kanban-utils";
 import { campaignProgress } from "../campaigns/campaignModel";
 import { isLedgerHumanApprovalPending } from "../campaigns/campaignOverviewModel";
-import { queueLocationQuery } from "../campaigns/campaignQueueModel";
 import { DISPLAY_LABELS, REASON_LABELS, STAGE_LABELS, campaignLocationQuery, displayText } from "../campaigns/serverCampaignModel";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } from "../dashboard/MiniRateLimitBarModel";
 import { formatClock, parseTime } from "../dashboard/routineModel";
@@ -35,7 +34,6 @@ export type HomeLegacySummary = Omit<HomeLegacyCampaignSummary, "nodes"> & {
   nodes: ReadonlyArray<HomeLegacyNode>;
 };
 
-export const QUEUE_PATH = `/campaigns${queueLocationQuery(null)}`;
 export const CAMPAIGNS_PATH = "/campaigns";
 
 const join = (...parts: Array<string | null | undefined | false>) => parts.filter(Boolean).join(" · ");
@@ -477,18 +475,6 @@ export interface TriageAlert {
   reasons?: string[];
 }
 
-const FAILED_STATUS = /(^|_)failed$/;
-const BENIGN_BLOCKED_PREFIXES = ["ci:waiting", "ci:running", "ci:rerunning", "ci:rework", "pr:creating"];
-
-function needsPerson({ review_status, blocked_reason }: KanbanCard): boolean {
-  const reason = blocked_reason ?? "";
-  return review_status === "dilemma_pending" || (reason.trim() !== "" && !BENIGN_BLOCKED_PREFIXES.some((prefix) => reason.startsWith(prefix)));
-}
-
-function repoName(repo: string | null): string | null {
-  return repo ? repo.split("/").pop() || repo : null;
-}
-
 const HUMAN_TODO = new Map<string, Pick<TodoItem, "kind" | "tone"> & { chip: [string, string] }>([
   ["awaiting_approval", { kind: "approve", tone: "warn", chip: ["승인 대기", "Approval"] }],
   ["decision_required", { kind: "decide", tone: "err", chip: ["판단 필요", "Decide"] }],
@@ -509,8 +495,7 @@ function formatTodoIssueTitle(rawTitle: string, issueNumber?: string | number | 
   return clean ? `#${issue} ${clean}` : `#${issue}`;
 }
 
-export function buildTodoItems({ cards, campaigns, documents = [], legacy, tr, isKo }: {
-  cards: KanbanCard[];
+export function buildTodoItems({ campaigns, documents = [], legacy, tr, isKo }: {
   campaigns: ServerCampaignSummary[] | null;
   documents?: ServerCampaignDocument[];
   legacy?: ReadonlyArray<HomeLegacySummary> | null;
@@ -522,20 +507,6 @@ export function buildTodoItems({ cards, campaigns, documents = [], legacy, tr, i
     const time = coerceTimestampMs(value);
     return time === null ? null : formatRelativeTime(time, isKo);
   };
-  for (const card of cards.filter(isOpenKanbanCard)) {
-    const cleanCardTitle = cardTitle(card.title);
-    const base = {
-      key: `card:${card.id}`,
-      title: card.github_issue_number ? formatTodoIssueTitle(cleanCardTitle, card.github_issue_number) : cleanCardTitle,
-      to: `/campaigns${queueLocationQuery(card.id)}`,
-      agentId: card.assignee_agent_id ?? card.owner_agent_id ?? null,
-    };
-    if (needsPerson(card)) {
-      items.push({ ...base, kind: "decide", tone: "err", chip: tr("판단 필요", "Decide"), detail: card.blocked_reason?.trim() || tr("사람 판단을 기다려요", "Waiting for a decision") });
-    } else if (FAILED_STATUS.test(card.status)) {
-      items.push({ ...base, kind: "other", tone: "err", chip: tr("실패", "Failed"), detail: join(repoName(card.github_repo), card.latest_dispatch_result_summary ?? ago(card.updated_at)) });
-    }
-  }
   for (const { definition, view } of documents) {
     for (const node of view.nodes) {
       const status = node.runtime.human_status;
@@ -626,17 +597,6 @@ export function describeHealthReasons(health: HomeHealth | null | undefined, tr:
       reasons.push(tr(`${provider.name} 재시작 대기 중`, `${provider.name} restart pending`));
     }
   }
-  if (health.dispatch_outbox) {
-    const { permanent_failures, retrying, pending } = health.dispatch_outbox;
-    if (permanent_failures > 0) {
-      reasons.push(tr(`전달 영구 실패 ${permanent_failures}건`, `${permanent_failures} permanent outbox failures`));
-    }
-    if (retrying > 0) {
-      reasons.push(tr(`전달 재시도 중 ${retrying}건`, `${retrying} outbox deliveries retrying`));
-    } else if (pending > 5) {
-      reasons.push(tr(`전달 대기 ${pending}건`, `${pending} outbox deliveries pending`));
-    }
-  }
   if ((health.queue_depth ?? 0) >= 3) {
     reasons.push(tr(`채널 대기열 적체 ${health.queue_depth}건`, `Queue backlog: ${health.queue_depth}`));
   }
@@ -646,15 +606,11 @@ export function describeHealthReasons(health: HomeHealth | null | undefined, tr:
   return [...new Set(reasons)];
 }
 
-/** Dynamic header link for `HomeTodoCard` based on campaign/queue to-dos and triage alerts. */
 export function todoHeaderLink(
   items: ReadonlyArray<TodoItem>,
   alerts: ReadonlyArray<TriageAlert>,
   tr: Tr,
 ): { to: string; label: string } {
-  if (items.length > 0 && items.every((item) => item.to.startsWith("/campaigns?mode=") && !item.key.startsWith("card:"))) {
-    return { to: CAMPAIGNS_PATH, label: tr("캠페인에서 보기", "Open campaigns") };
-  }
   if (items.length === 0 && alerts.length > 0) {
     const first = alerts[0].kind;
     if (first === "quota") return { to: "/stats", label: tr("통계에서 보기", "Open stats") };
@@ -663,7 +619,7 @@ export function todoHeaderLink(
       return { to: "/agents", label: tr("에이전트에서 보기", "Open agents") };
     }
   }
-  return { to: QUEUE_PATH, label: tr("대기열에서 보기", "Open queue") };
+  return { to: CAMPAIGNS_PATH, label: tr("캠페인에서 보기", "Open campaigns") };
 }
 
 /** Promoted 3-second triage alerts: quota danger/warning, degraded server, stalled linked agents, and stalled unlinked sessions. */
@@ -820,10 +776,9 @@ function uptimeText(seconds: number, tr: Tr): string {
   return tr(`${minutes}분째`, `up ${minutes}m`);
 }
 
-export function buildSystemRows({ health, healthFailed, legacy, documents, memento, tr }: {
+export function buildSystemRows({ health, healthFailed, documents, memento, tr }: {
   health: HomeHealth | null;
   healthFailed: boolean;
-  legacy: ReadonlyArray<HomeLegacySummary> | null;
   documents: ServerCampaignDocument[];
   memento?: HomeMementoStatus | null;
   tr: Tr;
@@ -855,24 +810,14 @@ export function buildSystemRows({ health, healthFailed, legacy, documents, memen
         ? { value: tr("미설정", "Not configured"), tone: "neutral" }
         : { value: tr("연결 끊김", "Disconnected"), tone: "warn" };
 
-  const campaignParts: string[] = [];
-  let campaignTone: HomeTone = "neutral";
-  if (documents.some(({ view }) => view.execution_readiness === "unavailable")) {
-    campaignParts.push(tr("서버 실행 기능 꺼짐", "Server execution off"));
-    campaignTone = "warn";
-  }
-  if (legacy) {
-    const autoRun = legacy.filter((campaign) => campaign.status === "active" && campaign.auto_queue).length;
-    campaignParts.push(autoRun ? tr(`자동 진행 ${autoRun}개`, `Auto-run on ${autoRun}`) : tr("자동 진행 꺼짐", "Auto-run off"));
-    if (autoRun && campaignTone === "neutral") campaignTone = "ok";
-  }
-
   const queueDepth = detail?.mailbox_observation_failures?.length ? null : detail?.queue_depth;
   return [
     { key: "server", label: tr("서버", "Server"), value: server, tone: serverTone },
     { key: "discord", label: tr("Discord 봇", "Discord bots"), ...discord },
     { key: "memento", label: "Memento", ...mementoRow },
-    { key: "campaign", label: tr("캠페인 실행", "Campaign runs"), value: campaignParts.join(" · ") || unknown, tone: campaignTone },
+    ...(documents.some(({ view }) => view.execution_readiness === "unavailable")
+      ? [{ key: "campaign" as const, label: tr("캠페인 실행", "Campaign runs"), value: tr("서버 실행 기능 꺼짐", "Server execution off"), tone: "warn" as const }]
+      : []),
     {
       key: "queue",
       label: tr("대기열", "Queue"),

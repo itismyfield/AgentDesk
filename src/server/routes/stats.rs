@@ -88,133 +88,10 @@ async fn load_working_session_rows_pg(
         .collect())
 }
 
-#[derive(Deserialize)]
-struct BlockedCardGroup {
-    review_status: Option<String>,
-    blocked_reason: Option<String>,
-    card_count: i64,
-}
-
-#[derive(sqlx::FromRow)]
-struct KanbanStatsRow {
-    open_total: i64,
-    backlog: i64,
-    ready: i64,
-    requested: i64,
-    in_progress: i64,
-    review: i64,
-    failed: i64,
-    done: i64,
-    cancelled: i64,
-    stale_in_progress: i64,
-    github_closed_today: i64,
-    blocked_groups: sqlx::types::Json<Vec<BlockedCardGroup>>,
-    top_repos: serde_json::Value,
-}
-
-async fn load_kanban_stats_pg(pool: &PgPool) -> Result<(serde_json::Value, i64), String> {
-    let row = sqlx::query_as::<_, KanbanStatsRow>(
-        "WITH card_counts AS (
-             SELECT
-                 COUNT(*) FILTER (WHERE status NOT IN ('done', 'cancelled')) AS open_total,
-                 COUNT(*) FILTER (WHERE status = 'backlog') AS backlog,
-                 COUNT(*) FILTER (WHERE status = 'ready') AS ready,
-                 COUNT(*) FILTER (WHERE status = 'requested') AS requested,
-                 COUNT(*) FILTER (WHERE status = 'in_progress') AS in_progress,
-                 COUNT(*) FILTER (WHERE status = 'review') AS review,
-                 COUNT(*) FILTER (WHERE status = 'failed') AS failed,
-                 COUNT(*) FILTER (WHERE status = 'done') AS done,
-                 COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled,
-                 COUNT(*) FILTER (
-                     WHERE status = 'done'
-                       AND updated_at::date = CURRENT_DATE
-                       AND github_issue_url IS NOT NULL
-                 ) AS github_closed_today
-               FROM kanban_cards
-         ), blocked_groups AS (
-             SELECT review_status, blocked_reason, COUNT(*) AS card_count
-               FROM kanban_cards
-              WHERE status NOT IN ('done', 'cancelled')
-              GROUP BY review_status, blocked_reason
-         ), top_repos AS (
-             SELECT repo_id, COUNT(*) AS open_count
-               FROM kanban_cards
-              WHERE repo_id IS NOT NULL
-                AND status NOT IN ('done', 'cancelled')
-              GROUP BY repo_id
-              ORDER BY open_count DESC, repo_id ASC
-              LIMIT 5
-         )
-         SELECT card_counts.*,
-                (SELECT COUNT(*)
-                   FROM kanban_cards kc
-                   LEFT JOIN task_dispatches td ON td.id = kc.latest_dispatch_id
-                  WHERE kc.status = 'in_progress'
-                    AND GREATEST(
-                        COALESCE(td.created_at, '-infinity'::timestamptz),
-                        COALESCE(kc.updated_at, '-infinity'::timestamptz),
-                        COALESCE(kc.started_at, '-infinity'::timestamptz)
-                    ) < NOW() - INTERVAL '100 minutes') AS stale_in_progress,
-                COALESCE(
-                    (SELECT jsonb_agg(to_jsonb(blocked_groups)) FROM blocked_groups),
-                    '[]'::jsonb
-                ) AS blocked_groups,
-                COALESCE(
-                    (SELECT jsonb_agg(
-                         jsonb_build_object(
-                             'github_repo', repo_id,
-                             'open_count', open_count,
-                             'pressure_count', open_count
-                         ) ORDER BY open_count DESC, repo_id ASC
-                     ) FROM top_repos),
-                    '[]'::jsonb
-                ) AS top_repos
-           FROM card_counts",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|error| format!("query postgres kanban stats: {error}"))?;
-
-    let blocked: i64 = row
-        .blocked_groups
-        .0
-        .into_iter()
-        .filter(|group| {
-            crate::manual_intervention::requires_manual_intervention(
-                group.review_status.as_deref(),
-                group.blocked_reason.as_deref(),
-            )
-        })
-        .map(|group| group.card_count)
-        .sum();
-
-    let kanban = json!({
-        "open_total": row.open_total,
-        "review_queue": row.review,
-        "blocked": blocked,
-        "failed": row.failed,
-        "waiting_acceptance": row.requested,
-        "stale_in_progress": row.stale_in_progress,
-        "by_status": {
-            "backlog": row.backlog,
-            "ready": row.ready,
-            "requested": row.requested,
-            "in_progress": row.in_progress,
-            "review": row.review,
-            "failed": row.failed,
-            "done": row.done,
-            "cancelled": row.cancelled,
-        },
-        "top_repos": row.top_repos,
-    });
-    Ok((kanban, row.github_closed_today))
-}
-
 async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
-    let (agent_rows, session_rows, (kanban, github_closed_today)) = tokio::try_join!(
+    let (agent_rows, session_rows) = tokio::try_join!(
         load_agent_stats_pg(pool),
         load_working_session_rows_pg(pool),
-        load_kanban_stats_pg(pool),
     )?;
 
     let mut resolver = SessionActivityResolver::new();
@@ -261,8 +138,6 @@ async fn get_stats_pg(pool: &PgPool) -> Result<serde_json::Value, String> {
             "offline": offline,
         },
         "dispatched_count": dispatched_count,
-        "kanban": kanban,
-        "github_closed_today": github_closed_today,
     }))
 }
 
@@ -329,7 +204,6 @@ pub(super) mod memento_feedback_stats_pg_tests {
         MementoFeedbackTurnStat, record_memento_feedback_turn_stats,
     };
     use crate::logging::test_capture::pin_callsite_interest;
-    use serde_json::json;
     use std::{
         future::Future,
         sync::{
@@ -371,20 +245,10 @@ pub(super) mod memento_feedback_stats_pg_tests {
     }
 
     fn test_state_with_pg(pg_pool: sqlx::PgPool) -> AppState {
-        let mut config = crate::config::Config::default();
-        config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
-        config.policies.hot_reload = false;
-        let engine = crate::engine::PolicyEngine::new_with_pg(
-            &config,
-            Some(pg_pool.clone()),
-            crate::services::discord::health::slot_row_host_refusal,
-        )
-        .unwrap();
         let tx = crate::eventbus::new_broadcast();
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: Some(pg_pool),
-            engine,
             config: std::sync::Arc::new(crate::config::Config::default()),
             broadcast_tx: tx,
             batch_buffer: buf,
@@ -443,125 +307,5 @@ pub(super) mod memento_feedback_stats_pg_tests {
 
         pool.close().await;
         pg_db.drop().await;
-    }
-
-    #[tokio::test]
-    async fn stats_kanban_counts_use_one_statement_pg() {
-        let pg_db = DispatchPostgresTestDb::create(PG_TEST_PREFIX, "stats kanban pg test").await;
-        let pool = pg_db.connect_and_migrate().await;
-
-        let (empty_kanban, empty_github_closed_today) = super::load_kanban_stats_pg(&pool)
-            .await
-            .expect("empty kanban aggregate");
-        assert_eq!(empty_github_closed_today, 0);
-        assert_eq!(
-            empty_kanban,
-            json!({
-                "open_total": 0,
-                "review_queue": 0,
-                "blocked": 0,
-                "failed": 0,
-                "waiting_acceptance": 0,
-                "stale_in_progress": 0,
-                "by_status": {
-                    "backlog": 0, "ready": 0, "requested": 0, "in_progress": 0,
-                    "review": 0, "failed": 0, "done": 0, "cancelled": 0,
-                },
-                "top_repos": [],
-            }),
-        );
-
-        sqlx::query(
-            "INSERT INTO kanban_cards (
-                 id, title, repo_id, status, review_status, blocked_reason, github_issue_url
-             )
-             SELECT id, id, repo_id, status, review_status, blocked_reason, github_issue_url
-               FROM (VALUES
-                   ('old-update',     'repo-b', 'in_progress', NULL, 'needs:human', NULL),
-                   ('recent-update',  'repo-b', 'in_progress', NULL, 'ci:waiting:checks', NULL),
-                   ('no-timestamps',  'repo-a', 'in_progress', NULL, 'needs:human', NULL),
-                   ('recent-dispatch','repo-a', 'in_progress', NULL, NULL, NULL),
-                   ('recent-start',   NULL,     'in_progress', NULL, '   ', NULL),
-                   ('open-review',    'repo-c', 'review', 'dilemma_pending', 'ci:waiting', NULL),
-                   ('open-failed',    'repo-d', 'failed', NULL, NULL, NULL),
-                   ('open-requested', 'repo-e', 'requested', NULL, NULL, NULL),
-                   ('open-ready',     'repo-f', 'ready', NULL, NULL, NULL),
-                   ('legacy-state',   'repo-b', 'legacy_state', NULL, NULL, NULL),
-                   ('done-today',     'repo-f', 'done', NULL, 'needs:human', 'https://github.com/o/r/issues/1'),
-                   ('done-yesterday', 'repo-f', 'done', NULL, NULL, 'https://github.com/o/r/issues/2'),
-                   ('done-unlinked',  NULL,     'done', NULL, NULL, NULL),
-                   ('cancelled',      'repo-f', 'cancelled', 'dilemma_pending', 'needs:human',
-                    'https://github.com/o/r/issues/3')
-               ) AS cards(id, repo_id, status, review_status, blocked_reason, github_issue_url)",
-        )
-        .execute(&pool)
-        .await
-        .expect("insert stats cards");
-        sqlx::query(
-            "INSERT INTO task_dispatches (id, kanban_card_id)
-             VALUES ('dispatch', 'recent-dispatch')",
-        )
-        .execute(&pool)
-        .await
-        .expect("insert recent dispatch");
-        sqlx::query(
-            "UPDATE kanban_cards
-                SET updated_at = CASE id
-                        WHEN 'no-timestamps' THEN NULL
-                        WHEN 'old-update' THEN NOW() - INTERVAL '101 minutes'
-                        WHEN 'recent-update' THEN NOW() - INTERVAL '99 minutes'
-                        WHEN 'recent-dispatch' THEN NOW() - INTERVAL '101 minutes'
-                        WHEN 'recent-start' THEN NOW() - INTERVAL '101 minutes'
-                        WHEN 'done-yesterday' THEN CURRENT_DATE - INTERVAL '1 second'
-                        ELSE CURRENT_DATE
-                    END,
-                    started_at = CASE WHEN id = 'recent-start' THEN NOW() - INTERVAL '99 minutes' END,
-                    latest_dispatch_id = CASE WHEN id = 'recent-dispatch' THEN 'dispatch' END",
-        )
-        .execute(&pool)
-        .await
-        .expect("set stats timestamps");
-
-        let (aggregate, aggregate_statements) =
-            count_statements(super::load_kanban_stats_pg(&pool)).await;
-        let (stats, total_statements) = count_statements(super::get_stats_pg(&pool)).await;
-
-        pool.close().await;
-        pg_db.drop().await;
-
-        aggregate.expect("kanban aggregate");
-        let stats = stats.expect("stats");
-        assert!(
-            stats.get("departments").is_none(),
-            "/api/stats must omit the departments key",
-        );
-        assert_eq!(stats["github_closed_today"], 1);
-        assert_eq!(
-            stats["kanban"],
-            json!({
-                "open_total": 10,
-                "review_queue": 1,
-                "blocked": 3,
-                "failed": 1,
-                "waiting_acceptance": 1,
-                "stale_in_progress": 2,
-                "by_status": {
-                    "backlog": 0, "ready": 1, "requested": 1, "in_progress": 5,
-                    "review": 1, "failed": 1, "done": 3, "cancelled": 1,
-                },
-                "top_repos": [
-                    {"github_repo": "repo-b", "open_count": 3, "pressure_count": 3},
-                    {"github_repo": "repo-a", "open_count": 2, "pressure_count": 2},
-                    {"github_repo": "repo-c", "open_count": 1, "pressure_count": 1},
-                    {"github_repo": "repo-d", "open_count": 1, "pressure_count": 1},
-                    {"github_repo": "repo-e", "open_count": 1, "pressure_count": 1},
-                ],
-            }),
-        );
-        assert_eq!(
-            (aggregate_statements, total_statements),
-            (1, 3),
-            "(aggregate, total) SQL executions for /api/stats",
-        );
     }
 }

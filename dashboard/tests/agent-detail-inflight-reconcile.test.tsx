@@ -10,9 +10,6 @@ import type { Agent, DispatchedSession } from "../src/types";
 
 // Keep ../src/api, ../src/api/agentActivity, and ../src/api/httpClient 100% REAL so
 // httpClient.request() and its module-level inflightGets map execute end-to-end.
-vi.mock("../src/contexts/KanbanContext", () => ({
-  useKanban: () => ({ kanbanCards: [], kanbanCardsState: "ready" }),
-}));
 
 vi.mock("../src/components/home/useHomeData", () => ({
   useAgentTurns: () => new Map(),

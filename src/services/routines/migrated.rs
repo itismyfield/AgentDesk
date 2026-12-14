@@ -1031,16 +1031,16 @@ mod tests {
         enter_repo_root();
         let metadata = json!({
             "migrated_launchd": {
-                "entrypoint": "scripts/queue-stability-batch.sh"
+                "entrypoint": "scripts/archive-config-backups.sh"
             }
         });
 
         validate_migrated_launchd_entrypoint(
-            "migrated-launchd/queue-stability-batch.js",
+            "migrated-launchd/archive-config-backups.js",
             Some(&metadata),
             &[],
         )
-        .expect("queue stability routine uses a repo-local non-launchd-migrated entrypoint");
+        .expect("routine uses a repo-local non-launchd-migrated entrypoint");
     }
 
     #[test]

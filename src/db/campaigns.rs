@@ -155,7 +155,6 @@ pub struct CampaignInput {
     pub round: u32,
     #[serde(default)]
     pub nodes: Vec<NodeInput>,
-    /// Hand ready nodes to auto-queue on every campaign event; omitted keeps the stored value.
     #[serde(default)]
     pub auto_queue: Option<bool>,
 }
@@ -711,17 +710,6 @@ pub async fn live_status(
         }
     }
     Ok(live)
-}
-
-/// Active campaigns that asked to hand their ready nodes to auto-queue.
-pub async fn list_auto_queue_active(pool: &PgPool) -> Result<Vec<Campaign>, CampaignError> {
-    let rows: Vec<Json<Campaign>> = sqlx::query_scalar(
-        "SELECT document FROM campaigns WHERE document->>'status' = 'active' \
-         AND document->>'auto_queue' = 'true' ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await?;
-    Ok(rows.into_iter().map(|v| v.0).collect())
 }
 
 /// Every revision snapshots the whole DAG, so long campaigns keep only the newest ones.

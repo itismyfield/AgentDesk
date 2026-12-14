@@ -1,3 +1,5 @@
+<!-- doc-path-refs: removed auto_queue.rs kanban.rs src/dispatch/mod.rs src/engine src/engine/ops src/engine/sql_guard.rs src/github/triage.rs src/services/auto_queue/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/thread_binding.rs src/services/discord/turn_bridge/completion_guard.rs src/services/retrospectives.rs src/supervisor/mod.rs -->
 # AgentDesk Module Structure
 
 <!-- doc-path-refs: removed src/db/schema.rs -->

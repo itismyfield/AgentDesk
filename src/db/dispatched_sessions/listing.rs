@@ -23,10 +23,6 @@ pub struct DispatchedSessionSnapshot {
     pub dispatch_row_status: Option<String>,
     pub dispatch_created_at: Option<DateTime<Utc>>,
     pub dispatch_sent_at: Option<DateTime<Utc>>,
-    pub auto_queue_entry_id: Option<String>,
-    pub auto_queue_run_id: Option<String>,
-    pub auto_queue_slot_index: Option<i64>,
-    pub auto_queue_thread_group: Option<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,11 +64,7 @@ pub async fn list_dispatched_session_snapshots_pg(
             td.dispatch_type AS dispatch_type,
             td.status AS dispatch_row_status,
             td.created_at AS dispatch_created_at,
-            sent_evt.sent_at AS dispatch_sent_at,
-            aqe.id AS auto_queue_entry_id,
-            aqe.run_id AS auto_queue_run_id,
-            aqe.slot_index::BIGINT AS auto_queue_slot_index,
-            aqe.thread_group::BIGINT AS auto_queue_thread_group
+            sent_evt.sent_at AS dispatch_sent_at
          FROM sessions s
          LEFT JOIN agents a ON s.agent_id = a.id
          LEFT JOIN task_dispatches td ON td.id = s.active_dispatch_id
@@ -80,14 +72,7 @@ pub async fn list_dispatched_session_snapshots_pg(
             SELECT MIN(created_at) AS sent_at
             FROM dispatch_delivery_events
             WHERE dispatch_id = s.active_dispatch_id AND status = 'sent'
-         ) sent_evt ON TRUE
-         LEFT JOIN LATERAL (
-            SELECT id, run_id, slot_index, thread_group
-            FROM auto_queue_entries
-            WHERE dispatch_id = s.active_dispatch_id
-            ORDER BY created_at DESC, id ASC
-            LIMIT 1
-         ) aqe ON TRUE",
+         ) sent_evt ON TRUE",
     );
 
     let rows = query

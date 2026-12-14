@@ -6,10 +6,7 @@ use std::time::Duration;
 
 use tokio::time::{Instant, error::Elapsed, timeout_at};
 
-use crate::services::health_diagnostics::{
-    self, AutoQueueCleanupBacklog, DispatchOutboxStats, HealthKvMeta, MailboxSessions,
-    SessionLookups,
-};
+use crate::services::health_diagnostics::{self, HealthKvMeta, MailboxSessions, SessionLookups};
 
 use super::AppState;
 use super::runtime_profile::cluster_standby_without_gateway;
@@ -41,15 +38,13 @@ async fn late<T>(deadline: Instant, read: impl Future<Output = T>) -> Late<T> {
 /// The reads that need only the pool, each cut at the shared deadline.
 pub(super) struct Initial {
     pub(super) server_up: Result<bool, Elapsed>,
-    pub(super) outbox: Result<Option<DispatchOutboxStats>, Elapsed>,
-    pub(super) cleanup: Result<Option<AutoQueueCleanupBacklog>, Elapsed>,
     pub(super) kv: Result<Option<HealthKvMeta>, Elapsed>,
 }
 
 impl Initial {
     /// Whether any read was still pending when the deadline passed.
     pub(super) fn timed_out(&self) -> bool {
-        self.server_up.is_err() || self.outbox.is_err() || self.cleanup.is_err() || self.kv.is_err()
+        self.server_up.is_err() || self.kv.is_err()
     }
 }
 
@@ -60,25 +55,12 @@ pub(super) async fn read_initial_alongside<T>(
     alongside: impl Future<Output = T>,
 ) -> (Initial, T) {
     let pool = state.pg_pool_ref();
-    let (server_up, outbox, cleanup, kv, alongside) = tokio::join!(
+    let (server_up, kv, alongside) = tokio::join!(
         timeout_at(deadline, health_diagnostics::probe_server_up(pool)),
-        timeout_at(
-            deadline,
-            health_diagnostics::load_dispatch_outbox_stats(pool)
-        ),
-        timeout_at(
-            deadline,
-            health_diagnostics::load_auto_queue_cleanup_backlog(pool)
-        ),
         timeout_at(deadline, health_diagnostics::load_health_kv_meta(pool)),
         alongside,
     );
-    let initial = Initial {
-        server_up,
-        outbox,
-        cleanup,
-        kv,
-    };
+    let initial = Initial { server_up, kv };
     (initial, alongside)
 }
 
