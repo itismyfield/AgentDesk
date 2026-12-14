@@ -530,8 +530,7 @@ impl ExpiryTurn<'_> {
         if proof.ended {
             let target = crate::services::claude::herdr_turn::gate(record)
                 .map_err(|_| "expired_herdr_identity_unverified")?;
-            if herdr_terminate::execution_end(target, record.clone()).await != ExecutionEnd::Ended
-            {
+            if herdr_terminate::execution_end(target, record.clone()).await != ExecutionEnd::Ended {
                 return Err("expired_herdr_end_unverified");
             }
             if !self.cached_selector_matches().await
