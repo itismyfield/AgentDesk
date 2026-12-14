@@ -101,12 +101,11 @@ impl SupervisedWorkerRegistry {
                     self.log_skip(spec, "postgres pool unavailable");
                     return Ok(None);
                 };
-                let github = self.config.github.clone();
                 self.register_leader_tokio(spec, move || {
                     let sync_pg_pool = sync_pg_pool.clone();
-                    let github = github.clone();
                     async move {
-                        super::super::github_sync::github_sync_loop(sync_pg_pool, github).await;
+                        super::super::github_sync::github_sync_loop(sync_pg_pool, sync_interval)
+                            .await;
                     }
                 });
                 Ok(None)
