@@ -1,3 +1,4 @@
+use super::super::resolution::CLASSIFIER_ABORT_SOURCE;
 use super::*;
 use crate::services::discord::{
     inflight, reaction_lifecycle, recovery_known_ids, tui_direct_abort_marker,
@@ -20,6 +21,7 @@ struct Candidate {
     path: PathBuf,
     target: TurnViewTarget,
     native_generation: Option<u64>,
+    classifier_abort: Option<(u64, TurnStartAttempt)>,
 }
 
 pub(super) async fn sweep(
@@ -38,7 +40,8 @@ pub(super) async fn sweep(
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
-    let settled = if shared.provider == ProviderKind::Claude {
+    let claude = shared.provider == ProviderKind::Claude;
+    let settled = if claude {
         let Some(root) = crate::services::discord::runtime_store::runtime_root() else {
             return 0;
         };
@@ -64,9 +67,9 @@ pub(super) async fn sweep(
         let Some(modified) = runtime_retention::regular_file_modified(&path) else {
             continue;
         };
-        let native_generation = (!settled.is_empty())
-            .then(|| read_target(&path))
-            .flatten()
+        let record = claude.then(|| read_target(&path)).flatten();
+        let native_generation = record
+            .as_ref()
             .filter(|record| {
                 is_native_residue(shared, record, target)
                     && settled.contains(&(
@@ -76,11 +79,15 @@ pub(super) async fn sweep(
                     ))
             })
             .map(|record| record.owner_generation);
-        if modified <= cutoff || native_generation.is_some() {
+        let classifier_abort = record
+            .as_ref()
+            .and_then(|record| classifier_abort_attempt(shared, record, target));
+        if modified <= cutoff || native_generation.is_some() || classifier_abort.is_some() {
             candidates.push(Candidate {
                 path,
                 target,
                 native_generation,
+                classifier_abort,
             });
         }
     }
@@ -149,7 +156,9 @@ async fn clear(
             channel_id = candidate.target.channel_id.get(),
             message_id = candidate.target.message_id.get(),
             native_residue,
-            source = if native_residue {
+            source = if candidate.classifier_abort.is_some() {
+                CLASSIFIER_ABORT_SOURCE
+            } else if native_residue {
                 NATIVE_RESIDUE
             } else {
                 INTAKE_RETENTION_SOURCE
@@ -187,6 +196,25 @@ fn is_native_residue(
         && matches!(record.applied.as_str(), "pending" | "queued")
 }
 
+fn classifier_abort_attempt(
+    shared: &SharedData,
+    record: &PersistedTargetState,
+    target: TurnViewTarget,
+) -> Option<(u64, TurnStartAttempt)> {
+    let attempt = record.classifier_abort_attempt_id?;
+    let owner = TurnViewOwner::for_message(
+        target.channel_id,
+        target.message_id,
+        record.owner_generation,
+    );
+    (record.applied == TurnViewState::Pending.as_str()
+        && record.owner_turn_id == owner.turn_id
+        && record.start_attempt_id == Some(attempt)
+        && record.token_hash.as_deref() == Some(shared.token_hash.as_str())
+        && reaction_lifecycle::is_real_discord_message_id(target.message_id))
+    .then_some((owner.generation, TurnStartAttempt(attempt)))
+}
+
 async fn clear_locked(
     reconciler: &TurnViewReconciler,
     shared: &SharedData,
@@ -198,6 +226,7 @@ async fn clear_locked(
         path,
         target,
         native_generation,
+        classifier_abort,
     } = candidate;
     let target = *target;
     let Some(modified) = runtime_retention::regular_file_modified(path) else {
@@ -223,7 +252,7 @@ async fn clear_locked(
     let native = native_generation.is_some_and(|generation| {
         record.owner_generation == generation && is_native_residue(shared, &record, target)
     });
-    if !native && (native_generation.is_some() || modified > cutoff) {
+    if !native && classifier_abort.is_none() && (native_generation.is_some() || modified > cutoff) {
         return Err(("intake_candidate_changed", None));
     }
     let terminal = TurnViewState::from_str(&record.applied).is_some_and(TurnViewState::terminal);
@@ -235,8 +264,10 @@ async fn clear_locked(
     {
         return Err((reason, None));
     }
+    let settled_generation =
+        native_generation.or_else(|| classifier_abort.map(|(generation, _)| generation));
     if !terminal
-        && let Some((reason, detail)) = native_hold_reason(shared, target, *native_generation).await
+        && let Some((reason, detail)) = native_hold_reason(shared, target, settled_generation).await
     {
         let Ok(overdue) = cutoff.duration_since(modified) else {
             return Err((reason, detail));
@@ -254,6 +285,26 @@ async fn clear_locked(
     }
     if runtime_retention::regular_file_modified(path) != Some(modified) {
         return Err(("intake_modified_during_recheck", None));
+    }
+    if let Some((generation, attempt)) = classifier_abort {
+        if classifier_abort_attempt(shared, &record, target) != Some((*generation, *attempt)) {
+            return Err(("classifier_abort_attempt_changed", None));
+        }
+        let owner = TurnViewOwner::for_message(target.channel_id, target.message_id, *generation);
+        let Some(view) = reconciler.classifier_abort_view_locked(shared, target, &owner, *attempt)
+        else {
+            return Err(("classifier_abort_view_changed", None));
+        };
+        return match reconciler
+            .clear_classifier_abort_locked(shared, target, &view, lock)
+            .await
+        {
+            TurnViewDelivery::Failed => Err(("reaction_delivery_failed", None)),
+            _ if matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound) => {
+                Ok(())
+            }
+            _ => Err(("intake_delete_unconfirmed", None)),
+        };
     }
     let source = if native {
         NATIVE_RESIDUE

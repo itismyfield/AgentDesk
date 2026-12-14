@@ -418,6 +418,253 @@ async fn native_claude_tool_offsets_persist_pg() {
     fixture.close().await;
 }
 
+fn safety_refusal(prompt: &str, sidechain: bool) -> serde_json::Value {
+    json!({
+        "type": "system",
+        "subtype": "model_refusal_no_fallback",
+        "uuid": "stop",
+        "sessionId": "native",
+        "isSidechain": sidechain,
+        "refusedUserMessageUuid": prompt,
+    })
+}
+
+fn native_terminal_evidence(f: &Fixture, terminal: &serde_json::Value) -> Option<Evidence> {
+    use crate::services::tui_o::writer::input_facts::native::Projection;
+    use sha2::{Digest, Sha256};
+
+    let source = f.ticket.source.as_ref().unwrap();
+    let prompt = json!({
+        "type": "user",
+        "uuid": "own",
+        "sessionId": "native",
+        "message": {"role": "user", "content": "한국어 원본 입력"},
+    });
+    let transcript = format!("{prompt}\n{terminal}\n");
+    std::fs::write(&source.transcript, &transcript).unwrap();
+    assert_eq!(
+        f.history.receipt(
+            NS,
+            &f.ticket.key,
+            (
+                &source.transcript,
+                0,
+                "user",
+                Some("own"),
+                "한국어 원본 입력"
+            ),
+        ),
+        Some(true),
+    );
+    let binding = SourceBinding {
+        channel_id: f.ticket.channel_id,
+        provider: ShadowProvider::Claude,
+        source: SourceId {
+            session_id: source.session_id.clone(),
+            path: source.transcript.clone(),
+            dev: source.file[0],
+            ino: source.file[1],
+        },
+    };
+    let hash = hex::encode(Sha256::digest(transcript.as_bytes()));
+    let (_, projection) = Projection::reopen(binding, transcript.len() as u64, &hash).unwrap();
+    let mut evidence = projection
+        .unwrap()
+        .analyze(&f.history.native_evidence_registrations_for_test().unwrap())
+        .unwrap()
+        .evidence;
+    assert!(evidence.len() <= 1);
+    evidence.pop()
+}
+
+async fn await_classifier_remove(shared: &SharedData) {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    await_within(
+        async {
+            while shared.turn_view_reconciler.ops().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn native_classifier_stop_clears_only_the_owned_intake_hourglass() {
+    use crate::services::discord::turn_view_reconciler::{
+        TurnViewTarget, note_intake_turn_started_current,
+    };
+    use poise::serenity_prelude::{Http, MessageId};
+
+    let runtime = TestRuntimeRootGuard::new();
+    let http = Arc::new(Http::new("test-token"));
+    let base = 1_400_000_000_000_008_748;
+    let interrupt = json!({
+        "type": "user", "sessionId": "native",
+        "message": {"role":"user", "content":[{"type":"text", "text":"[Request interrupted by user]"}]},
+    });
+    let cases = [
+        (safety_refusal("own", false), true, true),
+        (safety_refusal("someone-else", false), false, false),
+        (safety_refusal("own", true), false, false),
+        (interrupt, true, false),
+    ];
+    for (i, (terminal, closes, clears)) in cases.into_iter().enumerate() {
+        let f = Fixture::at(
+            runtime.path().join(format!("classifier-{i}.json")),
+            base + i as u64,
+            true,
+        );
+        let shared = b2b_shared(None);
+        let row = b2b_row(&f);
+        let (key, actor) = b2b_active(&f, &shared).await;
+        let message = MessageId::new(key.user_msg_id);
+        let target = TurnViewTarget::intake_user_message(key.channel_id, message);
+        assert!(
+            note_intake_turn_started_current(
+                &shared,
+                &http,
+                key.channel_id,
+                message,
+                "intake_test"
+            )
+            .await
+        );
+
+        let evidence = native_terminal_evidence(&f, &terminal);
+        assert_eq!(evidence.is_some(), closes);
+        if let Some(evidence) = evidence {
+            assert_eq!(evidence.disposition, Disposition::Cancelled);
+            let settlement = durable(&f, &evidence);
+            let wrong_actor = CancelToken::new();
+            record(
+                &shared,
+                &settlement,
+                &evidence,
+                key,
+                Some(&row),
+                Some(&wrong_actor),
+            )
+            .await;
+            assert_eq!(shared.turn_view_reconciler.ops().len(), 1);
+            for _ in 0..2 {
+                record(
+                    &shared,
+                    &settlement,
+                    &evidence,
+                    key,
+                    Some(&row),
+                    Some(&actor),
+                )
+                .await;
+            }
+        }
+        if clears {
+            await_classifier_remove(&shared).await;
+        }
+        let ops: Vec<_> = shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .map(|op| {
+                assert_eq!(op.target, target);
+                (op.emoji, op.add)
+            })
+            .collect();
+        let wanted = if clears {
+            vec![('⏳', true), ('⏳', false)]
+        } else {
+            vec![('⏳', true)]
+        };
+        assert_eq!(ops, wanted);
+    }
+}
+
+#[tokio::test]
+async fn native_classifier_cleanup_retries_after_restart_but_never_clears_a_successor() {
+    use crate::services::discord::turn_view_reconciler::{
+        TurnViewDelivery, TurnViewReconciler, TurnViewTarget, note_intake_turn_started_current,
+        sweep_orphan_tui_anchor_reactions,
+    };
+    use poise::serenity_prelude::{Http, MessageId};
+
+    let runtime = TestRuntimeRootGuard::new();
+    let http = Arc::new(Http::new("test-token"));
+    for successor in [false, true] {
+        let channel = 1_400_000_000_010_008_748 + u64::from(successor);
+        let f = Fixture::at(
+            runtime.path().join(format!("retry-{channel}.json")),
+            channel,
+            true,
+        );
+        let mut shared = b2b_shared(None);
+        Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
+            TurnViewReconciler::with_test_deliveries(vec![
+                TurnViewDelivery::Delivered,
+                TurnViewDelivery::Failed,
+            ]);
+        let row = b2b_row(&f);
+        let (key, actor) = b2b_active(&f, &shared).await;
+        let message = MessageId::new(key.user_msg_id);
+        let target = TurnViewTarget::intake_user_message(key.channel_id, message);
+        assert!(
+            note_intake_turn_started_current(
+                &shared,
+                &http,
+                key.channel_id,
+                message,
+                "intake_test"
+            )
+            .await
+        );
+        let evidence = native_terminal_evidence(&f, &safety_refusal("own", false)).unwrap();
+        let settlement = durable(&f, &evidence);
+        record(
+            &shared,
+            &settlement,
+            &evidence,
+            key,
+            Some(&row),
+            Some(&actor),
+        )
+        .await;
+        await_classifier_remove(&shared).await;
+        assert_eq!(shared.turn_view_reconciler.ops().len(), 2);
+        std::fs::remove_file(inflight::inflight_state_path(
+            &inflight::inflight_runtime_root().unwrap(),
+            &ProviderKind::Claude,
+            channel,
+        ))
+        .unwrap();
+
+        let mut after = b2b_shared(None);
+        Arc::get_mut(&mut after).unwrap().restart.current_generation = 2;
+        if successor {
+            assert!(
+                note_intake_turn_started_current(
+                    &after,
+                    &http,
+                    key.channel_id,
+                    message,
+                    "successor_test"
+                )
+                .await
+            );
+        }
+        sweep_orphan_tui_anchor_reactions(&after, &ProviderKind::Claude).await;
+        sweep_orphan_tui_anchor_reactions(&after, &ProviderKind::Claude).await;
+        let ops: Vec<_> = after
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.target == target && !op.add)
+            .map(|op| op.emoji)
+            .collect();
+        assert_eq!(ops, if successor { vec![] } else { vec!['⏳'] });
+    }
+}
+
 #[tokio::test]
 async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
