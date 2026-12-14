@@ -1,6 +1,4 @@
 //! Shared session/process backend utilities for AI provider wrappers.
-//!
-//! Normalized output-file tailing/parsing for provider JSONL streams.
 
 use crate::db::turns::TurnTokenUsage;
 use crate::services::agent_protocol::{
