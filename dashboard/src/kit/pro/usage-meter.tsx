@@ -269,7 +269,10 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
   const withUnit = (value: number) => `${format(value)}\u00a0${unit}`;
   /** Category values between 0 and 1 read as <1 regardless of the animation frame. */
   const categoryText = (target: number, shown: number) => target > 0 && target < 1 ? '<1' : format(shown);
-  const percentText = (shown: number) => shown > 999 ? '>999%' : `${format(shown)}%`;
+  const preserveSubLimit = (shown: number, digits: number) =>
+    digits > 0 && shown < 100 ? Math.min(shown, 100 - 10 ** -digits) : shown;
+  const percentText = (shown: number, digits = 0) =>
+    shown > 999 ? '>999%' : `${format(preserveSubLimit(shown, digits), digits)}%`;
 
   /** One reading per limit for both layouts; unmeasured and unlimited limits never warn. */
   const limitModels = limits.map((limit) => {
@@ -352,7 +355,9 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
     if (previousLevel.current === level) return;
     previousLevel.current = level;
     const actual = limitsLayout ? worstLimit?.actualValue ?? '' : `${withUnit(amount)} / ${withUnit(maximum)}`;
-    const percent = Math.round((limitsLayout ? worstLimit?.limitRatio ?? 0 : ratio) * 100);
+    const observedPercent = (limitsLayout ? worstLimit?.limitRatio ?? 0 : ratio) * 100;
+    const decimals = limitsLayout ? worstLimit?.limit.decimals ?? 0 : 0;
+    const percent = decimals > 0 ? preserveSubLimit(observedPercent, decimals) : Math.round(observedPercent);
     setAnnouncement(level === 'danger' ? text.announceDanger(title, actual, percent) : text.announce(state, title, actual, percent));
     // Announcements follow level changes only, never the numeric animation or period alone.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -523,11 +528,11 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
           const name = group.name ? `${group.name} ${limit.label}` : limit.label;
           return <li key={key} className="aui-usage-meter-mini-row" data-state={limitLevel} data-detail={limit.detail ? '' : undefined} title={`${name}: ${measured ? actualValue : text.notMeasured}`}>
             <span className="aui-usage-meter-mini-label" dir="auto" aria-hidden="true">{limit.label}</span>
-            <span className="aui-usage-meter-mini-track" data-unlimited={infinite || undefined} data-unmeasured={!measured || undefined} role={infinite || !measured ? 'img' : 'meter'} aria-label={!measured ? `${name}: ${text.notMeasured}` : infinite ? `${name}: ${actualUsed}, ${text.unlimited}` : name} aria-valuemin={infinite || !measured ? undefined : 0} aria-valuemax={infinite || !measured ? undefined : limitTotal} aria-valuenow={infinite || !measured ? undefined : Math.min(usedValue, limitTotal)} aria-valuetext={infinite || !measured ? undefined : `${actualValue} (${percentText(Math.min(limitRatio * 100, 1000))})${limitLevel === 'ok' ? '' : `, ${levelName(limitLevel, text)}`}`}>
+            <span className="aui-usage-meter-mini-track" data-unlimited={infinite || undefined} data-unmeasured={!measured || undefined} role={infinite || !measured ? 'img' : 'meter'} aria-label={!measured ? `${name}: ${text.notMeasured}` : infinite ? `${name}: ${actualUsed}, ${text.unlimited}` : name} aria-valuemin={infinite || !measured ? undefined : 0} aria-valuemax={infinite || !measured ? undefined : limitTotal} aria-valuenow={infinite || !measured ? undefined : Math.min(usedValue, limitTotal)} aria-valuetext={infinite || !measured ? undefined : `${actualValue} (${percentText(Math.min(limitRatio * 100, 1000), limit.decimals)})${limitLevel === 'ok' ? '' : `, ${levelName(limitLevel, text)}`}`}>
               {!infinite && measured && <span className="aui-usage-meter-mini-fill" style={{ width: `${Math.min(100, value(nkey('limit-percent', key)))}%` }} />}
               {dangerTick(!infinite && measured)}
             </span>
-            <span className="aui-usage-meter-mini-value" aria-hidden="true"><WarningDot state={limitLevel} decorative labels={text} />{!measured ? '–' : infinite ? '∞' : percentText(value(nkey('limit-percent', key)))}</span>
+            <span className="aui-usage-meter-mini-value" aria-hidden="true"><WarningDot state={limitLevel} decorative labels={text} />{!measured ? '–' : infinite ? '∞' : percentText(value(nkey('limit-percent', key)), limit.decimals)}</span>
             {limit.detail && <span className="aui-usage-meter-mini-detail" dir="auto">{limit.detail}</span>}
           </li>;
         })}

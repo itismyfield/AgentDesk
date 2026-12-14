@@ -65,7 +65,9 @@ async fn row_status(pool: &sqlx::PgPool, id: i64) -> String {
 // home or org.yaml changes and before any tmux call.
 #[tokio::test]
 async fn auth_login_routes_refuse_a_target_another_host_claims() {
-    use super::super::provider_auth_profiles::{LoginStartBody, login_start, remove_profile};
+    use super::super::provider_auth_profiles::{
+        LoginStartBody, login_start, remove_profile_with_pool,
+    };
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ScriptedTmux::install();
     // A regression must not reach the real profile root under the user's home.
@@ -92,13 +94,13 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
         "no profile home is created"
     );
 
-    let removed = remove_profile(Path(("claude".to_string(), profile.to_string()))).await;
+    let removed = remove_profile_with_pool(("claude".to_string(), profile.to_string()), None).await;
     let error = removed.expect_err("the unlink is refused");
     assert_eq!(error.status(), StatusCode::CONFLICT, "{error:?}");
     assert_eq!(tmux.take_calls(), Vec::<String>::new(), "no tmux call");
 
     std::fs::remove_file(&marker).unwrap();
-    let removed = remove_profile(Path(("claude".to_string(), profile.to_string()))).await;
+    let removed = remove_profile_with_pool(("claude".to_string(), profile.to_string()), None).await;
     let error = removed.expect_err("main's unlink finds no such profile");
     assert_ne!(error.status(), StatusCode::CONFLICT, "{error:?}");
 }

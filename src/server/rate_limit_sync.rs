@@ -11,7 +11,7 @@ use sqlx::PgPool;
 
 use crate::domain::provider::ProviderKind;
 use crate::services::platform::apply_binary_resolution;
-use crate::services::provider_usage::{policy, snapshots};
+use crate::services::provider_usage::{policy, quota_sources::DirectSource, snapshots};
 
 pub(crate) mod backoff;
 mod codex_usage;
@@ -22,6 +22,7 @@ use openai_usage::fetch_openai_rate_limits;
 
 use super::rate_limit_fetch;
 use super::rate_limit_headers::{parse_header_i64, parse_header_reset};
+use super::rate_limit_profiles::DirectFetch;
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
     refresh_dispatch_gate_snapshots, upsert_rate_limit_cache_entry,
@@ -125,25 +126,8 @@ async fn sync_dispatch_rate_limits_loop(pg_pool: &PgPool) {
             );
         }
 
-        // --- Codex: ~/.codex/auth.json (CLI subscription), else OPENAI_API_KEY ---
-        let codex_result = if let Some(token) = crate::services::provider_auth::codex_access_token()
-        {
-            fetch_codex_oauth_usage(&token).await
-        } else if let Ok(api_key) = std::env::var("OPENAI_API_KEY") {
-            fetch_openai_rate_limits(&api_key).await
-        } else {
-            Err(anyhow::anyhow!("no Codex credentials found"))
-        };
-        match codex_result {
-            Ok(buckets) => {
-                let data = serde_json::json!({ "buckets": buckets }).to_string();
-                let now = chrono::Utc::now().timestamp();
-                upsert_rate_limit_cache_entry(pg_pool, "codex", "default", &data, now).await;
-                tracing::info!("[rate-limit-sync] Codex: {} buckets cached", buckets.len());
-            }
-            Err(e) => {
-                tracing::warn!("[rate-limit-sync] Codex rate_limit fetch failed: {e}");
-            }
+        if let Err(error) = sync_codex_rate_limit_cache_once(pg_pool).await {
+            tracing::warn!("[rate-limit-sync] Codex rate_limit fetch failed: {error}");
         }
 
         super::sync_named_profile_rate_limits(pg_pool).await;
@@ -329,42 +313,71 @@ async fn refresh_dispatch_gate_snapshots_serialized(pg_pool: &PgPool) {
     refresh_dispatch_gate_snapshots(pg_pool).await;
 }
 
-async fn sync_claude_rate_limit_cache_once(pg_pool: &PgPool) -> Result<usize, anyhow::Error> {
-    // Priority: 1) OAuth token (Claude Code subscription), 2) ANTHROPIC_API_KEY.
-    let claude_result =
-        if let Some(token) = crate::services::provider_auth::claude_oauth_token_blocking().await {
-            fetch_claude_oauth_usage(&token).await
-        } else if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY") {
-            fetch_anthropic_rate_limits(&api_key).await
+async fn sync_codex_rate_limit_cache_once(pg_pool: &PgPool) -> anyhow::Result<()> {
+    let Some(ticket) = DirectFetch::begin(pg_pool, "codex", "default").await? else {
+        return Ok(());
+    };
+    let (source, buckets) =
+        if let Some(token) = crate::services::provider_auth::codex_access_token() {
+            (
+                DirectSource::DirectSubscription,
+                fetch_codex_oauth_usage(&token).await?,
+            )
+        } else if let Ok(api_key) = std::env::var("OPENAI_API_KEY") {
+            (
+                DirectSource::DirectApi,
+                fetch_openai_rate_limits(&api_key).await?,
+            )
         } else {
-            Err(anyhow::anyhow!("no Claude credentials found"))
+            bail!("no Codex credentials found");
+        };
+    let bucket_count = buckets.len();
+    let data = serde_json::json!({ "buckets": buckets }).to_string();
+    if ticket.commit(pg_pool, source, &data).await? {
+        tracing::info!("[rate-limit-sync] Codex: {bucket_count} buckets cached");
+    }
+    Ok(())
+}
+
+async fn sync_claude_rate_limit_cache_once(pg_pool: &PgPool) -> Result<usize, anyhow::Error> {
+    let Some(ticket) = DirectFetch::begin(pg_pool, "claude", "default").await? else {
+        return Ok(0);
+    };
+    let (source, claude_result) =
+        if let Some(token) = crate::services::provider_auth::claude_oauth_token_blocking().await {
+            (
+                DirectSource::DirectSubscription,
+                fetch_claude_oauth_usage(&token).await,
+            )
+        } else if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY") {
+            (
+                DirectSource::DirectApi,
+                fetch_anthropic_rate_limits(&api_key).await,
+            )
+        } else {
+            bail!("no Claude credentials found");
         };
 
     match claude_result {
         Ok(buckets) => {
             let bucket_count = buckets.len();
             let data = serde_json::json!({ "buckets": buckets }).to_string();
-            let now = chrono::Utc::now().timestamp();
-            upsert_rate_limit_cache_entry(pg_pool, "claude", "default", &data, now).await;
-            tracing::info!("[rate-limit-sync] Claude: {} buckets cached", bucket_count);
+            if ticket.commit(pg_pool, source, &data).await? {
+                tracing::info!("[rate-limit-sync] Claude: {bucket_count} buckets cached");
+            }
             Ok(bucket_count)
         }
         Err(e) => {
-            // Telemetry is independent of retry scheduling: a 429 carrying limit headers is
-            // cached anyway, so the gate sees the exhaustion. A 429 with no buckets (OAuth)
-            // writes nothing.
             match e.downcast_ref::<backoff::ClaudeUsageRateLimited>() {
                 Some(limited) => {
                     if !limited.buckets.is_empty() {
                         let data = serde_json::json!({ "buckets": limited.buckets }).to_string();
-                        let now = chrono::Utc::now().timestamp();
-                        upsert_rate_limit_cache_entry(pg_pool, "claude", "default", &data, now)
-                            .await;
+                        if ticket.commit(pg_pool, source, &data).await.is_err() {
+                            tracing::warn!("[rate-limit-sync] Claude 429 quota write failed");
+                        }
                     }
-                    // The loop logs 429s with backoff context (WARN, then INFO).
                     tracing::debug!("[rate-limit-sync] Claude rate_limit fetch failed: {e}");
                 }
-                // Other failures: one WARN shared with forced refreshes.
                 None => tracing::warn!("[rate-limit-sync] Claude rate_limit fetch failed: {e}"),
             }
             Err(e)
@@ -627,8 +640,8 @@ mod tests {
                     "secondary_window": {"limit_window_seconds": 86400, "used_percent": 12.5, "reset_at": 2000}
                 }}),
                 vec![
-                    json!({"name":"5h","limit":100,"used":12,"remaining":88,"reset":1000}),
-                    json!({"name":"1d","limit":100,"used":13,"remaining":87,"reset":2000}),
+                    json!({"name":"5h","limit":100,"used":12,"remaining":88,"reset":1000,"utilization":12.49}),
+                    json!({"name":"1d","limit":100,"used":13,"remaining":87,"reset":2000,"utilization":12.5}),
                 ],
             ),
             (
@@ -638,8 +651,8 @@ mod tests {
                     "secondary_window": {"limit_window_seconds": 18001, "used_percent": 0.49, "reset_at": 4000}
                 }}),
                 vec![
-                    json!({"name":"7d","limit":100,"used":100,"remaining":0,"reset":3000}),
-                    json!({"name":"1d","limit":100,"used":0,"remaining":100,"reset":4000}),
+                    json!({"name":"7d","limit":100,"used":100,"remaining":0,"reset":3000,"utilization":99.5}),
+                    json!({"name":"1d","limit":100,"used":0,"remaining":100,"reset":4000,"utilization":0.49}),
                 ],
             ),
             (
@@ -649,8 +662,8 @@ mod tests {
                     "secondary_window": {"limit_window_seconds": "86401", "used_percent": "25", "reset_at": null}
                 }}),
                 vec![
-                    json!({"name":"5h","limit":100,"used":null,"remaining":null,"reset":null}),
-                    json!({"name":"7d","limit":100,"used":null,"remaining":null,"reset":null}),
+                    json!({"name":"5h","limit":100,"used":null,"remaining":null,"reset":null,"utilization":null}),
+                    json!({"name":"7d","limit":100,"used":null,"remaining":null,"reset":null,"utilization":null}),
                 ],
             ),
             ("missing rate_limit", json!({}), vec![]),
@@ -744,6 +757,253 @@ mod tests {
                 .map(|provider| (provider.into(), "default".into(), cached.into(), 1000));
             assert_eq!(rows, expected, "{expected_error}");
         }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn tracker_quota_keeps_aliases_freshness_and_binding_versions_separate_pg() {
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::provider_usage::quota_sources::{
+            TrackerBucket, TrackerProvider, TrackerSample, TrackerWindow,
+            record_display_observation, sync_display_binding,
+        };
+        use sqlx::types::Json;
+        use uuid::Uuid;
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let install = Uuid::new_v4();
+        let sample = |provider, number, pct| TrackerSample {
+            provider,
+            account_number: number,
+            buckets: vec![TrackerBucket {
+                window: TrackerWindow::FiveHours,
+                utilization: pct,
+                resets_at_ms: Some(9_000_000),
+            }],
+        };
+        let now = 5_000;
+        let captured_ms = (now - 1_800) * 1_000;
+        for row in [
+            sample(TrackerProvider::Claude, 1, Some(99.5)),
+            sample(TrackerProvider::Claude, 2, Some(100.0)),
+            sample(TrackerProvider::Claude, 3, None),
+            sample(TrackerProvider::Codex, 1, Some(0.0)),
+        ] {
+            sync_display_binding(&pool, install, row.provider, row.account_number, 1)
+                .await
+                .unwrap();
+            assert!(
+                record_display_observation(
+                    &pool,
+                    install,
+                    row.provider,
+                    row.account_number,
+                    1,
+                    now * 1_000,
+                    Some((captured_ms, &row)),
+                )
+                .await
+                .unwrap()
+            );
+        }
+        let limits = crate::services::analytics::rate_limits_pg(&pool, now).await;
+        assert_eq!(limits.tracker_accounts.len(), 4);
+        assert!(limits.providers.is_empty());
+        let numbers: Vec<_> = limits
+            .tracker_accounts
+            .iter()
+            .map(|row| {
+                (
+                    row["provider"].as_str().unwrap(),
+                    row["account_number"].as_u64().unwrap(),
+                    row["buckets"][0]["utilization"].as_f64(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            numbers,
+            [
+                ("claude", 1, Some(99.5)),
+                ("claude", 2, Some(100.0)),
+                ("claude", 3, None),
+                ("codex", 1, Some(0.0)),
+            ]
+        );
+        for row in &limits.tracker_accounts {
+            assert!(!row["stale"].as_bool().unwrap());
+            assert_eq!(row["source"], "ai_limits_tracker");
+            assert_eq!(row["fetched_at"], now - 1_800);
+            assert!(row.get("profile_id").is_none());
+            assert!(row.get("tracker_installation").is_none());
+        }
+
+        let changed = sample(TrackerProvider::Claude, 1, Some(11.0));
+        assert!(
+            !record_display_observation(
+                &pool,
+                install,
+                changed.provider,
+                changed.account_number,
+                1,
+                now * 1_000 + 10,
+                Some((captured_ms, &changed)),
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !record_display_observation(
+                &pool,
+                Uuid::new_v4(),
+                changed.provider,
+                changed.account_number,
+                1,
+                now * 1_000 + 10,
+                Some((captured_ms + 1, &changed)),
+            )
+            .await
+            .unwrap()
+        );
+        let (old, fresh) = tokio::join!(
+            record_display_observation(
+                &pool,
+                install,
+                changed.provider,
+                changed.account_number,
+                1,
+                now * 1_000 + 20,
+                Some((captured_ms - 10, &changed))
+            ),
+            record_display_observation(
+                &pool,
+                install,
+                changed.provider,
+                changed.account_number,
+                1,
+                now * 1_000 + 20,
+                Some((captured_ms + 10, &changed))
+            )
+        );
+        assert!(!old.unwrap());
+        assert!(fresh.unwrap());
+        assert!(
+            record_display_observation(
+                &pool,
+                install,
+                changed.provider,
+                changed.account_number,
+                1,
+                now * 1_000 + 21,
+                None,
+            )
+            .await
+            .unwrap()
+        );
+        let limits = crate::services::analytics::rate_limits_pg(&pool, now).await;
+        assert_eq!(
+            limits.tracker_accounts[0]["buckets"][0]["utilization"],
+            11.0
+        );
+        assert_eq!(limits.tracker_accounts[0]["fetched_at"], now - 1_800);
+        assert_eq!(limits.tracker_accounts[0]["stale"], true);
+        assert!(
+            crate::services::analytics::rate_limits_pg(&pool, now + 1)
+                .await
+                .tracker_accounts
+                .iter()
+                .all(|row| row["stale"] == true)
+        );
+
+        sync_display_binding(&pool, install, changed.provider, changed.account_number, 2)
+            .await
+            .unwrap();
+        assert!(
+            !record_display_observation(
+                &pool,
+                install,
+                changed.provider,
+                changed.account_number,
+                1,
+                now * 1_000 + 22,
+                Some((captured_ms + 100, &changed)),
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(
+            crate::services::analytics::rate_limits_pg(&pool, now)
+                .await
+                .tracker_accounts
+                .len(),
+            3
+        );
+
+        let direct =
+            r#"{"buckets":[{"name":"5h","limit":100,"used":25,"remaining":75,"reset":9000}]}"#;
+        let verified = sample(TrackerProvider::Claude, 7, Some(100.0));
+        sqlx::query(
+            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at, direct_source,
+             quota_binding_verified, quota_binding_version, direct_binding_version,
+             tracker_binding_version, tracker_captured_ms, tracker_sample, tracker_available)
+             VALUES ('claude', 'tracked-test', $1, $2, 'direct_subscription', TRUE, 1, 1, 1, $3, $4, TRUE)",
+        )
+        .bind(direct).bind(now - 10).bind(captured_ms).bind(Json(&verified))
+        .execute(&pool).await.unwrap();
+        let fresh = crate::services::analytics::rate_limits_pg(&pool, now).await;
+        assert_eq!(fresh.providers[0]["source"], "ai_limits_tracker");
+        assert_eq!(fresh.providers[0]["buckets"][0]["utilization"], 100.0);
+        let fallback = crate::services::analytics::rate_limits_pg(&pool, now + 1).await;
+        assert_eq!(fallback.providers[0]["source"], "direct_subscription");
+        assert_eq!(fallback.providers[0]["buckets"][0]["used"], 25);
+        assert_eq!(fallback.providers[0]["stale"], false);
+        let stale = crate::services::analytics::rate_limits_pg(&pool, now + 602).await;
+        assert_eq!(stale.providers[0]["source"], "direct_subscription");
+        assert_eq!(stale.providers[0]["stale"], true);
+
+        let ticket = super::DirectFetch::begin(&pool, "claude", "fenced-test")
+            .await
+            .unwrap()
+            .unwrap();
+        crate::server::rate_limit_profiles::invalidate_usage_binding(
+            Some(&pool),
+            "claude",
+            "fenced-test",
+        )
+        .await
+        .unwrap();
+        assert!(
+            !ticket
+                .commit(&pool, super::DirectSource::DirectSubscription, direct)
+                .await
+                .unwrap()
+        );
+        let fetched: Option<i64> = sqlx::query_scalar(
+            "SELECT fetched_at FROM rate_limit_cache WHERE provider = 'claude' AND profile_id = 'fenced-test'",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(fetched, None);
+        let unmeasured = super::DirectFetch::begin(&pool, "claude", "fenced-test")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !unmeasured
+                .commit(
+                    &pool,
+                    super::DirectSource::DirectSubscription,
+                    r#"{"buckets":[{"name":"5h","limit":100,"used":null}]}"#,
+                )
+                .await
+                .unwrap()
+        );
+        let measured_zero = super::DirectFetch::begin(&pool, "claude", "fenced-test")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(measured_zero.commit(&pool, super::DirectSource::DirectSubscription,
+            r#"{"buckets":[{"name":"5h","limit":100,"used":0,"remaining":100,"reset":9000}]}"#,
+        ).await.unwrap());
         pool.close().await;
         db.drop().await;
     }

@@ -51,6 +51,7 @@ pub(super) fn parse_codex_oauth_usage_buckets(data: &serde_json::Value) -> Vec<s
                     "used": used,
                     "remaining": used.map(|value| limit - value),
                     "reset": reset_at,
+                    "utilization": used_percent,
                 }));
             }
         }
@@ -73,9 +74,13 @@ mod codex_oauth_usage_tests {
         assert_eq!(
             buckets,
             vec![
-                json!({"name":"5h", "limit":100, "used":0, "remaining":100, "reset":1796342400}),
-                json!({"name":"7d", "limit":100, "used":null, "remaining":null, "reset":null}),
+                json!({"name":"5h", "limit":100, "used":0, "remaining":100, "reset":1796342400, "utilization":0.0}),
+                json!({"name":"7d", "limit":100, "used":null, "remaining":null, "reset":null, "utilization":null}),
             ]
         );
+        let near_limit = parse_codex_oauth_usage_buckets(&json!({"rate_limit": {
+            "primary_window": {"limit_window_seconds": 18000, "used_percent": 99.5}
+        }}));
+        assert_eq!(near_limit[0]["utilization"], 99.5);
     }
 }

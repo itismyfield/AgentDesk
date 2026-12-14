@@ -7,6 +7,8 @@ use chrono::{DateTime, TimeZone, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
+#[cfg(any(target_os = "macos", test))]
+mod limits_tracker;
 mod nightly_replay;
 mod storage_jobs;
 
@@ -107,7 +109,7 @@ impl MaintenanceJobRegistry {
     fn static_registry_with_config(
         prompt_manifest_retention: crate::config::PromptManifestRetentionConfig,
     ) -> Self {
-        Self::new(vec![
+        let jobs: Vec<Arc<dyn MaintenanceJob>> = vec![
             Arc::new(NoopHeartbeatJob),
             Arc::new(RelaySignalAlerterJob),
             Arc::new(CancelTombstonePruneJob),
@@ -124,7 +126,16 @@ impl MaintenanceJobRegistry {
             Arc::new(FrameEvidencePruneJob),
             Arc::new(TuiONightlyReplayJob::configured()),
             Arc::new(CodexFooterQuotaJob),
-        ])
+        ];
+        #[cfg(target_os = "macos")]
+        let jobs = jobs
+            .into_iter()
+            .chain(
+                limits_tracker::LimitsTrackerJob::configured()
+                    .map(|job| Arc::new(job) as Arc<dyn MaintenanceJob>),
+            )
+            .collect();
+        Self::new(jobs)
     }
 
     fn jobs(&self) -> &[Arc<dyn MaintenanceJob>] {
@@ -1046,17 +1057,23 @@ mod registry_membership_tests {
             .jobs()
             .iter()
             .filter(|job| job.scope() == WorkerLocal);
-        assert_eq!(
-            local.map(|job| job.name()).collect::<Vec<_>>(),
-            [
-                "storage.target_sweep",
-                "storage.tmp_pipeline_sweep",
-                "storage.hang_dump_cleanup",
-                "discord.audit_recovery",
-                "storage.frame_evidence_prune",
-                "tui_o_nightly_replay",
-                "rate_limit.codex_footer_quota",
-            ]
-        );
+        let expected = [
+            "storage.target_sweep",
+            "storage.tmp_pipeline_sweep",
+            "storage.hang_dump_cleanup",
+            "discord.audit_recovery",
+            "storage.frame_evidence_prune",
+            "tui_o_nightly_replay",
+            "rate_limit.codex_footer_quota",
+        ];
+        #[cfg(target_os = "macos")]
+        let expected: Vec<_> = expected
+            .into_iter()
+            .chain(
+                limits_tracker::LimitsTrackerJob::configured()
+                    .map(|_| "rate_limit.ai_limits_tracker"),
+            )
+            .collect();
+        assert_eq!(local.map(|job| job.name()).collect::<Vec<_>>(), expected);
     }
 }

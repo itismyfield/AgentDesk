@@ -651,7 +651,7 @@ export function HomeUsageCard({
       title={tr("사용량", "Usage")}
       aside={usage.data || usage.failed ? (
         <Cap className="font-display tabular-nums">
-          {tr("한도 추적기", "Limit tracker")} · {measuredLabel}
+          {measuredLabel}
         </Cap>
       ) : null}
       testId="home-usage"
@@ -675,7 +675,7 @@ export function HomeUsageCard({
               layout="limits"
               title={meter.title}
               locale={isKo ? "ko-KR" : "en-US"}
-              limits={meter.rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", detail: usageDetail(row, meter.rule, tr) }))}
+              limits={meter.rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", decimals: row.pct !== null && !Number.isInteger(row.pct) ? 2 : undefined, detail: usageDetail(row, meter.rule, tr) }))}
               {...meter.scale}
               labels={usageLabels(tr, meter.rule)}
             />

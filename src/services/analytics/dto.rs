@@ -17,6 +17,7 @@ pub struct AuditLogDailyCount {
 #[derive(Debug, Serialize)]
 pub struct RateLimitsResponse {
     pub providers: Vec<Value>,
+    pub tracker_accounts: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Copy)]

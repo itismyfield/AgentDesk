@@ -258,6 +258,17 @@ pub async fn switch_claude_account(
     };
 
     let switched_at = Utc::now();
+    if result.switched
+        && crate::server::rate_limit_profiles::invalidate_usage_binding(
+            state.pg_pool_ref(),
+            "claude",
+            "default",
+        )
+        .await
+        .is_err()
+    {
+        tracing::warn!("[rate-limit-sync] Claude default quota binding invalidation failed");
+    }
     tracing::info!(
         target = "audit.claude_accounts",
         timestamp = %switched_at.to_rfc3339(),

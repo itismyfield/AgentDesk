@@ -1016,7 +1016,14 @@ export function buildTodayRoutines(routines: RoutineRecord[], now: number, tr: T
 
 // ── Usage ──
 
-export type RawUsageProvider = RawRLProvider & { fetched_at?: number | null };
+type UsageSource = "ai_limits_tracker" | "direct_subscription" | "direct_api";
+
+export type RawUsageProvider = RawRLProvider & {
+  fetched_at?: number | null;
+  account_number?: number;
+  source?: UsageSource | null;
+  display_only?: boolean;
+};
 
 export interface UsageRow {
   group: string | null;
@@ -1026,6 +1033,7 @@ export interface UsageRow {
   unmeasured: boolean;
   stale: boolean;
   measuredAt: number | null;
+  source?: UsageSource | null;
   note: string | null;
   resetAtMs?: number | null;
 }
@@ -1035,23 +1043,26 @@ const unmeasuredBucket = (provider: string | undefined, bucket: string) => provi
 export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow[] {
   return raw.flatMap((source) => transformRLProviders([source]).flatMap((provider): UsageRow[] => {
     const fetchedAt = coerceTimestampMs(source.fetched_at ?? null);
-    const name = provider.profileId === "default" ? provider.provider : `${provider.provider} ${provider.profileId}`;
-    const displayOnly = source.provider.toLowerCase() === "antigravity";
+    const name = source.account_number === undefined
+      ? (provider.profileId === "default" ? provider.provider : `${provider.provider} ${provider.profileId}`)
+      : isKo ? `${provider.provider} ${source.account_number}번` : `${provider.provider} #${source.account_number}`;
+    const displayOnly = Boolean(source.display_only) || source.provider.toLowerCase() === "antigravity" || provider.stale;
     if (provider.unsupported || provider.buckets.length === 0) {
-      return [{ group: null, label: name, pct: null, displayOnly, unmeasured: false, stale: provider.stale, measuredAt: null, note: provider.reason, resetAtMs: null }];
+      return [{ group: null, label: name, pct: null, displayOnly, unmeasured: false, stale: provider.stale, measuredAt: null, note: provider.reason, resetAtMs: null, source: source.source }];
     }
     return provider.buckets.map((bucket) => {
-      const unmeasured = unmeasuredBucket(source.provider, bucket.id);
+      const unmeasured = unmeasuredBucket(source.provider, bucket.id) || (source.source === "ai_limits_tracker" && bucket.utilization === null);
       const pct = unmeasured ? null : bucket.utilization;
       const label = formatRateLimitWindowLabel(bucket.label, isKo);
       return {
         group: name,
         label,
         pct,
-        displayOnly,
+        displayOnly: displayOnly || bucket.id === "7d Opus",
         unmeasured,
         stale: provider.stale,
         measuredAt: pct === null ? null : fetchedAt,
+        source: source.source,
         note: null,
         resetAtMs: unmeasured ? null : bucket.resetAtMs,
       };
@@ -1073,11 +1084,16 @@ export function pauseMeterScale(rule: ReturnType<typeof autoPauseRule>): { warnA
 }
 
 export function usageDetail(row: UsageRow, rule: ReturnType<typeof autoPauseRule>, tr: Tr): string | undefined {
-  if (row.unmeasured) return tr("측정 안 됨", "Not measured");
-  if (row.pct === null) return row.note ?? tr("확인 불가", "Unknown");
-  const old = row.stale && row.measuredAt !== null ? tr(`${formatClock(row.measuredAt)} 값`, `as of ${formatClock(row.measuredAt)}`) : null;
+  const source = row.source === "ai_limits_tracker" ? "AI Limits Tracker"
+    : row.source === "direct_subscription" ? tr("구독 한도 직접 조회", "Direct subscription")
+      : row.source === "direct_api" ? tr("API 한도 직접 조회", "Direct API") : null;
+  const at = row.measuredAt !== null && (row.stale || source)
+    ? row.stale ? tr(`${formatClock(row.measuredAt)} 이전 측정값`, `stale · as of ${formatClock(row.measuredAt)}`)
+      : tr(`${formatClock(row.measuredAt)} 측정`, `measured ${formatClock(row.measuredAt)}`) : null;
+  if (row.unmeasured) return join(source, tr("측정 안 됨", "Not measured"));
+  if (row.pct === null) return join(source, row.note ?? tr("확인 불가", "Unknown"));
   const shown = Boolean(rule?.enabled && rule.pct !== null && rule.pct < 100);
   const paused = !row.displayOnly && !shown && rule?.enabled && rule.pct !== null && row.pct >= rule.pct ? tr("자동 진행 멈춤 기준 이상", "At or past the auto-run pause") : null;
   const kstReset = row.pct >= 80 ? formatKstReset(row.resetAtMs, tr) : null;
-  return join(old, paused, kstReset) || undefined;
+  return join(source, at, paused, kstReset) || undefined;
 }

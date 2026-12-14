@@ -52,6 +52,10 @@ export interface HomeKpiSeries {
 
 export interface HomeKpiRateLimitProvider {
   provider: string;
+  profile_id?: string | null;
+  account_number?: number | null;
+  source?: "ai_limits_tracker" | "direct_subscription" | "direct_api" | null;
+  fetched_at?: number | null;
   current_pct: number | null;
   unsupported: boolean;
   stale: boolean;
@@ -63,6 +67,7 @@ export interface HomeKpiRateLimit {
   label: string;
   unit: string;
   providers: HomeKpiRateLimitProvider[];
+  tracker_accounts?: HomeKpiRateLimitProvider[];
 }
 
 export interface HomeKpiTrendsResponse {

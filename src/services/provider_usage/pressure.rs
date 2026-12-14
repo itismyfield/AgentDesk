@@ -1,4 +1,5 @@
 use super::auth_profiles;
+use super::quota_sources::{Observation, SelectedSource, choose};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -211,6 +212,67 @@ pub fn pressure_snapshot_from_payloads(
     map
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct PressureCandidates {
+    pub(super) direct: Option<Observation<ProviderPressureSnapshot>>,
+    pub(super) tracker: Option<Observation<ProviderPressureSnapshot>>,
+}
+
+impl PressureCandidates {
+    pub(super) fn direct(value: ProviderPressureSnapshot) -> Self {
+        let direct = Observation {
+            captured_ms: value.fetched_at.saturating_mul(1_000),
+            available: !value.malformed && !value.unsupported,
+            value,
+        };
+        Self {
+            direct: Some(direct),
+            tracker: None,
+        }
+    }
+}
+
+pub(super) fn evaluate_account_pressure(
+    provider: &str,
+    candidates: Option<&PressureCandidates>,
+    danger_pct: u64,
+    stale_sec: i64,
+    now: i64,
+) -> ProviderPressureDecision {
+    let Some(candidates) = candidates else {
+        return evaluate_provider_pressure(provider, None, danger_pct, stale_sec, now);
+    };
+    let now_ms = now.saturating_mul(1_000);
+    let direct = candidates.direct.as_ref();
+    let tracker = candidates.tracker.as_ref();
+    match choose(direct, tracker, now_ms, stale_sec) {
+        Some((SelectedSource::Tracker, false)) => evaluate_provider_pressure(
+            provider,
+            tracker.map(|entry| &entry.value),
+            danger_pct,
+            i64::MAX,
+            now,
+        ),
+        Some((SelectedSource::Direct, _)) => evaluate_provider_pressure(
+            provider,
+            direct.map(|entry| &entry.value),
+            danger_pct,
+            stale_sec,
+            now,
+        ),
+        Some((SelectedSource::Tracker, true)) => {
+            let mut decision = ProviderPressureDecision::allow(
+                PressureReasonCode::StaleTelemetry,
+                Some(provider.to_string()),
+                danger_pct,
+            );
+            decision.cache_age_sec = tracker.map(|entry| now.saturating_sub(entry.fetched_at()));
+            decision
+        }
+        None => evaluate_provider_pressure(provider, None, danger_pct, stale_sec, now),
+    }
+}
+
 pub fn evaluate_provider_pressure(
     provider: &str,
     snapshot: Option<&ProviderPressureSnapshot>,
@@ -325,5 +387,48 @@ pub fn evaluate_provider_pressure(
         decision.utilization_pct = Some(util);
         decision.cache_age_sec = Some(cache_age);
         decision
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    #[test]
+    fn matching_tracker_expires_without_refresh_and_never_rounds_into_pressure() {
+        let snapshot = |pct: f64, fetched_at, available| {
+            let (_, value) = snapshot_from_provider_payload(&serde_json::json!({
+                "provider": "claude", "fetched_at": fetched_at,
+                "buckets": [{"utilization": pct, "reset": 12_000}],
+            }))
+            .unwrap();
+            Observation {
+                value,
+                captured_ms: fetched_at * 1_000,
+                available,
+            }
+        };
+        let direct = snapshot(25.0, 6_700, true);
+        let mut a = PressureCandidates {
+            direct: Some(direct.clone()),
+            tracker: Some(snapshot(100.0, 5_000, true)),
+        };
+        let b = PressureCandidates::direct(direct.value);
+        let evaluate =
+            |candidates, now| evaluate_account_pressure("claude", Some(candidates), 100, 600, now);
+        assert!(evaluate(&a, 6_800).verdict.is_defer());
+        assert!(!evaluate(&b, 6_800).verdict.is_defer());
+        assert_eq!(evaluate(&a, 6_801).utilization_pct, Some(25));
+        assert_eq!(
+            evaluate(&a, 7_302).reason_code,
+            PressureReasonCode::StaleTelemetry
+        );
+        a.tracker = Some(snapshot(99.5, 5_000, true));
+        assert_eq!(evaluate(&a, 6_800).utilization_pct, Some(99));
+        assert!(!evaluate(&a, 6_800).verdict.is_defer());
+        a.tracker = Some(snapshot(100.0, 5_000, false));
+        assert_eq!(evaluate(&a, 6_800).utilization_pct, Some(25));
+        a.tracker = Some(snapshot(100.0, 7_000, true));
+        assert_eq!(evaluate(&a, 6_800).utilization_pct, Some(25));
     }
 }

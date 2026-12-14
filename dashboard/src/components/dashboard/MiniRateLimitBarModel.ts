@@ -25,7 +25,7 @@ export interface RawRLBucket {
   used: number | null;
   remaining: number | null;
   reset: number | null;
-  utilization?: number;
+  utilization?: number | null;
 }
 
 export interface RawRLProvider {
@@ -83,7 +83,7 @@ function normalizeBucketUtilization(bucket: RawRLBucket): number | null {
     Number.isFinite(bucket.utilization) &&
     bucket.utilization >= 0
   ) {
-    return Math.floor(clampPct(bucket.utilization));
+    return clampPct(bucket.utilization);
   }
   return bucket.limit > 0 && typeof bucket.used === "number" && bucket.used >= 0
     && typeof bucket.remaining === "number" && bucket.remaining >= 0

@@ -146,9 +146,53 @@ export async function loadHomeRoutines(): Promise<RoutineRecord[]> {
   return data.routines ?? [];
 }
 
+const quotaBucketSchema = z.object({
+  name: z.string(),
+  limit: z.number(),
+  used: z.number().nullable(),
+  remaining: z.number().nullable(),
+  reset: z.number().int().nullable(),
+  utilization: z.number().nullable().optional(),
+});
+
+const accountNumberSchema = z.number().int().min(1).max(9999);
+const quotaSourceSchema = z.enum(["ai_limits_tracker", "direct_subscription", "direct_api"]);
+
+const quotaProviderSchema = z.object({
+  provider: z.string(),
+  profile_id: z.string().optional(),
+  account_number: accountNumberSchema.optional(),
+  buckets: z.array(quotaBucketSchema),
+  fetched_at: z.number().int().nullable().optional(),
+  stale: z.boolean(),
+  unsupported: z.boolean().optional(),
+  reason: z.string().nullable().optional(),
+  source: quotaSourceSchema.nullable().optional(),
+});
+
+const quotaTrackerSchema = z.object({
+  provider: z.enum(["claude", "codex"]),
+  account_number: accountNumberSchema,
+  buckets: z.array(quotaBucketSchema.extend({
+    name: z.enum(["5h", "7d", "7d Opus", "7d Fable"]),
+    limit: z.literal(100),
+    used: z.number().min(0).max(100).nullable(),
+    remaining: z.number().min(0).max(100).nullable(),
+    utilization: z.number().min(0).max(100).nullable(),
+  })),
+  fetched_at: z.number().int().positive(),
+  stale: z.boolean(),
+  source: z.literal("ai_limits_tracker"),
+});
+
+export const homeUsageResponseSchema = z.object({
+  providers: z.array(quotaProviderSchema),
+  tracker_accounts: z.array(quotaTrackerSchema).default([]),
+});
+
 export async function loadHomeUsage(): Promise<RawUsageProvider[]> {
-  const data = await request<{ providers?: RawUsageProvider[] }>("/api/rate-limits", { suppressErrorToast: true });
-  return data.providers ?? [];
+  const data = await request("/api/rate-limits", { suppressErrorToast: true }, homeUsageResponseSchema);
+  return [...data.providers, ...data.tracker_accounts.map((account) => ({ ...account, display_only: true }))];
 }
 
 const reconcileSchema = z.object({

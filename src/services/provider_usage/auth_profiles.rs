@@ -1,8 +1,6 @@
 //! Account selection for cached rate-limit pressure. Config reads happen at refresh.
 use super::policy::{DEFAULT_DANGER_PCT, live_setting};
-use super::pressure::{
-    ProviderPressureDecision, ProviderPressureSnapshot, evaluate_provider_pressure,
-};
+use super::pressure::{PressureCandidates, ProviderPressureDecision, evaluate_account_pressure};
 use super::snapshots::pressure_map;
 use crate::services::provider_auth_profile::fallback::FallbackPolicyRuntime;
 use crate::services::settings;
@@ -149,15 +147,15 @@ pub(super) fn evaluate_with_fallbacks(
     provider: &str,
     primary_key: &str,
     alternatives: &[String],
-    map: &HashMap<String, ProviderPressureSnapshot>,
+    map: &HashMap<String, PressureCandidates>,
     danger: u64,
     stale: i64,
     now: i64,
 ) -> ProviderPressureDecision {
-    let primary = evaluate_provider_pressure(provider, map.get(primary_key), danger, stale, now);
+    let primary = evaluate_account_pressure(provider, map.get(primary_key), danger, stale, now);
     if primary.verdict.is_defer() {
         for key in alternatives {
-            let alternate = evaluate_provider_pressure(provider, map.get(key), danger, stale, now);
+            let alternate = evaluate_account_pressure(provider, map.get(key), danger, stale, now);
             if !alternate.verdict.is_defer() {
                 return alternate;
             }
@@ -183,7 +181,7 @@ pub(crate) fn profile_deferred(
 ) -> bool {
     let (danger, stale) = selection_pressure_policy(agent);
     let map = pressure_map().read().unwrap_or_else(|p| p.into_inner());
-    evaluate_provider_pressure(
+    evaluate_account_pressure(
         provider.as_str(),
         map.get(&account_key(provider.as_str(), profile)),
         danger,
@@ -253,6 +251,10 @@ mod tests {
             serde_json::json!({"provider":"codex", "profile_id":"full", "fetched_at":100, "buckets":[{"limit":100,"used":100,"reset":200}]}),
             serde_json::json!({"provider":"codex", "profile_id":"ready", "fetched_at":100, "buckets":[{"limit":100,"used":10,"reset":200}]}),
         ]);
+        let pressure = pressure
+            .into_iter()
+            .map(|(key, snapshot)| (key, PressureCandidates::direct(snapshot)))
+            .collect();
         let evaluate = |keys: &[String]| {
             evaluate_with_fallbacks("codex", "codex", keys, &pressure, 90, 600, 101).verdict
         };
@@ -268,15 +270,18 @@ mod tests {
             serde_json::json!({"provider":"codex", "profile_id":"default", "fetched_at":100, "buckets":[{"limit":100,"used":20,"reset":200}]}),
             serde_json::json!({"provider":"codex", "profile_id":"work", "fetched_at":100, "buckets":[{"limit":100,"used":100,"reset":200}]}),
         ];
-        let pressure = pressure_snapshot_from_payloads(&payloads);
+        let pressure: HashMap<_, _> = pressure_snapshot_from_payloads(&payloads)
+            .into_iter()
+            .map(|(key, snapshot)| (key, PressureCandidates::direct(snapshot)))
+            .collect();
         assert_eq!(pressure.len(), 2);
         assert!(
-            !evaluate_provider_pressure("codex", pressure.get("codex"), 100, 600, 101)
+            !evaluate_account_pressure("codex", pressure.get("codex"), 100, 600, 101)
                 .verdict
                 .is_defer()
         );
         assert!(
-            evaluate_provider_pressure("codex", pressure.get("codex:work"), 100, 600, 101)
+            evaluate_account_pressure("codex", pressure.get("codex:work"), 100, 600, 101)
                 .verdict
                 .is_defer()
         );

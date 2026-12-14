@@ -240,6 +240,7 @@ pub async fn login_start(
 
 /// POST /api/provider-auth-profiles/{provider}/login-complete
 pub async fn login_complete(
+    State(state): State<AppState>,
     Path(provider): Path<String>,
     Json(body): Json<LoginCompleteBody>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
@@ -296,6 +297,8 @@ pub async fn login_complete(
     )
     .map_err(|error| AppError::new(StatusCode::BAD_REQUEST, ErrorCode::Config, error))?;
 
+    invalidate_profile_quota(state.pg_pool_ref(), kind.as_str(), profile_id).await;
+
     tracing::info!(
         profile_id = %profile_id,
         home = %home.display(),
@@ -319,7 +322,15 @@ pub async fn login_complete(
 /// profile's credential directory; deleting credentials needs an explicit,
 /// separate operator action and must never be the side effect of an UI ×.
 pub async fn remove_profile(
-    Path((provider, profile_id)): Path<(String, String)>,
+    State(state): State<AppState>,
+    Path(target): Path<(String, String)>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    remove_profile_with_pool(target, state.pg_pool_ref()).await
+}
+
+pub(super) async fn remove_profile_with_pool(
+    (provider, profile_id): (String, String),
+    pool: Option<&sqlx::PgPool>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let kind = intern_provider(&provider).map_err(profile_error)?;
     let profile_id = profile_id.trim();
@@ -336,6 +347,7 @@ pub async fn remove_profile(
         };
         AppError::new(status, ErrorCode::Config, error)
     })?;
+    invalidate_profile_quota(pool, kind.as_str(), profile_id).await;
     if crate::services::platform::tmux::has_session(&session) {
         let _ =
             crate::services::platform::tmux::kill_session(&session, "provider-auth-profile-unlink");
@@ -349,6 +361,15 @@ pub async fn remove_profile(
             "credentials_retained": true,
         })),
     ))
+}
+
+async fn invalidate_profile_quota(pool: Option<&sqlx::PgPool>, provider: &str, profile: &str) {
+    if crate::server::rate_limit_profiles::invalidate_usage_binding(pool, provider, profile)
+        .await
+        .is_err()
+    {
+        tracing::warn!("[rate-limit-sync] provider profile quota binding invalidation failed");
+    }
 }
 
 /// PATCH /api/agents/{id} auth_profile helper used by agents_crud.

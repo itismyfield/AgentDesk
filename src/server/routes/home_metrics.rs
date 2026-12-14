@@ -84,10 +84,8 @@ pub async fn home_kpi_trends(
     let in_progress_values = collect_in_progress_trend_pg(pool, &date_keys).await;
 
     // ── Rate-limit current value + flat sparkline ─────────────────────────
-    let rate_limit_providers =
-        crate::services::analytics::build_rate_limit_provider_payloads_pg(pool, now.timestamp())
-            .await;
-    let rate_limit_payload = build_rate_limit_kpi(&rate_limit_providers, date_keys.len());
+    let rate_limits = crate::services::analytics::rate_limits_pg(pool, now.timestamp()).await;
+    let rate_limit_payload = build_rate_limit_kpi(&rate_limits, date_keys.len());
 
     let body = json!({
         "days": days,
@@ -217,53 +215,60 @@ async fn collect_in_progress_trend_pg_with_lower_bound(
 /// Reshape `/api/rate-limits` providers into home-KPI entries: `current_pct` is the max
 /// bucket utilization (0..100) and `values` repeats it (empty when unknown).
 fn build_rate_limit_kpi(
-    providers: &[serde_json::Value],
+    rate_limits: &crate::services::analytics::RateLimitsResponse,
     sparkline_len: usize,
 ) -> serde_json::Value {
-    let entries: Vec<serde_json::Value> = providers
-        .iter()
-        .map(|provider| {
-            let name = provider
-                .get("provider")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let unsupported = provider
-                .get("unsupported")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let stale = provider
-                .get("stale")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let reason = provider
-                .get("reason")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let current_pct = if unsupported {
-                None
-            } else {
-                bucket_max_utilization_pct(provider)
-            };
-            let values: Vec<serde_json::Value> = match current_pct {
-                Some(pct) => vec![json!(pct); sparkline_len],
-                None => Vec::new(),
-            };
-            json!({
-                "provider": name,
-                "current_pct": current_pct,
-                "unsupported": unsupported,
-                "stale": stale,
-                "reason": reason,
-                "values": values,
+    let shape = |entries: &[serde_json::Value]| -> Vec<serde_json::Value> {
+        entries
+            .iter()
+            .map(|provider| {
+                let name = provider
+                    .get("provider")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let unsupported = provider
+                    .get("unsupported")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let stale = provider
+                    .get("stale")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let reason = provider
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let current_pct = if unsupported {
+                    None
+                } else {
+                    bucket_max_utilization_pct(provider)
+                };
+                let values: Vec<serde_json::Value> = match current_pct {
+                    Some(pct) => vec![json!(pct); sparkline_len],
+                    None => Vec::new(),
+                };
+                json!({
+                    "provider": name,
+                    "profile_id": provider.get("profile_id"),
+                    "account_number": provider.get("account_number"),
+                    "source": provider.get("source"),
+                    "fetched_at": provider.get("fetched_at"),
+                    "current_pct": current_pct,
+                    "unsupported": unsupported,
+                    "stale": stale,
+                    "reason": reason,
+                    "values": values,
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
 
     json!({
         "label": "Rate limit",
         "unit": "percent",
-        "providers": entries,
+        "providers": shape(&rate_limits.providers),
+        "tracker_accounts": shape(&rate_limits.tracker_accounts),
     })
 }
 
@@ -273,13 +278,19 @@ fn bucket_max_utilization_pct(provider: &serde_json::Value) -> Option<f64> {
     let buckets = provider.get("buckets").and_then(|v| v.as_array())?;
     let mut max_pct: Option<f64> = None;
     for bucket in buckets {
-        let limit = bucket
-            .get("limit")
+        let pct = bucket
+            .get("utilization")
             .and_then(value_as_f64)
-            .filter(|v| *v > 0.0);
-        let used = bucket.get("used").and_then(value_as_f64);
-        if let (Some(limit), Some(used)) = (limit, used) {
-            let pct = (used / limit * 100.0).clamp(0.0, 100.0);
+            .or_else(|| {
+                let limit = bucket
+                    .get("limit")
+                    .and_then(value_as_f64)
+                    .filter(|v| *v > 0.0)?;
+                let used = bucket.get("used").and_then(value_as_f64)?;
+                Some(used / limit * 100.0)
+            });
+        if let Some(pct) = pct.filter(|pct| pct.is_finite()) {
+            let pct = pct.clamp(0.0, 100.0);
             max_pct = Some(max_pct.map_or(pct, |current| current.max(pct)));
         }
     }

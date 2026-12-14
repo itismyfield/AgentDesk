@@ -1,81 +1,92 @@
 use super::dto::RateLimitsResponse;
+use crate::services::provider_usage::quota_sources::{SelectedSource, choose, read_quota_rows};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
 pub async fn rate_limits_pg(pool: &PgPool, now: i64) -> RateLimitsResponse {
-    RateLimitsResponse {
-        providers: build_rate_limit_provider_payloads_pg(pool, now).await,
-    }
-}
-
-pub async fn build_rate_limit_provider_payloads_pg(pool: &PgPool, now: i64) -> Vec<Value> {
+    let mut result = RateLimitsResponse {
+        providers: Vec::new(),
+        tracker_accounts: Vec::new(),
+    };
+    let Ok(rows) = read_quota_rows(pool).await else {
+        return result;
+    };
     let stale_sec = crate::services::provider_usage::policy::effective_stale_sec_pg(pool)
         .await
         .unwrap_or_else(crate::services::provider_usage::policy::stale_sec);
+    let now_ms = now.saturating_mul(1_000);
 
-    let rows = match sqlx::query(
-        "SELECT provider, COALESCE(profile_id, 'default') AS profile_id, data, fetched_at
-         FROM rate_limit_cache
-         ORDER BY provider, profile_id",
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(_) => return Vec::new(),
-    };
+    for row in rows.profiles {
+        let profile_id = normalize_profile_id(Some(&row.profile_id));
+        let Some((selected, stale)) =
+            choose(row.direct.as_ref(), row.tracker.as_ref(), now_ms, stale_sec)
+        else {
+            continue;
+        };
+        let account_number = row
+            .tracker
+            .as_ref()
+            .map(|sample| sample.value.account_number);
+        let corroborates_fable = row.corroborates_fable();
+        let payload = match selected {
+            SelectedSource::Tracker => row.tracker.map(|sample| {
+                json!({
+                    "provider": row.provider,
+                    "profile_id": profile_id,
+                    "account_number": sample.value.account_number,
+                    "buckets": sample.value.dashboard_buckets(false, corroborates_fable),
+                    "fetched_at": sample.fetched_at(),
+                    "stale": stale,
+                    "source": "ai_limits_tracker",
+                    "unsupported": false,
+                    "reason": null,
+                })
+            }),
+            SelectedSource::Direct => row.direct.map(|sample| {
+                let unsupported = sample.value.data.get("unsupported").and_then(Value::as_bool).unwrap_or(false);
+                let stale = if unsupported {
+                    now.saturating_sub(sample.fetched_at()) > stale_sec
+                } else {
+                    stale
+                };
+                let mut payload = json!({
+                    "provider": row.provider,
+                    "profile_id": profile_id,
+                    "buckets": sample.value.data.get("buckets").and_then(Value::as_array).cloned().unwrap_or_default(),
+                    "fetched_at": sample.fetched_at(),
+                    "stale": stale,
+                    "source": sample.value.source,
+                    "unsupported": unsupported,
+                    "reason": sample.value.data.get("reason").and_then(Value::as_str),
+                });
+                if let Some(account_number) = account_number {
+                    payload["account_number"] = json!(account_number);
+                }
+                payload
+            }),
+        };
+        result.providers.extend(payload);
+    }
+    sort_provider_payloads(&mut result.providers);
 
-    let mut providers = Vec::new();
-
-    for row in rows {
-        let provider = match row.try_get::<String, _>("provider") {
-            Ok(provider) if crate::domain::provider::retired_provider_id(&provider).is_none() => {
-                provider
-            }
-            _ => continue,
+    for sample in rows.display_only {
+        let Some((_, stale)) = choose::<(), _>(None, Some(&sample), now_ms, stale_sec) else {
+            continue;
         };
-        let data = match row.try_get::<String, _>("data") {
-            Ok(data) => data,
-            Err(_) => continue,
-        };
-        let fetched_at = match row.try_get::<i64, _>("fetched_at") {
-            Ok(fetched_at) => fetched_at,
-            Err(_) => continue,
-        };
-        let profile_id =
-            normalize_profile_id(row.try_get::<String, _>("profile_id").ok().as_deref());
-
-        let parsed: Value = match serde_json::from_str(&data) {
-            Ok(parsed) => parsed,
-            Err(_) => continue,
-        };
-        let buckets = parsed
-            .get("buckets")
-            .and_then(|value| value.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let unsupported = parsed
-            .get("unsupported")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        let reason = parsed
-            .get("reason")
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
-        let stale = (now - fetched_at) > stale_sec;
-        providers.push(json!({
-            "provider": provider,
-            "profile_id": profile_id,
-            "buckets": buckets,
-            "fetched_at": fetched_at,
+        result.tracker_accounts.push(json!({
+            "provider": sample.value.provider,
+            "account_number": sample.value.account_number,
+            "buckets": sample.value.dashboard_buckets(false, false),
+            "fetched_at": sample.fetched_at(),
             "stale": stale,
-            "unsupported": unsupported,
-            "reason": reason,
+            "source": "ai_limits_tracker",
         }));
     }
+    result
+}
 
-    sort_provider_payloads(&mut providers);
-    providers
+pub async fn build_rate_limit_provider_payloads_pg(pool: &PgPool, now: i64) -> Vec<Value> {
+    rate_limits_pg(pool, now).await.providers
 }
 
 pub(crate) fn normalize_profile_id(value: Option<&str>) -> String {

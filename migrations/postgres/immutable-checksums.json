@@ -1115,6 +1115,11 @@
       "path": "migrations/postgres/0232_release_note_assets.sql",
       "sha256": "d63722e021b37a1b3393353e0d5cee8d196a6ce7c60626ae0ee99253656030f7",
       "version": 232
+    },
+    {
+      "path": "migrations/postgres/0233_limits_tracker_usage.sql",
+      "sha256": "60ad00e31be4a9187d2137e23888d2b664e27569933f41eee64d3b43635b56b6",
+      "version": 233
     }
   ],
   "version": 1

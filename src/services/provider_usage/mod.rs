@@ -2,6 +2,7 @@ pub mod admission;
 pub(crate) mod auth_profiles;
 pub mod policy;
 pub mod pressure;
+pub mod quota_sources;
 pub mod snapshots;
 
 #[cfg(test)]

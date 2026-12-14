@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { beginAuthentication, getAuthSnapshot, requireAuthentication } from "../api/authState";
 import ReceiptWidget from "./dashboard/ReceiptWidget";
 import { HomeUsageCard } from "./home/HomeActivityCards";
+import { homeUsageResponseSchema } from "./home/useHomeData";
 import OnboardingWizard from "./OnboardingWizard";
 import SettingsView from "./SettingsView";
 import { StatsAccountLimits } from "./stats/StatsAccountLimits";
@@ -152,6 +153,57 @@ describe("dashboard widgets under token authentication", () => {
     expect(view.textContent).toContain("92%");
     expect(view.querySelector('[aria-label="Claude 5h"]')?.getAttribute("aria-valuetext")).toContain("auto-run pause");
     expect(view.querySelector('[aria-label="Antigravity 5h Gemini"]')?.getAttribute("aria-valuetext")).toContain("Close to the limit");
+  });
+
+  it("renders separate tracker accounts without rounding or implying auto-run control", async () => {
+    const bucket = { name: "5h", limit: 100, used: 99.5, remaining: 0.5, reset: 0, utilization: 99.5 };
+    const account = { provider: "claude", account_number: 1, fetched_at: 1_795_033_577, stale: false, source: "ai_limits_tracker" };
+    serve({
+      "GET /api/rate-limits": ok({
+        providers: [
+          { provider: "claude", profile_id: "direct", buckets: [bucket], stale: false, source: "direct_subscription" },
+          { provider: "antigravity", buckets: [{ ...bucket, name: "5h Gemini" }], stale: false },
+        ],
+        tracker_accounts: [
+          { ...account, buckets: [bucket] },
+          { ...account, account_number: 2, stale: true, buckets: [{ ...bucket, used: 0, remaining: 100, utilization: 0 }] },
+          { ...account, account_number: 3, buckets: [{ ...bucket, name: "7d Opus", used: null, remaining: null, utilization: null }] },
+          { ...account, provider: "codex", buckets: [bucket] },
+        ],
+      }),
+    });
+    const view = await render(
+      <MemoryRouter>
+        <HomeUsageCard
+          tr={(_ko, en) => en}
+          isKo={false}
+          runtimeState={{ data: { current: { dispatchRateLimitGateEnabled: true, dispatchRateLimitGateDangerPct: 90 }, defaults: {} }, failed: false, at: 1 }}
+        />
+      </MemoryRouter>,
+    );
+    expectBearer("GET /api/rate-limits");
+    for (const label of ["Claude #1", "Claude #2", "Claude #3", "Codex #1", "Antigravity"]) {
+      expect(view.textContent).toContain(label);
+    }
+    expect(view.textContent).toContain("AI Limits Tracker");
+    expect(view.textContent).toContain("Direct subscription");
+    expect(view.textContent).toContain("Not measured");
+    expect(view.textContent).toContain("99.5%");
+    expect(view.querySelector('[aria-label="Claude #1 5h"]')?.getAttribute("aria-valuetext")).not.toContain("auto-run pause");
+    expect(view.querySelector('[aria-label="Claude #2 5h"]')?.getAttribute("aria-valuetext")).toContain("0%");
+  });
+
+  it("does not retain opaque tracker metadata in the dashboard contract", () => {
+    const row = { provider: "claude", account_number: 2, buckets: [],
+      fetched_at: 1_795_033_577, stale: false, source: "ai_limits_tracker" };
+    const parsed = homeUsageResponseSchema.parse({
+      providers: [],
+      tracker_accounts: [{ ...row, profile_id: "not-a-profile", accountId: "untrusted-metadata" }],
+    });
+    expect(parsed.tracker_accounts[0]).toEqual(row);
+    expect(homeUsageResponseSchema.safeParse({ providers: [], tracker_accounts: [
+      { ...row, account_number: "not-a-number" },
+    ] }).success).toBe(false);
   });
 
   it("home usage does not request rate limits again when the page already loaded them", async () => {
