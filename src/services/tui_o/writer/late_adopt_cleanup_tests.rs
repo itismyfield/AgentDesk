@@ -1,16 +1,14 @@
 //! Lifecycle cleanup through the production managed-host entry, including an unpolled future.
 
-use super::late_host::{Legacy, closed, seed};
+use super::late_host::{closed, seed};
 use super::*;
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
-use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 struct Fixture {
     harness: Harness,
     path: PathBuf,
     io: Arc<TestIo>,
-    legacy: Arc<Legacy>,
     ready: Arc<Readiness>,
     _boot: test_override::ChannelsGuard,
 }
@@ -22,16 +20,10 @@ impl Fixture {
         let boot = seed(&harness, false);
         let io = TestIo::over(&harness);
         io.late_enabled.store(true, Ordering::SeqCst);
-        let legacy = Arc::new(Legacy {
-            path: path.clone(),
-            frontier: AtomicU64::new(0),
-        });
-        *io.legacy.lock().unwrap() = Some(legacy.clone());
         Self {
             harness,
             path,
             io,
-            legacy,
             ready: Arc::default(),
             _boot: boot,
         }
@@ -65,7 +57,6 @@ impl Fixture {
         );
         append(&self.path, &closed());
         let end = std::fs::metadata(&self.path).unwrap().len();
-        self.legacy.frontier.store(end, Ordering::SeqCst);
         let source = source_id_for("s1", &self.path).unwrap();
         p5_log(self.harness._runtime.path(), CHANNEL, &startup(source));
         end
