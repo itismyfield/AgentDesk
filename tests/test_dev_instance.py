@@ -234,6 +234,34 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(root.exists())
 
+    def test_down_removes_legacy_agy_model_roots_and_rejects_tampered_model(self):
+        acp = agy_profile()
+        acp.update(name="agy-acp", human_user="900042")
+        acp["features"].update(tui_writer=True, tui_turn=False)
+        for idx, (selected, drop_owner) in enumerate([(agy_profile(), False), (acp, False), (acp, True)]):
+            with self.subTest(profile=selected["name"], drop_owner=drop_owner):
+                self.instance_id = f"00000000-0000-4000-8000-00000000000{idx + 1}"
+                self.prepare(selected, agy_login=agy_login(self.home))
+                root = self.base / self.instance_id
+                path = root / "config/agentdesk.yaml"
+                legacy = read_json(path)
+                for channel in legacy["agents"][0]["channels"].values():
+                    channel["model"] = "gemini-3.8-flash-low"
+                if drop_owner:
+                    del legacy["discord"]["owner_id"]
+                tampered = copy.deepcopy(legacy)
+                for channel in tampered["agents"][0]["channels"].values():
+                    channel["model"] = "gemini-9-unknown"
+                path.write_text(json.dumps(tampered))
+                self.assertEqual(self.cli("down", "--instance", self.instance_id).returncode, 2)
+                self.assertTrue(root.exists())
+                path.write_text(json.dumps(legacy))
+                with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+                    validate(self.base, self.instance_id, {})
+                result = self.cli("down", "--instance", self.instance_id)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(root.exists())
+
     def test_agy_declaration_refuses_foreign_app_or_login_and_an_mcp_login_home(self):
         from scripts.dev_instance.config import BlockedAgyLogin
         login = agy_login(self.home)

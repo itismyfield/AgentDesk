@@ -293,8 +293,10 @@ def _legacy_config(config, expected, profile):
     """Recognize exact earlier generated configs for teardown only."""
     unpinned = copy.deepcopy(expected)
     for agent in unpinned["agents"]:
-        if agent["provider"] != "antigravity":
-            for channel in agent["channels"].values():
+        for channel in agent["channels"].values():
+            if agent["provider"] == "antigravity":
+                channel["model"] = "gemini-3.8-flash-low"
+            else:
                 channel.pop("model", None)
                 channel.pop("reasoning_effort", None)
     return same_json(config, unpinned) or any(_earlier_shape(config, declared, profile) for declared in (expected, unpinned))
