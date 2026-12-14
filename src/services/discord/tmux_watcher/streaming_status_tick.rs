@@ -417,8 +417,7 @@ pub(super) async fn update_streaming_status_tick(
         // Withhold Legacy body writes for O ownership or unresolved selected identities. Only a
         // write that shows unsent assistant text claims the channel, as it is sent.
         let body_claim = BodyClaim::tmux(channel_id.get(), Some(&tmux_session_name))
-            .for_turn(first_nonce.as_deref())
-            .for_source(Some(&output_path));
+            .for_turn(first_nonce.as_deref());
         if body_claim
             .peek_o_owns_tui_output_for_channel()
             .unwrap_or(true)
