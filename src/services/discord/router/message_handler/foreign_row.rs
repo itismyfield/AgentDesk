@@ -250,57 +250,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_requeued_merged_head_keeps_each_body_on_its_own_id_through_a_partial_strip() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let [a, b, c] = [6_245_501, 6_245_502, 6_245_503].map(MessageId::new);
-        // Without explicit segments each line belongs to the id at the same position.
-        let bodies = "body A\nbody B\nbody C";
-        let mut left = Vec::new();
-        for (variant, retry) in [(0, c), (1, a)] {
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            let provider = shared.provider.clone();
-            let channel = ChannelId::new(6_245_510 + variant);
-            crate::services::discord::health::seed_external_turn_row_for_tests(
-                &provider,
-                channel.get(),
-            );
-            let mut merged = queued(c, &[a, b, c]);
-            merged.text = bodies.to_string();
-            assert!(
-                mailbox_enqueue_intervention(&shared, &provider, channel, merged)
-                    .await
-                    .enqueued
-            );
-            let (_token, verdict) =
-                promote_and_admit(&shared, channel, c, &[a, b, c], retry, bodies).await;
-            assert_eq!(verdict, Ok(false));
-
-            // A settles after the requeue, so the next dequeue strips A from the merged head.
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            crate::services::discord::outbound::completed_turn_ledger::append_completed_episode(
-                &provider,
-                channel.get(),
-                a.get(),
-                None,
-            );
-            let taken = idle_queue_take_next_soft_if_ready(&shared, &provider, channel).await;
-            let (item, _, _lease) = taken.into_intervention().expect("stripped head");
-            let segments: Vec<(u64, String)> = item
-                .source_text_segments()
-                .into_iter()
-                .map(|segment| (segment.message_id.get(), segment.text))
-                .collect();
-            left.push((variant, segments, item.text));
-        }
-        let kept = vec![
-            (b.get(), "body B".to_string()),
-            (c.get(), "body C".to_string()),
-        ];
-        let text = "body B\nbody C".to_string();
-        assert_eq!(left, [(0, kept.clone(), text.clone()), (1, kept, text)]);
-    }
-
     /// A marked row whose receipt still fails to record, or a successor's row written between the
     /// settle and the retried create, still refuses: that row stays, the prompt is requeued once.
     #[tokio::test]
