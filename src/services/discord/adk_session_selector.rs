@@ -15,7 +15,7 @@ pub async fn clear_provider_session_id(session_key: &str, _api_port: u16) {
     }
 }
 
-pub(in crate::services::discord) async fn finish_provider_reset(
+pub async fn finish_provider_reset(
     shared: &super::super::SharedData,
     key: &str,
     ended_nonce: Option<&str>,
