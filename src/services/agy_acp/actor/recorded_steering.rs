@@ -1,17 +1,17 @@
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::task::Poll;
-use std::time::Duration;
 
 use sqlx::PgPool;
 use tokio::sync::{Mutex as TurnLock, MutexGuard};
 
 use crate::services::agy_acp::relay::{
-    Controller, Header, SteerRequest, observe_steering_at_barrier, submit_steering,
+    Header, SteerRequest, fence_steering, observe_steering_at_barrier, submit_steering,
 };
-use crate::services::agy_acp::steering::{Joined, join, owns_message};
+use crate::services::agy_acp::steering::{Joined, join, owns_message, retract};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::tui_o::{ownership, store::agy_delivery::TurnKey};
 
@@ -95,7 +95,7 @@ impl Active {
         message: u64,
         original: String,
     ) -> SteeringOffer {
-        let mut open = self.open.lock().await;
+        let open = self.open.lock().await;
         let gate = ownership::gate("antigravity");
         if !*open
             || !super::super::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
@@ -142,7 +142,8 @@ impl Active {
             message,
             original,
         };
-        let mut submit = std::pin::pin!(submit_steering(&self.dir, request));
+        let started = AtomicBool::new(false);
+        let mut submit = std::pin::pin!(submit_steering(&self.dir, request, &started));
         let result = poll_fn(|cx| {
             gate.admit(|epoch| {
                 if epoch == self.gateway {
@@ -160,44 +161,44 @@ impl Active {
             .unwrap_or_else(|| Poll::Ready(Err(std::io::Error::other("agy steering gateway held"))))
         })
         .await;
-        if result.is_err() && gate.current().epoch() == Some(self.gateway) {
-            *open = false;
-            let resolution = self.freeze_and_observe(message).await;
-            if let Err(error) = resolution {
+        let result = match result {
+            Err(_) if started.load(Ordering::Relaxed) => {
+                match fence_steering(
+                    &self.dir,
+                    self.header.clone(),
+                    self.epoch,
+                    self.key,
+                    message,
+                )
+                .await
+                {
+                    Ok(end) => {
+                        observe_steering_at_barrier(
+                            &self.dir,
+                            &self.header,
+                            self.key,
+                            message,
+                            self.epoch,
+                            end,
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            Err(_) => Ok(false),
+            result => result,
+        };
+        match result {
+            Ok(true) => SteeringOffer::Joined,
+            Ok(false) => match retract(pool, self.key, &self.header, message).await {
+                Ok(true) => SteeringOffer::Queue,
+                Ok(false) | Err(_) => SteeringOffer::Held,
+            },
+            Err(error) => {
                 tracing::warn!(channel = self.key.destination.get(), %error, "agy steering prefix held");
+                SteeringOffer::Held
             }
         }
-        SteeringOffer::Joined
-    }
-
-    async fn freeze_and_observe(&self, message: u64) -> std::io::Result<()> {
-        let gate = ownership::gate("antigravity");
-        let mut attach = std::pin::pin!(Controller::freeze(&self.dir, &self.header, self.epoch));
-        let fenced = poll_fn(|cx| {
-            gate.admit(|epoch| {
-                if epoch == self.gateway {
-                    attach.as_mut().poll(cx)
-                } else {
-                    Poll::Ready(Err(std::io::Error::other(
-                        "agy steering recovery authority changed",
-                    )))
-                }
-            })
-            .unwrap_or_else(|| {
-                Poll::Ready(Err(std::io::Error::other(
-                    "agy steering recovery authority held",
-                )))
-            })
-        });
-        let next = tokio::time::timeout(Duration::from_secs(2), fenced).await??;
-        observe_steering_at_barrier(
-            &self.dir,
-            &self.header,
-            self.key,
-            message,
-            self.epoch,
-            next.as_ref(),
-        )
-        .await
     }
 }

@@ -213,6 +213,9 @@ impl<'a> Replay<'a> {
         };
         let match_bot = |receipt: &Receipt| receipt.bot == bot;
         let state = self.journal.state();
+        if !state.cards_settled() {
+            return Ok(Progress::Held("agy activity remains in custody".into()));
+        }
         if !state
             .receipts
             .iter()

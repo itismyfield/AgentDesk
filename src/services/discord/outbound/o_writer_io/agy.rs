@@ -342,17 +342,17 @@ pub mod projection {
                             .pg_pool
                             .as_ref()
                             .ok_or("agy completion pool is missing")?;
-                        let execution = row
-                            .hosted_execution_nonce
-                            .as_deref()
-                            .ok_or("agy completion execution is missing")?;
                         sqlx::query(
                             "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
                              WHERE provider='antigravity' AND identity_kind='discord_channel'
-                               AND channel_id=$1 AND discord_token_hash=$2 AND active_turn_nonce=$3
-                               AND hosted_execution->>'execution_nonce'=$4 AND active_dispatch_id IS NULL",
+                               AND channel_id=$1 AND discord_token_hash=$2 AND active_dispatch_id IS NULL
+                               AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
+                                 OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
+                                     OR hosted_execution->>'state'='retired'
+                                     OR hosted_execution->>'execution_nonce'=$4)))",
                         )
-                        .bind(channel.to_string()).bind(&shared.token_hash).bind(&nonce).bind(execution)
+                        .bind(channel.to_string()).bind(&shared.token_hash).bind(&nonce)
+                        .bind(row.hosted_execution_nonce.as_deref())
                         .execute(pool).await.map_err(|error| error.to_string())?;
                     }
                     let result = inflight::clear_inflight_state_for_captured_episode(
@@ -395,6 +395,16 @@ pub mod projection {
                     shared
                         .turn_finalizer
                         .note_mailbox_released(key, shared.clone());
+                    if discord::reaction_lifecycle::is_real_discord_message_id_value(id) {
+                        discord::turn_view_reconciler::note_intake_turn_cleared_via_shared(
+                            shared,
+                            channel,
+                            lease.key.id.into(),
+                            key.generation,
+                            "agy_recorded_release",
+                        )
+                        .await;
+                    }
                     Ok(())
                 }
             }
@@ -441,14 +451,20 @@ mod tests {
             let channel = ChannelId::new(827_403_001);
             let token_a = Arc::new(CancelToken::new());
             let token_b = Arc::new(CancelToken::new());
-            let msg_a = MessageId::new(827_403_002);
-            let msg_b = MessageId::new(827_403_003);
+            let msg_a = MessageId::new(827_403_000_000_002);
+            let msg_b = MessageId::new(827_403_000_000_003);
             let user = UserId::new(827_403_004);
             assert!(
                 discord::mailbox_try_start_turn(&shared, channel, token_a.clone(), user, msg_a)
                     .await
             );
             discord::increment_global_active(&shared, "agy fixture a");
+            let http = Arc::new(serenity::Http::new("fixture-token"));
+            shared
+                .turn_view_reconciler
+                .record_test_reactions(http.clone());
+            let start_view = discord::turn_view_reconciler::note_intake_turn_started_current;
+            assert!(start_view(&shared, &http, channel, msg_a, "agy fixture a").await);
             let lease = TurnLease {
                 revision: NonZeroU64::MIN,
                 key: TurnKey {
@@ -467,6 +483,7 @@ mod tests {
                     .await
             );
             discord::increment_global_active(&shared, "agy fixture b");
+            assert!(start_view(&shared, &http, channel, msg_b, "agy fixture b").await);
             AgyProjection(shared.clone())
                 .apply(lease, Effect::ReleaseLease)
                 .await
@@ -475,6 +492,17 @@ mod tests {
             let live = shared.mailbox_peek(channel).unwrap().snapshot().await;
             assert_eq!(live.active_user_message_id, Some(msg_b));
             assert!(Arc::ptr_eq(&live.cancel_token.unwrap(), &token_b));
+            assert_eq!(
+                shared
+                    .turn_view_reconciler
+                    .ops()
+                    .iter()
+                    .filter_map(|op| {
+                        (op.emoji == '⏳' && !op.add).then_some(op.target.message_id)
+                    })
+                    .collect::<Vec<_>>(),
+                [msg_a]
+            );
         })
         .await;
     }

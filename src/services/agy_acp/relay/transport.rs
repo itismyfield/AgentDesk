@@ -3,6 +3,7 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -15,6 +16,8 @@ use super::journal::{check_socket, invalid, socket_address};
 use super::steering::SteerRequest;
 use super::{Action, CancelExecution, Grant, Header, Prefix, Record, Shared, Span};
 
+use crate::services::tui_o::store::agy_delivery::TurnKey;
+
 const MAX_FRAME: usize = 64 << 20;
 
 #[derive(Deserialize, Serialize)]
@@ -22,11 +25,19 @@ const MAX_FRAME: usize = 64 << 20;
 enum Request {
     Attach(Header),
     Recover(Header),
-    Freeze { header: Header, epoch: u64 },
+    FenceSteering {
+        header: Header,
+        epoch: u64,
+        key: TurnKey,
+        message: u64,
+    },
     Cancel(CancelExecution),
     StopPrompt(PromptStop),
     Steer(SteerRequest),
-    Retire { header: Header, end: u64 },
+    Retire {
+        header: Header,
+        end: u64,
+    },
     Intent(Value),
     Accept(Action),
     Frontier,
@@ -108,17 +119,26 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
             .await?;
         return write(&mut socket, &Reply::Retiring(admitted)).await;
     }
-    let (header, vacant, freeze) = match first {
-        Request::Attach(header) => (header, false, None),
-        Request::Recover(header) => (header, true, None),
-        Request::Freeze { header, epoch } => (header, false, Some(epoch)),
+    if let Request::FenceSteering {
+        header,
+        epoch,
+        key,
+        message,
+    } = first
+    {
+        let end = shared
+            .with(move |state| state.fence_steering(&header, epoch, key, message))
+            .await?;
+        return write(&mut socket, &Reply::Frontier(end)).await;
+    }
+    let (header, vacant) = match first {
+        Request::Attach(header) => (header, false),
+        Request::Recover(header) => (header, true),
         _ => return Err(invalid("expected relay attach")),
     };
     let grant = shared
         .with(move |state| {
-            if (vacant && state.seat.receiver_count() != 0)
-                || freeze.is_some_and(|epoch| state.check_epoch(epoch).is_err())
-            {
+            if vacant && state.seat.receiver_count() != 0 {
                 return Ok(None);
             }
             state.attach(header).map(Some)
@@ -159,7 +179,7 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
                         Request::Frontier => Ok(Reply::Frontier(s.log.end())),
                         Request::Attach(_)
                         | Request::Recover(_)
-                        | Request::Freeze { .. }
+                        | Request::FenceSteering { .. }
                         | Request::Cancel(_)
                         | Request::StopPrompt(_)
                         | Request::Steer(_)
@@ -266,13 +286,45 @@ pub(crate) async fn cancel_execution(dir: &Path, execution: CancelExecution) -> 
     }
 }
 
-pub(crate) async fn submit_steering(dir: &Path, request: SteerRequest) -> io::Result<bool> {
+pub(crate) async fn submit_steering(
+    dir: &Path,
+    request: SteerRequest,
+    started: &AtomicBool,
+) -> io::Result<bool> {
     tokio::time::timeout(Duration::from_secs(2), async {
         let mut socket = connect(dir).await?;
+        started.store(true, Ordering::Relaxed);
         write(&mut socket, &Request::Steer(request)).await?;
         match read(&mut socket).await? {
             Reply::Steered(accepted) => Ok(accepted),
             _ => Err(invalid("unexpected steering acknowledgement")),
+        }
+    })
+    .await?
+}
+
+pub(crate) async fn fence_steering(
+    dir: &Path,
+    header: Header,
+    epoch: u64,
+    key: TurnKey,
+    message: u64,
+) -> io::Result<u64> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let mut socket = connect(dir).await?;
+        write(
+            &mut socket,
+            &Request::FenceSteering {
+                header,
+                epoch,
+                key,
+                message,
+            },
+        )
+        .await?;
+        match read(&mut socket).await? {
+            Reply::Frontier(end) => Ok(end),
+            _ => Err(invalid("unexpected steering fence acknowledgement")),
         }
     })
     .await?
@@ -309,18 +361,6 @@ impl Controller {
         header: &Header,
     ) -> io::Result<Option<Self>> {
         Self::attach_mode(dir, header, Request::Recover(header.clone())).await
-    }
-
-    pub(crate) async fn freeze(
-        dir: &Path,
-        header: &Header,
-        epoch: u64,
-    ) -> io::Result<Option<Self>> {
-        let request = Request::Freeze {
-            header: header.clone(),
-            epoch,
-        };
-        Self::attach_mode(dir, header, request).await
     }
 
     async fn attach_mode(

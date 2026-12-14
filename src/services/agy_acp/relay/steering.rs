@@ -29,6 +29,28 @@ pub(super) fn action_key(key: TurnKey, message: u64) -> String {
 }
 
 impl State {
+    pub(super) fn fence_steering(
+        &mut self,
+        header: &Header,
+        epoch: u64,
+        key: TurnKey,
+        message: u64,
+    ) -> io::Result<u64> {
+        if self.header != *header
+            || key.destination.get() != header.destination
+            || key.nonce.is_nil()
+            || epoch > *self.seat.borrow()
+            || message == 0
+            || message == key.id.get()
+        {
+            return Err(super::invalid("foreign steering fence"));
+        }
+        if epoch == *self.seat.borrow() {
+            self.accepted.insert(action_key(key, message));
+        }
+        self.log.confirmed_end()
+    }
+
     pub(super) fn steer(&mut self, request: SteerRequest) -> io::Result<bool> {
         let SteerRequest {
             header,
@@ -82,20 +104,15 @@ pub(crate) async fn observe_steering_at_barrier(
     key: TurnKey,
     message: u64,
     epoch: u64,
-    next: Option<&super::Controller>,
-) -> io::Result<()> {
+    end: u64,
+) -> io::Result<bool> {
     use super::{Prefix, Record, invalid};
-    let (dir, header, barrier) = (
-        dir.to_owned(),
-        header.clone(),
-        next.map(super::Controller::barrier),
-    );
+    let (dir, header) = (dir.to_owned(), header.clone());
     tokio::task::spawn_blocking(move || {
         let mut cursor = Prefix::open(&dir, &header)?;
         let expected = intent(key, message);
         let action = action_key(key, message);
         let member = discord_turn_id(key.destination.get(), message);
-        let end = barrier.map_or_else(|| cursor.durable_end(), |span| Ok(span.end))?;
         let mut cause = None;
         let mut admitted = false;
         while let Some(entry) = cursor.next_until(end)? {
@@ -121,15 +138,10 @@ pub(crate) async fn observe_steering_at_barrier(
                     }
                     admitted = true;
                 }
-                Record::Barrier { frozen_epoch, .. }
-                    if frozen_epoch == epoch && barrier.is_none_or(|span| entry.span == span) =>
-                {
-                    return Ok(());
-                }
                 _ => {}
             }
         }
-        Err(invalid("missing steering barrier"))
+        Ok(admitted)
     })
     .await
     .map_err(io::Error::other)?

@@ -156,17 +156,22 @@ def journal_versions(root, live):
                     or str(key["destination"]) != channel.name):
                 raise ValueError("recorded ACP O journal identity or version differs")
             nonce(key["nonce"])
-            execution = nonce(row["live"]["execution_nonce"])
+            custody = row.get("live")
+            if custody is None and version not in (1, 2, 3):
+                raise ValueError("recorded ACP execution custody is missing")
+            execution = nonce(custody["execution_nonce"]) if custody is not None else None
             if stage == "Complete":
                 footer = row["footer"]
-                if (not isinstance(row["recorded"], dict) or not number(footer["message"])
-                        or not number(footer["bot"]) or row["attempt"] is not None):
+                if ((version >= 3 and not isinstance(row.get("recorded"), dict))
+                        or not number(footer["message"]) or not number(footer["bot"])
+                        or row["attempt"] is not None):
                     raise ValueError("recorded ACP completion evidence is invalid")
-                if all(card["pending"] is None for card in row["live"]["cards"]):
+                if custody is None or all(card["pending"] is None for card in custody["cards"]):
                     continue
             elif stage not in (None, "Footer", "Inflight", "Release", "Queue"):
                 raise ValueError("recorded ACP O journal stage is unknown")
-            live.add(execution)
+            if execution is not None:
+                live.add(execution)
             versions.add(version)
     return versions
 
@@ -208,7 +213,7 @@ def incompatible(root, binary):
     if not any((relays, journals, markers)):
         return None
     accepts = reader(binary)
-    if accepts.get("steering") is not True:
+    if (live or relays) and accepts.get("steering") is not True:
         return "rollback target cannot recover recorded ACP steering custody"
     for key, need in (("relay_formats", relays), ("journal_versions", journals), ("marker_versions", markers)):
         values = accepts.get(key, [])

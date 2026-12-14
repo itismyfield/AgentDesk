@@ -14,8 +14,13 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAtte
     {
         return None;
     }
-    let pool = shared.pg_pool.as_ref()?;
     let channel = live.channel_id.get();
+    crate::services::discord::inflight::load_inflight_state_read_only(
+        &ProviderKind::Antigravity,
+        channel,
+    )
+    .filter(|state| state.agy_recorded_output)?;
+    let pool = shared.pg_pool.as_ref()?;
     let message = live.message.id.get();
     let result = if let Some(seat) = recorded_steering::active(channel) {
         let uploads = super::super::super::input_payload::prepare_busy_uploads(
@@ -30,21 +35,12 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAtte
         }
         seat.offer(pool, &shared.token_hash, message, body(live, &uploads))
             .await
-    } else if crate::services::tui_o::cutover::boot_snapshot()
-        .is_some_and(|snapshot| snapshot.agy_target(channel).is_some())
-        || crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Antigravity,
-            channel,
-        )
-        .is_some_and(|state| state.agy_recorded_output)
-    {
+    } else {
         match owns_message(pool, channel, message).await {
             Ok(true) => Joined,
             Ok(false) => Queue,
             Err(_) => Held,
         }
-    } else {
-        Queue
     };
     match result {
         Queue => None,

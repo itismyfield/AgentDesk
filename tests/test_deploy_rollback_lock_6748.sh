@@ -295,6 +295,19 @@ assert incompatible(root, "/nonexistent-backup") is None
 row["live"]["cards"] = [{"pending": {"payload": "still owed"}}]
 state.write_text(json.dumps(row))
 assert "journal" in incompatible(root, str(binary))
+
+for version in (1, 2, 3):
+    legacy = {"version": version, "key": row["key"], "ended": None}
+    state.write_text(json.dumps(legacy))
+    assert "journal" in incompatible(root, str(binary))
+    reader(journal_versions=[version], steering=False)
+    assert incompatible(root, str(binary)) is None
+    reader(journal_versions=[])
+    legacy.update(ended="Complete", footer=row["footer"], attempt=None)
+    if version == 3:
+        legacy["recorded"] = row["recorded"]
+    state.write_text(json.dumps(legacy))
+    assert incompatible(root, "/nonexistent-backup") is None
 state.write_text("{")
 try:
     incompatible(root, str(binary))

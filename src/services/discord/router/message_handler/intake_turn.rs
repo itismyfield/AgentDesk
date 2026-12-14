@@ -1199,7 +1199,7 @@ pub(super) async fn handle_text_message(
             &provider,
             &adk_session_info,
             &current_path,
-            None,
+            if recorded_selected { "idle" } else { "working" },
             adk_thread_channel_id,
             role_binding.as_ref(),
         )
@@ -1592,6 +1592,14 @@ pub(super) async fn handle_text_message(
             session_key: adk_session_key.as_deref(),
             prompt: &context_prompt,
         };
+        let discard_refused = async |reason| {
+            if recorded_selected {
+                crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
+                    shared, http, original_channel_id, user_msg_id, _turn_start_attempt, reason,
+                ).await;
+            }
+            start_placeholder.discard_refused(http, shared, user_msg_id, reason).await;
+        };
         let checked = replay_start::check(shared, replay_request, &mut inflight_state, &cancel_token);
         let replay_start = match checked.await {
             Ok((start, fresh)) => {
@@ -1601,7 +1609,7 @@ pub(super) async fn handle_text_message(
                 start
             }
             Err(stopped) => {
-                start_placeholder.discard_refused(http, shared, user_msg_id, "replay_start").await;
+                discard_refused("replay_start").await;
                 return stopped;
             }
         };
@@ -1628,7 +1636,7 @@ pub(super) async fn handle_text_message(
                         tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded handoff refused before start");
                         let deferred = replay_start::stop(shared, &provider, &inflight_state, &cancel_token,
                             crate::services::discord::router::intake_dispatch::replay_admission::StartStop::Deferred(error)).await;
-                        start_placeholder.discard_refused(http, shared, user_msg_id, "agy_recorded_preflight").await;
+                        discard_refused("agy_recorded_preflight").await;
                         return deferred;
                     }
                 }
@@ -1664,7 +1672,7 @@ pub(super) async fn handle_text_message(
         {
             Ok(registration) => registration,
             Err(requeued) => {
-                start_placeholder.discard_refused(http, shared, user_msg_id, "bridge_registration").await;
+                discard_refused("bridge_registration").await;
                 return if requeued {
                     Ok(crate::services::discord::router::deferred_execution(channel_id))
                 } else {
@@ -1679,7 +1687,7 @@ pub(super) async fn handle_text_message(
         if !matches!(admitted, Ok(true)) {
             // The recovery read guard is released before the delete waits on Discord.
             drop(original_registration);
-            start_placeholder.discard_refused(http, shared, user_msg_id, "foreign_row").await;
+            discard_refused("foreign_row").await;
             return admitted.map(|_| crate::services::discord::router::deferred_execution(channel_id)).map_err(Into::into);
         }
         // A replaced Codex source is saved as the wrapper end; the watcher follows the saved row.

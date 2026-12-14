@@ -89,6 +89,31 @@ mod recorded {
         Ok(joined)
     }
 
+    pub(crate) async fn retract(
+        pool: &PgPool,
+        key: TurnKey,
+        header: &Header,
+        message: u64,
+    ) -> Result<bool, sqlx::Error> {
+        let channel = key.destination.to_string();
+        let mut tx = pool.begin().await?;
+        input_fence(&mut tx, &channel).await?;
+        let removed = sqlx::query(
+            "DELETE FROM agy_acp_steering WHERE channel_id=$1 AND message_id=$2
+              AND turn_id=$3 AND turn_nonce=$4 AND execution_nonce=$5 AND relay_log=$6",
+        )
+        .bind(channel)
+        .bind(message.to_string())
+        .bind(key.id.to_string())
+        .bind(key.nonce)
+        .bind(header.execution_nonce)
+        .bind(header.log_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(removed.rows_affected() == 1)
+    }
+
     pub async fn owns_message(
         pool: &PgPool,
         channel: u64,
@@ -166,6 +191,6 @@ mod recorded {
 }
 
 #[cfg(unix)]
-pub(crate) use recorded::{Joined, join};
+pub(crate) use recorded::{Joined, join, retract};
 #[cfg(unix)]
 pub use recorded::{delivered, members, owns_message};

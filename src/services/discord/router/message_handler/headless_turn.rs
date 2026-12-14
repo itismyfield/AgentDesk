@@ -895,7 +895,11 @@ async fn start_reserved_headless_turn_admitted(
         adk_session_key.as_deref(),
         adk_session_name.as_deref(),
         model_for_status.as_deref(),
-        "working",
+        if cfg!(unix) && crate::services::imsg_reply::agy_input::claimed().is_some() {
+            "idle"
+        } else {
+            "working"
+        },
         &provider,
         Some(&adk_session_info),
         None,

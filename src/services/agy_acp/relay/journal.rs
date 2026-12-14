@@ -301,6 +301,13 @@ impl Journal {
         self.committed.end
     }
 
+    pub(super) fn confirmed_end(&self) -> io::Result<u64> {
+        if self.held {
+            return Err(invalid("relay log is held"));
+        }
+        Ok(self.end())
+    }
+
     pub(super) fn append(&mut self, record: &Record) -> io::Result<Span> {
         if self.held {
             return Err(invalid("relay log is held"));

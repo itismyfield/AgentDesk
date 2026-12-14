@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{pending, poll_fn};
 use std::path::Path;
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -346,7 +347,7 @@ async fn drive_with_cancel<T>(
 pub(crate) async fn recover_prompt(
     relay: Source<'_>,
     prompt: &output::RecordedPrompt,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<CancelToken>>,
     authority: Authority<'_>,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let mut update = authority.0.subscribe();
@@ -367,7 +368,7 @@ type PermissionFrames = BTreeMap<u64, (Value, String, Value)>;
 async fn reattach_prompt(
     relay: Source<'_>,
     prompt: &output::RecordedPrompt,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<CancelToken>>,
     authority: Authority<'_>,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let (dir, header, key) = relay;
@@ -409,7 +410,7 @@ async fn reattach_prompt(
         next_id: prompt.rpc_id,
         session: Some(prompt.session.clone()),
         cancelling,
-        cancel,
+        cancel: cancel.map(Arc::as_ref),
         authority,
     };
     let forward = async {
@@ -417,7 +418,14 @@ async fn reattach_prompt(
             driver.reply(cause, &id, &method, &params).await?;
         }
         let seat = driver.controller.steering_epoch().map(|epoch| {
-            SteeringSeat::register(relay.0, relay.1, relay.2, epoch, authority.1, None)
+            SteeringSeat::register(
+                relay.0,
+                relay.1,
+                relay.2,
+                epoch,
+                authority.1,
+                cancel.cloned(),
+            )
         });
         loop {
             if let Some(mut output) = driver.next_prompt(relay).await?
@@ -437,7 +445,7 @@ async fn reattach_prompt(
             }
         }
     };
-    drive_with_cancel(relay, &control, cancel, authority, forward).await
+    drive_with_cancel(relay, &control, cancel.map(Arc::as_ref), authority, forward).await
 }
 
 fn pending_replies(
@@ -551,13 +559,14 @@ fn recorded_setup(
                                 protocol::parse_resume(&reply)?;
                                 wire::parse_session_id(&params)?
                             };
-                            if expected.is_none_or(|expected| expected == session) {
-                                if !session_files::is_native_session_id(&session) {
-                                    return Err("agy resident selector is invalid".into());
-                                }
-                                setup.session = Some(session);
-                                setup.models.update(&reply);
+                            if !session_files::is_native_session_id(&session) {
+                                return Err("agy resident selector is invalid".into());
                             }
+                            if setup.session.as_ref() != Some(&session) {
+                                setup.models = ModelOptions::default();
+                            }
+                            setup.session = Some(session);
+                            setup.models.update(&reply);
                         }
                         "session/set_config_option"
                             if setup
@@ -586,8 +595,9 @@ fn recorded_setup(
             _ => {}
         }
     }
-    let selected = expected
-        .is_none_or(|id| setup.initialized.is_some() && setup.session.as_deref() == Some(id));
+    let selected = setup.session.as_deref().is_none_or(|session| {
+        setup.initialized.is_some() && expected.is_none_or(|id| session == id)
+    });
     if selected && pending.is_empty() && activity.quiet() {
         Ok(setup)
     } else {
@@ -766,6 +776,19 @@ impl Driver<'_> {
                     return Ok(None);
                 }
                 Ok(inbound)
+            }
+            Some(Entry {
+                record: Record::Accepted { action, .. },
+                ..
+            }) if action.direction == Direction::Notification => {
+                if let Some(Inbound::Notification { method, params }) = rpc::parse(&action.raw)
+                    && method == "session/cancel"
+                    && params["sessionId"].as_str() == self.session.as_deref()
+                    && self.session.is_some()
+                {
+                    self.cancelling = true;
+                }
+                Ok(None)
             }
             Some(Entry {
                 record: Record::Seal,
@@ -972,7 +995,7 @@ mod tests {
 while IFS= read -r frame; do
   case "$frame" in
     *'"method":"initialize"'*)
-      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}' ;;
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}' ;;
     *'"method":"session/new"'*)
       attempts=$((attempts+1))
       if [ "$attempts" -eq 1 ]; then
@@ -980,6 +1003,9 @@ while IFS= read -r frame; do
       else
         printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}}'
       fi ;;
+    *'"method":"session/resume"'*)
+      printf '%s
+' '{"jsonrpc":"2.0","id":3,"result":{}}' ;;
     *'"method":"session/prompt"'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}' ;;
   esac
@@ -994,12 +1020,14 @@ done"#,
             relay.launch.command.clear();
             let next = RecordedRequest {
                 key: TurnKey { id: NonZeroU64::new(20).unwrap(), nonce: Uuid::new_v4(), ..relay.key },
+                resume: Some("7c9e6679-7425-40de-944b-e07fc1f90ae7"),
                 ..relay.request(None)
             };
             prompt_recorded(&relay.launch, next, (&gate, epoch), &mut seen).await.unwrap();
             assert!(seen.bound.is_some());
             assert_eq!(relay.accepted("initialize"), 1);
-            assert_eq!(relay.accepted("session/new"), 2);
+            assert_eq!(relay.accepted("session/new"), 1);
+            assert_eq!(relay.accepted("session/resume"), 1);
             assert_eq!(relay.accepted("session/prompt"), 1);
         }, WAIT_CAP).await;
     }
@@ -1018,13 +1046,15 @@ done"#,
     *'"method":"session/new"'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}}' ;;
     *'"method":"session/cancel"'*'"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","options":[{"kind":"allow_once","optionId":"once"}]}}' ;;
+    *'"id":"permission"'*'"outcome":"cancelled"'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}' ;;
+    *'"id":"permission"'*) exit 3 ;;
   esac
 done"#,
                 [trace.to_string_lossy().into_owned()],);
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
-            let cancel = CancelToken::new();
             let written = std::sync::Arc::new(tokio::sync::Notify::new());
             let mut seen = Observation {
                 written: Some(written.clone()),
@@ -1032,10 +1062,20 @@ done"#,
             };
             let request_stop = async {
                 written.notified().await;
-                cancel.publish_cancel("explicit_stop");
+                let header = relay.launch.header();
+                assert!(crate::services::agy_acp::relay::cancel_execution(
+                    relay.launch.dir(),
+                    crate::services::agy_acp::relay::CancelExecution {
+                        destination: header.destination,
+                        execution_nonce: header.execution_nonce,
+                        log_id: header.log_id,
+                        owner_node: header.owner_node.clone().unwrap(),
+                        turn_nonce: relay.key.nonce,
+                    },
+                ).await.unwrap());
             };
             let (outcome, ()) = tokio::join!(
-                prompt_recorded(&relay.launch, relay.request(Some(&cancel)), (&gate, epoch), &mut seen),
+                prompt_recorded(&relay.launch, relay.request(None), (&gate, epoch), &mut seen),
                 request_stop,
             );
             outcome.unwrap();
@@ -1052,7 +1092,7 @@ done"#,
     #[tokio::test]
     async fn recovered_prompt_after_300s_timeout_forwards_mailbox_stop_and_denies_permission() {
         let root = tempfile::tempdir_in("/tmp").unwrap();
-        let cancel = CancelToken::new();
+        let cancel = Arc::new(CancelToken::new());
         let mut relay = TestRelay::scripted(
             root.path(),
             r#"while IFS= read -r frame; do
@@ -1200,14 +1240,23 @@ done"#, [trace.to_string_lossy().into_owned()]);
             let steering = || crate::services::agy_acp::relay::SteerRequest {
                 header: header.clone(), epoch, key, message: 20, original: "B".into(),
             };
-            assert!(crate::services::agy_acp::relay::submit_steering(dir, steering()).await.unwrap());
-            let newer = Controller::freeze(dir, header, epoch).await.unwrap().unwrap();
-            crate::services::agy_acp::relay::observe_steering_at_barrier(
-                dir, header, key, 20, epoch, Some(&newer),
-            ).await.unwrap();
-            assert!(!crate::services::agy_acp::relay::submit_steering(dir, steering()).await.unwrap());
-            assert!(Controller::freeze(dir, header, epoch).await.unwrap().is_none());
-            drop((controller, newer));
+            assert!(crate::services::agy_acp::relay::submit_steering(dir, steering(), &std::sync::atomic::AtomicBool::new(false)).await.unwrap());
+            let fence = async |message| {
+                let end = crate::services::agy_acp::relay::fence_steering(
+                    dir, header.clone(), epoch, key, message,
+                ).await.unwrap();
+                crate::services::agy_acp::relay::observe_steering_at_barrier(
+                    dir, header, key, message, epoch, end,
+                ).await.unwrap()
+            };
+            assert!(fence(20).await);
+            assert!(!fence(21).await);
+            let delayed = crate::services::agy_acp::relay::SteerRequest {
+                message: 21, ..steering()
+            };
+            assert!(!crate::services::agy_acp::relay::submit_steering(dir, delayed, &std::sync::atomic::AtomicBool::new(false)).await.unwrap());
+            assert!(controller.frontier().await.is_ok());
+            drop(controller);
             let gate = OwnershipGate::default();
             let gateway = gate.acquired();
             let prompt = loop {
@@ -1255,7 +1304,7 @@ done"#, [trace.to_string_lossy().into_owned()]);
             let request = crate::services::agy_acp::relay::SteerRequest {
                 header: header.clone(), epoch, key, message: 20, original: "B".into(),
             };
-            assert!(crate::services::agy_acp::relay::submit_steering(dir, request).await.unwrap());
+            assert!(crate::services::agy_acp::relay::submit_steering(dir, request, &std::sync::atomic::AtomicBool::new(false)).await.unwrap());
             let mut end = accepted.end;
             let finished = loop {
                 if let Some(prompt) = read_prompt((dir, header, key)).await.unwrap()

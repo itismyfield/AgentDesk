@@ -461,21 +461,23 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         for activity in prompt.output.render_activity() {
             self.live.queue(activity).map_err(problem)?;
         }
-        for index in 0..self.live.slots() {
-            if let Err(error) = self.live.advance(index, self.port, self.delivery).await {
-                tracing::warn!(?error, "agy activity remains in custody");
-            }
+        let drained = self.live.drain_all(self.port, self.delivery).await;
+        if let Err(error) = &drained {
+            tracing::warn!(?error, "agy activity remains in custody");
         }
         if prompt.terminal.is_some() {
             let (key, execution) = prompt.ownership();
             let members = crate::services::agy_acp::steering::members(self.pool, key, execution)
                 .await
                 .map_err(problem)?;
-            self.plan = Some(
-                self.live
-                    .seal(prompt, Some((self.started, Utc::now())), &members)
-                    .map_err(problem)?,
-            );
+            let plan = self
+                .live
+                .seal(prompt, Some((self.started, Utc::now())), &members)
+                .map_err(problem)?;
+            if !matches!(drained, Ok(super::Progress::Complete)) {
+                return Err(problem(drained));
+            }
+            self.plan = Some(plan);
         }
         Ok(())
     }

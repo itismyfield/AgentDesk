@@ -36,7 +36,7 @@ pub use journal::{
 };
 pub(crate) use steering::{SteerRequest, observe_steering_at_barrier};
 pub use transport::Controller;
-pub(crate) use transport::{cancel_execution, retire_idle, submit_steering};
+pub(crate) use transport::{cancel_execution, fence_steering, retire_idle, submit_steering};
 
 use journal::{Journal, invalid};
 

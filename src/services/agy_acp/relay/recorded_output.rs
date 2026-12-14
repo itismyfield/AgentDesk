@@ -69,11 +69,9 @@ impl RecordedPrompt {
             let (dir, header) = (dir.to_owned(), header.clone());
             let present = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
                 let mut prefix = Prefix::open(&dir, &header)?;
-                let intent = prompt_intent(key);
                 let accepted = prompt_action(key);
                 while let Some(entry) = prefix.next_until(end)? {
                     match entry.record {
-                        Record::Intent { body, .. } if body == intent => return Ok(true),
                         Record::Accepted { action, .. } if action.key == accepted => {
                             return Ok(true);
                         }
@@ -178,6 +176,9 @@ fn read_recorded_prompt(
         let open =
             foreground.is_none() || written.is_none() || members.values().any(Steering::open);
         if !active || !open {
+            if !active {
+                session_output.observe_config(&entry);
+            }
             if let Record::Accepted { action, .. } = &entry.record
                 && action
                     .key

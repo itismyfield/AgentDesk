@@ -668,7 +668,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         assert_eq!(sink.0.lock().unwrap().len(), 1);
 
         sqlx::query(
-            "UPDATE sessions SET hosted_execution=NULL WHERE session_key='agy-recorded-fixture'",
+            "UPDATE sessions SET hosted_execution=NULL, status='turn_active' WHERE session_key='agy-recorded-fixture'",
         )
         .execute(&pool)
         .await
@@ -696,6 +696,13 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
                 .unwrap()
                 .is_none()
         );
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM sessions WHERE session_key='agy-recorded-fixture'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "idle");
         if reserved {
             let state: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();

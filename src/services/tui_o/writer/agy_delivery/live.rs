@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
 use super::{
-    Error, Evidence, Piece, Plan, Post, Progress, Transport, confirm_piece, guarded, hash,
+    Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     history_floor, snowflake_millisecond_start,
 };
 use crate::services::agy_acp::relay::output::{
@@ -273,6 +273,66 @@ impl<'a> LiveReplay<'a> {
             .live
             .as_ref()
             .map_or(0, |live| live.cards.len())
+    }
+
+    pub(super) async fn drain_all(
+        &mut self,
+        port: &impl LiveTransport,
+        delivery: &impl crate::services::tui_o::writer::DeliveryLease,
+    ) -> Result<Progress, Error> {
+        for index in 0..self.slots() {
+            for _ in 0..3 {
+                match self.advance(index, port, delivery).await? {
+                    Progress::More => {}
+                    Progress::Complete => break,
+                    held @ Progress::Held(_) => return Ok(held),
+                }
+            }
+        }
+        Ok(if self.journal.state().cards_settled() {
+            Progress::Complete
+        } else {
+            Progress::Held("agy activity remains in custody".into())
+        })
+    }
+
+    pub(super) async fn drain_sealed(
+        replay: Replay<'a>,
+        port: &impl LiveTransport,
+        delivery: &impl crate::services::tui_o::writer::DeliveryLease,
+    ) -> Result<(Progress, Replay<'a>), Error> {
+        let Replay {
+            gate,
+            epoch,
+            lease,
+            plan,
+            journal,
+        } = replay;
+        let execution = journal
+            .state()
+            .live
+            .as_ref()
+            .ok_or_else(|| damage("recorded activity journal has no execution custody"))?
+            .execution_nonce;
+        let mut live = Self {
+            gate,
+            epoch,
+            lease,
+            execution,
+            origin: plan.stamp().recorded.output_origin.as_ref(),
+            journal,
+        };
+        let progress = live.drain_all(port, delivery).await?;
+        Ok((
+            progress,
+            Replay {
+                gate,
+                epoch,
+                lease,
+                plan,
+                journal: live.journal,
+            },
+        ))
     }
 
     pub(crate) async fn advance(
