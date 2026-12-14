@@ -144,10 +144,12 @@ pub(crate) fn is_static_loopback_source(source: &str) -> bool {
     is_allowed_static_source(source, LOOPBACK)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn static_source_count(caller_mask: u8) -> usize {
-    POLICIES
-        .iter()
-        .filter(|policy| policy.caller_mask == caller_mask)
-        .count()
+#[cfg(test)]
+pub(crate) mod tests {
+    pub(crate) fn static_source_count(caller_mask: u8) -> usize {
+        super::POLICIES
+            .iter()
+            .filter(|policy| policy.caller_mask == caller_mask)
+            .count()
+    }
 }
