@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed policies/kanban-rules.js policies/review-automation.js policies/timeouts.js policies/timeouts/active-monitor.js policies/triage-rules.js -->
 # Policy Typed Facade
 
 Phase 1 keeps `agentdesk.db.query/execute` available for unmigrated areas, but new or migrated policy slices should prefer narrow typed facades implemented in Rust.

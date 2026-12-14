@@ -14,9 +14,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const NS: &str = "native-fixture";
 
-#[path = "native_completion_work_tests.rs"]
-mod work_dispatch;
-
 struct CompletionFixture {
     _runtime: TestRuntimeRootGuard,
     db: TestPostgresDb,

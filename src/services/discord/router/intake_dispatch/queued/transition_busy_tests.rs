@@ -92,15 +92,10 @@ impl Fixture {
             }
         )).fallback(move |uri: axum::http::Uri| async move {
             let id = uri.path().rsplit('/').next().and_then(|id| id.parse::<u64>().ok()).unwrap_or(channel.get());
-            let body = if uri.path() == "/api/internal/card-thread" {
-                serde_json::json!({"active_thread_id":null,"dispatch_type":"implementation"})
-            } else {
-                serde_json::json!({"id": id.to_string(), "type": 0, "name": "r1-test-cdx",
+            axum::Json(serde_json::json!({"id": id.to_string(), "type": 0, "name": "r1-test-cdx",
                     "guild_id": "8000000", "position": 0, "permission_overwrites": [], "nsfw": false,
                     "parent_id": null,
-                    "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440,"archive_timestamp":"2026-10-12T00:00:00Z"}})
-            };
-            axum::Json(body)
+                "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440,"archive_timestamp":"2026-10-12T00:00:00Z"}}))
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

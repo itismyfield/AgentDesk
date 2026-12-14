@@ -43,14 +43,7 @@ async fn i7441b_custody_o_capture_initial_and_late_takeover_uses_original_input(
             watcher_owner_channel_id: ChannelId::new(f.row.channel_id),
             tmux_last_offset: Some(f.row.last_offset),
             cancelled: false,
-            cancel_source: String::new(),
             children: &[],
-            dispatch_id: None,
-            adk_cwd: None,
-            should_complete: false,
-            should_fail: false,
-            resume_failure: false,
-            recovery_retry: false,
         })
         .await;
         assert!(matches!(outcome, Outcome::Deferred { .. }));

@@ -1,12 +1,9 @@
-use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::Value;
-
-use crate::services::dispatches::LinkDispatchThreadBody;
 
 #[derive(Clone)]
 struct DirectApiContext {
@@ -172,35 +169,6 @@ pub async fn stop_delegated_turn(
     .await
 }
 
-pub async fn lookup_dispatch_info(dispatch_id: &str) -> Result<Value, String> {
-    let mut params = HashMap::new();
-    params.insert("dispatch_id".to_string(), dispatch_id.to_string());
-    request_query(Method::GET, "/api/internal/card-thread", &params).await
-}
-
-pub async fn lookup_dispatch_type(dispatch_id: &str) -> Result<Option<String>, String> {
-    let body = lookup_dispatch_info(dispatch_id).await?;
-    Ok(body
-        .get("dispatch_type")
-        .and_then(|value| value.as_str())
-        .map(str::to_string))
-}
-
-pub async fn link_dispatch_thread(body: LinkDispatchThreadBody) -> Result<Value, String> {
-    request_body(Method::POST, "/api/internal/link-dispatch-thread", &body).await
-}
-
-pub async fn lookup_pending_dispatch_for_thread(thread_id: u64) -> Result<Value, String> {
-    let mut params = HashMap::new();
-    params.insert("thread_id".to_string(), thread_id.to_string());
-    request_query(
-        Method::GET,
-        "/api/internal/pending-dispatch-for-thread",
-        &params,
-    )
-    .await
-}
-
 pub async fn hook_session(
     body: crate::services::dispatched_sessions::HookSessionBody,
 ) -> Result<Value, String> {
@@ -306,83 +274,6 @@ pub async fn get_provider_session_id(
     .await
 }
 
-pub async fn fetch_dispatch(dispatch_id: &str) -> Result<Value, String> {
-    request_json(Method::GET, &format!("/api/dispatches/{dispatch_id}")).await
-}
-
-/// Outcome of a PATCH /api/dispatches/{id} call.
-///
-/// `Conflict` distinguishes the case where the dispatch row is already in a
-/// terminal status (HTTP 409) from a transport / 5xx error (`Err`). Callers
-/// completing dispatches must NOT run a DB-write fallback on `Conflict` —
-/// the row is already final and overwriting it would clobber the prior
-/// result (#2194 regression risk).
-#[derive(Debug)]
-pub enum DispatchUpdateOutcome {
-    // #3034: parsed success body retained for symmetry/diagnostics; callers
-    // match `Updated(_)` (only the `Conflict` body is read, for the 409 path).
-    Updated(#[allow(dead_code)] Value),
-    Conflict { body: Value },
-}
-
-pub async fn update_dispatch(
-    dispatch_id: &str,
-    body: crate::services::dispatches::UpdateDispatchBody,
-) -> Result<DispatchUpdateOutcome, String> {
-    update_dispatch_request(dispatch_id, Some(&body)).await
-}
-
-pub async fn publish_dispatch_update(dispatch_id: &str) -> Result<DispatchUpdateOutcome, String> {
-    update_dispatch_request(dispatch_id, None).await
-}
-
-async fn update_dispatch_request(
-    dispatch_id: &str,
-    body: Option<&crate::services::dispatches::UpdateDispatchBody>,
-) -> Result<DispatchUpdateOutcome, String> {
-    let ctx = load_context()?;
-    let path = format!("/api/dispatches/{dispatch_id}");
-    let mut request = client()
-        .request(Method::PATCH, api_url(&ctx, &path))
-        .header(reqwest::header::ORIGIN, api_origin(&ctx))
-        .header(reqwest::header::REFERER, api_origin(&ctx))
-        .headers(timing_header());
-    if let Some(body) = body {
-        request = request.json(body);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format!("direct runtime API {path}: {error}"))?;
-    let status = response.status();
-    let body_value = response.json::<Value>().await.unwrap_or_else(
-        |error| serde_json::json!({ "error": format!("invalid direct API response: {error}") }),
-    );
-    if status.is_success() {
-        Ok(DispatchUpdateOutcome::Updated(body_value))
-    } else if status == reqwest::StatusCode::CONFLICT {
-        Ok(DispatchUpdateOutcome::Conflict { body: body_value })
-    } else {
-        Err(body_value
-            .get("error")
-            .and_then(|value| value.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{}: {}", status, body_value)))
-    }
-}
-
-pub async fn submit_review_decision(
-    body: crate::services::review_decision::ReviewDecisionBody,
-) -> Result<Value, String> {
-    request_body(Method::POST, "/api/reviews/decision", &body).await
-}
-
-pub async fn submit_review_verdict(
-    body: crate::services::review_decision::SubmitVerdictBody,
-) -> Result<Value, String> {
-    request_body(Method::POST, "/api/reviews/verdict", &body).await
-}
-
 pub fn set_kv_value(key: &str, value: &str) -> Result<(), String> {
     let ctx = load_context()?;
     let Some(pool) = ctx.pg_pool.as_ref() else {
@@ -467,26 +358,6 @@ pub fn take_kv_value(key: &str) -> Result<Option<String>, String> {
             .fetch_optional(&bridge_pool)
             .await
             .map_err(|err| format!("take pg kv_meta {key}: {err}"))
-        },
-        |error| error,
-    )
-}
-
-pub(crate) fn delete_kv_value(key: &str) -> Result<(), String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool.as_ref() else {
-        return Err("direct runtime pg context is unavailable".to_string());
-    };
-    let key = key.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-                .bind(&key)
-                .execute(&bridge_pool)
-                .await
-                .map_err(|err| format!("delete pg kv_meta {key}: {err}"))?;
-            Ok(())
         },
         |error| error,
     )

@@ -125,8 +125,6 @@ async fn commit(
             channel_effects,
             // The watcher attached before the synthetic row existed: no nonce.
             watcher_turn_nonce: &None,
-            resolved_did: &None,
-            dispatch_ok: true,
             terminal_delivery_committed: true,
             watcher_tui_gate_outcome: TuiCompletionGateOutcome::NotGated,
             tui_direct_anchor_terminal_body_visible: false,

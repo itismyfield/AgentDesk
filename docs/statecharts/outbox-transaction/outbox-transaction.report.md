@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/db/auto_queue/runs.rs src/services/auto_queue/cancel_run/terminalize_tx.rs src/services/auto_queue/transactions/completion.rs -->
 # Outbox transaction: S4-13·S4-14 설계
 
 코드 SHA `5c3ed37cddc80036fa8a274419b0219f49926704`. production 변경 0, cargo/PG/소스 스캔 시험 0이다. 이 보고서는 설계 모델의 실행 결과이며 제안 구현의 시험 결과가 아니다.

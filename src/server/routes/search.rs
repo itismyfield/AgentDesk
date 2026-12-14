@@ -9,10 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::AppState;
 use crate::{
     db::{
-        agent_read::search_agents,
-        campaigns::search_legacy_campaigns,
-        kanban_cards::{search_cards, search_pull_requests},
-        search::KIND_LIMIT,
+        agent_read::search_agents, campaigns::search_legacy_campaigns, search::KIND_LIMIT,
         server_campaigns::search_server_campaigns,
     },
     domain::tool_text::redact_sensitive_for_placeholder,
@@ -33,8 +30,6 @@ pub(super) struct SearchQuery {
 enum Kind {
     Agent,
     Campaign,
-    Card,
-    Pr,
     Routine,
 }
 
@@ -87,12 +82,10 @@ pub(super) async fn get(
         return Err(AppError::bad_request("invalid search query"));
     }
     let pool = state.pg_pool_ref().ok_or_else(database_error)?;
-    let (agents, legacy, server, cards, prs, routines) = tokio::try_join!(
+    let (agents, legacy, server, routines) = tokio::try_join!(
         search_agents(pool, term),
         search_legacy_campaigns(pool, term),
         search_server_campaigns(pool, term),
-        search_cards(pool, term),
-        search_pull_requests(pool, term),
         search_routines(pool, term),
     )
     .map_err(|_| database_error())?;
@@ -102,8 +95,6 @@ pub(super) async fn get(
         (Kind::Agent, None, agents),
         (Kind::Campaign, Some(CampaignSource::Legacy), legacy),
         (Kind::Campaign, Some(CampaignSource::Server), server),
-        (Kind::Card, None, cards),
-        (Kind::Pr, None, prs),
         (Kind::Routine, None, routines),
     ]
     .into_iter()

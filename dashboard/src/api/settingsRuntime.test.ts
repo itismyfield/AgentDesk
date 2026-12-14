@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const fetchMock = vi.fn<typeof fetch>();
 const json = (status: number, payload: unknown) => new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } });
 const summary = { status: "healthy", version: "2.4.1", db: true };
-const detail = { ...summary, uptime_secs: 60, providers: [{ name: "claude", connected: true }], dispatch_outbox: { pending: 2, retrying: 0, permanent_failures: 0, oldest_pending_age: 0 } };
+const detail = { ...summary, uptime_secs: 60, providers: [{ name: "claude", connected: true }] };
 
 // The 403 memo lives in module state, so each test starts from a fresh module.
 async function load() {
@@ -42,7 +42,7 @@ it("keeps asking for detail after a transient failure and marks the summary as a
   detailUp = true;
   const recovered = await getHealthDetail();
   expect(recovered.publicOnly).toBeUndefined();
-  expect(recovered.dispatch_outbox?.pending).toBe(2);
+  expect(recovered.uptime_secs).toBe(60);
   expect(urls().at(-1)).toBe("/api/health/detail");
 });
 

@@ -23,7 +23,6 @@ pub(super) struct RuntimeServices {
     pub(super) api_port: u16,
     pub(super) health_registry: Arc<health::HealthRegistry>,
     pub(super) pg_pool: Option<sqlx::PgPool>,
-    pub(super) engine: Option<crate::engine::PolicyEngine>,
 }
 
 /// #3479 Item 3: process-wide lifecycle counters shared across all providers
@@ -76,7 +75,6 @@ pub(super) fn run_bot_build_shared_data(
         api_port,
         health_registry,
         pg_pool,
-        engine,
     } = services;
     crate::services::discord::health::runtime_registry::publish_runtime_registry(&health_registry);
     let ProcessLifecycleCounters {
@@ -99,13 +97,8 @@ pub(super) fn run_bot_build_shared_data(
     let process_generation = runtime_store::allocate_process_generation();
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
-    let engine_runtime = EngineRuntime::new(
-        provider.clone(),
-        api_port,
-        pg_pool,
-        PolicyRuntime { engine },
-        initial_skills,
-        || {
+    let engine_runtime =
+        EngineRuntime::new(provider.clone(), api_port, pg_pool, initial_skills, || {
             let core = Mutex::new(CoreState {
                 sessions: HashMap::new(),
             });
@@ -116,8 +109,7 @@ pub(super) fn run_bot_build_shared_data(
                 Arc::new(crate::services::discord::health::relay_state::RegistryState::new());
             prepared_bot_state = Some((settings, api_timestamps));
             (core, mailboxes, registry)
-        },
-    );
+        });
     let (settings, api_timestamps) =
         prepared_bot_state.expect("bootstrap storage initialized once");
     let tmux_watchers = crate::services::discord::TmuxWatcherRegistry::from_storage(
@@ -302,7 +294,6 @@ pub(crate) fn shared_data_without_policy_for_tests(
             api_port: 9,
             health_registry: registry.clone(),
             pg_pool,
-            engine: None,
         },
         ProcessLifecycleCounters {
             global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -399,7 +390,6 @@ mod tests {
             None,
         );
         assert_original_engine_allocation(allocations, &shared);
-        assert!(shared.policy.engine.is_none());
         let published = crate::services::discord::health::runtime_registry::runtime_registry()
             .expect("runtime registry must be published without a policy engine");
         assert!(Arc::ptr_eq(&published, &registry));
@@ -456,7 +446,6 @@ mod tests {
         assert!(std::ptr::eq(&shared.provider, &retained.provider));
         assert!(std::ptr::eq(&shared.api_port, &retained.api_port));
         assert!(std::ptr::eq(&shared.pg_pool, &retained.pg_pool));
-        assert!(std::ptr::eq(&shared.policy, &retained.policy));
         assert!(std::ptr::eq(&shared.core, &retained.core));
         assert!(std::ptr::eq(&shared.mailboxes, &retained.mailboxes));
         let registry: &crate::services::discord::health::relay_state::RegistryState =
@@ -518,21 +507,6 @@ mod tests {
             .unwrap();
         let original_size = pool.size();
         for configured in [None, Some(pool.clone())] {
-            let policy = configured.as_ref().map(|_| {
-                let mut config = crate::config::Config::default();
-                config.policies = crate::config::PoliciesConfig {
-                    dir: root.path().join("empty-policies"),
-                    hot_reload: false,
-                    ..crate::config::PoliciesConfig::default()
-                };
-                crate::ke_engine_test_host::policy_engine(&config).unwrap()
-            });
-            let witness = policy.as_ref().map(crate::engine::PolicyEngine::downgrade);
-            if let Some(policy) = &policy {
-                policy
-                    .eval_js::<()>("globalThis.ownershipTrace = ['before-bootstrap']; undefined")
-                    .unwrap();
-            }
             let registry = Arc::new(health::HealthRegistry::new());
             let initial_skills = vec![("retained".into(), "prompt skill".into())];
             let allocations = EngineRuntime::record_allocations_for_tests();
@@ -545,7 +519,6 @@ mod tests {
                     api_port: 8192,
                     health_registry: registry.clone(),
                     pg_pool: configured.clone(),
-                    engine: policy,
                 },
                 ProcessLifecycleCounters {
                     global_active: Arc::new(0.into()),
@@ -594,23 +567,6 @@ mod tests {
                         .unwrap();
                     assert_eq!(pid, original_pid);
                 }
-                shared
-                    .policy
-                    .engine
-                    .as_ref()
-                    .unwrap()
-                    .eval_js::<()>("ownershipTrace.push('after-bootstrap'); undefined")
-                    .unwrap();
-                let trace: String = witness
-                    .as_ref()
-                    .unwrap()
-                    .upgrade()
-                    .unwrap()
-                    .eval_js("ownershipTrace.join(',')")
-                    .unwrap();
-                assert_eq!(trace, "before-bootstrap,after-bootstrap");
-            } else {
-                assert!(shared.engine.policy.engine.is_none());
             }
             assert_eq!(pool.size(), original_size);
         }

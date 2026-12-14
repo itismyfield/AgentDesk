@@ -344,7 +344,6 @@ mod startup_order {
     }
 
     static PENDING_CLAIM: LazyLock<Mutex<Option<PendingClaim>>> = LazyLock::new(Mutex::default);
-    static STARTUP_THREAD_MAP_VALIDATION_STARTED: AtomicBool = AtomicBool::new(false);
     const RESTART_REPORT_FLUSH_INTERVAL: Duration = Duration::from_secs(60);
 
     pub(super) struct ClaimGuard;
@@ -416,7 +415,6 @@ mod startup_order {
     }
     async fn cleanup_orphan_tmux_sessions(_: &Arc<SharedData>) {}
     fn purge_legacy_durable_handoffs() {}
-    async fn recover_orphan_pending_dispatches(_: &Arc<SharedData>) {}
     async fn kickoff_idle_queues(
         _: &serenity::Context,
         _: &Arc<SharedData>,
@@ -433,7 +431,6 @@ mod startup_order {
     fn mark_reconcile_complete(shared: &Arc<SharedData>) {
         shared.restart.reconcile_done.store(true, Ordering::Release);
     }
-    fn spawn_startup_thread_map_validation(_: Option<sqlx::PgPool>, _: String) {}
     async fn run_startup_diagnostic_after_reconcile_barrier_for_provider(
         _: &ProviderKind,
         _: Arc<AtomicUsize>,

@@ -1,6 +1,3 @@
-//! The judge for `health_amplification_profile`: one class per scheduled attempt or policy hook,
-//! percentiles that rank unfinished ones at +inf, and the BASE-versus-candidate verdict.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
@@ -8,18 +5,12 @@ use super::resource_regression_tests::THREAD_SLACK;
 
 mod cases_tests;
 mod claim_verdict_tests;
-mod policy_verdict_tests;
 
 use claim_verdict_tests::summarize_claims;
 pub(super) use claim_verdict_tests::{
     BlockingRead, BlockingSummary, CLAIM_RPS_KEY, CONFIG_BYTES_KEY, CONFIG_SHA_KEY, ClaimAttempt,
     ClaimOutcome, WATCHERS_KEY, pooled_claims,
 };
-pub(super) use policy_verdict_tests::{
-    Acquire, Lane, PolicyAttempt, PolicyOutcome, RELOADED, pooled_policy,
-};
-use policy_verdict_tests::{candidate_invalid, summarize_policy};
-
 pub(super) const SEC: u64 = 1_000_000;
 /// Per version and endpoint, summed over its runs.
 pub(super) const MIN_ATTEMPTS: usize = 10_000;
@@ -28,16 +19,10 @@ pub(super) const MIN_TICKS: usize = 1_000;
 /// The one condition expected to differ between versions, and to match within one.
 pub(super) const BINARY_KEY: &str = "binary_sha256";
 const OPERATOR_PG_PORT: u16 = 15432;
-/// The one age reason whose number grows while the run lasts.
-const AGING_REASON: &str = "dispatch_outbox_oldest_pending_age";
-
-/// `s1` loads health only; `s2` adds the policy read hooks, the tick engine and their probes;
-/// `s3` adds dispatch claims and optional watcher reads on the server's blocking pool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Profile {
     #[default]
     S1,
-    S2,
     S3,
 }
 
@@ -45,20 +30,14 @@ impl Profile {
     pub(super) fn name(self) -> &'static str {
         match self {
             Profile::S1 => "s1",
-            Profile::S2 => "s2",
             Profile::S3 => "s3",
         }
     }
 
     pub(super) fn parse(name: &str) -> Option<Self> {
-        [Profile::S1, Profile::S2, Profile::S3]
+        [Profile::S1, Profile::S3]
             .into_iter()
             .find(|profile| profile.name() == name)
-    }
-
-    /// Whether the run carries the policy read load and its probes.
-    pub(super) fn has_policy(self) -> bool {
-        self != Profile::S1
     }
 }
 
@@ -159,11 +138,6 @@ impl Plan {
         self.jittered(endpoint as u64 + 1, SEC / self.rps)
     }
 
-    /// A lane's hooks every `interval_ms`, jittered like the endpoints but seeded apart.
-    pub(super) fn policy_schedule(&self, lane: Lane, interval_ms: u64) -> Vec<u64> {
-        self.jittered(lane as u64 + 3, interval_ms.max(1) * 1_000)
-    }
-
     fn jittered(&self, salt: u64, interval: u64) -> Vec<u64> {
         let mut state = self.seed ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         (0..self.end() / interval)
@@ -233,8 +207,6 @@ pub(super) struct Resources {
     /// Statements the proxy saw executed inside the measured window.
     pub(super) pg_statements: usize,
     pub(super) peak: Peak,
-    /// Window executions of the two policy read SELECTs.
-    pub(super) policy_statements: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -245,8 +217,6 @@ pub(super) struct RunData {
     /// `(slot, woke)` for each slot the probe ran; a skipped slot is absent.
     pub(super) ticks: Vec<(u64, u64)>,
     pub(super) resources: Resources,
-    pub(super) policy: Vec<PolicyAttempt>,
-    pub(super) acquires: Vec<Acquire>,
     pub(super) claims: Vec<ClaimAttempt>,
     pub(super) blocking: Vec<BlockingRead>,
     /// Problems already named while loading the run (runner evidence).
@@ -373,9 +343,6 @@ pub(super) struct RunSummary {
     pub(super) resources: Resources,
     pub(super) reference: BTreeMap<Endpoint, Reference>,
     pub(super) profile: Profile,
-    pub(super) policy: BTreeMap<Lane, EndpointSummary>,
-    /// Server pool acquire waits, None for a failed one.
-    pub(super) acquires: Vec<Option<u64>>,
     pub(super) claim: Option<EndpointSummary>,
     /// Rows the measured claims claimed.
     pub(super) claim_rows: usize,
@@ -410,20 +377,8 @@ fn answer_intact(endpoint: Endpoint, answer: &Answer) -> bool {
         && answer.node_hostname == (endpoint == Endpoint::Detail)
 }
 
-/// Reasons with only the outbox age's growing number dropped; every other value stays.
 fn reason_set(reasons: &[String]) -> Vec<String> {
-    let mut set: Vec<String> = reasons
-        .iter()
-        .map(|reason| match reason.rsplit_once(':') {
-            Some((AGING_REASON, value))
-                if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) =>
-            {
-                AGING_REASON
-            }
-            _ => reason.as_str(),
-        })
-        .map(str::to_string)
-        .collect();
+    let mut set = reasons.to_vec();
     set.sort();
     set.dedup();
     set
@@ -519,9 +474,6 @@ pub(super) fn summarize(run: &RunData) -> RunSummary {
     summary
         .invalid
         .extend(resource_invalid(&run.resources, profile));
-    if profile.has_policy() {
-        summarize_policy(run, plan, &mut summary);
-    }
     if profile == Profile::S3 {
         summarize_claims(run, plan, &mut summary);
     }
@@ -567,7 +519,7 @@ fn resource_invalid(resources: &Resources, profile: Profile) -> Vec<String> {
                 invalid.push("connection_growth".to_string());
             }
         }
-        Profile::S2 | Profile::S3 => {
+        Profile::S3 => {
             let peak = &resources.peak;
             for (field, value) in [
                 ("proxy_open", peak.proxy_open),
@@ -577,9 +529,6 @@ fn resource_invalid(resources: &Resources, profile: Profile) -> Vec<String> {
                 if value.is_none() {
                     invalid.push(format!("resource_unobserved:peak.{field}"));
                 }
-            }
-            if resources.policy_statements.is_none() {
-                invalid.push("resource_unobserved:policy_statements".to_string());
             }
         }
     }
@@ -650,8 +599,6 @@ pub(super) struct Comparison {
     pub(super) detail: MetricComparison,
     pub(super) public: MetricComparison,
     pub(super) tick: MetricComparison,
-    /// Main-engine policy hooks, judged only when every run carries the policy load.
-    pub(super) policy: Option<MetricComparison>,
     /// Dispatch claims, judged only when every run carries the claim load.
     pub(super) claim: Option<MetricComparison>,
 }
@@ -804,7 +751,6 @@ fn comparison_invalid(base: &[RunSummary], candidate: &[RunSummary]) -> Vec<Stri
             invalid.insert(format!("reference_mismatch:{}", endpoint.name()));
         }
     }
-    invalid.extend(candidate_invalid(candidate));
     invalid.into_iter().collect()
 }
 
@@ -822,30 +768,17 @@ pub(super) fn compare(base: &[RunSummary], candidate: &[RunSummary]) -> Comparis
     let mut detail = metric(base, candidate, judged(Endpoint::Detail), valid);
     let public = metric(base, candidate, judged(Endpoint::Public), valid);
     let tick = metric(base, candidate, |run| run.ticks.clone(), valid);
-    let all_s2 = base
+    let all_s3 = base
         .iter()
         .chain(candidate)
-        .all(|run| run.profile.has_policy());
+        .all(|run| run.profile == Profile::S3);
     // Health-only, public never reads the hostname, so its movement means something else moved.
-    if !all_s2
+    if !all_s3
         && detail.verdict == Verdict::Improved
         && matches!(public.verdict, Verdict::Improved | Verdict::Worse)
     {
         detail.verdict = Verdict::UnconfirmedControlMoved;
     }
-    let policy = (all_s2 && !base.is_empty() && !candidate.is_empty()).then(|| {
-        let main = |run: &RunSummary| {
-            run.policy
-                .get(&Lane::Main)
-                .map(|summary| summary.judged.clone())
-                .unwrap_or_default()
-        };
-        metric(base, candidate, main, valid)
-    });
-    let all_s3 = base
-        .iter()
-        .chain(candidate)
-        .all(|run| run.profile == Profile::S3);
     let claim = (all_s3 && !base.is_empty() && !candidate.is_empty()).then(|| {
         let claims = |run: &RunSummary| {
             run.claim
@@ -860,7 +793,6 @@ pub(super) fn compare(base: &[RunSummary], candidate: &[RunSummary]) -> Comparis
         detail,
         public,
         tick,
-        policy,
         claim,
     }
 }

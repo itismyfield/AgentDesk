@@ -90,13 +90,9 @@ mod public_surfaces {
 
             let dir = tempfile::tempdir().expect("tempdir");
             let mut config = crate::config::Config::default();
-            config.policies.dir = dir.path().join("policies");
-            config.policies.hot_reload = false;
             config.data.dir = dir.path().join("data");
             config.server.auth_token = Some("departments-retired-test-token".into());
-            std::fs::create_dir_all(&config.policies.dir).expect("policies dir");
             let state = AppState {
-                engine: crate::ke_engine_test_host::policy_engine(&config).expect("policy engine"),
                 config: Arc::new(config),
                 pg_pool: None,
                 broadcast_tx: crate::eventbus::new_broadcast(),

@@ -2,8 +2,8 @@
 //! Configuration and orchestration administration is composed separately.
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
-    channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, dispatches, dm_reply,
-    health_api, hooks, monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api,
+    channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, dm_reply, health_api,
+    hooks, monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api,
     queued_inputs_api, termination_events, transcript_rotation, turn_lease,
 };
 use axum::{
@@ -46,15 +46,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route(
                 "/doctor/stale-mailbox/repair",
                 post(health_api::stale_mailbox_repair_handler),
-            )
-            .route(
-                "/internal/link-dispatch-thread",
-                post(dispatches::link_dispatch_thread),
-            )
-            .route("/internal/card-thread", get(dispatches::get_card_thread))
-            .route(
-                "/internal/pending-dispatch-for-thread",
-                get(dispatches::get_pending_dispatch_for_thread),
             )
             .route(
                 "/dispatched-sessions",
@@ -112,7 +103,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/session-termination-events",
                 get(termination_events::list_termination_events),
             )
-            .route("/channels/{id}/queue", get(queue_api::list_channel_queue))
             .route(
                 "/channels/{id}/queued-inputs",
                 get(queued_inputs_api::list_queued_inputs),

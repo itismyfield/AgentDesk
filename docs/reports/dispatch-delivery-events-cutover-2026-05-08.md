@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/guard.rs -->
 # Dispatch Delivery Events Cutover Decision, 2026-05-08
 
 Source issue: #1952

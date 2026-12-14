@@ -436,13 +436,13 @@ mod tests {
             "routine-runtime",
             Some("routine_run_attention"),
         );
-        assert!(crate::services::discord::dispatch_policy::has_non_turn_provenance(&routine));
+        assert!(crate::services::discord::turn_admission::has_non_turn_provenance(&routine));
         let marked = delivery_content(
             "watchdog alert",
             "dispatch_watchdog",
             Some("dispatch_stuck"),
         );
-        assert!(crate::services::discord::dispatch_policy::has_non_turn_provenance(&marked));
+        assert!(crate::services::discord::turn_admission::has_non_turn_provenance(&marked));
         assert_eq!(
             delivery_content("handoff", "lifecycle_notifier", Some("runtime_started")),
             "handoff"

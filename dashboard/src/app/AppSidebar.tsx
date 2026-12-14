@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import { getServerVersion } from "../api/settingsRuntime";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
-import { Cap, CountBadge, ROW_HOVER_CLASS, StatusDot, cn } from "../components/common/KitPrimitives";
+import { Cap, ROW_HOVER_CLASS, StatusDot, cn } from "../components/common/KitPrimitives";
 import { Separator } from "../kit/free/separator-clean";
 import { useNow } from "../lib/useNow";
 import type { AppRouteEntry, AppRouteId, AppSectionId } from "./routes";
@@ -16,7 +16,6 @@ interface AppSidebarProps {
   currentRouteId: AppRouteId | null;
   iconForRoute: (routeId: AppRouteId) => LucideIcon;
   isKo: boolean;
-  routeBadge: (routeId: AppRouteId) => number | undefined;
   routes: AppRouteEntry[];
   sections: AppSectionId[];
   setAgentsPageTab: Dispatch<SetStateAction<AgentManagerTab>>;
@@ -34,27 +33,12 @@ const RAIL_SEPARATOR_STYLE = {
   width: "calc(100% - 8px)",
 } as CSSProperties;
 
-const RAIL_COUNT_BADGE_STYLE = {
-  fontSize: "11px",
-  fontWeight: 600,
-  paddingInline: "6px",
-} as CSSProperties;
-
-const COLLAPSED_BADGE_STYLE = {
-  "--h": "15px",
-  padding: "0 4px",
-  fontSize: "10px",
-  fontWeight: 600,
-  boxShadow: "0 0 0 2px var(--bg-1)",
-} as CSSProperties;
-
 export function AppSidebar({
   collapsed = false,
   onToggleCollapsed,
   currentRouteId,
   iconForRoute,
   isKo,
-  routeBadge,
   routes,
   sections,
   setAgentsPageTab,
@@ -131,13 +115,7 @@ export function AppSidebar({
               .filter((route) => route.section === sectionId)
               .map((route) => {
                 const Icon = iconForRoute(route.id);
-                const badge = routeBadge(route.id);
                 const label = isKo ? route.labelKo : route.labelEn;
-                const ariaLabel = badge
-                  ? `${label}, ${tr(`확인할 일 ${badge}건`, `${badge} need attention`)}`
-                  : collapsed
-                    ? label
-                    : undefined;
                 return (
                   <Link
                     key={route.id}
@@ -148,24 +126,11 @@ export function AppSidebar({
                     className={collapsed ? COLLAPSED_NAV_CLASS : EXPANDED_NAV_CLASS}
                     title={collapsed ? label : (isKo ? route.descriptionKo : route.descriptionEn)}
                     aria-current={currentRouteId === route.id ? "page" : undefined}
-                    aria-label={ariaLabel}
+                    aria-label={collapsed ? label : undefined}
                   >
                     <Icon size={18} aria-hidden className="shrink-0" />
-                    {collapsed ? (
-                      badge ? (
-                        <span aria-hidden className="pointer-events-none absolute top-0.5 right-0.5 flex">
-                          <CountBadge count={badge} max={9} tone="warn" style={COLLAPSED_BADGE_STYLE} />
-                        </span>
-                      ) : null
-                    ) : (
-                      <>
-                        <span className="min-w-0 flex-1 truncate">{label}</span>
-                        {badge ? (
-                          <span aria-hidden className="ml-auto flex shrink-0">
-                            <CountBadge count={badge} tone="warn" style={RAIL_COUNT_BADGE_STYLE} />
-                          </span>
-                        ) : null}
-                      </>
+                    {!collapsed && (
+                      <span className="min-w-0 flex-1 truncate">{label}</span>
                     )}
                   </Link>
                 );
