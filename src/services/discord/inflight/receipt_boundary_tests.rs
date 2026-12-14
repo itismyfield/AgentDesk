@@ -4,7 +4,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 
-const CHANNEL: u64 = 1_479_671_301_387_250_000;
+const CHANNEL: u64 = 900_000_000_084_769_001;
 const FIELD: &str = "herdr_before_start_stop";
 
 async fn pg() -> (TestPostgresDb, sqlx::PgPool) {
@@ -111,6 +111,7 @@ async fn s3act_b3b_generic_store_cannot_mint_or_raise_receipt_pg() {
     let (_db, pool) = pg().await;
     f.seed(Some(receipt("pending")));
     let pending = f.loaded();
+    assert_eq!(pending.channel_id, CHANNEL);
     let mut value = serde_json::to_value(&pending).unwrap();
     value[FIELD]["notice"] = "delivered".into();
     let raised: InflightTurnState = serde_json::from_value(value).unwrap();
