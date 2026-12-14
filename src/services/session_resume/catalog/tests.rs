@@ -169,7 +169,6 @@ fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary() {
     ));
 }
 
-#[cfg(unix)]
 #[test]
 fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host_launch() {
     use crate::services::provider::ProviderKind;
@@ -216,8 +215,25 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
         for days in [8, 30] {
             stamp(days);
             let captured = probe.expired(now).expect("old exact provider transcript");
-            assert!(probe.names(path.to_str().unwrap(), &captured));
+            #[cfg(unix)]
+            {
+                use crate::services::tui_o::shadow::{SourceId, capture::file_identity};
+                let (dev, ino) = file_identity(&fs::metadata(path).unwrap());
+                let mut source = SourceId {
+                    path: path.clone(),
+                    session_id: PRIOR.into(),
+                    dev,
+                    ino,
+                };
+                assert!(probe.names_source(&source, &captured));
+                source.ino = ino ^ 1;
+                assert!(!probe.names_source(&source, &captured));
+                source.ino = ino;
+                source.session_id = "different-session".into();
+                assert!(!probe.names_source(&source, &captured));
+            }
             assert!(probe.still_expired(&captured));
+            assert_eq!(captured.path(), Some(path.as_path()));
             stamp(6);
             assert!(
                 !probe.still_expired(&captured),
@@ -228,22 +244,26 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
         let absent = probe
             .expired(now)
             .expect("verified absent provider transcript");
-        assert!(probe.names(path.to_str().unwrap(), &absent));
-        assert!(
-            !probe.names(
-                f.root
-                    .path()
-                    .join(format!("{PRIOR}.jsonl"))
-                    .to_str()
-                    .unwrap(),
-                &absent
-            )
-        );
-        std::os::unix::fs::symlink("unknown-transcript", path).unwrap();
-        assert!(
-            probe.expired(now).is_none(),
-            "symlink is unknown, not expired"
-        );
+        assert!(absent.path().is_none());
+        #[cfg(unix)]
+        {
+            assert!(probe.names(path.to_str().unwrap(), &absent));
+            assert!(
+                !probe.names(
+                    f.root
+                        .path()
+                        .join(format!("{PRIOR}.jsonl"))
+                        .to_str()
+                        .unwrap(),
+                    &absent
+                )
+            );
+            std::os::unix::fs::symlink("unknown-transcript", path).unwrap();
+            assert!(
+                probe.expired(now).is_none(),
+                "symlink is unknown, not expired"
+            );
+        }
     }
 }
 

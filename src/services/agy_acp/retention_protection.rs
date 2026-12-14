@@ -37,17 +37,19 @@ pub fn protected_conversation_ids(runtime_root: &Path) -> io::Result<HashSet<Uui
     if optional_directory(runtime_root)?.is_none() {
         return Err(io::Error::from(io::ErrorKind::NotFound));
     }
-    channel_dirs(
-        &runtime_root.join("agy_acp"),
-        |_, dir| match fs::symlink_metadata(dir.join(super::child::RECORD)) {
-            Ok(_) => Err(io::Error::other(
-                "agy resident conversation is not verified",
-            )),
+    let mut ids = HashSet::new();
+    channel_dirs(&runtime_root.join("agy_acp"), |_, dir| {
+        let path = dir.join(super::child::RECORD);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
+                ids.extend(super::child::recorded_conversation(&path)?);
+                Ok(())
+            }
+            Ok(_) => Err(io::Error::from(io::ErrorKind::InvalidData)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
-        },
-    )?;
-    let mut ids = HashSet::new();
+        }
+    })?;
     channel_dirs(&runtime_root.join(STORE_DIR_NAME), |channel, _| {
         protect_conversations(runtime_root, channel, &mut ids)
     })?;
@@ -160,6 +162,17 @@ mod tests {
         let record = actor.join(super::super::child::RECORD);
         fs::write(&record, "{}").unwrap();
         assert!(protected_conversation_ids(root).is_err());
+        let active = Uuid::from_u128(15);
+        let pid = std::process::id();
+        fs::write(
+            &record,
+            format!(r#"{{"pid":{pid},"pgid":{pid},"conversation":"{active}"}}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            protected_conversation_ids(root).unwrap(),
+            HashSet::from([active])
+        );
         fs::remove_file(record).unwrap();
         let spool = root.join(STORE_DIR_NAME).join("1/agy/v1/2");
         fs::create_dir_all(spool).unwrap();

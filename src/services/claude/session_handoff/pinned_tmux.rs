@@ -206,6 +206,10 @@ fn exited(pid: u32) -> bool {
     }
 }
 impl Pin {
+    pub fn execution_nonce(&self) -> &str {
+        &self.nonce
+    }
+
     /// A failed read is never an absence witness; PID reuse is observed, never signalled.
     pub(crate) fn gone(&self) -> bool {
         use crate::services::process::{ProcessIdentity, ProcessIdentityProbe};
@@ -245,7 +249,25 @@ where
 {
     let command = crate::services::platform::binary_resolver::runtime_command("tmux")
         .map_err(|e| e.to_string())?;
-    end_with(command, logical, channel, expected, authorize).await
+    end_with(command, "claude", logical, channel, expected, authorize).await
+}
+
+pub async fn end_for_provider<F, Fut>(
+    provider: &str,
+    logical: &str,
+    channel: u64,
+    authorize: F,
+) -> Result<(), String>
+where
+    F: FnMut(Pin) -> Fut,
+    Fut: std::future::Future<Output = Result<bool, String>>,
+{
+    if !matches!(provider, "claude" | "codex") {
+        return Err("unsupported expiry provider".into());
+    }
+    let command = crate::services::platform::binary_resolver::runtime_command("tmux")
+        .map_err(|e| e.to_string())?;
+    end_with(command, provider, logical, channel, None, authorize).await
 }
 
 /// The pinned end against an injected tmux command, for tests outside this module.
@@ -261,11 +283,12 @@ where
     F: FnMut(Pin) -> Fut,
     Fut: std::future::Future<Output = Result<bool, String>>,
 {
-    end_with(command, logical, channel, expected, authorize).await
+    end_with(command, "claude", logical, channel, expected, authorize).await
 }
 
 async fn end_with<F, Fut>(
     command: std::process::Command,
+    provider: &str,
     logical: &str,
     channel: u64,
     expected: Option<&Pin>,
@@ -311,7 +334,7 @@ where
             _ => return Err("legacy execution nonce unobserved".into()),
         };
     let context =
-        crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", &nonce)?;
+        crate::services::tui_prompt_dedupe::binding_context::execution_context(provider, &nonce)?;
     if context.tmux_session != logical || context.channel_id != Some(channel) {
         return Err("legacy execution context changed".into());
     }
@@ -609,12 +632,19 @@ pub mod tests {
         std::fs::write(&marker, nonce).unwrap();
         let pins = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let observed = pins.clone();
-        let result = end_with(server.command(), logical, 8077, None, move |pin| {
-            let mut seen = observed.lock().unwrap();
-            seen.push(pin);
-            let allowed = seen.len() == 1;
-            async move { Ok(allowed) }
-        })
+        let result = end_with(
+            server.command(),
+            "claude",
+            logical,
+            8077,
+            None,
+            move |pin| {
+                let mut seen = observed.lock().unwrap();
+                seen.push(pin);
+                let allowed = seen.len() == 1;
+                async move { Ok(allowed) }
+            },
+        )
         .await;
         assert!(result.is_err());
         assert_eq!(pins.lock().unwrap().len(), 2);
@@ -656,9 +686,14 @@ except ProcessLookupError:
         std::fs::remove_file(&marker).unwrap();
         assert!(pin.gone());
         assert!(
-            end_with(server.command(), logical, 8077, Some(&pin), |_| async {
-                Ok(true)
-            })
+            end_with(
+                server.command(),
+                "claude",
+                logical,
+                8077,
+                Some(&pin),
+                |_| async { Ok(true) }
+            )
             .await
             .is_ok()
         );

@@ -110,23 +110,12 @@ mod intake_outbox_state_builder_tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn expired_live_herdr_cannot_close_or_retire_without_terminate_opt_in() {
-        let effects = std::cell::Cell::new(0);
-        let close_and_retire = || async {
-            effects.set(effects.get() + 1);
-            Ok(())
-        };
-        assert_eq!(
-            session_preparation::close_live_herdr_if_enabled(false, close_and_retire()).await,
-            Err("expired_herdr_termination_disabled")
-        );
-        assert_eq!(effects.get(), 0);
-        assert_eq!(
-            session_preparation::close_live_herdr_if_enabled(true, close_and_retire()).await,
-            Ok(())
-        );
-        assert_eq!(effects.get(), 1);
+    #[test]
+    fn expired_live_herdr_cannot_close_or_retire_without_terminate_opt_in() {
+        use crate::services::termination_audit::host_terminate::CloseAuthority;
+        assert!(!CloseAuthority::expiry_switch_permits_for_test(Some(false)));
+        assert!(CloseAuthority::expiry_switch_permits_for_test(None));
+        assert!(CloseAuthority::expiry_switch_permits_for_test(Some(true)));
     }
 
     #[test]

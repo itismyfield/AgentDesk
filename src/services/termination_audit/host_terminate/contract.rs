@@ -7,7 +7,9 @@ use super::herdr_terminate::{HerdrCloseProof, HerdrTerminateResult, OperatorTerm
 #[cfg(unix)]
 use crate::services::codex::herdr_turn::ChangedOptions;
 #[cfg(unix)]
-use crate::services::session_host::TerminationFence;
+use crate::services::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::session_host::{HerdrTarget, TerminationFence};
 use crate::services::session_host::{HostKind, HostRefusal, HostedRuntimeLocator};
 
 /// Operation name carried by the `Unsupported` refusal.
@@ -23,6 +25,14 @@ pub enum CloseAuthority {
     Operator,
     #[cfg(unix)]
     Replacement(ChangedOptions),
+    #[cfg(unix)]
+    Expired(ExpiredBound),
+}
+
+#[cfg(unix)]
+pub struct ExpiredBound {
+    pub(super) provider: ProviderKind,
+    pub(super) target: HerdrTarget,
 }
 
 pub(super) enum TerminateProof<'a> {
@@ -31,6 +41,8 @@ pub(super) enum TerminateProof<'a> {
     Operator(OperatorTerminateWarrant<'a>),
     #[cfg(unix)]
     Replacement(ChangedOptions, &'a TerminationFence),
+    #[cfg(unix)]
+    Expired(ExpiredBound, &'a TerminationFence),
 }
 
 impl HostTerminateWarrant<'_> {
@@ -38,7 +50,9 @@ impl HostTerminateWarrant<'_> {
         match &self.proof {
             TerminateProof::Identity(target) => target.host_kind,
             #[cfg(unix)]
-            TerminateProof::Operator(_) | TerminateProof::Replacement(..) => HostKind::Herdr,
+            TerminateProof::Operator(_)
+            | TerminateProof::Replacement(..)
+            | TerminateProof::Expired(..) => HostKind::Herdr,
         }
     }
 }
@@ -63,6 +77,10 @@ impl<'a> HostTerminateWarrant<'a> {
             TerminateProof::Replacement(proof, fence) => Some((
                 HerdrCloseProof::Recorded(proof.target().clone(), Some(fence)),
                 CloseAuthority::Replacement(proof),
+            )),
+            TerminateProof::Expired(proof, fence) => Some((
+                HerdrCloseProof::Recorded(proof.target.clone(), Some(fence)),
+                CloseAuthority::Expired(proof),
             )),
             TerminateProof::Identity(_) => None,
         }

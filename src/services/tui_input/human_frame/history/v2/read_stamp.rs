@@ -50,7 +50,8 @@ impl Cache {
 
     fn replace(&mut self, digest: blake3::Hash, decoded: migration::Decoded) {
         let legacy = matches!(decoded, migration::Decoded::Legacy(_));
-        let state = decoded.into_snapshot();
+        let mut state = decoded.into_snapshot();
+        state.drop_lost();
         self.kept = Some(Kept {
             digest,
             shape: None,
@@ -77,6 +78,7 @@ impl Cache {
 
     pub(super) fn changed(&mut self) -> Result<Option<u64>, String> {
         let kept = self.kept.as_mut().ok_or("history cache missing")?;
+        kept.state.drop_lost();
         let shape = kept.state.shape()?;
         if kept.shape.is_none() && kept.state.digest()? == kept.digest {
             kept.shape = Some(shape);

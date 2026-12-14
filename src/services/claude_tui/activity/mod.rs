@@ -379,6 +379,29 @@ pub fn observe(session: &str) -> Snapshot {
     observe_at(session, clock(session), false)
 }
 
+#[cfg(unix)]
+pub fn recorded_idle(
+    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
+    pin: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
+) -> bool {
+    let Some(source) = Source::recorded(context, pin) else {
+        return false;
+    };
+    let Some(frame) = read_source(&source) else {
+        return false;
+    };
+    let mut entry = ledger().entries.get(&source).cloned().unwrap_or_default();
+    if !installable(&entry, &source, &frame) {
+        return false;
+    }
+    fold(&mut entry, &frame);
+    let snapshot = make_snapshot(source.clone(), &entry, clock(&source.session), false);
+    snapshot.foreground == Foreground::Idle
+        && snapshot.background == Background::Clear
+        && Source::recorded(context, pin).as_ref() == Some(&source)
+        && source.stamp().as_ref() == Some(&frame.stamp)
+}
+
 pub fn observe_for_stop(session: &str) -> Snapshot {
     poll::start();
     observe_at(session, clock(session), true)

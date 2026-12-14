@@ -847,30 +847,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
         start_wait::Observed::Legacy => {}
         // The driver preserves a known host refusal as a typed, confirmed non-send.
         start_wait::Observed::Refused => return Wait::Go,
-        observed => {
-            if matches!(observed, start_wait::Observed::Unrecovered { .. })
-                && let Ok(Some(NativeTarget {
-                    own_pane: true,
-                    dir: Some(dir),
-                    session_id: Some(native),
-                    tmux,
-                })) = start_target(shared, channel, context).await
-            {
-                let kind = provider.clone();
-                let expired = tokio::task::spawn_blocking(move || {
-                    use adk_engine::services::session_resume::catalog::expiry::Probe;
-                    Probe::for_channel(kind, dir.into(), native, id, &tmux)
-                        .and_then(|probe| probe.expired(std::time::SystemTime::now()))
-                        .is_some()
-                })
-                .await
-                .unwrap_or(false);
-                if expired {
-                    herdr_server_replaced::demand(shared, id);
-                }
-            }
-            return start_wait::wait(observed, shared, channel, context);
-        }
+        observed => return start_wait::wait(observed, shared, channel, context),
     }
     if crate::services::tui_o::turn_mode::transcript_turns(id) {
         match activity_now(shared, provider, channel).await.activity {

@@ -47,6 +47,7 @@ struct Record {
     pgid: u32,
     starttime: Option<u128>,
     macos_lstart_hash: Option<u128>,
+    conversation: Option<uuid::Uuid>,
 }
 
 /// Lines and exit are reported as `incarnation` events so a later child never reads them; the
@@ -143,12 +144,69 @@ fn write_record(path: &Path, pid: u32) -> Result<(), String> {
         pgid: pid,
         starttime: identity.persisted_starttime(),
         macos_lstart_hash: identity.persisted_macos_lstart_hash(),
+        conversation: None,
     })
     .map_err(|error| error.to_string())?;
     crate::domain::atomic_write::prepare(path, &body)
         .and_then(|prepared| prepared.publish())
         .map(drop)
         .map_err(|error| format!("{error:?}"))
+}
+
+pub(super) fn record_session(path: &Path, conversation: uuid::Uuid) -> std::io::Result<()> {
+    let mut record = read_record(path)?;
+    record.conversation = Some(conversation);
+    let body = serde_json::to_string(&record)?;
+    crate::domain::atomic_write::prepare(path, &body)
+        .and_then(|prepared| prepared.publish())
+        .map(drop)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))
+}
+
+fn read_record(path: &Path) -> std::io::Result<Record> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > 4096 {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+    }
+    Ok(serde_json::from_reader(file.take(4097))?)
+}
+
+pub(super) fn recorded_conversation(path: &Path) -> std::io::Result<Option<uuid::Uuid>> {
+    let record = read_record(path)?;
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
+    if record.pid == 0
+        || record.pgid == 0
+        || record.pgid > i32::MAX as u32
+        || record.pid > i32::MAX as u32
+    {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    {
+        use crate::services::process::{
+            ProcessGroupProbe, ProcessIdentity, ProcessIdentityProbe, process_group_probe,
+        };
+        let identity = ProcessIdentity::from_persisted(record.starttime, record.macos_lstart_hash);
+        if identity.probe(record.pid) == ProcessIdentityProbe::GoneOrReused
+            && process_group_probe(record.pgid) == ProcessGroupProbe::Gone
+        {
+            return Ok(None);
+        }
+    }
+    record
+        .conversation
+        .filter(|id| !id.is_nil())
+        .map(Some)
+        .ok_or_else(invalid)
 }
 
 pub(super) fn forget(path: &Path) -> Result<(), String> {

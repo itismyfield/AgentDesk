@@ -229,21 +229,58 @@ fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: Channe
     }
 }
 
+async fn prepare_server(launch: &HerdrLaunchEndpoint) -> Result<(), String> {
+    if let Ensured::Refused(why) = autostart::ensure(launch).await {
+        return Err(format!("server_unavailable: {why}"));
+    }
+    herdr_endpoints()
+        .launch_host()
+        .ok_or("launch host unavailable")?
+        .observe_policy(launch)
+        .await
+        .map_err(|why| format!("policy: {why}"))?;
+    Ok(())
+}
+
+pub(in crate::services::discord) async fn expiry_candidate(
+    shared: &SharedData,
+    row: &HostedObservation,
+) -> Option<RootReplacedCandidate> {
+    let HostedRecord::Known(record) = &row.record else {
+        return None;
+    };
+    let (provider, channel) = root_replaced::local(shared, record).ok()?;
+    if record.state != HostedState::Bound {
+        return None;
+    }
+    let pool = shared.pg_pool.as_ref()?;
+    root_replaced::current(pool, row).await.ok()?;
+    if let Some(candidate) = root_replaced::candidate_for(row) {
+        return Some(candidate);
+    }
+    let launch = local_endpoint(shared, channel.get())?;
+    let nonce = on_endpoint(row, &launch)?;
+    prepare_server(&launch).await.ok()?;
+    if canonical_row(pool, &shared.token_hash, &provider, channel)
+        .await
+        .as_ref()
+        != Some(row)
+    {
+        return None;
+    }
+    let GrantedServer::Replaced(server) = granted_server(&launch, &nonce).await? else {
+        return None;
+    };
+    RootReplacedCandidate::from_replaced_server(row, &server)
+}
+
 async fn recover(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<(), String> {
     let launch = local_endpoint(shared, channel.get()).ok_or("not a local user_default channel")?;
-    if let Ensured::Refused(why) = autostart::ensure(&launch).await {
-        return Err(format!("server_unavailable: {why}"));
-    }
-    let host = herdr_endpoints()
-        .launch_host()
-        .ok_or("launch host unavailable")?;
-    host.observe_policy(&launch)
-        .await
-        .map_err(|why| format!("policy: {why}"))?;
+    prepare_server(&launch).await?;
     let pool = shared.pg_pool.as_ref().ok_or("pool unavailable")?;
     let row = canonical_row(pool, &shared.token_hash, provider, channel)
         .await

@@ -901,7 +901,7 @@ fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
     assert_eq!(view(first.ticket.channel_id)[0].ticket, first.ticket);
     std::fs::remove_file(&first.ticket.source.as_ref().unwrap().transcript).unwrap();
     history.try_native_not_sent(NS, &next.ticket).unwrap();
-    assert_eq!(view(first.ticket.channel_id)[0].ticket, first.ticket);
+    assert!(view(first.ticket.channel_id).is_empty());
     let remaining = view(channel);
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].ticket, next.ticket);

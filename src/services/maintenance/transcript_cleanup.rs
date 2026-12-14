@@ -43,7 +43,7 @@ fn read_optional(path: &Path) -> io::Result<Option<Metadata>> {
     }
 }
 
-fn protected_name(name: &str, agy: bool) -> bool {
+fn protected_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     matches!(
         lower.as_str(),
@@ -55,7 +55,6 @@ fn protected_name(name: &str, agy: bool) -> bool {
             | "mcp"
             | "skills"
     ) || lower.starts_with("credentials")
-        || agy && lower.ends_with(".json")
 }
 
 fn old(meta: &Metadata, now: SystemTime) -> io::Result<bool> {
@@ -107,7 +106,8 @@ impl Stamp {
     }
 
     fn owned(&self) -> bool {
-        self.owner == unsafe { libc::geteuid() } && self.mode & 0o022 == 0
+        // SAFETY: geteuid has no arguments or memory preconditions.
+        self.owner == unsafe { libc::geteuid() } && self.mode & 0o002 == 0
     }
 
     fn same_directory(&self, current: &Self) -> bool {
@@ -140,7 +140,7 @@ fn snapshot(path: &Path, now: SystemTime, agy: bool) -> io::Result<BTreeMap<Path
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(invalid)?;
-        if protected_name(name, agy) {
+        if protected_name(name) {
             return Err(invalid());
         }
         let meta = read_optional(&next)?.ok_or_else(invalid)?;
@@ -217,7 +217,7 @@ fn candidates(
                         let entry = entry?;
                         let name = entry.file_name();
                         let Some(name) = name.to_str() else { continue };
-                        if protected_name(name, false) {
+                        if protected_name(name) {
                             continue;
                         }
                         let kind = entry.file_type()?;
@@ -245,35 +245,77 @@ fn candidates(
         }
         return Ok(found);
     }
-    let mut brain = home.to_path_buf();
-    for part in [".gemini", "antigravity-cli", "brain"] {
-        brain.push(part);
-        if !read_optional(&brain)?.is_some_and(|meta| meta.is_dir()) {
-            return Ok(found);
-        }
-    }
-    for entry in fs::read_dir(brain)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+    let mut held = HashSet::new();
+    for profile in ["antigravity-cli", "antigravity-acp"] {
+        let gemini = home.join(".gemini");
+        if !read_optional(&gemini)?.is_some_and(|meta| meta.is_dir()) {
             continue;
         }
-        let Some(id) = entry.file_name().to_str().and_then(agy_id) else {
+        let profile = gemini.join(profile);
+        if !read_optional(&profile)?.is_some_and(|meta| meta.is_dir()) {
             continue;
-        };
-        let path = entry.path();
-        if let Ok(ancestors) = ancestor_ids(&path, home)
-            && let Ok(files) = snapshot(&path, now, true)
-        {
-            found.push(Candidate {
-                path,
-                id,
-                agy: true,
-                files,
-                ancestors,
-            });
+        }
+        for kind in ["brain", "conversations", "annotations"] {
+            let root = profile.join(kind);
+            if !read_optional(&root)?.is_some_and(|meta| meta.is_dir()) {
+                continue;
+            }
+            for entry in fs::read_dir(root)?.take(MAX_ENTRIES + 1).enumerate() {
+                let (index, entry) = entry;
+                if index == MAX_ENTRIES {
+                    return Err(invalid());
+                }
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(id) = name.to_str().and_then(|name| agy_artifact_id(kind, name)) else {
+                    continue;
+                };
+                let path = entry.path();
+                let is_dir = entry.file_type()?.is_dir();
+                if (kind != "brain" || is_dir)
+                    && let Ok(ancestors) = ancestor_ids(&path, home)
+                    && let Ok(files) = snapshot(&path, now, true)
+                {
+                    found.push(Candidate {
+                        path,
+                        id,
+                        agy: true,
+                        files,
+                        ancestors,
+                    });
+                } else {
+                    held.insert(id);
+                }
+            }
         }
     }
+    found.retain(|candidate| !held.contains(&candidate.id));
     Ok(found)
+}
+
+fn agy_artifact_id(kind: &str, name: &str) -> Option<Uuid> {
+    match kind {
+        "brain" => agy_id(name),
+        "conversations" => agy_id(name).or_else(|| {
+            [
+                ".db",
+                ".db-wal",
+                ".db-shm",
+                ".db-journal",
+                ".meta",
+                ".pb",
+                ".json",
+            ]
+            .into_iter()
+            .find_map(|suffix| agy_id(name.strip_suffix(suffix)?))
+        }),
+        "annotations" => agy_id(name).or_else(|| {
+            [".pbtxt", ".pb", ".json"]
+                .into_iter()
+                .find_map(|suffix| agy_id(name.strip_suffix(suffix)?))
+        }),
+        _ => None,
+    }
 }
 
 fn ancestor_ids(path: &Path, home: &Path) -> io::Result<Vec<(PathBuf, (u64, u64))>> {
@@ -306,10 +348,12 @@ fn open_child(parent: &File, name: &CString, dir: bool) -> io::Result<File> {
         | libc::O_NOFOLLOW
         | libc::O_NONBLOCK
         | if dir { libc::O_DIRECTORY } else { 0 };
+    // SAFETY: the parent fd remains open and CString supplies a NUL-terminated component.
     let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: openat succeeded and the new descriptor has no other Rust owner.
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
@@ -358,6 +402,7 @@ fn unlink_verified(
         return Err(invalid());
     }
     let flags = if before.dir { libc::AT_REMOVEDIR } else { 0 };
+    // SAFETY: the verified parent fd and NUL-terminated component remain valid for unlinkat.
     if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) } != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -394,7 +439,8 @@ pub enum TranscriptProvider {
 pub fn cleanup(
     home: &Path,
     now: SystemTime,
-    mut protection: impl FnMut(TranscriptProvider) -> Option<TranscriptProtection>,
+    stopping: impl Fn() -> bool,
+    protection: impl FnOnce() -> (Option<TranscriptProtection>, Option<TranscriptProtection>),
 ) -> TranscriptCleanupReport {
     let mut report = TranscriptCleanupReport::default();
     if !home.is_absolute()
@@ -404,14 +450,22 @@ pub fn cleanup(
     {
         return report;
     }
-    for provider in [TranscriptProvider::Codex, TranscriptProvider::Agy] {
-        let Ok(candidates) = candidates(home, now, provider) else {
-            continue;
-        };
+    let candidates = |provider| candidates(home, now, provider).unwrap_or_default();
+    let codex = candidates(TranscriptProvider::Codex);
+    let agy = candidates(TranscriptProvider::Agy);
+    if codex.is_empty() && agy.is_empty() {
+        return report;
+    }
+    if stopping() {
+        return report;
+    }
+    let (codex_known, agy_known) = protection();
+    for (candidates, known) in [(codex, codex_known), (agy, agy_known)] {
+        let Some(known) = known else { continue };
         for candidate in candidates {
-            let Some(known) = protection(provider) else {
-                break;
-            };
+            if stopping() {
+                return report;
+            }
             if protected(&candidate, &known)
                 || !ancestor_ids(&candidate.path, home).is_ok_and(|ids| ids == candidate.ancestors)
                 || !snapshot(&candidate.path, now, candidate.agy)
@@ -422,10 +476,7 @@ pub fn cleanup(
             if !candidate.agy {
                 let file = &candidate.files[&candidate.path];
                 if unlink_verified(&candidate.path, home, file, &candidate.ancestors, |open| {
-                    protection(provider).is_some_and(|current| {
-                        !protected(&candidate, &current)
-                            && codex_rollout(open, candidate.id, &current)
-                    })
+                    !stopping() && codex_rollout(open, candidate.id, &known)
                 })
                 .is_ok()
                 {
@@ -457,10 +508,7 @@ pub fn cleanup(
                     })
                     .collect::<io::Result<Vec<_>>>();
                 if !expected.is_ok_and(|ancestors| {
-                    unlink_verified(path, home, before, &ancestors, |_| {
-                        protection(provider).is_some_and(|current| !protected(&candidate, &current))
-                    })
-                    .is_ok()
+                    unlink_verified(path, home, before, &ancestors, |_| !stopping()).is_ok()
                 }) {
                     removed = false;
                     break;
@@ -469,7 +517,7 @@ pub fn cleanup(
                     report.agy_freed_bytes = report.agy_freed_bytes.saturating_add(before.len);
                 }
             }
-            if removed {
+            if removed && candidate.files[&candidate.path].dir {
                 report.agy_deleted_dirs += 1;
             }
         }
@@ -482,6 +530,12 @@ mod tests {
     use super::*;
     use std::fs::File;
     use std::os::unix::fs::symlink;
+
+    fn both(
+        known: TranscriptProtection,
+    ) -> (Option<TranscriptProtection>, Option<TranscriptProtection>) {
+        (Some(known.clone()), Some(known))
+    }
 
     fn stamp(path: &Path, modified: SystemTime) {
         File::open(path).unwrap().set_modified(modified).unwrap();
@@ -563,17 +617,22 @@ mod tests {
             ids: HashSet::from([old_id]),
         };
         assert!(found.iter().all(|item| protected(item, &protection)));
-        let guarded = cleanup(&home, now, |_| None);
+        let guarded = cleanup(&home, now, || false, || (None, None));
         assert_eq!(
             (guarded.codex_deleted_files, guarded.agy_deleted_dirs),
             (0, 0)
         );
-        let guarded = cleanup(&home, now, |_| Some(protection.clone()));
+        let guarded = cleanup(&home, now, || false, || both(protection.clone()));
         assert_eq!(
             (guarded.codex_deleted_files, guarded.agy_deleted_dirs),
             (0, 0)
         );
-        let deleted = cleanup(&home, now, |_| Some(TranscriptProtection::default()));
+        let deleted = cleanup(
+            &home,
+            now,
+            || false,
+            || both(TranscriptProtection::default()),
+        );
         assert_eq!(
             (deleted.codex_deleted_files, deleted.agy_deleted_dirs),
             (1, 1)
@@ -595,6 +654,59 @@ mod tests {
         }
     }
     #[test]
+    fn cleans_old_owned_acp_artifacts_beside_active_and_recent_conversations() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let acp = home.join(".gemini/antigravity-acp");
+        let cli = home.join(".gemini/antigravity-cli");
+        let old = Uuid::parse_str("00000000-0000-4000-8000-000000000031").unwrap();
+        let recent = Uuid::parse_str("00000000-0000-4000-8000-000000000029").unwrap();
+        let active = Uuid::parse_str("00000000-0000-4000-8000-000000000088").unwrap();
+        let now = SystemTime::now();
+        let leaf = acp.join(format!("brain/{old}/artifact.metadata.json"));
+        for (path, days) in [
+            (leaf.clone(), 31),
+            (acp.join(format!("conversations/{old}.db")), 31),
+            (acp.join(format!("annotations/{old}.pbtxt")), 31),
+            (cli.join(format!("conversations/{old}.pb")), 31),
+            (acp.join(format!("conversations/{recent}.db")), 31),
+            (acp.join(format!("conversations/{recent}.db-wal")), 29),
+            (acp.join(format!("conversations/{active}.db")), 31),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o775)).unwrap();
+            fs::write(&path, b"evidence").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
+            stamp(&path, now - Duration::from_secs(days * 86_400));
+        }
+        stamp(
+            leaf.parent().unwrap(),
+            now - Duration::from_secs(31 * 86_400),
+        );
+        let mut snapshots = 0;
+        let report = cleanup(
+            &home,
+            now,
+            || false,
+            || {
+                snapshots += 1;
+                both(TranscriptProtection {
+                    ids: HashSet::from([active]),
+                    ..Default::default()
+                })
+            },
+        );
+        assert_eq!(snapshots, 1);
+        assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (1, 32));
+        assert!(!leaf.exists());
+        assert!(!cli.join(format!("conversations/{old}.pb")).exists());
+        assert!(acp.join(format!("conversations/{recent}.db")).exists());
+        assert!(acp.join(format!("conversations/{active}.db")).exists());
+    }
+
+    #[test]
     fn a_shared_directory_cannot_authorize_transcript_removal() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -612,7 +724,12 @@ mod tests {
         .unwrap();
         let now = SystemTime::now();
         stamp(&file, now - Duration::from_secs(31 * 86_400));
-        let report = cleanup(&home, now, |_| Some(TranscriptProtection::default()));
+        let report = cleanup(
+            &home,
+            now,
+            || false,
+            || both(TranscriptProtection::default()),
+        );
         assert_eq!(report.codex_deleted_files, 0);
         assert!(file.exists());
     }
@@ -631,11 +748,15 @@ mod tests {
             stamp(&path, now - Duration::from_secs(31 * 86_400));
         }
         let mut lookups = 0;
-        let report = cleanup(&home, now, |provider| {
-            assert!(matches!(provider, TranscriptProvider::Codex));
-            lookups += 1;
-            None
-        });
+        let report = cleanup(
+            &home,
+            now,
+            || false,
+            || {
+                lookups += 1;
+                (None, None)
+            },
+        );
         assert_eq!(lookups, 1);
         assert_eq!(report.codex_deleted_files, 0);
         assert_eq!(fs::read_dir(root).unwrap().count(), 2);
@@ -653,19 +774,23 @@ mod tests {
         let now = SystemTime::now();
         let stale = now - Duration::from_secs(31 * 86_400);
         stamp(&path, stale);
-        let report = cleanup(&home, now, |provider| {
-            assert!(matches!(provider, TranscriptProvider::Codex));
-            fs::rename(&path, root.join("original")).unwrap();
-            fs::write(&path, b"new").unwrap();
-            stamp(&path, stale);
-            Some(TranscriptProtection::default())
-        });
+        let report = cleanup(
+            &home,
+            now,
+            || false,
+            || {
+                fs::rename(&path, root.join("original")).unwrap();
+                fs::write(&path, b"new").unwrap();
+                stamp(&path, stale);
+                both(TranscriptProtection::default())
+            },
+        );
         assert_eq!(report.codex_deleted_files, 0);
         assert_eq!(fs::read(path).unwrap(), b"new");
     }
 
     #[test]
-    fn new_agy_activity_seen_at_the_delete_boundary_preserves_every_file() {
+    fn new_agy_write_seen_when_protection_is_resolved_preserves_every_file() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
         let id = "00000000-0000-4000-8000-000000000007";
@@ -678,19 +803,18 @@ mod tests {
             stamp(path, now - Duration::from_secs(31 * 86_400));
         }
         let mut reads = 0;
-        let report = cleanup(&home, now, |provider| {
-            assert!(matches!(provider, TranscriptProvider::Agy));
-            reads += 1;
-            Some(TranscriptProtection {
-                paths: HashSet::new(),
-                ids: (reads > 1)
-                    .then(|| Uuid::parse_str(id).unwrap())
-                    .into_iter()
-                    .collect(),
-            })
-        });
-        assert_eq!(reads, 2);
+        let report = cleanup(
+            &home,
+            now,
+            || false,
+            || {
+                reads += 1;
+                fs::write(&file, "new conversation").unwrap();
+                both(TranscriptProtection::default())
+            },
+        );
+        assert_eq!(reads, 1);
         assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (0, 0));
-        assert_eq!(fs::read_to_string(&file).unwrap(), "prior conversation");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new conversation");
     }
 }

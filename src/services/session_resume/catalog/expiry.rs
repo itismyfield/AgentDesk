@@ -167,6 +167,22 @@ impl Probe {
         }
     }
 
+    #[cfg(unix)]
+    pub fn names_source(
+        &self,
+        source: &crate::services::tui_o::shadow::SourceId,
+        expired: &Expired,
+    ) -> bool {
+        source.session_id == self.id
+            && source
+                .path
+                .to_str()
+                .is_some_and(|path| self.names(path, expired))
+            && expired
+                .stamp
+                .is_none_or(|(identity, _, _)| identity == (source.dev, source.ino))
+    }
+
     pub fn still_expired(&self, old: &Expired) -> bool {
         self.expired(SystemTime::now()).as_ref() == Some(old)
     }
@@ -174,7 +190,11 @@ impl Probe {
 
 fn stamped(path: PathBuf, file: transcript_evidence::Transcript) -> Option<Expired> {
     let identity = crate::services::tui_o::shadow::capture::file_identity(&file.metadata);
-    (identity.1 != 0).then_some(Expired {
+    #[cfg(unix)]
+    if identity.1 == 0 {
+        return None;
+    }
+    Some(Expired {
         path: Some(path),
         stamp: Some((identity, file.metadata.len(), file.modified)),
     })

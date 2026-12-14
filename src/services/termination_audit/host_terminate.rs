@@ -51,12 +51,59 @@ pub fn terminate_hosted_session(
 }
 
 impl CloseAuthority {
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    pub fn expiry_switch_permits_for_test(operator_switch: Option<bool>) -> bool {
+        expiry_switch_permits(operator_switch)
+    }
+
     pub(crate) fn permits(&self, target: &crate::services::session_host::HerdrTarget) -> bool {
         #[cfg(unix)]
-        if let Self::Replacement(proof) = self {
-            return proof.target() == target && self.enabled();
+        if let Some(recorded) = self.recorded_target() {
+            return recorded == target && self.enabled();
         }
         self.enabled()
+    }
+
+    #[cfg(unix)]
+    pub fn for_expired_bound(
+        record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+    ) -> Option<Self> {
+        use crate::db::dispatched_sessions::hosted_execution::HostedState;
+        use crate::services::provider::ProviderKind;
+
+        let owner = &record.owner;
+        let source = &record.source_ref;
+        let expected = record.expected.as_ref()?;
+        if record.state != HostedState::Bound
+            || crate::config::session_hosts::local_node().as_deref()
+                != Some(owner.owner_node.as_str())
+            || crate::config::runtime_root()?.as_path() != std::path::Path::new(&owner.runtime_root)
+            || source.runtime_root != owner.runtime_root
+            || source.channel != owner.channel_id
+            || source.logical_key != owner.logical_key
+            || source.provider != owner.provider
+            || source.execution_nonce != record.execution_nonce
+            || expected.binding_provider != owner.provider
+            || expected.binding_nonce != record.execution_nonce
+        {
+            return None;
+        }
+        let provider = match owner.provider.as_str() {
+            "claude" => ProviderKind::Claude,
+            "codex" => ProviderKind::Codex,
+            _ => return None,
+        };
+        let target = crate::services::session_host::herdr_endpoints().target(record)?;
+        Some(Self::Expired(contract::ExpiredBound { provider, target }))
+    }
+
+    #[cfg(unix)]
+    pub fn recorded_target(&self) -> Option<&crate::services::session_host::HerdrTarget> {
+        match self {
+            Self::Operator => None,
+            Self::Replacement(proof) => Some(proof.target()),
+            Self::Expired(proof) => Some(&proof.target),
+        }
     }
 
     pub fn enabled(&self) -> bool {
@@ -69,8 +116,21 @@ impl CloseAuthority {
                     && crate::services::turn_host::herdr_turn_switched_on_for(&ProviderKind::Codex)
                     && crate::services::herdr_admission::check().is_ok()
             }
+            #[cfg(unix)]
+            Self::Expired(proof) => {
+                expiry_switch_permits(
+                    crate::config_live_reload::current()
+                        .and_then(|config| config.runtime.herdr_terminate_enabled),
+                ) && crate::services::turn_host::herdr_turn_switched_on_for(&proof.provider)
+                    && crate::services::herdr_admission::check().is_ok()
+            }
         }
     }
+}
+
+#[cfg(unix)]
+fn expiry_switch_permits(operator_switch: Option<bool>) -> bool {
+    operator_switch != Some(false)
 }
 
 #[cfg(unix)]
@@ -121,6 +181,16 @@ pub mod herdr_terminate {
             CloseAuthority::Replacement(proof) => terminate(HostTerminateWarrant {
                 proof: TerminateProof::Replacement(proof, fence),
             }),
+            CloseAuthority::Expired(proof) => {
+                if proof.target != target {
+                    return HerdrTerminateResult::Refused(TerminateRefusal::Gate(
+                        crate::services::session_host::HerdrGateRefusal::OtherNonce,
+                    ));
+                }
+                terminate(HostTerminateWarrant {
+                    proof: TerminateProof::Expired(proof, fence),
+                })
+            }
         }
     }
 
@@ -221,6 +291,14 @@ mod tests {
             self.touch();
             Ok(None)
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verified_expiry_close_respects_an_explicit_termination_veto() {
+        assert!(expiry_switch_permits(None));
+        assert!(expiry_switch_permits(Some(true)));
+        assert!(!expiry_switch_permits(Some(false)));
     }
 
     #[test]

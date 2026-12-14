@@ -788,16 +788,7 @@ fn history_v2_next_write_drops_evidence_of_a_deleted_transcript() {
         .prepare("history-test", &input(&c, "next frame"))
         .unwrap();
     let disk = read();
-    assert_eq!(
-        passive_states(&disk),
-        [
-            retained[0].clone(),
-            retained[1].clone(),
-            (json!("nonce704"), json!("settled")),
-            (json!("nonce705"), json!("abandoned")),
-        ],
-        "{disk}"
-    );
+    assert_eq!(passive_states(&disk), retained, "{disk}");
     assert_eq!(disk["live"][0]["registration"]["key"], c);
 }
 
