@@ -8,6 +8,7 @@ use super::relay::{self, Header, Prefix};
 #[derive(Debug, PartialEq, Eq)]
 pub enum IdleRelay {
     Sealed,
+    Retiring,
     Pending,
 }
 
@@ -64,7 +65,8 @@ pub async fn poll_idle_relay(
     };
     let (dir, header, prefix, end) = tokio::task::spawn_blocking(move || scope.inspect()).await??;
     match relay::retire_idle(&dir, header, end).await {
-        Ok(_) => Ok(IdleRelay::Pending),
+        Ok(true) => Ok(IdleRelay::Retiring),
+        Ok(false) => Ok(IdleRelay::Pending),
         Err(error)
             if matches!(
                 error.kind(),
