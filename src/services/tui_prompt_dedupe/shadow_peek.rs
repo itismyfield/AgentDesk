@@ -44,16 +44,6 @@ pub(crate) fn try_peek_tmux_runtime_binding(
         .map(|entry| entry.value.clone()))
 }
 
-pub fn peek_historical_binding(tmux_session_name: &str) -> Option<Option<TuiRuntimeBinding>> {
-    let state = STATE.try_lock().ok()?;
-    Some(
-        state
-            .runtime_by_tmux
-            .get(tmux_session_name.trim())
-            .map(|entry| entry.value.clone()),
-    )
-}
-
 /// Preserves the observer's optional lookup when the shared state cannot be locked.
 pub fn peek_tmux_runtime_binding(tmux_session_name: &str) -> Option<TuiRuntimeBinding> {
     try_peek_tmux_runtime_binding(tmux_session_name)

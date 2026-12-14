@@ -1,8 +1,6 @@
 //! The mailbox half of the health snapshot. Every actor read ends by the request's deadline,
 //! and a read that did not answer is reported, never taken as an idle mailbox.
 
-#[cfg(unix)]
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -141,8 +139,6 @@ pub(super) struct ChannelPass<'a> {
     pub(super) include_mailbox_details: bool,
     #[cfg(unix)]
     pub(super) composite_governs_polarity: bool,
-    #[cfg(unix)]
-    pub(super) o_owned_channels: &'a BTreeSet<u64>,
     pub(super) deadline: Instant,
 }
 
@@ -170,8 +166,6 @@ pub(super) async fn channel_entries<'s>(
         include_mailbox_details,
         #[cfg(unix)]
         composite_governs_polarity,
-        #[cfg(unix)]
-        o_owned_channels,
         deadline,
     } = pass;
     let Sinks {
@@ -290,7 +284,7 @@ pub(super) async fn channel_entries<'s>(
                 session: &session,
                 mailbox: snapshot,
                 relay_health: &relay_health,
-                governs: composite_governs_polarity && !o_owned_channels.contains(&channel.get()),
+                governs: composite_governs_polarity,
                 finalizer_clear,
                 deadline,
             },

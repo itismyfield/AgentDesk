@@ -710,11 +710,12 @@ fn owner_channel_for_tmux_session(
         .owner_channel_for_tmux_session(tmux_session_name);
     let dedupe_owner =
         crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(tmux_session_name);
-    // An idle poll of an admitted Herdr pane's own source is not drift; the Herdr path relays it.
     #[cfg(unix)]
     if let (RelayEmissionKind::Poll, None, Some(channel)) =
         (emission_kind, registry_owner, dedupe_owner)
-        && herdr_source::admitted_herdr_source_is_live(channel, tmux_session_name)
+        && (relay_ownership::poll_is_herdr(channel, tmux_session_name)
+            || (provider == &ProviderKind::Codex
+                && relay_ownership::codex_poll_source_retired(channel, tmux_session_name)))
     {
         return None;
     }
@@ -726,17 +727,16 @@ fn owner_channel_for_tmux_session(
     );
     if let (None, None, Some(dedupe_channel)) = (resolved, registry_owner, dedupe_owner) {
         let observed_prompt = matches!(emission_kind, RelayEmissionKind::ObservedPrompt);
-        if observed_prompt {
-            let warn_decision = super::idle_relay_drift::should_emit_drift_warn(tmux_session_name);
-            if warn_decision.emit {
-                tracing::warn!(
-                    tmux_session_name = %tmux_session_name,
-                    dedupe_channel_id = dedupe_channel,
-                    suppressed_count = warn_decision.suppressed_count,
-                    drift_age_secs = warn_decision.drift_age_secs,
-                    "observed prompt has no tmux-session→channel registry owner; dropping"
-                );
-            }
+        let warn_decision = super::idle_relay_drift::should_emit_drift_warn(tmux_session_name);
+        if warn_decision.emit {
+            tracing::warn!(
+                tmux_session_name = %tmux_session_name,
+                dedupe_channel_id = dedupe_channel,
+                suppressed_count = warn_decision.suppressed_count,
+                drift_age_secs = warn_decision.drift_age_secs,
+                observed_prompt,
+                "observed prompt has no tmux-session→channel registry owner; dropping"
+            );
         }
         super::idle_relay_drift::on_idle_relay_drift(
             shared,

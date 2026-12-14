@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
+use super::super::e2e_cells::E2eCells;
 use super::{
     WATCHER_ABSENCE, WatcherAbsenceKey, WatcherAbsenceState, runtime_owning_watcher,
     saturating_age_secs,
@@ -35,6 +36,26 @@ pub(super) fn tui_runtime_kind_for(provider: &ProviderKind) -> Option<RuntimeHan
         ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
         _ => None,
     }
+}
+
+pub(super) fn excluded_legacy_watcher(
+    provider: &ProviderKind,
+    channel: ChannelId,
+    cells: &E2eCells,
+) -> bool {
+    if cells.contains(channel) {
+        return true;
+    }
+    if crate::services::session_host::thread_host::runs_herdr(channel.get()) {
+        return true;
+    }
+    tui_runtime_kind_for(provider).is_some_and(|kind| {
+        #[cfg(unix)]
+        let peek = crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel_quiet;
+        #[cfg(not(unix))]
+        let peek = crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel;
+        peek(channel.get(), Some(kind)) == Ok(true)
+    })
 }
 
 /// PURE arming decision: a session qualifies only when it is a live session of
@@ -129,6 +150,7 @@ pub(super) async fn observe_routable_unwatched_tui_sessions(
         return 0;
     };
     // The arming decision leaves the executor too: a bound session's provider can ask tmux.
+    let cells = E2eCells::new();
     let (pass_provider, pass_runtimes) = (provider.clone(), runtimes.to_vec());
     let pass_seen = watcher_derived.clone();
     let armed = tokio::task::spawn_blocking(move || {
@@ -147,7 +169,10 @@ pub(super) async fn observe_routable_unwatched_tui_sessions(
                         .owner_channel_for_tmux_session(tmux_session)
                 })
             },
-            |channel_id| runtime_owning_watcher(runtimes, channel_id).is_some(),
+            |channel_id| {
+                excluded_legacy_watcher(&pass_provider, channel_id, &cells)
+                    || runtime_owning_watcher(runtimes, channel_id).is_some()
+            },
             &pass_seen,
         )
     })
@@ -155,9 +180,12 @@ pub(super) async fn observe_routable_unwatched_tui_sessions(
     let Ok(candidates) = armed else {
         return 0;
     };
+    let cells = E2eCells::new();
     let mut absent = 0usize;
     for candidate in candidates {
-        if observe_routable_unwatched_session(provider, &candidate, now_unix_secs) {
+        if !excluded_legacy_watcher(provider, candidate.channel_id, &cells)
+            && observe_routable_unwatched_session(provider, &candidate, now_unix_secs)
+        {
             absent += 1;
         }
     }
@@ -188,7 +216,7 @@ pub(super) fn observe_routable_unwatched_session(
     if idle_relay_absence_warn_due(absence_secs, entry.idle_relay_announced || entry.escalated) {
         entry.idle_relay_announced = true;
         let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::debug!(
+        tracing::warn!(
             channel_id = candidate.channel_id.get(),
             provider = provider.as_str(),
             tmux_session = %candidate.tmux_session,
@@ -215,6 +243,22 @@ mod tests {
 
     fn session(name: &str) -> String {
         name.to_string()
+    }
+
+    #[test]
+    fn only_committed_o_excludes_a_matching_legacy_watcher() {
+        use crate::services::tui_o::cutover::test_override::{force_candidates, force_channels};
+
+        let provider = ProviderKind::Claude;
+        let channel = ChannelId::new(51_012);
+        let cells = E2eCells::default();
+        let bindings = [(channel.get(), RuntimeHandoffKind::ClaudeTui)];
+        let pending = force_candidates(&bindings);
+        assert!(!excluded_legacy_watcher(&provider, channel, &cells));
+        drop(pending);
+        let committed = force_channels(&bindings);
+        assert!(excluded_legacy_watcher(&provider, channel, &cells));
+        drop(committed);
     }
 
     const ADK_CC_CHANNEL: u64 = 51_001;

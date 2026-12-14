@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use poise::serenity_prelude::ChannelId;
 
 use super::HealthRegistry;
+use super::e2e_cells::E2eCells;
 use super::snapshot::WatcherStateSnapshot;
 use super::tick_mailboxes::{TickMailboxes, WatcherRead};
 use crate::services::discord::{self as discord, SharedData};
@@ -26,7 +27,7 @@ mod live_bridge_guard;
 mod native_tui_retire;
 use live_bridge_guard::retry_pending_watcher_respawn;
 
-use idle_relay_absence::observe_routable_unwatched_tui_sessions;
+use idle_relay_absence::{excluded_legacy_watcher, observe_routable_unwatched_tui_sessions};
 
 /// A watcher absent for longer than this (despite a live AgentDesk tmux
 /// session that should own one) escalates from WARN to ERROR — the dead-man
@@ -177,7 +178,12 @@ pub(super) async fn retry_pending_watcher_respawns(
     now_unix_secs: i64,
 ) -> usize {
     let mut attempted = 0usize;
+    let cells = E2eCells::new();
     for channel_id in pending_absent_channels(provider) {
+        if excluded_legacy_watcher(provider, channel_id, &cells) {
+            clear_watcher_absence(provider, channel_id);
+            continue;
+        }
         // An actor that did not answer this tick keeps its entry, attempts and due time.
         if tick.is_unknown(channel_id) {
             continue;
@@ -210,10 +216,15 @@ pub(super) async fn observe_watcher_absence_for_unwatched_work(
     watcher_derived: &std::collections::HashSet<ChannelId>,
     now_unix_secs: i64,
 ) -> usize {
+    let cells = E2eCells::new();
     let mut absent = 0usize;
     for (channel_id, shared) in
         unwatched_relay_work_candidates(provider, tick, watcher_derived).await
     {
+        if excluded_legacy_watcher(provider, channel_id, &cells) {
+            clear_watcher_absence(provider, channel_id);
+            continue;
+        }
         let WatcherRead::Observed(snapshot) =
             tick.watcher_state(registry, shared, channel_id).await
         else {
@@ -1830,6 +1841,28 @@ mod tests {
     /// must fire, and exactly once, not on every one of the ~568 ticks.
     #[test]
     fn the_five_hour_incident_gap_warns_exactly_once() {
+        use tracing_subscriber::{layer::Context, prelude::*};
+
+        #[derive(Default)]
+        struct Warnings(Arc<std::sync::atomic::AtomicUsize>);
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                let metadata = event.metadata();
+                if *metadata.level() == tracing::Level::WARN
+                    && metadata
+                        .target()
+                        .ends_with("watcher_respawn::idle_relay_absence")
+                {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let layer = Warnings::default();
+        let warnings = Arc::clone(&layer.0);
+        let subscriber = tracing_subscriber::registry().with(layer);
+        let subscriber_guard = tracing::subscriber::set_default(subscriber);
         let _absence = blocking_lock_watcher_absence_for_test();
         let provider = ProviderKind::Claude;
         let channel = ChannelId::new(5_957_303);
@@ -1854,6 +1887,8 @@ mod tests {
              not one per tick"
         );
 
+        drop(subscriber_guard);
+        assert_eq!(warnings.load(Ordering::Relaxed), 1);
         clear_watcher_absence(&provider, channel);
     }
 }

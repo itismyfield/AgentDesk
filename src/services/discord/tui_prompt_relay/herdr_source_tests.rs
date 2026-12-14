@@ -753,11 +753,20 @@ fn an_idle_poll_reads_only_the_admitted_herdr_source_as_no_drift_pg() {
     dedupe::install_herdr_execution(&logical, "another-execution");
     admit_herdr_execution(&logical, "another-execution");
     poll_stays_quiet();
+    dedupe::release_herdr_execution(&logical, "another-execution");
+    let marker = crate::services::session_host::session_temp_path(&logical, "host_kind");
+    std::fs::write(marker, "herdr").unwrap();
+    poll_stays_quiet();
     dedupe::install_herdr_execution(&logical, &nonce);
     admit_herdr_execution(&logical, &nonce);
     drop(hosts);
     let _tmux = crate::config::session_hosts::force_for_test(None, &[]);
-    poll_stays_quiet();
+    let drifts = || {
+        let before = should_emit_drift_warn(&logical).suppressed_count;
+        assert_eq!(owner(Poll), None);
+        should_emit_drift_warn(&logical).suppressed_count == before + 2
+    };
+    assert!(drifts(), "a genuine Legacy registry miss counts as drift");
     let before = should_emit_drift_warn(&logical).suppressed_count;
     assert_eq!(owner(ObservedPrompt), None);
     assert_eq!(
@@ -875,6 +884,20 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
     assert_eq!(posted.len(), 2, "{posted:?}");
     assert_eq!(posted[0], "codex answer");
     crate::services::turn_summary_line::assert_completed_footer(&posted[1]);
+    let _drift = crate::services::discord::idle_relay_drift::DRIFT_TEST_LOCK.blocking_lock();
+    let _tmux = crate::config::session_hosts::force_for_test(None, &[]);
+    let drift_warn = crate::services::discord::idle_relay_drift::should_emit_drift_warn;
+    let before = drift_warn(logical).suppressed_count;
+    let candidates = herdr.rt.block_on(async {
+        let mut next = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
+        super::super::source_tick::codex_source_phase(&shared, &mut next).await
+    });
+    assert!(
+        !candidates
+            .iter()
+            .any(|candidate| candidate.tmux_session_name == logical)
+    );
+    assert_eq!(drift_warn(logical).suppressed_count, before + 2);
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
     polls(2);
 }

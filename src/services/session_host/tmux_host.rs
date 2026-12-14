@@ -193,10 +193,6 @@ impl TmuxHost {
         session: HostSessionRef<'_>,
         budget: std::time::Duration,
     ) -> HostLiveness {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(injected) = super::test_support::injected_liveness(session) {
-            return injected;
-        }
         let probe = |name| tmux::pane_liveness_within(name, budget).into();
         session
             .legacy_name()

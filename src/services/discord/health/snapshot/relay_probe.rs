@@ -85,12 +85,7 @@ impl ChannelRelayVerdict {
             finalizer_clear,
             deadline,
         } = input;
-        let legacy_authority = matches!(
-            crate::services::session_host::thread_host::current_execution_cached(channel.get()),
-            crate::services::session_host::thread_host::Execution::Tmux,
-        );
-        let locally_idle = legacy_authority
-            && session.inflight_absence_confirmed
+        let locally_idle = session.inflight_absence_confirmed
             && mailbox_idle(mailbox)
             && finalizer_clear
             && relay_health.pending_discord_callback_msg_id.is_none()
@@ -100,17 +95,14 @@ impl ChannelRelayVerdict {
                     Ok(false)
                 )
             });
-        let without_binding = locally_idle && !session.attached && session.tmux_session.is_none();
-        let bindings = without_binding.then(|| {
-            entry
+        let owner_unrecorded = locally_idle
+            && !session.attached
+            && session.tmux_session.is_none()
+            && entry
                 .shared
                 .tmux_watchers
                 .authoritative_session_bindings(channel)
-                .into_iter()
-                .map(|binding| binding.tmux_session_name)
-                .collect::<Vec<_>>()
-        });
-        let owner_unrecorded = bindings.as_ref().is_some_and(Vec::is_empty);
+                .is_empty();
         let executor_witness = if owner_unrecorded {
             ExecutorWitness::Absent
         } else {
@@ -137,21 +129,46 @@ impl ChannelRelayVerdict {
             now_epoch_ms: operands.now_epoch_ms,
             process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
         });
+        let legacy = has_legacy_relay_vote(channel, provider_kind, owner_unrecorded, || {
+            use crate::services::discord::inflight::PersistedHostLocator;
+            use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
+
+            session.watcher_attached
+                || session.inflight.as_ref().is_some_and(|state| {
+                    !state.terminal_delivery_completed() && matches!(
+                        state.host_locator.as_ref(),
+                        Some(PersistedHostLocator::Known(locator)) if locator.host_kind == HostKind::Tmux
+                    )
+                })
+                || (!owner_unrecorded && entry.shared.tmux_watchers.authoritative_session_bindings(channel)
+                    .iter().any(|binding| read_host_kind_marker(&binding.tmux_session_name)
+                        == HostKindMarker::Known(HostKind::Tmux)))
+        });
         let cell = e2e_cells.contains(channel);
-        if governs && cell && !verdict.permits_health() && !verdict.abstains_from_health_polarity()
+        if governs
+            && legacy
+            && cell
+            && !verdict.permits_health()
+            && !verdict.abstains_from_health_polarity()
         {
             e2e_cells.record_relay_alarm(channel, verdict.label());
         }
         let operational = governs && !cell;
-        let idle = operational
+        let governs = operational && legacy;
+        let idle = governs
             && locally_idle
             && outbound_quiet_long_enough(
                 operands.now_epoch_ms,
                 relay_health.last_outbound_activity_ms,
             )
-            && idle_relay_evidence(output_evidence, bindings, provider_kind, session, deadline)
-                .await;
-        let governs = operational && !matches!(provider_kind, Some(ProviderKind::Antigravity));
+            && idle_relay_evidence(
+                output_evidence,
+                owner_unrecorded,
+                provider_kind,
+                session,
+                deadline,
+            )
+            .await;
         if idle {
             sinks.idle_unobserved_relays.push(format!(
                 "relay_verdict_{}_{}_{channel}",
@@ -160,7 +177,7 @@ impl ChannelRelayVerdict {
             ));
         } else {
             apply_relay_verdict_polarity(
-                governs,
+                governs || (operational && verdict.abstains_from_health_polarity()),
                 &verdict,
                 &entry.name,
                 channel.get(),
@@ -183,68 +200,61 @@ impl ChannelRelayVerdict {
     }
 }
 
+fn has_legacy_relay_vote(
+    channel: ChannelId,
+    provider: Option<&ProviderKind>,
+    owner_unrecorded: bool,
+    carries_legacy_output: impl FnOnce() -> bool,
+) -> bool {
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::session_host::thread_host::{self, Execution, PolicyHost};
+    use crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel_quiet;
+
+    let kind = match provider {
+        Some(ProviderKind::Claude) => Some(ClaudeTui),
+        Some(ProviderKind::Codex) => Some(CodexTui),
+        Some(ProviderKind::Antigravity) => return false,
+        _ => None,
+    };
+    if kind.is_some() && peek_o_owns_tui_output_for_channel_quiet(channel.get(), kind) == Ok(true) {
+        return false;
+    }
+    match thread_host::current_execution_cached(channel.get()) {
+        Execution::Herdr(_) => carries_legacy_output(),
+        Execution::Unknown if owner_unrecorded => !matches!(
+            thread_host::parent_policy(channel.get()),
+            PolicyHost::Herdr {
+                via_parent: Some(_),
+                ..
+            }
+        ),
+        Execution::Tmux | Execution::Unknown => true,
+    }
+}
+
 async fn idle_relay_evidence(
     evidence: IdleOutputEvidence,
-    bindings: Option<Vec<String>>,
+    owner_unrecorded: bool,
     provider: Option<&ProviderKind>,
     session: &SessionEnrichment,
     deadline: Instant,
 ) -> bool {
-    if matches!(evidence, IdleOutputEvidence::NotObserved) {
-        match bindings.as_deref() {
-            None => return false,
-            Some([]) => return true,
-            Some(_) => {}
-        }
-    }
-    if matches!(evidence, IdleOutputEvidence::Unproved) || Instant::now() >= deadline {
+    let source = match evidence {
+        IdleOutputEvidence::NotObserved => return owner_unrecorded,
+        IdleOutputEvidence::Unproved => return false,
+        IdleOutputEvidence::Covered(source) => source,
+    };
+    let Some((provider, path)) = provider.cloned().zip(session.watcher_output_path.clone()) else {
+        return false;
+    };
+    if Instant::now() >= deadline {
         return false;
     }
-    let provider = provider.cloned();
-    let path = session.watcher_output_path.clone();
-    let check = move || match evidence {
-        IdleOutputEvidence::NotObserved => bindings.is_some_and(|bindings| {
-            bindings
-                .iter()
-                .all(|binding| retired_source_without_output(binding, deadline))
-        }),
-        IdleOutputEvidence::Covered(source) => provider
-            .zip(path)
-            .is_some_and(|(provider, path)| source.confirms_inactive(&provider, Path::new(&path))),
-        IdleOutputEvidence::Unproved => false,
-    };
+    let check = move || source.confirms_inactive(&provider, Path::new(&path));
     matches!(
         timeout_at(deadline, tokio::task::spawn_blocking(check)).await,
         Ok(Ok(true))
     )
-}
-
-fn retired_source_without_output(name: &str, deadline: Instant) -> bool {
-    use crate::services::{session_host, tui_prompt_dedupe};
-    use session_host::{HostKind, HostKindMarker, HostLiveness, HostSessionRef, TmuxHost};
-
-    fn no_bytes(path: &str) -> bool {
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) => meta.is_file() && meta.len() == 0,
-            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-        }
-    }
-
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    !remaining.is_zero()
-        && matches!(
-            session_host::read_host_kind_marker(name),
-            HostKindMarker::Known(HostKind::Tmux)
-        )
-        && TmuxHost.liveness_within(HostSessionRef::tmux(name), remaining)
-            == HostLiveness::DeadOrAbsent
-        && no_bytes(&session_host::session_temp_path_read_only(name, "jsonl"))
-        && no_bytes(&session_host::legacy_tmp_session_path(name, "jsonl"))
-        && tui_prompt_dedupe::peek_historical_binding(name).is_some_and(|binding| {
-            binding.is_none_or(|binding| {
-                no_bytes(&binding.output_path) && no_bytes(binding.relay_output_path())
-            })
-        })
 }
 
 pub(super) struct RelayVerdictProbeOperands {
@@ -283,16 +293,6 @@ pub(super) fn relay_verdict_probe_operands(
     }
 }
 
-/// Channels whose TUI output O owns here. O posts their body, so no Legacy receipt covers it and
-/// the composed verdict must not set health; O's own `tui_o:*` alarms answer for them.
-pub(super) fn o_owned_output_channels() -> std::collections::BTreeSet<u64> {
-    crate::services::tui_o::cutover::boot_ownership()
-        .into_iter()
-        .filter(|(_, _, candidate)| candidate.as_ref().is_some_and(|c| c.peek().owned()))
-        .map(|(channel, _, _)| channel)
-        .collect()
-}
-
 // The watcher-state endpoint still takes the execution observation used by relay recovery.
 pub(super) fn detail_executor_witness(
     tmux_session_alive: Option<bool>,
@@ -309,6 +309,32 @@ pub(super) fn detail_executor_witness(
 mod tests {
     use super::*;
     use crate::services::discord::relay_health::{RelayStallClassifier, RelayStallState};
+
+    #[test]
+    fn nonlegacy_herdr_and_idle_children_do_not_vote_but_legacy_custody_does() {
+        use crate::config::session_hosts::force_for_test;
+        use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+        use crate::services::session_host::thread_host;
+
+        let parent = 8_959_440_001;
+        let child = 8_959_440_002;
+        let hosts = force_for_test(Some("test-node"), &[(parent, "test-node")]);
+        let relation = force_relation_for_test(child, Relation::Child { parent });
+        let parent = ChannelId::new(parent);
+        let child = ChannelId::new(child);
+        let provider = Some(&ProviderKind::Claude);
+
+        assert!(!has_legacy_relay_vote(parent, provider, true, || false));
+        assert!(has_legacy_relay_vote(parent, provider, false, || true));
+        assert!(!has_legacy_relay_vote(child, provider, true, || false));
+        assert!(has_legacy_relay_vote(child, provider, false, || false));
+
+        thread_host::record_judged(child.get(), Some(false));
+        let explicit_legacy = has_legacy_relay_vote(child, provider, true, || false);
+        thread_host::record_judged(child.get(), None);
+        assert!(explicit_legacy);
+        drop((relation, hosts));
+    }
 
     /// The 2026-09-18 adk-dash-cc capture: token held, no inflight row, the
     /// pairing reconfirmed, three messages queued behind it.
