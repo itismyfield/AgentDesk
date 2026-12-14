@@ -128,7 +128,10 @@ pub(in crate::services::discord) async fn handle_event(
     }
     match event {
         serenity::FullEvent::InteractionCreate { interaction } => {
-            if let Some(component) = interaction.as_message_component() {
+            if let Some(component) = interaction
+                .as_message_component()
+                .filter(|component| component.guild_id.is_some())
+            {
                 if component_events::handle_component_if_applicable(ctx, component, data).await? {
                     return Ok(());
                 }

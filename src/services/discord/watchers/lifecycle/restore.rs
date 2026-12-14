@@ -93,7 +93,6 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
                         if !channel_supports_provider(
                             &provider,
                             Some(&channel.name),
-                            false,
                             role_binding.as_ref(),
                         ) {
                             continue;

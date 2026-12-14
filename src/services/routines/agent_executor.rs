@@ -2160,6 +2160,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn legacy_retried_thread_run_is_not_rejected_after_its_turn_started() {
+        let mut run = running_run_with_result(json!({
+            "status": "started", "is_dm": false, "dm_user_id": null,
+            "discord_thread_id": "9100000000000847602"
+        }));
+        run.run_spec = Some(json!({"execution_mode": null}));
+        run.retry_count = 1;
+        assert!(run.turn_id.is_some());
+        assert!(!surface::unavailable(&run));
+        run.turn_id = None;
+        assert!(surface::unavailable(&run));
+    }
+
+    #[test]
     fn started_turn_is_dm_false_for_thread_turn() {
         for result in [
             json!({ "is_dm": false, "dm_user_id": null, "discord_thread_id": "9100000000000847602" }),

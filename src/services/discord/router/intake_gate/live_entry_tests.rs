@@ -258,8 +258,65 @@ async fn verify_channel_reads(
     )
     .await;
     assert_eq!(channel_reads() - before, 2);
+    verify_dm_components(transport, data, original).await;
     verify_channel_policy_fallbacks(transport, data, original.channel_id).await;
     transport.calls.lock().unwrap().clear();
+}
+
+async fn verify_dm_components(transport: &Transport, data: &Data, original: &serenity::Message) {
+    let mut message = original.clone();
+    message.channel_id = serenity::ChannelId::new(original.channel_id.get() + 29);
+    message.guild_id = None;
+    let channel = message.channel_id;
+    let before = transport.calls.lock().unwrap().len();
+    for custom_id in ["agentdesk:node-picker", "agentdesk:model-picker"] {
+        let component: serenity::ComponentInteraction = serde_json::from_value(json!({
+            "id":"940487400000042", "application_id":"940487400000003",
+            "data":{"custom_id":custom_id,"component_type":3,"values":[]},
+            "channel_id":channel.to_string(),"token":"fixture-token","version":1,
+            "message":message,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,
+            "user":message.author
+        }))
+        .unwrap();
+        let event = serenity::FullEvent::InteractionCreate {
+            interaction: serenity::Interaction::Component(component),
+        };
+        Box::pin(router::handle_event(&transport.ctx, &event, data))
+            .await
+            .unwrap();
+    }
+    assert_eq!(transport.calls.lock().unwrap().len(), before);
+
+    transport.channels.lock().unwrap().insert(
+        channel.get(),
+        (
+            StatusCode::OK,
+            json!({
+                "id":channel.to_string(),"type":1,"recipients":[message.author]
+            }),
+        ),
+    );
+    let mut settings = data.shared.settings.read().await.clone();
+    settings.allowed_channel_ids.push(channel.get());
+    assert_eq!(
+        crate::services::discord::validate_live_channel_routing(
+            &transport.ctx,
+            &data.provider,
+            &settings,
+            channel
+        )
+        .await,
+        Err(crate::services::discord::settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+    );
+    assert!(
+        !crate::services::discord::provider_handles_channel(
+            &transport.ctx,
+            &data.provider,
+            &settings,
+            channel
+        )
+        .await
+    );
 }
 
 async fn verify_channel_policy_fallbacks(

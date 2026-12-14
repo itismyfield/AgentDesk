@@ -39,5 +39,5 @@ pub(super) fn unavailable(run: &RunningAgentRoutineRun) -> bool {
         );
     let deferred_channel =
         result["status"] == "deferred" && result.get("dm_user_id") == Some(&Value::Null);
-    !bound && (run.retry_count > 0 || (run.turn_id.is_none() && !deferred_channel))
+    !bound && run.turn_id.is_none() && !deferred_channel
 }

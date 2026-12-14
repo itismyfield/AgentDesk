@@ -88,7 +88,7 @@ pub(in crate::services::discord) async fn dispose_recovery_relay_outcome(
     finish_stop_source: &'static str,
     branch: &'static str,
     best_response: &str,
-    handoff_already_saved: bool,
+    skip_handoff: bool,
 ) {
     match unrecoverable_relay_disposition(
         outcome,
@@ -134,7 +134,7 @@ pub(in crate::services::discord) async fn dispose_recovery_relay_outcome(
                 branch,
                 tmux_alive,
                 best_response,
-                handoff_already_saved,
+                skip_handoff,
             )
             .await;
         }
@@ -738,7 +738,7 @@ async fn apply_undeliverable_relay_disposition(
     branch: &'static str,
     tmux_alive: bool,
     best_response: &str,
-    handoff_already_saved: bool,
+    skip_handoff: bool,
 ) {
     match disposition {
         RowDisposition::FinishAndClear | RowDisposition::Preserve => {}
@@ -782,7 +782,7 @@ async fn apply_undeliverable_relay_disposition(
                     Some(tmux_alive),
                 );
             }
-            if !handoff_already_saved {
+            if !skip_handoff {
                 save_missing_session_handoff(provider, state, best_response);
             }
             let report_path_display = report_path.as_ref().map(|path| path.display().to_string());

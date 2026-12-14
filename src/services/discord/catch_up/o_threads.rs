@@ -104,7 +104,7 @@ pub(super) fn candidate_allowed(
     if candidate.disk_checkpoint.is_some()
         || scan_progress::has_file(provider, candidate.channel_id)
     {
-        return settings::bot_settings_allow_channel(settings, candidate.channel_id, false);
+        return settings::bot_settings_allow_channel(settings, candidate.channel_id);
     }
     settings::validate_bot_channel_routing(
         settings,
