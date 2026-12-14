@@ -25,8 +25,10 @@ fn claude_tui_token_stop_spares_a_draft_and_a_modal_before_the_first_reply() {
     });
 }
 
-#[test]
-fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
+fn with_bound_turn(
+    session: &str,
+    check: impl FnOnce(&Fixture, SourceBinding, &str, &mut std::fs::File),
+) {
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::tui_o::shadow::{ShadowProvider, SourceId, capture::file_identity};
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context, binding_events};
@@ -35,7 +37,6 @@ fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
     let fx = Fixture::new();
     let _dedupe = dedupe::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let session = "AgentDesk-claude-owned-stop";
     let channel_id = 1;
     let project = dir.path().join("project");
     std::fs::create_dir(&project).unwrap();
@@ -97,38 +98,110 @@ fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
         .open(&path)
         .unwrap();
     writeln!(transcript, "{}", serde_json::json!({"type":"user","uuid":"root","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"role":"user","content":"go"}})).unwrap();
-    writeln!(transcript, "{}", serde_json::json!({"type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[]}})).unwrap();
-    fx.pane(STREAMING_FOOTER);
-    run(async {
-        for (replaced, unread, sent) in [(0, true, false), (0, false, true), (1, false, false)] {
-            fx.reject_capture(unread);
-            let (session_id, path, ino) = ("parent".into(), path.clone(), ino + replaced);
-            let source = SourceId {
-                session_id,
-                path,
-                dev,
-                ino,
-            };
-            let provider = ShadowProvider::Claude;
-            let source = SourceBinding {
-                channel_id,
-                provider,
-                source,
-            };
+    let source = SourceBinding {
+        channel_id,
+        provider: ShadowProvider::Claude,
+        source: SourceId {
+            session_id: "parent".into(),
+            path,
+            dev,
+            ino,
+        },
+    };
+    check(
+        &fx,
+        source,
+        &context.context.execution_nonce,
+        &mut transcript,
+    );
+    dedupe::clear_tmux_runtime_binding(session);
+}
+
+#[test]
+fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
+    use std::io::Write;
+    let session = "AgentDesk-claude-owned-stop";
+    with_bound_turn(session, |fx, owned, _, transcript| {
+        writeln!(transcript, "{}", serde_json::json!({"type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[]}})).unwrap();
+        fx.pane(STREAMING_FOOTER);
+        run(async {
+            for (replaced, unread, sent) in [(0, true, false), (0, false, true), (1, false, false)]
+            {
+                fx.reject_capture(unread);
+                let mut source = owned.clone();
+                source.source.ino += replaced;
+                let stop = interrupt_owned_claude_session(
+                    session.to_owned(),
+                    "!stop",
+                    Arc::new(|| true),
+                    source,
+                );
+                assert_eq!(
+                    stop.await.sent_keys,
+                    sent,
+                    "replaced={replaced} unread={unread}"
+                );
+            }
+        });
+    });
+}
+
+#[test]
+fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
+    use super::super::claude_stop_foreground::ForegroundEvidence;
+    use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
+    use crate::services::tui_turn_state::observe_claude_jsonl_turn_state;
+    use ClaudeTuiInterruptPhase::{ActiveGeneration, Ambiguous, PromptReady};
+    use std::io::Write;
+
+    let session = "AgentDesk-claude-streaming-stop";
+    with_bound_turn(session, |fx, owned, nonce, transcript| {
+        let path = &owned.source.path;
+        writeln!(transcript, "{}", serde_json::json!({
+            "type":"assistant","sessionId":"parent","timestamp":chrono::Utc::now(),
+            "message":{"content":[{"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 90"}}]}
+        })).unwrap();
+        activity::deliver_hook_for_tests(session, PreToolUse, Some("fg"));
+        activity::advance_clock_for_tests(session, chrono::Duration::seconds(31));
+        let screen = "⏺ Bash(sleep 90)\n  ⎿  Running\n─\n❯\n─";
+        assert!(!claude_tui_stop_pane_evidence(screen).1);
+        assert_eq!(activity::observe(session).foreground, Foreground::Unknown);
+        assert_eq!(
+            observe_claude_jsonl_turn_state(path),
+            TuiTurnState::Streaming
+        );
+        let observe =
+            |nonce| ForegroundEvidence::observe(session, path.to_str().unwrap(), Some(nonce), None);
+        let evidence = observe(nonce);
+        assert_eq!(evidence.phase(Some(screen)), ActiveGeneration);
+        assert!(evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
+        assert_eq!(observe("replacement").phase(Some(screen)), Ambiguous);
+        assert_eq!(evidence.phase(None), Ambiguous);
+        assert_eq!(evidence.phase(Some("─\n❯ my draft\n─")), Ambiguous);
+        assert_eq!(evidence.phase(Some("1. Allow once\n2. Deny")), Ambiguous);
+        fx.pane(screen);
+        run(async {
             let stop = interrupt_owned_claude_session(
                 session.to_owned(),
                 "!stop",
                 Arc::new(|| true),
-                source,
+                owned.clone(),
             );
-            assert_eq!(
-                stop.await.sent_keys,
-                sent,
-                "replaced={replaced} unread={unread}"
-            );
-        }
+            assert!(stop.await.sent_keys);
+        });
+        writeln!(
+            transcript,
+            "{}",
+            serde_json::json!({
+                "type":"system","subtype":"turn_duration","sessionId":"parent"
+            })
+        )
+        .unwrap();
+        assert_eq!(observe_claude_jsonl_turn_state(path), TuiTurnState::Idle);
+        assert_eq!(observe(nonce).phase(Some("─\n❯\n─")), PromptReady);
+        assert!(!evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
     });
-    dedupe::clear_tmux_runtime_binding(session);
 }
 
 #[test]

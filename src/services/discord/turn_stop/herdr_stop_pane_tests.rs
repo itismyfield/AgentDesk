@@ -445,6 +445,63 @@ fn claude_stop_uses_current_foreground_evidence() {
 }
 
 #[test]
+fn herdr_text_stop_escapes_streaming_without_recognizable_foreground_chrome() {
+    use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
+    use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
+    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
+
+    let wrapped = "⏺ Bash(sleep 90)\n  ⎿  Running\n✽ Running a long foreground\n  command… (31s · esc to\n  interrupt)\n─\n❯\n─";
+    assert!(!claude_tui_stop_pane_evidence(wrapped).1);
+    with_pool(|pool, root, runtime| {
+        for (n, screen, state, keys) in [
+            (826, wrapped, TuiTurnState::Streaming, 1),
+            (827, "─\n❯ my draft\n─", TuiTurnState::Streaming, 0),
+            (828, "1. Allow once\n2. Deny", TuiTurnState::Streaming, 0),
+            (829, "─\n❯\n─", TuiTurnState::Idle, 0),
+        ] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                    {"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 90"}}
+                ]}
+            }));
+            case.claude_tool_hook(PreToolUse, "fg");
+            activity::advance_clock_for_tests(
+                &case.owner.logical_key,
+                chrono::Duration::seconds(31),
+            );
+            let snapshot = activity::observe_for_stop(&case.owner.logical_key);
+            assert_eq!(snapshot.foreground, Foreground::Unknown);
+            if state == TuiTurnState::Idle {
+                case.append_claude_row(json!({
+                    "type":"system","subtype":"turn_duration","sessionId":"parent"
+                }));
+            }
+            assert_eq!(observe_claude_jsonl_turn_state(&case.path), state);
+            let _registry = case.rig.registry_on_this_thread();
+            case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":screen,"revision":3,"truncated":false}}));
+            let stop = runtime.block_on(begin_user_stop(
+                &case.shared,
+                &case.provider,
+                case.channel,
+                true,
+                "!stop",
+            ));
+            let CommandStop::Herdr(stop) = stop else {
+                panic!("!stop did not select its Herdr owner: case {n}");
+            };
+            assert_eq!(
+                stop.reply(),
+                if keys == 1 { sent() } else { idle() },
+                "case {n}"
+            );
+            assert_eq!(case.escapes(), keys, "case {n}");
+        }
+    });
+}
+
+#[test]
 fn claude_stop_keeps_its_turn_across_records_appended_during_the_pane_read() {
     use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
     use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
