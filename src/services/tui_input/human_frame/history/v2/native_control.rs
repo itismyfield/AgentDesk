@@ -26,21 +26,23 @@ pub struct Intent {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClearBoundary {
-    pub through: Option<u64>,
+    pub through: u64,
 }
 
 impl ClearBoundary {
-    fn capture(source: &Source) -> Self {
-        let through = std::fs::metadata(&source.transcript)
-            .ok()
-            .filter(|meta| {
-                meta.is_file()
-                    && crate::services::tui_o::shadow::capture::file_identity(meta)
-                        == (source.file[0], source.file[1])
-                    && meta.len() >= source.offset
-            })
-            .map(|meta| meta.len());
-        Self { through }
+    const PREFIX_CAP: u64 = 64 * 1024 * 1024;
+
+    fn capture(source: &Source) -> Result<Self, String> {
+        let meta = std::fs::metadata(&source.transcript).map_err(|error| error.to_string())?;
+        let through = meta.len();
+        if !meta.is_file()
+            || crate::services::tui_o::shadow::capture::file_identity(&meta)
+                != (source.file[0], source.file[1])
+            || !(source.offset..=Self::PREFIX_CAP).contains(&through)
+        {
+            return Err("native clear source boundary unavailable".into());
+        }
+        Ok(Self { through })
     }
 }
 
@@ -86,10 +88,27 @@ impl Intent {
                 ticket.source.as_ref().is_some_and(|source| {
                     source.provider == "claude"
                         && source.validate_stored_identity(&ticket.key).is_ok()
-                        && clear.through.is_none_or(|through| through >= source.offset)
+                        && (source.offset..=ClearBoundary::PREFIX_CAP).contains(&clear.through)
                 })
             })
             && self.row.as_ref().is_some_and(|row| self.owns_row(row))
+    }
+
+    fn admits_clear_outcome(&self, outcome: &Outcome) -> Result<(), String> {
+        if let Some(clear) = &self.clear {
+            let proof = outcome
+                .extra
+                .get("native_proof")
+                .ok_or("native clear result proof missing")?;
+            if outcome.disposition != Disposition::Executed
+                || outcome.range.is_none_or(|range| range[1] > clear.through)
+                || proof["range"] != serde_json::json!(outcome.range)
+                || proof["disposition"] != serde_json::json!(Disposition::Executed)
+            {
+                return Err("native result exceeds retained clear execution boundary".into());
+            }
+        }
+        Ok(())
     }
 
     pub fn validates(&self, namespace: &str, ticket: &Ticket, outcome: &Outcome) -> bool {
@@ -114,6 +133,33 @@ impl Intent {
             && outcome.disposition == self.disposition
             && outcome.range.is_none()
             && outcome.extra.get("control_proof") == serde_json::to_value(self).ok().as_ref()
+    }
+}
+
+impl Settlement {
+    pub fn clear_intent(&self, namespace: &str) -> Result<Option<Intent>, String> {
+        let Some(raw) = self
+            .extra
+            .get("control_intent")
+            .filter(|raw| !raw["clear"].is_null())
+        else {
+            return Ok(None);
+        };
+        let intent: Intent =
+            serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?;
+        if !intent.validates_clear(namespace, &self.ticket)
+            || self.extra.get("any_key") != Some(&Value::Bool(true))
+        {
+            return Err("native clear intent mismatch".into());
+        }
+        Ok(Some(intent))
+    }
+
+    pub fn admits_native_outcome(&self, namespace: &str, outcome: &Outcome) -> Result<(), String> {
+        if let Some(intent) = self.clear_intent(namespace)? {
+            intent.admits_clear_outcome(outcome)?;
+        }
+        self.admits_native(namespace, outcome)
     }
 }
 
@@ -472,8 +518,18 @@ impl Registry {
                                 .into(),
                         );
                     }
-                    let clear = if matches!(control, Control::Clear) && row.is_some() {
-                        expected.source.as_ref().map(ClearBoundary::capture)
+                    let clear = if matches!(control, Control::Clear)
+                        && row.is_some()
+                        && current
+                            .outcome
+                            .as_ref()
+                            .is_none_or(|outcome| outcome.disposition == Disposition::Executed)
+                    {
+                        let source = expected
+                            .source
+                            .as_ref()
+                            .ok_or("native clear source missing")?;
+                        Some(ClearBoundary::capture(source)?)
                     } else {
                         None
                     };
@@ -491,6 +547,9 @@ impl Registry {
                             && !intent.validates_clear(namespace, &intent.ticket))
                     {
                         return Err("native control row belongs to another execution".into());
+                    }
+                    if let Some(outcome) = current.outcome.as_ref() {
+                        intent.admits_clear_outcome(outcome)?;
                     }
                     let value = serde_json::to_value(&intent).map_err(|error| error.to_string())?;
                     (intent, Some(value))

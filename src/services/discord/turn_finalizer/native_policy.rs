@@ -365,39 +365,108 @@ pub(in crate::services::discord::turn_finalizer) async fn resolve_pending_clear(
 
 fn resolve_clear_blocking(history: &Registry, intent: &Intent) -> Result<Option<Outcome>, String> {
     use crate::services::discord::outbound::completed_turn_ledger::o_pending;
-    use crate::services::tui_input::human_frame::history::v2::native::registrations_fingerprint;
+    use crate::services::tui_input::human_frame::history::v2::native::{
+        Shared, registrations_fingerprint,
+    };
 
     let ticket = &intent.ticket;
     let current = history.try_native_settlement(&intent.namespace, ticket)?;
     if current.outcome.is_some() {
         return Ok(current.outcome);
     }
-    let Some(through) = intent.clear.as_ref().and_then(|clear| clear.through) else {
-        return Ok(None);
-    };
+    let through = intent
+        .clear
+        .as_ref()
+        .ok_or("native clear boundary missing")?
+        .through;
     let source = ticket
         .source
         .as_ref()
         .ok_or("native clear source missing")?;
-    let Some(replay) = o_pending::clear_projection(ticket, through)? else {
+    let start = intent
+        .row
+        .as_ref()
+        .and_then(|row| row["turn_start_offset"].as_u64())
+        .map_or(source.offset, |start| start.min(source.offset));
+    let Some(replay) = o_pending::clear_projection(ticket, start, through)? else {
         return Ok(None);
     };
-    let scoped: Vec<_> = history
-        .native_classification_for_channel(ticket.channel_id)?
-        .registrations
-        .into_iter()
-        .filter(|registration| {
-            registration.ticket.source.is_none() || registration.matches(&replay.binding)
-        })
-        .collect();
-    let mut exact = replay
-        .projection
-        .analyze(&scoped)?
-        .evidence
-        .into_iter()
-        .filter(|evidence| evidence.namespace == intent.namespace && evidence.ticket == *ticket);
-    match (exact.next(), exact.next()) {
-        (Some(evidence), None) if evidence.disposition == Disposition::Executed => {
+    let scoped = || -> Result<Vec<Shared>, String> {
+        Ok(history
+            .native_classification_for_channel(ticket.channel_id)?
+            .registrations
+            .into_iter()
+            .filter(|registration| {
+                registration.ticket.source.is_none() || registration.matches(&replay.binding)
+            })
+            .collect())
+    };
+    let exact = |scoped: &[Shared]| {
+        let mut evidence = replay
+            .projection
+            .analyze(scoped)?
+            .evidence
+            .into_iter()
+            .filter(|evidence| {
+                evidence.namespace == intent.namespace && evidence.ticket == *ticket
+            });
+        match (evidence.next(), evidence.next()) {
+            (first, None) => Ok(first),
+            _ => Err("native clear completion evidence ambiguous".to_string()),
+        }
+    };
+    let mut scoped_rows = scoped()?;
+    let mut evidence = exact(&scoped_rows)?;
+    let receipt_needed = match &evidence {
+        Some(proof) if proof.disposition == Disposition::Executed => {
+            proof.membership_row.as_ref().is_some_and(|row| {
+                !scoped_rows.iter().any(|known| {
+                    known.namespace == intent.namespace
+                        && known.ticket == *ticket
+                        && known.receipts.contains(row)
+                })
+            })
+        }
+        None => !replay.no_closer,
+        _ => false,
+    };
+    if receipt_needed {
+        let mut receipts =
+            replay
+                .projection
+                .receipts(&scoped_rows)
+                .into_iter()
+                .filter(|candidate| {
+                    let (namespace, owner) = candidate.identity();
+                    let (_, row, range, _) = candidate.record();
+                    namespace == intent.namespace
+                        && owner == ticket
+                        && range.1 <= through
+                        && evidence.as_ref().is_none_or(|proof| {
+                            proof.membership_row.as_deref() == Some(row)
+                                && proof.membership_range == Some(range)
+                        })
+                });
+        if let Some(receipt) = receipts.next() {
+            if receipts.next().is_some() {
+                return Err("native clear membership evidence ambiguous".into());
+            }
+            drop(receipts);
+            let (kind, row, range, hash) = receipt.record();
+            let stamp = registrations_fingerprint(&scoped_rows)?;
+            history.try_scoped_native_receipt(
+                &intent.namespace,
+                ticket,
+                (kind, row, range, through, hash),
+                (&stamp, &[]),
+                &mut None,
+            )?;
+            scoped_rows = scoped()?;
+            evidence = exact(&scoped_rows)?;
+        }
+    }
+    match evidence {
+        Some(evidence) if evidence.disposition == Disposition::Executed => {
             let outcome = Outcome {
                 disposition: Disposition::Executed,
                 range: Some([evidence.range.0, evidence.range.1]),
@@ -406,7 +475,7 @@ fn resolve_clear_blocking(history: &Registry, intent: &Intent) -> Result<Option<
                     serde_json::to_value(evidence).map_err(|error| error.to_string())?,
                 )]),
             };
-            let fingerprint = registrations_fingerprint(&scoped)?;
+            let fingerprint = registrations_fingerprint(&scoped_rows)?;
             history.record_scoped_native_outcome_at_stamp(
                 &intent.namespace,
                 ticket,
@@ -414,21 +483,9 @@ fn resolve_clear_blocking(history: &Registry, intent: &Intent) -> Result<Option<
                 (&fingerprint, &[]),
             )?;
         }
-        (Some(_), None) => history.finish_native_clear(intent)?,
-        (None, None) => {
-            let start = intent
-                .row
-                .as_ref()
-                .and_then(|row| row["turn_start_offset"].as_u64())
-                .map_or(source.offset, |start| start.min(source.offset));
-            if replay.through != through
-                || !o_pending::no_clear_completion(ticket.channel_id, source, start, through)?
-            {
-                return Ok(None);
-            }
-            history.finish_native_clear(intent)?;
-        }
-        _ => return Err("native clear completion evidence ambiguous".into()),
+        Some(_) => history.finish_native_clear(intent)?,
+        None if replay.no_closer => history.finish_native_clear(intent)?,
+        None => return Ok(None),
     }
     Ok(history
         .try_native_settlement(&intent.namespace, ticket)?

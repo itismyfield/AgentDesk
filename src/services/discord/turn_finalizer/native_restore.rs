@@ -256,7 +256,7 @@ impl RestoredInput {
             let intent =
                 serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
             let done = super::super::terminal_handler::native_supply::native_completion::settle_controlled_outcome(
-                shared, &current, &intent, self.key, None,
+                shared, &current, &intent, self.key, self.row.as_ref().filter(|row| self.owns_row(row)),
             ).await?;
             return Ok(done.is_some());
         }
@@ -733,24 +733,20 @@ fn pending_clear(
 }
 
 pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {
-    if pending_clear(&record.settlement) {
-        let intent: crate::services::tui_input::human_frame::history::v2::native::control::Intent =
-            serde_json::from_value(record.settlement.extra["control_intent"].clone())
-                .map_err(|error| error.to_string())?;
-        if !intent.validates_clear(&record.namespace, &record.settlement.ticket)
-            || record.settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
-        {
-            return Err("native boot clear intent mismatch".into());
-        }
-    }
     let Some(outcome) = record.settlement.outcome.as_ref() else {
+        record.settlement.clear_intent(&record.namespace)?;
         record.settlement.barrier(&record.namespace)?;
         return Ok(());
     };
     if let Some(value) = outcome.extra.get("control_proof") {
         let intent: crate::services::tui_input::human_frame::history::v2::native::control::Intent =
             serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-        if !intent.validates(&record.namespace, &record.settlement.ticket, outcome)
+        if outcome.extra.contains_key("native_proof")
+            || !intent.validates(&record.namespace, &record.settlement.ticket, outcome)
+            || record
+                .settlement
+                .clear_intent(&record.namespace)?
+                .is_some_and(|saved| saved != intent)
             || record.settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
             || intent.row.as_ref().is_some_and(|row| !intent.owns_row(row))
         {
@@ -796,7 +792,7 @@ pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {
     }
     record
         .settlement
-        .admits_native(&record.namespace, outcome)?;
+        .admits_native_outcome(&record.namespace, outcome)?;
     match outcome.disposition {
         Disposition::Executed | Disposition::Cancelled => {
             let member = evidence

@@ -296,6 +296,16 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
     assert!(!pending.cleanup_complete);
     if let Some(posted) = posted.as_ref() {
         use std::io::Write;
+        assert!(
+            f.history
+                .native_classification_for_channel(channel)
+                .unwrap()
+                .registrations
+                .iter()
+                .any(|registration| registration.namespace == NS
+                    && registration.ticket == f.ticket
+                    && registration.receipts.is_empty())
+        );
         let mut transcript = std::fs::OpenOptions::new()
             .append(true)
             .open(&posted.source.path)
@@ -379,9 +389,11 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
 
     if let Some(posted) = posted.as_ref() {
         let saved = f.history.try_native_settlement(NS, &f.ticket).unwrap();
-        assert!(saved.outcome.is_none());
-        assert!(saved.extra["control_intent"]["clear"].is_object());
         let bytes = std::fs::read(&posted.source.path).unwrap();
+        assert_eq!(
+            saved.extra["control_intent"]["clear"]["through"],
+            json!(bytes.len())
+        );
         let original = &bytes[..posted.row.last_offset as usize];
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
@@ -390,14 +402,6 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
             .unwrap();
         file.write_all(b",\"subtype\":\"metadata\"}\n").unwrap();
         file.write_all(original).unwrap();
-        assert_eq!(
-            f.history.receipt(
-                NS,
-                &f.ticket.key,
-                (&posted.source.path, 0, "user", Some("input"), "input")
-            ),
-            Some(true),
-        );
     }
 
     await_within(
@@ -424,6 +428,7 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
     assert_eq!(outcome.disposition, Disposition::Executed);
     if let Some(posted) = posted.as_ref() {
         assert_eq!(outcome.range.unwrap()[1], posted.row.last_offset);
+        assert_eq!(outcome.extra["native_proof"]["membership_row"], "input");
         assert_eq!(posted.port.messages.lock().unwrap().len(), 1);
     } else {
         assert_eq!(Some(outcome), pending.outcome);
@@ -478,33 +483,313 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
 
 #[tokio::test]
 async fn posted_body_without_a_closer_at_clear_cannot_authorize_cancellation() {
-    use crate::services::discord::outbound::{
-        completed_turn_ledger::o_pending, o_delivery_evidence::tests::Fixture as Posted,
+    use crate::services::discord::{admin_host_guard::tests::Recorder, commands};
+    use crate::services::tui_o::{
+        store::ledger::PieceOutcome,
+        writer::{deliver::Step, pieces::Derived},
     };
-    use crate::services::tui_input::human_frame::history::v2::Source;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::io::Write;
 
-    let runtime = TestRuntimeRootGuard::new();
-    let channel = 1_430_000_000_000_018_694;
-    let posted = Posted::typed_with_prefix(channel, &["body before the closer"], 0).await;
-    assert_eq!(posted.port.messages.lock().unwrap().len(), 1);
-    let bytes = std::fs::read(&posted.source.path).unwrap();
-    let through = bytes[..bytes.len() - 1]
+    let fixture = CompletionFixture::new().await;
+    let f = fixture.input(1_430_000_000_000_018_694);
+    let path = &f.ticket.source.as_ref().unwrap().transcript;
+    let records = [
+        json!({"type":"user","uuid":"own","sessionId":"native","message":{"content":"한국어 원본 입력"}}),
+        json!({"type":"assistant","uuid":"partial","sessionId":"native","apiBlockIndex":0,
+            "message":{"id":"partial","role":"assistant","content":[{"type":"text","text":"partly streamed answer"}]}}),
+    ];
+    std::fs::write(
+        path,
+        records
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let mut output = SupplyCapture::new(&f, &fixture.root, true);
+    let (derived, piece) = output
+        .owed
         .iter()
-        .rposition(|byte| *byte == b'\n')
-        .unwrap() as u64
-        + 1;
-    let source = Source {
-        provider: "claude".into(),
-        target: serde_json::Value::Null,
-        session_id: posted.source.session_id.clone(),
-        transcript: posted.source.path.clone(),
-        file: [posted.source.dev, posted.source.ino],
-        offset: 0,
-        binding_watermark: None,
+        .find_map(|derived| match derived {
+            Derived::Piece(piece) if piece.payload.contains("partly streamed answer") => {
+                Some((derived.clone(), piece.clone()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(output.writer.deliver(&derived).await, Step::Done);
+    assert!(matches!(
+        output
+            .writer
+            .store()
+            .ledger()
+            .latest_piece(&piece.unit_key, piece.index)
+            .unwrap()
+            .1
+            .outcome,
+        Some(PieceOutcome::Posted(_))
+    ));
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(br#"{"type":"system","subtype":"turn_duration""#)
+        .unwrap();
+    let row = b2b_row(&f);
+    let shared = fixture.shared(1);
+    let (key, actor) = b2b_active(&f, &shared).await;
+    supply_register(&f, &shared, key, Some(actor)).await;
+    let posted = f.history.try_native_settlement(NS, &f.ticket).unwrap();
+    assert!(posted.outcome.is_none() && !posted.extra.contains_key("control_intent"));
+    let api = Recorder::start().await;
+    let rest = crate::services::discord::shared_state::test_rest::install(api.http.clone());
+    await_within(
+        commands::clear_channel_session_state(
+            &api.http,
+            &shared,
+            &ProviderKind::Claude,
+            key.channel_id,
+            "!clear",
+        ),
+        WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    await_within(
+        async {
+            while !cleanup_complete(&f) {
+                tokio::task::yield_now().await;
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+    let saved = f.history.try_native_settlement(NS, &f.ticket).unwrap();
+    let outcome = saved.outcome.unwrap();
+    assert_eq!(outcome.disposition, Disposition::Cancelled);
+    assert!(outcome.extra.contains_key("control_proof"));
+    assert!(on_disk(row.channel_id).is_none());
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT terminal_outcome FROM turns WHERE turn_id = $1")
+            .bind(turn(&row))
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap(),
+        "cancelled"
+    );
+    drop(rest);
+    fixture.close().await;
+}
+
+#[test]
+fn clear_refuses_a_missing_or_unbounded_native_source() {
+    let runtime = TestRuntimeRootGuard::new();
+    let root = runtime.path().join("runtime");
+    let f = Fixture::at(
+        root.join("bad-clear-source.json"),
+        1_430_000_000_000_018_695,
+        true,
+    );
+    let row = b2b_row(&f);
+    f.history.note_native_any_key(NS, &f.ticket).unwrap();
+    let path = &f.ticket.source.as_ref().unwrap().transcript;
+    let held = path.with_extension("held");
+    let admit = || f.history.try_native_clear(NS, &f.ticket, Some(json!(&row)));
+    let no_intent = || {
+        let saved = f.history.try_native_settlement(NS, &f.ticket).unwrap();
+        assert!(saved.outcome.is_none() && !saved.extra.contains_key("control_intent"));
     };
-    assert!(!o_pending::no_clear_completion(channel, &source, 0, through).unwrap());
-    drop(posted);
-    drop(runtime);
+    std::fs::rename(path, &held).unwrap();
+    assert!(admit().is_err());
+    no_intent();
+    std::fs::rename(held, path).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    assert!(admit().is_err());
+    no_intent();
+}
+
+#[tokio::test]
+async fn boot_offer_refuses_a_native_closer_past_retained_clear_pg() {
+    use crate::services::discord::turn_finalizer::{
+        native_prepare::validate_saved_record, terminal_handler::native_supply,
+    };
+    use crate::services::tui_o::{shadow::SourceRange, writer::input_notices::NoticeOrigin};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let fixture = CompletionFixture::new().await;
+    let channel = 1_430_000_000_000_018_696;
+    let f = fixture.input(channel);
+    let row = b2b_row(&f);
+    let path = &f.ticket.source.as_ref().unwrap().transcript;
+    let prefix = format!(
+        "{}\n",
+        json!({"type":"user","uuid":"own","sessionId":"native","message":{"content":"한국어 원본 입력"}})
+    );
+    std::fs::write(path, &prefix).unwrap();
+    f.history.note_native_any_key(NS, &f.ticket).unwrap();
+    let intent = f
+        .history
+        .try_native_clear(NS, &f.ticket, Some(json!(&row)))
+        .unwrap();
+    let through = intent.clear.unwrap().through;
+    assert_eq!(through, prefix.len() as u64);
+    std::fs::write(path, b"").unwrap();
+    let booted = fixture.shared(2);
+    fixture.restore(&booted).await;
+    assert!(
+        !booted
+            .turn_finalizer
+            .native_boot_ready(ChannelId::new(channel))
+            .await
+    );
+    let mut batch = b2b_batch(&f);
+    batch.generation = 2;
+    batch.binding_seq = 1;
+    let evidence = &batch.evidence[0];
+    assert_eq!(evidence.range.0, through);
+    assert!(evidence.range.1 > through);
+    let forged = Outcome {
+        disposition: Disposition::Executed,
+        range: Some([evidence.range.0, evidence.range.1]),
+        extra: serde_json::Map::from_iter([("native_proof".into(), json!(evidence))]),
+    };
+    let origin = NoticeOrigin {
+        record: SourceRange {
+            source: batch.binding.source.clone(),
+            start: 0,
+            end: batch.through,
+        },
+        logical_session: "fixture-pane".into(),
+        binding_seq: 1,
+        execution_nonce: "incarnation-1".into(),
+    };
+    let capture = SupplyCapture::new(&f, &fixture.root.join("late-boot-store"), true);
+    let port = native_supply::port(channel, booted.clone(), capture.bindings);
+    let records = || native_supply::BOOT_RECORDS.with(std::cell::Cell::get);
+    let before = records();
+    let refusal = "native result exceeds retained clear execution boundary";
+    assert_eq!(
+        await_within(port.inner.offer(batch.clone(), batch, 0, origin), WAIT_CAP).await,
+        Err(refusal.into())
+    );
+    assert_eq!(records(), before + 1);
+    let mut saved = f.history.native_boot_record(NS, &f.ticket).unwrap();
+    assert!(saved.settlement.outcome.is_none() && !saved.settlement.cleanup_complete);
+    saved.settlement.outcome = Some(forged);
+    assert_eq!(validate_saved_record(&saved), Err(refusal.into()));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn nonclear_executed_boot_acks_with_or_without_a_runtime_row_pg() {
+    use crate::services::discord::{admin_host_guard::tests::Recorder, turn_view_reconciler as tv};
+    use poise::serenity_prelude::MessageId;
+
+    for (channel, witnessed) in [
+        (1_430_000_000_000_018_697, true),
+        (1_430_000_000_000_018_698, false),
+    ] {
+        let fixture = CompletionFixture::new().await;
+        let f = fixture.input(channel);
+        let row = witnessed.then(|| b2b_row(&f));
+        let before = durable(&f, &proof(&f, None, Disposition::Executed));
+        f.history
+            .try_native_control(NS, &f.ticket, Disposition::Cancelled, None)
+            .unwrap();
+        let intent = f
+            .history
+            .try_native_settlement(NS, &f.ticket)
+            .unwrap()
+            .extra["control_intent"]
+            .clone();
+        assert!(intent.is_object() && intent["row"].is_null() && intent["clear"].is_null());
+        let api = Recorder::start().await;
+        let rest = crate::services::discord::shared_state::test_rest::install(api.http.clone());
+        let id = ChannelId::new(channel);
+        if let Some(row) = row.as_ref() {
+            assert!(
+                tv::note_intake_turn_started_current(
+                    &fixture.shared(1),
+                    &api.http,
+                    id,
+                    MessageId::new(row.user_msg_id),
+                    "native_before_boot"
+                )
+                .await
+            );
+        }
+        let booted = fixture.shared(2);
+        fixture.restore(&booted).await;
+        assert!(booted.turn_finalizer.native_boot_ready(id).await);
+        let after = f.history.try_native_settlement(NS, &f.ticket).unwrap();
+        assert!(after.cleanup_complete);
+        assert_eq!(after.outcome, before.outcome);
+        assert!(on_disk(channel).is_none());
+        if let Some(row) = row.as_ref() {
+            let target =
+                tv::TurnViewTarget::intake_user_message(id, MessageId::new(row.user_msg_id));
+            assert_eq!(
+                booted
+                    .turn_view_reconciler
+                    .ops()
+                    .into_iter()
+                    .filter(|op| op.target == target)
+                    .map(|op| (op.emoji, op.add))
+                    .collect::<Vec<_>>(),
+                [('⏳', false), ('✅', true)]
+            );
+        }
+        drop(rest);
+        fixture.close().await;
+    }
+}
+
+#[tokio::test]
+async fn nonclear_executed_live_without_row_acks_cleanup_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let fixture = CompletionFixture::new().await;
+    let f = fixture.input(1_430_000_000_000_018_699);
+    let shared = fixture.shared(1);
+    let (key, actor) = b2b_active(&f, &shared).await;
+    supply_register(&f, &shared, key, Some(actor.clone())).await;
+    let before = durable(&f, &proof(&f, None, Disposition::Executed));
+    f.history
+        .try_native_control(NS, &f.ticket, Disposition::Cancelled, None)
+        .unwrap();
+    assert!(on_disk(key.channel_id.get()).is_none());
+    await_within(
+        async {
+            while !shared
+                .turn_finalizer
+                .native_settled(key, &actor)
+                .await
+                .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+    let after = f.history.try_native_settlement(NS, &f.ticket).unwrap();
+    assert!(after.cleanup_complete);
+    assert_eq!(after.outcome, before.outcome);
+    assert!(
+        shared
+            .mailbox(key.channel_id)
+            .cancel_token()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    fixture.close().await;
 }
 
 #[tokio::test]

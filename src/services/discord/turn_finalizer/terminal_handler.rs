@@ -525,26 +525,10 @@ impl NativePrepared {
         if settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true)) {
             return Err("native original has no key receipt".into());
         }
-        if let Some(value) = settlement.extra.get("control_intent")
-            && value["clear"].is_object()
-        {
-            use crate::services::tui_input::human_frame::history::v2::native::{
-                Disposition, control::Intent,
-            };
-            let intent: Intent =
-                serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+        if let Some(intent) = settlement.clear_intent(&self.namespace)? {
             let evidence =
                 native_supply::source_evidence(observed, current, index, current_target)?;
-            if !intent.validates_clear(&self.namespace, &ticket)
-                || evidence.namespace != self.namespace
-                || evidence.ticket != ticket
-                || evidence.disposition != Disposition::Executed
-                || !intent
-                    .clear
-                    .as_ref()
-                    .and_then(|clear| clear.through)
-                    .is_some_and(|through| evidence.range.1 <= through)
-            {
+            if evidence.namespace != self.namespace || evidence.ticket != ticket {
                 return Err("native offer does not prove the retained clear execution".into());
             }
             let actor = self.actor.as_ref().ok_or("native clear actor missing")?;

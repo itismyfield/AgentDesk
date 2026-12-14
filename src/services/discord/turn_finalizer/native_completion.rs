@@ -122,10 +122,13 @@ pub(in crate::services::discord::turn_finalizer) async fn settle_controlled_outc
         .map(serde_json::from_value)
         .transpose()
         .map_err(|error| error.to_string())?;
-    let row = captured
-        .as_ref()
-        .or(witnessed)
-        .ok_or("native control completion custody missing")?;
+    let Some(row) = captured.as_ref().or(witnessed) else {
+        return if intent.clear.is_none() {
+            Ok(Some(false))
+        } else {
+            Err("native control completion custody missing".into())
+        };
+    };
     if row.user_msg_id != key.user_msg_id
         || row.channel_id != ticket.channel_id
         || !super::super::NativeCleanup::matches_row(row, key, source)

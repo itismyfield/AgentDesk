@@ -608,7 +608,7 @@ impl Registry {
                 }
                 let native = outcome.extra.contains_key("native_proof");
                 if native {
-                    current.admits_native(namespace, outcome)?;
+                    current.admits_native_outcome(namespace, outcome)?;
                 }
                 let barred = native && current.extra.contains_key("foreign_prompt_barrier");
                 if current.outcome.as_ref() == Some(outcome) {
