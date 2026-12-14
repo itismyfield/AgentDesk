@@ -317,7 +317,7 @@ impl Registry {
     }
     /// The process's one handle for `path`: callers share its parse cache, unconfirmed publication
     /// and in-process lock instead of reparsing and re-encoding the whole file on every call.
-    fn shared(path: PathBuf) -> Self {
+    pub fn shared(path: PathBuf) -> Self {
         static SHARED: std::sync::LazyLock<Mutex<std::collections::HashMap<PathBuf, Registry>>> =
             std::sync::LazyLock::new(Default::default);
         static GAUGE: Gauge<{ cache::REGISTRY }> = Gauge::new();
