@@ -115,7 +115,7 @@ AgentDesk가 이 노드의 `legacy_dedicated` endpoint가 선언한 `<herdr_home
 
 **launchd job 점검.** macOS의 `agentdesk doctor`는 `~/Library/LaunchAgents/com.agentdesk.herdr.plist`의 `Label`과 `EnvironmentVariables`의 `HERDR_CONFIG_PATH`·`XDG_CONFIG_HOME`이 `<herdr_home>/config.toml`·`<herdr_home>/xdg`를 가리키는지 읽기만 하고 불일치·누락·읽기 실패·여러 전용 home의 대응 불명을 보고한다. 이 결과는 다음 시작 정의일 뿐이며 실행 중 서버의 판정은 E7이 한다. doctor는 job을 설치·수정·load·재시작하지 않는다.
 
-근거: `src/services/session_host/herdr/managed_config.rs`, `managed_config/path.rs`, `managed_config/maintenance.rs`, `src/cli/doctor/orchestrator/managed_herdr_config.rs`, `src/server/routes/health_api/runtime_profile/managed_herdr.rs`.
+위 전용 관리 경로는 #8705에서 은퇴했다. 과거 근거: [관리 설정](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config.rs), [home 경계](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/path.rs), [정비](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/maintenance.rs), [doctor](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/cli/doctor/orchestrator/managed_herdr_config.rs), [health](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/server/routes/health_api/runtime_profile/managed_herdr.rs).
 
 [O-U-1] 실제 서비스 관리자, 실행 파일 고정 경로, socket·디렉터리 소유권과 권한은 배포 환경에서 확인해야 한다. 코드는 launchd job을 설치·강제하지 않는다. E7에는 config mode 0444 검사가 없고, writer는 canonical인 기존 파일의 mode를 바꾸지 않는다.
 

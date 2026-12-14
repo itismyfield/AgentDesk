@@ -121,7 +121,6 @@ fn native_probe(root: &std::path::Path) {
         None,
         None,
         None,
-        None,
         false,
     )
     .unwrap();

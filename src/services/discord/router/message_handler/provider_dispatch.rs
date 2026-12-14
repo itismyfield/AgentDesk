@@ -477,7 +477,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 system_prompt: turn.system_prompt,
                 allowed_tools: Some(turn.allowed_tools),
                 cancel_token: Some(turn.cancel),
-                remote_profile: None,
                 tmux_session_name: turn.tmux_session_name,
                 teardown: turn.teardown,
                 report_channel_id: Some(turn.channel_id),

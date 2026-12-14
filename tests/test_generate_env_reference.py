@@ -363,7 +363,7 @@ class RepositoryTests(SourceTreeFixture):
         reference = gen.render(variables)
         project = [name for name in variables if name.startswith(gen.PROJECT_PREFIXES)]
         self.assertIsNone(re.search(r"\.rs:\d", reference))
-        self.assertGreaterEqual(len(project), 79)
+        self.assertGreaterEqual(len(project), 78)
         for removed in ("AGENTDESK_POLICY_HARDENING", "AGENTDESK_POLICY_TRUST_ENFORCE",
                         "AGENTDESK_POLICY_TRUST_OVERRIDE", "AGENTDESK_PYTHON3_PATH"):
             self.assertNotIn(removed, variables)
