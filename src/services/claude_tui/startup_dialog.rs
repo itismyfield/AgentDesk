@@ -121,6 +121,28 @@ fn plan_startup_dialog_response_with_home(
     }
 }
 
+fn confirmation_at_bottom(capture: &str) -> Option<&str> {
+    let (body, footer) = rsplit_once_ascii_icase(capture, DIALOG_FOOTER_MARKER)?;
+    footer
+        .lines()
+        .skip(1)
+        .all(|row| row.trim().is_empty())
+        .then_some(body)
+}
+
+#[cfg(unix)]
+pub(crate) fn startup_dialog_at_bottom(capture: &str) -> bool {
+    use crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES;
+
+    let capture = capture.trim_end();
+    let start = capture
+        .rmatch_indices('\n')
+        .nth(CLAUDE_TUI_READINESS_SCAN_LINES - 1)
+        .map_or(0, |(index, _)| index + 1);
+    let tail = &capture[start..];
+    confirmation_at_bottom(tail).is_some() && detect_claude_startup_dialog(tail).is_some()
+}
+
 #[derive(PartialEq, Eq)]
 pub(super) struct TrustMenu<'a> {
     choices: [&'a str; 2],
@@ -130,10 +152,7 @@ pub(super) struct TrustMenu<'a> {
 
 impl<'a> TrustMenu<'a> {
     pub(super) fn read(capture: &'a str) -> Option<Self> {
-        let (body, footer) = rsplit_once_ascii_icase(capture, DIALOG_FOOTER_MARKER)?;
-        if footer.lines().skip(1).any(|line| !line.trim().is_empty()) {
-            return None;
-        }
+        let body = confirmation_at_bottom(capture)?;
         let mut rows = body.trim_end().lines().rev().map(str::trim);
         let (second, first) = (rows.next()?, rows.next()?);
         if rows.next() != Some("") {
