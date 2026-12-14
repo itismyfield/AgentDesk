@@ -75,6 +75,44 @@ async fn a_channel_whose_binding_log_names_no_switched_source_halts_before_captu
     }
 }
 
+#[test]
+fn the_initial_checkpoint_waits_for_resume_and_is_seeded_only_by_follow() {
+    use crate::services::tui_o::store::spool::source_key;
+    use crate::services::tui_o::writer::{pieces::UnitDeriver, rotation::Sources};
+    use std::collections::VecDeque;
+
+    for missing in [true, false] {
+        let (harness, ids, bindings) = recovery_tests::fixture(2);
+        let (old, new) = (&ids[0], &ids[1]);
+        bindings.commit(rotate(2, old, new, BindingCause::Clear));
+        bindings.events.lock().unwrap()[1].execution_nonce = "replacement".into();
+        let before = harness.channel().rotation().unwrap();
+        if missing {
+            std::fs::remove_file(&old.path).unwrap();
+        }
+        for _ in 0..2 {
+            let mut writer = harness.writer();
+            let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
+            let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+            let resumed = sources.resume(&mut writer, &mut deriver, &mut VecDeque::new());
+            assert_eq!(writer.store().binding_checkpoint().unwrap(), None);
+            assert_eq!(writer.store().rotation().unwrap(), before);
+            if missing {
+                assert!(matches!(resumed, Err(WriterAlarm::HaltedMissingSource { source, .. }) if source == *old));
+            } else {
+                resumed.unwrap();
+                assert!(sources.replayed.order_links_checked > 0);
+                sources.follow(&mut writer).unwrap();
+                assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(2));
+                let committed = writer.store().rotation().unwrap();
+                let hop = &committed.successors[&source_key(old)];
+                assert_eq!((&hop.source, hop.seq, hop.replaced_by), (new, Some(2), Some(2)));
+                break;
+            }
+        }
+    }
+}
+
 #[path = "fork_mask_tests.rs"]
 mod fork_mask_tests;
 #[path = "recovery_tests.rs"]

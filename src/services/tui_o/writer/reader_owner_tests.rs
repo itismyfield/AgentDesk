@@ -190,17 +190,31 @@ async fn claude_replaced_aged_sources_retire_without_retention_alarm() {
     }
 }
 
-/// A log that cannot be watched, as a failed subscription leaves it.
-struct Unwatched(Arc<FakeBindings>);
-
-impl BindingEvents for Unwatched {
-    fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-        self.0.binding_events_since(channel, after)
+#[test]
+fn replacement_health_reuses_the_committed_checkpoint_without_history_reads() {
+    struct CurrentOnly(Arc<FakeBindings>);
+    impl BindingEvents for CurrentOnly {
+        fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
+            self.0.binding_events_since(channel, after)
+        }
+        fn binding_history(&self, _: u64) -> Result<Vec<BindingEvent>, String> {
+            panic!("steady health must use the committed replacement evidence");
+        }
+        fn subscribe(&self, channel: u64) -> tokio::sync::watch::Receiver<u64> {
+            self.0.subscribe(channel)
+        }
     }
 
-    fn subscribe(&self, _channel: u64) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(u64::MAX).1
-    }
+    let (harness, ids, bindings) = fixture(MAX_READERS + 2);
+    executions(&harness, &bindings, &ids, |seq| ("tmux", format!("execution-{seq}")));
+    let (mut sources, (mut writer, _, counts), _) =
+        restarted(&harness, Arc::new(CurrentOnly(bindings.clone())));
+    assert_eq!(counts.lock().unwrap().last(), Some(&1));
+
+    let last = ids.last().unwrap();
+    bindings.commit(hop(LAST_HOP + 1, last, last));
+    sources.tend(&mut writer).unwrap();
+    assert_eq!(counts.lock().unwrap().last(), Some(&ids.len()));
 }
 
 /// A verified Codex pane where execution `n` bound only its own rollout, each under its own nonce,

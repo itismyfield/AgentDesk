@@ -151,6 +151,8 @@ pub struct Successor {
     /// bind when a confirmed clear end shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<u64>,
 }
 
 impl From<SourceId> for Successor {
@@ -162,6 +164,7 @@ impl From<SourceId> for Successor {
             tmux_session: None,
             drain_to: None,
             proof: None,
+            replaced_by: None,
         }
     }
 }
@@ -333,9 +336,8 @@ impl ChannelStore {
             let previous = Checkpoint::read(&store.dir, store.init.channel)?;
             if let Some(previous) = previous {
                 if seq < previous.seq
-                    || previous.atomic
-                        && seq == previous.seq
-                        && (current != *next || cursor.is_some())
+                    || seq == previous.seq
+                        && (cursor.is_some() || refined.is_some() || previous.atomic && current != *next)
                 {
                     return Err(StoreError::Rejected(
                         "binding checkpoint is no longer current".into(),

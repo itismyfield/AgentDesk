@@ -122,16 +122,9 @@ pub struct Sources<B> {
     dirty: bool,
     raised: Vec<WriterAlarm>,
     readers_alarmed: bool,
-    /// Per old source key and hop seq, judged at a log tail: whether a later execution replaced
-    /// the source's execution in its pane.
-    replaced: Option<(u64, reader_count::Judged)>,
     pending_alarmed: Option<u64>,
     /// Set while the binding log cannot be read, so the outage alarms once.
     log_alarmed: bool,
-    /// Hop seq and pane of successor records written without them, as the binding log names them.
-    legacy_hops: HashMap<String, (u64, String)>,
-    /// The history needed to identify legacy hops has not been read successfully yet.
-    legacy_hops_unread: bool,
     names: Names,
     pub(super) refreshed: Vec<(SourceId, SourceId)>,
     /// Clear ends published for this channel, and whether they must be matched again.
@@ -290,11 +283,8 @@ impl<B: BindingEvents> Sources<B> {
             dirty: false,
             raised: Vec::new(),
             readers_alarmed: false,
-            replaced: None,
             pending_alarmed: None,
             log_alarmed: false,
-            legacy_hops: HashMap::new(),
-            legacy_hops_unread: false,
             names: Names::new(provider),
             refreshed: Vec::new(),
             clear_notice: crate::services::tui_o::store::clear_end::subscribe(channel),
@@ -334,11 +324,32 @@ impl<B: BindingEvents> Sources<B> {
             .any(|reader| reader.source == *source && reader.parked)
     }
 
-    /// Selects the cleanup engine explicitly; existing actor callers keep the legacy path.
     #[must_use]
     pub fn with_readers(mut self, config: ReaderConfig) -> Self {
         self.reader_config = Some(config);
         self
+    }
+
+    fn seed_rotation(
+        &self,
+        store: &ChannelStore,
+        events: &[BindingEvent],
+        checkpoint: u64,
+        into_hop: impl Fn(&SourceId, &mut Successor),
+    ) -> Result<Rotation, WriterAlarm> {
+        super::historical_hops::validate(events, checkpoint, self.channel)?;
+        let mut rotation = self.rotation.clone();
+        let attached = |source| self.resume_selected(source) && store.cursor(source).is_some();
+        for (key, (old, mut next)) in super::historical_hops::fold(events, checkpoint) {
+            let stitch = rotation.successors.get(&key).is_none_or(|stored| {
+                stored.seq.is_none() && stored.proof.is_none() && stored.source == next.source
+            });
+            if stitch && attached(old) && attached(&next.source) {
+                into_hop(old, &mut next);
+                rotation.successors.insert(key, next);
+            }
+        }
+        Ok(rotation)
     }
 
     fn seed_hops<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
@@ -347,53 +358,20 @@ impl<B: BindingEvents> Sources<B> {
         events: &[BindingEvent],
         checkpoint: u64,
     ) -> Result<(), WriterAlarm> {
-        super::historical_hops::validate(events, checkpoint, self.channel)?;
-        let suspension = self.suspension.clone();
-        super::historical_hops::restore(&mut self.rotation, events, checkpoint, |source| {
-            !suspension.contains(source) && writer.store().cursor(source).is_some()
-        });
+        let mut rotation = self.seed_rotation(writer.store(), events, checkpoint, |old, next| {
+            next.drain_to = std::fs::metadata(&old.path).ok().map(|metadata| metadata.len());
+        })?;
+        if !rotation.successors.is_empty() {
+            let history = self.replacement_history(writer.store());
+            reader_count::project_replacements(&mut rotation, history.as_deref(), checkpoint);
+        }
         writer
             .store()
-            .commit_binding(&self.rotation, checkpoint, None, None)
+            .commit_binding(&rotation, checkpoint, None, None)
             .map_err(halted("binding checkpoint"))?;
+        self.rotation = rotation;
         self.checkpoint = Some(checkpoint);
-        Ok(())
-    }
-
-    /// Takes each unproven record's missing pane and seq from the last applied hop of its old
-    /// source; a record that hop does not match stays unproven.
-    fn restore_legacy_hops<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
-        &mut self,
-        writer: &mut ChannelWriter<P, L, A>,
-    ) -> Result<(), WriterAlarm> {
-        let legacy = |next: &Successor| next.seq.is_none() && next.proof.is_none();
-        let Some(checkpoint) = self.checkpoint else {
-            self.legacy_hops_unread = false;
-            return Ok(());
-        };
-        if !self.rotation.successors.values().any(legacy) {
-            self.legacy_hops_unread = false;
-            return Ok(());
-        }
-        self.legacy_hops_unread = true;
-        let Some((_, events)) = self.read_log(writer, 0)? else {
-            return Ok(());
-        };
-        let mut restored = HashMap::new();
-        let applied = &events[..events.partition_point(|e| e.seq <= checkpoint)];
-        for (key, next) in self.rotation.successors.iter().filter(|(_, n)| legacy(n)) {
-            let last = applied.iter().rev().find_map(|e| {
-                hop(e, applied)
-                    .filter(|(old, _)| source_key(old) == *key)
-                    .map(|h| (e, h))
-            });
-            if let Some((event, _)) = last.filter(|(_, (_, new))| **new == next.source) {
-                let pane = (event.seq, event.tmux_session.clone());
-                restored.insert(key.clone(), pane);
-            }
-        }
-        self.legacy_hops = restored;
-        self.legacy_hops_unread = false;
+        self.dirty = false;
         Ok(())
     }
 
@@ -413,16 +391,14 @@ impl<B: BindingEvents> Sources<B> {
         if *self.notice.borrow() <= checkpoint {
             return self.settle_ends(writer);
         }
-        if self.legacy_hops_unread {
-            self.restore_legacy_hops(writer)?;
-            if self.legacy_hops_unread {
-                return Ok(());
-            }
-        }
         let Some((events, _)) = self.read_log(writer, checkpoint)? else {
             return Ok(());
         };
         self.flush(writer)?;
+        let can_replace = !self.rotation.successors.is_empty() || events.iter()
+            .any(|event| matches!(event.record, BindingRecord::Bound { old: Some(_), .. }));
+        let history = can_replace.then(|| self.replacement_history(writer.store())).flatten();
+        let history = history.as_deref();
         let mut expected = checkpoint + 1;
         for event in &events {
             if event.seq != expected {
@@ -433,26 +409,14 @@ impl<B: BindingEvents> Sources<B> {
                 return Err(halt("a binding event names another channel"));
             }
             match &event.record {
-                BindingRecord::Bound {
-                    old,
-                    cause,
-                    parent_hint,
-                    ..
-                } => {
+                BindingRecord::Bound { .. } => {
                     match current::bound_target(&events, event, &events) {
                         current::BoundTarget::Source(source) => {
                             self.refresh_binding(writer, event)?;
-                            self.bind(
-                                writer,
-                                event,
-                                old.as_ref(),
-                                source.clone(),
-                                *cause,
-                                parent_hint.as_ref(),
-                            )?;
+                            self.bind(writer, event, source.clone(), history)?;
                         }
                         current::BoundTarget::Skipped => {
-                            self.commit_event(writer, event, None, None)?
+                            self.commit_event(writer, event, None, None, history)?
                         }
                         current::BoundTarget::Waiting => {
                             self.wait_resolution(writer, event);
@@ -461,7 +425,7 @@ impl<B: BindingEvents> Sources<B> {
                     }
                     self.clear_due = true;
                 }
-                _ => self.commit_event(writer, event, None, None)?,
+                _ => self.commit_event(writer, event, None, None, history)?,
             }
             expected += 1;
         }
@@ -544,11 +508,13 @@ impl<B: BindingEvents> Sources<B> {
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         event: &BindingEvent,
-        old: Option<&SourceId>,
         new: SourceId,
-        cause: BindingCause,
-        parent_hint: Option<&SourceId>,
+        history: Option<&[BindingEvent]>,
     ) -> Result<(), WriterAlarm> {
+        let BindingRecord::Bound { old, cause, parent_hint, .. } = &event.record else {
+            return Err(halt("a non-bind event cannot attach a source"));
+        };
+        let (old, cause, parent_hint) = (old.as_ref(), *cause, parent_hint.as_ref());
         for source in old.into_iter().chain(parent_hint).chain([&new]) {
             self.guard_selected_reference(writer.store(), source)?;
         }
@@ -655,6 +621,7 @@ impl<B: BindingEvents> Sources<B> {
                 tmux_session: Some(event.tmux_session.clone()),
                 drain_to: reader.as_ref().and_then(|reader| reader.backlog_end()),
                 proof: None,
+                replaced_by: None,
             };
             if let Some(reader) = reader {
                 (reader.rotated_at, reader.growth_alarmed) = (Some(Instant::now()), false);
@@ -675,7 +642,7 @@ impl<B: BindingEvents> Sources<B> {
                 let cursor = Cursor::initial(new.clone());
                 let capture =
                     owe::open_native(&mut self.native, self.channel, self.provider, &cursor)
-                        .map_err(|error| Reopen::Unread(error).halt_at(&new))?;
+                        .map_err(|error| Reopen::unread_at(error, &new, "bound source"))?;
                 (Some(cursor), Some(capture))
             }
             Some(cursor) if cursor.retired => {
@@ -691,7 +658,7 @@ impl<B: BindingEvents> Sources<B> {
             Some(_) => (None, None),
         };
         let reopened = changed.is_some() && !first;
-        self.commit_event(writer, event, changed, refined)?;
+        self.commit_event(writer, event, changed, refined, history)?;
         if was_refined {
             self.prefix_seen.remove(&key);
             self.refined.push(new.clone());
@@ -713,8 +680,10 @@ impl<B: BindingEvents> Sources<B> {
         event: &BindingEvent,
         cursor: Option<Cursor>,
         refined: Option<RefinedLink>,
+        history: Option<&[BindingEvent]>,
     ) -> Result<(), WriterAlarm> {
         let proved = self.prove(event);
+        reader_count::project_replacements(&mut self.rotation, history, event.seq);
         writer
             .store()
             .commit_binding(&self.rotation, event.seq, cursor, refined)
@@ -913,7 +882,7 @@ impl<B: BindingEvents> Sources<B> {
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
     ) -> Result<(), WriterAlarm> {
-        if std::mem::take(&mut self.dirty) {
+        if self.checkpoint.is_some() && std::mem::take(&mut self.dirty) {
             let written = writer.store().write_rotation(&self.rotation);
             written.map_err(halted("rotation"))?;
         }

@@ -11,9 +11,6 @@ use crate::services::tui_o::writer::RetainedReaderReason;
 use crate::services::tui_o::writer::actor::automatic_age::{self, ClaudeAge};
 use crate::services::tui_o::writer::actor::codex_retention::{Bind, last_bind, superseded};
 
-/// Per old source key and hop seq: whether a later execution replaced its writer.
-pub(super) type Judged = HashMap<(String, u64), bool>;
-
 impl<B: BindingEvents> Sources<B> {
     /// Apply the cached replacement judgment at every count, including below the alarm limit.
     pub(in crate::services::tui_o::writer) fn publish_reader_count<
@@ -25,7 +22,6 @@ impl<B: BindingEvents> Sources<B> {
         writer: &mut ChannelWriter<P, L, A>,
     ) {
         let raw = self.readers.iter().filter(|r| r.reading()).count();
-        self.judge_replaced(writer);
         let left_out: Vec<usize> = (0..self.readers.len())
             .filter(|&i| self.readers[i].reading() && self.replaced_and_read(&self.readers[i]))
             .collect();
@@ -51,53 +47,15 @@ impl<B: BindingEvents> Sources<B> {
         writer.reconcile_retained_readers(raw, &stalled);
     }
 
-    /// Judges every hop again once the log tail moved, a hop is new or the log cannot be watched;
-    /// an unreadable log replaces none and is read again at the next tend.
-    pub(super) fn judge_replaced<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
-        &mut self,
-        writer: &mut ChannelWriter<P, L, A>,
-    ) {
-        let (tail, watched) = (*self.notice.borrow(), self.notice.has_changed().is_ok());
-        let hops: Vec<_> = (self.rotation.successors.iter())
-            .filter_map(|(key, next)| Some((key.clone(), next.seq?, next.tmux_session.clone())))
-            .collect();
-        if hops.is_empty() {
-            self.replaced = Some((tail, HashMap::new()));
-            return;
-        }
-        let judged = self.replaced.as_ref().is_some_and(|(at, judged)| {
-            watched
-                && *at == tail
-                && (hops.iter()).all(|(key, seq, _)| judged.contains_key(&(key.clone(), *seq)))
-        });
-        if judged {
-            return;
-        }
-        let Some(events) = self.history(writer) else {
-            self.replaced = None;
-            return;
-        };
-        let judged = (hops.into_iter())
-            .map(|(key, seq, pane)| {
-                let replaced = pane.is_some_and(|pane| hop_replaced(&events, &key, seq, &pane));
-                ((key, seq), replaced)
-            })
-            .collect();
-        self.replaced = Some((tail, judged));
-    }
-
     /// The whole log by stored name, binds the delivery policy now holds included, since a later
     /// execution's policy holds every earlier one's; `None` unless every seq from 1 is this channel's.
-    fn history<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
-        &self,
-        writer: &mut ChannelWriter<P, L, A>,
-    ) -> Option<Vec<BindingEvent>> {
+    pub(super) fn replacement_history(&self, store: &ChannelStore) -> Option<Vec<BindingEvent>> {
         let mut events = self.bindings.binding_history(self.channel).ok()?;
         let mut whole = (events.iter().zip(1..)).all(|(e, seq)| e.seq == seq)
             && events.iter().all(|e| e.channel_id == self.channel);
         for event in &mut events {
             renumbered::map_sources(event, |source| {
-                let named = self.names.stored_name(writer.store(), source);
+                let named = self.names.stored_name(store, source);
                 whole &= named.is_some();
                 named.unwrap_or_else(|| source.clone())
             });
@@ -106,14 +64,8 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     pub(super) fn replaced_source(&self, reader: &Reader) -> bool {
-        let hop = self
-            .rotation
-            .successors
-            .get(&reader.key)
-            .and_then(|next| next.seq);
-        (self.replaced.as_ref()).is_some_and(|(_, judged)| {
-            hop.is_some_and(|seq| judged.get(&(reader.key.clone(), seq)) == Some(&true))
-        })
+        self.checkpoint.is_some_and(|seq| *self.notice.borrow() <= seq)
+            && self.rotation.successors.get(&reader.key).is_some_and(|next| next.replaced_by.is_some())
     }
 
     fn replaced_and_read(&self, reader: &Reader) -> bool {
@@ -214,18 +166,20 @@ fn retained_reason(
     reason
 }
 
-/// Every bind of `key` ran in `pane` before the hop, under a nonce the pane's latest known
-/// execution replaced; another pane's events cannot change that execution.
-fn hop_replaced(events: &[BindingEvent], key: &str, seq: u64, pane: &str) -> bool {
-    let Some(now) = events
-        .iter()
-        .rev()
-        .find(|e| e.tmux_session == pane && !e.execution_nonce.trim().is_empty())
-    else {
-        return false;
-    };
-    let last = last_bind(binds(events, key), seq, pane);
-    last.is_ok_and(|bind| superseded(&bind, &now.tmux_session, &now.execution_nonce) == Some(true))
+pub(super) fn project_replacements(rotation: &mut Rotation, history: Option<&[BindingEvent]>, checkpoint: u64) {
+    let applied = history.map(|events| &events[..events.partition_point(|event| event.seq <= checkpoint)])
+        .filter(|events| events.last().is_some_and(|event| event.seq == checkpoint));
+    for (key, next) in &mut rotation.successors {
+        next.replaced_by = applied.and_then(|events| replacement(events, key, next.seq?, next.tmux_session.as_deref()?));
+    }
+}
+
+fn replacement(events: &[BindingEvent], key: &str, seq: u64, pane: &str) -> Option<u64> {
+    let now = events.iter().rev()
+        .find(|event| event.tmux_session == pane && !event.execution_nonce.trim().is_empty())?;
+    let last = last_bind(binds(events, key), seq, pane).ok()?;
+    (superseded(&last, &now.tmux_session, &now.execution_nonce) == Some(true)
+        && now.seq > last.binder_seq).then_some(now.seq)
 }
 
 /// Binds of `key` in seq order; a Pending binds the source its one Resolved names, a Pending a

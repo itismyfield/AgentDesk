@@ -35,7 +35,6 @@ impl<B: BindingEvents> Sources<B> {
             && !self.log_alarmed
             && !self.clear_due
             && !self.codex_end_due
-            && !self.legacy_hops_unread
     }
 
     /// The actor checks quiescence before replacing readers; the shared selection stays monotone.
@@ -101,10 +100,7 @@ impl<B: BindingEvents> Sources<B> {
         };
         let mut proved = Vec::new();
         for (key, next) in &mut self.rotation.successors {
-            let made = match (next.seq, next.tmux_session.as_deref()) {
-                (Some(seq), Some(tmux)) => Some((seq, tmux)),
-                _ => (self.legacy_hops.get(key)).map(|(seq, tmux)| (*seq, tmux.as_str())),
-            };
+            let made = next.seq.zip(next.tmux_session.as_deref());
             let old = self.readers.iter().find(|r| source_key(&r.source) == *key);
             let left = old.is_some_and(|old| self.names.session(&old.source) != session);
             let ours =

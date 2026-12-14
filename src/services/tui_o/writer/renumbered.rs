@@ -108,31 +108,24 @@ pub(super) enum Reopen {
 }
 
 impl Reopen {
-    pub(super) fn halt(self) -> WriterAlarm {
+    pub(super) fn halt_at(self, source: &SourceId) -> WriterAlarm {
         match self {
             Self::Changed => halted("source bytes before the cursor changed"),
-            Self::Unread(error) => halted(format!("source reopen: {error}")),
+            Self::Unread(error) => Self::unread_at(error, source, "source reopen"),
         }
     }
 
-    /// Names a reopen that found `source`'s path gone as Missing, so its host can wait for it.
-    pub(super) fn halt_at(self, source: &SourceId) -> WriterAlarm {
-        match self {
-            Self::Unread(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && matches!(
-                        Fingerprint::path(source),
-                        Err((SourceAnomalyKind::Missing, _))
-                    ) =>
-            {
-                WriterAlarm::HaltedMissingSource {
-                    source: source.clone(),
-                    detail: format!("source reopen: {error}"),
-                }
-            }
-            failed => failed.halt(),
+    pub(super) fn unread_at(error: std::io::Error, source: &SourceId, stage: &str) -> WriterAlarm {
+        let detail = format!("{stage}: {error}");
+        if error.kind() == std::io::ErrorKind::NotFound
+            && matches!(Fingerprint::path(source), Err((SourceAnomalyKind::Missing, _)))
+        {
+            WriterAlarm::HaltedMissingSource { source: source.clone(), detail }
+        } else {
+            halted(detail)
         }
     }
+
 }
 
 pub(super) fn reopen(cursor: &Cursor) -> Result<SourceCapture, Reopen> {
