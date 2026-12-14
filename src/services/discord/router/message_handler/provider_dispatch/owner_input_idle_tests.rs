@@ -686,6 +686,7 @@ fn clear_completion_resumes_the_busy_owner_once() {
     busy_hold_case(
         Some(crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch),
         Some("clear"),
+        false,
     );
 }
 
@@ -706,12 +707,134 @@ fn short_intake_transition_waits_for_a_and_delivers_once() {
     busy_hold_case(
         Some(crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch),
         Some("short_intake"),
+        false,
+    );
+}
+
+#[test]
+fn busy_owner_with_no_recovery_row_does_not_wait_for_another_channel() {
+    busy_hold_case(None, None, true);
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_front_reobserves_only_proven_transients_within_one_call() {
+    use crate::services::discord::queue_io::input_owner::admission::Admission;
+    use crate::services::discord::queue_io::input_owner::drive::claim_turn;
+    use crate::services::discord::shared_state::test_rest::recording_mock;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    for (offset, (refusal, retry)) in [
+        ("NotSent(\"LockContended\")", true),
+        (
+            "NotSent(\"busy_target_identity_unavailable: source_authority_busy\")",
+            true,
+        ),
+        ("NotSent(\"TurnChanged\")", true),
+        ("WriteUncertain(\"TurnChanged\")", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let channel = 100_000_009_284_210 + offset as u64;
+        let id = ChannelId::new(channel);
+        let message = channel + 10;
+        let mailbox = shared.mailbox(id);
+        let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+            .unwrap()
+            .join(format!("fast-{channel}.json"));
+        mailbox
+            .v2_adopt(path, shared.token_hash.clone())
+            .await
+            .unwrap();
+        let original: PendingQueueItem = serde_json::from_value(serde_json::json!({
+            "channel_id": channel, "message_id": message, "author_id": 7, "queued_generation": 1,
+            "source_message_ids": [message], "text": "busy original", "queue_notice_claimed": false
+        }))
+        .unwrap();
+        assert!(matches!(
+            admit(&mailbox, &original, AdmissionTicket::new()).await,
+            Admission::Accepted(_)
+        ));
+        let front = mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().unwrap();
+                let front = owner.front().unwrap();
+                assert!(owner.grant_front(&front)?);
+                Ok(front)
+            })
+            .await
+            .unwrap();
+        let (log, _rest) = recording_mock(message + 10, channel).await;
+        let started = tokio::time::Instant::now();
+        let mut attempts = 0;
+        let (result, regrant) = owned_busy::retry_front(&mailbox, front.clone(), |front| {
+            attempts += 1;
+            let first = attempts == 1;
+            let queue = mailbox.clone();
+            async move {
+                assert_eq!(front.1.message_id, message);
+                if first {
+                    queue
+                        .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                        .await?;
+                    return Err(refusal.into());
+                }
+                let claim = claim_turn(&queue, message, &front).await?.unwrap();
+                queue
+                    .v2_request(move |slot| {
+                        slot.as_mut().unwrap().complete_claimed_locally(
+                            (claim.front(), claim.number()),
+                            claim.followers().len(),
+                        )
+                    })
+                    .await
+            }
+        })
+        .await;
+        assert_eq!(result.is_ok(), retry);
+        assert_eq!(regrant.is_some(), retry);
+        assert_eq!(attempts, 1 + usize::from(retry));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        if retry {
+            super::super::held_effects::settle(
+                (&shared, &ProviderKind::Claude),
+                &mailbox,
+                channel,
+                &front,
+                &result,
+            )
+            .await;
+        }
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .all(|(method, _)| method != "POST")
+        );
+        let remaining = mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().front()))
+            .await
+            .unwrap();
+        assert_eq!(
+            remaining.as_ref().map(|(_, item)| item.message_id),
+            (!retry).then_some(message)
+        );
+    }
+}
+
+#[test]
+fn busy_owner_keeps_the_front_while_its_channel_recovers() {
+    busy_hold_case(
+        Some(crate::services::discord::queue_io::input_ingress::Hold::RestartRecovery),
+        Some("recovery"),
+        true,
     );
 }
 
 fn busy_hold_case(
     hold: Option<crate::services::discord::queue_io::input_ingress::Hold>,
     resume: Option<&str>,
+    boot_in_progress: bool,
 ) {
     use crate::services::discord::queue_io::input_ingress::Hold;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
@@ -745,11 +868,26 @@ fn busy_hold_case(
             discord_mock::DiscordMockState::new(),
         )
     };
-    Arc::get_mut(&mut shared).unwrap().mailboxes = rig._registry.clone();
-    shared.restart.reconcile_done.store(
-        hold != Some(Hold::RestartRecovery),
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    let runtime = Arc::get_mut(&mut shared).unwrap();
+    runtime.mailboxes = rig._registry.clone();
+    if boot_in_progress {
+        let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+        fs::create_dir_all(generation.parent().unwrap()).unwrap();
+        fs::write(generation, "7").unwrap();
+        runtime.restart.current_generation = 7;
+        runtime.restart.recovering_channels.insert(
+            if hold == Some(Hold::RestartRecovery) {
+                id
+            } else {
+                ChannelId::new(channel + 100)
+            },
+            std::time::Instant::now(),
+        );
+    }
+    shared
+        .restart
+        .reconcile_done
+        .store(!boot_in_progress, std::sync::atomic::Ordering::SeqCst);
     mock.allow_channel(channel);
     let (proxy, gateway, server) = rig.runtime.block_on(discord_mock::start(mock.clone()));
     let context = rig
@@ -814,6 +952,14 @@ fn busy_hold_case(
         running_row(&rig, "oi-absent-held-pane");
     } else {
         running_row(&rig, &rig.name);
+    }
+    if boot_in_progress {
+        let row = crate::services::discord::inflight::load_inflight_state_read_only(
+            &ProviderKind::Claude,
+            channel,
+        )
+        .unwrap();
+        assert_eq!(row.born_generation, shared.restart.current_generation);
     }
     rig.runtime.block_on(rig.mailbox.restore_active_turn(
         Arc::new(CancelToken::new()),
@@ -920,8 +1066,8 @@ fn busy_hold_case(
     let posts = mock
         .local_note_posts
         .load(std::sync::atomic::Ordering::SeqCst);
-    if let Some(hold) = hold {
-        let owed = usize::from(hold.waits_for_person());
+    let owed = usize::from(hold.is_some_and(Hold::waits_for_person));
+    if hold.is_some() {
         assert_eq!(posts, owed, "a notice at once only for a person: {texts:?}");
         assert_eq!(notices.len(), owed, "{texts:?}");
         assert!(
@@ -1042,7 +1188,7 @@ fn busy_hold_case(
             assert_eq!(
                 mock.local_note_posts
                     .load(std::sync::atomic::Ordering::SeqCst),
-                1
+                owed
             );
             crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
         } else if resume == "standby" {
@@ -1066,7 +1212,7 @@ fn busy_hold_case(
             assert_eq!(
                 mock.local_note_posts
                     .load(std::sync::atomic::Ordering::SeqCst),
-                1
+                owed
             );
             rig.runtime.block_on(async {
                 rig.mailbox

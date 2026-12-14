@@ -1,7 +1,8 @@
 //! A recovered message that already has this bot's queue-hold notice reply in the channel, which a
 //! node on the same bot account may have posted, gets no second notice; any other recovery does.
 use super::*;
-use crate::services::discord::queue_io::input_ingress::Hold;
+use crate::services::discord::queue_io::input_admission::AdmissionTicket;
+use crate::services::discord::queue_io::input_ingress::{self, Hold, Original};
 
 fn notice(channel_id: ChannelId, message_id: MessageId, to: MessageId) -> serenity::Message {
     let text = Hold::RestartRecovery.notice();
@@ -10,14 +11,12 @@ fn notice(channel_id: ChannelId, message_id: MessageId, to: MessageId) -> sereni
     notice
 }
 
-/// One real sweep into an adopted owner while restart recovery holds arrivals: the REST posts it
-/// made and what it enqueued. `seen` is visible to phase 1; `later` arrives for phase 2 only.
 async fn sweep(
     channel_id: ChannelId,
     checkpoint: MessageId,
     seen: Vec<serenity::Message>,
-    later: Vec<serenity::Message>,
-) -> (usize, Vec<EnqueueRecord>, Vec<u64>) {
+    claimed: bool,
+) -> (Vec<EnqueueRecord>, Vec<u64>) {
     let fx = Fixture::new().await;
     let generation = crate::services::discord::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
@@ -38,16 +37,43 @@ async fn sweep(
     let rest = crate::services::discord::shared_state::test_rest::recording_mock;
     let (log, _rest) = rest(7_800_100, channel_id.get()).await;
     let history = std::iter::once(own_reply(channel_id, checkpoint)).chain(seen);
-    let mut api = StrictApi::new(&fx.shared).with_history(channel_id, history.collect());
-    for message in later {
-        api = api.arriving_at(1, message);
-    }
+    let api = StrictApi::new(&fx.shared).with_history(channel_id, history.collect());
     fx.sweep(&api).await;
-    let posts = (log.lock().unwrap().iter())
-        .filter(|(method, _)| method == "POST")
-        .count();
+    let posts = || {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, _)| method == "POST")
+            .count()
+    };
+    assert_eq!(posts(), 0, "recovery admission does not publish a notice");
+    let (ticket, item) = handle
+        .v2_request(|slot| {
+            slot.as_ref()
+                .and_then(|owner| owner.front())
+                .ok_or_else(|| "no recovered original".into())
+        })
+        .await
+        .unwrap();
+    assert_eq!(item.queue_notice_claimed, Some(claimed));
+    let original = Original::with_ticket(item, AdmissionTicket::stored(&ticket.unwrap()));
+    let held = || {
+        input_ingress::held(
+            &fx.shared,
+            &handle,
+            channel_id,
+            &original,
+            Hold::RestartRecovery,
+        )
+    };
+    assert_eq!(held().await, !claimed);
+    assert!(
+        !held().await,
+        "the same original never sends a second notice"
+    );
+    assert_eq!(posts(), usize::from(!claimed));
     let phase1 = api.fetch_log()[0].2.clone();
-    (posts, api.enqueue_log(), phase1)
+    (api.enqueue_log(), phase1)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -55,14 +81,13 @@ async fn phase_one_recovery_reuses_this_bots_notice_reply_to_the_message() {
     let channel_id = ChannelId::new(7_800_101);
     let (checkpoint, q, posted) = (id(1, 400), id(2, 120), id(3, 100));
     let seen = vec![human(channel_id, q), notice(channel_id, posted, q)];
-    let (posts, enqueued, phase1) = sweep(channel_id, checkpoint, seen, vec![]).await;
+    let (enqueued, phase1) = sweep(channel_id, checkpoint, seen, true).await;
     assert_eq!(phase1, [posted.get(), q.get()], "phase 1 read both");
     assert_eq!(
         enqueued,
         [(q.get(), true, None)],
         "phase 1 recovers it once"
     );
-    assert_eq!(posts, 0, "its notice is already in the channel");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -70,7 +95,6 @@ async fn a_notice_reply_to_another_message_does_not_silence_the_recovered_one() 
     let channel_id = ChannelId::new(7_800_103);
     let (checkpoint, q, posted) = (id(1, 400), id(2, 120), id(3, 100));
     let seen = vec![human(channel_id, q), notice(channel_id, posted, checkpoint)];
-    let (posts, enqueued, _) = sweep(channel_id, checkpoint, seen, vec![]).await;
+    let (enqueued, _) = sweep(channel_id, checkpoint, seen, false).await;
     assert_eq!(enqueued, [(q.get(), true, None)]);
-    assert_eq!(posts, 1, "the notice answers another message");
 }

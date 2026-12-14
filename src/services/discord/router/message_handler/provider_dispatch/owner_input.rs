@@ -248,7 +248,7 @@ pub(in crate::services::discord) fn owner_drive(
                 return Err(WRITER_HELD.into());
             }
             let granted = original.clone();
-            let grant = mailbox
+            let mut grant = mailbox
                 .v2_request(move |slot| {
                     Ok(slot
                         .as_ref()
@@ -298,25 +298,15 @@ pub(in crate::services::discord) fn owner_drive(
                             Err(START_WAITS.into())
                         }
                         Ok(true) => {
-                            let transition = runtime.as_ref().map(|shared| {
-                                shared
-                                    .session_transition_locks
-                                    .lock(ChannelId::new(channel))
-                                    .try_lock_owned()
-                            });
-                            if runtime.as_deref().is_some_and(ingress::restart_held) {
-                                Err(effect::unsent("restart_recovery".into()))
-                            } else if matches!(transition, Some(Err(_))) {
-                                Err(effect::unsent("session_transition_busy".into()))
-                            } else {
-                                hand_busy(
-                                    (mailbox.clone(), pool),
-                                    provider.clone(),
-                                    (channel, front),
-                                    runtime.clone(),
-                                )
-                                .await
-                            }
+                            let (result, retried_grant) = owned_busy::handoff(
+                                (&mailbox, pool),
+                                &provider,
+                                (channel, front),
+                                runtime.as_ref(),
+                            )
+                            .await;
+                            grant = retried_grant.or(grant);
+                            result
                         }
                         Ok(false) => {
                             let (pool, kept) = (pool.as_ref(), kept.as_ref());
@@ -495,6 +485,9 @@ pub(in crate::services::discord) async fn hand_busy(
     )
     .await;
     match (answer.await, thread) {
+        (Ok(Err(refused)), Some(thread)) if owned_busy::transient_refusal(&refused) => {
+            thread.await.map_err(|error| error.to_string())?
+        }
         (Ok(settlement), _) => settlement,
         (Err(_), Some(thread)) => thread.await.map_err(|error| error.to_string())?,
         (Err(_), None) => Err(unobserved()),
@@ -1591,8 +1584,15 @@ fn take_owned(
         })
         .unwrap_or_default();
     let fallback = registration.sources.clone();
+    let owned_person = front.is_some() && registration.origin.is_person();
     let result = run(turn, (route, declared), registration, front);
-    if busy && let Some(shared) = turn.shared {
+    if busy
+        && let Some(shared) = turn.shared
+        && !(owned_person
+            && result
+                .as_ref()
+                .is_err_and(|detail| owned_busy::transient_refusal(detail)))
+    {
         let note = super::super::busy_retry::note_busy_result;
         tokio::runtime::Handle::current().block_on(note(
             shared,

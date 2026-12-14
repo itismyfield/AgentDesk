@@ -375,7 +375,12 @@ mod held_once_tests {
                 seen.lock().unwrap().push(message);
                 let hold = queue.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
                 hold.await.unwrap();
-                Err("NotSent(\"LockContended\")".to_string())
+                let reason = if message == held && first {
+                    "NotSent(\"owner_start_failed\")"
+                } else {
+                    "NotSent(\"LockContended\")"
+                };
+                Err(reason.to_string())
             })
         });
         let drive = owner_drive(
@@ -401,6 +406,124 @@ mod held_once_tests {
         assert_eq!(stored["items"].as_array().unwrap().len(), 1, "{stored}");
         assert_eq!(stored["items"][0]["message_id"], held, "{stored}");
         assert_eq!(stored["items"][0]["queue_notice_claimed"], true, "{stored}");
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn draft_and_dialog_post_once_before_their_front_is_delivered_once() {
+        use crate::services::discord::queue_io::input_ingress::Hold;
+        use crate::services::discord::queue_io::input_owner::drive::claim_turn;
+        use crate::services::discord::shared_state::test_rest::recording_mock;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        for (offset, (refusal, hold)) in [
+            ("NotSent(\"DraftNotFullyVisible\")", Hold::Draft),
+            ("NotSent(\"Waits(Modal)\")", Hold::Dialog),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(Hold::from_refusal(refusal), Some(hold));
+            let channel = 100_000_009_284_320 + offset as u64;
+            let message = channel + 10;
+            let id = ChannelId::new(channel);
+            let queue = shared.mailbox(id);
+            let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+                .unwrap()
+                .join(format!("person-hold-{channel}.json"));
+            queue
+                .v2_adopt(path, shared.token_hash.clone())
+                .await
+                .unwrap();
+            let item: PendingQueueItem = serde_json::from_value(json!({
+                "author_id": 7, "message_id": message, "channel_id": channel,
+                "source_message_ids": [message], "queued_generation": 1,
+                "text": "person input", "queue_notice_claimed": false
+            }))
+            .unwrap();
+            assert!(matches!(
+                admit(&queue, &item, AdmissionTicket::new()).await,
+                crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+            ));
+            let (log, _rest) = recording_mock(message + 10, channel).await;
+            let release = Arc::new(AtomicBool::new(false));
+            let delivered = Arc::new(AtomicUsize::new(0));
+            let performed = Arc::new(Notify::new());
+            let idle: Handoff = {
+                let (queue, release, delivered, performed) = (
+                    queue.clone(),
+                    release.clone(),
+                    delivered.clone(),
+                    performed.clone(),
+                );
+                Arc::new(move |front: Front| {
+                    let (queue, release, delivered, performed) = (
+                        queue.clone(),
+                        release.clone(),
+                        delivered.clone(),
+                        performed.clone(),
+                    );
+                    Box::pin(async move {
+                        if !release.load(Ordering::SeqCst) {
+                            queue
+                                .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                                .await?;
+                            return Err(refusal.into());
+                        }
+                        let claim = claim_turn(&queue, message, &front).await?.unwrap();
+                        queue
+                            .v2_request(move |slot| {
+                                slot.as_mut().unwrap().complete_claimed_locally(
+                                    (claim.front(), claim.number()),
+                                    claim.followers().len(),
+                                )
+                            })
+                            .await?;
+                        delivered.fetch_add(1, Ordering::SeqCst);
+                        performed.notify_one();
+                        Ok(())
+                    })
+                })
+            };
+            let mut drive = owner_drive(
+                (queue.clone(), None),
+                (ProviderKind::Claude, channel),
+                idle,
+                Some(shared.clone()),
+            );
+            let pass_settled = Arc::new(Notify::new());
+            let completed = pass_settled.clone();
+            Arc::get_mut(&mut drive).unwrap().settled = Some(Arc::new(move || {
+                let completed = completed.clone();
+                Box::pin(async move {
+                    completed.notify_one();
+                })
+            }));
+            let posts = || {
+                log.lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(method, _)| method == "POST")
+                    .count()
+            };
+            drive::wake(drive.clone());
+            await_within(pass_settled.notified(), WAIT_CAP).await;
+            assert_eq!(posts(), 1, "{hold:?}: first handoff posts without waiting");
+            assert_eq!(delivered.load(Ordering::SeqCst), 0);
+            release.store(true, Ordering::SeqCst);
+            drive::wake(drive.clone());
+            await_within(performed.notified(), WAIT_CAP).await;
+            drive::wake(drive.clone());
+            await_within(pass_settled.notified(), WAIT_CAP).await;
+            assert_eq!(delivered.load(Ordering::SeqCst), 1);
+            assert_eq!(posts(), 1);
+            assert!(
+                queue
+                    .v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_none()))
+                    .await
+                    .unwrap()
+            );
+        }
     }
 }
 

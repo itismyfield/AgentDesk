@@ -38,13 +38,28 @@ fn same_front(expected: &Front, current: &Front) -> bool {
         && expected.1.queued_generation == current.1.queued_generation
 }
 
+enum Notice {
+    Unarmed,
+    Pending(ingress::Hold, Instant),
+    Sent,
+}
+
 struct Clock {
     hold: Arc<Hold>,
-    notice: Option<ingress::Hold>,
+    notice: Notice,
     // None while the deadline task owns the observation window.
     due: Option<Instant>,
     declined: HashSet<&'static str>,
     waiting: bool,
+}
+
+impl Clock {
+    fn next_due(&self) -> Option<Instant> {
+        match self.notice {
+            Notice::Pending(_, at) => Some(self.due.map_or(at, |due| due.min(at))),
+            Notice::Unarmed | Notice::Sent => self.due,
+        }
+    }
 }
 
 fn clocks() -> MutexGuard<'static, HashMap<u64, Clock>> {
@@ -96,10 +111,19 @@ async fn record(
     error: &str,
 ) {
     let since = Instant::now();
-    if clocks().get(&channel).is_some_and(|clock| {
-        clock.hold.mailbox.same_actor(&mailbox) && same_front(&clock.hold.front, &front)
-    }) {
-        return;
+    let notice = ingress::owed_notice(shared, error).filter(|hold| !hold.waits_for_person());
+    {
+        let mut all = clocks();
+        if let Some(clock) = all.get_mut(&channel).filter(|clock| {
+            clock.hold.mailbox.same_actor(&mailbox) && same_front(&clock.hold.front, &front)
+        }) {
+            if matches!(clock.notice, Notice::Unarmed)
+                && let Some(hold) = notice
+            {
+                clock.notice = Notice::Pending(hold, since + ingress::NOTICE_GRACE);
+            }
+            return;
+        }
     }
     let expected = front.clone();
     let leads = mailbox
@@ -124,11 +148,12 @@ async fn record(
     {
         return;
     }
-    let notice = ingress::owed_notice(shared, error).filter(|hold| !hold.waits_for_person());
     clocks().insert(
         channel,
         Clock {
-            notice,
+            notice: notice.map_or(Notice::Unarmed, |hold| {
+                Notice::Pending(hold, since + ingress::NOTICE_GRACE)
+            }),
             hold: Arc::new(Hold {
                 mailbox,
                 front,
@@ -136,7 +161,7 @@ async fn record(
                 runtime: Arc::downgrade(shared),
                 provider,
             }),
-            due: Some(since + notice.map_or(BOUND, |_| ingress::NOTICE_GRACE)),
+            due: Some(since + BOUND),
             declined: HashSet::new(),
             waiting: false,
         },
@@ -159,7 +184,7 @@ pub(super) fn due(drive: &Drive) -> Option<Instant> {
     if !clock.hold.mailbox.same_actor(&drive.mailbox) {
         return None;
     }
-    clock.due
+    clock.next_due()
 }
 
 fn current_actor(shared: &SharedData, channel: u64, mailbox: &ChannelMailboxHandle) -> bool {
@@ -183,13 +208,22 @@ pub(super) async fn check(drive: &Drive) {
         let Some(clock) = all.get_mut(&channel) else {
             return;
         };
+        let now = Instant::now();
         if !clock.hold.mailbox.same_actor(&drive.mailbox)
-            || !clock.due.is_some_and(|due| due <= Instant::now())
+            || !clock.next_due().is_some_and(|due| due <= now)
         {
             return;
         }
-        let notice = clock.notice.take();
-        clock.due = notice.map(|_| clock.hold.since + BOUND);
+        let notice = match clock.notice {
+            Notice::Pending(hold, at) if at <= now => {
+                clock.notice = Notice::Sent;
+                Some(hold)
+            }
+            _ => {
+                clock.due = None;
+                None
+            }
+        };
         (clock.hold.clone(), notice)
     };
     let Some(shared) = hold.runtime.upgrade() else {
