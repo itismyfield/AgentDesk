@@ -64,7 +64,8 @@ fn choices_show_sibling_title_time_and_resolve_selected_cwd_without_recorded_cwd
 fn older_than_seven_days_is_excluded_before_lookup_or_copy_but_six_days_is_usable() {
     let f = Fixture::new();
     let now = SystemTime::now();
-    let age = |days| FileTime::from_system_time(now - Duration::from_secs(days * 24 * 60 * 60));
+    let age =
+        |days: u64| FileTime::from_system_time(now - Duration::from_secs(days * 24 * 60 * 60));
     let old = f.transcript(&f.current, PRIOR, "{}", 1000);
     let recent = f.transcript(&f.current, OTHER, "{}", 2000);
     set_file_mtime(&old, age(8)).unwrap();
@@ -201,7 +202,7 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
             Some(home.clone()),
         )
         .unwrap();
-        let stamp = |days| {
+        let stamp = |days: u64| {
             set_file_mtime(
                 path,
                 FileTime::from_system_time(now - Duration::from_secs(days * 86_400)),
