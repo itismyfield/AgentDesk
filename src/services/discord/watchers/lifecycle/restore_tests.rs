@@ -11,9 +11,8 @@ mod restored_session_cwd_channel_isolation_pg_tests {
     //! recovering channel would recover into the OTHER channel's working tree.
     //! RED before the predicate was added, GREEN after.
     use super::{
-        RestoreDispatchRebindOutcome, add_configured_channel_bindings,
-        consume_dispatched_origin_ghost_if_current, load_restored_session_cwd,
-        rebind_restored_dispatch_if_missing,
+        add_configured_channel_bindings, consume_dispatched_origin_ghost_if_current,
+        load_restored_session_cwd,
     };
     use crate::db::dispatched_sessions::{HookSessionUpsert, upsert_hook_session_pg};
     use crate::db::test_postgres_db::TestPostgresDb;
@@ -68,125 +67,6 @@ mod restored_session_cwd_channel_isolation_pg_tests {
         .execute(pool)
         .await
         .expect("seed sessions row");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restored_dispatch_rebinds_valid_dispatch_with_cas() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let session_key = "claude/test/ghost-rebind-4642";
-        let channel_id = 464_200_001_u64;
-        let dispatch_id = "dispatch-4642-valid";
-        sqlx::query(
-            "INSERT INTO sessions (session_key, provider, status, channel_id, last_heartbeat)
-             VALUES ($1, 'claude', 'turn_active', $2, NOW())",
-        )
-        .bind(session_key)
-        .bind(channel_id.to_string())
-        .execute(&pool)
-        .await
-        .expect("seed ghost session");
-        sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
-            .bind(dispatch_id)
-            .execute(&pool)
-            .await
-            .expect("seed active dispatch");
-
-        let mut state = crate::services::discord::inflight::InflightTurnState::new(
-            crate::services::provider::ProviderKind::Claude,
-            channel_id,
-            Some("ghost-4642".to_string()),
-            7,
-            464_200_101,
-            464_200_102,
-            "ghost restore".to_string(),
-            Some(session_key.to_string()),
-            Some("AgentDesk-claude-ghost-4642".to_string()),
-            None,
-            None,
-            0,
-        );
-        state.session_key = Some(session_key.to_string());
-        state.dispatch_id = Some(dispatch_id.to_string());
-        state.turn_nonce = Some("rebind-valid-4642".to_string());
-        sqlx::query("UPDATE sessions SET active_turn_nonce = $2 WHERE session_key = $1")
-            .bind(session_key)
-            .bind("rebind-valid-4642")
-            .execute(&pool)
-            .await
-            .expect("seed matching rebind nonce");
-        assert_eq!(
-            rebind_restored_dispatch_if_missing(Some(&pool), &state).await,
-            RestoreDispatchRebindOutcome::Rebound,
-            "a valid inflight dispatch must CAS-rebind the missing session link"
-        );
-        let linked: Option<String> =
-            sqlx::query_scalar("SELECT active_dispatch_id FROM sessions WHERE session_key = $1")
-                .bind(session_key)
-                .fetch_one(&pool)
-                .await
-                .expect("load rebound dispatch");
-        assert_eq!(linked.as_deref(), Some(dispatch_id));
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn restored_dispatch_does_not_clobber_concurrently_linked_turn() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let session_key = "claude/test/dispatch-rebind-race-4642";
-        let channel_id = 464_200_002_u64;
-        let inflight_dispatch = "dispatch-4642-old";
-        let newer_dispatch = "dispatch-4642-new";
-        sqlx::query(
-            "INSERT INTO sessions (session_key, provider, status, channel_id, active_dispatch_id, last_heartbeat)
-             VALUES ($1, 'claude', 'turn_active', $2, $3, NOW())",
-        )
-        .bind(session_key)
-        .bind(channel_id.to_string())
-        .bind(newer_dispatch)
-        .execute(&pool)
-        .await
-        .expect("seed concurrently linked session");
-        sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
-            .bind(inflight_dispatch)
-            .execute(&pool)
-            .await
-            .expect("seed restored dispatch");
-
-        let mut state = crate::services::discord::inflight::InflightTurnState::new(
-            crate::services::provider::ProviderKind::Claude,
-            channel_id,
-            Some("rebind-race-4642".to_string()),
-            7,
-            464_200_201,
-            464_200_202,
-            "restored dispatch".to_string(),
-            Some(session_key.to_string()),
-            Some("AgentDesk-claude-rebind-race-4642".to_string()),
-            None,
-            None,
-            0,
-        );
-        state.session_key = Some(session_key.to_string());
-        state.dispatch_id = Some(inflight_dispatch.to_string());
-        assert_eq!(
-            rebind_restored_dispatch_if_missing(Some(&pool), &state).await,
-            RestoreDispatchRebindOutcome::NotRebound,
-            "the CAS must not overwrite a dispatch linked by a newer turn"
-        );
-        let linked: Option<String> =
-            sqlx::query_scalar("SELECT active_dispatch_id FROM sessions WHERE session_key = $1")
-                .bind(session_key)
-                .fetch_one(&pool)
-                .await
-                .expect("load preserved dispatch link");
-        assert_eq!(linked.as_deref(), Some(newer_dispatch));
-
-        pool.close().await;
-        pg_db.drop().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -275,11 +155,6 @@ mod restored_session_cwd_channel_isolation_pg_tests {
         );
         state.session_key = Some(session_key.to_string());
         state.turn_nonce = Some(turn_nonce.to_string());
-        assert_eq!(
-            rebind_restored_dispatch_if_missing(Some(&pool), &state).await,
-            RestoreDispatchRebindOutcome::NotRebound,
-            "dispatch-less interactive inflight must retain ordinary restore behavior"
-        );
         assert!(
             !consume_dispatched_origin_ghost_if_current(Some(&pool), &state).await,
             "dispatch-less interactive turn must fail closed without a dispatched-origin marker"

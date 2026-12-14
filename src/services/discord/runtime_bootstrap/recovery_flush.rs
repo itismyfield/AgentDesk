@@ -83,9 +83,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             // influence startup.
             purge_legacy_durable_handoffs();
 
-            // #164: Re-deliver orphan pending dispatches from before restart
-            recover_orphan_pending_dispatches(&shared_for_restart_reports).await;
-
             // Kick off turns for channels that have queued messages but no
             // active turn. Without this, restored pending queues and handoff
             // injections sit idle until the next user message arrives.
@@ -138,22 +135,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             &provider_for_restore,
         )
         .await;
-
-        // Thread-map validation is best-effort hygiene and can spend
-        // multiple REST round-trips on startup. Do not block intake
-        // reopening or queued-turn kickoff on it.
-        if shared_for_tmux2.pg_pool.is_some()
-            && STARTUP_THREAD_MAP_VALIDATION_STARTED
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!("  [{ts}] 🧹 THREAD-MAP: continuing validation in background");
-            spawn_startup_thread_map_validation(
-                shared_for_tmux2.pg_pool.clone(),
-                token_for_kickoff.clone(),
-            );
-        }
 
         // §7.2-4: the one arrival that IS a provider reconcile completing.
         run_startup_diagnostic_after_reconcile_barrier_for_provider(

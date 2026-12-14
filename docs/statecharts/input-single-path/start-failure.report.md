@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/engine/ops/exec_ops.rs src/engine/ops/exec_ops/inflight_remove_tests.rs -->
 # Owner start failure slice
 
 Historical RED code SHA: `b0bab6ebf693502f86c0b2e2c0307033fa411c29`.

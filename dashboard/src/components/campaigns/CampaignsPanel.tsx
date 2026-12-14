@@ -1,5 +1,5 @@
 import { ChevronDown, Trash2 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { deleteCampaign, type Campaign } from "../../api/campaigns";
 import { ApiRequestError } from "../../api/httpClient";
 import {
@@ -9,7 +9,6 @@ import {
 import { PageFrame } from "../../app/PageFrame";
 import { useShellFocus } from "../../app/shellFocus";
 import { Button } from "../../kit/free/button-clean";
-import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
 import { readLocalStorageValue, writeLocalStorageValue } from "../../lib/useLocalStorage";
 import { Cap, Chip, KitCard, Num, ROW_HOVER_CLASS, cn } from "../common/KitPrimitives";
@@ -17,7 +16,6 @@ import { BottomSheet } from "../common/overlay/BottomSheet";
 import { Modal } from "../common/overlay/Modal";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { WidgetState } from "../common/WidgetState";
-import CampaignAutoQueueToggle, { useAutoQueueRequests } from "./CampaignAutoQueueToggle";
 import { CampaignBatchTracker } from "./CampaignApprovalBanner";
 import CampaignBoard from "./CampaignBoard";
 import { legacyBoard, serverBoard } from "./campaignBoardModel";
@@ -41,16 +39,11 @@ import {
   DISPLAY_LABELS, campaignLocationQuery, commandAvailability, newIdempotencyKey, parseCampaignLocation, reconcileStop, rejectionText, stopRequest,
   type CampaignDetailView, type CampaignLocation, type StopIntent,
 } from "./serverCampaignModel";
-import { queueLocationQuery, parseQueueLocation } from "./campaignQueueModel";
 import { currentEditorToken, isOrphanedEditorEntry, useEditorHistory } from "./useEditorHistory";
 import { useLegacyCampaigns } from "./useLegacyCampaigns";
-import { useServerCampaignHolds } from "./useServerCampaignHolds";
 import { useServerCampaignReads } from "./useServerCampaignReads";
 import "./campaigns.css";
 
-const CampaignQueueTab = lazy(() => import("./CampaignQueueTab"));
-
-type CampaignTab = "campaigns" | "queue";
 // Disjoint from edit keys, so a campaign named "new" never shares the create draft.
 const NEW_DRAFT = "create";
 const editKey = (id: string) => `edit:${id}`;
@@ -62,13 +55,9 @@ const samePage = (a: string, b: string) => a.replace(/\/+$/, "").toLowerCase() =
 
 export default function CampaignsPanel({ language }: { language: string }) {
   const tr: Tr = useCallback((ko, en) => language === "ko" ? ko : en, [language]);
-  // A link names the tab, or the mode, campaign and task; without one the legacy selection is restored.
   const [linked] = useState(() => parseCampaignLocation(window.location.search));
-  const [queueLink] = useState(() => parseQueueLocation(window.location.search));
-  const [tab, setTab] = useState<CampaignTab>(queueLink ? "queue" : "campaigns");
-  const [queueCard, setQueueCard] = useState<string | null>(queueLink?.card ?? null);
   const legacy = useLegacyCampaigns();
-  const { campaigns, live, loading, error, refreshedAt, checkedRead, onSaved, onDeleted } = legacy;
+  const { campaigns, live, loading, error, refreshedAt, onSaved, onDeleted } = legacy;
   const [deleteTarget, setDeleteTarget] = useState<Campaign | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -89,7 +78,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
 
   const [mode, setMode] = useState<CampaignLocation["mode"]>(linked?.mode ?? "legacy");
   // The list carries node summaries; the campaign on screen is read in full as soon as it shows.
-  const selectedPartial = tab === "campaigns" && mode === "legacy" && campaigns.some((value) => value.id === selectedId && value.nodes_partial);
+  const selectedPartial = mode === "legacy" && campaigns.some((value) => value.id === selectedId && value.nodes_partial);
   const { refreshCampaign } = legacy;
   useEffect(() => { if (selectedPartial && selectedId) void refreshCampaign(selectedId); }, [selectedPartial, selectedId, refreshCampaign]);
   const [serverSelected, setServerSelected] = useState<string | null>(linked?.mode === "server" ? linked.campaign : null);
@@ -134,14 +123,13 @@ export default function CampaignsPanel({ language }: { language: string }) {
   };
   const poll = useRef<(visible: boolean) => void>(() => {});
   poll.current = (visible) => {
-    const watching = visible && tab === "campaigns";
-    server.tick(watching);
+    server.tick(visible);
     if (visible && readListsIfDue()) return;
-    if (watching && mode === "legacy" && selectedId) void legacy.refreshCampaign(selectedId);
+    if (visible && mode === "legacy" && selectedId) void legacy.refreshCampaign(selectedId);
   };
   const resume = useRef<() => void>(() => {});
   resume.current = () => {
-    if (readListsIfDue() || tab !== "campaigns") return;
+    if (readListsIfDue()) return;
     if (mode === "server") server.resume();
     else if (selectedId) void legacy.refreshCampaign(selectedId);
   };
@@ -175,7 +163,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
   const location: CampaignLocation | null = mode === "server"
     ? serverSelected ? { mode, campaign: serverSelected, node, ...viewField } : null
     : selectedId ? { mode, campaign: selectedId, node, ...viewField, ...editing ? { edit: editing } : {} } : null;
-  const query = tab === "queue" ? queueLocationQuery(queueCard) : location ? campaignLocationQuery(location) : null;
+  const query = location ? campaignLocationQuery(location) : null;
   const phone = useIsMobile();
   const targetEditorUrl = editing && selectedId
     ? `${window.location.pathname}${campaignLocationQuery({ mode: "legacy", campaign: selectedId, node, ...viewField, edit: editing })}`
@@ -291,11 +279,9 @@ export default function CampaignsPanel({ language }: { language: string }) {
       refreshServer(id);
     }} />;
 
-  const holds = useServerCampaignHolds(summaries, listLoaded, tab === "queue");
   const [picking, setPicking] = useState(false);
   const [creatingFocus, setCreatingFocus] = useState(false);
   const [pipelineEditing, setPipelineEditing] = useState(false);
-  const autoRuns = useAutoQueueRequests();
   const campaign = selectedLegacy;
   const entries: CampaignEntry[] = [
     ...campaigns.map((value) => legacyEntry(value, live[value.id], tr)),
@@ -381,7 +367,6 @@ export default function CampaignsPanel({ language }: { language: string }) {
       <p className="campaign-description mt-1 max-w-[72ch] px-1 text-[var(--fg-dim)]">{campaign.description}</p>
     </details>}
     overview={(controls) => <CampaignOverview tasks={legacyTasks} limit={null} showPr hasTracker={legacyTasks.length > 0} asOf={refreshedAt ? new Date(refreshedAt).toISOString() : null}
-      summaryExtra={<CampaignAutoQueueToggle key={campaign.id} campaign={campaign} tr={tr} onSaved={onSaved} checkedRead={checkedRead} held={autoRuns(campaign.id)} />}
       recent={{ title: tr("최근 바뀐 작업", "Recently changed tasks"), entries: recentTaskChanges(legacyTasks) }}
       selectedId={node} controls={controls} onOpen={setNode} language={language} tr={tr} />}
     relations={campaign.nodes.length > 0 && <CampaignRelations campaign={campaign} live={live[campaign.id]} selectedId={node} onOpen={setNode} onEdit={phone ? undefined : startEdit} tr={tr} />}
@@ -432,7 +417,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
 
   const legacyError = error && <WidgetState kind={campaigns.length ? "stale" : "error"} title={tr("캠페인을 갱신하지 못했습니다.", "Could not refresh campaigns.")} description={error + (campaigns.length ? tr(" · 이전 내용을 표시 중입니다.", " · Showing the previous snapshot.") : "")} action={<Button variant="secondary" size="sm" onClick={() => void legacy.refresh()}>{tr("다시 시도", "Retry")}</Button>} />;
   // On desktop the relations editor takes the whole window: the shell drops its rail and top bar, and no page title shows.
-  const fullEditor = tab === "campaigns" && editing && !phone && campaign;
+  const fullEditor = editing && !phone && campaign;
   useShellFocus(!!fullEditor);
   if (fullEditor) return <section data-testid="campaigns-page" className={`${CAMPAIGN_SCOPE} h-full min-w-0 text-sm`}>
     <div className="flex h-full min-h-0 flex-col">
@@ -448,19 +433,9 @@ export default function CampaignsPanel({ language }: { language: string }) {
   const folded = !phone && !!openNode && !hideDetailForCreate;
   const wideEditor = !phone && pipelineEditing;
   const pickerTitle = selectedEntry?.title ?? (mode === "server" ? serverDoc?.definition.title ?? serverSelected : null);
-  return <PageFrame title={tr("캠페인", "Campaigns")} testId="campaigns-page" actions={!wideEditor && <div className="w-full sm:w-56">
-    <SegmentedControl<CampaignTab> kind="tabs" variant="tray" fullWidth size="sm" aria-label={tr("캠페인 화면", "Campaign views")} value={tab} onChange={(next) => leaveEditor(() => { if (editing) closeRelationsEditor(); setTab(next); })}
-      options={[{ value: "campaigns", label: tr("캠페인", "Campaigns"), controls: "campaign-panel-campaigns" }, { value: "queue", label: tr("대기열", "Queue"), controls: "campaign-panel-queue" }]} />
-  </div>}>
+  return <PageFrame title={tr("캠페인", "Campaigns")} testId="campaigns-page">
   <section className={`${CAMPAIGN_SCOPE} min-w-0 text-sm`}>
-    {tab === "queue" ? <div id="campaign-panel-queue" role="tabpanel" aria-label={tr("대기열", "Queue")} className="min-w-0">
-      <Suspense fallback={<WidgetState kind="loading" title={tr("대기열을 불러오고 있습니다.", "Loading the queue.")} />}>
-        <CampaignQueueTab language={language} tr={tr} campaigns={campaigns} campaignsLoaded={refreshedAt !== null && holds.loaded}
-          campaignsError={refreshedAt === null ? error : null} onRetryCampaigns={() => { void legacy.refresh(); void refreshList(); }}
-          heldIssueUrls={holds.issueUrls} serverHoldsIncomplete={!!listError || holds.failed > 0}
-          selectedCardId={queueCard} onSelectCard={setQueueCard} onCampaignSaved={onSaved} />
-      </Suspense>
-    </div> : <div id="campaign-panel-campaigns" role="tabpanel" aria-label={tr("캠페인", "Campaigns")} className="grid min-w-0 gap-4">
+    <div id="campaign-panel-campaigns" className="grid min-w-0 gap-4">
       {/* Behind the pipeline editor nothing may take the focus. */}
       {!wideEditor && legacyError}
       {serverDown && <WidgetState kind={summaries.length || serverDoc ? "stale" : "error"} title={tr("서버 캠페인을 갱신하지 못했습니다.", "Could not refresh server campaigns.")} description={(listError ?? tr("서버가 응답하지 않습니다", "The server is not answering")) + (summaries.length || serverDoc ? tr(" · 마지막 서버 스냅샷을 표시 중이며 중단만 보낼 수 있습니다.", " · Showing the last server snapshot; only stop can be sent.") : "")} />}
@@ -491,7 +466,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
           <div className={`${CAMPAIGN_SCOPE} grid gap-3 text-sm`} data-testid="campaign-delete-modal">
             <p className="m-0 text-[var(--fg)] [word-break:keep-all]">
               <strong className="font-semibold">{deleteTarget.title}</strong>
-              {tr(` (${deleteTarget.nodes.length}개 작업) 원장과 개정 기록을 영구 삭제합니다. 연결된 칸반 카드와 GitHub 이슈는 그대로 유지됩니다.`, ` (${deleteTarget.nodes.length} tasks) ledger and revision history will be permanently deleted. Linked Kanban cards and GitHub issues stay intact.`)}
+              {tr(` (${deleteTarget.nodes.length}개 작업) 원장과 개정 기록을 영구 삭제합니다. 연결된 GitHub 이슈는 그대로 유지됩니다.`, ` (${deleteTarget.nodes.length} tasks) ledger and revision history will be permanently deleted. Linked GitHub issues stay intact.`)}
             </p>
             {deleteError && <p role="alert" data-testid="campaign-delete-error" className="m-0 rounded-[var(--r-sm)] border border-[color-mix(in_oklch,var(--err)_45%,var(--line-soft))] bg-[var(--bg-2)] px-3 py-2 text-xs text-[var(--err)] [word-break:keep-all]">{deleteError}</p>}
             <div className="flex flex-wrap justify-end gap-2 pt-1">
@@ -509,7 +484,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
               : <WidgetState kind={detail && !detail.loading ? "empty" : "loading"} title={detail && !detail.loading ? tr("이 서버 캠페인을 찾을 수 없습니다.", "This server campaign was not found.") : tr("서버 캠페인을 불러오고 있습니다.", "Loading server campaigns.")} />)))}
         </div>
       </div>
-    </div>}
+    </div>
   </section>
   </PageFrame>;
 }

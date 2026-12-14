@@ -3,10 +3,6 @@ use sqlx::PgPool;
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::db::kanban::{
-    IssueCardUpsert, card_labels_csv, upsert_card_from_issue_pg,
-    upsert_card_from_issue_with_labels_pg,
-};
 use crate::github::{self, CreatedIssue};
 use crate::services::issue_announcements::{
     IssueAnnouncementCreate, IssueAnnouncementCreated, IssueCompletionEvent, IssueCompletionKind,
@@ -62,7 +58,6 @@ pub struct GitHubIssueCreateRequest {
     pub title: String,
     pub body: String,
     pub labels: Vec<String>,
-    pub kanban: KanbanCardSync,
     pub announcement: IssueAnnouncementSync,
 }
 
@@ -80,7 +75,6 @@ impl GitHubIssueCreateRequest {
             title: title.into(),
             body: body.into(),
             labels: Vec::new(),
-            kanban: KanbanCardSync::disabled("kanban sync not configured"),
             announcement: IssueAnnouncementSync::disabled("announcement sync not configured"),
         }
     }
@@ -100,7 +94,6 @@ impl GitHubIssueCreateRequest {
             title: title.into(),
             body: body.into(),
             labels: Vec::new(),
-            kanban: KanbanCardSync::disabled(reason.clone()),
             announcement: IssueAnnouncementSync::disabled(reason),
         }
     }
@@ -110,43 +103,10 @@ impl GitHubIssueCreateRequest {
         self
     }
 
-    pub fn with_kanban(mut self, kanban: KanbanCardSync) -> Self {
-        self.kanban = kanban;
-        self
-    }
-
     pub fn with_announcement(mut self, announcement: IssueAnnouncementSync) -> Self {
         self.announcement = announcement;
         self
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum KanbanCardSync {
-    Enabled(KanbanCardSyncOptions),
-    Disabled { reason: String },
-}
-
-impl KanbanCardSync {
-    pub fn enabled(options: KanbanCardSyncOptions) -> Self {
-        Self::Enabled(options)
-    }
-
-    pub fn disabled(reason: impl Into<String>) -> Self {
-        Self::Disabled {
-            reason: reason.into(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct KanbanCardSyncOptions {
-    pub agent_id: Option<String>,
-    /// Card labels, written through the shared labels writer; `None` leaves them unchanged
-    /// and an empty list clears them. Keep labels out of `metadata_json`.
-    pub labels: Option<Vec<String>>,
-    pub metadata_json: Option<String>,
-    pub status_on_create: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,47 +132,6 @@ pub struct IssueAnnouncementSyncOptions {
     pub agent_id: Option<String>,
     pub announcement_channel_id: Option<String>,
     pub complete_if_closed: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct KanbanCardSyncOutcome {
-    pub enabled: bool,
-    pub card_id: Option<String>,
-    pub created: Option<bool>,
-    pub error: Option<String>,
-    pub skipped_reason: Option<String>,
-}
-
-impl KanbanCardSyncOutcome {
-    fn synced(created: crate::db::kanban::IssueCardUpsertResult) -> Self {
-        Self {
-            enabled: true,
-            card_id: Some(created.card_id),
-            created: Some(created.created),
-            error: None,
-            skipped_reason: None,
-        }
-    }
-
-    fn failed(error: impl Into<String>) -> Self {
-        Self {
-            enabled: true,
-            card_id: None,
-            created: None,
-            error: Some(error.into()),
-            skipped_reason: None,
-        }
-    }
-
-    fn skipped(reason: impl Into<String>) -> Self {
-        Self {
-            enabled: false,
-            card_id: None,
-            created: None,
-            error: None,
-            skipped_reason: Some(reason.into()),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -262,7 +181,6 @@ pub struct GitHubIssueCreationResult {
     pub mode: IssueCreationMode,
     pub issue: CreatedIssue,
     pub applied_labels: Vec<String>,
-    pub kanban: KanbanCardSyncOutcome,
     pub announcement: IssueAnnouncementSyncOutcome,
 }
 
@@ -306,7 +224,6 @@ async fn create_github_issue_with_creator(
         .await
         .map_err(IssueCreationError::GitHub)?;
 
-    let kanban = sync_kanban_card(pool, &request, &issue).await;
     let announcement = sync_issue_announcement(pool, &request, &issue).await;
 
     Ok(GitHubIssueCreationResult {
@@ -314,78 +231,8 @@ async fn create_github_issue_with_creator(
         mode: request.mode,
         issue,
         applied_labels: request.labels,
-        kanban,
         announcement,
     })
-}
-
-async fn sync_kanban_card(
-    pool: Option<&PgPool>,
-    request: &GitHubIssueCreateRequest,
-    issue: &CreatedIssue,
-) -> KanbanCardSyncOutcome {
-    let options = match &request.kanban {
-        KanbanCardSync::Enabled(options) => options,
-        KanbanCardSync::Disabled { reason } => {
-            tracing::info!(
-                "[issues] created GitHub-only issue {}#{} from {}: kanban sync disabled: {}",
-                request.repo,
-                issue.number,
-                request.origin,
-                reason
-            );
-            return KanbanCardSyncOutcome::skipped(reason.clone());
-        }
-    };
-
-    let Some(pool) = pool else {
-        return KanbanCardSyncOutcome::failed("postgres pool unavailable");
-    };
-
-    let assigned_agent_id = match resolve_known_agent_id_pg(pool, options.agent_id.as_deref()).await
-    {
-        Ok(agent_id) => agent_id,
-        Err(error) => {
-            tracing::error!(
-                "[issues] created GitHub issue {}#{} but failed to resolve assignee: {}",
-                request.repo,
-                issue.number,
-                error
-            );
-            return KanbanCardSyncOutcome::failed(error);
-        }
-    };
-
-    let params = IssueCardUpsert {
-        repo_id: request.repo.clone(),
-        issue_number: issue.number,
-        issue_url: Some(issue.url.clone()),
-        title: request.title.clone(),
-        description: Some(request.body.clone()),
-        priority: None,
-        assigned_agent_id,
-        metadata_json: options.metadata_json.clone(),
-        status_on_create: options.status_on_create.clone(),
-    };
-    let upserted = match options.labels.as_deref() {
-        Some(labels) => {
-            let labels = card_labels_csv(labels.iter().map(String::as_str));
-            upsert_card_from_issue_with_labels_pg(pool, params, &labels).await
-        }
-        None => upsert_card_from_issue_pg(pool, params).await,
-    };
-    match upserted {
-        Ok(upserted) => KanbanCardSyncOutcome::synced(upserted),
-        Err(error) => {
-            tracing::error!(
-                "[issues] created GitHub issue {}#{} but failed to sync kanban card: {}",
-                request.repo,
-                issue.number,
-                error
-            );
-            KanbanCardSyncOutcome::failed(error)
-        }
-    }
 }
 
 async fn sync_issue_announcement(
@@ -500,7 +347,7 @@ pub async fn resolve_known_agent_id_pg(
         .map_err(|error| format!("resolve agent {agent_id}: {error}"))?;
 
     if exists.is_none() {
-        tracing::warn!("[issues] ignoring unknown assignee '{agent_id}' for linked kanban card");
+        tracing::warn!("[issues] unknown agent '{agent_id}'");
     }
 
     Ok(exists)
@@ -577,12 +424,6 @@ mod tests {
             "body",
         )
         .with_labels(vec![" agent:td ".to_string(), String::new()])
-        .with_kanban(KanbanCardSync::enabled(KanbanCardSyncOptions {
-            agent_id: Some("td".to_string()),
-            labels: Some(vec!["agent:td".to_string()]),
-            metadata_json: Some(r#"{"depends_on":[1]}"#.to_string()),
-            status_on_create: Some("backlog".to_string()),
-        }))
         .with_announcement(IssueAnnouncementSync::enabled(
             IssueAnnouncementSyncOptions {
                 agent_id: Some("td".to_string()),
@@ -598,11 +439,6 @@ mod tests {
         assert_eq!(result.mode, IssueCreationMode::Standard);
         assert_eq!(result.applied_labels, vec!["agent:td"]);
         assert_eq!(result.issue.number, 3742);
-        assert_eq!(result.kanban.enabled, true);
-        assert_eq!(
-            result.kanban.error.as_deref(),
-            Some("postgres pool unavailable")
-        );
         assert_eq!(result.announcement.enabled, true);
         assert_eq!(
             result.announcement.error.as_deref(),
@@ -627,8 +463,6 @@ mod tests {
 
         assert_eq!(result.mode, IssueCreationMode::GithubOnly);
         assert!(result.applied_labels.is_empty());
-        assert_eq!(result.kanban.enabled, false);
-        assert_eq!(result.kanban.skipped_reason.as_deref(), Some(reason));
         assert_eq!(result.announcement.enabled, false);
         assert_eq!(result.announcement.skipped_reason.as_deref(), Some(reason));
     }
@@ -641,7 +475,6 @@ mod tests {
             "Centralize issue creation",
             "body",
         )
-        .with_kanban(KanbanCardSync::enabled(KanbanCardSyncOptions::default()))
         .with_announcement(IssueAnnouncementSync::enabled(
             IssueAnnouncementSyncOptions {
                 agent_id: None,
@@ -665,7 +498,6 @@ mod tests {
             "Centralize issue creation",
             "body",
         )
-        .with_kanban(KanbanCardSync::enabled(KanbanCardSyncOptions::default()))
         .with_announcement(IssueAnnouncementSync::enabled(
             IssueAnnouncementSyncOptions {
                 agent_id: None,
@@ -679,72 +511,5 @@ mod tests {
             .expect_err("gh create failure must map to the shared GitHub error");
 
         assert_eq!(error, IssueCreationError::GitHub("boom".to_string()));
-    }
-
-    fn labeled_request(
-        labels: Option<Vec<&str>>,
-        metadata: Option<&str>,
-    ) -> GitHubIssueCreateRequest {
-        GitHubIssueCreateRequest::new(
-            "api_github_issues_create",
-            "itismyfield/AgentDesk",
-            "Labels",
-            "body",
-        )
-        .with_kanban(KanbanCardSync::enabled(KanbanCardSyncOptions {
-            labels: labels.map(|labels| labels.into_iter().map(str::to_string).collect()),
-            metadata_json: metadata.map(str::to_string),
-            ..Default::default()
-        }))
-    }
-
-    #[tokio::test]
-    async fn issue_creation_writes_labels_through_shared_writer_and_keeps_metadata_pg() {
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let card_metadata = |pool: PgPool| async move {
-            sqlx::query_scalar::<_, serde_json::Value>(
-                "SELECT metadata FROM kanban_cards WHERE repo_id = 'itismyfield/AgentDesk' AND github_issue_number = 3742",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        };
-        let cases = [
-            (
-                Some(vec![" agent:td ", ""]),
-                Some(r#"{"depends_on":[1]}"#),
-                serde_json::json!({"labels": "agent:td", "depends_on": [1]}),
-            ),
-            (
-                Some(vec!["bug"]),
-                None,
-                serde_json::json!({"labels": "bug", "depends_on": [1]}),
-            ),
-            (
-                None,
-                Some(r#"{"scope":"x"}"#),
-                serde_json::json!({"labels": "bug", "depends_on": [1], "scope": "x"}),
-            ),
-            (
-                Some(vec![]),
-                None,
-                serde_json::json!({"labels": "", "depends_on": [1], "scope": "x"}),
-            ),
-        ];
-        for (index, (labels, metadata, expected)) in cases.into_iter().enumerate() {
-            let result = create_github_issue_with_creator(
-                Some(&pool),
-                labeled_request(labels, metadata),
-                &fake_creator(),
-            )
-            .await
-            .unwrap();
-            assert_eq!(result.kanban.error, None);
-            assert_eq!(result.kanban.created, Some(index == 0), "case {index}");
-            assert_eq!(card_metadata(pool.clone()).await, expected, "case {index}");
-        }
-        pool.close().await;
-        db.drop().await;
     }
 }
