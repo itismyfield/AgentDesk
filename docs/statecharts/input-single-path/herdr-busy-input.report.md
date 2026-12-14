@@ -183,8 +183,8 @@ Slice1은 기존 owner Busy route/IO를 같은 operation으로 옮기는 동작 
 | HTTP entry `Drive` | `health/turn_deliver.rs:510` → `turn_deliver/inject.rs:408` (transcript busy), `:425` (Bound pane) | held | `may` |
 | Queued-head entry `Drive` | `queue_io/queued_head_inject.rs:82` → `inject/queued_provider.rs:51,71` → `inject.rs:841` | held | `may` |
 | Current execution (`target = generation`) | `inject/queued_support.rs:61` | unchanged | unchanged |
-| Modal / draft (`blocked`) | `inject/herdr.rs:160,163-166` | unchanged | unchanged |
-| Live turn under the composer lock | `inject/herdr.rs:171` (transcript only) | screen and transcript | transcript |
+| Modal / draft (`blocked`) | `inject/herdr.rs` (`judge`: modal and composer checks) | unchanged | unchanged |
+| Live turn under the composer lock | `inject/herdr.rs` (`judge`: transcript only) | screen and transcript | transcript |
 | `Effect` / `NativeProof` / unknown result | `inject/herdr.rs:98,118,138` | unchanged | unchanged |
 
 TLC 1.7.4, model before → after this change:
