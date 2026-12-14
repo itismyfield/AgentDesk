@@ -16,14 +16,10 @@ async fn post_repair(
     pool: &sqlx::PgPool,
     channel: ChannelId,
 ) -> (StatusCode, serde_json::Value) {
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
-    let engine = crate::ke_engine_test_host::policy_engine(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
     let config = crate::config::Config::default();
     let app = crate::server::routes::api_router_with_pg(
-        engine,
         config,
         tx,
         buf,

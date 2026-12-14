@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/db/auto_queue/claim.rs src/db/auto_queue/slots.rs src/dispatch/dispatch_status.rs src/services/auto_queue.rs src/services/dispatches/outbox_queue.rs -->
 # Runtime Invariants
 
 This document records runtime invariants that must hold across the AgentDesk

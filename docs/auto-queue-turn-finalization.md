@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/db/auto_queue/runs.rs src/services/auto_queue/command.rs -->
 # Auto-Queue Turn Finalization Contract
 
 Tracks issue #1586 and subissue #1637. This document inventories the current

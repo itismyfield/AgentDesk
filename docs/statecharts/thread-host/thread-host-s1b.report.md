@@ -1,4 +1,6 @@
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
+<!-- doc-path-refs: removed src/dispatch/dispatch_context.rs src/services/auto_queue/runtime.rs -->
 # Thread host decision consumers, S1b (#8118)
 
 Model `ThreadHostS1b.tla`, written against `2668bdeefd` (S1a head) plus the S1b change.
@@ -26,7 +28,7 @@ Placement, launch, the first input and Herdr fresh threads are S2 and are not mo
 | `ProbeFail` | Thread under a Herdr parent, legacy row, tmux probe failed |
 | `HerdrBound` | Thread under a Herdr parent, Bound row at the parent's endpoint (no production path before S2) |
 | `Unresolved` | Thread whose parent the boot view holds unresolved |
-| `SlotGc` | Slot thread under a Herdr parent whose `sessions` rows `thread_gc` deleted (`db/dispatched_sessions/thread_gc.rs:92-118`); `thread_id_map` still names it |
+| `SlotGc` | Slot thread under a Herdr parent whose `sessions` rows `thread_gc` deleted (`db/dispatched_sessions/thread_gc.rs`); `thread_id_map` still names it |
 | `LegacyKey` | Thread under a Herdr parent, live tmux, a legacy `host:tmux` key that `SessionIdentity::parse` reads with no token (`domain/session_identity.rs:59-64`) |
 
 `SlotGc` and `LegacyKey` come from the key holders in the entry table: A2 `session_resume.rs:408`, A6 `inflight/host_recovery_guard.rs:105`, A9 `auto_queue/runtime.rs:487`. At `9e28c137ae` the `token_hash_of` callers were `session_resume.rs:406`, `host_recovery_guard.rs:104` and `auto_queue/runtime.rs:552`.
@@ -121,7 +123,7 @@ It models where a thread's new execution under a Herdr parent runs, and what res
 
 | Transition | Code |
 |---|---|
-| `Launch` | `intake_turn.rs:1940` `for_turn` → `turn_host.rs:200` `resolve`. Main answers Tmux at `:239-242`, then `provider_dispatch.rs:360-362`, `claude.rs:1799` and the tmux guards `tui_session_launch.rs:91-94,106-108` (own boot entry only), and `claude_tui/session.rs:499` logs the launch. Herdr: `herdr_launch.rs:550` Pending row. `S2Naive` without a permit: `turn_host.rs:446-458` `OWriterNotReady` |
+| `Launch` | `intake_turn.rs:1643` `for_turn` → `turn_host.rs:200` `resolve`. Main answers Tmux at `:239-242`, then `provider_dispatch.rs:360-362`, `claude.rs:1799` and the tmux guards `tui_session_launch.rs:91-94,106-108` (own boot entry only), and `claude_tui/session.rs:499` logs the launch. Herdr: `herdr_launch.rs:550` Pending row. `S2Naive` without a permit: `turn_host.rs:446-458` `OWriterNotReady` |
 | `Create` | `session_host/herdr/launch_host.rs:619` create; the answer may be lost |
 | `Resolve` | In process: `herdr_launch/unplaced.rs` via `claude/herdr_turn/pending.rs:108`. After a restart: `recovery_engine/herdr_reader.rs:363`, which reads the channel's own boot entry only, so main and `S2Naive` skip a thread |
 | `Rejudge` | A replayed input meets an unresolved Pending row: `turn_host.rs:239-241` `HostedHerdrUnconfigured` |

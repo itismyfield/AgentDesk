@@ -358,8 +358,8 @@ async fn agents_read_omits_retired_departments_pg() {
     await_within(
         sqlx::raw_sql(
             "INSERT INTO departments (id, name, name_ko, color) VALUES ('eng', 'Engineering', '개발', '#123456');
-             INSERT INTO agents (id, name, department, provider, discord_channel_id, discord_channel_cdx, pipeline_config)
-             VALUES ('dept-agent', 'Dept Agent', 'eng', 'codex', '123456789012345678', '987654321098765432', '{\"stages\":[\"review\"]}');",
+             INSERT INTO agents (id, name, department, provider, discord_channel_id, discord_channel_cdx)
+             VALUES ('dept-agent', 'Dept Agent', 'eng', 'codex', '123456789012345678', '987654321098765432');",
         )
         .execute(&pool),
         WAIT_CAP,
@@ -426,7 +426,6 @@ async fn agents_read_omits_retired_departments_pg() {
     assert_eq!(agent["visual_status_code"], "idle-no-pending");
     assert_eq!(agent["stats_tasks_done"], 0);
     assert_eq!(agent["stats_tokens"], 0);
-    assert_eq!(agent["pipeline_config"], json!({"stages": ["review"]}));
     for key in ["visual_status", "visual_status_emoji", "created_at"] {
         assert!(agent[key].is_string(), "{key}: {agent}");
     }

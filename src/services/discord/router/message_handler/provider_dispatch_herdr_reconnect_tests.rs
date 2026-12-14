@@ -146,10 +146,23 @@ pub(super) fn launch_with(
     (nonce, started.into_inner().unwrap().unwrap())
 }
 
+fn forget_launched_process(fx: &Fixture, nonce: &str) {
+    use crate::services::tui_prompt_dedupe as dedupe;
+    let logical = fx.logical();
+    assert!(dedupe::herdr_execution_listed(logical));
+    assert_eq!(
+        dedupe::herdr_listed_execution(logical).as_deref(),
+        Some(nonce)
+    );
+    dedupe::release_herdr_execution(logical, nonce);
+    assert!(!dedupe::herdr_execution_listed(logical));
+    dedupe::reset_state_for_tests();
+    dedupe::binding_events::forget_channel_for_tests(CHANNEL);
+}
+
 /// What a dcserver restart forgets, then its rehydrate pass on this node's endpoint.
-fn restart_and_reconnect(fx: &Fixture) -> ReconnectCounts {
-    crate::services::tui_prompt_dedupe::reset_state_for_tests();
-    crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(CHANNEL);
+fn restart_and_reconnect(fx: &Fixture, nonce: &str) -> ReconnectCounts {
+    forget_launched_process(fx, nonce);
     let _runtime = fx.rt.enter();
     let _registry = fx.rig.registry_on_this_thread();
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
@@ -179,14 +192,90 @@ fn second_turn(fx: &Fixture, launcher: &Arc<Launcher>, started: &Started) -> Res
     result
 }
 
+#[test]
+fn missing_o_cursor_starts_fresh_and_delivers_two_turns_without_reposting_pg() {
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_o::shadow::ShadowProvider::Claude;
+    use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
+    use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
+    use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
+    use crate::services::tui_o::writer::host::test_io::{Alarms, AnyLease, Posts};
+    use crate::services::tui_o::writer::{pieces::UnitDeriver, rotation::Sources};
+
+    let fx = Fixture::new("no-cursor", None);
+    let (old, path) = fx.seed_resumable(false);
+    let log = Arc::new(ChannelBindingLog::new(CHANNEL, Claude));
+    let previous = log.binding_events_since(CHANNEL, 0).unwrap();
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, fx._root.path())
+        .unwrap()
+        .unwrap();
+    let at = chrono::Utc::now();
+    let era = store
+        .begin_fixture_era(&[CHANNEL], at, |channel| {
+            Ok(Initialized {
+                channel,
+                sources: Vec::new(),
+                initial_binding_seq: Some(previous.last().unwrap().seq),
+                initial_anchor: 100,
+                build_digest: "fixture".into(),
+                policy_parent: None,
+                at,
+            })
+        })
+        .unwrap();
+    let channel = store.open_channel(&era, CHANNEL).unwrap().unwrap();
+    let posts = Arc::new(Posts::default());
+    let gate = Arc::new(OwnershipGate::default());
+    gate.acquired();
+    let mut writer = ChannelWriter::new(channel, gate, posts.clone(), AnyLease, Alarms::default());
+    let mut sources = Sources::new(CHANNEL, Claude, log);
+    let mut deriver = UnitDeriver::new(CHANNEL, Claude);
+    let mut owed = std::collections::VecDeque::new();
+    sources
+        .resume(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let mut delivered = || {
+        fx.rt.block_on(async {
+            sources.follow(&mut writer).unwrap();
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            while let Some(item) = owed.pop_front() {
+                assert_eq!(writer.deliver(&item).await, Step::Done);
+            }
+            posts.to(CHANNEL)
+        })
+    };
+
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = launch(&fx, &launcher);
+    assert_ne!(started.session, old);
+    assert_ne!(started.path, path);
+    assert!(!fx.launch_script().contains("'--resume'"));
+    assert_eq!(fx.rig.sends(), prompt_sends());
+    assert_eq!(delivered(), ["답"]);
+
+    let (second, _) = fx.turn(&fx.record(), &fx.ports(&launcher), || {
+        fx.answer_after(&started, 2);
+    });
+    assert_eq!(second, Ok(()));
+    assert_eq!(fx.rig.sends(), [prompt_sends(), prompt_sends()].concat());
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(delivered(), ["답", "답"]);
+    assert_eq!(
+        crate::services::claude::fresh_notice::posted_for_tests(&old),
+        1
+    );
+}
+
 // T-R1: the restart forgets the attached source; the pass reads the pane as the Bound execution,
 // restores the logged source, and the next turn takes exactly one paste and Enter.
 #[test]
 fn t_r1_a_restart_reconnects_a_matched_bound_pane_and_its_next_turn_prompts_once_pg() {
     let fx = Fixture::new("reconnect", None);
     let launcher = Arc::new(Launcher::default());
-    let (_, started) = launch(&fx, &launcher);
-    let counts = restart_and_reconnect(&fx);
+    let (nonce, started) = launch(&fx, &launcher);
+    let counts = restart_and_reconnect(&fx, &nonce);
     let reconnected = ReconnectCounts {
         channels: 1,
         published: 1,

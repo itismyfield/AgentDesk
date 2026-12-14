@@ -79,12 +79,9 @@ pub(super) fn test_api_router_with_config_and_registry(
     config: crate::config::Config,
     health_registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
 ) -> axum::Router {
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
-    let engine = crate::ke_engine_test_host::policy_engine(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
-    crate::server::routes::api_router_with_pg(engine, config, tx, buf, health_registry, None)
+    crate::server::routes::api_router_with_pg(config, tx, buf, health_registry, None)
 }
 
 fn control_request(peer: &str) -> Request<Body> {
@@ -1040,107 +1037,6 @@ fn public_health_keeps_each_release_source_fact_independent() {
     );
 }
 
-fn injected_backlog(
-    pending: i64,
-    dead_lettered: i64,
-) -> crate::services::health_diagnostics::backlog_probe::InjectedBacklog {
-    crate::services::health_diagnostics::backlog_probe::inject(
-        crate::services::health_diagnostics::AutoQueueCleanupBacklog {
-            pending,
-            dead_lettered,
-        },
-    )
-}
-
-/// The standalone arm builds its JSON from scratch, so it is a second attachment site.
-#[tokio::test]
-async fn auto_queue_cleanup_backlog_is_served_from_both_health_response_arms() {
-    let _injected = injected_backlog(1, 2);
-
-    for registry in [
-        Some(Arc::new(
-            crate::services::discord::health::HealthRegistry::new(),
-        )),
-        None,
-    ] {
-        let detail = health_body("/health/detail", registry.clone()).await;
-        assert!(detail.get("health_tmux_probe").is_none());
-        assert_eq!(
-            detail["auto_queue_cleanup"]["pending"],
-            json!(1),
-            "detail payload lost the cleanup backlog (registry present: {}): {detail}",
-            registry.is_some()
-        );
-        assert_eq!(detail["auto_queue_cleanup"]["dead_lettered"], json!(2));
-
-        let public = health_body("/health", registry.clone()).await;
-        assert_eq!(
-            public["auto_queue_cleanup"]["dead_lettered"],
-            json!(2),
-            "public payload lost the cleanup backlog (registry present: {}): {public}",
-            registry.is_some()
-        );
-    }
-}
-
-#[tokio::test]
-async fn public_auto_queue_cleanup_backlog_does_not_move_ok_or_degraded_reasons() {
-    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
-
-    let quiet = {
-        let _injected = injected_backlog(0, 0);
-        health_body("/health", Some(registry.clone())).await
-    };
-    let parked = {
-        let _injected = injected_backlog(9, 9);
-        health_body("/health", Some(registry.clone())).await
-    };
-
-    assert_eq!(parked["auto_queue_cleanup"]["dead_lettered"], json!(9));
-    assert_eq!(quiet["auto_queue_cleanup"]["dead_lettered"], json!(0));
-    for field in ["ok", "status", "degraded", "degraded_reasons"] {
-        assert_eq!(
-            parked[field], quiet[field],
-            "a parked cleanup backlog must not move `{field}`: a gauge that \
-                 fails a deploy gate is a different change with different risk"
-        );
-    }
-    assert!(
-        parked["degraded_reasons"]
-            .as_array()
-            .expect("degraded_reasons is always an array on the public shape")
-            .iter()
-            .all(|reason| reason.as_str() != Some("auto_queue_cleanup_dead_lettered")),
-        "no cleanup reason may appear on the axis that decides `ok`: {parked}"
-    );
-}
-
-#[test]
-fn public_auto_queue_cleanup_projection_is_count_only() {
-    let public = public_health_json(json!({
-        "status": "healthy",
-        "auto_queue_cleanup": {
-            "pending": 4,
-            "dead_lettered": 5,
-            "oldest_dead_lettered_run_id": "run-secret",
-            "last_error": "connection string leaked here",
-        }
-    }));
-
-    assert_eq!(public["auto_queue_cleanup"]["pending"], json!(4));
-    assert_eq!(public["auto_queue_cleanup"]["dead_lettered"], json!(5));
-    let block = public["auto_queue_cleanup"]
-        .as_object()
-        .expect("the public cleanup block is an object");
-    assert_eq!(
-        block.len(),
-        2,
-        "count-only: exactly `pending` and `dead_lettered` cross to the \
-             unauthenticated shape, and a future detail field does not tag \
-             along: {public}"
-    );
-}
-
 /// A partial repair's skip reason surfaces as `registry_purge_skipped_reason`.
 #[test]
 fn registry_purge_decision_gates_on_request_and_fully_applied_repair() {
@@ -1180,14 +1076,11 @@ fn compute_fully_recovered_preserves_recovery_axis_when_runtime_degrades() {
         &reasons_db
     ));
 
-    let reasons_outbox_disk = vec![
-        json!("dispatch_outbox_oldest_pending_age:120"),
-        json!("disk_low_free_bytes:104857600"),
-    ];
+    let reasons_disk = vec![json!("disk_low_free_bytes:104857600")];
     assert!(compute_fully_recovered(
         true,
         health::HealthStatus::Degraded,
-        &reasons_outbox_disk
+        &reasons_disk
     ));
 
     assert!(compute_fully_recovered(

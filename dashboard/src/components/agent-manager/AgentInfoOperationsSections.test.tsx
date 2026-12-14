@@ -19,8 +19,8 @@ const BASE_TS = Date.parse("2026-12-01T01:00:00Z"); // 10:00 KST
 const EVENTS: api.TimelineEvent[] = [
   {
     id: "e1",
-    source: "dispatch",
-    type: "turn",
+    source: "session",
+    type: "session",
     title: "PR review run",
     status: "completed",
     timestamp: BASE_TS,
@@ -37,21 +37,12 @@ const EVENTS: api.TimelineEvent[] = [
   },
   {
     id: "e3",
-    source: "dispatch",
-    type: "turn",
+    source: "session",
+    type: "session",
     title: "Unit test gate",
     status: "completed",
     timestamp: BASE_TS + 2 * 3_600_000,
     duration_ms: 25_000,
-  },
-  {
-    id: "e4",
-    source: "kanban",
-    type: "card",
-    title: "Move card",
-    status: "done",
-    timestamp: BASE_TS + 2 * 3_600_000 + 5 * 60_000,
-    duration_ms: 75_000,
   },
 ];
 
@@ -74,9 +65,7 @@ describe("AgentInfoOperationsSections timeline analytics", () => {
   it("aggregates cumulative duration by source and buckets p50/p95 across time windows", () => {
     const slices = buildTimelineTimeSlices(EVENTS, enTr);
     expect(slices).toEqual([
-      { id: "session", label: "Session", ms: 88_000 },
-      { id: "kanban", label: "Kanban", ms: 75_000 },
-      { id: "dispatch", label: "Dispatch", ms: 67_000 },
+      { id: "session", label: "Session", ms: 155_000 },
     ]);
 
     const points = buildTimelineLatencyPoints(EVENTS);
@@ -85,7 +74,7 @@ describe("AgentInfoOperationsSections timeline analytics", () => {
     expect(points[0].runs).toBe(2);
     expect(points[0].p50).toBeLessThanOrEqual(points[0].p95);
     expect(points[1].label).toBe("12:00");
-    expect(points[1].runs).toBe(2);
+    expect(points[1].runs).toBe(1);
   });
 
   it("renders AgentTimeSplit and LatencyRange with ko/en labels without Korean leaks in English", async () => {
@@ -154,24 +143,5 @@ describe("AgentInfoOperationsSections timeline analytics", () => {
       );
     });
     expect(container.querySelector('[data-testid="agent-timeline-metrics"]')).toBeNull();
-  });
-
-  it("excludes idle backlog/queue wait ages from execution duration slices and latency buckets", () => {
-    const withBacklog: api.TimelineEvent[] = [
-      ...EVENTS,
-      {
-        id: "e-backlog",
-        source: "kanban",
-        type: "card",
-        title: "Stale backlog item",
-        status: "backlog",
-        timestamp: BASE_TS + 2 * 3_600_000 + 10 * 60_000,
-        duration_ms: 8 * 86_400_000,
-      },
-    ];
-    const slices = buildTimelineTimeSlices(withBacklog, enTr);
-    expect(slices.find((s) => s.id === "kanban")?.ms).toBe(75_000);
-    const points = buildTimelineLatencyPoints(withBacklog);
-    expect(points.every((pt) => pt.p95 < 120_000)).toBe(true);
   });
 });

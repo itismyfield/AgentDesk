@@ -664,7 +664,8 @@ def main(argv: list[str] | None = None) -> int:
     problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - expected.keys())]
     problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(expected.keys() - on_disk)]
     if not selected and (paths is None or any(
-        is_expected_file(path) or (path.endswith((".tla", ".cfg")) and Path(path).is_relative_to(STATECHARTS_PATH))
+        (is_expected_file(path) or (path.endswith((".tla", ".cfg")) and Path(path).is_relative_to(STATECHARTS_PATH)))
+        and (root / Path(path).relative_to(STATECHARTS_PATH)).exists()
         for path in paths
     )):
         problems.append("NO_TARGETS: no configs selected; TLC was not run.")
