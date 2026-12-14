@@ -531,6 +531,7 @@ fn retire_unowned_candidate(
 
 async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_, A>) {
     let CatchUpDeps {
+        boot,
         api,
         shared,
         provider,
@@ -548,15 +549,6 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
     let dir = root.join(provider.as_str());
 
     let max_age = std::time::Duration::from_secs(300); // Only catch up messages within 5 minutes
-    let current_bot_user_id = match api.current_user_id().await {
-        Ok(user_id) => user_id,
-        Err(err) => {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!("  [{ts}] ⚠ catch-up: failed to resolve current bot user id: {err}");
-            None
-        }
-    };
-
     // #429: prune stale checkpoints before iterating — files older than
     // max_checkpoint_age were written by sessions that ended long before this
     // restart, so catch-up is pointless and the API calls are wasted.
@@ -580,6 +572,18 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
         }
         false
     });
+    if boot {
+        tenure_gate::register_checkpoints(shared, provider, &foreign_channels, &candidates).await;
+    }
+    let current_bot_user_id = match api.current_user_id().await {
+        Ok(user_id) => user_id,
+        Err(err) => {
+            let ts = chrono::Local::now().format("%H:%M:%S");
+            tracing::warn!("  [{ts}] ⚠ catch-up: failed to resolve current bot user id: {err}");
+            None
+        }
+    };
+
     o_threads::collect(api, shared, provider, &foreign_channels, &mut candidates).await;
     if candidates.is_empty() {
         return;
@@ -587,6 +591,7 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
 
     let context = SweepContext {
         deps: CatchUpDeps {
+            boot,
             api,
             shared,
             provider,

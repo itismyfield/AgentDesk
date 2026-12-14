@@ -53,6 +53,9 @@ async fn kickoff_queue_channel_inner(
     lane: KickoffLane,
 ) -> IdleQueueKickoffChannelOutcome {
     let shared = deps.shared;
+    if shared.channel_restart_recovery_pending(channel_id) {
+        return IdleQueueKickoffChannelOutcome::default();
+    }
     // An owner's queue is driven by its owner after a completion, never dequeued here.
     #[cfg(unix)]
     if queue_io::input_ingress::installed(&shared.mailbox(channel_id)).await == Ok(true) {
