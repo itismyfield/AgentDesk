@@ -180,6 +180,24 @@ impl ClaudeMissing {
             && super::super::adoption::dead_pending(event, |_| owns_binding_context(event))
     }
 
+    fn settled_parked_prefix(&self, parked: &[BindingEvent]) -> bool {
+        use super::super::adoption::{Hold, logged};
+        let unapplied = parked.get(self.applied..).unwrap_or_default();
+        if unapplied
+            .iter()
+            .any(|event| !rejected(event) && event.tmux_session != self.pane)
+        {
+            return false;
+        }
+        match logged(unapplied) {
+            Ok((bound, named)) => bound
+                .into_iter()
+                .chain(named)
+                .all(|source| same_file(source, &self.pinned)),
+            Err(refused) => refused.hold == Hold::Final,
+        }
+    }
+
     fn successor<I: HostIo>(&self, host: &Hosted<'_, I>) -> Option<(SourceId, u64)> {
         use crate::services::tui_o::cutover::claude_thread::matches_prelaunch_source;
         let events = records(host)?;
@@ -219,9 +237,7 @@ impl ClaudeMissing {
                     || (event.seq != first.seq && !matches!(&event.record,
                         BindingRecord::Bound {old: Some(old), parent_hint: None, ..} if old == successor)))
             })
-            || (self.applied < parked.len()
-                && super::super::adoption::logged(&parked[self.applied..])
-                    .is_err_and(|refused| refused.hold == super::super::adoption::Hold::Binding))
+            || !self.settled_parked_prefix(parked)
             || super::super::adoption::logged(transition).is_err()
             || !matches_prelaunch_source(start, &successor.session_id)
             || !hook_verified(latest, successor)
@@ -255,7 +271,7 @@ impl ClaudeMissing {
             else {
                 return Ok(false);
             };
-            if through > self.floor && store.binding_checkpoint()?.is_none_or(|seq| seq < through) {
+            if store.binding_checkpoint()?.is_none_or(|seq| seq < through) {
                 store.set_binding_checkpoint(through)?;
             }
             store.set_retired(&self.source, true).map(|()| true)

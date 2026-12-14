@@ -1010,6 +1010,18 @@ async fn scenario(role: &str, wake: Wake) {
         }
         assert!(!host::channel_accepts(channel));
         assert_eq!(p5::pinned_source(channel, &pane).unwrap(), None);
+        if wake == Wake::ClaudeFresh {
+            assert_eq!(store.peek_binding_checkpoint(channel).unwrap(), Some(0));
+            assert!(
+                store
+                    .peek_cursors(channel)
+                    .unwrap()
+                    .iter()
+                    .any(|cursor| cursor.source == source && !cursor.retired)
+            );
+        }
+        let mut binding_changes = p5::subscribe_binding_events(channel).unwrap();
+        assert_eq!(*binding_changes.borrow_and_update(), stat.seq);
         let hook = p5::HookSignal::from_payload_for_test(
             "user_prompt_submit",
             &json!({"transcript_path":path}),
@@ -1031,6 +1043,8 @@ async fn scenario(role: &str, wake: Wake) {
         assert_eq!(latest.old.as_ref(), Some(&next));
         assert_eq!(latest.new, p5::BindingTarget::Source(next.clone()));
         assert_eq!(latest.cause, p5::BindingCause::SameSessionVerified);
+        assert!(binding_changes.has_changed().unwrap());
+        assert_eq!(*binding_changes.borrow_and_update(), latest.seq);
         assert_eq!(
             latest.evidence.hook_event.as_deref(),
             Some("user_prompt_submit")
@@ -1043,6 +1057,10 @@ async fn scenario(role: &str, wake: Wake) {
         );
         if allowed {
             accepts(channel).await;
+            assert!(
+                !crate::services::tui_o::alarm::health_reasons()
+                    .contains(&format!("tui_o:halted:{channel}"))
+            );
             until(|| {
                 discord
                     .posts
@@ -1066,6 +1084,7 @@ async fn scenario(role: &str, wake: Wake) {
         assert!(!source.path.exists());
         if allowed {
             assert!(recovered.cursor(&next).is_some());
+            assert_eq!(recovered.binding_checkpoint().unwrap(), Some(latest.seq));
             assert_eq!(
                 recovered.ledger().piece(0).unwrap().outcome,
                 Some(PieceOutcome::Posted(9000))
