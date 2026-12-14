@@ -1002,9 +1002,8 @@ async fn held_answer_over_an_aliased_transcript() {
         cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
     let leg = &pair.legs[0];
     let real = Path::new(&leg.binding.expected_rollout_path);
-    let alias = pair.root.join("transcript-alias");
-    std::os::unix::fs::symlink(real.parent().unwrap(), &alias).unwrap();
-    let transcript = alias.join(real.file_name().unwrap());
+    let transcript = pair.root.join("transcript-alias.jsonl");
+    std::os::unix::fs::symlink(real, &transcript).unwrap();
     let mut row = inflight::load_inflight_state(&ProviderKind::Claude, A).unwrap();
     let target = serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"});
     let f = Fixture::at_message(
