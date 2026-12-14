@@ -1,7 +1,7 @@
 //! Strict terminal rows close their run; they never read as a prompt, receipt or foreign barrier.
 use super::*;
 pub(crate) use crate::services::tui_input::human_frame::history::v2::native::barrier::Supersession;
-use crate::services::tui_o::shadow::capture::Fingerprint;
+pub use crate::services::tui_input::human_frame::history::v2::native::proof::{RawWitness, Tail};
 use crate::services::tui_o::shadow::identity::{self, RecordFact};
 
 /// The canonical classifier answers a strict terminator with one unnamed Idle and nothing else.
@@ -91,50 +91,6 @@ pub(super) fn foreign_prompt(
         through: range.1,
         registrations_fingerprint: String::new(),
     }))
-}
-
-/// The complete cursor an EOF proof starts from and the unterminated bytes buffered after it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Tail {
-    pub through: u64,
-    pub prefix_hash: String,
-    pub fingerprint: Fingerprint,
-    pub digest: String,
-}
-
-/// One strict closer read whole at the EOF of an ended execution; the capture cursor stays put.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RawWitness {
-    pub version: u32,
-    pub tail: Tail,
-    pub aborted: bool,
-    pub execution_nonce: String,
-    pub registrations_fingerprint: String,
-}
-
-impl RawWitness {
-    pub(crate) fn range(&self) -> (u64, u64) {
-        (self.tail.through, self.tail.fingerprint.len)
-    }
-
-    /// Whether this is the closer of `evidence`, for the same file and the same execution.
-    pub fn seals(&self, evidence: &Evidence) -> bool {
-        let kind = match self.aborted {
-            true => Disposition::Cancelled,
-            false => Disposition::Executed,
-        };
-        self.version == 1
-            && self.tail.through < self.tail.fingerprint.len
-            && self.tail.digest.len() == 64
-            && evidence.closer_range == Some(self.range())
-            && evidence.disposition == kind
-            && evidence.ticket.source.as_ref().is_some_and(|source| {
-                source.file[1] == self.tail.fingerprint.ino
-                    && source.target["execution_nonce"] == self.execution_nonce
-            })
-    }
 }
 
 /// Checks the bound source and tells whether this row belongs to its root conversation.

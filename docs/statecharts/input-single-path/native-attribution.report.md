@@ -127,3 +127,26 @@ wrapper rc=1은 예상 RED다. repository checker는 예상 RED까지 정확히 
 A의 새 6 cfg는 follower Some 필수 오판과 boot preparation 순서의 비교다. FollowerBefore는 FollowerEventuallySettles RED, FollowerFixed는 None follower Executed/Withdrawn 모두 GREEN이다. BootBefore는 NoBootTicketLoss 및 BootEventuallyRestores RED, BootFixed는 미결과/이미 저장된 결과 양쪽에서 GREEN이다. BootFailureFixed는 준비 실패 때 row 보존 GREEN(영구 실패의 진행성은 주장하지 않음), BootIgnoreFailure는 NoBootTicketLoss·FailureKeepsRow RED다. 기존 14 cfg의 기대 위반은 바꾸지 않는다. review record는 부팅 준비·custody·reaper·restore/head 및 follower 결과/notice·parent lease/row/global_active를 표현한다.
 
 A 전체 checker: 변경 모델 20 cfg·94 TLC run 전체 선택, 예상 집합 불일치0, rc0, 121.8초. 원시 로그 `/Users/itismyfield/.adk/lane-runs/i8148/logs/a1-tlc-full.txt`. [boot-before 생성 그림](native-attribution-a-boot.chart.mmd)과 [wrapper 보고서](native-attribution-a-boot.report.md)는 반례 표시용이다. wrapper의 100,000-state 한계를 full-checker 통과와 혼동하지 않는다.
+
+## #9054 P4a S2 FIFO와 Observe
+
+`NativeAttributionCurrentQueue.cfg`와 `NativeAttributionFixedQueue.cfg`는 기존 Queue 시나리오에서 본문이나 귀속을 모르는 선두 0, primary 1, 후속 2, 같은 run의 Observe 3을 다룬다. 큐가 비었을 때 추가 dequeue가 올 수 있다. Observe 행은 독립적으로 확인할 수 있는 경우, 동일 본문 경쟁자가 있는 경우, 행이 없는 경우로 나뉜다. 마지막 두 경우에는 참여 영수증을 만들지 않는다. 영수증 저장과 run 종료는 어느 쪽이 먼저일 수도 있다.
+
+`FifoHeadOnly`는 미확정 선두를 소비하는 시점과 1을 소비하는 시점을 구분한다. `IndependentReceipt`와 `JoinedEventuallyAcked`는 익명 dequeue가 뒤의 독립 행 수집과 정산을 막는 경우를 검출한다. `ExecutedHasMembership`은 영속 membership과 같은 run의 종료를 요구한다. `ObserveKeepsPrimary`는 primary의 행과 lease, wake, 카운터를 확인한다. `QueueStable`은 Observe 결과와 ACK를 기록할 때 기존 입력 상태 전부를 유지한다.
+
+GCP의 `i9054-bundle-a-p4a-s2-red`는 `777e8061d2d22ee15b70b60941cd30e2ec4dedc9`에서 workspace 검사를 통과했다. 범주 ② 시험 `native_9054_fifo_terminal_boundary` 한 건은 첫 익명 dequeue 뒤 `native FIFO is missing its enqueue`로 실패했다(exit 101). 이 시험은 임시 transcript와 history를 다시 열어 영수증, 처리 결과, ACK와 primary 보존을 확인한다.
+
+### 진입점과 전이
+
+경로 기준은 `src/services/`다. 아래 `writer/`는 `tui_o/writer/`, `history/`는 `tui_input/human_frame/history/v2/`, `finalizer/`는 `discord/turn_finalizer/`를 뜻한다.
+
+| 전이 | 진입점과 코드 좌표 |
+|---|---|
+| Restart, BootRestore, Reconstruct | `writer/rotation/owe.rs:300–346,410–414,512–520`에서 재개하거나 새 행을 붙인다. `writer/input_facts/native.rs:256–284,416–528`에서 같은 prefix를 검증하고 TurnTracker에 전달한다. |
+| Enqueue, Dequeue, AnonymousDequeue | `writer/input_facts/native.rs:43–67,503–515`, `writer/input_facts/native/projection/fold.rs:253–279`. 본문 없는 enqueue도 한 자리를 쓴다. dequeue는 있는 선두만 소비한다. |
+| OwnStart, MidTurnJoin, Withdraw | `writer/input_facts/native/projection/fold.rs:141–198,280–482`, `projection/notice_absorption.rs:60–92`. 대기열 소비와 실제 참여를 구분한다. 독립 user 또는 command는 정확한 본문을 대조한다. |
+| OwnAssistantEnd, OwnDuration | `tui_o/shadow/seal.rs:113–148`, `writer/input_facts/native/projection/fold.rs:199–227`, `writer/input_facts/native/terminal.rs:35–94,125–150`. 같은 run의 닫힘과 취소, barrier, raw closer를 대조한다. |
+| ConfirmMembership | `writer/rotation/owe/observe_memo.rs:122–129`에서 분석 후 후보를 수집한다. `writer/input_facts/native/receipt.rs:125–236`, `writer/input_facts/native.rs:364–411`에서 정확한 행과 경쟁자를 확인한다. `writer/rotation/owe.rs:805–861` → `src/services/discord/turn_finalizer/native_supply.rs:267–324` → `src/services/tui_input/human_frame/history/v2/native_receipt.rs:16–116`에서 저장 후 다시 관찰한다. |
+| ObserveProof, ObserveJoined | `writer/input_facts/native.rs:295–323`, `writer/rotation/owe.rs:894–936`, `src/services/discord/turn_finalizer/native_supply.rs:849–922`, `src/services/tui_input/human_frame/history/v2/native.rs:610–680`에서 namespace, ticket, UUID, 실행과 구간을 확인한다. |
+| Settle, SettleJoined, ProjectionClear, Kick | `src/services/discord/turn_finalizer/terminal_handler.rs:344–375,752–841`에서 owning episode가 있는 경우에만 primary 정리 권한을 준다. Observe는 결과와 자기 ACK만 기록한다. |
+| 별도 읽기 경로 | `writer/input_facts/native/projection/membership.rs:10–105`의 reply anchor와 `projection/notice_absorption.rs:95–175`의 명시적 흡수 증명은 정산 권한을 발급하지 않는다. |
