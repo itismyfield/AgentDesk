@@ -117,7 +117,7 @@ where
         ) {
             Ok(true) => ReachabilityObservationState::Bootstrapped,
             Ok(false) => {
-                tracing::warn!(
+                tracing::debug!(
                     tmux_session_name,
                     skipped_observations = 1_u64,
                     "reachability observation skipped stale watcher incarnation"

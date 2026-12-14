@@ -80,12 +80,18 @@ impl E2eCells {
     }
 
     pub(super) fn collect_alarms(&mut self, status: &mut HealthStatus, reasons: &mut Vec<String>) {
-        self.collect_alarms_from(alarm::health_reasons(), status, reasons);
+        self.collect_alarms_from(
+            alarm::health_reasons()
+                .into_iter()
+                .chain(super::transcript_binding_stall::health_reasons()),
+            status,
+            reasons,
+        );
     }
 
     fn collect_alarms_from(
         &mut self,
-        alarms: Vec<String>,
+        alarms: impl IntoIterator<Item = String>,
         status: &mut HealthStatus,
         reasons: &mut Vec<String>,
     ) {
@@ -100,10 +106,17 @@ impl E2eCells {
     }
 
     fn cell_alarm(&self, reason: &str) -> Option<CellAlarm> {
-        let (kind, channel) = reason.strip_prefix("tui_o:")?.split_once(':')?;
+        let (kind, channel) = if let Some(stall) = reason.strip_prefix("o_stall:") {
+            let (kind, source) = stall.split_once(':')?;
+            let (_, channel) = source.split_once(':')?;
+            (format!("o_stall_{kind}"), channel)
+        } else {
+            let (kind, channel) = reason.strip_prefix("tui_o:")?.split_once(':')?;
+            (kind.to_owned(), channel)
+        };
         let channel = ChannelId::new(channel.parse::<NonZeroU64>().ok()?.get());
         self.contains(channel).then(|| CellAlarm {
-            kind: kind.to_owned(),
+            kind,
             channel_id: channel.get(),
         })
     }
@@ -115,6 +128,28 @@ mod tests {
 
     use super::*;
     use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
+
+    #[test]
+    fn isolated_stall_does_not_hide_an_operational_stall() {
+        let mut cells = E2eCells {
+            marked_channels: BTreeSet::from([8959001]),
+            ..E2eCells::default()
+        };
+        let mut status = HealthStatus::Healthy;
+        let mut reasons = Vec::new();
+        let cell = "o_stall:o_delivery_stalled:claude:8959001";
+        let operational = "o_stall:o_delivery_stalled:claude:8959002";
+
+        cells.collect_alarms_from([cell.to_owned()], &mut status, &mut reasons);
+        assert_eq!(status, HealthStatus::Healthy);
+        assert!(reasons.is_empty());
+        assert_eq!(cells.alarms.len(), 1);
+        assert_eq!(cells.alarms[0].kind, "o_stall_o_delivery_stalled");
+
+        cells.collect_alarms_from([operational.to_owned()], &mut status, &mut reasons);
+        assert_eq!(status, HealthStatus::Degraded);
+        assert_eq!(reasons, [operational]);
+    }
 
     #[test]
     fn provider_conflict_in_e2e_cell_preserves_node_health() {

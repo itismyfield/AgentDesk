@@ -720,8 +720,6 @@ fn idle_polls_leave_the_herdr_source(
     assert_eq!(watcher, None, "no tmux watcher is made for the Herdr pane");
 }
 
-// An idle poll of the admitted execution's own live source is not registry drift; a withheld,
-// re-listed or tmux-run pane keeps the drift drop.
 #[test]
 fn an_idle_poll_reads_only_the_admitted_herdr_source_as_no_drift_pg() {
     use super::super::RelayEmissionKind::{ObservedPrompt, Poll};
@@ -745,22 +743,31 @@ fn an_idle_poll_reads_only_the_admitted_herdr_source_as_no_drift_pg() {
         let claude = &ProviderKind::Claude;
         super::super::owner_channel_for_tmux_session(&shared, claude, &logical, kind)
     };
-    // Whether one poll counted as drift: the warn limiter suppressed one more than this probe.
-    let drifts = || {
+    let poll_stays_quiet = || {
         let before = should_emit_drift_warn(&logical).suppressed_count;
         assert_eq!(owner(Poll), None);
-        should_emit_drift_warn(&logical).suppressed_count > before + 1
+        assert_eq!(
+            should_emit_drift_warn(&logical).suppressed_count,
+            before + 1
+        );
     };
     assert_eq!(owner(ObservedPrompt), Some(ChannelId::new(channel)));
     withhold_herdr_execution(&logical, Some(&nonce));
-    assert!(drifts(), "withheld");
+    poll_stays_quiet();
     dedupe::install_herdr_execution(&logical, "another-execution");
     admit_herdr_execution(&logical, "another-execution");
-    assert!(drifts(), "another execution's listing");
+    poll_stays_quiet();
     dedupe::install_herdr_execution(&logical, &nonce);
     admit_herdr_execution(&logical, &nonce);
     drop(hosts);
-    assert!(drifts(), "a tmux pane's registry miss");
+    let _tmux = crate::config::session_hosts::force_for_test(None, &[]);
+    poll_stays_quiet();
+    let before = should_emit_drift_warn(&logical).suppressed_count;
+    assert_eq!(owner(ObservedPrompt), None);
+    assert_eq!(
+        should_emit_drift_warn(&logical).suppressed_count,
+        before + 2
+    );
 }
 
 // A Codex pane whose launch published its source and the real attach admitted it is read the same

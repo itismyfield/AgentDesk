@@ -205,6 +205,8 @@ impl HealthStatus {
 #[derive(Debug, Serialize)]
 pub struct DiscordHealthSnapshot {
     status: HealthStatus,
+    #[serde(skip)]
+    status_without_missing_providers: Option<HealthStatus>,
     fully_recovered: bool,
     version: &'static str,
     uptime_secs: u64,
@@ -243,6 +245,10 @@ pub struct DiscordHealthSnapshot {
 impl DiscordHealthSnapshot {
     pub fn status(&self) -> HealthStatus {
         self.status
+    }
+
+    pub fn status_without_missing_providers(&self) -> Option<HealthStatus> {
+        self.status_without_missing_providers
     }
 }
 
@@ -785,8 +791,6 @@ async fn build_health_snapshot_inner(
 
     if providers.is_empty() {
         degraded_reasons.push("no_providers_registered".to_string());
-        status = HealthStatus::Unhealthy;
-        fully_recovered = false;
     }
 
     let first_reads = health_observation::first_reads(&providers, deadline).await;
@@ -890,8 +894,14 @@ async fn build_health_snapshot_inner(
         degraded_reasons.push(reason);
     }
 
+    let status_without_missing_providers = providers.is_empty().then_some(status);
     DiscordHealthSnapshot {
-        status,
+        status: if status_without_missing_providers.is_some() {
+            status.worsen(HealthStatus::Unhealthy)
+        } else {
+            status
+        },
+        status_without_missing_providers,
         fully_recovered,
         version,
         uptime_secs,
@@ -1149,6 +1159,209 @@ mod tests {
             assert!(
                 public_json.get("axis_b_observation").is_none(),
                 "the retired axis_b_observation block must never resurface"
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retired_relay_abstains_only_without_input_delivery_or_finalizer_work() {
+        use crate::services::discord::inflight::RelayOwnerKind;
+        use crate::services::discord::outbound::delivery_record::{
+            DeliveryRecord, DurableLease, delivery_record_path,
+        };
+        use crate::services::discord::turn_finalizer::TurnKey;
+        use crate::services::session_host::{
+            HostLiveness, HostSessionRef, record_tmux_host_marker,
+            test_support::InjectedLivenessGuard,
+        };
+        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let provider = ProviderKind::Claude;
+            registry
+                .register(provider.as_str().to_owned(), shared.clone())
+                .await;
+            let channel =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(channel);
+            let name = format!("archived-relay-{channel}");
+            record_tmux_host_marker(&name);
+            assert!(
+                shared
+                    .tmux_watchers
+                    .restore_owner_channel_for_tmux_session(&name, channel)
+            );
+            let reason = format!("relay_verdict_unknown_claude_{channel}");
+            let check = |degraded| {
+                let registry = &registry;
+                let reason = &reason;
+                async move {
+                    let public = build_public_health_snapshot(registry).await;
+                    let detail = build_health_snapshot(registry).await;
+                    for snapshot in [public, detail] {
+                        assert_eq!(
+                            snapshot.degraded_reasons.contains(reason),
+                            degraded,
+                            "{snapshot:?}"
+                        );
+                        assert_eq!(
+                            snapshot.idle_unobserved_relays.contains(reason),
+                            !degraded,
+                            "{snapshot:?}"
+                        );
+                    }
+                }
+            };
+
+            let probe =
+                InjectedLivenessGuard::set(HostSessionRef::tmux(&name), HostLiveness::ProbeError);
+            check(true).await;
+            drop(probe);
+            let _ended =
+                InjectedLivenessGuard::set(HostSessionRef::tmux(&name), HostLiveness::DeadOrAbsent);
+            check(false).await;
+
+            let queue = pending_queue_file_path(&provider, &shared.token_hash, channel).unwrap();
+            std::fs::create_dir_all(queue.parent().unwrap()).unwrap();
+            std::fs::write(
+                &queue,
+                r#"[{"author_id":7,"message_id":12,"text":"waiting input"}]"#,
+            )
+            .unwrap();
+            check(true).await;
+            std::fs::write(&queue, "{incomplete").unwrap();
+            check(true).await;
+            std::fs::remove_file(&queue).unwrap();
+
+            let delivery = delivery_record_path(&provider, channel.get()).unwrap();
+            std::fs::create_dir_all(delivery.parent().unwrap()).unwrap();
+            let claimed = DeliveryRecord {
+                delivery_lease: Some(DurableLease {
+                    holder_id: 1,
+                    attempt_id: 1,
+                    range: (0, 8),
+                    deadline_epoch_ms: 100,
+                    holder_generation: 1,
+                }),
+                ..DeliveryRecord::default()
+            };
+            std::fs::write(&delivery, serde_json::to_vec(&claimed).unwrap()).unwrap();
+            check(true).await;
+            std::fs::remove_file(&delivery).unwrap();
+
+            shared.turn_finalizer.register_start(
+                TurnKey::new(channel, 12, 1),
+                provider,
+                RelayOwnerKind::Watcher,
+                &shared,
+            );
+            check(true).await;
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn observed_old_relay_with_no_ranges_owed_abstains_but_not_a_rotated_source() {
+        use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
+        use std::time::{Duration, SystemTime};
+
+        use crate::services::discord::TmuxWatcherHandle;
+        use crate::services::discord::health::reachability::{
+            discovery::stat_transcript,
+            ledger::{LedgerIncarnation, LedgerObligation, ReachabilityLedger, ledger_path},
+        };
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let registry = HealthRegistry::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let provider = ProviderKind::Claude;
+            registry
+                .register(provider.as_str().to_owned(), shared.clone())
+                .await;
+            let channel =
+                ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
+            shared.mailboxes.handle(channel);
+            let name = format!("historical-relay-{channel}");
+            let transcript = root.path().join("old-turn.jsonl");
+            let body = b"{\"type\":\"result\",\"session_id\":\"historical-session\"}\n";
+            let write_old = |path: &std::path::Path| {
+                std::fs::write(path, body).unwrap();
+                std::fs::File::open(path)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(300))
+                    .unwrap();
+            };
+            write_old(&transcript);
+            shared.tmux_watchers.insert(
+                channel,
+                TmuxWatcherHandle {
+                    tmux_session_name: name.clone(),
+                    output_path: transcript.to_string_lossy().into_owned(),
+                    paused: Arc::new(AtomicBool::new(false)),
+                    resume_offset: Arc::new(std::sync::Mutex::new(None)),
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    pause_epoch: Arc::new(AtomicU64::new(0)),
+                    turn_delivered: Arc::new(AtomicBool::new(true)),
+                    last_heartbeat_ts_ms: Arc::new(AtomicI64::new(0)),
+                },
+            );
+            let stat = stat_transcript(&transcript).unwrap();
+            let mut ledger = ReachabilityLedger::bootstrap(
+                LedgerIncarnation::new(name, 1, Some("archived".to_owned()), stat.file_id),
+                0,
+                Default::default(),
+            );
+            ledger.last_observed_len = stat.len;
+            ledger.cursor_offset = stat.len;
+            let ledger_path = ledger_path(&provider, channel.get()).unwrap();
+            std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
+            let save = |ledger: &ReachabilityLedger| {
+                std::fs::write(&ledger_path, serde_json::to_vec(ledger).unwrap()).unwrap();
+            };
+            save(&ledger);
+            let reason = format!("relay_verdict_unknown_claude_{channel}");
+            let detail = build_health_snapshot(&registry).await;
+            assert!(
+                detail.idle_unobserved_relays.contains(&reason),
+                "{detail:?}"
+            );
+            assert!(!detail.degraded_reasons.contains(&reason), "{detail:?}");
+
+            ledger.obligations.push(LedgerObligation {
+                start: 0,
+                end: stat.len,
+                first_observed_at_epoch_ms: chrono::Utc::now().timestamp_millis() as u64,
+            });
+            save(&ledger);
+            let owing = build_public_health_snapshot(&registry).await;
+            assert!(owing.degraded_reasons.contains(&reason), "{owing:?}");
+            assert!(!owing.idle_unobserved_relays.contains(&reason), "{owing:?}");
+
+            ledger.obligations.clear();
+            save(&ledger);
+            let replacement = root.path().join("replacement.jsonl");
+            write_old(&replacement);
+            std::fs::rename(&replacement, &transcript).unwrap();
+            let rotated = build_health_snapshot(&registry).await;
+            assert!(rotated.degraded_reasons.contains(&reason), "{rotated:?}");
+            assert!(
+                !rotated.idle_unobserved_relays.contains(&reason),
+                "{rotated:?}"
             );
         });
     }

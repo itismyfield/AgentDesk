@@ -155,20 +155,49 @@ pub fn v2_held_sources(
     V2HeldSources { owed, delivered }
 }
 
+fn read_channel_queue(
+    provider: &ProviderKind,
+    token_hash: &str,
+    channel: ChannelId,
+) -> Result<Option<SnapshotRead>, String> {
+    let path = super::pending_queue_file_path(provider, token_hash, channel)
+        .ok_or_else(|| "pending queue root unavailable".to_owned())?;
+    let content = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    };
+    compat::inspect(&content).map(Some)
+}
+
+#[cfg(unix)]
+pub fn channel_has_recovery_work(
+    provider: &ProviderKind,
+    token_hash: &str,
+    channel: ChannelId,
+) -> Result<bool, String> {
+    if read_channel_queue(provider, token_hash, channel)?.is_some_and(|snapshot| {
+        snapshot.holds_input()
+            || snapshot.unfinished_claude_handoff()
+            || snapshot.v2_owes_source_ack()
+    }) {
+        return Ok(true);
+    }
+    Ok(
+        super::load_channel_pending_dispatch_marker_checked(provider, token_hash, channel)?
+            .is_some(),
+    )
+}
+
 pub fn queue_holds_source(
     provider: &ProviderKind,
     token_hash: &str,
     channel: ChannelId,
     message: MessageId,
 ) -> Result<bool, String> {
-    let path = super::pending_queue_file_path(provider, token_hash, channel)
-        .ok_or_else(|| "pending queue root unavailable".to_owned())?;
-    let content = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    let Some(snapshot) = read_channel_queue(provider, token_hash, channel)? else {
+        return Ok(false);
     };
-    let snapshot = compat::inspect(&content)?;
     Ok(match snapshot {
         SnapshotRead::Legacy(items, _) => items.iter().any(|item| {
             item.message_id == message.get() || item.source_message_ids.contains(&message.get())

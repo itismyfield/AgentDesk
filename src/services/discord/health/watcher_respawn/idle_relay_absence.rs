@@ -188,13 +188,13 @@ pub(super) fn observe_routable_unwatched_session(
     if idle_relay_absence_warn_due(absence_secs, entry.idle_relay_announced || entry.escalated) {
         entry.idle_relay_announced = true;
         let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::warn!(
+        tracing::debug!(
             channel_id = candidate.channel_id.get(),
             provider = provider.as_str(),
             tmux_session = %candidate.tmux_session,
             absence_secs,
             warn_after_secs = IDLE_RELAY_ABSENCE_WARN_SECS,
-            "  [{ts}] ⚠ STALL-WATCHDOG: channel {} has a live TUI tmux session with authoritative routing but NO watcher for {absence_secs}s — idle relay output is being lost",
+            "  [{ts}] STALL-WATCHDOG: channel {} has a live TUI tmux session with authoritative routing but no watcher for {absence_secs}s",
             candidate.channel_id.get(),
         );
     }

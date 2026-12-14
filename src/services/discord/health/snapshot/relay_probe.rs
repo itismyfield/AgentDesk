@@ -10,19 +10,25 @@
 //! entry COUNT and `unobserved_for_secs`, never at emptiness. There is no such
 //! reader in this repo yet — #5947 tracks adding one or removing the field.
 
+use std::path::Path;
+use std::time::Duration;
+
 use poise::serenity_prelude::ChannelId;
+use tokio::time::{Instant, timeout_at};
 
 use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
+use crate::services::turn_orchestrator::pending_queue_persistence::channel_has_recovery_work;
 
 use super::super::e2e_cells::E2eCells;
 use super::super::reachability::composite::{
-    RelayVerdict, RelayVerdictProbe, RelayVerdictReport, RelayVerdictTier, RowlessTurn,
-    apply_relay_verdict_polarity, observe_relay_verdict,
+    IdleOutputEvidence, RelayVerdict, RelayVerdictProbe, RelayVerdictReport, RowlessTurn,
+    apply_relay_verdict_polarity, observe_relay_health,
 };
+use super::super::reachability::discovery::TranscriptStat;
 use super::super::reachability::ledger::{ledger_file_exists, ledger_path};
-use super::super::reachability::verdict::ReachabilityUnknownReason;
+use super::super::reachability::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS;
 use super::super::session_enrichment::{ExecutorWitness, SessionEnrichment};
 use super::super::{HealthRegistry, ProviderEntry};
 use super::HealthStatus;
@@ -32,6 +38,10 @@ fn mailbox_idle(mailbox: &ChannelMailboxSnapshot) -> bool {
         && mailbox.pending_user_dispatch.is_none()
         && mailbox.cancel_token.is_none()
         && mailbox.active_request_owner.is_none()
+        && mailbox.active_user_message_id.is_none()
+        && mailbox.active_turn_nonce.is_none()
+        && mailbox.turn_started_at.is_none()
+        && !mailbox.clear_takes_injection_reservation
         && mailbox.recovery_started_at.is_none()
 }
 
@@ -51,6 +61,8 @@ pub(super) struct ChannelVerdictInput<'a> {
     pub(super) mailbox: &'a ChannelMailboxSnapshot,
     pub(super) relay_health: &'a RelayHealthSnapshot,
     pub(super) governs: bool,
+    pub(super) finalizer_clear: bool,
+    pub(super) deadline: Instant,
 }
 
 pub(super) struct ChannelRelayVerdict {
@@ -60,7 +72,7 @@ pub(super) struct ChannelRelayVerdict {
 }
 
 impl ChannelRelayVerdict {
-    pub(super) fn compose(
+    pub(super) async fn compose(
         input: ChannelVerdictInput<'_>,
         e2e_cells: &mut E2eCells,
         sinks: &mut RelayPolaritySinks<'_>,
@@ -74,16 +86,35 @@ impl ChannelRelayVerdict {
             mailbox,
             relay_health,
             governs,
+            finalizer_clear,
+            deadline,
         } = input;
-        let owner_unrecorded = session.inflight_absence_confirmed
-            && !session.attached
-            && session.tmux_session.is_none()
+        let legacy_authority = matches!(
+            crate::services::session_host::thread_host::current_execution_cached(channel.get()),
+            crate::services::session_host::thread_host::Execution::Tmux,
+        );
+        let locally_idle = legacy_authority
+            && session.inflight_absence_confirmed
             && mailbox_idle(mailbox)
-            && entry
+            && finalizer_clear
+            && relay_health.pending_discord_callback_msg_id.is_none()
+            && provider_kind.is_some_and(|provider| {
+                matches!(
+                    channel_has_recovery_work(provider, &entry.shared.token_hash, channel),
+                    Ok(false)
+                )
+            });
+        let without_binding = locally_idle && !session.attached && session.tmux_session.is_none();
+        let bindings = without_binding.then(|| {
+            entry
                 .shared
                 .tmux_watchers
                 .authoritative_session_bindings(channel)
-                .is_empty();
+                .into_iter()
+                .map(|binding| binding.tmux_session_name)
+                .collect::<Vec<_>>()
+        });
+        let owner_unrecorded = bindings.as_ref().is_some_and(Vec::is_empty);
         let executor_witness = if owner_unrecorded {
             ExecutorWitness::Absent
         } else {
@@ -95,7 +126,7 @@ impl ChannelRelayVerdict {
             relay_health,
             registry.started_at_unix(),
         );
-        let verdict = observe_relay_verdict(RelayVerdictProbe {
+        let (verdict, output_evidence) = observe_relay_health(RelayVerdictProbe {
             provider: provider_kind,
             channel_id: channel.get(),
             row_output_path: session
@@ -117,9 +148,15 @@ impl ChannelRelayVerdict {
         }
         let operational = governs && !cell;
         let idle = operational
-            && verdict.decided_by() == RelayVerdictTier::InBand
-            && verdict.in_band().unknown_reason() == Some(ReachabilityUnknownReason::NeverObserved)
-            && owner_unrecorded;
+            && locally_idle
+            && relay_health.last_outbound_activity_ms.is_none_or(|at| {
+                i64::try_from(operands.now_epoch_ms)
+                    .unwrap_or(i64::MAX)
+                    .saturating_sub(at)
+                    >= 1000 * REACHABILITY_OBSERVATION_INTERVAL_SECS as i64
+            })
+            && idle_relay_evidence(output_evidence, bindings, provider_kind, session, deadline)
+                .await;
         let governs = operational && !matches!(provider_kind, Some(ProviderKind::Antigravity));
         if idle {
             sinks.idle_unobserved_relays.push(format!(
@@ -150,6 +187,90 @@ impl ChannelRelayVerdict {
         report.health_polarity_abstained |= self.idle;
         report
     }
+}
+
+async fn idle_relay_evidence(
+    evidence: IdleOutputEvidence,
+    bindings: Option<Vec<String>>,
+    provider: Option<&ProviderKind>,
+    session: &SessionEnrichment,
+    deadline: Instant,
+) -> bool {
+    if matches!(evidence, IdleOutputEvidence::NotObserved) {
+        match bindings.as_deref() {
+            None => return false,
+            Some([]) => return true,
+            Some(_) => {}
+        }
+    }
+    if matches!(evidence, IdleOutputEvidence::Unproved) || Instant::now() >= deadline {
+        return false;
+    }
+    let provider = provider.cloned();
+    let path = session.watcher_output_path.clone();
+    let check = move || match evidence {
+        IdleOutputEvidence::NotObserved => bindings.is_some_and(|bindings| {
+            bindings
+                .iter()
+                .all(|binding| retired_source_without_output(binding, deadline))
+        }),
+        IdleOutputEvidence::Covered(stat) => provider.zip(path).is_some_and(|(provider, path)| {
+            settled_inactive_source(&provider, Path::new(&path), stat)
+        }),
+        IdleOutputEvidence::Unproved => false,
+    };
+    matches!(
+        timeout_at(deadline, tokio::task::spawn_blocking(check)).await,
+        Ok(Ok(true))
+    )
+}
+
+fn retired_source_without_output(name: &str, deadline: Instant) -> bool {
+    use crate::services::{session_host, tui_prompt_dedupe};
+    use session_host::{HostKind, HostKindMarker, HostLiveness, HostSessionRef, TmuxHost};
+
+    fn no_bytes(path: &str) -> bool {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta.is_file() && meta.len() == 0,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    !remaining.is_zero()
+        && matches!(
+            session_host::read_host_kind_marker(name),
+            HostKindMarker::Known(HostKind::Tmux)
+        )
+        && TmuxHost.liveness_within(HostSessionRef::tmux(name), remaining)
+            == HostLiveness::DeadOrAbsent
+        && no_bytes(&session_host::session_temp_path_read_only(name, "jsonl"))
+        && no_bytes(&session_host::legacy_tmp_session_path(name, "jsonl"))
+        && tui_prompt_dedupe::peek_historical_binding(name).is_some_and(|binding| {
+            binding.is_none_or(|binding| {
+                no_bytes(&binding.output_path) && no_bytes(binding.relay_output_path())
+            })
+        })
+}
+
+fn settled_inactive_source(provider: &ProviderKind, path: &Path, expected: TranscriptStat) -> bool {
+    let observed = || {
+        let meta = std::fs::metadata(path).ok()?;
+        let stat = TranscriptStat {
+            file_id: super::super::reachability::discovery::file_id_of(&meta),
+            len: meta.len(),
+        };
+        (meta.is_file() && stat == expected)
+            .then(|| meta.modified().ok())
+            .flatten()
+    };
+    observed().is_some_and(|modified| {
+        modified
+            .elapsed()
+            .is_ok_and(|age| age >= Duration::from_secs(REACHABILITY_OBSERVATION_INTERVAL_SECS))
+            && crate::services::tui_turn_state::jsonl_turn_end_terminator_idle(provider, path)
+            && observed() == Some(modified)
+    })
 }
 
 pub(super) struct RelayVerdictProbeOperands {

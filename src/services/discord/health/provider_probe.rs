@@ -120,10 +120,15 @@ pub(super) fn probe_provider(
         .deferred_hook_backlog
         .load(std::sync::atomic::Ordering::Relaxed);
     let watcher_count = entry.shared.tmux_watchers.len();
-    let recovering_channels = mailbox_snapshots
-        .values()
-        .filter(|snapshot| snapshot.recovery_started_at.is_some())
-        .count();
+    let (operational_queue_depth, recovering_channels) = mailbox_snapshots
+        .iter()
+        .filter(|(channel, _)| !e2e_cells.contains(**channel))
+        .fold((0, 0), |(depth, recovering), (_, snapshot)| {
+            (
+                depth + snapshot.queue_depth(),
+                recovering + usize::from(snapshot.recovery_started_at.is_some()),
+            )
+        });
     let reconcile_age = entry.shared.restart.recovery_started_at.elapsed();
     if reconcile_stalled(reconcile_done, reconcile_age) {
         warn_reconcile_stall_once(&entry.name, entry.role, reconcile_age);
@@ -148,7 +153,7 @@ pub(super) fn probe_provider(
             reconcile_done,
             reconcile_age,
             deferred_hooks,
-            queue_depth,
+            queue_depth: operational_queue_depth,
             recovering_channels,
             tui_output_requires_gateway: gateway_channels != Some(0),
             role_expected_standby: super::role_expected::configured_runner(),

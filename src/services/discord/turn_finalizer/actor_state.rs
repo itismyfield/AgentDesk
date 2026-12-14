@@ -233,6 +233,8 @@ pub enum FinalizeMsg {
         shared: Arc<SharedData>,
         ack: oneshot::Sender<PolicyCloseOutcome>,
     },
+    #[cfg(unix)]
+    QueryHealthPending(oneshot::Sender<std::collections::HashSet<ChannelId>>),
     QueryWatcherPending {
         channel_id: ChannelId,
         generation: u64,

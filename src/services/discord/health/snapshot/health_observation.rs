@@ -195,7 +195,7 @@ pub(super) async fn channel_entries<'s>(
         loaded.push((channel, snapshot, session));
     }
     // The thread-proof and reconfirm reads of every channel run together, each cut at the deadline.
-    let second = join_all(loaded.iter().map(|(channel, snapshot, session)| {
+    let reads = join_all(loaded.iter().map(|(channel, snapshot, session)| {
         second_reads(
             entry,
             provider_kind.as_ref(),
@@ -204,14 +204,39 @@ pub(super) async fn channel_entries<'s>(
             session,
             deadline,
         )
-    }))
-    .await;
+    }));
+    #[cfg(unix)]
+    let (second, pending_finalizer) = tokio::join!(reads, async {
+        if !loaded.is_empty() {
+            timeout_at(
+                deadline,
+                entry.shared.turn_finalizer.pending_channels_for_health(),
+            )
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        }
+    });
+    #[cfg(not(unix))]
+    let second = reads.await;
     for ((channel, snapshot, session), second) in loaded.into_iter().zip(second) {
         let SecondReads {
             relay_thread_proof,
             unpaired_active_token_reconfirmed,
             unanswered,
         } = second;
+        #[cfg(unix)]
+        let finalizer_clear = unanswered.is_empty()
+            && pending_finalizer
+                .as_ref()
+                .is_some_and(|pending| !pending.contains(&channel))
+            && !entry
+                .shared
+                .turn_finalizer
+                .guarded_finish_residues()
+                .contains_key(&channel);
         for read in unanswered {
             read_failures.push(MailboxReadFailure::new(&entry.name, channel, read));
         }
@@ -266,10 +291,13 @@ pub(super) async fn channel_entries<'s>(
                 mailbox: snapshot,
                 relay_health: &relay_health,
                 governs: composite_governs_polarity && !o_owned_channels.contains(&channel.get()),
+                finalizer_clear,
+                deadline,
             },
             e2e_cells,
             &mut relay_polarity,
-        );
+        )
+        .await;
         // #5736: this gate is the PAYLOAD boundary, not the judgement one.
         // The polarity pass above now runs on both builds; while it sat
         // inside this block the public `/api/health` reported `healthy` from

@@ -14,6 +14,7 @@ use crate::services::provider::ProviderKind;
 
 use super::super::session_enrichment::ExecutorWitness;
 use super::coverage::{CoverageProvenanceCounts, CoverageReport};
+use super::discovery::TranscriptStat;
 use super::divergence::{CoordinateObservation, RowCoordinateDivergence, divergence};
 use super::ledger::{LedgerObligation, ReachabilityLedger, ledger_path, read_ledger_snapshot_at};
 use super::ledger_ttl::{EXPIRED_REASON, expired_without_a_producer};
@@ -636,6 +637,18 @@ pub(in crate::services::discord) struct RelayVerdictProbe<'a> {
 pub(in crate::services::discord) fn observe_relay_verdict(
     probe: RelayVerdictProbe<'_>,
 ) -> RelayVerdict {
+    observe_relay_health(probe).0
+}
+
+pub(in crate::services::discord) enum IdleOutputEvidence {
+    Unproved,
+    NotObserved,
+    Covered(TranscriptStat),
+}
+
+pub(in crate::services::discord) fn observe_relay_health(
+    probe: RelayVerdictProbe<'_>,
+) -> (RelayVerdict, IdleOutputEvidence) {
     let divergence_outcome = divergence(
         CoordinateObservation::observe(probe.row_output_path),
         CoordinateObservation::observe(probe.registry_output_path),
@@ -643,10 +656,13 @@ pub(in crate::services::discord) fn observe_relay_verdict(
 
     let Some(provider) = probe.provider else {
         // No provider owns this channel, so nothing can even be located.
-        return compose_relay_verdict(ReachabilityVerdict::unknown(
-            ReachabilityUnknownReason::ProviderUnresolved,
-            0,
-        ));
+        return (
+            compose_relay_verdict(ReachabilityVerdict::unknown(
+                ReachabilityUnknownReason::ProviderUnresolved,
+                0,
+            )),
+            IdleOutputEvidence::Unproved,
+        );
     };
 
     let ledger_path = ledger_path(provider, probe.channel_id);
@@ -654,7 +670,8 @@ pub(in crate::services::discord) fn observe_relay_verdict(
         .as_deref()
         .map_or((None, false, None), read_ledger_snapshot_at);
 
-    let receipts = delivery_record_path(provider, probe.channel_id)
+    let receipt_path = delivery_record_path(provider, probe.channel_id);
+    let receipts = receipt_path
         .as_deref()
         .map_or(ReceiptIndexRead::Absent, read_receipt_index_at);
 
@@ -686,7 +703,46 @@ pub(in crate::services::discord) fn observe_relay_verdict(
         process_started_at_epoch_ms: probe.process_started_at_epoch_ms,
     });
 
-    RelayVerdict { in_band, coverage }
+    let idle = if ledger_path.is_some() && receipt_path.is_some() && receipts.no_pending_delivery()
+    {
+        match in_band.unknown_reason() {
+            Some(ReachabilityUnknownReason::NeverObserved) => IdleOutputEvidence::NotObserved,
+            Some(ReachabilityUnknownReason::IncarnationNotAliveWitnessed(
+                NotAliveObligationState::NoneOutstanding,
+            )) if coverage.observation_state == "current" => {
+                covered_source_for_idle(provider, ledger.as_ref(), transcript, &receipts)
+            }
+            _ => IdleOutputEvidence::Unproved,
+        }
+    } else {
+        IdleOutputEvidence::Unproved
+    };
+    (RelayVerdict { in_band, coverage }, idle)
+}
+
+fn covered_source_for_idle(
+    provider: &ProviderKind,
+    ledger: Option<&ReachabilityLedger>,
+    transcript: TranscriptLiveness,
+    receipts: &ReceiptIndexRead,
+) -> IdleOutputEvidence {
+    let (Some(ledger), TranscriptLiveness::Resolved { eof, .. }) = (ledger, transcript) else {
+        return IdleOutputEvidence::Unproved;
+    };
+    if ledger.cursor_offset != eof
+        || ledger.last_observed_len != eof
+        || ledger.counters.retired_classified_drop != 0
+        || (ledger.bootstrap_offset != 0
+            && !matches!(receipts, ReceiptIndexRead::Ready(index) if index.clone().with_frontier_clamped_to_eof(eof).covers(
+                provider, &ledger.incarnation.tmux_session_name, ledger.incarnation.generation_mtime_ns, (0, ledger.bootstrap_offset),
+            )))
+    {
+        return IdleOutputEvidence::Unproved;
+    }
+    IdleOutputEvidence::Covered(TranscriptStat {
+        file_id: ledger.incarnation.identity(),
+        len: eof,
+    })
 }
 
 /// Resolve the registry's transcript and decide 4987 §-1.4's alive question.

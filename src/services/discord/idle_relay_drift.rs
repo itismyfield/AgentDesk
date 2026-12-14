@@ -195,10 +195,6 @@ fn purge_expired_locked(map: &mut HashMap<String, DriftState>, now: Instant) {
     }
 }
 
-/// Rate-limit decision for the resolver-internal drift WARN (the
-/// `resolve_owner_channel_authoritatively` "drift alert"). The resolver is the
-/// single WARN owner; the idle drift hook only triggers repair. Returns the
-/// decision the caller folds into its log fields.
 pub fn should_emit_drift_warn(tmux_session_name: &str) -> WarnDecision {
     let now = Instant::now();
     let mut map = DRIFT_STATE
@@ -438,10 +434,6 @@ pub fn on_idle_relay_drift(
 ) {
 }
 
-/// Entry point invoked from the owner-resolution chokepoint's drift branch.
-/// The resolver owns the single rate-limited WARN; this path tracks only actual
-/// observed-prompt emissions (poll misses pass zero) and runs one bounded repair
-/// or permanent-loss classification for both Claude and Codex.
 #[cfg(unix)]
 pub fn on_idle_relay_drift(
     shared: &Arc<SharedData>,

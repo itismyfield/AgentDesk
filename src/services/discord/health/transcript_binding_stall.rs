@@ -56,17 +56,6 @@ pub(in crate::services::discord) fn health_reasons() -> Vec<String> {
     with_stall_log(|log| log.reasons(ALERT_REASON_FRESH, tokio::time::Instant::now()))
 }
 
-/// Degrades `/api/health` and its detail while an O channel's delivery verdict alerts.
-pub(crate) fn attach_o_stall_reasons(
-    status: &mut super::HealthStatus,
-    reasons: &mut Vec<serde_json::Value>,
-) {
-    for reason in health_reasons() {
-        *status = status.worsen(super::HealthStatus::Degraded);
-        reasons.push(serde_json::Value::String(reason));
-    }
-}
-
 /// The O side of an O-owned channel's verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) struct OTurn {
@@ -386,9 +375,10 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         o,
     });
     let key = format!(
-        "{provider_name}\u{1f}{}\u{1f}{}",
+        "{provider_name}\u{1f}{}\u{1f}{}\u{1f}{}",
         tmux_session.unwrap_or(""),
-        bound_output_path.unwrap_or("")
+        bound_output_path.unwrap_or(""),
+        turn.channel_id
     );
     let state = stall.is_alerting().then(|| {
         let reason = o.map(|_| {
@@ -402,6 +392,19 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
     });
     let transition = with_stall_log(|log| log.record(&key, state, tokio::time::Instant::now()));
     if transition.warns() {
+        let test_cell = std::num::NonZeroU64::new(turn.channel_id).is_some_and(|channel| {
+            super::e2e_cells::E2eCells::new()
+                .contains(poise::serenity_prelude::ChannelId::new(channel.get()))
+        });
+        if test_cell {
+            tracing::debug!(
+                provider = provider_name,
+                channel_id = turn.channel_id,
+                transcript_binding_stall = stall.as_str(),
+                "isolated test-cell delivery stall"
+            );
+            return stall;
+        }
         let previous = match transition {
             Transition::Changed(previous) => previous,
             _ => "none",

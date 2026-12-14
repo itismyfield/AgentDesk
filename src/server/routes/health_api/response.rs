@@ -26,20 +26,32 @@ pub(super) enum RegistrySnapshot {
 }
 
 impl RegistrySnapshot {
-    fn wire(&self) -> (health::HealthStatus, serde_json::Value) {
+    fn wire(&self) -> (SnapshotStatus, serde_json::Value) {
         match self {
             Self::Live(snapshot) => snapshot_wire(snapshot),
             #[cfg(test)]
-            Self::Injected(json) => (health::HealthStatus::Healthy, json.clone()),
+            Self::Injected(json) => (
+                SnapshotStatus {
+                    status: health::HealthStatus::Healthy,
+                    without_missing_providers: None,
+                },
+                json.clone(),
+            ),
         }
     }
 }
 
-fn snapshot_wire(
-    snapshot: &health::DiscordHealthSnapshot,
-) -> (health::HealthStatus, serde_json::Value) {
+struct SnapshotStatus {
+    status: health::HealthStatus,
+    without_missing_providers: Option<health::HealthStatus>,
+}
+
+fn snapshot_wire(snapshot: &health::DiscordHealthSnapshot) -> (SnapshotStatus, serde_json::Value) {
     (
-        snapshot.status(),
+        SnapshotStatus {
+            status: snapshot.status(),
+            without_missing_providers: snapshot.status_without_missing_providers(),
+        },
         serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({})),
     )
 }
@@ -73,11 +85,7 @@ pub(super) async fn registry_response(
 
 type Snapshot<'a> = (
     &'a health::HealthRegistry,
-    (
-        health::HealthStatus,
-        serde_json::Value,
-        db_collection::LateReads,
-    ),
+    (SnapshotStatus, serde_json::Value, db_collection::LateReads),
 );
 
 async fn assemble(
@@ -121,7 +129,15 @@ async fn assemble(
             json["config_audit"] = report;
         }
     };
-    if let Some((registry, (mut status, mut json, late))) = snapshot {
+    if let Some((registry, (snapshot_status, mut json, late))) = snapshot {
+        let cluster_standby_without_gateway = late.standby_without_gateway && server_up;
+        let configured_runner = health::role_expected::configured_runner();
+        let expected_empty_runner = if cluster_standby_without_gateway && configured_runner {
+            snapshot_status.without_missing_providers
+        } else {
+            None
+        };
+        let mut status = expected_empty_runner.unwrap_or(snapshot_status.status);
         if let Some(lookups) = &late.sessions {
             health_diagnostics::enrich_mailbox_sessions(&mut json, lookups).await;
         }
@@ -144,13 +160,10 @@ async fn assemble(
             &mut json,
             detailed,
         );
-        health::attach_o_stall_reasons(&mut status, &mut degraded_reasons);
         // Read from the snapshot's reasons before the `retain` below drops
         // `no_providers_registered` on a standby node.
-        let cluster_standby_without_gateway = late.standby_without_gateway && server_up;
         let all_registered_providers_standby = registry.all_providers_are_standby().await;
         let cluster_standby = cluster_standby_without_gateway || all_registered_providers_standby;
-        let configured_runner = health::role_expected::configured_runner();
         if cluster_standby {
             degraded_reasons.retain(|reason| reason.as_str() != Some("no_providers_registered"));
             json["cluster_standby"] = serde_json::json!(true);
@@ -209,7 +222,8 @@ async fn assemble(
             node_role_expected_reasons,
         );
 
-        let snapshot_fully_recovered = json["fully_recovered"].as_bool().unwrap_or(false);
+        let snapshot_fully_recovered =
+            expected_empty_runner.is_some() || json["fully_recovered"].as_bool().unwrap_or(false);
         let fully_recovered =
             compute_fully_recovered(snapshot_fully_recovered, status, &degraded_reasons);
         json["fully_recovered"] = serde_json::json!(fully_recovered);

@@ -165,6 +165,61 @@ fn standby_config() -> crate::config::Config {
     config
 }
 
+#[tokio::test]
+async fn configured_runner_empty_registry_requires_a_recent_worker_heartbeat_pg() {
+    use crate::services::discord::health::role_expected::set_configured_runner_for_tests;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = Db::start(Duration::ZERO, 8).await;
+    db.warm(4).await;
+    let runner = state(
+        &db.pool,
+        Some(Arc::new(HealthRegistry::new())),
+        standby_config(),
+    );
+    let role = set_configured_runner_for_tests(true);
+    let (status, unverified, _) = registry_body_after(&runner, false, Duration::ZERO, None).await;
+    assert_eq!(status, 503, "{unverified}");
+    assert!(
+        reasons(&unverified)
+            .iter()
+            .any(|r| r == "no_providers_registered")
+    );
+
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id, hostname, status, effective_role, last_heartbeat_at)
+         VALUES ('node-standby', 'fixture', 'online', 'worker', NOW())",
+    )
+    .execute(&db.seed)
+    .await
+    .unwrap();
+
+    for detailed in [false, true] {
+        let (status, body, _) = registry_body_after(&runner, detailed, Duration::ZERO, None).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["status"], "healthy", "{body}");
+        assert_eq!(body["cluster_standby"], true, "{body}");
+        assert_eq!(body["standby_expected"], true, "{body}");
+        assert_eq!(body["fully_recovered"], true, "{body}");
+        assert!(reasons(&body).is_empty(), "{body}");
+    }
+    db.proxy.stall("FROM kv_meta");
+    let (status, slow, _) = registry_body_after(&runner, false, Duration::ZERO, None).await;
+    assert_eq!(status, 200, "{slow}");
+    assert_eq!(slow["status"], "degraded", "{slow}");
+    assert!(reasons(&slow).iter().any(|r| r == "db_slow"));
+    db.proxy.release();
+
+    drop(role);
+    let _role = set_configured_runner_for_tests(false);
+    let (status, unexpected, _) = registry_body_after(&runner, false, Duration::ZERO, None).await;
+    assert_eq!(status, 503, "{unexpected}");
+    assert_eq!(unexpected["cluster_standby"], true, "{unexpected}");
+    assert!(reasons(&unexpected).iter().any(|r| r == "gateway_standby"));
+    assert_ne!(unexpected["standby_expected"], true);
+    db.finish().await;
+}
+
 fn reasons(body: &Value) -> Vec<String> {
     body["degraded_reasons"]
         .as_array()
