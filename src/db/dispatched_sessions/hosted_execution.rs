@@ -568,17 +568,17 @@ pub async fn bind_pg(
 }
 
 /// Retire the confirmed-ended execution of this nonce; any other nonce is refused.
-pub async fn retire_pg(
-    pool: &PgPool,
+pub async fn retire_pg<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
     owner: &HostedOwner,
     execution_nonce: &str,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
-    retire_turn_pg(pool, observed, owner, execution_nonce, None).await
+    retire_turn_pg(executor, observed, owner, execution_nonce, None).await
 }
 
-pub async fn retire_turn_pg(
-    pool: &PgPool,
+pub async fn retire_turn_pg<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
     owner: &HostedOwner,
     execution_nonce: &str,
@@ -590,7 +590,7 @@ pub async fn retire_turn_pg(
         execution_nonce,
         HostedState::Retired,
     )?;
-    compare_and_set_pg(pool, observed, &next, ended_turn).await
+    compare_and_set_pg(executor, observed, &next, ended_turn).await
 }
 
 fn plan_install(
