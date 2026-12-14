@@ -21,17 +21,7 @@ fn capture_race(active: bool, unknown: bool, successor: bool) {
             json!({"type":"assistant","uuid":uuid(),"apiBlockIndex":0,"sessionId":started.session,"message":{"id":"busy-race","role":"assistant","content":[{"type":"text","text":"working"}]}}),
         ],
     );
-    let screen = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-    )
-    .expect("read claude-2.1.293-idle.txt fixture");
-    fx.rig.answer(
-        "pane.read",
-        json!({"type":"pane_read","read":{
-        "pane_id":PANE,"source":"recent_unwrapped","text":screen.replace("Baked", "Thinking"),
-        "revision":2,"truncated":false}}),
-    );
+    show_thinking(&fx);
     let sends = fx.rig.sends().len();
     intake.runtime.block_on(async {
         let key = discord::adk_session::turn_session_key(
@@ -221,11 +211,8 @@ fn a_pane_lost_after_early_busy_capture_rejudges_the_idle_front_once_pg() {
     capture_race(false, false, false);
 }
 #[test]
-fn an_unknown_snapshot_after_early_busy_capture_does_not_retire_or_discard_pg() {
-    capture_race(false, true, false);
-}
-
-#[test]
-fn a_successor_after_early_busy_capture_is_not_retired_or_discarded_by_the_old_probe_pg() {
-    capture_race(false, false, true);
+fn an_ambiguous_or_replaced_pane_cannot_be_retired_by_an_old_busy_probe_pg() {
+    for (unknown, successor) in [(true, false), (false, true)] {
+        capture_race(false, unknown, successor);
+    }
 }

@@ -4,19 +4,16 @@ use crate::services::discord::queue_io::input_owner::drive::claim_turn;
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
-#[tokio::test]
-async fn a_repaired_start_failure_discards_only_its_claim_and_notices_once() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel = ChannelId::new(8212001);
-    let mailbox = shared.mailbox(channel);
+async fn seed_failure(
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    channel: ChannelId,
+    namespace: &str,
+    ticket_prefix: &str,
+) -> Failure {
     let queue = crate::config::runtime_root()
         .unwrap()
-        .join("runtime/missing-failure.json");
-    mailbox
-        .v2_adopt(queue, "missing-failure".into())
-        .await
-        .unwrap();
+        .join(format!("runtime/{namespace}.json"));
+    mailbox.v2_adopt(queue, namespace.into()).await.unwrap();
     for id in [1, 2] {
         let item: PendingQueueItem = serde_json::from_value(json!({
             "author_id":7, "message_id":id, "channel_id":channel.get(),
@@ -24,7 +21,7 @@ async fn a_repaired_start_failure_discards_only_its_claim_and_notices_once() {
         }))
         .unwrap();
         mailbox
-            .v2_admit_ticket(item, format!("missing-{id}"))
+            .v2_admit_ticket(item, format!("{ticket_prefix}-{id}"))
             .await
             .unwrap();
     }
@@ -37,7 +34,7 @@ async fn a_repaired_start_failure_discards_only_its_claim_and_notices_once() {
         })
         .await
         .unwrap();
-    let claim = claim_turn(&mailbox, front.1.message_id, &front)
+    let claim = claim_turn(mailbox, front.1.message_id, &front)
         .await
         .unwrap()
         .unwrap();
@@ -48,7 +45,31 @@ async fn a_repaired_start_failure_discards_only_its_claim_and_notices_once() {
     );
     let recovery = MissingRecovery::default();
     recovery.mark();
-    let failure = Failure::claimed(&mailbox, &claim).with_recovery(recovery);
+    Failure::claimed(mailbox, &claim).with_recovery(recovery)
+}
+
+async fn admit_later(
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    channel: ChannelId,
+) -> PendingQueueItem {
+    let item: PendingQueueItem = serde_json::from_value(json!({
+        "author_id":7, "message_id":3, "channel_id":channel.get(), "queued_generation":1, "text":"later"
+    }))
+    .unwrap();
+    mailbox
+        .v2_admit_ticket(item.clone(), "later".into())
+        .await
+        .unwrap();
+    item
+}
+
+#[tokio::test]
+async fn a_repaired_start_failure_discards_only_its_claim_and_notices_once() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(8212001);
+    let mailbox = shared.mailbox(channel);
+    let failure = seed_failure(&mailbox, channel, "missing-failure", "missing").await;
     let again = failure.clone();
     let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
     let _http = crate::services::discord::shared_state::test_rest::install(api.http.clone());
@@ -66,13 +87,7 @@ async fn a_repaired_start_failure_discards_only_its_claim_and_notices_once() {
             .unwrap(),
         Some(true)
     );
-    let later: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":3,"channel_id":channel.get(),"queued_generation":1,"text":"later"}))
-    .unwrap();
-    mailbox
-        .v2_admit_ticket(later.clone(), "later".into())
-        .await
-        .unwrap();
+    let later = admit_later(&mailbox, channel).await;
     assert_eq!(
         again
             .commit(
@@ -112,39 +127,7 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel = ChannelId::new(8212202);
     let mailbox = shared.mailbox(channel);
-    mailbox
-        .v2_adopt(
-            crate::config::runtime_root()
-                .unwrap()
-                .join("runtime/reason-retry.json"),
-            "reason-retry".into(),
-        )
-        .await
-        .unwrap();
-    for id in [1, 2] {
-        let item:PendingQueueItem = serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"queued_generation":1,"merge_consecutive":true,"text":format!("original {id}")})).unwrap();
-        mailbox
-            .v2_admit_ticket(item, format!("reason-{id}"))
-            .await
-            .unwrap();
-    }
-    let front = mailbox
-        .v2_request(|slot| {
-            let owner = slot.as_mut().unwrap();
-            let front = owner.front().unwrap();
-            owner.grant_front(&front)?;
-            Ok(front)
-        })
-        .await
-        .unwrap();
-    let claim = claim_turn(&mailbox, front.1.message_id, &front)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(claim.followers().len(), 1);
-    let recovery = MissingRecovery::default();
-    recovery.mark();
-    let failure = Failure::claimed(&mailbox, &claim).with_recovery(recovery);
+    let failure = seed_failure(&mailbox, channel, "reason-retry", "reason").await;
     let failing = Arc::new(AtomicBool::new(true));
     let calls = Arc::new(std::sync::Mutex::new(
         Vec::<(bool, serde_json::Value)>::new(),
@@ -210,11 +193,7 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
     );
     assert_eq!(rows[0].1, "pending");
     assert!(!rows[0].2.contains("original 1"));
-    let later:PendingQueueItem=serde_json::from_value(json!({"author_id":7,"message_id":3,"channel_id":channel.get(),"queued_generation":1,"text":"later"})).unwrap();
-    mailbox
-        .v2_admit_ticket(later.clone(), "later".into())
-        .await
-        .unwrap();
+    let later = admit_later(&mailbox, channel).await;
     assert_eq!(
         failure
             .clone()

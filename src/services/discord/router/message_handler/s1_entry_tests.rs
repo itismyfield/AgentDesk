@@ -33,18 +33,29 @@ fn row(id: u64) -> Intervention {
         pending_uploads: vec![],
     }
 }
-async fn runtime(
+struct Runtime {
+    shared: Arc<discord::SharedData>,
+    registry: HealthRegistry,
     pool: sqlx::PgPool,
-    api_port: u16,
-    ctx: &serenity::Context,
-    channels: &[u64],
-    workspace: &std::path::Path,
-    provider: &ProviderKind,
-) -> (Arc<discord::SharedData>, HealthRegistry) {
-    let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool));
+    db: TestPostgresDb,
+    server: tokio::task::JoinHandle<()>,
+}
+
+async fn runtime(api_port: u16, channels: &[u64], workspace: &std::path::Path) -> Runtime {
+    discord::internal_api::init(api_port, None);
+    let mock = discord_mock::DiscordMockState::new();
+    for &id in channels {
+        mock.allow_channel(id);
+    }
+    let (proxy, gateway, server) = discord_mock::start(mock).await;
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
     Arc::get_mut(&mut shared).unwrap().api_port = api_port;
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
-    shared.http.cached_serenity_ctx.set(ctx.clone()).unwrap();
+    shared.http.cached_serenity_ctx.set(ctx).unwrap();
     shared
         .http
         .cached_bot_token
@@ -70,7 +81,13 @@ async fn runtime(
     registry
         .register(provider.as_str().into(), shared.clone())
         .await;
-    (shared, registry)
+    Runtime {
+        shared,
+        registry,
+        pool,
+        db,
+        server,
+    }
 }
 fn request(channel: ChannelId) -> HumanInputRequest {
     request_for(channel, ProviderKind::Claude)
@@ -200,25 +217,14 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
         &root.path().canonicalize().unwrap(),
     );
     let api = discord::admin_host_guard::tests::Recorder::start().await;
-    discord::internal_api::init(api.port, None);
-    let mock = discord_mock::DiscordMockState::new();
-    for id in [69_184_201, 69_184_202, 69_184_203, 69_184_204] {
-        mock.allow_channel(id);
-    }
-    let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
-    let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
     let ids = [69_184_201, 69_184_202, 69_184_203, 69_184_204];
-    let (shared, registry) = runtime(
-        pool.clone(),
-        api.port,
-        &ctx,
-        &ids,
-        root.path(),
-        &ProviderKind::Claude,
-    )
-    .await;
+    let Runtime {
+        shared,
+        registry,
+        pool,
+        db,
+        server,
+    } = runtime(api.port, &ids, root.path()).await;
     let provider = ProviderKind::Claude;
     let agents: Vec<_> = ids.iter().enumerate().map(|(i,id)| serde_json::json!({
         "id":format!("fixture{i}"), "name":format!("fixture{i}"), "provider":"claude",
@@ -494,25 +500,14 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
     );
     let _binding = activity::BindingRoot::enter(root.path());
     let api = discord::admin_host_guard::tests::Recorder::start().await;
-    discord::internal_api::init(api.port, None);
-    let mock = discord_mock::DiscordMockState::new();
     let ids = [69_184_301, 69_184_302];
-    for id in ids {
-        mock.allow_channel(id);
-    }
-    let (proxy, gateway, server) = discord_mock::start(mock).await;
-    let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let (shared, registry) = runtime(
-        pool.clone(),
-        api.port,
-        &ctx,
-        &ids,
-        root.path(),
-        &ProviderKind::Claude,
-    )
-    .await;
+    let Runtime {
+        shared,
+        registry,
+        pool,
+        db,
+        server,
+    } = runtime(api.port, &ids, root.path()).await;
     let mut config:crate::config::Config=serde_yaml::from_str(&format!("server: {{}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channels:\n      claude: {{id: '{}', name: s1-entry-{}, runtime: tui}}\n  - id: fixture2\n    name: fixture2\n    provider: claude\n    channels:\n      claude: {{id: '{}', name: s1-entry-{}, runtime: tui}}\ntui_o:\n  turn: {{all_owned: false}}\n",ids[0],ids[0],ids[1],ids[1])).unwrap();
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     let config_path =

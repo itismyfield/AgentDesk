@@ -10,36 +10,34 @@ fn herdr_restart_classifies_reconnect_without_restore_banner() {
 
     let selected = "provider-session-123";
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        for activity in ["idle", "busy"] {
-            let events = PlaceholderLiveEvents::default();
-            let channel = serenity::ChannelId::new(3_654);
-            let render = |event: Option<&TurnEvent>| {
-                if let Some(event) = event {
-                    events.set_session_panel_lifecycle_event(
-                        channel,
-                        None,
-                        event.meta().kind,
-                        &event.details_json_for_test(),
-                    );
-                }
-                events.claim_session_banner_line(channel, &provider)
-            };
-            let selected_event =
-                planned_session_strategy_event(true, Some(selected), "selector_loaded", None);
-            assert!(
-                render(selected_event.as_ref()).is_none(),
-                "{provider:?} {activity}: selector on the reconnected execution must not produce a banner"
-            );
-            assert!(selected_event.is_none());
-            let banner = render(Some(&process_resumed_event(selected)))
-                .expect("confirmed successor resume produces the existing banner");
-            assert!(banner.contains("기존 세션 복원"));
-            assert!(
-                events
-                    .claim_session_banner_line(channel, &provider)
-                    .is_none()
-            );
-        }
+        let events = PlaceholderLiveEvents::default();
+        let channel = serenity::ChannelId::new(3_654);
+        let render = |event: Option<&TurnEvent>| {
+            if let Some(event) = event {
+                events.set_session_panel_lifecycle_event(
+                    channel,
+                    None,
+                    event.meta().kind,
+                    &event.details_json_for_test(),
+                );
+            }
+            events.claim_session_banner_line(channel, &provider)
+        };
+        let selected_event =
+            planned_session_strategy_event(true, Some(selected), "selector_loaded", None);
+        assert!(
+            render(selected_event.as_ref()).is_none(),
+            "{provider:?}: selector on the reconnected execution must not produce a banner"
+        );
+        assert!(selected_event.is_none());
+        let banner = render(Some(&process_resumed_event(selected)))
+            .expect("confirmed successor resume produces the existing banner");
+        assert!(banner.contains("기존 세션 복원"));
+        assert!(
+            events
+                .claim_session_banner_line(channel, &provider)
+                .is_none()
+        );
     }
 }
 

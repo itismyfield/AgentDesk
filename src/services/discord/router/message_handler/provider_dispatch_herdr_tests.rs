@@ -5,12 +5,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::herdr::BootPorts;
+use super::producer_error_test_support::{
+    append, finish_provider, fixture_pin, fixture_runtime, load_hosted_record,
+    record_fixture_attempt, wait_for,
+};
 
 use super::*;
 use crate::config::{TestEnvVarGuard as Guard, TestRuntimeRootGuard};
@@ -255,11 +259,7 @@ impl Fixture {
         std::fs::set_permissions(&claude_bin, executable).unwrap();
         let bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude_bin);
         let ingress = Ingress::new();
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = fixture_runtime();
         let owner = HostedOwner {
             provider: "claude".into(),
             discord_token_hash: TOKEN.into(),
@@ -286,22 +286,7 @@ impl Fixture {
             (db, pool)
         });
         let rig = HerdrRig::start();
-        rig.answer(
-            "pane.read",
-            json!({
-                "type": "pane_read",
-                "read": {
-                    "pane_id": PANE,
-                    "source": "recent_unwrapped",
-                    "text": std::fs::read_to_string(
-                        std::path::Path::new(crate::runtime_layout::REPO_ROOT).join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-                    )
-                    .expect("read claude-2.1.293-idle.txt fixture"),
-                    "revision": 1,
-                    "truncated": false,
-                },
-            }),
-        );
+        show_pane_screen(&rig, &claude_idle_screen(), 1);
         Self {
             ingress,
             rt,
@@ -387,14 +372,7 @@ impl Fixture {
     }
 
     fn row(&self) -> Option<HostedState> {
-        let raw: Option<Value> = self.rt.block_on(async {
-            sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id = $1")
-                .bind(CHANNEL.to_string())
-                .fetch_one(&self.pool)
-                .await
-                .unwrap()
-        });
-        match HostedRecord::decode(raw.as_ref()) {
+        match self.record() {
             HostedRecord::Known(record) => Some(record.state),
             _ => None,
         }
@@ -431,14 +409,7 @@ impl Fixture {
 
     /// The row as the turn host reads it.
     fn record(&self) -> HostedRecord {
-        let raw: Option<Value> = self.rt.block_on(async {
-            sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id = $1")
-                .bind(CHANNEL.to_string())
-                .fetch_one(&self.pool)
-                .await
-                .unwrap()
-        });
-        HostedRecord::decode(raw.as_ref())
+        self.rt.block_on(load_hosted_record(&self.pool, CHANNEL))
     }
 
     /// `bound()` written to the row, with the pane running its provider.
@@ -556,16 +527,16 @@ impl Fixture {
         ports: &Ports<'_>,
         claude: impl FnOnce(),
     ) -> (Result<(), String>, Vec<StreamMessage>) {
-        self.turn_on_token(row, ports, Arc::new(CancelToken::new()), claude)
+        self.play_turn(row, ports, Box::new(claude))
     }
 
-    fn turn_on_token(
+    fn play_turn(
         &self,
         row: &HostedRecord,
         ports: &Ports<'_>,
-        cancel: Arc<CancelToken>,
-        claude: impl FnOnce(),
+        claude: Box<dyn FnOnce() + '_>,
     ) -> (Result<(), String>, Vec<StreamMessage>) {
+        let cancel = Arc::new(CancelToken::new());
         crate::services::discord::health::test_support::install_runtime_ports_for_tests();
         // The receiver stays on this thread; the executor takes only what it shares.
         let (rt, rig, pool) = (&self.rt, &self.rig, &self.pool);
@@ -596,7 +567,8 @@ impl Fixture {
                 );
                 let _registry = rig.registry_on_this_thread();
                 let _admission = open_admission();
-                crate::services::herdr_launch::unplaced::QUIET.with(|quiet| quiet.set(Some(Duration::ZERO)));
+                crate::services::herdr_launch::unplaced::QUIET
+                    .with(|quiet| quiet.set(Some(Duration::ZERO)));
                 let (sender, receiver) = std::sync::mpsc::channel();
                 let owner_for_strict = owner.logical_key.clone();
                 let turn = HerdrTurn {
@@ -615,59 +587,54 @@ impl Fixture {
                     hook_endpoint: Some("http://127.0.0.1:1".into()),
                     cancel: Some(token),
                 };
-                let strict_pin = if strict || owner_for_strict.contains("strict-") {
-                    use crate::services::tui_o::exact_episode::{EpisodeEvidence, EpisodeMetadata};
-                    let EpisodeEvidence::Pin(mut pin) = crate::services::tui_o::exact_episode::tests::fixture().remove(0).evidence else { panic!("pin fixture"); };
-                    pin.episode = uuid::Uuid::new_v4();
-                    pin.owner = owner_for_strict.clone();
-                    pin.source = None;
-                    rt.block_on(crate::services::tui_o::exact_pg::record_episode_evidence(true, pool, &EpisodeMetadata::new(pin.episode, uuid::Uuid::new_v4(), EpisodeEvidence::Pin(pin.clone())))).unwrap();
-                    Some(pin)
-                } else { None };
-                let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
-                let run = || crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute(turn, ports, sender));
+                let strict_pin = fixture_pin(rt, pool, strict, &owner_for_strict);
+                let _strict = strict_pin.clone().map(|pin| {
+                    crate::services::tui_o::exact_submission::install(pool.clone(), pin)
+                });
+                let run = || {
+                    crate::services::tui_o::exact_submission::dispatch(|| {
+                        herdr_turn::execute(turn, ports, sender)
+                    })
+                };
                 let result = match dispatched {
-                    Some(context) => crate::services::platform::with_provider_execution_context(context, run),
+                    Some(context) => {
+                        crate::services::platform::with_provider_execution_context(context, run)
+                    }
                     None => run(),
                 };
                 if let Some(pin) = strict_pin {
-                    rt.block_on(async {
-                        let mut connection = pool.acquire().await.unwrap();
-                        let resolution = crate::services::tui_o::exact_pg::resolve_in_tx(&mut connection, pin.episode).await.unwrap();
-                        let attempted: i64 = sqlx::query_scalar("SELECT count(*) FROM public.delivery_journal_events WHERE canonical_payload->>'episode'=$1 AND canonical_payload->'evidence'->>'type'='InputAttemptBegun'").bind(pin.episode.to_string()).fetch_one(&mut *connection).await.unwrap();
-                        attempts.lock().unwrap().push(attempted);
-                        if attempted == 0 {
-                            assert_eq!(resolution.authority(), crate::services::tui_o::exact_episode::Authority::Policy);
-                        } else {
-                            assert_eq!(resolution.authority(), crate::services::tui_o::exact_episode::Authority::Pending);
-                        }
-                    });
+                    record_fixture_attempt(rt, pool, &pin, attempts);
                 }
                 finished.store(true, Ordering::SeqCst);
                 (result, receiver.try_iter().collect())
             });
             // A provider that gave up, or a turn still reading after it, is cancelled, so the
             // executor never outlives the test; an overrun turns into the turn's error.
-            let played = std::panic::catch_unwind(std::panic::AssertUnwindSafe(claude));
-            let deadline = Instant::now() + LIMIT;
-            while played.is_ok() && !finished.load(Ordering::SeqCst) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let outlived = played.is_ok() && !finished.load(Ordering::SeqCst);
-            if played.is_err() || outlived {
-                cancel.cancelled.store(true, Ordering::SeqCst);
-            }
-            let (result, messages) = executor.join().unwrap();
-            if let Err(panic) = played {
-                std::panic::resume_unwind(panic);
-            }
-            let result = match outlived {
-                true => Err(format!("the turn outlived its provider: {result:?}")),
-                false => result,
-            };
-            (result, messages)
+            finish_provider(finished, &cancel, claude, || executor.join().unwrap())
         })
     }
+}
+
+fn claude_idle_screen() -> String {
+    std::fs::read_to_string(
+        Path::new(crate::runtime_layout::REPO_ROOT)
+            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
+    )
+    .expect("read claude-2.1.293-idle.txt fixture")
+}
+
+fn show_pane_screen(rig: &HerdrRig, text: &str, revision: u64) {
+    rig.answer("pane.read", json!({"type":"pane_read","read":{
+        "pane_id":PANE,"source":"recent_unwrapped","text":text,"revision":revision,"truncated":false
+    }}));
+}
+
+fn show_thinking(fx: &Fixture) {
+    show_pane_screen(
+        &fx.rig,
+        &claude_idle_screen().replace("Baked", "Thinking"),
+        2,
+    );
 }
 
 impl Drop for Fixture {
@@ -683,32 +650,6 @@ impl Drop for Fixture {
 fn open_admission() -> ForcedAdmission {
     let stop = std::env::temp_dir().join(format!("adk-ht-none-{}", uuid::Uuid::new_v4()));
     force_for_test(Admission::new(true, Some(stop)))
-}
-
-/// `false` once the executor ended first; its result then tells why.
-fn wait_for(finished: &AtomicBool, what: &str, mut done: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + LIMIT;
-    while !done() {
-        if finished.load(Ordering::SeqCst) {
-            return false;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    true
-}
-
-fn append(path: &Path, lines: &[Value]) {
-    use std::io::Write;
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .unwrap();
-    for line in lines {
-        writeln!(file, "{line}").unwrap();
-    }
 }
 
 fn prompt_sends() -> Vec<Value> {

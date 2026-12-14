@@ -238,6 +238,38 @@ impl Rig {
     }
 }
 
+fn capture_override(rig: &Rig, screen: Option<&str>, cursor_advances: bool) -> std::path::PathBuf {
+    let root = rig.f.root.path();
+    let shim = root.join("tmux");
+    let inner = root.join("tmux-inner");
+    let shown = root.join("capture-override");
+    let counter = root.join("cursor-reads");
+    let capture = match screen {
+        Some(text) => {
+            fs::write(&shown, text).unwrap();
+            format!("cat '{}'; exit 0", shown.display())
+        }
+        None => "exit 1".into(),
+    };
+    fs::rename(&shim, &inner).unwrap();
+    let cursor = if cursor_advances {
+        format!(
+            "case \"$*\" in *cursor_x*) n=$(cat '{}' 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > '{}'; '{}' \"$@\" | awk -F '|' -v n=\"$n\" 'BEGIN {{OFS=\"|\"}} {{$5=($5+n)%$3; print}}'; exit 0 ;; esac\n",
+            counter.display(),
+            counter.display(),
+            inner.display()
+        )
+    } else {
+        String::new()
+    };
+    fs::write(&shim, format!(
+        "#!/bin/sh\n{cursor}case \"$*\" in *capture-pane*) {capture} ;; esac\nexec '{}' \"$@\"\n",
+        inner.display(),
+    )).unwrap();
+    fs::set_permissions(&shim, fs::metadata(&inner).unwrap().permissions()).unwrap();
+    shown
+}
+
 #[test]
 fn owner_drive_codex_delivers_draft_busy_and_unknown_turn_once() {
     use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, wake};
@@ -283,25 +315,7 @@ fn owner_drive_codex_delivers_draft_busy_and_unknown_turn_once() {
         if let Some(rollout) = rollout {
             fs::write(rig.transcript(), rollout).unwrap();
         }
-        // All effect threads read this capture through the existing tmux fixture.
-        let shim = rig.f.root.path().join("tmux");
-        let inner = rig.f.root.path().join("tmux-inner");
-        let capture = rig.f.root.path().join("delivery-capture");
-        fs::write(&capture, screen).unwrap();
-        fs::rename(&shim, &inner).unwrap();
-        let counter = rig.f.root.path().join("cursor-reads");
-        let cursor = if n == 8 {
-            format!(
-                "case \"$*\" in *cursor_x*) n=$(cat '{}' 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > '{}'; '{}' \"$@\" | awk -F '|' -v n=\"$n\" 'BEGIN {{OFS=\"|\"}} {{$5=($5+n)%$3; print}}'; exit 0 ;; esac\n",
-                counter.display(),
-                counter.display(),
-                inner.display()
-            )
-        } else {
-            String::new()
-        };
-        fs::write(&shim, format!("#!/bin/sh\n{cursor}case \"$*\" in *capture-pane*) cat '{}'; exit 0 ;; esac\nexec '{}' \"$@\"\n", capture.display(), inner.display())).unwrap();
-        fs::set_permissions(&shim, fs::metadata(&inner).unwrap().permissions()).unwrap();
+        capture_override(&rig, Some(screen), n == 8);
         let (send, receive) = std::sync::mpsc::channel();
         let handoff: Handoff = Arc::new(move |front| {
             let (reply, settled) = tokio::sync::oneshot::channel();
@@ -365,20 +379,7 @@ fn a_codex_modal_that_closes_wakes_the_drive_to_deliver_once() {
         include_str!("../../../../../../tests/fixtures/tui_input/codex-status-sol-80-idle.ansi");
     let modal = format!("Approval required?\n1. Yes\n2. No\n{}", ready.trim_start());
     let rig = codex_rig_on("oc-watch", 7_676_140, true);
-    let (shim, inner) = (
-        rig.f.root.path().join("tmux"),
-        rig.f.root.path().join("tmux-inner"),
-    );
-    let shown = rig.f.root.path().join("held-capture");
-    fs::write(&shown, &modal).unwrap();
-    fs::rename(&shim, &inner).unwrap();
-    let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *capture-pane*) cat '{}'; exit 0 ;; esac\nexec '{}' \"$@\"\n",
-        shown.display(),
-        inner.display()
-    );
-    fs::write(&shim, script).unwrap();
-    fs::set_permissions(&shim, fs::metadata(&inner).unwrap().permissions()).unwrap();
+    let shown = capture_override(&rig, Some(&modal), false);
     let (drive, inbox) = rig.drive();
     rig.wake(&drive);
     let idle = (ProviderKind::Codex, target::Phase::Idle);
@@ -610,21 +611,7 @@ fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
             rig.mark("fail-load", "");
         }
         if matches!(reason, "PaneUnavailable" | "Modal") {
-            let shim = rig.f.root.path().join("tmux");
-            let original = rig.f.root.path().join("tmux-pre-key");
-            let screen = rig.f.root.path().join("modal");
-            fs::write(&screen, &modal).unwrap();
-            fs::rename(&shim, &original).unwrap();
-            let capture = if reason == "Modal" {
-                format!("cat '{}'; exit 0", screen.display())
-            } else {
-                "exit 1".into()
-            };
-            fs::write(&shim, format!(
-                "#!/bin/sh\ncase \"$*\" in *capture-pane*) {capture} ;; esac\nexec '{}' \"$@\"\n",
-                original.display(),
-            )).unwrap();
-            fs::set_permissions(&shim, fs::metadata(&original).unwrap().permissions()).unwrap();
+            capture_override(&rig, (reason == "Modal").then_some(modal.as_str()), false);
         }
         let front = rig.granted_front();
         let claim = rig.claim(&front).unwrap();

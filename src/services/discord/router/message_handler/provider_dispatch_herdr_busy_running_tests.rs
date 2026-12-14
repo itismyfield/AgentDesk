@@ -15,11 +15,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
         "prompt",
         "capture-unavailable",
     ] {
-        let fx = Fixture::with_root(
-            &format!("busy-active-rebind-{case}"),
-            None,
-            crate::config::TestRuntimeRootGuard::new(),
-        );
+        let fx = Fixture::new(&format!("busy-active-rebind-{case}"), None);
         let launcher = Arc::new(Launcher::default());
         let (_, started) = reconnect::launch(&fx, &launcher);
         let before = fx.rig.sends().len();
@@ -187,11 +183,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
 
 #[test]
 fn a_managed_herdr_busy_input_observes_early_once_without_a_late_read_pg() {
-    let fx = Fixture::with_root(
-        "busy-early-entry",
-        None,
-        crate::config::TestRuntimeRootGuard::new(),
-    );
+    let fx = Fixture::new("busy-early-entry", None);
     let launcher = Arc::new(Launcher::default());
     let (_, started) = reconnect::launch(&fx, &launcher);
     let before = fx.rig.sends().len();
@@ -206,18 +198,7 @@ fn a_managed_herdr_busy_input_observes_early_once_without_a_late_read_pg() {
             json!({"type":"assistant","uuid":uuid(),"apiBlockIndex":0,"sessionId":started.session,"message":{"id":"i8114-working-message","role":"assistant","content":[{"type":"text","text":"working"}]}}),
         ],
     );
-    let screen = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-    )
-    .expect("read claude-2.1.293-idle.txt fixture");
-    fx.rig.answer(
-        "pane.read",
-        json!({"type":"pane_read", "read": {
-            "pane_id":PANE, "source":"recent_unwrapped", "text":screen.replace("Baked", "Thinking"),
-            "revision":2, "truncated":false
-        }}),
-    );
+    show_thinking(&fx);
     intake.runtime.block_on(async {
         let counts = dispatch::OwnerTurn::probes(CHANNEL);
         let front = intake.front().await;
@@ -349,11 +330,7 @@ fn check_stale_release(mode: &str, aged: bool) {
     use crate::services::discord::router::thread_guard_test_api;
     use std::os::unix::fs::MetadataExt;
 
-    let fx = Fixture::with_root(
-        &format!("stale-turn-release-{mode}"),
-        None,
-        crate::config::TestRuntimeRootGuard::new(),
-    );
+    let fx = Fixture::new(&format!("stale-turn-release-{mode}"), None);
     let launcher = Arc::new(Launcher::default());
     let (_, started) = reconnect::launch(&fx, &launcher);
     let _registry = fx.rig.registry_on_this_thread();

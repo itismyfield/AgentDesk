@@ -87,42 +87,47 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> Result<PathBuf, String> {
         }
     });
     let predecessor = fx.record();
-    let (result, messages) = fx.drive(&predecessor, ports, true, || {
-        if !wait_for(&fx.finished, "replacement", || {
-            launcher.nonces.lock().unwrap().len() > launched
-        }) {
-            return;
-        }
-        let nonce = launcher.nonces.lock().unwrap()[launched].clone();
-        assert_ne!(nonce, old);
-        assert_eq!(fx.rig.sends().len(), before);
-        let requests = fx.rig.requests();
-        let previous = &requests[request_start..];
-        let closes: Vec<_> = previous
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r["method"] == SINGLE_PANE_TERMINATION)
-            .collect();
-        assert_eq!(closes.len(), 1);
-        assert!(
-            previous[..closes[0].0]
+    let (result, messages) = fx.drive(
+        &predecessor,
+        ports,
+        true,
+        Box::new(|| {
+            if !wait_for(&fx.finished, "replacement", || {
+                launcher.nonces.lock().unwrap().len() > launched
+            }) {
+                return;
+            }
+            let nonce = launcher.nonces.lock().unwrap()[launched].clone();
+            assert_ne!(nonce, old);
+            assert_eq!(fx.rig.sends().len(), before);
+            let requests = fx.rig.requests();
+            let previous = &requests[request_start..];
+            let closes: Vec<_> = previous
                 .iter()
-                .all(|r| r["method"] != "pane.read")
-        );
+                .enumerate()
+                .filter(|(_, r)| r["method"] == SINGLE_PANE_TERMINATION)
+                .collect();
+            assert_eq!(closes.len(), 1);
+            assert!(
+                previous[..closes[0].0]
+                    .iter()
+                    .all(|r| r["method"] != "pane.read")
+            );
 
-        fx.rig.run_provider(&context_of(&nonce), false);
-        fx.rig.show_panes(&[PANE]);
-        fx.rig.answer("pane.read", screen(READY));
-        if wait_for(&fx.finished, "first prompt", || {
-            fx.rig.sends().len() >= before + 2
-        }) {
-            let id = uuid::Uuid::new_v4().to_string();
-            let path = fx.rollout(&id);
-            assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
-            append(&path, &answer_lines());
-            rollout = Some(path);
-        }
-    });
+            fx.rig.run_provider(&context_of(&nonce), false);
+            fx.rig.show_panes(&[PANE]);
+            fx.rig.answer("pane.read", screen(READY));
+            if wait_for(&fx.finished, "first prompt", || {
+                fx.rig.sends().len() >= before + 2
+            }) {
+                let id = uuid::Uuid::new_v4().to_string();
+                let path = fx.rollout(&id);
+                assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
+                append(&path, &answer_lines());
+                rollout = Some(path);
+            }
+        }),
+    );
     fx.rig.on_reply(|_| {});
     if let Err(reason) = result {
         assert_eq!(fx.record(), predecessor);
@@ -147,7 +152,7 @@ fn blocked(fx: &Fixture, ports: &Ports<'_>, observed: &HostedRecord, why: &str, 
     let sends = fx.rig.sends();
     let start = fx.rig.requests().len();
     let launched = ports.launcher.nonces.lock().unwrap().len();
-    let (result, _) = fx.drive(observed, ports, true, || {});
+    let (result, _) = fx.drive(observed, ports, true, Box::new(|| {}));
     let error = result.unwrap_err();
     assert!(error.contains(why), "{error}");
     assert_eq!(fx.record(), bound);
@@ -195,7 +200,7 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
 }
 
 fn model_selection(terminate: Option<bool>) -> Result<(), String> {
-    let fx = Fixture::with_root("model-change", crate::config::TestRuntimeRootGuard::new());
+    let fx = Fixture::admitted("model-change");
     let (_config, _home, _live) = fx.model_selection_env(terminate);
     let _effort = fx.reasoning_effort("medium");
     let cache = fx.home.join(".codex/models_cache.json");

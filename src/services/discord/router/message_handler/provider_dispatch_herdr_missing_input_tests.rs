@@ -69,6 +69,93 @@ pub(super) fn seed_resume_cursor(root: &Path, previous: &Started) {
     );
 }
 
+pub(super) fn pause_next_create(
+    fx: &Fixture,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (command_sent, command_seen) = std::sync::mpsc::channel();
+    let (continue_create, create_ready) = std::sync::mpsc::channel();
+    let mut captured = false;
+    fx.rig.on_send(move |_| {
+        if !captured {
+            captured = true;
+            command_sent.send(()).unwrap();
+            crate::test_support::wait::recv_within(&create_ready, LIMIT);
+        }
+    });
+    (command_seen, continue_create)
+}
+
+pub(super) fn publish_fixture_hooks(
+    events: &mut tokio::sync::broadcast::Receiver<
+        crate::services::claude_tui::hook_server::HookEvent,
+    >,
+) {
+    while let Ok(event) = events.try_recv() {
+        crate::services::claude_tui::hook_server::publish_hook_event_for_tests(event);
+    }
+}
+
+pub(super) fn publish_fresh_source(
+    fx: &Fixture,
+    session: String,
+    context_path: &Path,
+    previous: &Started,
+    events: &mut tokio::sync::broadcast::Receiver<
+        crate::services::claude_tui::hook_server::HookEvent,
+    >,
+) -> Started {
+    let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+        fx.cwd.path(),
+        &session,
+        fx.home().as_deref(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    if !path.exists() {
+        std::fs::write(&path, b"").unwrap();
+    }
+    let envelope = HookBindingEnvelope::capture_from_env("claude", |name| {
+        (name == "AGENTDESK_BINDING_CONTEXT").then(|| context_path.as_os_str().to_owned())
+    })
+    .encode()
+    .unwrap();
+    let started = Started {
+        session,
+        path,
+        envelope,
+    };
+    let source = if started.session == previous.session {
+        "resume"
+    } else {
+        "startup"
+    };
+    assert_eq!(
+        started.hook(
+            fx,
+            "SessionStart",
+            &json!({"session_id":started.session,"transcript_path":started.path,"source":source})
+        ),
+        202
+    );
+    publish_fixture_hooks(events);
+    started
+}
+
+pub(super) fn open_create_ports(fx: &Fixture) {
+    fx.rig.answer(
+        "ping",
+        json!({"type":"pong","version":"0.9.3","protocol":22}),
+    );
+    fx.rig.answer("workspace.create",json!({"type":"workspace_created","root_pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":0,"cwd":fx.cwd.path()}}));
+}
+
+pub(super) fn assert_one_fresh_input(fx: &Fixture, before: usize) {
+    let sends = fx.rig.sends();
+    assert_eq!(sends.len(), before + 3, "{sends:?}");
+    assert!(sends[before + 1]["text"].as_str().unwrap().contains(INPUT));
+    assert_eq!(sends[before + 2]["keys"], json!(["enter"]));
+}
+
 fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bool) {
     let fx = Fixture::new("missing-idle", None);
     let launcher = Arc::new(Launcher::default());
@@ -270,13 +357,10 @@ fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bo
 }
 
 #[test]
-fn a_missing_idle_bound_pane_retires_and_a_failed_restart_discards_the_front_pg() {
-    idle_case(true, false, false);
-}
-
-#[test]
-fn a_confirmed_endpoint_mismatch_discards_the_front_with_one_notice_pg() {
-    idle_case(false, false, true);
+fn a_missing_or_mismatched_herdr_pane_discards_the_failed_front_once_pg() {
+    for (missing, endpoint_differs) in [(true, false), (false, true)] {
+        idle_case(missing, false, endpoint_differs);
+    }
 }
 
 #[test]
@@ -296,19 +380,8 @@ fn a_busy_registration_failure_keeps_live_input_and_submits_once_on_idle_pg() {
     let original_runtime;
     let mut intake = Intake::new(&fx, &started);
     original_runtime = recording_runtime(&mut intake, &fx, false);
-    let screen = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-    )
-    .expect("read Claude idle screen fixture");
-    let screen_at = |text: &str| {
-        json!({"type":"pane_read","read":{
-            "pane_id":PANE, "source":"recent_unwrapped", "text":text,
-            "revision":2, "truncated":false
-        }})
-    };
-    fx.rig
-        .answer("pane.read", screen_at(&screen.replace("Baked", "Thinking")));
+    let screen = claude_idle_screen();
+    show_pane_screen(&fx.rig, &screen.replace("Baked", "Thinking"), 2);
     let now = chrono::Utc::now().to_rfc3339();
     append(
         &started.path,
@@ -357,7 +430,7 @@ fn a_busy_registration_failure_keeps_live_input_and_submits_once_on_idle_pg() {
         // Keep the original inode so the same pinned source can become Idle.
         std::fs::rename(parked, &started.path).unwrap();
         append_terminal(&started, "registration-working");
-        fx.rig.answer("pane.read", screen_at(&screen));
+        show_pane_screen(&fx.rig, &screen, 2);
         assert!(crate::services::claude_tui::readiness::observe(fx.logical(), Some(&started.path)).is_some());
         let state = super::source_input_settled(&intake, &original, &heads).await;
         assert_eq!(state["items"], json!([]));

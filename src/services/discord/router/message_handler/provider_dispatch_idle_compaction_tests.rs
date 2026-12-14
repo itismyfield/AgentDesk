@@ -8,11 +8,7 @@ use crate::services::tui_turn_state::{
 
 #[test]
 fn a_verified_pane_accepts_one_front_with_an_undecided_compaction_tail_pg() {
-    let fx = Fixture::with_root(
-        "idle-compaction-verified-front",
-        None,
-        crate::config::TestRuntimeRootGuard::new(),
-    );
+    let fx = Fixture::new("idle-compaction-verified-front", None);
     let launcher = Arc::new(Launcher::default());
     let (nonce, started) = reconnect::launch_with(&fx, &launcher, || {
         let started = fx.start_provider(&launcher, true)?;

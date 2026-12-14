@@ -32,11 +32,7 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
     let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(
         "http://127.0.0.1:1".into(),
     );
-    fx.rig.answer(
-        "ping",
-        json!({"type":"pong","version":"0.9.3","protocol":22}),
-    );
-    fx.rig.answer("workspace.create",json!({"type":"workspace_created","root_pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":0,"cwd":fx.cwd.path()}}));
+    open_create_ports(&fx);
     fx.rig.show_panes(&[]);
     fx.rig.answer("pane.process_info", json!({"type":"ok"}));
     let front = intake.runtime.block_on(async {
@@ -53,16 +49,7 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
     });
     seed_resume_cursor(fx._root.path(), &previous);
     let before = fx.rig.sends().len();
-    let (command_sent, command_seen) = std::sync::mpsc::channel();
-    let (continue_create, create_ready) = std::sync::mpsc::channel();
-    let mut captured = false;
-    fx.rig.on_send(move |_| {
-        if !captured {
-            captured = true;
-            command_sent.send(()).unwrap();
-            crate::test_support::wait::recv_within(&create_ready, LIMIT);
-        }
-    });
+    let (command_seen, continue_create) = pause_next_create(&fx);
     let mut events = fx.ingress.state.subscribe();
     let handle = intake.runtime.handle().clone();
     let shared = intake.shared.clone();
@@ -158,35 +145,7 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
                 }
             }).await.unwrap();
         });
-        let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
-            fx.cwd.path(),
-            &session,
-            fx.home().as_deref(),
-        )
-        .unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        if !path.exists() {
-            std::fs::write(&path, b"").unwrap();
-        }
-        let envelope = HookBindingEnvelope::capture_from_env("claude", |name| {
-            (name == "AGENTDESK_BINDING_CONTEXT").then(|| context_path.clone().into_os_string())
-        })
-        .encode()
-        .unwrap();
-        let started = Started {
-            session,
-            path,
-            envelope,
-        };
-        let source = if started.session == previous.session {
-            "resume"
-        } else {
-            "startup"
-        };
-        assert_eq!(started.hook(&fx,"SessionStart",&json!({"session_id":started.session,"transcript_path":started.path,"source":source})),202);
-        while let Ok(event) = events.try_recv() {
-            crate::services::claude_tui::hook_server::publish_hook_event_for_tests(event);
-        }
+        let started = publish_fresh_source(&fx, session, &context_path, &previous, &mut events);
         fx.rt
             .block_on(async {
                 tokio::time::timeout(LIMIT, async {
@@ -203,9 +162,7 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
             .expect("new pane takes the prompt");
         fx.finished.store(false, Ordering::SeqCst);
         fx.answer_after(&started, before + 1);
-        while let Ok(event) = events.try_recv() {
-            crate::services::claude_tui::hook_server::publish_hook_event_for_tests(event);
-        }
+        publish_fixture_hooks(&mut events);
         assert_eq!(
             crate::test_support::wait::join_within(caller, LIMIT),
             Ok(())
@@ -226,10 +183,7 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
         .unwrap();
     assert!(state["items"].as_array().unwrap().is_empty());
     assert!(state["retained_inputs"].as_array().unwrap().is_empty());
-    let sends = fx.rig.sends();
-    assert_eq!(sends.len(), before + 3);
-    assert!(sends[before + 1]["text"].as_str().unwrap().contains(INPUT));
-    assert_eq!(sends[before + 2]["keys"], json!(["enter"]));
+    assert_one_fresh_input(&fx, before);
     assert!(
         !intake
             ._api

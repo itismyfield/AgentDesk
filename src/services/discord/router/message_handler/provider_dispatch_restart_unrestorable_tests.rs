@@ -21,18 +21,9 @@ fn restored(fx: &Fixture, started: &Started, idle: bool) {
 }
 
 fn forget_readiness(fx: &Fixture, idle: bool) {
-    let screen = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-    )
-    .expect("read claude-2.1.293-idle.txt fixture");
+    let screen = claude_idle_screen();
     let busy = format!("✻ Thinking… (12s · esc to interrupt)\n{screen}");
-    let text = if idle { screen } else { busy };
-    fx.rig.answer(
-        "pane.read",
-        json!({"type":"pane_read","read":{
-        "pane_id":PANE,"source":"recent_unwrapped","text":text,"revision":2,"truncated":false}}),
-    );
+    show_pane_screen(&fx.rig, if idle { &screen } else { &busy }, 2);
     readiness::test_support::forget_session(fx.logical());
 }
 
@@ -40,7 +31,7 @@ fn forget_readiness(fx: &Fixture, idle: bool) {
 /// the Idle start: the original is pasted and entered once, nothing is requeued or refused.
 #[test]
 fn a_restored_reply_with_no_active_turn_delivers_the_original_once_pg() {
-    front_delivers_once(|fx, started| restored(fx, started, true));
+    front_delivers_once(&mut |fx, started| restored(fx, started, true));
 }
 
 #[test]
@@ -51,7 +42,7 @@ fn a_resumed_herdr_turn_stays_idle_and_delivers_the_next_input_once_pg() {
     };
 
     let mut before_input = None;
-    front_delivers_once(|_, started| {
+    front_delivers_once(&mut |_, started| {
         append_resumed_turn(
             started,
             json!({"subtype":"turn_duration","durationMs":9254}),
@@ -66,7 +57,7 @@ fn a_resumed_herdr_turn_stays_idle_and_delivers_the_next_input_once_pg() {
 
 #[test]
 fn a_resumed_quiet_stop_without_a_live_proof_delivers_once_after_restart_pg() {
-    front_delivers_once(|fx, started| {
+    front_delivers_once(&mut |fx, started| {
         append_resumed_turn(
             started,
             json!({"subtype":"stop_hook_summary","toolUseID":uuid(),
@@ -104,24 +95,23 @@ fn append_resumed_turn(started: &Started, mut terminal: Value) {
 }
 
 #[test]
-fn a_restored_photo_post_delivers_the_next_input_once_pg() {
-    front_delivers_once(|fx, started| {
-        photo_completion(started);
-        forget_readiness(fx, true);
-    });
-}
-
-#[test]
-fn a_live_photo_post_delivers_the_next_input_once_pg() {
-    front_delivers_once(|fx, started| {
-        missing_input::append_terminal(started, "before-photo");
-        let proof =
-            readiness::observe(fx.logical(), Some(&started.path)).expect("prior turn ended");
-        let reservation = readiness::reserve(proof).expect("start the photo turn");
-        assert!(reservation.current_for_test());
-        photo_completion(started);
-        show_idle_screen(fx);
-    });
+fn a_live_or_restored_photo_post_delivers_the_next_input_once_pg() {
+    for restored in [true, false] {
+        front_delivers_once(&mut |fx, started| {
+            if restored {
+                photo_completion(started);
+                forget_readiness(fx, true);
+            } else {
+                missing_input::append_terminal(started, "before-photo");
+                let proof = readiness::observe(fx.logical(), Some(&started.path))
+                    .expect("prior turn ended");
+                let reservation = readiness::reserve(proof).expect("start the photo turn");
+                assert!(reservation.current_for_test());
+                photo_completion(started);
+                show_idle_screen(fx);
+            }
+        });
+    }
 }
 
 fn photo_completion(started: &Started) {
@@ -149,12 +139,8 @@ fn photo_completion(started: &Started) {
     );
 }
 
-fn front_delivers_once(restore: impl FnOnce(&Fixture, &Started)) {
-    let fx = Fixture::with_root(
-        "restart-no-holder-ready",
-        None,
-        crate::config::TestRuntimeRootGuard::new(),
-    );
+fn front_delivers_once(restore: &mut dyn FnMut(&Fixture, &Started)) {
+    let fx = Fixture::new("restart-no-holder-ready", None);
     let launcher = Arc::new(Launcher::default());
     let (_nonce, started) = reconnect::launch(&fx, &launcher);
     let before = fx.rig.sends().len();
@@ -189,11 +175,7 @@ fn front_delivers_once(restore: impl FnOnce(&Fixture, &Started)) {
 /// markers; the idle pane still takes the original once, through the busy writer, and settles it.
 #[test]
 fn an_unfinished_tool_before_a_restart_delivers_the_original_once_to_the_idle_pane_pg() {
-    let fx = Fixture::with_root(
-        "restart-unfinished-tool",
-        None,
-        crate::config::TestRuntimeRootGuard::new(),
-    );
+    let fx = Fixture::new("restart-unfinished-tool", None);
     let launcher = Arc::new(Launcher::default());
     let (nonce, started) = reconnect::launch(&fx, &launcher);
     let before = fx.rig.sends().len();
@@ -253,7 +235,7 @@ fn an_unfinished_tool_before_a_restart_delivers_the_original_once_to_the_idle_pa
 /// After a restart the idle pane's Claude binding is not back yet, so its identity is unresolved
 /// and retire reads the live pane as Unproven: the original is held, not discarded.
 fn identity_unresolved_idle_front(name: &str, resolves: bool) {
-    let fx = Fixture::with_root(name, None, crate::config::TestRuntimeRootGuard::new());
+    let fx = Fixture::new(name, None);
     let launcher = Arc::new(Launcher::default());
     let (_nonce, started) = reconnect::launch(&fx, &launcher);
     let before = fx.rig.sends().len();
@@ -295,23 +277,20 @@ fn identity_unresolved_idle_front(name: &str, resolves: bool) {
     });
 }
 
-/// A terminal-direct turn resolves the identity; the held watch's next read then sends once.
 #[test]
-fn an_idle_pane_with_unresolved_identity_after_restart_is_delivered_once_after_a_terminal_turn_pg()
-{
-    identity_unresolved_idle_front("restart-identity-idle-resolved", true);
-}
-
-/// A binding that never comes back ends the hold at its due with one reason notice.
-#[test]
-fn an_idle_pane_whose_identity_never_resolves_is_settled_unsent_at_its_due_pg() {
-    identity_unresolved_idle_front("restart-identity-idle-unresolved", false);
+fn an_idle_pane_with_unresolved_identity_waits_for_terminal_or_due_pg() {
+    for (tag, resolves) in [
+        ("restart-identity-idle-resolved", true),
+        ("restart-identity-idle-unresolved", false),
+    ] {
+        identity_unresolved_idle_front(tag, resolves);
+    }
 }
 
 /// A permission-mode tail leaves the turn undecided while the same pane can take input.
 #[test]
 fn a_verified_pane_with_unknown_jsonl_delivers_the_original_once_pg() {
-    front_delivers_once(|fx, started| {
+    front_delivers_once(&mut |fx, started| {
         use crate::services::tui_turn_state::{
             TuiTurnState, observe_claude_jsonl_running_turn_state,
         };
@@ -446,16 +425,7 @@ async fn settles_at_due(
 }
 
 fn show_idle_screen(fx: &Fixture) {
-    let screen = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-    )
-    .expect("read claude-2.1.293-idle.txt fixture");
-    fx.rig.answer(
-        "pane.read",
-        json!({"type":"pane_read","read":{
-        "pane_id":PANE,"source":"recent_unwrapped","text":screen,"revision":3,"truncated":false}}),
-    );
+    show_pane_screen(&fx.rig, &claude_idle_screen(), 3);
 }
 
 fn discard_notices(intake: &Intake) -> usize {

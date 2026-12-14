@@ -7,6 +7,66 @@ use crate::services::discord::turn_bridge::spawn_turn_bridge;
 use crate::services::discord::turn_context::TurnBridgeContext;
 use crate::services::memory::TokenUsage;
 
+struct Bridge {
+    send: std::sync::mpsc::Sender<StreamMessage>,
+    shown: Arc<RecordingDirectGateway>,
+}
+
+impl Fixture {
+    fn bridge(&self, row: inflight::InflightTurnState, owner: &str, label: &'static str) -> Bridge {
+        inflight::save_inflight_state(&row).unwrap();
+        crate::services::discord::increment_global_active(&self.shared, label);
+        let shown = Arc::new(RecordingDirectGateway::default());
+        let context = TurnBridgeContext {
+            provider: self.shared.provider.clone(),
+            gateway: shown.clone(),
+            channel_id: self.channel,
+            user_msg_id: Some(MessageId::new(row.user_msg_id)),
+            user_text_owned: row.user_text.clone(),
+            request_owner_name: owner.into(),
+            role_binding: None,
+            adk_session_key: None,
+            adk_session_name: None,
+            adk_session_info: None,
+            adk_cwd: None,
+            dispatch_id: None,
+            dispatch_kind: None,
+            memory_recall_usage: TokenUsage::default(),
+            context_window_tokens: 0,
+            context_compact_percent: 0,
+            current_msg_id: Some(MessageId::new(row.current_msg_id)),
+            response_sent_offset: row.response_sent_offset,
+            full_response: row.full_response.clone(),
+            tmux_last_offset: None,
+            new_session_id: None,
+            defer_watcher_resume: false,
+            reuse_status_panel_message: false,
+            completion_tx: None,
+            is_external_input_tui_direct: false,
+            inflight_state: row,
+        };
+        let (send, recv) = std::sync::mpsc::channel();
+        spawn_turn_bridge(self.shared.clone(), self.token.clone(), recv, context);
+        Bridge { send, shown }
+    }
+
+    async fn wait_for_bridge(&self) {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while self.mailbox.snapshot().await.cancel_token.is_some()
+                || inflight::load_inflight_state_read_only(
+                    &self.shared.provider,
+                    self.channel.get(),
+                )
+                .is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the turn ends and releases its lease");
+    }
+}
+
 #[derive(Default)]
 struct RecordingDirectGateway(std::sync::Mutex<Vec<(&'static str, String)>>);
 
@@ -131,17 +191,8 @@ async fn long_done_after_frozen_parts(
     let frozen = format!("{}\n", lines[..45].join("\n"));
     let result = done(&body);
     // Process-routine capture admits only Claude and Codex, so claim an ordinary episode.
-    let mut shared = make_shared_data_for_tests_with_storage(None);
-    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
-    shared.settings.write().await.provider = provider.clone();
-    let channel = ChannelId::new(NEXT_CHANNEL.fetch_add(1, Ordering::Relaxed));
-    let token = Arc::new(CancelToken::new());
-    let mailbox = shared.mailbox(channel);
-    assert!(
-        mailbox
-            .try_start_turn(token.clone(), UserId::new(7), MessageId::new(USER_MESSAGE))
-            .await
-    );
+    let fixture = Fixture::claim(provider.clone(), USER_MESSAGE, None).await;
+    let channel = fixture.channel;
     let mut row = inflight::InflightTurnState::new(
         provider.clone(),
         channel.get(),
@@ -156,42 +207,10 @@ async fn long_done_after_frozen_parts(
         None,
         0,
     );
-    row.turn_nonce = token.turn_nonce().map(str::to_owned);
+    row.turn_nonce = fixture.token.turn_nonce().map(str::to_owned);
     row.full_response = frozen.clone();
     row.response_sent_offset = frozen.len();
-    inflight::save_inflight_state(&row).unwrap();
-    crate::services::discord::increment_global_active(&shared, "test_8160_bridge");
-    let shown = Arc::new(RecordingDirectGateway::default());
-    let context = TurnBridgeContext {
-        provider: provider.clone(),
-        gateway: shown.clone(),
-        channel_id: channel,
-        user_msg_id: Some(MessageId::new(USER_MESSAGE)),
-        user_text_owned: "long answer".into(),
-        request_owner_name: "stream-json answer".into(),
-        role_binding: None,
-        adk_session_key: None,
-        adk_session_name: None,
-        adk_session_info: None,
-        adk_cwd: None,
-        dispatch_id: None,
-        dispatch_kind: None,
-        memory_recall_usage: TokenUsage::default(),
-        context_window_tokens: 0,
-        context_compact_percent: 0,
-        current_msg_id: Some(MessageId::new(PLACEHOLDER)),
-        response_sent_offset: frozen.len(),
-        full_response: frozen.clone(),
-        tmux_last_offset: None,
-        new_session_id: None,
-        defer_watcher_resume: false,
-        reuse_status_panel_message: false,
-        completion_tx: None,
-        is_external_input_tui_direct: false,
-        inflight_state: row,
-    };
-    let (tx, rx) = std::sync::mpsc::channel();
-    spawn_turn_bridge(shared.clone(), token.clone(), rx, context);
+    let Bridge { send: tx, shown } = fixture.bridge(row, "stream-json answer", "test_8160_bridge");
     tx.send(StreamMessage::Text {
         content: body[frozen.len()..].to_string(),
     })
@@ -234,15 +253,7 @@ async fn long_done_after_frozen_parts(
         );
         return;
     }
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while mailbox.snapshot().await.cancel_token.is_some()
-            || inflight::load_inflight_state_read_only(&shared.provider, channel.get()).is_some()
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the turn ends and releases its lease");
+    fixture.wait_for_bridge().await;
     let delivered = shown.0.lock().unwrap();
     assert!(
         delivered.iter().all(|(_, text)| !text.contains("START-r1")),
@@ -356,17 +367,8 @@ async fn routine_turn(
 ) -> (Vec<(&'static str, String)>, String) {
     const USER_MESSAGE: u64 = 9_100_000_000_000_082_161;
     const PLACEHOLDER: u64 = 9_100_000_000_000_082_162;
-    let mut shared = make_shared_data_for_tests_with_storage(None);
-    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
-    shared.settings.write().await.provider = provider.clone();
-    let channel = ChannelId::new(NEXT_CHANNEL.fetch_add(1, Ordering::Relaxed));
-    let token = Arc::new(CancelToken::new());
-    let mailbox = shared.mailbox(channel);
-    assert!(
-        mailbox
-            .try_start_turn(token.clone(), UserId::new(7), MessageId::new(USER_MESSAGE))
-            .await
-    );
+    let fixture = Fixture::claim(provider.clone(), USER_MESSAGE, None).await;
+    let channel = fixture.channel;
     let mut row = inflight::InflightTurnState::new(
         provider.clone(),
         channel.get(),
@@ -381,7 +383,7 @@ async fn routine_turn(
         None,
         0,
     );
-    row.turn_nonce = token.turn_nonce().map(str::to_owned);
+    row.turn_nonce = fixture.token.turn_nonce().map(str::to_owned);
     row.routine_presentation =
         crate::services::discord::routine_presentation::RoutinePresentation::at_start(
             &provider,
@@ -389,52 +391,12 @@ async fn routine_turn(
             true,
         )
         .show_final_only(&provider, final_only);
-    inflight::save_inflight_state(&row).unwrap();
-    crate::services::discord::increment_global_active(&shared, "test_8216_bridge");
-    let shown = Arc::new(RecordingDirectGateway::default());
-    let context = TurnBridgeContext {
-        provider: provider.clone(),
-        gateway: shown.clone(),
-        channel_id: channel,
-        user_msg_id: Some(MessageId::new(USER_MESSAGE)),
-        user_text_owned: "routine".into(),
-        request_owner_name: "routine".into(),
-        role_binding: None,
-        adk_session_key: None,
-        adk_session_name: None,
-        adk_session_info: None,
-        adk_cwd: None,
-        dispatch_id: None,
-        dispatch_kind: None,
-        memory_recall_usage: TokenUsage::default(),
-        context_window_tokens: 0,
-        context_compact_percent: 0,
-        current_msg_id: Some(MessageId::new(PLACEHOLDER)),
-        response_sent_offset: 0,
-        full_response: String::new(),
-        tmux_last_offset: None,
-        new_session_id: None,
-        defer_watcher_resume: false,
-        reuse_status_panel_message: false,
-        completion_tx: None,
-        is_external_input_tui_direct: false,
-        inflight_state: row,
-    };
-    let (tx, rx) = std::sync::mpsc::channel();
-    spawn_turn_bridge(shared.clone(), token.clone(), rx, context);
+    let Bridge { send: tx, shown } = fixture.bridge(row, "routine", "test_8216_bridge");
     for message in stream {
         tx.send(message).unwrap();
     }
     drop(tx);
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while mailbox.snapshot().await.cancel_token.is_some()
-            || inflight::load_inflight_state_read_only(&shared.provider, channel.get()).is_some()
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the turn ends and releases its lease");
+    fixture.wait_for_bridge().await;
     let done = crate::services::discord::turn_bridge::STREAM_TEST_EVENTS
         .lock()
         .unwrap()

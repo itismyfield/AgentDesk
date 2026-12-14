@@ -1,25 +1,14 @@
 //! The HTTP wake-watch start through a dead Bound Herdr execution.
-use super::missing_input::{append_terminal, recording_runtime, seed_resume_cursor};
+use super::missing_input::{
+    append_terminal, assert_one_fresh_input, open_create_ports, pause_next_create,
+    publish_fixture_hooks, publish_fresh_source, recording_runtime, seed_resume_cursor,
+};
 use super::*;
 use crate::test_support::wait::poll_within;
 use axum::http::StatusCode;
 
 const ORIGIN: &str = "i8422-wake-watch-origin";
 const DISCARDED: &str = "이 입력을 폐기했습니다";
-
-enum Pane {
-    Missing,
-}
-
-/// The recorded execution's pane as every later read sees it.
-fn show(fx: &Fixture, pane: Pane) {
-    match pane {
-        Pane::Missing => {
-            fx.rig.answer("pane.process_info", json!({"type":"ok"}));
-            fx.rig.show_panes(&[]);
-        }
-    }
-}
 
 async fn hosted(pool: &sqlx::PgPool) -> HostedRecord {
     let raw: Value =
@@ -47,12 +36,9 @@ fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
     let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(
         "http://127.0.0.1:1".into(),
     );
-    fx.rig.answer(
-        "ping",
-        json!({"type":"pong","version":"0.9.3","protocol":22}),
-    );
-    fx.rig.answer("workspace.create",json!({"type":"workspace_created","root_pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":0,"cwd":fx.cwd.path()}}));
-    show(&fx, Pane::Missing);
+    open_create_ports(&fx);
+    fx.rig.answer("pane.process_info", json!({"type":"ok"}));
+    fx.rig.show_panes(&[]);
     let app = intake.runtime.block_on(async {
         intake
             .shared
@@ -66,16 +52,7 @@ fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
         super::http_start::app(&fx, &intake).await
     });
     let before = fx.rig.sends().len();
-    let (command_sent, command_seen) = std::sync::mpsc::channel();
-    let (continue_create, create_ready) = std::sync::mpsc::channel();
-    let mut captured = false;
-    fx.rig.on_send(move |_| {
-        if !captured {
-            captured = true;
-            command_sent.send(()).unwrap();
-            crate::test_support::wait::recv_within(&create_ready, LIMIT);
-        }
-    });
+    let (command_seen, continue_create) = pause_next_create(&fx);
     let mut events = fx.ingress.state.subscribe();
     let (status, body) = intake.runtime.block_on(super::http_start::call_source(
         &app,
@@ -127,42 +104,7 @@ fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
             "the fresh execution records its location",
         ))
         .unwrap();
-    let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
-        fx.cwd.path(),
-        &session,
-        fx.home().as_deref(),
-    )
-    .unwrap();
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    if !path.exists() {
-        std::fs::write(&path, b"").unwrap();
-    }
-    let envelope = HookBindingEnvelope::capture_from_env("claude", |name| {
-        (name == "AGENTDESK_BINDING_CONTEXT").then(|| context_path.clone().into_os_string())
-    })
-    .encode()
-    .unwrap();
-    let started = Started {
-        session,
-        path,
-        envelope,
-    };
-    let source = if started.session == previous.session {
-        "resume"
-    } else {
-        "startup"
-    };
-    assert_eq!(
-        started.hook(
-            &fx,
-            "SessionStart",
-            &json!({"session_id":started.session,"transcript_path":started.path,"source":source})
-        ),
-        202
-    );
-    while let Ok(event) = events.try_recv() {
-        crate::services::claude_tui::hook_server::publish_hook_event_for_tests(event);
-    }
+    let started = publish_fresh_source(&fx, session, &context_path, &previous, &mut events);
     fx.rt
         .block_on(poll_within(
             async || match fx.rig.sends().len() {
@@ -196,9 +138,7 @@ fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
         202
     );
     append_terminal(&started, &uuid());
-    while let Ok(event) = events.try_recv() {
-        crate::services::claude_tui::hook_server::publish_hook_event_for_tests(event);
-    }
+    publish_fixture_hooks(&mut events);
     intake
         .runtime
         .block_on(poll_within(
@@ -210,10 +150,7 @@ fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
             "the delivered resume settles",
         ))
         .unwrap_or_else(|error| panic!("{error}, {}", intake.writer_state()));
-    let sends = fx.rig.sends();
-    assert_eq!(sends.len(), before + 3, "{sends:?}");
-    assert!(sends[before + 1]["text"].as_str().unwrap().contains(INPUT));
-    assert_eq!(sends[before + 2]["keys"], json!(["enter"]));
+    assert_one_fresh_input(&fx, before);
     assert!(matches!(fx.record(), HostedRecord::Known(record)
             if record.state == HostedState::Bound && record.execution_nonce == pending.execution_nonce));
     assert!(

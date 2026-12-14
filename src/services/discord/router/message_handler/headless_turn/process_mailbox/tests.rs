@@ -43,6 +43,23 @@ impl Fixture {
         user_message_id: u64,
         pg_pool: Option<sqlx::PgPool>,
     ) -> (Self, ProcessMailbox) {
+        let fixture = Self::claim(provider, user_message_id, pg_pool).await;
+        let lease = capture(
+            (&fixture.shared, fixture.channel),
+            &fixture.token,
+            Some(&process_metadata()),
+            OWNED,
+        )
+        .await
+        .expect("fresh process routine captures its active actor");
+        (fixture, lease)
+    }
+
+    async fn claim(
+        provider: ProviderKind,
+        user_message_id: u64,
+        pg_pool: Option<sqlx::PgPool>,
+    ) -> Self {
         let mut shared = make_shared_data_for_tests_with_storage(pg_pool);
         Arc::get_mut(&mut shared)
             .expect("unshared fixture")
@@ -61,18 +78,12 @@ impl Fixture {
                 .await,
             "the fixture must claim a real mailbox episode"
         );
-        let lease = capture((&shared, channel), &token, Some(&process_metadata()), OWNED)
-            .await
-            .expect("fresh process routine captures its active actor");
-        (
-            Self {
-                shared,
-                channel,
-                token,
-                mailbox,
-            },
-            lease,
-        )
+        Self {
+            shared,
+            channel,
+            token,
+            mailbox,
+        }
     }
 
     fn persistence(&self) -> QueuePersistenceContext {

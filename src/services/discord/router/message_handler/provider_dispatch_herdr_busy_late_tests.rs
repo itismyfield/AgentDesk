@@ -702,18 +702,7 @@ fn a_front_held_behind_a_background_turn_joins_the_next_self_started_turn_pg() {
                 json!({"type":"assistant","uuid":uuid(),"apiBlockIndex":0,"sessionId":started.session,"message":{"id":"self-started-message","role":"assistant","content":[{"type":"text","text":"working"}]}}),
             ],
         );
-        let screen = std::fs::read_to_string(
-            std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-                .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-        )
-        .expect("read claude-2.1.293-idle.txt fixture");
-        fx.rig.answer(
-            "pane.read",
-            json!({"type":"pane_read", "read": {
-                "pane_id":PANE, "source":"recent_unwrapped", "text":screen.replace("Baked", "Thinking"),
-                "revision":2, "truncated":false
-            }}),
-        );
+        show_thinking(&fx);
         let effects = LiveEffects {
             shared: intake.shared.clone(),
             provider: ProviderKind::Claude,

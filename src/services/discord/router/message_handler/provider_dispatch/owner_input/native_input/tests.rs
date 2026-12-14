@@ -1,8 +1,9 @@
 use super::*;
-use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
+use crate::services::discord::{SharedData, inflight::RelayOwnerKind};
 use crate::services::session_host;
 use crate::services::tui_input::human_frame::history::v2::Registry;
+use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 #[cfg(unix)]
@@ -225,6 +226,39 @@ fn cold_attempt(
     )
 }
 
+async fn restore_custody(
+    shared: &std::sync::Arc<SharedData>,
+    channel: ChannelId,
+    key: TurnKey,
+    active_token: std::sync::Arc<CancelToken>,
+    active_message: u64,
+) -> ChannelMailboxHandle {
+    shared
+        .restart
+        .global_active
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let mailbox = shared.mailbox(channel);
+    mailbox
+        .restore_active_turn(
+            active_token,
+            poise::serenity_prelude::UserId::new(7),
+            poise::serenity_prelude::MessageId::new(active_message),
+        )
+        .await;
+    shared.turn_finalizer.register_start(
+        key,
+        ProviderKind::Claude,
+        RelayOwnerKind::Watcher,
+        shared,
+    );
+    mailbox
+}
+
+async fn admit_original(mailbox: &ChannelMailboxHandle, channel: ChannelId, id: u64) {
+    let input = serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
+    let _ = admit(mailbox, &input, AdmissionTicket::new()).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
     let guard = crate::config::TestRuntimeRootGuard::new();
@@ -262,11 +296,6 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
         let token = std::sync::Arc::new(CancelToken::from_persisted_turn_nonce(Some(
             "captured-native".into(),
         )));
-        shared
-            .restart
-            .global_active
-            .store(1, std::sync::atomic::Ordering::SeqCst);
-        let mailbox = shared.mailbox(channel);
         let active_token = if foreign == 2 {
             std::sync::Arc::new(CancelToken::from_persisted_turn_nonce(
                 token.turn_nonce().map(str::to_owned),
@@ -274,29 +303,19 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
         } else {
             token.clone()
         };
-        mailbox
-            .restore_active_turn(
-                active_token.clone(),
-                poise::serenity_prelude::UserId::new(7),
-                poise::serenity_prelude::MessageId::new(if primary && foreign != 1 {
-                    id
-                } else {
-                    id + 100
-                }),
-            )
-            .await;
         let key = TurnKey::new(channel, id, 1);
         let key = if primary {
             key.with_episode_nonce(token.turn_nonce())
         } else {
             key
         };
-        shared.turn_finalizer.register_start(
-            key,
-            ProviderKind::Claude,
-            RelayOwnerKind::Watcher,
-            &shared,
-        );
+        let active_message = if primary && foreign != 1 {
+            id
+        } else {
+            id + 100
+        };
+        let mailbox =
+            restore_custody(&shared, channel, key, active_token.clone(), active_message).await;
         mailbox
             .v2_adopt(
                 root.as_path().join(format!("owner-{}.json", channel.get())),
@@ -304,8 +323,7 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             )
             .await
             .unwrap();
-        let item = serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
-        let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
+        admit_original(&mailbox, channel, id).await;
         let (attempt, transcript, session_id) = cold_attempt(&root, channel.get());
         let meta = std::fs::metadata(&transcript).unwrap();
         let file = crate::services::tui_o::shadow::capture::file_identity(&meta);
@@ -444,33 +462,28 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_8148_b2b2_no_key_keeps_original_and_disarms_native_custody() {
-    let result = no_key_round(8148963, "herdr", None, false).await;
-    assert_eq!(result, Completion::NotSent("fixture refusal".into()));
-}
-
-/// A no-key record that meets a brief registry contention still lands, so the input stays held.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_no_key_record_outlasts_a_brief_registry_contention() {
-    let hold = std::time::Duration::from_millis(200);
-    let result = no_key_round(8148964, "herdr", Some(hold), false).await;
-    assert_eq!(result, Completion::NotSent("fixture refusal".into()));
-}
-
-/// A busy no-key record still frees the channel; a restart before it lands settles at boot from the
-/// owner's retained or refused proof and ACKs the source pin of a channel already told.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_no_key_turn_frees_the_channel_when_its_record_stays_busy() {
-    for (channel, host, due) in [
-        (8148965, "herdr", false),
-        (8148966, "tmux", false),
-        (8148967, "tmux", true),
+async fn native_no_key_preserves_original_and_releases_channel_across_registry_outcomes() {
+    let brief = std::time::Duration::from_millis(200);
+    for (channel, host, hold, due, busy) in [
+        (8148963, "herdr", None, false, false),
+        (8148964, "herdr", Some(brief), false, false),
+        (8148965, "herdr", Some(WAIT_CAP), false, true),
+        (8148966, "tmux", Some(WAIT_CAP), false, true),
+        (8148967, "tmux", Some(WAIT_CAP), true, true),
     ] {
-        let result = no_key_round(channel, host, Some(WAIT_CAP), due).await;
-        assert!(
-            matches!(&result, Completion::NotSent(r) if r.contains("busy")),
-            "{result:?}"
-        );
+        let result = no_key_round(channel, host, hold, due).await;
+        if busy {
+            assert!(
+                matches!(&result, Completion::NotSent(r) if r.contains("busy")),
+                "{channel}: {result:?}"
+            );
+        } else {
+            assert_eq!(
+                result,
+                Completion::NotSent("fixture refusal".into()),
+                "{channel}"
+            );
+        }
     }
 }
 
@@ -496,25 +509,8 @@ async fn no_key_round(
     let token = std::sync::Arc::new(CancelToken::from_persisted_turn_nonce(Some(
         "no-key".into(),
     )));
-    shared
-        .restart
-        .global_active
-        .store(1, std::sync::atomic::Ordering::SeqCst);
-    let mailbox = shared.mailbox(channel);
-    mailbox
-        .restore_active_turn(
-            token.clone(),
-            poise::serenity_prelude::UserId::new(7),
-            poise::serenity_prelude::MessageId::new(id),
-        )
-        .await;
     let key = TurnKey::new(channel, id, 1).with_episode_nonce(token.turn_nonce());
-    shared.turn_finalizer.register_start(
-        key,
-        ProviderKind::Claude,
-        RelayOwnerKind::Watcher,
-        &shared,
-    );
+    let mailbox = restore_custody(&shared, channel, key, token.clone(), id).await;
     let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
         &ProviderKind::Claude,
         &shared.token_hash,
@@ -523,8 +519,7 @@ async fn no_key_round(
     let (queue, namespace) =
         crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
     mailbox.v2_adopt(queue.clone(), namespace).await.unwrap();
-    let item=serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
-    let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
+    admit_original(&mailbox, channel, id).await;
     if due_passed {
         let due = mailbox.v2_request(|s| {
             let owner = s.as_mut().ok_or("no owner")?;
@@ -761,9 +756,6 @@ mod pre_key_row {
             std::fs::write(path, "3").unwrap();
             let generation = crate::services::discord::runtime_store::process_generation();
             restart.current_generation = generation;
-            restart
-                .global_active
-                .store(1, std::sync::atomic::Ordering::SeqCst);
             let token = std::sync::Arc::new(CancelToken::new());
             let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {
                 provider: "claude".into(),
@@ -774,14 +766,8 @@ mod pre_key_row {
                 runtime_root: "test-root".into(),
             };
             let state = token.prepare_herdr_interrupt(ProviderKind::Claude, &owner);
-            let mailbox = shared.mailbox(channel);
-            let user = poise::serenity_prelude::UserId::new(7);
-            mailbox
-                .restore_active_turn(token.clone(), user, id.into())
-                .await;
             let key = TurnKey::new(channel, id, generation).with_episode_nonce(token.turn_nonce());
-            let relay = RelayOwnerKind::Watcher;
-            (shared.turn_finalizer).register_start(key, ProviderKind::Claude, relay, &shared);
+            let mailbox = restore_custody(&shared, channel, key, token.clone(), id).await;
             let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
                 &ProviderKind::Claude,
                 &shared.token_hash,
@@ -790,8 +776,7 @@ mod pre_key_row {
             let (queue, namespace) =
                 crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
             mailbox.v2_adopt(queue, namespace).await.unwrap();
-            let item=serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
-            let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
+            admit_original(&mailbox, channel, id).await;
             let attempt = cold_attempt(&root, channel.get()).0;
             // A Herdr turn's row names the execution its first input goes to.
             let mut first = row(channel, id, &token);
