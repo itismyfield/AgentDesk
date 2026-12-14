@@ -890,7 +890,7 @@ async fn a_stalled_adoption_does_not_delay_a_neighbours_first_rehydration() {
     });
     assert_eq!(
         adoption,
-        crate::services::tui_o::channel_policy::Adoption::Pending,
+        crate::services::tui_o::channel_policy::Adoption::Deferred,
         "A's pin is still stalled"
     );
     let len = std::fs::metadata(&transcript).unwrap().len();
