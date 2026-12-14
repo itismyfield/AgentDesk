@@ -208,10 +208,21 @@ impl Seen {
     /// change, with a backoff for database failure and registry contention.
     pub(super) fn record(
         &self,
+        subject: (String, u64),
+        stamp: Stamp,
+        result: &Result<bool, String>,
+        failures: u64,
+    ) {
+        self.record_with_clear(subject, stamp, result, failures, false);
+    }
+
+    fn record_with_clear(
+        &self,
         (id, channel): (String, u64),
         stamp: Stamp,
         result: &Result<bool, String>,
         failures: u64,
+        clear_debt: bool,
     ) {
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if !memo.same_state(&stamp.state) {
@@ -249,7 +260,7 @@ impl Seen {
         {
             Some((Instant::now(), LIVE_RETRY))
         } else {
-            (database_failed || registry_busy).then(|| {
+            (database_failed || registry_busy || clear_debt).then(|| {
                 let wait = match memo.tried.get(&id) {
                     Some(Tried::Settlement {
                         pool,
@@ -326,7 +337,8 @@ impl Port {
                     };
                     let (ns, t) = input.identity();
                     match history.native_settlement(ns, t) {
-                        Ok(saved) if saved.outcome.is_some() && !saved.cleanup_complete => {
+                        Ok(saved) if !saved.cleanup_complete
+                            && (saved.outcome.is_some() || input.has_pending_clear()) => {
                             let job = Job::Boot(Box::new(input), history.clone(), None);
                             jobs.insert(id, Some(job));
                         }
@@ -348,6 +360,7 @@ impl Port {
                 }
                 _ => None,
             };
+            let clear_debt = matches!(&job, Some(Job::Boot(input, _, _)) if input.has_pending_clear());
             let result = match job {
                 Some(job) => self.submit(&id, job).await,
                 None => Ok(false),
@@ -368,7 +381,7 @@ impl Port {
                 let mut stamp = stamp.clone();
                 stamp.executed_live = executed;
                 self.retried
-                    .record((id, self.channel), stamp, &result, failures);
+                    .record_with_clear((id, self.channel), stamp, &result, failures, clear_debt);
             } else {
                 self.retried.forget(&id);
             }

@@ -176,7 +176,7 @@ pub(super) fn clear_channel_state(
         };
     }
     if active == ActivePolicy::Release
-        && let Err(error) = super::policy_close::admit_control(state, channel_id, false)
+        && let Err(error) = super::policy_close::admit_clear(state, channel_id)
     {
         #[cfg(unix)]
         let busy = Registry::is_native_control_busy(&error);
@@ -184,6 +184,12 @@ pub(super) fn clear_channel_state(
         let busy = false;
         tracing::debug!(channel_id = channel_id.get(), %error, busy, "clear native input control was refused");
         return native_refused(busy);
+    }
+    if active == ActivePolicy::Release
+        && state.control_custody.is_some()
+        && let Some(message) = state.active_user_message_id
+    {
+        state.remint_fence.note_discarded(&[message]);
     }
     if let Some(result) = queued_head::clear_v2_channel(state, channel_id, &persistence, active) {
         return result;

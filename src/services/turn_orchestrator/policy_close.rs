@@ -34,6 +34,10 @@ pub trait ControlCustody: Send + Sync {
     ) -> bool;
     fn admit(&self, operator: bool) -> Result<(), String>;
 
+    fn admit_clear(&self) -> Result<(), String> {
+        self.admit(false)
+    }
+
     fn admit_hold_bound(&self, _notice_id: uuid::Uuid) -> Result<(), String> {
         Err("native custody cannot bind a hold-bound notice".into())
     }
@@ -87,21 +91,33 @@ pub(super) fn admit_control_with_notice(
     operator: bool,
     notice_id: Option<uuid::Uuid>,
 ) -> Result<(), String> {
-    if let Some(custody) = &state.control_custody {
-        if !custody.owns(
-            channel,
-            state.cancel_token.as_ref(),
-            state.active_user_message_id,
-            state.active_turn_nonce.as_deref(),
-        ) {
-            return Err("native control custody superseded".into());
-        }
-        return match notice_id {
-            Some(id) => custody.admit_hold_bound(id),
-            None => custody.admit(operator),
-        };
+    checked_custody(state, channel, |custody| match notice_id {
+        Some(id) => custody.admit_hold_bound(id),
+        None => custody.admit(operator),
+    })
+}
+
+pub(super) fn admit_clear(state: &ChannelMailboxState, channel: ChannelId) -> Result<(), String> {
+    checked_custody(state, channel, |custody| custody.admit_clear())
+}
+
+fn checked_custody(
+    state: &ChannelMailboxState,
+    channel: ChannelId,
+    admit: impl FnOnce(&dyn ControlCustody) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(custody) = &state.control_custody else {
+        return Ok(());
+    };
+    if !custody.owns(
+        channel,
+        state.cancel_token.as_ref(),
+        state.active_user_message_id,
+        state.active_turn_nonce.as_deref(),
+    ) {
+        return Err("native control custody superseded".into());
     }
-    Ok(())
+    admit(custody.as_ref())
 }
 
 pub trait PolicyReceipt: Send {

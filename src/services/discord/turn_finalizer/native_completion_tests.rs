@@ -162,6 +162,328 @@ async fn transcript(pool: &PgPool, turn_id: &str) -> Option<(String, bool)> {
 }
 
 #[tokio::test]
+async fn clear_while_native_settlement_is_pending_completes_the_original_reaction_pg() {
+    clear_and_finish_original_reaction(false).await;
+}
+
+#[tokio::test]
+async fn clear_after_o_post_preserves_the_original_reaction_without_a_native_outcome_pg() {
+    clear_and_finish_original_reaction(true).await;
+}
+
+async fn clear_and_finish_original_reaction(already_posted: bool) {
+    use crate::services::discord::turn_finalizer::native_prepare::Handle;
+    use crate::services::discord::{
+        admin_host_guard::tests::Recorder, commands, turn_view_reconciler as tv,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::MessageId;
+
+    use crate::services::discord::outbound::o_delivery_evidence::tests::Fixture as Posted;
+    use crate::services::tui_input::human_frame::history::v2::{
+        Registry, native::{Episode, Ticket},
+    };
+    use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
+
+    let fixture = CompletionFixture::new().await;
+    let channel = 1_430_000_000_000_018_691 + u64::from(already_posted);
+    let mut posted = None;
+    let f = if already_posted {
+        let answer = Posted::typed_with_prefix(channel, &["posted answer"], 0).await;
+        let plan = answer.plan();
+        assert!(plan.completed);
+        assert_eq!(answer.port.messages.lock().unwrap().len(), 1);
+        let piece = &plan.pieces[0];
+        let snapshot = delivery_evidence::local(
+            &answer.root, channel, &[(piece.key.clone(), piece.index)], Instant::now() + WAIT_CAP,
+        )
+        .unwrap();
+        assert!(matches!(
+            snapshot.latest_piece(&piece.key, piece.index).unwrap().1.outcome,
+            Some(PieceOutcome::Posted(_))
+        ));
+
+        let history = Registry::at(fixture.root.join("injected_frames.json"));
+        let message = answer.row.user_msg_id;
+        let key = json!({"identity":{"primary":message,"sources":[{"message_id":message,"queued_generation":1}]},
+            "attempt":{"nonce":"clear-attempt","provider":"claude",
+                "target":{"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"},
+                "source":{"kind":"existing","session_id":answer.source.session_id,"transcript":answer.source.path,
+                    "file":[answer.source.dev,answer.source.ino],"offset":0}}});
+        let input = json!({"identity":key["identity"],"attempt":key["attempt"],
+            "original":{"author_id":7},"payload":{"frame":"input"}});
+        history.prepare(NS, &input).unwrap();
+        let ticket = Ticket {
+            source: Some(history.source(NS, &key).unwrap()),
+            key,
+            channel_id: channel,
+            owning_episode: Some(Episode {
+                user_message_id: message,
+                turn_nonce: "clear-episode".into(),
+                generation: 1,
+                extra: Default::default(),
+            }),
+            extra: Default::default(),
+        };
+        history.prepare_native(NS, &ticket).unwrap();
+        posted = Some(answer);
+        Fixture { history, ticket, input }
+    } else {
+        Fixture::at(fixture.root.join("clear.json"), channel, true)
+    };
+    let shared = fixture.shared(1);
+    let (key, actor) = b2b_active(&f, &shared).await;
+    let row = b2b_row(&f);
+    shared
+        .turn_finalizer
+        .register_start(key, ProviderKind::Claude, RelayOwnerKind::None, &shared);
+    let custody = await_within(
+        Handle::prepare(
+            &shared,
+            key,
+            Some(actor.clone()),
+            f.history.clone(),
+            NS.into(),
+            f.ticket.clone(),
+        ),
+        WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    let api = Recorder::start().await;
+    let rest = crate::services::discord::shared_state::test_rest::install(api.http.clone());
+    let message = MessageId::new(key.user_msg_id);
+    let target = tv::TurnViewTarget::intake_user_message(key.channel_id, message);
+    assert!(
+        tv::note_intake_turn_started_current(
+            &shared,
+            &api.http,
+            key.channel_id,
+            message,
+            "queued_replay_input_started",
+        )
+        .await
+    );
+    let ops = || {
+        shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.target == target)
+            .map(|op| (op.emoji, op.add))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ops(), [('⏳', true)]);
+    let pending = if already_posted {
+        f.history.note_native_any_key(NS, &f.ticket).unwrap();
+        f.history.try_native_settlement(NS, &f.ticket).unwrap()
+    } else {
+        durable(&f, &proof(&f, Some("posted answer"), Disposition::Executed))
+    };
+    assert_eq!(pending.outcome.is_none(), already_posted);
+    assert!(!pending.cleanup_complete);
+    if let Some(posted) = posted.as_ref() {
+        use std::io::Write;
+        let mut transcript = std::fs::OpenOptions::new().append(true).open(&posted.source.path).unwrap();
+        transcript.write_all(br#"{"type":"system""#).unwrap();
+    }
+
+    await_within(
+        commands::clear_channel_session_state(
+            &api.http,
+            &shared,
+            &ProviderKind::Claude,
+            key.channel_id,
+            "!clear",
+        ),
+        WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    let mailbox = shared.mailbox(key.channel_id);
+    assert!(mailbox.cancel_token().await.unwrap().is_none());
+    let rerun = Arc::new(CancelToken::from_persisted_turn_nonce(Some("obsolete-remint".into())));
+    assert_eq!(
+        mailbox.recovery_kickoff(rerun, poise::serenity_prelude::UserId::new(7), Some(message)).await,
+        crate::services::turn_orchestrator::RecoveryKickoffResult::Unavailable,
+    );
+    let next_actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+        "clear-successor".into(),
+    )));
+    let next_message = MessageId::new(key.user_msg_id + 1);
+    mailbox
+        .restore_active_turn(
+            next_actor.clone(),
+            poise::serenity_prelude::UserId::new(7),
+            next_message,
+        )
+        .await;
+    let successor = Fixture::at_execution(
+        fixture.root.join("clear-successor.json"),
+        key.channel_id.get() + 1,
+        true,
+        "successor-execution",
+    );
+    let source = successor.ticket.source.as_ref().unwrap();
+    let mut successor_row = inflight::InflightTurnState::new(
+        ProviderKind::Claude,
+        key.channel_id.get(),
+        None,
+        7,
+        next_message.get(),
+        next_message.get(),
+        "next".into(),
+        Some(source.session_id.clone()),
+        Some("fixture-pane".into()),
+        source.transcript.to_str().map(str::to_owned),
+        None,
+        0,
+    );
+    successor_row.turn_nonce = next_actor.turn_nonce().map(str::to_owned);
+    successor_row.born_generation = key.generation;
+    successor_row.hosted_execution_nonce = Some("successor-execution".into());
+    inflight::save_inflight_state(&successor_row).unwrap();
+    assert!(
+        tv::note_intake_turn_started_current(
+            &shared,
+            &api.http,
+            key.channel_id,
+            next_message,
+            "successor_input_started",
+        )
+        .await
+    );
+
+    if let Some(posted) = posted.as_ref() {
+        let saved = f.history.try_native_settlement(NS, &f.ticket).unwrap();
+        assert!(saved.outcome.is_none());
+        assert!(saved.extra["control_intent"]["clear"].is_object());
+        let bytes = std::fs::read(&posted.source.path).unwrap();
+        let original = &bytes[..posted.row.last_offset as usize];
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&posted.source.path).unwrap();
+        file.write_all(b",\"subtype\":\"metadata\"}\n").unwrap();
+        file.write_all(original).unwrap();
+        assert_eq!(
+            f.history.receipt(NS, &f.ticket.key, (&posted.source.path, 0, "user", Some("input"), "input")),
+            Some(true),
+        );
+    }
+
+    await_within(
+        async {
+            loop {
+                if f.history
+                    .try_native_settlement(NS, &f.ticket)
+                    .is_ok_and(|saved| saved.cleanup_complete)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+    let outcome = f.history.try_native_settlement(NS, &f.ticket).unwrap().outcome.unwrap();
+    assert_eq!(outcome.disposition, Disposition::Executed);
+    if let Some(posted) = posted.as_ref() {
+        assert_eq!(outcome.range.unwrap()[1], posted.row.last_offset);
+        assert_eq!(posted.port.messages.lock().unwrap().len(), 1);
+    } else {
+        assert_eq!(Some(outcome), pending.outcome);
+    }
+    assert_eq!(ops(), [('⏳', true), ('⏳', false), ('✅', true)]);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT terminal_outcome FROM turns WHERE turn_id = $1")
+            .bind(turn(&row))
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap(),
+        "completed",
+    );
+    assert!(Arc::ptr_eq(
+        &mailbox.cancel_token().await.unwrap().unwrap(),
+        &next_actor
+    ));
+    let next = on_disk(key.channel_id.get()).unwrap();
+    assert_eq!(next.user_msg_id, next_message.get());
+    assert_eq!(next.turn_nonce, successor_row.turn_nonce);
+    assert_eq!(
+        next.hosted_execution_nonce,
+        successor_row.hosted_execution_nonce
+    );
+    let next = tv::TurnViewTarget::intake_user_message(key.channel_id, next_message);
+    assert_eq!(
+        shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.target == next)
+            .map(|op| (op.emoji, op.add))
+            .collect::<Vec<_>>(),
+        [('⏳', true)]
+    );
+    assert!(
+        tv::note_intake_turn_completed(
+            &shared,
+            &api.http,
+            key.channel_id,
+            message,
+            key.generation,
+            "late_native_completion",
+        )
+        .await
+    );
+    assert_eq!(ops(), [('⏳', true), ('⏳', false), ('✅', true)]);
+    drop(custody);
+    drop(rest);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn boot_recovers_a_retained_clear_before_native_outcome_pg() {
+    use crate::services::discord::{admin_host_guard::tests::Recorder, turn_view_reconciler as tv};
+    use poise::serenity_prelude::MessageId;
+
+    let fixture = CompletionFixture::new().await;
+    let f = fixture.input(1_430_000_000_000_018_693);
+    let row = b2b_row(&f);
+    f.history.note_native_any_key(NS, &f.ticket).unwrap();
+    b2b_batch(&f);
+    let api = Recorder::start().await;
+    let rest = crate::services::discord::shared_state::test_rest::install(api.http.clone());
+    let channel = ChannelId::new(row.channel_id);
+    let message = MessageId::new(row.user_msg_id);
+    let old = fixture.shared(1);
+    assert!(tv::note_intake_turn_started_current(
+        &old, &api.http, channel, message, "queued_replay_input_started",
+    ).await);
+    assert_eq!(old.turn_view_reconciler.ops().last().unwrap().emoji, '⏳');
+
+    f.history.try_native_clear(NS, &f.ticket, Some(serde_json::to_value(&row).unwrap())).unwrap();
+    let saved = f.history.try_native_settlement(NS, &f.ticket).unwrap();
+    assert!(saved.outcome.is_none());
+
+    let booted = fixture.shared(2);
+    fixture.restore(&booted).await;
+    assert!(cleanup_complete(&f));
+    assert_eq!(
+        f.history.try_native_settlement(NS, &f.ticket).unwrap().outcome.unwrap().disposition,
+        Disposition::Executed,
+    );
+    let target = tv::TurnViewTarget::intake_user_message(channel, message);
+    assert_eq!(
+        booted.turn_view_reconciler.ops().into_iter()
+            .filter(|operation| operation.target == target)
+            .map(|operation| (operation.emoji, operation.add)).collect::<Vec<_>>(),
+        [('⏳', false), ('✅', true)],
+    );
+    drop(rest);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn native_8148_completion_records_only_its_own_run_once_pg() {
     use crate::db::session_transcripts::{
         RecentContextBoundary, RecentContextBoundaryKind, fetch_recent_channel_prompt_context,

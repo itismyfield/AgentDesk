@@ -90,13 +90,98 @@ pub async fn record(
     }
 }
 
+pub(in crate::services::discord::turn_finalizer) async fn settle_controlled_execution(
+    shared: &Arc<SharedData>,
+    record: &crate::services::tui_input::human_frame::history::v2::native::RestoredRecord,
+    intent: &crate::services::tui_input::human_frame::history::v2::native::control::Intent,
+    key: TurnKey,
+    witnessed: Option<&InflightTurnState>,
+) -> Result<Option<bool>, String> {
+    super::super::super::native_prepare::validate_saved_record(record)?;
+    let settlement = &record.settlement;
+    let ticket = &settlement.ticket;
+    let source = ticket
+        .source
+        .as_ref()
+        .ok_or("native control source missing")?;
+    if settlement
+        .outcome
+        .as_ref()
+        .map(|outcome| &outcome.disposition)
+        != Some(&Disposition::Executed)
+        || intent.namespace != record.namespace
+        || intent.ticket != *ticket
+        || intent.row.as_ref().is_some_and(|row| !intent.owns_row(row))
+    {
+        return Err("native control execution evidence changed".into());
+    }
+    let captured: Option<InflightTurnState> = intent
+        .row
+        .clone()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let row = captured
+        .as_ref()
+        .or(witnessed)
+        .ok_or("native control completion custody missing")?;
+    if row.user_msg_id != key.user_msg_id
+        || row.channel_id != ticket.channel_id
+        || !super::super::NativeCleanup::matches_row(row, key, source)
+        || witnessed.is_some_and(|witness| {
+            row.started_at != witness.started_at
+                || row.turn_start_offset != witness.turn_start_offset
+        })
+    {
+        return Err("native control completion row changed".into());
+    }
+    let current = crate::services::discord::inflight::load_inflight_state_read_only_result(
+        &ProviderKind::Claude,
+        row.channel_id,
+    )?;
+    if current.as_ref().is_some_and(|current| {
+        current.user_msg_id == row.user_msg_id
+            && (!super::super::NativeCleanup::matches_row(current, key, source)
+                || current.started_at != row.started_at
+                || current.turn_start_offset != row.turn_start_offset)
+    }) {
+        return Ok(None);
+    }
+    let Some(committed) =
+        super::super::record_native_terminal(shared, row, &Disposition::Executed).await
+    else {
+        return Ok(None);
+    };
+    if let Some(mailbox) = shared.mailbox_peek(key.channel_id) {
+        let active = mailbox.snapshot().await;
+        if active.active_user_message_id.map(|id| id.get()) == Some(row.user_msg_id)
+            && !key.matches_episode_nonce(active.active_turn_nonce.as_deref())
+        {
+            return Ok(None);
+        }
+    }
+    let applied = row.silent_turn
+        || crate::services::discord::is_synthetic_headless_message_id_raw(row.user_msg_id)
+        || crate::services::discord::turn_view_reconciler::note_intake_turn_completed_via_shared(
+            shared,
+            key.channel_id,
+            MessageId::new(row.user_msg_id),
+            row.born_generation,
+            "native_input_turn_done",
+        )
+        .await;
+    Ok(applied.then_some(committed))
+}
+
 /// [`record`] for a live result before its actor drive.
 pub(in crate::services::discord::turn_finalizer) async fn record_live(
     shared: &Arc<SharedData>,
     settlement: &Settlement,
     work: &super::super::NativeCleanup,
 ) {
-    if let Some((key, actor)) = &work.admission.cleanup {
+    if let Some((key, actor)) = &work.admission.cleanup
+        && !settlement.extra.contains_key("control_intent")
+    {
         record(
             shared,
             settlement,

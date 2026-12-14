@@ -109,3 +109,7 @@ Reproduce: `TLA2TOOLS=~/.cache/tla2tools/tla2tools.jar python3 scripts/ci/statec
 TLC 1.7.4 SHA256: `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
 Raw per-run logs and the lane's incomplete implementation status are recorded in
 `/home/adk/adk/lane-runs/i7811/report-1.md`.
+
+## Queued Claude completion across clear
+
+[QueuedClearSettlement](queued-clear-settlement.report.md) checks that `!clear` can admit a fresh session without losing the already proven input's Discord reaction and cleanup duty. It does not change this model's iMessage acceptance or echo contract.

@@ -105,6 +105,10 @@ impl RestoredInput {
         Ok(current)
     }
 
+    pub(in crate::services::discord::turn_finalizer) fn has_pending_clear(&self) -> bool {
+        pending_clear(&self.record.settlement) && !self.record.settlement.cleanup_complete
+    }
+
     pub(in crate::services::discord::turn_finalizer) async fn settle_saved(
         &self,
         shared: &Arc<SharedData>,
@@ -220,13 +224,40 @@ impl RestoredInput {
         history: &Registry,
     ) -> Result<bool, String> {
         let (namespace, ticket) = self.identity();
-        let settlement = super::super::terminal_handler::prepare_saved_notice(
+        let mut settlement = super::super::terminal_handler::prepare_saved_notice(
             history, namespace, ticket, shared,
         )
         .await?;
+        if settlement.outcome.is_none() && pending_clear(&settlement) {
+            let intent = serde_json::from_value(settlement.extra["control_intent"].clone())
+                .map_err(|error| error.to_string())?;
+            match super::super::terminal_handler::native_policy::resolve_pending_clear(history, &intent).await {
+                Ok(Some(_)) => settlement = history.try_native_settlement(namespace, ticket)?,
+                Ok(None) => return Ok(false),
+                Err(error) => {
+                    tracing::debug!(channel_id = ticket.channel_id, %error, "boot clear evidence retained");
+                    return Ok(false);
+                }
+            }
+        }
         let mut current = self.record.clone();
         current.settlement = settlement;
         validate_record(&current)?;
+        if let Some(value) = current.settlement.extra.get("control_intent")
+            && current
+                .settlement
+                .outcome
+                .as_ref()
+                .is_some_and(|outcome| outcome.disposition == Disposition::Executed)
+            && !current.settlement.cleanup_complete
+        {
+            let intent =
+                serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+            let done = super::super::terminal_handler::native_supply::native_completion::settle_controlled_execution(
+                shared, &current, &intent, self.key, None,
+            ).await?;
+            return Ok(done.is_some());
+        }
         if let Some(proof) = current
             .settlement
             .outcome
@@ -690,7 +721,21 @@ impl TurnFinalizer {
 #[path = "native_restore_gc_tests.rs"]
 mod gc_tests;
 
+fn pending_clear(settlement: &crate::services::tui_input::human_frame::history::v2::native::Settlement) -> bool {
+    settlement.extra.get("control_intent").is_some_and(|intent| intent["clear"].is_object())
+}
+
 pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {
+    if pending_clear(&record.settlement) {
+        let intent: crate::services::tui_input::human_frame::history::v2::native::control::Intent =
+            serde_json::from_value(record.settlement.extra["control_intent"].clone())
+                .map_err(|error| error.to_string())?;
+        if !intent.validates_clear(&record.namespace, &record.settlement.ticket)
+            || record.settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
+        {
+            return Err("native boot clear intent mismatch".into());
+        }
+    }
     let Some(outcome) = record.settlement.outcome.as_ref() else {
         record.settlement.barrier(&record.namespace)?;
         return Ok(());
