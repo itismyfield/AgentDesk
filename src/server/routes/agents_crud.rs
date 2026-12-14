@@ -392,23 +392,18 @@ pub(super) async fn get_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        return match load_agent_pg(pool, &id).await {
-            Ok(Some(agent)) => Ok((StatusCode::OK, Json(json!({ "agent": agent })))),
-            Ok(None) => Err(AppError::new(
-                StatusCode::OK,
-                ErrorCode::NotFound,
-                "agent not found",
-            )),
-            Err(error) => Err(AppError::new(StatusCode::OK, ErrorCode::Database, error)),
-        };
-    }
-
-    Err(AppError::new(
-        StatusCode::OK,
-        ErrorCode::Database,
-        "postgres pool unavailable",
-    ))
+    let pool = state.pg_pool_ref().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Database,
+            "postgres pool unavailable",
+        )
+    })?;
+    let agent = load_agent_pg(pool, &id)
+        .await
+        .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?
+        .ok_or_else(|| AppError::not_found("agent not found"))?;
+    Ok((StatusCode::OK, Json(json!({ "agent": agent }))))
 }
 
 pub(super) async fn create_agent(
@@ -427,11 +422,12 @@ pub(super) async fn create_agent(
                 body.discord_channel_cdx.clone(),
             );
 
-        if let Err(error) = sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO agents (
                 id, name, name_ko, provider, avatar_emoji,
                 discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             ON CONFLICT (id) DO NOTHING",
         )
         .bind(&body.id)
         .bind(&body.name)
@@ -444,8 +440,13 @@ pub(super) async fn create_agent(
         .bind(&discord_channel_cdx)
         .execute(pool)
         .await
-        {
-            return Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database));
+        .map_err(|error| AppError::internal(error.to_string()).with_code(ErrorCode::Database))?;
+        if inserted.rows_affected() == 0 {
+            return Err(
+                AppError::conflict("agent already_exists; use PATCH to update")
+                    .with_context("reason", "already_exists")
+                    .with_context("id", &body.id),
+            );
         }
 
         return match load_agent_pg(pool, &body.id).await {
@@ -670,13 +671,6 @@ pub(super) async fn update_agent(
     ))
 }
 
-async fn load_duplicate_source_pg(
-    pool: &sqlx::PgPool,
-    source_id: &str,
-) -> Result<Option<Value>, String> {
-    load_agent_pg(pool, source_id).await
-}
-
 fn update_duplicate_config_metadata(
     new_agent_id: &str,
     name: Option<&str>,
@@ -716,7 +710,7 @@ pub(super) async fn duplicate_agent(
     };
 
     let source = if let Some(pool) = state.pg_pool_ref() {
-        match load_duplicate_source_pg(pool, &id).await {
+        match load_agent_pg(pool, &id).await {
             Ok(Some(agent)) => agent,
             Ok(None) => return Err(AppError::not_found("agent not found")),
             Err(error) => return Err(AppError::internal(error).with_code(ErrorCode::Database)),
