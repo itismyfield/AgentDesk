@@ -234,7 +234,7 @@ fn find_agent_channel_for_provider<'a>(
 }
 
 #[cfg(unix)]
-pub(super) fn agy_dm_parent(role: &RoleBinding) -> Option<u64> {
+pub fn agy_dm_parent(role: &RoleBinding) -> Option<u64> {
     if role.provider.as_ref() != Some(&ProviderKind::Antigravity) {
         return None;
     }
