@@ -34,7 +34,7 @@ pub use self::restore_cwd::{
     db_cwd_is_reusable_worktree, select_restored_session_path, session_path_is_usable,
 };
 pub use self::worktree::{
-    WorktreeInfo, cleanup_git_worktree, create_git_worktree, detect_worktree_conflict,
+    WorktreeInfo, create_git_worktree, detect_worktree_conflict,
     reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
 };
 use self::worktree::{is_managed_worktree_path, sync_inflight_worktree_context};
