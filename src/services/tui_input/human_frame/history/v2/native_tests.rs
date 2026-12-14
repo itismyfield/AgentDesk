@@ -606,7 +606,7 @@ fn native_8118_control_row_requires_exact_host_and_execution() {
             "tmux_session_name": "fixture-pane",
         });
         if host == "tmux" {
-            row["native_stop_user_pin"] = json!({"input": {"spawn_nonce": "current"}});
+            row["tmux_execution_nonce"] = "current".into();
         } else {
             row["hosted_execution_nonce"] = "current".into();
         }
@@ -645,15 +645,10 @@ fn native_8118_control_row_requires_exact_host_and_execution() {
                 ("tmux_session_name", json!("successor-pane")),
                 ("hosted_execution_nonce", json!("current")),
                 ("hosted_execution_nonce", json!(false)),
-                (
-                    "native_stop_user_pin",
-                    json!({"input": {"spawn_nonce": "successor"}}),
-                ),
-                (
-                    "native_stop_user_pin",
-                    json!({"input": {"spawn_nonce": null}}),
-                ),
-                ("native_stop_user_pin", Value::Null),
+                ("tmux_execution_nonce", json!("successor")),
+                ("tmux_execution_nonce", json!("")),
+                ("tmux_execution_nonce", json!(false)),
+                ("tmux_execution_nonce", Value::Null),
             ] {
                 let mut changed = row.clone();
                 changed[field] = foreign;
@@ -661,8 +656,17 @@ fn native_8118_control_row_requires_exact_host_and_execution() {
             }
             row["hosted_execution_nonce"] = Value::Null;
             assert!(intent.owns_row(&row));
-            row.as_object_mut().unwrap().remove("native_stop_user_pin");
-            assert!(!intent.owns_row(&row));
+            row["native_stop_user_pin"] = json!({"input": {"spawn_nonce": "successor"}});
+            assert!(
+                intent.owns_row(&row),
+                "a later user pin cannot replace pre-key authority"
+            );
+            row.as_object_mut().unwrap().remove("tmux_execution_nonce");
+            row["native_stop_user_pin"] = json!({"input": {"spawn_nonce": "current"}});
+            assert!(
+                !intent.owns_row(&row),
+                "a user pin cannot restore missing pre-key authority"
+            );
         } else {
             for nonce in [Value::Null, json!("successor"), json!("")] {
                 let mut changed = row.clone();

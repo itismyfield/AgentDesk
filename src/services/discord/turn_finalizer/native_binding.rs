@@ -1,15 +1,18 @@
 //! O refines cold source tickets using pre-key custody and that execution's immutable binding.
 use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::source_verify::{
     Observation as FileObservation, PinJudgment, is_top_level_transcript, judge_pin,
     observe_transcript,
 };
+use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{BindingEvent, ChannelBindingLog};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
 use crate::services::turn_orchestrator::{PreKeyPin, QueuePersistenceContext};
 use crate::services::{session_host, tui_input::human_frame::history::v2::Source};
 use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
 fn persistence(shared: &SharedData) -> QueuePersistenceContext {
     QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None)
@@ -20,14 +23,59 @@ pub async fn pin_source(
     namespace: &str,
     ticket: &Ticket,
 ) -> Result<(), String> {
-    if ticket.source.is_some() {
-        return Ok(());
+    if let Some(source) = &ticket.source {
+        return verify_primary_tmux_row(ticket, &source.session_id, &source.transcript);
     }
     if namespace != format!("claude/{}", shared.token_hash)
         || ticket.key["attempt"]["provider"] != "claude"
     {
         return Err("cold source domain changed".into());
     }
+    let PreKeyBinding {
+        seq,
+        session_id: session,
+        transcript: path,
+        context,
+    } = observe_pre_key_binding(ticket)?;
+    let (offset, file) = boundary(&path)?;
+    if let Some([dev, ino]) = file.filter(|_| offset != 0) {
+        verify_source(&SourceId {
+            session_id: session.clone(),
+            path: path.clone(),
+            dev,
+            ino,
+        })?;
+    }
+    verify_primary_tmux_row(ticket, &session, &path)?;
+    let pin = PreKeyPin {
+        binding_seq: seq,
+        session_id: session,
+        transcript: path,
+        offset,
+        file,
+        owner_root: context.owner_runtime_root,
+    };
+    let mailbox = shared.mailbox(ChannelId::new(ticket.channel_id));
+    let ticket = ticket.clone();
+    mailbox
+        .v2_request(move |slot| {
+            slot.as_mut()
+                .ok_or("cold source owner missing")?
+                .pin_source(ticket, pin)
+        })
+        .await
+}
+
+pub(in crate::services::discord::turn_finalizer) struct PreKeyBinding {
+    seq: u64,
+    pub session_id: String,
+    pub transcript: PathBuf,
+    pub context: binding_context::BindingContext,
+}
+
+pub(in crate::services::discord::turn_finalizer) fn observe_pre_key_binding(
+    ticket: &Ticket,
+) -> Result<PreKeyBinding, String> {
     let events = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude)
         .binding_history(ticket.channel_id)?;
     let target = &ticket.key["attempt"]["target"];
@@ -77,35 +125,60 @@ pub async fn pin_source(
     {
         return Err("cold source expectation changed".into());
     }
-    let (offset, file) = boundary(&path)?;
-    if let Some([dev, ino]) = file.filter(|_| offset != 0) {
-        verify_source(&SourceId {
-            session_id: session.clone(),
-            path: path.clone(),
-            dev,
-            ino,
-        })?;
-    }
-    let pin = PreKeyPin {
-        binding_seq: event.seq,
+    Ok(PreKeyBinding {
+        seq: event.seq,
         session_id: session,
         transcript: path,
-        offset,
-        file,
-        owner_root: context.owner_runtime_root,
-    };
-    let mailbox = shared.mailbox(ChannelId::new(ticket.channel_id));
-    let ticket = ticket.clone();
-    mailbox
-        .v2_request(move |slot| {
-            slot.as_mut()
-                .ok_or("cold source owner missing")?
-                .pin_source(ticket, pin)
-        })
-        .await
+        context,
+    })
 }
 
-fn boundary(path: &std::path::Path) -> Result<(u64, Option<[u64; 2]>), String> {
+fn verify_primary_tmux_row(ticket: &Ticket, session: &str, path: &Path) -> Result<(), String> {
+    if ticket.owning_episode.is_none() || ticket.key["attempt"]["target"]["host"] != "tmux" {
+        return Ok(());
+    }
+    let matches =
+        inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, ticket.channel_id)?
+            .is_some_and(|row| matches_primary_tmux_row(&row, ticket, session, path));
+    matches
+        .then_some(())
+        .ok_or_else(|| "native tmux pre-key source no longer matches inflight".into())
+}
+
+pub(in crate::services::discord::turn_finalizer) fn matches_primary_tmux_row(
+    row: &InflightTurnState,
+    ticket: &Ticket,
+    session: &str,
+    path: &Path,
+) -> bool {
+    let Some(episode) = &ticket.owning_episode else {
+        return false;
+    };
+    let target = &ticket.key["attempt"]["target"];
+    row.provider == "claude"
+        && row.channel_id == ticket.channel_id
+        && row.effective_finalizer_turn_id() == episode.user_message_id
+        && row.born_generation == episode.generation
+        && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
+        && row.restart_mode.is_none()
+        && !row.rebind_origin
+        && row.hosted_execution_nonce.is_none()
+        && row.hosted_record_id.is_none()
+        && row.host_locator.is_none()
+        && row.runtime_kind == Some(RuntimeHandoffKind::ClaudeTui)
+        && target["execution_nonce"].as_str().is_some_and(|nonce| {
+            !nonce.is_empty() && row.tmux_execution_nonce.as_deref() == Some(nonce)
+        })
+        && target["owner"].as_str().is_some_and(|owner| {
+            !owner.is_empty() && row.tmux_session_name.as_deref() == Some(owner)
+        })
+        && row.session_id.as_deref() == Some(session)
+        && path
+            .to_str()
+            .is_some_and(|path| row.output_path.as_deref() == Some(path))
+}
+
+fn boundary(path: &Path) -> Result<(u64, Option<[u64; 2]>), String> {
     use std::os::unix::fs::MetadataExt;
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,

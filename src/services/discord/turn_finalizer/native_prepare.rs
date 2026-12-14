@@ -1,10 +1,17 @@
 //! Pre-key custody belongs to the finalizer actor; a leaf carries only its acknowledged handle.
 #[cfg(any(test, feature = "test-support"))]
 pub use super::terminal_handler::native_supply::source_binding::BindingRoot;
+use super::terminal_handler::native_supply::source_binding::{
+    matches_primary_tmux_row, observe_pre_key_binding,
+};
 pub use super::terminal_handler::native_supply::source_binding::{
     pin_source, release_unkeyed_source,
 };
 use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::discord::inflight::{
+    self, GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState,
+};
 #[path = "native_restore.rs"]
 mod native_restore;
 use crate::services::tui_input::human_frame::history::v2::{Registry, native::Ticket};
@@ -27,18 +34,39 @@ pub(in crate::services::discord) async fn bind_hosted_row(
         HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
     };
     let target = &ticket.key["attempt"]["target"];
-    if actor.is_none() || target["host"] != "herdr" {
+    let Some(actor) = actor else {
+        return Ok(());
+    };
+    let is_tmux = target["host"] == "tmux";
+    if !is_tmux && target["host"] != "herdr" {
         return Ok(());
     }
-    let Some(row) = super::super::inflight::load_inflight_state_read_only_result(
+    if is_tmux
+        && (ticket.channel_id != key.channel_id.get()
+            || ticket.key["attempt"]["provider"] != "claude"
+            || ticket.owning_episode.as_ref().is_none_or(|episode| {
+                episode.user_message_id != key.user_msg_id
+                    || episode.generation != key.generation
+                    || !key.matches_episode_nonce(Some(episode.turn_nonce.as_str()))
+            }))
+    {
+        return Err("native tmux ticket episode changed".into());
+    }
+    let Some(row) = inflight::load_inflight_state_read_only_result(
         &ProviderKind::Claude,
         key.channel_id.get(),
     )?
     else {
-        return Ok(());
+        return if is_tmux {
+            Err("native tmux row missing".into())
+        } else {
+            Ok(())
+        };
     };
     if let Some(nonce) = &row.hosted_execution_nonce {
-        return (target["execution_nonce"] == *nonce)
+        return (!is_tmux
+            && row.tmux_execution_nonce.is_none()
+            && target["execution_nonce"] == *nonce)
             .then_some(())
             .ok_or_else(|| "native hosted row nonce changed".into());
     }
@@ -50,6 +78,7 @@ pub(in crate::services::discord) async fn bind_hosted_row(
         || !key.matches_episode_nonce(row.turn_nonce.as_deref())
         || row.hosted_record_id.is_some()
         || row.host_locator.is_some()
+        || (!is_tmux && row.tmux_execution_nonce.is_some())
     {
         return Err("native hosted row episode changed".into());
     }
@@ -59,10 +88,12 @@ pub(in crate::services::discord) async fn bind_hosted_row(
         || !current
             .cancel_token
             .as_ref()
-            .zip(actor)
-            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+            .is_some_and(|active| Arc::ptr_eq(active, actor))
     {
         return Err("native hosted actor changed".into());
+    }
+    if is_tmux {
+        return bind_tmux_row(&row, ticket);
     }
     let pool = shared
         .pg_pool
@@ -105,6 +136,9 @@ pub(in crate::services::discord) async fn bind_hosted_row(
         .or_else(|| source["expected_transcript"].as_str())
         .ok_or("native hosted transcript missing")?;
     let mut next = row.clone();
+    next.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
+    next.session_id = Some(session.into());
+    next.output_path = Some(path.into());
     next.hosted_record_id = Some(observed.session_id());
     next.hosted_execution_nonce = Some(record.execution_nonce.clone());
     next.host_locator = Some(
@@ -114,10 +148,7 @@ pub(in crate::services::discord) async fn bind_hosted_row(
         }))
         .map_err(|e| e.to_string())?,
     );
-    next.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
     next.tmux_session_name = Some(record.owner.logical_key.clone());
-    next.session_id = Some(session.into());
-    next.output_path = Some(path.into());
     // The PG lock pins the canonical record while the file CAS preserves any successor row.
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let raw: Option<Option<serde_json::Value>> =
@@ -129,14 +160,76 @@ pub(in crate::services::discord) async fn bind_hosted_row(
     if raw.flatten().as_ref() != Some(&serde_json::to_value(record).map_err(|e| e.to_string())?) {
         return Err("native hosted record superseded".into());
     }
-    let expected = super::super::inflight::InflightTurnIdentity::from_state(&row);
-    let outcome = super::super::inflight::stamp_runtime_handoff_if_matches_identity(
-        (&row, &mut next),
+    let bound = stamp_row(&row, &mut next);
+    tx.commit().await.map_err(|e| e.to_string())?;
+    bound
+}
+
+fn bind_tmux_row(row: &InflightTurnState, ticket: &Ticket) -> Result<(), String> {
+    use crate::services::tui_prompt_dedupe::binding_context;
+    let target = &ticket.key["attempt"]["target"];
+    let owner = target["owner"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .ok_or("native tmux owner missing")?;
+    let nonce = target["execution_nonce"]
+        .as_str()
+        .ok_or("native tmux nonce missing")?;
+    let (session, path, context) = match &ticket.source {
+        Some(source) => {
+            source.validate(&ticket.key)?;
+            (
+                source.session_id.clone(),
+                source.transcript.clone(),
+                binding_context::execution_context("claude", nonce)?,
+            )
+        }
+        None => {
+            let binding = observe_pre_key_binding(ticket)?;
+            (binding.session_id, binding.transcript, binding.context)
+        }
+    };
+    if context.tmux_session != owner
+        || context.channel_id != Some(row.channel_id)
+        || target["root"].as_str() != Some(context.owner_runtime_root.as_str())
+        || context.owner_runtime_root != crate::services::session_host::current_tmux_owner_marker()
+        || context.host != binding_context::stable_host_identity()
+        || !context.provider_root.as_ref().is_some_and(|root| {
+            crate::services::claude_tui::source_verify::is_top_level_transcript(
+                root, &path, &session,
+            )
+        })
+        || !matches!(binding_context::observe_spawn_nonce_marker(owner),
+            binding_context::SpawnNonceMarker::Known(current) if current == nonce)
+    {
+        return Err("native tmux target changed".into());
+    }
+    if row.tmux_execution_nonce.is_some() {
+        return matches_primary_tmux_row(row, ticket, &session, &path)
+            .then_some(())
+            .ok_or_else(|| "native tmux row execution changed".into());
+    }
+    let mut next = row.clone();
+    next.tmux_execution_nonce = Some(nonce.into());
+    next.tmux_session_name = Some(owner.into());
+    next.session_id = Some(session);
+    next.output_path = Some(
+        path.to_str()
+            .ok_or("native tmux transcript is not UTF-8")?
+            .into(),
+    );
+    next.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
+    stamp_row(row, &mut next)
+}
+
+fn stamp_row(row: &InflightTurnState, next: &mut InflightTurnState) -> Result<(), String> {
+    let expected = InflightTurnIdentity::from_state(row);
+    let outcome = inflight::stamp_runtime_handoff_if_matches_identity(
+        (row, next),
         &expected,
         "native_prepare::bind_hosted_row",
     );
-    tx.commit().await.map_err(|e| e.to_string())?;
-    (outcome == super::super::inflight::GuardedSaveOutcome::Saved)
+    (outcome == GuardedSaveOutcome::Saved)
         .then_some(())
         .ok_or_else(|| format!("native hosted row CAS refused: {outcome:?}"))
 }

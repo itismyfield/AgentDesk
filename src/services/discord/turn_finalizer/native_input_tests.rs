@@ -119,7 +119,16 @@ fn b2b_row(f: &Fixture) -> crate::services::discord::inflight::InflightTurnState
     );
     row.turn_nonce = Some(episode.turn_nonce.clone());
     row.born_generation = episode.generation;
-    row.hosted_execution_nonce = Some("incarnation-1".into());
+    let nonce = source.target["execution_nonce"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    if source.target["host"] == "tmux" {
+        row.tmux_execution_nonce = Some(nonce);
+        row.tmux_session_name = source.target["owner"].as_str().map(str::to_owned);
+    } else {
+        row.hosted_execution_nonce = Some(nonce);
+    }
     crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     crate::services::discord::inflight::load_inflight_state(
         &ProviderKind::Claude,
@@ -2970,20 +2979,32 @@ async fn native_8148_supply_same_o_capture_late_receipt_closes_once_before_forei
 
 #[tokio::test]
 async fn native_8148_supply_withdraw_reaches_native_actor_row_and_next_head_pg() {
+    supply_withdraw_reaches_native_actor_row_and_next_head("herdr").await;
+}
+
+#[tokio::test]
+async fn native_8118_supply_withdraw_clears_pinless_tmux_row_pg() {
+    supply_withdraw_reaches_native_actor_row_and_next_head("tmux").await;
+}
+
+async fn supply_withdraw_reaches_native_actor_row_and_next_head(host: &str) {
     use crate::db::test_postgres_db::TestPostgresDb;
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let f = Fixture::at(
+    let f = Fixture::at_target(
         runtime.path().join("runtime/supply-withdraw.json"),
         81489872,
         true,
+        serde_json::json!({"host":host,"owner":"fixture-pane","execution_nonce":"incarnation-1"}),
     );
     supply_rows(&f, true, true);
     let shared = b2b_shared(Some(pool.clone()));
     let (key, actor) = b2b_active(&f, &shared).await;
-    b2b_row(&f);
+    let row = b2b_row(&f);
+    assert!(row.native_stop_user_pin.is_none());
+    assert_eq!(row.tmux_execution_nonce.is_some(), host == "tmux");
     supply_register(&f, &shared, key, Some(actor)).await;
     let mut capture = SupplyCapture::new(&f, &runtime.path().join("withdraw-store"), true);
     capture.poll(&shared).await;
@@ -2996,6 +3017,13 @@ async fn native_8148_supply_withdraw_reaches_native_actor_row_and_next_head_pg()
         Disposition::WithdrawnNotExecuted
     );
     assert!(result.withdrawal_notice && result.cleanup_complete);
+    assert!(
+        crate::services::discord::inflight::load_inflight_state_read_only(
+            &ProviderKind::Claude,
+            key.channel_id.get(),
+        )
+        .is_none()
+    );
     assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
     control_next_head(
         shared.mailbox(key.channel_id),
@@ -4004,21 +4032,33 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_barrier_released_token_retries_exact_row_without_finalize_pg() {
+    barrier_released_token_retries_exact_row("herdr").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_8118_abstain_retries_captured_pinless_tmux_row_pg() {
+    barrier_released_token_retries_exact_row("tmux").await;
+}
+
+async fn barrier_released_token_retries_exact_row(host: &str) {
     use crate::db::test_postgres_db::TestPostgresDb;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(1).await;
-    let f = Fixture::at(
+    let f = Fixture::at_target(
         runtime.path().join("runtime/abstain-retry.json"),
         81480462,
         true,
+        serde_json::json!({"host":host,"owner":"fixture-pane","execution_nonce":"incarnation-1"}),
     );
     supply_rows(&f, false, false);
     let shared = b2b_shared(Some(pool.clone()));
     let (key, actor) = b2b_active(&f, &shared).await;
-    b2b_row(&f);
+    let row = b2b_row(&f);
+    assert!(row.native_stop_user_pin.is_none());
+    assert_eq!(row.tmux_execution_nonce.is_some(), host == "tmux");
     supply_register(&f, &shared, key, Some(actor.clone())).await;
     barrier_receipt(&f);
     let capture = SupplyCapture::new(&f, &runtime.path().join("abstain-retry-store"), true);

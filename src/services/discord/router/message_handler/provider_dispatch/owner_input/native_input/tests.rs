@@ -166,11 +166,14 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
 fn cold_attempt(
     root: &std::path::Path,
     channel: u64,
+    host: &str,
 ) -> (serde_json::Value, std::path::PathBuf, String) {
     use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
     let session = uuid::Uuid::new_v4().to_string();
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let logical = format!("native-prekey-{channel}");
+    let runtime_root = session_host::current_tmux_owner_marker();
+    let tmux = host == "tmux";
     let projects = root.join("projects");
     let path = projects.join("project").join(format!("{session}.jsonl"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -182,8 +185,12 @@ fn cold_attempt(
         execution_nonce: nonce.clone(),
         tmux_session: logical.clone(),
         channel_id: Some(channel),
-        owner_runtime_root: "native-prekey".into(),
-        host: None,
+        owner_runtime_root: if tmux {
+            runtime_root.clone()
+        } else {
+            "native-prekey".into()
+        },
+        host: tmux.then(binding_context::stable_host_identity).flatten(),
         expected_native_session_id: Some(session.clone()),
         launch_mode: "fresh".into(),
         provider_root: Some(projects),
@@ -217,8 +224,13 @@ fn cold_attempt(
             .is_some_and(dedupe::Persisted::published)
         );
     });
+    let target_root = if tmux {
+        runtime_root.as_str()
+    } else {
+        "/fixture"
+    };
     (
-        json!({"nonce":format!("native-{channel}"),"provider":"claude","target":{"host":"herdr","owner":logical,"root":"/fixture","execution_nonce":nonce},
+        json!({"nonce":format!("native-{channel}"),"provider":"claude","target":{"host":host,"owner":logical,"root":target_root,"execution_nonce":nonce},
         "source":{"kind":"pre_source","expected_session_id":session,"expected_transcript":path,"binding_watermark":null}}),
         path,
         session,
@@ -306,7 +318,7 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             .unwrap();
         let item = serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
         let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
-        let (attempt, transcript, session_id) = cold_attempt(&root, channel.get());
+        let (attempt, transcript, session_id) = cold_attempt(&root, channel.get(), "herdr");
         let meta = std::fs::metadata(&transcript).unwrap();
         let file = crate::services::tui_o::shadow::capture::file_identity(&meta);
         if foreign == 3 {
@@ -535,12 +547,38 @@ async fn no_key_round(
     }
     let producer = Producer::at(shared.clone(), key, Some(token.clone()));
     let intent = producer.intent.clone();
-    let mut prepared = PreparedPayload {
+    use crate::services::discord::inflight::{self, InflightTurnState};
+    let (mut attempt, transcript, session) = cold_attempt(&root, channel.get(), host);
+    let tmux = host == "tmux";
+    if tmux {
+        let mut row = InflightTurnState::new(
+            ProviderKind::Claude,
+            channel.get(),
+            None,
+            7,
+            id,
+            0,
+            "our input".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        row.turn_nonce = token.turn_nonce().map(str::to_owned);
+        row.born_generation = key.generation;
+        inflight::save_inflight_state_create_new(&row).unwrap();
+        if !due_passed {
+            attempt["source"]["expected_session_id"] = serde_json::Value::Null;
+            attempt["source"]["expected_transcript"] = serde_json::Value::Null;
+        }
+    }
+    let target = attempt["target"].clone();
+    let prepared = PreparedPayload {
         frame: "our input".into(),
         sources: vec![id.to_string()],
-        attempt: cold_attempt(&root, channel.get()).0,
+        attempt,
     };
-    prepared.attempt["target"]["host"] = json!(host);
     let (lock, (released, done)) = (
         root.join("injected_frames.lock"),
         std::sync::mpsc::channel(),
@@ -548,6 +586,19 @@ async fn no_key_round(
     let (release, release_rx) = std::sync::mpsc::channel::<()>();
     let leaf: effect::Leaf = Box::new(move |_| {
         assert_eq!(scope::key_attempted(), Some(false));
+        if tmux {
+            let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get())
+                .unwrap();
+            assert!(row.hosted_execution_nonce.is_none());
+            assert!(row.native_stop_user_pin.is_none());
+            assert_eq!(
+                row.tmux_execution_nonce.as_deref(),
+                target["execution_nonce"].as_str()
+            );
+            assert_eq!(row.tmux_session_name.as_deref(), target["owner"].as_str());
+            assert_eq!(row.session_id.as_deref(), Some(session.as_str()));
+            assert_eq!(row.output_path.as_deref(), transcript.to_str());
+        }
         if let Some(hold) = hold {
             let mut file = std::fs::File::options();
             let file = file.create(true).truncate(false).write(true);
@@ -792,7 +843,7 @@ mod pre_key_row {
             mailbox.v2_adopt(queue, namespace).await.unwrap();
             let item=serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
             let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
-            let attempt = cold_attempt(&root, channel.get()).0;
+            let attempt = cold_attempt(&root, channel.get(), "herdr").0;
             // A Herdr turn's row names the execution its first input goes to.
             let mut first = row(channel, id, &token);
             first.hosted_execution_nonce = attempt["target"]["execution_nonce"]

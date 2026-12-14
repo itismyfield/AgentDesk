@@ -17,11 +17,22 @@ impl GuardedClearOutcome {
         receipt_committed: bool,
     ) -> (Self, SnapshotClearDetail) {
         Self::checked(provider, snapshot, receipt_committed, |current| {
-            snapshot
-                .hosted_execution_nonce
-                .as_ref()
-                .is_some_and(|nonce| !nonce.is_empty())
-                && current.hosted_execution_nonce == snapshot.hosted_execution_nonce
+            current.hosted_execution_nonce == snapshot.hosted_execution_nonce
+                && current.tmux_execution_nonce == snapshot.tmux_execution_nonce
+                && match snapshot.hosted_execution_nonce.as_deref() {
+                    Some(nonce) => !nonce.is_empty() && snapshot.tmux_execution_nonce.is_none(),
+                    None => {
+                        snapshot
+                            .tmux_execution_nonce
+                            .as_deref()
+                            .is_some_and(|nonce| !nonce.is_empty())
+                            && snapshot
+                                .tmux_session_name
+                                .as_deref()
+                                .is_some_and(|name| !name.is_empty())
+                            && current.tmux_session_name == snapshot.tmux_session_name
+                    }
+                }
         })
     }
 

@@ -906,6 +906,8 @@ pub(in crate::services::discord::inflight) fn lock_and_save_existing_inflight_re
     }
     if expected_last_offset_for_rebase
         .is_some_and(|expected_last| on_disk.last_offset != expected_last)
+        || (on_disk.tmux_execution_nonce.is_some()
+            && on_disk.tmux_session_name != state.tmux_session_name)
     {
         return Err(GuardedSaveOutcome::AuthorityPinned);
     }

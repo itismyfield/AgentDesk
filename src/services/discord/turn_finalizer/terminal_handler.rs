@@ -655,12 +655,8 @@ impl NativeCleanup {
     ) -> bool {
         source.matches_row_execution(
             row.hosted_execution_nonce.as_deref(),
+            row.tmux_execution_nonce.as_deref(),
             row.tmux_session_name.as_deref(),
-            |nonce| {
-                row.native_stop_user_pin.as_ref().is_some_and(|pin| {
-                    serde_json::to_value(pin).is_ok_and(|pin| pin["input"]["spawn_nonce"] == nonce)
-                })
-            },
         )
     }
 

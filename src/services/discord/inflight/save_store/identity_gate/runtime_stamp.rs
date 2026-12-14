@@ -556,7 +556,7 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
     expected: &InflightTurnIdentity,
     caller: &'static str,
 ) -> GuardedSaveOutcome {
-    let requested = InflightTurnState::clone(state.local_state());
+    let mut requested = InflightTurnState::clone(state.local_state());
     let baseline = state.baseline_state().cloned();
     let Some(provider) = requested.provider_kind() else {
         return GuardedSaveOutcome::IoError;
@@ -589,6 +589,16 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
         return refusal;
     }
 
+    if requested.tmux_execution_nonce.is_none()
+        && baseline
+            .as_ref()
+            .is_some_and(|row| row.tmux_execution_nonce.is_none())
+        && on_disk.tmux_session_name == requested.tmux_session_name
+    {
+        requested
+            .tmux_execution_nonce
+            .clone_from(&on_disk.tmux_execution_nonce);
+    }
     if !hosted_binding_write_admitted(&on_disk, &requested) {
         return GuardedSaveOutcome::AuthorityPinned;
     }
@@ -658,6 +668,14 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
         (true, true)
     };
 
+    let bind_tmux = if apply_runtime && on_disk.tmux_execution_nonce.is_none() {
+        requested
+            .tmux_execution_nonce
+            .as_deref()
+            .zip(requested.tmux_session_name.as_deref())
+    } else {
+        None
+    };
     if apply_runtime {
         on_disk.runtime_kind = requested.runtime_kind;
         on_disk
@@ -675,12 +693,29 @@ pub(in crate::services::discord::inflight) fn stamp_runtime_handoff_if_matches_i
         on_disk.watcher_owns_live_relay = requested.watcher_owns_live_relay;
         on_disk.relay_owner_kind = requested.relay_owner_kind;
     }
-    match persist_under_lock_with_snapshot(
-        root,
-        &path,
-        &on_disk,
-        "src/services/discord/inflight.rs:stamp_runtime_handoff_if_matches_identity_in_root",
-    ) {
+    let persist = || {
+        persist_under_lock_with_snapshot(
+            root,
+            &path,
+            &on_disk,
+            "src/services/discord/inflight.rs:stamp_runtime_handoff_if_matches_identity_in_root",
+        )
+    };
+    let result = match bind_tmux {
+        Some((nonce, owner)) => {
+            crate::services::session_host::with_tmux_source_authority(owner, |_| {
+                use crate::services::tui_prompt_dedupe::binding_context::{
+                    SpawnNonceMarker, observe_spawn_nonce_marker,
+                };
+                match observe_spawn_nonce_marker(owner) {
+                    SpawnNonceMarker::Known(current) if current == nonce => persist(),
+                    _ => Ok(None),
+                }
+            })
+        }
+        None => persist(),
+    };
+    match result {
         Ok(Some(persisted)) => {
             state.adopt_persisted(persisted);
             GuardedSaveOutcome::Saved
