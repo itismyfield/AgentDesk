@@ -168,6 +168,8 @@ pub(super) mod effort_capability;
 pub(in crate::services::discord) mod effort_restart;
 
 #[cfg(unix)]
+pub(in crate::services::discord) use restart::herdr::resume as resume_herdr;
+#[cfg(unix)]
 pub(in crate::services::discord) use restart::herdr_seed_permit;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::restart_channel_for_tests;
