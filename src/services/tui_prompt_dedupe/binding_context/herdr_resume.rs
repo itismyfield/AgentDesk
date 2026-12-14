@@ -62,6 +62,16 @@ impl ResumeStart {
         source: &SourceId,
         store: &crate::services::tui_o::store::OStore,
     ) -> Result<Self, String> {
+        Self::capture_proven(operation, channel, source, store, false)
+    }
+
+    pub(crate) fn capture_proven(
+        operation: String,
+        channel: u64,
+        source: &SourceId,
+        store: &crate::services::tui_o::store::OStore,
+        allow_retired: bool,
+    ) -> Result<Self, String> {
         let mut file = File::open(&source.path).map_err(|e| e.to_string())?;
         let metadata = file.metadata().map_err(|e| e.to_string())?;
         let start = Self {
@@ -85,7 +95,10 @@ impl ResumeStart {
         let cursor = same
             .next()
             .ok_or("codex herdr resume: no matching O cursor")?;
-        if same.next().is_some() || cursor.captured_through != start.offset || cursor.retired {
+        if same.next().is_some()
+            || cursor.captured_through != start.offset
+            || (cursor.retired && !allow_retired)
+        {
             return Err("codex herdr resume: O cursor must equal the ended source EOF".into());
         }
         file.rewind().map_err(|e| e.to_string())?;
@@ -150,4 +163,21 @@ pub(crate) fn pending_start(nonce: &str) -> Result<Option<(SourceId, u64)>, Stri
     };
     let offset = start_offset(&context, &source)?;
     Ok(Some((source, offset)))
+}
+
+#[cfg(unix)]
+pub fn operator_resume_records(
+    channel: u64,
+    owner_runtime_root: &str,
+) -> Result<Vec<crate::services::tui_prompt_dedupe::binding_events::BindingEvent>, String> {
+    use crate::services::tui_prompt_dedupe::binding_events::{
+        BINDING_EVENTS_DIR, records_strict_at,
+    };
+    let root = crate::config::runtime_root()
+        .filter(|root| root.as_path() == std::path::Path::new(owner_runtime_root))
+        .ok_or("operator resume runtime root differs from the execution")?;
+    let path = root.join(BINDING_EVENTS_DIR).join(format!("{channel}.log"));
+    records_strict_at(&path)
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("operator resume binding log: {error:?}"))
 }
