@@ -695,7 +695,9 @@ impl HerdrTarget {
         };
         let call = gate.call(contract::capture_request(&gate.pane, 0));
         let outcome = gate.transport.call_with_witness(&call, &judged.witness);
-        let screen = contract::capture_result(&call, outcome, &gate.pane)?;
+        let Ok(screen) = contract::capture_result(&call, outcome, &gate.pane) else {
+            return Ok(refused("claude_pause_capture_failed"));
+        };
         if pause_menu(&screen).as_ref() != Some(menu) {
             return Ok(refused("claude_pause_changed"));
         }

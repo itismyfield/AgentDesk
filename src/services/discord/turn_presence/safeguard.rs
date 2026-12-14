@@ -139,7 +139,7 @@ fn bound(record: &HostedExecution, channel: ChannelId) -> Option<(u64, SourceId)
 fn screen(record: &HostedExecution, source: &SourceId) -> (bool, Option<Episode>) {
     let logical = &record.owner.logical_key;
     let Some((_, Ok(pane))) = herdr_endpoints().capture_execution(record, 0) else {
-        return (dialog::has_pause_capture(logical, &source.path), None);
+        return (false, None);
     };
     let (menu, capture) = dialog::observe_pause_capture(logical, &source.path, &pane);
     let paused = menu.is_some();
@@ -155,19 +155,16 @@ pub(super) async fn annotate(shared: &SharedData, channel: ChannelId, reading: &
     else {
         return;
     };
-    let kept = dialog::has_pause_capture(logical, Path::new(source));
+    if !herdr_listing(logical).is_some_and(|(_, admitted)| admitted) {
+        return;
+    }
     if reading.observed.activity != Activity::Busy
         && reading.observed.reason != "open_without_progress"
-        && !kept
+        && !dialog::has_pause_capture(logical, Path::new(source))
     {
         return;
     }
-    if !herdr_listing(logical).is_some_and(|(_, admitted)| admitted) {
-        apply_capture(reading, kept.then_some((true, None)));
-        return;
-    }
     let Some(record) = record(shared, channel).await else {
-        apply_capture(reading, kept.then_some((true, None)));
         return;
     };
     if record.owner.logical_key != logical {
@@ -182,8 +179,8 @@ pub(super) async fn annotate(shared: &SharedData, channel: ChannelId, reading: &
     })
     .await
     .ok()
+    .flatten()
     .flatten();
-    let result = result.unwrap_or_else(|| kept.then_some((true, None)));
     apply_capture(reading, result);
 }
 
@@ -431,7 +428,9 @@ pub async fn component(
         let (id, choice) = parse(&component.data.custom_id).ok_or(STALE)?;
         let (id, message) = (id.to_string(), component.message.id.get());
         let settings = shared.settings.read().await;
-        allowed_owner(settings.owner_user_id, actor)?;
+        let owner = settings.owner_user_id;
+        drop(settings);
+        allowed_owner(owner, actor)?;
         let transition = shared
             .session_transition_locks
             .lock(channel)
@@ -439,7 +438,6 @@ pub async fn component(
             .map_err(|_| "세션이 전환 중입니다. 잠시 뒤 다시 선택해 주세요.")?;
         let record = record(shared, channel).await.ok_or(STALE)?;
         let path = path(shared, channel)?;
-        let owner = settings.owner_user_id;
         tokio::task::spawn_blocking(move || {
             let _transition = transition;
             try_with_tmux_source_authority(&record.owner.logical_key, |_| {
@@ -576,6 +574,70 @@ mod tests {
             dialog::observe_pause_capture("fixture", &source, PAUSED).1,
             Some(first_capture)
         );
+    }
+
+    #[tokio::test]
+    async fn kept_capture_cannot_replace_idle_or_dead_host_in_annotate() {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let source = root.path().join("ended.jsonl");
+        let logical = format!("i8888-ended-{}", uuid::Uuid::new_v4().simple());
+        assert!(
+            dialog::observe_pause_capture(&logical, &source, PAUSED)
+                .1
+                .is_some()
+        );
+        assert!(dialog::has_pause_capture(&logical, &source));
+        let channel = ChannelId::new(8_888_971);
+
+        for expected in [
+            observed(Activity::Idle, "closed"),
+            observed(Activity::Unknown, "host_dead"),
+        ] {
+            let mut reading =
+                Reading::unwatched_for_tests(expected, Some(&logical), source.to_str());
+            annotate(&shared, channel, &mut reading).await;
+            assert_eq!(reading.observed, expected);
+            assert!(reading.safeguard.is_none());
+        }
+    }
+
+    #[test]
+    fn before_send_capture_failure_restores_the_same_card_but_uncertain_send_spends_it() {
+        use crate::services::session_host::HostRefusal;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("card.json");
+        let episode = Episode {
+            id: "1".repeat(24),
+            menu: dialog::pause_menu(PAUSED).unwrap(),
+        };
+        let message = 112;
+        assert!(begin_post(&path, &episode).unwrap());
+        end_post(&path, &episode.id, Delivery::Posted(message)).unwrap();
+        let choose = |outcome| {
+            decide(
+                &path,
+                (Some(1), 1),
+                PauseChoice::Edit,
+                (&episode.id, message),
+                || Some(episode.clone()),
+                |_, _| Ok(outcome),
+            )
+        };
+        assert!(
+            choose(HostMutation::Refused(HostRefusal::Precondition(
+                "claude_pause_capture_failed".into()
+            )))
+            .is_err()
+        );
+        assert_eq!(
+            load(&path).unwrap().unwrap().delivery,
+            Delivery::Posted(message)
+        );
+        assert!(choose(HostMutation::Indeterminate("reply lost".into())).is_err());
+        assert_eq!(load(&path).unwrap().unwrap().delivery, Delivery::Used);
+        assert_eq!(choose(HostMutation::Confirmed), Err(STALE.into()));
     }
 
     #[test]

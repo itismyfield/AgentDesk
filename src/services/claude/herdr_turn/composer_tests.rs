@@ -957,7 +957,9 @@ Sonnet 5.5's safeguards flagged this session.
 fn session_paused_choices_only_send_to_the_same_live_menu_and_execution() {
     use crate::services::claude_tui::dialog::{PauseChoice, pause_menu};
     use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
-    use crate::services::session_host::{HostMutation, HostSessionRef, InteractiveSessionHost};
+    use crate::services::session_host::{
+        HostMutation, HostRefusal, HostSessionRef, InteractiveSessionHost,
+    };
     use serde_json::json;
 
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -994,6 +996,17 @@ Esc to cancel";
         json!({"type":"pane_read","read":{"pane_id":PANE,"source":"visible","text":text,
             "revision":1,"truncated":false}})
     };
+
+    let mut failed_read = visible(paused);
+    failed_read["read"]["truncated"] = json!(true);
+    rig.answer("pane.read", failed_read);
+    assert_eq!(
+        host.choose_claude_pause(pane_id, &menu, PauseChoice::Switch),
+        Ok(HostMutation::Refused(HostRefusal::Precondition(
+            "claude_pause_capture_failed".into()
+        )))
+    );
+    assert!(rig.sends().is_empty());
 
     let recaptioned = paused.replace("Sonnet 4.6", "Sonnet 4.7");
     for stale in [idle.as_str(), permission, recaptioned.as_str()] {
