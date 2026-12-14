@@ -133,16 +133,109 @@ impl Transport for GatewayPort {
     }
 }
 
+#[cfg(unix)]
+impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort {
+    async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
+        use super::http_status;
+        match self
+            .http
+            .get_message(ChannelId::new(channel), id.into())
+            .await
+        {
+            Ok(message) => {
+                let correlation = correlation(&message).map(str::to_owned);
+                Ok(Some(Evidence {
+                    id: message.id.into(),
+                    channel: message.channel_id.get(),
+                    bot: message.author.id.get(),
+                    content: message.content,
+                    correlation,
+                }))
+            }
+            Err(error) if http_status(&error) == Some(404) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    async fn edit_activity(
+        &self,
+        channel: u64,
+        id: NonZeroU64,
+        previous: &Piece,
+        next: &Piece,
+    ) -> Post {
+        use super::{http_status, owner_guarded, refusal, seen};
+        let correlation = Correlation {
+            token: previous.correlation.clone(),
+            payload_hash: next.payload_hash,
+        };
+        if self
+            .owner
+            .as_ref()
+            .is_some_and(|scope| scope.provider != ProviderKind::Antigravity.as_str())
+            || next.correlation != previous.correlation
+            || hash(&next.payload) != next.payload_hash
+        {
+            return Post::NotSent("agy activity scope or correlation changed".into());
+        }
+        let http = self.http.clone();
+        let payload = next.payload.clone();
+        let bot = self.bot_id;
+        let request = async move {
+            let edit = serenity::EditMessage::new()
+                .content(payload)
+                .allowed_mentions(serenity::CreateAllowedMentions::new());
+            match crate::services::discord::http::dispatch_channel_edit(
+                &http,
+                ChannelId::new(channel),
+                id.into(),
+                edit,
+            )
+            .await
+            {
+                Ok(message)
+                    if NonZeroU64::from(message.id) == id
+                        && correlation.matches(&message, channel, bot) =>
+                {
+                    PostOutcome::Created(seen(message))
+                }
+                Ok(_) => PostOutcome::Uncertain("agy activity edit response did not match".into()),
+                Err(error) => refusal(http_status(&error)).map_or_else(
+                    || PostOutcome::Uncertain(error.to_string()),
+                    PostOutcome::Refused,
+                ),
+            }
+        };
+        match owner_guarded(
+            self.owner.clone(),
+            channel,
+            next.payload.clone(),
+            next.output_origin.clone(),
+            request,
+        )
+        .await
+        {
+            PostOutcome::Created(message) => {
+                NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)
+            }
+            PostOutcome::Refused(status) => {
+                Post::NotSent(format!("agy Discord activity edit refused ({status})"))
+            }
+            PostOutcome::Withheld(reason) => Post::NotSent(reason),
+            PostOutcome::Uncertain(_) => Post::Unknown,
+        }
+    }
+}
+
 fn correlation(message: &serenity::Message) -> Option<&str> {
     let footer = message.embeds.first()?.footer.as_ref()?;
     Some(&footer.text)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(unix, test, feature = "test-support"))]
 pub use projection::AgyProjection;
 
-// No production caller drives the dormant agy delivery yet; only its tests build the projection.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(unix, test, feature = "test-support"))]
 pub mod projection {
     use std::sync::Arc;
     use std::time::Instant;
@@ -155,8 +248,7 @@ pub mod projection {
     };
     use crate::services::turn_orchestrator::QueuePersistenceContext;
 
-    /// SharedData as the dormant agy delivery projection; a local wrapper because the trait lives in the runtime crate.
-    pub struct AgyProjection(pub(crate) Arc<SharedData>);
+    pub struct AgyProjection(pub Arc<SharedData>);
 
     impl Projection for AgyProjection {
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
@@ -177,6 +269,24 @@ pub mod projection {
                         || row.turn_nonce.as_deref() != Some(&nonce)
                     {
                         return Ok(());
+                    }
+                    if row.agy_recorded_output {
+                        let pool = shared
+                            .pg_pool
+                            .as_ref()
+                            .ok_or("agy completion pool is missing")?;
+                        let execution = row
+                            .hosted_execution_nonce
+                            .as_deref()
+                            .ok_or("agy completion execution is missing")?;
+                        sqlx::query(
+                            "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
+                             WHERE provider='antigravity' AND identity_kind='discord_channel'
+                               AND channel_id=$1 AND discord_token_hash=$2 AND active_turn_nonce=$3
+                               AND hosted_execution->>'execution_nonce'=$4 AND active_dispatch_id IS NULL",
+                        )
+                        .bind(channel.to_string()).bind(&shared.token_hash).bind(&nonce).bind(execution)
+                        .execute(pool).await.map_err(|error| error.to_string())?;
                     }
                     let result = inflight::clear_inflight_state_for_captured_episode(
                         &provider,

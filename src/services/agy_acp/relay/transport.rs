@@ -10,6 +10,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
+use super::cancel::{PromptStop, PromptStopProgress};
 use super::journal::{check_socket, invalid};
 use super::{Action, CancelExecution, Grant, Header, Prefix, Record, SOCKET, Shared, Span};
 
@@ -19,10 +20,14 @@ const MAX_FRAME: usize = 64 << 20;
 #[serde(tag = "op", content = "data", rename_all = "snake_case")]
 enum Request {
     Attach(Header),
+    Recover(Header),
     Cancel(CancelExecution),
+    StopPrompt(PromptStop),
+    Retire { header: Header, end: u64 },
     Intent(Value),
     Accept(Action),
     Frontier,
+    After(u64),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -30,6 +35,7 @@ enum Request {
 enum Reply {
     Attached(Grant),
     Cancelled(bool),
+    Retiring(bool),
     Recorded(Span),
     Frontier(u64),
     Held,
@@ -77,15 +83,55 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
         let sent = shared.with(move |state| state.cancel(execution)).await?;
         return write(&mut socket, &Reply::Cancelled(sent)).await;
     }
-    let Request::Attach(header) = first else {
-        return Err(invalid("expected relay attach"));
+    if let Request::StopPrompt(stop) = first {
+        let sent = stop_prompt(&shared, stop).await?;
+        return write(&mut socket, &Reply::Cancelled(sent)).await;
+    }
+    if let Request::Retire { header, end } = first {
+        let admitted = shared
+            .with(move |state| Ok(state.retire_idle(&header, end, std::time::Instant::now())))
+            .await?;
+        return write(&mut socket, &Reply::Retiring(admitted)).await;
+    }
+    let (header, vacant) = match first {
+        Request::Attach(header) => (header, false),
+        Request::Recover(header) => (header, true),
+        _ => return Err(invalid("expected relay attach")),
     };
-    let (grant, mut seat) = shared.with(move |s| s.attach(header)).await?;
+    let grant = shared
+        .with(move |state| {
+            if vacant && state.seat.receiver_count() != 0 {
+                return Ok(None);
+            }
+            state.attach(header).map(Some)
+        })
+        .await?;
+    let Some((grant, mut seat)) = grant else {
+        return write(&mut socket, &Reply::Held).await;
+    };
     let epoch = grant.epoch;
     let requests = async {
         write(&mut socket, &Reply::Attached(grant)).await?;
         loop {
             let req = read(&mut socket).await?;
+            if let Request::After(end) = req {
+                let mut progress = shared
+                    .with(move |state| {
+                        if *state.seat.borrow() != epoch || end > state.log.end() {
+                            return Err(invalid("agy relay reader has a foreign frontier"));
+                        }
+                        Ok(state.progress.subscribe())
+                    })
+                    .await?;
+                let next = tokio::select! {
+                    next = progress.wait_for(|frontier| frontier.end > end) => {
+                        next.map_err(|_| invalid("agy relay progress ended"))?.end
+                    }
+                    closed = wait_disconnected(&socket) => return closed,
+                };
+                write(&mut socket, &Reply::Frontier(next)).await?;
+                continue;
+            }
             let outcome = shared
                 .with(move |s| {
                     s.check_epoch(epoch)?;
@@ -93,9 +139,12 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
                         Request::Intent(body) => s.intent(epoch, body).map(Reply::Recorded),
                         Request::Accept(action) => s.accept(epoch, action).map(Reply::Recorded),
                         Request::Frontier => Ok(Reply::Frontier(s.log.end())),
-                        Request::Attach(_) | Request::Cancel(_) => {
-                            Err(invalid("connection already attached"))
-                        }
+                        Request::Attach(_)
+                        | Request::Recover(_)
+                        | Request::Cancel(_)
+                        | Request::StopPrompt(_)
+                        | Request::Retire { .. }
+                        | Request::After(_) => Err(invalid("connection already attached")),
                     }
                 })
                 .await;
@@ -115,6 +164,81 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
     }
 }
 
+async fn wait_disconnected(socket: &UnixStream) -> io::Result<()> {
+    let mut bytes = [0];
+    loop {
+        socket.readable().await?;
+        match socket.try_read(&mut bytes) {
+            Ok(0) => return Ok(()),
+            Ok(_) => return Err(invalid("relay controller request is already in flight")),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn stop_prompt(shared: &Shared, stop: PromptStop) -> io::Result<bool> {
+    let request = stop.clone();
+    let mut progress = match shared
+        .with(move |state| state.stop_prompt(&request))
+        .await?
+    {
+        PromptStopProgress::Rejected => return Ok(false),
+        PromptStopProgress::Accepted => return Ok(true),
+        PromptStopProgress::Writing(progress) => progress,
+    };
+    let grace = crate::services::process::stream_child::EXIT_POLL;
+    let written = async {
+        loop {
+            drop(progress.borrow_and_update());
+            let request = stop.clone();
+            if let Some(retiring) = shared
+                .with(move |state| Ok(state.finish_prompt_stop(&request, false)))
+                .await?
+            {
+                return Ok(retiring);
+            }
+            progress
+                .changed()
+                .await
+                .map_err(|_| invalid("agy relay progress ended"))?;
+        }
+    };
+    match tokio::time::timeout(grace, written).await {
+        Ok(result) => result,
+        Err(_) => {
+            shared
+                .with(move |state| Ok(state.finish_prompt_stop(&stop, true).unwrap_or(false)))
+                .await
+        }
+    }
+}
+
+pub(super) struct PromptControl(PromptStop);
+
+impl PromptControl {
+    pub(super) async fn stop(&self, dir: &Path, force: bool) -> io::Result<bool> {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            check_socket(dir)?;
+            let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
+            same_user(&socket)?;
+            write(
+                &mut socket,
+                &Request::StopPrompt(PromptStop {
+                    force,
+                    ..self.0.clone()
+                }),
+            )
+            .await?;
+            match read(&mut socket).await? {
+                Reply::Cancelled(sent) => Ok(sent),
+                _ => Err(invalid("unexpected relay prompt stop reply")),
+            }
+        })
+        .await?
+    }
+}
+
 pub(crate) async fn cancel_execution(dir: &Path, execution: CancelExecution) -> io::Result<bool> {
     check_socket(dir)?;
     let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
@@ -126,24 +250,58 @@ pub(crate) async fn cancel_execution(dir: &Path, execution: CancelExecution) -> 
     }
 }
 
+pub(crate) async fn retire_idle(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        check_socket(dir)?;
+        let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
+        same_user(&socket)?;
+        write(&mut socket, &Request::Retire { header, end }).await?;
+        match read(&mut socket).await? {
+            Reply::Retiring(admitted) => Ok(admitted),
+            _ => Err(invalid("unexpected relay retirement reply")),
+        }
+    })
+    .await?
+}
+
 pub struct Controller {
     socket: Option<UnixStream>,
     barrier: Span,
+    epoch: u64,
 }
 
 impl Controller {
     pub async fn attach(dir: &Path, header: &Header) -> io::Result<Self> {
+        Self::attach_mode(dir, header, false)
+            .await?
+            .ok_or_else(|| invalid("relay attach held"))
+    }
+
+    pub(super) async fn attach_for_recovery(
+        dir: &Path,
+        header: &Header,
+    ) -> io::Result<Option<Self>> {
+        Self::attach_mode(dir, header, true).await
+    }
+
+    async fn attach_mode(dir: &Path, header: &Header, vacant: bool) -> io::Result<Option<Self>> {
         check_socket(dir)?;
         let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
         same_user(&socket)?;
-        write(&mut socket, &Request::Attach(header.clone())).await?;
-        let Reply::Attached(Grant {
+        let request = if vacant {
+            Request::Recover(header.clone())
+        } else {
+            Request::Attach(header.clone())
+        };
+        write(&mut socket, &request).await?;
+        let Grant {
             epoch,
             barrier,
             digest,
-        }) = read(&mut socket).await?
-        else {
-            return Err(invalid("relay attach held"));
+        } = match read(&mut socket).await? {
+            Reply::Attached(grant) => grant,
+            Reply::Held if vacant => return Ok(None),
+            _ => return Err(invalid("relay attach held")),
         };
         if barrier.log_id != header.log_id {
             return Err(invalid("foreign relay barrier"));
@@ -164,9 +322,20 @@ impl Controller {
             Err(invalid("unverified relay barrier"))
         })
         .await??;
-        Ok(Self {
+        Ok(Some(Self {
             socket: Some(socket),
             barrier,
+            epoch,
+        }))
+    }
+
+    pub(super) fn prompt_control(&self, header: &Header, id: u64, key: String) -> PromptControl {
+        PromptControl(PromptStop {
+            header: header.clone(),
+            epoch: self.epoch,
+            id,
+            key,
+            force: false,
         })
     }
 
@@ -207,6 +376,16 @@ impl Controller {
             _ => {
                 self.socket = None;
                 Err(invalid("unexpected relay receipt"))
+            }
+        }
+    }
+
+    pub(crate) async fn after(&mut self, end: u64) -> io::Result<u64> {
+        match self.exchange(Request::After(end)).await? {
+            Reply::Frontier(next) if next > end && next >= self.barrier.end => Ok(next),
+            _ => {
+                self.socket = None;
+                Err(invalid("unexpected relay progress evidence"))
             }
         }
     }
