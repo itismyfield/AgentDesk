@@ -753,15 +753,19 @@ fn history_v2_next_write_drops_evidence_of_a_deleted_transcript() {
     let mut view = projection(None, &[ia, ib], std::slice::from_ref(&settled));
     view["refused_inputs"] = json!([{"input": abandoned_input}]);
     history.project(&view).unwrap();
-    let read = || {
-        serde_json::from_str::<Value>(&std::fs::read_to_string(&history.path).unwrap()).unwrap()
-    };
+    let read =
+        || serde_json::from_str::<Value>(&std::fs::read_to_string(&history.path).unwrap()).unwrap();
     let passive_states = |snapshot: &Value| {
         snapshot["passive"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|entry| (entry["registration"]["key"]["attempt"]["nonce"].clone(), entry["state"].clone()))
+            .map(|entry| {
+                (
+                    entry["registration"]["key"]["attempt"]["nonce"].clone(),
+                    entry["state"].clone(),
+                )
+            })
             .collect::<Vec<_>>()
     };
     let retained = [
