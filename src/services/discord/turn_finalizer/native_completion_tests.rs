@@ -22,7 +22,8 @@ mod settle_cases {
     fn view_path(fixture: &CompletionFixture, target: TurnViewTarget) -> PathBuf {
         fixture.root.join(format!(
             "discord_turn_view_reconciler/intake_user_message/{}-{}.json",
-            target.channel_id.get(), target.message_id.get()
+            target.channel_id.get(),
+            target.message_id.get()
         ))
     }
 
@@ -89,30 +90,62 @@ mod settle_cases {
             f
         };
         let message = MessageId::new(f.ticket.key["identity"]["primary"].as_u64().unwrap());
-        let queued_generation = f.ticket.key["identity"]["queued_generation"].as_u64().unwrap();
+        let queued_generation = f.ticket.key["identity"]["queued_generation"]
+            .as_u64()
+            .unwrap();
         let target = TurnViewTarget::intake_user_message(key.channel_id, message);
         let view = view_path(fixture, target);
-        let persisted = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&view).unwrap()).unwrap();
+        let persisted =
+            || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&view).unwrap()).unwrap();
         let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
         if case != "original" {
             let queued = fixture.shared(queued_generation);
-            assert!(note_intake_queue_marker_added(
-                &queued, &http, key.channel_id, message, queued_generation, '📬', "refusal_fixture_queue",
-            ).await);
+            assert!(
+                note_intake_queue_marker_added(
+                    &queued,
+                    &http,
+                    key.channel_id,
+                    message,
+                    queued_generation,
+                    '📬',
+                    "refusal_fixture_queue",
+                )
+                .await
+            );
             let saved = persisted();
-            assert_eq!((saved["version"].as_u64(), saved["applied"].as_str(), saved["owner_generation"].as_u64()),
-                (Some(4), Some("queued"), Some(queued_generation)));
+            assert_eq!(
+                (
+                    saved["version"].as_u64(),
+                    saved["applied"].as_str(),
+                    saved["owner_generation"].as_u64()
+                ),
+                (Some(4), Some("queued"), Some(queued_generation))
+            );
         }
         if !observe {
             if case == "replaced" {
                 assert_ne!(row.born_generation, queued_generation);
             }
-            assert!(note_intake_turn_started(
-                &shared, &http, key.channel_id, message, row.born_generation, "refusal_fixture_start",
-            ).await);
+            assert!(
+                note_intake_turn_started(
+                    &shared,
+                    &http,
+                    key.channel_id,
+                    message,
+                    row.born_generation,
+                    "refusal_fixture_start",
+                )
+                .await
+            );
             let saved = persisted();
-            assert_eq!((saved["version"].as_u64(), saved["applied"].as_str(), saved["owner_generation"].as_u64()),
-                (Some(1), Some("pending"), Some(row.born_generation)));
+            assert_eq!(
+                (
+                    saved["version"].as_u64(),
+                    saved["applied"].as_str(),
+                    saved["owner_generation"].as_u64()
+                ),
+                (Some(1), Some("pending"), Some(row.born_generation))
+            );
         }
         let pending_mark = if observe { '📬' } else { '⏳' };
         let member = format!(
@@ -268,7 +301,10 @@ mod settle_cases {
                 Some("after-refusal")
             );
         }
-        assert!(!view.exists(), "refusal left a durable waiting view: {case}");
+        assert!(
+            !view.exists(),
+            "refusal left a durable waiting view: {case}"
+        );
         let original = shared.turn_view_reconciler.ops();
         let ops = original.iter().filter(|op| op.target == target);
         assert!(matches!(
@@ -281,7 +317,9 @@ mod settle_cases {
             .unwrap();
         assert_eq!(posted, 0);
         (
-            ops.clone().filter(|op| op.emoji == pending_mark && !op.add).count(),
+            ops.clone()
+                .filter(|op| op.emoji == pending_mark && !op.add)
+                .count(),
             ops.filter(|op| op.emoji == '✅' && op.add).count(),
         )
     }

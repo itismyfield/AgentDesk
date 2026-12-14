@@ -191,9 +191,10 @@ impl Budget {
             .iter()
             .filter(|(id, attempt)| {
                 obligation(&state.floor, &attempt.phase) == Obligation::Compressible
-                    && !state.clear.as_ref().is_some_and(|clear| {
-                        !clear.confirmed() && clear.covers(id)
-                    })
+                    && !state
+                        .clear
+                        .as_ref()
+                        .is_some_and(|clear| !clear.confirmed() && clear.covers(id))
             })
             .map(|(id, attempt)| {
                 let no_key = matches!(

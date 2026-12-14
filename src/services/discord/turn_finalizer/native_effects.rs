@@ -477,9 +477,15 @@ impl<'a> NativeEffectPorts<'a> {
         let channel = ChannelId::new(claim.channel());
         let ticket = claim.ticket();
         let message = MessageId::new(ticket.input);
-        let generation = claim.episode().map_or(ticket.generation, |episode| episode.generation);
+        let generation = claim
+            .episode()
+            .map_or(ticket.generation, |episode| episode.generation);
         turn_view_reconciler::note_intake_turn_cleared_via_shared(
-            self.shared, channel, message, generation, "native_classifier_refused",
+            self.shared,
+            channel,
+            message,
+            generation,
+            "native_classifier_refused",
         )
         .await
         .then_some(())
