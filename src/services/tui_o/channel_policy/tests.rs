@@ -175,14 +175,6 @@ fn boot_config(selected: &[u64], registered: &[u64], cluster: serde_json::Value)
     .unwrap()
 }
 
-fn selection_missing() -> Vec<String> {
-    let reasons = crate::services::tui_o::alarm::health_reasons();
-    let missing = reasons
-        .into_iter()
-        .filter(|r| r.contains(":selection_missing:"));
-    missing.collect()
-}
-
 fn o_owns(channel: u64) -> bool {
     let owns = super::super::cutover::o_owns_tui_output_for_channel;
     owns(channel, Some(RuntimeHandoffKind::ClaudeTui)).unwrap()
