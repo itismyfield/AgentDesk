@@ -653,5 +653,5 @@ async fn recorded_acp_boot_preserves_only_matching_execution() {
         held.exists() && unmarked(&held),
         "a failed discovery holds the row at both boundaries"
     );
-    assert!(restore(vec![old_generation]).is_empty());
+    assert!(recovery(vec![old_generation]).is_empty());
 }
