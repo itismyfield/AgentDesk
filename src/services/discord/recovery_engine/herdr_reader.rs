@@ -648,20 +648,61 @@ async fn wake_first_input(shared: &Arc<SharedData>, channel: ChannelId) {
     }
 }
 
+enum InputReadiness {
+    Other,
+    Waiting,
+    Reattached,
+}
+
 pub(in crate::services::discord) async fn first_input_waits(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> bool {
+    matches!(
+        input_readiness(shared, provider, channel).await,
+        InputReadiness::Waiting
+    )
+}
+
+pub(in crate::services::discord) fn wake_restored_legacy_queues(shared: &Arc<SharedData>) {
+    use crate::services::discord::queue_io::input_owner::closed::{closed, owned};
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        let provider = &shared.provider;
+        for (channel, snapshot) in shared.mailboxes.snapshot_all().await {
+            if snapshot.intervention_queue.is_empty() || owned(&shared, channel).await {
+                continue;
+            }
+            if matches!(
+                input_readiness(&shared, provider, channel).await,
+                InputReadiness::Reattached
+            ) {
+                closed(
+                    &shared,
+                    provider,
+                    channel,
+                    "herdr_reattached_before_queue_restore",
+                );
+            }
+        }
+    });
+}
+
+async fn input_readiness(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> InputReadiness {
     let (Some(pool), Some(route)) = (&shared.pg_pool, thread_host::reattach_route(channel.get()))
     else {
-        return false;
+        return InputReadiness::Other;
     };
     if provider != &shared.provider
         || crate::config::session_hosts::local_node().as_deref()
             != Some(route.endpoint.execution_node.as_str())
     {
-        return false;
+        return InputReadiness::Other;
     }
     let identity = CanonicalSessionIdentity {
         kind: SessionIdentityKind::DiscordChannel,
@@ -678,13 +719,13 @@ pub(in crate::services::discord) async fn first_input_waits(
     .await
     {
         HostedLookup::Found(row) => row,
-        HostedLookup::Missing => return false,
-        HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => return true,
+        HostedLookup::Missing => return InputReadiness::Other,
+        HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => return InputReadiness::Waiting,
     };
     let record = match &row.record {
         HostedRecord::Known(record) if record.state == HostedState::Bound => record,
-        HostedRecord::Legacy | HostedRecord::Known(_) => return false,
-        HostedRecord::Unknown(_) => return true,
+        HostedRecord::Legacy | HostedRecord::Known(_) => return InputReadiness::Other,
+        HostedRecord::Unknown(_) => return InputReadiness::Waiting,
     };
     let scope = RestartScope {
         shared,
@@ -693,7 +734,11 @@ pub(in crate::services::discord) async fn first_input_waits(
         generation: shared.restart.current_generation,
     };
     if scope.ready(record).is_some() {
-        return !scope.restore_route();
+        return if scope.restore_route() {
+            InputReadiness::Reattached
+        } else {
+            InputReadiness::Waiting
+        };
     }
     if scope.matches(record)
         && scope.current()
@@ -708,7 +753,7 @@ pub(in crate::services::discord) async fn first_input_waits(
             }
         });
     }
-    true
+    InputReadiness::Waiting
 }
 
 /// The latest pass's counts: rows read, then published, refused or withheld, unknown and pending.
