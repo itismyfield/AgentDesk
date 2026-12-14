@@ -335,7 +335,7 @@ pub fn retire_empty_idle_legacy_row(
         || current.hosted_execution_nonce.is_some()
         || current.has_native_herdr_input()
         || current.dispatch_id.is_some()
-        || current.intake_outbox_id.is_some()
+        || current.intake_outbox_id().is_some()
         || current.terminal_receipt.is_some()
         || !current.full_response.is_empty()
         || !current.input_origin_ids.is_empty()
