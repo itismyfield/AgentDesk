@@ -845,6 +845,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
     let root = crate::config::runtime_root().unwrap();
     let rig = Arc::new(HerdrRig::start());
     let events = root.join("binding-log");
+    std::fs::create_dir_all(&events).unwrap();
     let install = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
     let prepare = move || {
         install();
