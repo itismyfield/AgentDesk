@@ -134,10 +134,15 @@ async fn foreign_prompt_cancels_unanswered_input(
     };
     use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
     use serde_json::json;
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for boot in [false, true] {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let runtime = tempfile::tempdir().expect("runtime root");
+        let _runtime_root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            runtime.path(),
+        );
         let root = runtime.path().join("runtime");
         let channel = channel_base + u64::from(boot);
         let f = Fixture::at(root.join("injected_frames.json"), channel, true);
