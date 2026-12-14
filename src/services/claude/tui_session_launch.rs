@@ -703,25 +703,38 @@ mod herdr_env_tests {
             &format!(
                 r#"#!/bin/bash
 [ "$1" = --version ] && echo '2.1.346 (Claude Code)' && exit 0
-mode=${{{CODE_MODE}:-}}
+shell_mode=${{{CODE_MODE}:-}}
 flag_settings=
 next=
 for arg in "$@"; do
   if [ "$next" = 1 ]; then flag_settings=$arg; break; fi
   if [ "$arg" = --settings ]; then next=1; fi
 done
-for settings in "$CLAUDE_CONFIG_DIR/settings.json" .claude/settings.json .claude/settings.local.json "$flag_settings" "$CLAUDE_CONFIG_DIR/managed-settings.json"; do
-  if [ -f "$settings" ]; then
-    setting=$(sed -nE 's/.*"{CODE_MODE}"[[:space:]]*:[[:space:]]*"([01])".*/\1/p' "$settings")
-    if [ -n "$setting" ]; then mode=$setting; fi
+read_mode() {{
+  if [ -f "$1" ]; then
+    sed -nE 's/.*"{CODE_MODE}"[[:space:]]*:[[:space:]]*"([01])".*/\1/p' "$1"
   fi
+}}
+user_mode=$(read_mode "$CLAUDE_CONFIG_DIR/settings.json")
+flag_mode=$(read_mode "$flag_settings")
+managed_mode=$(read_mode "$CLAUDE_CONFIG_DIR/managed-settings.json")
+generic=$shell_mode
+for setting in "$user_mode" "$(read_mode .claude/settings.json)" "$(read_mode .claude/settings.local.json)" "$flag_mode" "$managed_mode"; do
+  if [ -n "$setting" ]; then generic=$setting; fi
 done
-if [[ $CHILD_TAG == *-resume-on && " ${{*}} " == *' --resume '* && $mode != 1 ]]; then
-  echo "This session was started in Code Mode (experimental), which is off, so it can't be resumed." >&2
-  exit 1
+mode=0
+if [[ $shell_mode != 0 && $user_mode != 0 && $flag_mode != 0 && $managed_mode != 0 ]]; then
+  if [[ $user_mode == 1 || $flag_mode == 1 || ( $shell_mode == 1 && $managed_mode != 1 ) ]]; then
+    mode=1
+  fi
 fi
 env > "{dump}/$CHILD_TAG.env"
 printf '%s\n' "$@" > "{dump}/$CHILD_TAG.args"
+printf '%s\n' "$generic" > "{dump}/$CHILD_TAG.generic"
+if [[ ( $CHILD_TAG == *-resume-on || $CHILD_TAG == *-resume-user-off ) && " ${{*}} " == *' --resume '* && $mode != 1 ]]; then
+  echo "This session was started in Code Mode (experimental), which is off, so it can't be resumed." >&2
+  exit 1
+fi
 {{
   if [ "$mode" = 1 ]; then
     printf '{{"type":"repl-mode","sessionId":"%s","replMode":true}}\n' "$3"
@@ -775,9 +788,7 @@ printf '%s\n' "$@" > "{dump}/$CHILD_TAG.args"
             } else {
                 child.env_remove(CODE_MODE);
             }
-            let status = child.status().unwrap();
-            assert!(status.success(), "{tag}: {status}");
-            child_env(root.path(), tag)
+            (child.status().unwrap(), child_env(root.path(), tag))
         };
 
         let prepared = PreparedIncarnation::prepare(
@@ -799,7 +810,8 @@ printf '%s\n' "$@" > "{dump}/$CHILD_TAG.args"
         )
         .unwrap();
         assert_eq!(herdr.cwd, root.path());
-        let (env, args) = run("herdr", &herdr.command, false);
+        let (status, (env, args)) = run("herdr", &herdr.command, false);
+        assert!(status.success(), "{status}");
         assert!(!env.contains_key(CODE_MODE));
         let herdr_env: Vec<_> = env
             .iter()
@@ -864,7 +876,8 @@ printf '%s\n' "$@" > "{dump}/$CHILD_TAG.args"
             );
             run(tag, &format!("bash {script}"), inherited_mode)
         };
-        let (env, _) = run_tmux("tmux", (id, None), None, false);
+        let (status, (env, _)) = run_tmux("tmux", (id, None), None, false);
+        assert!(status.success(), "{status}");
         assert!(!env.contains_key(CODE_MODE));
         let kept: Vec<_> = PANE_ENV.iter().filter_map(|key| env.get(*key)).collect();
         assert_eq!(
@@ -1002,18 +1015,35 @@ invalid
                 false,
                 true,
             ),
+            ("fresh-user-off", None, 75233, None, false, false, true),
+            (
+                "resume-user-off",
+                None,
+                75231,
+                Some(code_mode),
+                false,
+                false,
+                true,
+            ),
             ("fresh-managed-off", None, 75233, None, false, false, true),
             ("fresh-managed-on", None, 75232, None, false, true, false),
         ] {
             if case == "fresh-reloaded-off" {
                 configure(false, true);
             }
-            for path in [
-                home.join("settings.json"),
-                project.join("settings.json"),
-                project.join("settings.local.json"),
-            ] {
-                write_mode(&path, !enabled);
+            let user = home.join("settings.json");
+            let user_mode = match case {
+                "thread-fresh-on" | "resume-on" => None,
+                "fresh-user-off" | "resume-user-off" => Some(false),
+                _ => Some(true),
+            };
+            if let Some(mode) = user_mode {
+                write_mode(&user, mode);
+            } else if user.exists() {
+                std::fs::remove_file(&user).unwrap();
+            }
+            for name in ["settings.json", "settings.local.json"] {
+                write_mode(&project.join(name), !enabled);
             }
             let managed_mode = match case {
                 "fresh-managed-off" => Some(false),
@@ -1069,7 +1099,7 @@ invalid
                     &auth,
                 )
                 .unwrap();
-                for (host, (env, args)) in [
+                for (host, (status, (env, args))) in [
                     (
                         "herdr",
                         run(&format!("herdr-{case}"), &herdr.command, inherited),
@@ -1079,7 +1109,23 @@ invalid
                         run_tmux(&format!("tmux-{case}"), native, channel, inherited),
                     ),
                 ] {
+                    let denied_resume = case == "resume-user-off";
+                    assert_eq!(
+                        status.code(),
+                        Some(i32::from(denied_resume)),
+                        "{host}-{case}"
+                    );
                     assert!(!env.contains_key(CODE_MODE), "{host}-{case}");
+                    let generic = root.path().join(format!("{host}-{case}.generic"));
+                    assert_eq!(
+                        std::fs::read_to_string(generic).unwrap().trim_end(),
+                        if managed_mode.unwrap_or(enabled) {
+                            "1"
+                        } else {
+                            "0"
+                        },
+                        "{host}-{case}"
+                    );
                     let argv: Vec<_> = args.iter().map(String::as_str).collect();
                     let settings = argv.get(4).copied().expect("hook settings argument");
                     let launch_settings: serde_json::Value =
@@ -1111,13 +1157,19 @@ invalid
                         home.to_str()
                     );
                     let output = root.path().join(format!("{host}-{case}.jsonl"));
-                    assert_eq!(
-                        crate::services::claude_tui::transcript_tail::recorded_code_mode(
-                            &output, &id
-                        ),
-                        Some(managed_mode.unwrap_or(enabled)),
-                        "{host}-{case}"
-                    );
+                    if denied_resume {
+                        assert!(!output.exists(), "{host}-{case}");
+                    } else {
+                        assert_eq!(
+                            crate::services::claude_tui::transcript_tail::recorded_code_mode(
+                                &output, &id
+                            ),
+                            Some(
+                                enabled && user_mode != Some(false) && managed_mode != Some(false)
+                            ),
+                            "{host}-{case}"
+                        );
+                    }
                 }
             });
             if managed_mode.is_some() {
