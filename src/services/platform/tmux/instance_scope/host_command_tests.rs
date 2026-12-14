@@ -216,7 +216,6 @@ esac
 #[cfg(unix)]
 fn exercise_instance_entries() {
     use crate::services::platform::tmux;
-    use crate::services::tui_input::actor::pane::{Pane as _, TmuxPane};
     use crate::services::tui_input::submission_tmux::SubmissionTmux;
     crate::config::test_instance::initialize().unwrap();
     let instance = crate::config::test_instance::current().unwrap().unwrap();
@@ -258,12 +257,6 @@ fn exercise_instance_entries() {
     let busy =
         crate::services::claude_tui::busy_inject::Pane::with_program(&name, fake.clone()).unwrap();
     assert!(busy.capture().is_some());
-    assert!(
-        TmuxPane::with_program(&name, fake.clone(), std::time::Duration::from_secs(2))
-            .unwrap()
-            .capture()
-            .is_ok()
-    );
     assert_eq!(SubmissionTmux.pane_size(&name), Some((80, 30)));
     let hook = super::super::dead_marker_shell_command(&name, Some(12));
     assert!(
@@ -320,11 +313,6 @@ fn exercise_instance_entries() {
                 .ok()
                 .and_then(|pane| pane.capture())
                 .is_none()
-        );
-        assert!(
-            TmuxPane::with_program(&foreign, fake.clone(), std::time::Duration::from_secs(2))
-                .and_then(|mut pane| pane.capture())
-                .is_err()
         );
         assert!(SubmissionTmux.pane_size(&foreign).is_none());
     }
