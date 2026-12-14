@@ -757,10 +757,7 @@ fn bound_for_first_input(fx: &Fixture, nonce: &str) -> HostedExecution {
         fx.logical(),
         claude(&transcript, &session),
     );
-    crate::services::claude_tui::readiness::test_support::pre_source(
-        fx.logical(),
-        &transcript,
-    );
+    crate::services::claude_tui::readiness::test_support::pre_source(fx.logical(), &transcript);
     HostedExecution {
         schema: 1,
         state: HostedState::Bound,
