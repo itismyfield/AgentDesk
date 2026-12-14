@@ -77,6 +77,8 @@ pub struct DeployCheck {
     pub kind: CheckKind,
     pub cmd: String,
     pub due_h: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -136,6 +138,12 @@ pub struct NodeInput {
     pub due_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub checks: Vec<DeployCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deploy_target: Option<String>,
+    #[serde(default, skip_serializing_if = "priority::Field::is_missing")]
+    pub priority: priority::Field<priority::Slot>,
+    #[serde(default, skip_serializing_if = "priority::Field::is_missing")]
+    pub roi: priority::Field<u8>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -165,6 +173,8 @@ pub struct Node {
     pub auto_closed_from: Option<AutoClosedFrom>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue_drift: Option<IssueDrift>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deploy_verification: Option<deploy_checks::Verification>,
 }
 
 /// What github-sync replaced when the linked issue closed, so a reopen can put it back.
@@ -184,6 +194,8 @@ pub struct AutoClosedFrom {
     pub manually_changed: bool,
     #[serde(default)]
     pub wait: Option<NodeWait>,
+    #[serde(default)]
+    pub due_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -221,6 +233,8 @@ pub struct Campaign {
 pub enum CampaignError {
     #[error("{0}")]
     Validation(String),
+    #[error("{0}")]
+    Unprocessable(String),
     #[error("campaign not found")]
     NotFound,
     #[error("campaign revision conflict; reload before retrying")]
@@ -261,6 +275,7 @@ pub fn validate(input: &CampaignInput) -> Result<(), CampaignError> {
     let mut ids = HashMap::new();
     for node in &input.nodes {
         validate_id(&node.id)?;
+        priority::validate(node)?;
         crate::utils::dag::insert_node(&mut ids, &node.id).map_err(dag_error)?;
         if node
             .post_merge_hold
@@ -462,10 +477,11 @@ fn carry_server_fields(
     if !old.input.same_issue(input) {
         return (None, None);
     }
-    let auto_closed_from = old.auto_closed_from.clone().map(|mut auto| {
-        auto.manually_changed |= old.input.status != input.status || old.input.stage != input.stage;
-        auto
-    });
+    let mut auto_closed_from = old.auto_closed_from.clone();
+    if let Some(auto) = &mut auto_closed_from {
+        auto.manually_changed = !auto.can_restore(input);
+        auto.due_at = auto.due_at.or(old.input.due_at);
+    }
     let issue_drift = old
         .issue_drift
         .clone()
@@ -473,7 +489,12 @@ fn carry_server_fields(
     (auto_closed_from, issue_drift)
 }
 
-fn checkpoint(id: String, mut input: CampaignInput, previous: Option<&Campaign>) -> Campaign {
+fn checkpoint_with_deploy_plan(
+    id: String,
+    mut input: CampaignInput,
+    previous: Option<&Campaign>,
+    mut planned: std::collections::BTreeMap<String, deploy_checks::Verification>,
+) -> Campaign {
     for node in &mut input.nodes {
         node.group = trimmed(node.group.as_deref());
         node.post_merge_hold = trimmed(node.post_merge_hold.as_deref());
@@ -496,6 +517,7 @@ fn checkpoint(id: String, mut input: CampaignInput, previous: Option<&Campaign>)
             .map(|mut input| {
                 let old = previous_nodes.get(input.id.as_str());
                 settle_node_plan(&mut input, old.copied(), now);
+                priority::inherit(&mut input, old.copied());
                 let updated_at = old
                     .filter(|old| old.input == input)
                     .map_or(now, |old| old.updated_at);
@@ -508,12 +530,14 @@ fn checkpoint(id: String, mut input: CampaignInput, previous: Option<&Campaign>)
                     .and_then(|old| old.attempts)
                     .or(phase_entered.map(|_| 0))
                     .map(|attempts| attempts.saturating_add(u32::from(repair_started)));
+                let deploy_verification = planned.remove(&input.id);
                 Node {
                     input,
                     updated_at,
                     attempts,
                     auto_closed_from,
                     issue_drift,
+                    deploy_verification,
                 }
             })
             .collect(),
@@ -721,10 +745,20 @@ pub async fn create(
     id: String,
     input: CampaignInput,
 ) -> Result<Campaign, CampaignError> {
+    create_with_deploy_targets(pool, id, input, &deploy_checks::Targets::default()).await
+}
+
+pub async fn create_with_deploy_targets(
+    pool: &PgPool,
+    id: String,
+    input: CampaignInput,
+    targets: &deploy_checks::Targets,
+) -> Result<Campaign, CampaignError> {
     validate_id(&id)?;
     validate(&input)?;
     validate_transitions(&input, None)?;
-    let campaign = checkpoint(id, input, None);
+    let plan = deploy_checks::plan(&input, None, targets, Utc::now())?;
+    let campaign = checkpoint_with_deploy_plan(id, input, None, plan);
     let mut tx = pool.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO campaigns (id, revision, document, updated_at) VALUES ($1, 1, $2, $3) ON CONFLICT (id) DO NOTHING")
@@ -750,6 +784,23 @@ pub async fn replace(
     expected_revision: i64,
     input: CampaignInput,
 ) -> Result<Campaign, CampaignError> {
+    replace_with_deploy_targets(
+        pool,
+        id,
+        expected_revision,
+        input,
+        &deploy_checks::Targets::default(),
+    )
+    .await
+}
+
+pub async fn replace_with_deploy_targets(
+    pool: &PgPool,
+    id: &str,
+    expected_revision: i64,
+    input: CampaignInput,
+    targets: &deploy_checks::Targets,
+) -> Result<Campaign, CampaignError> {
     validate(&input)?;
     if expected_revision < 1 || expected_revision == i64::MAX {
         return Err(invalid(
@@ -769,7 +820,8 @@ pub async fn replace(
         return Err(CampaignError::Conflict);
     }
     validate_transitions(&input, Some(&previous))?;
-    let campaign = checkpoint(id.to_owned(), input, Some(&previous));
+    let plan = deploy_checks::plan(&input, Some(&previous), targets, Utc::now())?;
+    let campaign = checkpoint_with_deploy_plan(id.to_owned(), input, Some(&previous), plan);
     store_revision(&mut tx, expected_revision, &campaign).await?;
     tx.commit().await?;
     Ok(campaign)
@@ -787,7 +839,13 @@ pub async fn delete(pool: &PgPool, id: &str) -> Result<u64, CampaignError> {
     .await?
     .ok_or(CampaignError::NotFound)?
     .0;
-    if current.status == CampaignStatus::Active {
+    if current.status == CampaignStatus::Active
+        || current.nodes.iter().any(|node| {
+            node.deploy_verification
+                .as_ref()
+                .is_some_and(deploy_checks::Verification::outstanding)
+        })
+    {
         return Err(CampaignError::Conflict);
     }
     let revisions = sqlx::query("DELETE FROM campaign_revisions WHERE campaign_id = $1")
@@ -829,9 +887,11 @@ async fn store_revision(
     Ok(())
 }
 
+pub mod deploy_checks;
 mod digest;
 pub use digest::list_digest;
 pub mod issue_sync;
+pub mod priority;
 pub mod stale;
 
 #[cfg(test)]
