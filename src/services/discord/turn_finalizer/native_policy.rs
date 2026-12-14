@@ -335,7 +335,7 @@ pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
     }
 }
 
-async fn settle_controls(shared: &Arc<SharedData>, inputs: &[NativePrepared]) -> Option<bool> {
+async fn settle_controls(shared: &Arc<SharedData>, inputs: &[Arc<NativePrepared>]) -> Option<bool> {
     let mut wake = true;
     for input in inputs {
         match input.settle_control(shared, &input.history).await {

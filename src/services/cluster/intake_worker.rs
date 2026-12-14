@@ -307,9 +307,17 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
         .map_err(sqlx::Error::Protocol)?;
     held.sort_unstable();
     held.dedup();
+    let claim_started = std::time::Instant::now();
     let claimed =
         claim_pending_for_target_except(pool, target_instance_id, provider, claim_owner, &held)
             .await?;
+    if let Some(message) = claimed
+        .as_ref()
+        .and_then(|row| row.user_msg_id.parse().ok())
+    {
+        crate::logging::intake_stage::Span::since(message, "worker_claim", claim_started)
+            .finish("claimed");
+    }
     super::readiness::record_poller_progress(provider);
     let Some(row) = claimed else {
         return Ok(TickOutcome::QueueEmpty);

@@ -21,7 +21,7 @@ fn native_boot_records(
     root: &Path,
     provider: &ProviderKind,
 ) -> Result<Vec<native::RestoredRecord>, String> {
-    let (records, held) = native_boot_records_held(root, provider)?;
+    let (records, held, _) = native_boot_records_held(root, provider, |_, _| Ok(()))?;
     match held.into_iter().next() {
         Some((channel, error)) => Err(format!("native boot record of {channel} refused: {error}")),
         None => Ok(records),
