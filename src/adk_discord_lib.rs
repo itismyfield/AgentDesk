@@ -427,12 +427,10 @@ pub mod services {
         use mailbox_ops::mailbox_try_start_turn_kinded;
         use mailbox_ops::maybe_schedule_catch_up_retry_after_queue_drain;
         pub(crate) use mailbox_ops::record_turn_stop_tombstone;
+        pub(in crate::services::discord) use mailbox_probe::mailbox_has_blocking_active_turn;
         #[cfg(unix)]
         pub(in crate::services::discord) use mailbox_probe::{
             mailbox_blocks_session_idle_commit, mailbox_has_active_turn_or_unreachable,
-        };
-        pub(in crate::services::discord) use mailbox_probe::{
-            mailbox_has_active_turn, mailbox_has_blocking_active_turn,
         };
         use placeholder_controller::queued_card_gate::{
             self, QueuedCardDisposition, QueuedCardTeardown,

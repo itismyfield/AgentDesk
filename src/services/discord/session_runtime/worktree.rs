@@ -2,7 +2,6 @@ use super::super::runtime_store::worktrees_root;
 use super::restore_cwd::restore_thread_worktree_path_from_db;
 use super::*;
 use crate::services::git::GitCommand;
-use std::path::Path;
 
 pub use crate::services::discord::health::state::session::WorktreeInfo;
 
