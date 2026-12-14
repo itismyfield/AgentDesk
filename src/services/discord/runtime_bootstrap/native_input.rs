@@ -80,7 +80,7 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
     true
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 pub(super) mod settlement_boot {
     use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
     use crate::services::tui_o::writer::host::WriterStopped;

@@ -7,7 +7,7 @@ use std::future::Future;
 use poise::serenity_prelude::MessageId;
 
 use super::super::SESSION_CLEARED_RESPONSE;
-use crate::services::turn_orchestrator::{ClearChannelResult, native_settlement::ClearProgress};
+use crate::services::turn_orchestrator::ClearChannelResult;
 
 const RETRY_FAILED: &str = "일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
 const RETRY_LANDED: &str = "일부 저장이 처음에 실패했지만 재시도로 완료했어요.";
@@ -48,7 +48,10 @@ pub(in crate::services::discord) struct ClearReport {
 }
 
 impl ClearReport {
-    pub fn from_native(progress: &ClearProgress) -> Self {
+    #[cfg(test)]
+    pub fn from_native(
+        progress: &crate::services::turn_orchestrator::native_settlement::ClearProgress,
+    ) -> Self {
         Self {
             native_completion: Some(progress.confirmed()),
             discarded: progress
