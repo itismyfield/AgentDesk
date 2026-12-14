@@ -206,7 +206,7 @@ pub(in crate::services::discord) fn clear_projection(
     }))
 }
 
-pub(in crate::services::discord) fn no_clear_completion(
+pub fn no_clear_completion(
     channel: u64,
     source: &crate::services::tui_input::human_frame::history::v2::Source,
     start: u64,

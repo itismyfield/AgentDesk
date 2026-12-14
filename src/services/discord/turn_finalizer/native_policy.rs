@@ -78,7 +78,7 @@ impl ControlCustody for Custody {
     }
 }
 
-pub(in crate::services::discord) fn clear_receipt_signature(
+pub fn clear_receipt_signature(
     row: &crate::services::discord::inflight::InflightTurnState,
 ) -> Result<String, String> {
     let bytes = serde_json::to_vec(&(
