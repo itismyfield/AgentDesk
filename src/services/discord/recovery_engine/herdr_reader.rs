@@ -81,6 +81,7 @@ pub enum Reconnect {
     OutsideScope,
     /// Refused for now; read again on the next pass.
     Withheld,
+    SourceUnproven,
     Unknown,
     /// Left to its next turn; nothing is launched or attached here.
     Pending,
@@ -104,6 +105,7 @@ impl Reconnect {
             HerdrSourceAttach::OutsideScope if route_unknown(channel) => Self::Unknown,
             HerdrSourceAttach::OutsideScope => Self::OutsideScope,
             HerdrSourceAttach::Refused(_) | HerdrSourceAttach::NoBaseline => Self::Refused,
+            HerdrSourceAttach::SourceUnproven => Self::SourceUnproven,
             _ => Self::Withheld,
         }
     }
@@ -719,9 +721,24 @@ pub(in crate::services::discord) async fn first_input_waits_with_transition(
     channel: ChannelId,
     transition: Option<&Arc<OwnedMutexGuard<()>>>,
 ) -> bool {
-    let Some(pool) = &shared.pg_pool else {
-        return false;
-    };
+    first_input_hold(shared, provider, channel, transition)
+        .await
+        .is_some()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::services::discord) enum FirstInputHold {
+    Reconnect,
+    SourceUnproven,
+}
+
+pub(in crate::services::discord) async fn first_input_hold(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    transition: Option<&Arc<OwnedMutexGuard<()>>>,
+) -> Option<FirstInputHold> {
+    let pool = shared.pg_pool.as_ref()?;
     let scope = RestartScope::new(shared, channel);
     if provider != &shared.provider
         || match &scope.route {
@@ -732,7 +749,7 @@ pub(in crate::services::discord) async fn first_input_waits_with_transition(
             None => !route_unknown(channel.get()),
         }
     {
-        return false;
+        return None;
     }
     let channel_text = channel.to_string();
     let identity = CanonicalSessionIdentity {
@@ -750,44 +767,47 @@ pub(in crate::services::discord) async fn first_input_waits_with_transition(
     .await
     {
         HostedLookup::Found(row) => row,
-        HostedLookup::Missing => return false,
-        HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => return true,
+        HostedLookup::Missing => return None,
+        HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => {
+            return Some(FirstInputHold::Reconnect);
+        }
     };
     let record = match &row.record {
         HostedRecord::Known(record) if record.state == HostedState::Bound => record,
-        HostedRecord::Legacy | HostedRecord::Known(_) => return false,
-        HostedRecord::Unknown(_) => return true,
+        HostedRecord::Legacy | HostedRecord::Known(_) => return None,
+        HostedRecord::Unknown(_) => return Some(FirstInputHold::Reconnect),
     };
     if record.owner.provider != provider.as_str()
         || record.owner.channel_id != channel_text
         || !owns_restart_row(shared, record)
     {
-        return false;
+        return None;
     }
     if scope.route.is_none() {
-        return true;
+        return Some(FirstInputHold::Reconnect);
     }
     if !scope.matches(record) {
-        return false;
+        return None;
     }
     if !scope.route_current() {
-        return route_unknown(channel.get());
+        return route_unknown(channel.get()).then_some(FirstInputHold::Reconnect);
     }
     let held = match transition {
         Some(held) => Arc::clone(held),
         None => {
             let Ok(held) = shared.transition_locks().lock(channel).try_lock_owned() else {
-                return true;
+                return Some(FirstInputHold::Reconnect);
             };
             Arc::new(held)
         }
     };
     if SessionTransitionLease::borrow(shared.as_ref(), channel, &held).is_err() {
-        return true;
+        return Some(FirstInputHold::Reconnect);
     }
     if let Some(ready) = scope.ready(record) {
-        return !thread_host::runs_herdr(channel.get())
-            && !scope.publish(pool, &row, record, ready).await;
+        return (!thread_host::runs_herdr(channel.get())
+            && !scope.publish(pool, &row, record, ready).await)
+            .then_some(FirstInputHold::Reconnect);
     }
     let shared = shared.clone();
     let pool = pool.clone();
@@ -801,10 +821,13 @@ pub(in crate::services::discord) async fn first_input_waits_with_transition(
             .0
     })
     .await;
-    matches!(
-        result,
-        Ok(Reconnect::Withheld | Reconnect::Unknown | Reconnect::OutsideScope) | Err(_)
-    )
+    match result {
+        Ok(Reconnect::SourceUnproven) => Some(FirstInputHold::SourceUnproven),
+        Ok(Reconnect::Withheld | Reconnect::Unknown | Reconnect::OutsideScope) | Err(_) => {
+            Some(FirstInputHold::Reconnect)
+        }
+        Ok(_) => None,
+    }
 }
 
 /// The latest pass's counts: rows read, then published, refused or withheld, unknown and pending.
@@ -843,6 +866,7 @@ pub fn reconnect_counts() -> ReconnectCounts {
             Reconnect::Refused
             | Reconnect::OutsideScope
             | Reconnect::Withheld
+            | Reconnect::SourceUnproven
             | Reconnect::RootReplaced => counts.withheld += 1,
             Reconnect::Unknown => counts.unknown += 1,
             Reconnect::Pending => counts.pending += 1,

@@ -651,7 +651,12 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
                 "{fault}"
             );
         } else {
-            assert_eq!(attached, HerdrSourceAttach::NotPublished, "{fault}");
+            let expected = if fault == "source" {
+                HerdrSourceAttach::SourceUnproven
+            } else {
+                HerdrSourceAttach::NotPublished
+            };
+            assert_eq!(attached, expected, "{fault}");
             assert!(herdr.bound().is_none(), "{fault}");
             let listing = match fault {
                 "successor" => Some(("successor".into(), true)),

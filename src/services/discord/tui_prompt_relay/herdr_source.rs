@@ -454,14 +454,17 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
                 )
             }
         };
-        if admit() && register().is_some_and(Persisted::published) {
-            HerdrSourceAttach::Published {
+        let persisted = admit().then(register).flatten();
+        if persisted.is_some_and(Persisted::published) {
+            return HerdrSourceAttach::Published {
                 bound: true,
                 agent_agrees,
-            }
-        } else {
-            dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
-            HerdrSourceAttach::NotPublished
+            };
+        }
+        dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
+        match persisted {
+            Some(Persisted::Recheck) if !codex => HerdrSourceAttach::SourceUnproven,
+            _ => HerdrSourceAttach::NotPublished,
         }
     });
     drop(listed);

@@ -17,6 +17,7 @@ pub enum HerdrSourceAttach {
     /// The binding event was not persisted, the log refused it, or another source is live there;
     /// nothing was published.
     NotPublished,
+    SourceUnproven,
     /// `bound` once the pane's latest logged source is this execution's. `agent_agrees` compares
     /// Herdr's reported agent session with that source: a hint for a re-read, never a switch.
     Published {

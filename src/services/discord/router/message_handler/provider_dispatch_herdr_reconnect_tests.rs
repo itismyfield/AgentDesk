@@ -10,15 +10,15 @@ use crate::services::session_host;
 #[path = "root_replaced_recovery_tests.rs"]
 mod root_replaced_recovery_tests;
 
-fn restart_hosts(fx: &Fixture) -> crate::config::Config {
+fn restart_hosts(fx: &Fixture, channel: u64) -> crate::config::Config {
     serde_json::from_value(json!({
         "server": {}, "cluster": {"instance_id": NODE},
         "agents": [{"id":"strategy", "name":"Strategy", "channels": {
-            "claude": {"id": CHANNEL.to_string(), "runtime":"tui"}}}],
+            "claude": {"id": channel.to_string(), "runtime":"tui"}}}],
         "session_hosts": {"herdr": {
             "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
                 "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
-            "channels": {(CHANNEL.to_string()): KEY}}}
+            "channels": {(channel.to_string()): KEY}}}
     }))
     .unwrap()
 }
@@ -27,10 +27,7 @@ fn restart_thread_hosts(
     fx: &Fixture,
     parent: u64,
 ) -> (crate::config::Config, poise::serenity_prelude::GuildChannel) {
-    let mut config = restart_hosts(fx);
-    let channels = &mut config.session_hosts.herdr.channels;
-    let key = channels.remove(&CHANNEL.to_string()).unwrap();
-    channels.insert(parent.to_string(), key);
+    let config = restart_hosts(fx, parent);
     let thread = serde_json::from_value(json!({
         "id": CHANNEL.to_string(), "parent_id": parent.to_string(),
         "type": 11, "name": "returning thread",
@@ -122,7 +119,7 @@ fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> Reconn
     forget_launched_process(fx, nonce);
     let _runtime = fx.rt.enter();
     let _registry = fx.rig.registry_on_this_thread();
-    let _hosts = crate::config::session_hosts::force_config_for_test(&restart_hosts(fx));
+    let _hosts = crate::config::session_hosts::force_config_for_test(&restart_hosts(fx, CHANNEL));
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(CHANNEL);
     fx.rig.show_panes(&[PANE]);
@@ -227,7 +224,7 @@ fn a_live_row_outside_the_restart_route_is_refused_once_pg() {
     forget_launched_process(&fx, &nonce);
     fx.rig.show_panes(&[PANE]);
     let shared = restarted_runtime(&fx);
-    let mut config = restart_hosts(&fx);
+    let mut config = restart_hosts(&fx, CHANNEL);
     config.session_hosts.herdr.channels.clear();
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
     let _registry = fx.rig.registry_on_this_thread();
@@ -378,7 +375,7 @@ fn transient_provider_and_marker_reads_hold_input_until_restart_retry_pg() {
         forget_launched_process(&fx, &nonce);
         let shared = restarted_runtime(&fx);
         shared.restart.reconcile_done.store(true, Ordering::Release);
-        let config = restart_hosts(&fx);
+        let config = restart_hosts(&fx, CHANNEL);
         let _hosts = crate::config::session_hosts::force_config_for_test(&config);
         let _registry = fx.rig.registry_on_this_thread();
         let _runtime = fx.rt.enter();
@@ -690,7 +687,8 @@ fn first_input_runtime(fx: &Fixture, config: crate::config::Config) -> tokio::ru
     use crate::services::tui_prompt_dedupe::binding_events;
     let install = fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION);
     let root = binding_events::test_root();
-    tokio::runtime::Builder::new_current_thread()
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
         .enable_all()
         .on_thread_start(move || {
             install();
@@ -711,7 +709,7 @@ fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
     let fx = Fixture::new("own-clear", None);
     let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
     let _registry = fx.rig.registry_on_this_thread();
-    let config = restart_hosts(&fx);
+    let config = restart_hosts(&fx, CHANNEL);
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
     assert!(!clear_pending(&fx, &uuid()).exists());
     forget_launched_process(&fx, &nonce);
@@ -797,7 +795,7 @@ fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
         let fx = Fixture::new(case, None);
         let shared = restarted_runtime(&fx);
         let channel = ChannelId::new(CHANNEL);
-        let config = restart_hosts(&fx);
+        let config = restart_hosts(&fx, CHANNEL);
         let _hosts = crate::config::session_hosts::force_config_for_test(&config);
         let _registry = fx.rig.registry_on_this_thread();
         let _switch = force_switch_for_test(Some(true));
