@@ -352,7 +352,7 @@ mod attachment_delivery_tests {
     use super::build_long_message_attachment;
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
-    use crate::services::discord::dispatch_policy::{
+    use crate::services::discord::turn_admission::{
         has_non_turn_provenance, is_allowed_turn_sender,
     };
 

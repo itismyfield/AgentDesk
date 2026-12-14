@@ -862,14 +862,12 @@ fn apply_service_fix(snapshot: &HealthSnapshot, options: &DoctorOptions) -> Vec<
     Vec::new()
 }
 
-mod dispatch_outbox;
 mod fix_apply;
 mod managed_herdr_config;
+mod observation_checks;
 mod repair_response;
 mod report_assembly;
 mod report_display;
-use dispatch_outbox::check_dispatch_outbox;
-mod observation_checks;
 use observation_checks::check_mailbox_consistency;
 #[cfg(test)]
 mod observation_tests;
@@ -1234,7 +1232,7 @@ fn doctor_profile_includes_check(profile: DoctorProfile, check: &Check) -> bool 
     match profile {
         DoctorProfile::Quick => matches!(
             check.subsystem,
-            "server" | "health" | "provider_runtime" | "dispatch_outbox" | "optional_connectors"
+            "server" | "health" | "provider_runtime" | "optional_connectors"
         ),
         DoctorProfile::Deep => true,
         DoctorProfile::Security => {
@@ -1364,14 +1362,7 @@ mod profile_filter_tests {
     }
 
     #[test]
-    fn quick_profile_keeps_dispatch_outbox_checks() {
-        let dispatch_outbox = Check::ok(
-            "dispatch_outbox",
-            CheckGroup::Core,
-            "Dispatch Outbox",
-            "dispatch outbox is healthy",
-        )
-        .with_subsystem("dispatch_outbox");
+    fn quick_profile_excludes_config_audit() {
         let config_audit = Check::ok(
             "config_paths",
             CheckGroup::Core,
@@ -1380,10 +1371,6 @@ mod profile_filter_tests {
         )
         .with_subsystem("config_audit");
 
-        assert!(doctor_profile_includes_check(
-            DoctorProfile::Quick,
-            &dispatch_outbox
-        ));
         assert!(!doctor_profile_includes_check(
             DoctorProfile::Quick,
             &config_audit

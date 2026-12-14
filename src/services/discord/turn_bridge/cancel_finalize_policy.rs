@@ -25,42 +25,6 @@ pub(in crate::services::discord) fn sync_inflight_restart_mode_from_cancel(
     true
 }
 
-/// Returns true when any nested object inside `value` has `key` set to boolean `true`.
-fn json_any_true_flag(value: &serde_json::Value, key: &str) -> bool {
-    let mut stack = vec![value];
-    while let Some(node) = stack.pop() {
-        match node {
-            serde_json::Value::Object(map) => {
-                if map.get(key).and_then(serde_json::Value::as_bool) == Some(true) {
-                    return true;
-                }
-                stack.extend(map.values());
-            }
-            serde_json::Value::Array(items) => stack.extend(items.iter()),
-            _ => {}
-        }
-    }
-    false
-}
-
-pub fn classify_turn_finished_dispatch_kind(
-    dispatch_context: Option<&str>,
-    dispatch_type: Option<&str>,
-) -> Option<&'static str> {
-    let parsed =
-        dispatch_context.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
-    if parsed
-        .as_ref()
-        .is_some_and(|value| json_any_true_flag(value, "auto_queue"))
-    {
-        return Some("auto_queue");
-    }
-    match dispatch_type {
-        Some("review-decision") => Some("review_decision"),
-        _ => None,
-    }
-}
-
 /// #2289: classifies a stream frame as one that — if processed — would set
 /// `done = true` and so could suppress the outer cancel arm (which is
 /// gated on `!done`).
@@ -155,61 +119,6 @@ pub fn resolve_bridge_owner_channel(
     tmux_session_name
         .and_then(|session| tmux_watchers.owner_channel_for_tmux_session(session))
         .unwrap_or(dispatch_channel_id)
-}
-
-#[cfg(test)]
-mod dispatch_kind_tests {
-    use super::classify_turn_finished_dispatch_kind;
-
-    #[test]
-    fn marks_auto_queue_context() {
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(
-                Some(r#"{"auto_queue":true,"worktree_path":"/tmp/wt"}"#),
-                Some("implementation"),
-            ),
-            Some("auto_queue")
-        );
-    }
-
-    #[test]
-    fn marks_nested_auto_queue_context_to_match_slo_sql_filter() {
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(
-                Some(r#"{"phase_gate":{"auto_queue":true}}"#),
-                Some("implementation"),
-            ),
-            Some("auto_queue")
-        );
-    }
-
-    #[test]
-    fn marks_review_decision_type() {
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(None, Some("review-decision")),
-            Some("review_decision")
-        );
-    }
-
-    #[test]
-    fn auto_queue_takes_precedence_over_review_decision_type() {
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(
-                Some(r#"{"auto_queue":true}"#),
-                Some("review-decision"),
-            ),
-            Some("auto_queue")
-        );
-    }
-
-    #[test]
-    fn keeps_interactive_unclassified() {
-        assert_eq!(classify_turn_finished_dispatch_kind(None, None), None);
-        assert_eq!(
-            classify_turn_finished_dispatch_kind(Some(r#"{"auto_queue":false}"#), Some("review")),
-            None
-        );
-    }
 }
 
 #[cfg(test)]

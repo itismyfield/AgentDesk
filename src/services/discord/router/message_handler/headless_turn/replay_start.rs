@@ -155,7 +155,6 @@ impl Request<'_> {
                 current_path,
                 self.provider,
                 channel_name_for_isolation.as_deref(),
-                None,
             )
             .await;
             reset_provider_session_after_worktree_isolation(

@@ -93,19 +93,7 @@ pub(crate) enum Commands {
     Ismcptool(IsmcptoolArgs),
     /// Add MCP tool permission(s) to .claude/settings.json
     Addmcptool(AddmcptoolArgs),
-    /// Show server health, active sessions, and auto-queue status
     Status,
-    /// Dispatch operations
-    Dispatch(DispatchArgs),
-    /// Complete pending dispatch and advance to review
-    Advance(AdvanceArgs),
-    /// Unified queue + dispatch + phase-gate inspection (issue #2651).
-    ///
-    /// First-class replacement for the ad-hoc `curl /api/queue/status |
-    /// python -c '...'` polling pattern. Aggregates the queue run state,
-    /// pending dispatches, and phase-gate snapshot into one structured
-    /// response. Pass `--json` for machine-readable output.
-    Query(QueryArgs),
     /// Build + deploy dev + promote to release
     Deploy,
     /// Print this binary's build switches as JSON (read by deploy scripts)
@@ -166,24 +154,6 @@ pub(crate) struct ClusterJoinArgs {
     pub(crate) node_id: Option<String>,
 }
 
-/// Subcommands for `adk query` (issue #2651).
-///
-/// Each variant aggregates one logical slice of runtime state. `All` (the
-/// default when no subcommand is given) fetches every slice in parallel for
-/// a single-shot snapshot — that is the curl-replacement happy path.
-#[derive(Subcommand)]
-pub(crate) enum QueryAction {
-    /// Auto-queue run + entries snapshot (calls `/api/queue/status`).
-    Queue,
-    /// Pending dispatches across all agents (calls `/api/dispatches/pending`).
-    Dispatches,
-    /// Phase-gate catalog + active gate state (calls
-    /// `/api/queue/phase-gates/catalog`).
-    PhaseGate,
-    /// All sections in one shot (default).
-    All,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub(crate) enum LaunchdPlistFlavorArg {
     Release,
@@ -222,22 +192,6 @@ pub(crate) struct EmitLaunchdPlistArgs {
     /// Write the plist to this path instead of stdout
     #[arg(long)]
     pub(crate) output: Option<PathBuf>,
-}
-
-#[derive(Subcommand)]
-pub(crate) enum DispatchAction {
-    /// List active dispatches
-    List,
-    /// Retry a dispatch for a card
-    Retry {
-        /// Kanban card ID
-        card_id: String,
-    },
-    /// Redispatch a card
-    Redispatch {
-        /// Kanban card ID
-        card_id: String,
-    },
 }
 
 #[derive(Subcommand)]
@@ -376,30 +330,6 @@ pub(crate) enum MonitoringAction {
         #[arg(long)]
         key: String,
     },
-}
-
-#[derive(Args)]
-pub(crate) struct DispatchArgs {
-    #[command(subcommand)]
-    pub(crate) action: Option<DispatchAction>,
-    /// Issue groups such as `423,405` or `407`
-    #[arg(value_name = "ISSUE_GROUP")]
-    pub(crate) issue_groups: Vec<String>,
-    /// Repository full name. Defaults to git remote inference when possible.
-    #[arg(long)]
-    pub(crate) repo: Option<String>,
-    /// Target agent id for auto-assignment and activation filtering.
-    #[arg(long = "agent")]
-    pub(crate) agent_id: Option<String>,
-    /// Legacy compatibility flag forwarded to the API.
-    #[arg(long)]
-    pub(crate) unified: bool,
-    /// Max number of concurrently active thread groups.
-    #[arg(long)]
-    pub(crate) concurrent: Option<i64>,
-    /// Generate the run but do not activate it.
-    #[arg(long)]
-    pub(crate) no_activate: bool,
 }
 
 #[derive(Subcommand)]
@@ -686,7 +616,7 @@ mod tests {
 
     #[test]
     fn force_kill_loopback_requires_full_and_encodes_session_as_one_segment() {
-        let args = "agentdesk --json force-kill --session-key codex/h/host:fixture --retry";
+        let args = "agentdesk --json force-kill --session-key codex/h/host:fixture";
         let (_runner, base, requests) = isolated_api("runner");
         assert_eq!(
             cli_error(invoke(&base, args)),
@@ -706,7 +636,7 @@ mod tests {
         );
         assert_eq!(
             post["body"],
-            serde_json::json!({"retry":true,"reason":"CLI force-kill 명령 실행"})
+            serde_json::json!({"reason":"CLI force-kill 명령 실행"})
         );
         assert!(requests.try_recv().is_err());
     }
@@ -715,7 +645,7 @@ mod tests {
     fn force_kill_rejects_remote_api_without_direct_execution() {
         let error = cli_error(invoke(
             "http://192.0.2.1:1",
-            "agentdesk force-kill --session-key host:fixture --retry",
+            "agentdesk force-kill --session-key host:fixture",
         ));
         assert!(error.contains("loopback"), "{error}");
     }
@@ -909,9 +839,6 @@ mod tests {
             "ismcptool",
             "addmcptool",
             "status",
-            "dispatch",
-            "advance",
-            "query",
             "deploy",
             "build-info",
             "agents",
@@ -1325,13 +1252,6 @@ mod tests {
     }
 
     #[test]
-    fn global_json_is_accepted_for_advance() {
-        let advance = Cli::try_parse_from(["agentdesk", "advance", "42", "--json"])
-            .expect("advance <n> --json parses");
-        assert!(advance.json);
-    }
-
-    #[test]
     fn global_json_unifies_previously_local_json_commands() {
         // These commands used to declare their own `--json`; the flag is now
         // the single global one. Both positions must still parse.
@@ -1341,10 +1261,6 @@ mod tests {
         let diag = Cli::try_parse_from(["agentdesk", "--json", "diag", "chan-1"])
             .expect("--json diag parses");
         assert!(diag.json);
-        // Nested subcommand still accepts the global flag after the leaf verb.
-        let query = Cli::try_parse_from(["agentdesk", "query", "queue", "--json"])
-            .expect("query queue --json parses");
-        assert!(query.json);
     }
 
     #[test]
