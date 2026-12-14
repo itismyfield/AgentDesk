@@ -20,7 +20,7 @@ use crate::services::tui_o::store::ledger::{
 pub(super) mod edits;
 use edits::Edits;
 
-const WINDOW: Duration = Duration::from_secs(3);
+const WINDOW: Duration = Duration::from_secs(2);
 const MAX_CALLS: usize = 8;
 const MAX_ROWS: usize = 14;
 const MAX_UNITS: usize = 1800;

@@ -281,6 +281,11 @@ fn profile_quota(
     fresh(*fetched, now).then_some(*quota)?.current(now)
 }
 
+pub(crate) fn verified_codex_quota(profile: &str) -> Option<Quota> {
+    let cache = CACHE.try_read().ok()?;
+    profile_quota(&cache, "codex", profile, Utc::now())
+}
+
 fn cached_codex(
     cache: &RwLock<Cache>,
     channel: u64,

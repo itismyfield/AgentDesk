@@ -6,7 +6,7 @@ use crate::services::session_host;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::turn_mode::{TestConfirmation, transcript_turns};
 
-const CHANNEL: u64 = 1_479_671_301_387_207_507;
+const CHANNEL: u64 = 900_000_000_084_769_004;
 const USER: u64 = 2;
 const ANCHOR: u64 = 3;
 const NOTICE: u64 = 900_001;
@@ -139,6 +139,10 @@ async fn restart(case: &Case) -> (Vec<Option<String>>, bool, bool) {
     let calls = discord.calls();
     for call in &calls {
         assert!(call.route.starts_with("POST "), "{:?}: {call:?}", case.stop);
+        assert!(
+            call.route
+                .ends_with(&format!("/channels/{CHANNEL}/messages"))
+        );
         assert_eq!(
             call.content.as_deref(),
             Some(super::herdr_admitted_restart::ADMITTED_ABORT_NOTICE)

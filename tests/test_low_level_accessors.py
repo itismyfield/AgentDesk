@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 import importlib
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -320,6 +322,116 @@ fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
             fn imported() { with_boot::<bool>(|boot| boot.is_some()); }
         """)
         self.assertEqual(self.count(rows, "with_boot"), 2)
+
+        from audit_maintainability.rust_accessor_scan import call_arguments, tokens
+
+        for typ in ("Foo<{1 < 2}>", "Foo<{8 >> 1}>", "Option<Vec<T>>", "Outer<fn() -> T>"):
+            with self.subTest(typ=typ):
+                source = f"with_boot::<{typ}, _>(value)"
+                ts = tokens(source)
+                values = [t.value for t in ts]
+                self.assertEqual(call_arguments(values, 0), len(ts) - 3)
+                with self.assertRaises(ValueError):
+                    call_arguments(values[:-4] + ["(", "value", ")"], 0)
+
+    def test_try_get_swallow_production_sites(self):
+        from check_try_get_swallow_ratchet import collect
+
+        self.write("src/lib.rs", '#[path="test_values.rs"] mod values;\n'
+                   '#[path="test_values.rs"] mod other;\n#[cfg(test)] mod ordinary;')
+        self.write("src/ordinary.rs", 'fn f() { row.try_get("test").ok(); }')
+        path = "src/test_values.rs"
+        for chain, lines in (
+            ('row.try_get("a").unwrap_or(false)', [1]),
+            ('row.try_get("a").ok().flatten()', [1]),
+            ('row.try_get("a").map(keep).unwrap_or_default()', [1]),
+            ('row.try_get("a").unwrap_or_else(|_| false)', [1]),
+            ('row.try_get("a")?.unwrap_or(false)', []),
+            ('row.try_get("a").map_err(error)?', []),
+            ('stringify!(row.try_get("a").ok())', []),
+            ('other((row.try_get("a"))).unwrap_or(false)', []),
+            ('other::<Pair<A,B>>((row.try_get("a"))).ok()', []),
+            ('!(row.try_get::<Foo<{1 < 2}>,_>("a")).unwrap_or(false)', [1]),
+            ('(row.r#try_get("a"))\n.ok(); row.try_get("b").ok(); row.try_get("c").ok()', [1, 2, 2]),
+            ('row.try_get("before").unwrap_or(0); Values { #[cfg(test)] test_only: 0 < 1, '
+             'production: row.try_get::<i32,_>("count").unwrap_or(0) > 0 }', [1, 1]),
+        ):
+            with self.subTest(chain=chain):
+                self.write(path, 'fn run() { ' + chain + '; }\n#[test] fn ignored() { row.try_get("x").ok(); }')
+                self.assertEqual(collect(self.repo), {path: lines} if lines else {})
+        for bad in ('fn f() { row.try_get::<Foo<_>("x").ok(); }', 'fn f() { ( }',
+                    'fn f() { invoke!(#[test] fn name() {} extra); }',
+                    'fn f() { let f = |#[cfg(test)] arg: u8| { work(); }; }'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.write(path, bad)
+                collect(self.repo)
+        self.write(path, "mod missing;")
+        with self.assertRaisesRegex(ValueError, "missing"):
+            collect(self.repo)
+        self.write("src/lib.rs", "#![cfg(test)]")
+        with self.assertRaisesRegex(ValueError, "no Rust production sources"):
+            collect(self.repo)
+        with TemporaryDirectory() as empty, self.assertRaisesRegex(ValueError, "no Rust crate roots"):
+            collect(Path(empty))
+
+    def test_try_get_swallow_ratchet_cli(self):
+        from ci.script_check_inputs import REGISTRATION, skipped_checks
+
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            *args], cwd=self.repo, check=True, capture_output=True)
+
+        def baseline(count):
+            return self.write("scripts/try_get_swallow_baseline.json", json.dumps({"schema_version": 1, "count": count}))
+
+        script = "scripts/check_try_get_swallow_ratchet.py"
+        self.write(script, (ROOT / script).read_text())
+        env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT / "scripts"), "PYTHON": sys.executable,
+               "GITHUB_EVENT_NAME": "pull_request", "SCRIPT_CHECK_CHANGES_RESULT": "success",
+               "SCRIPT_CHECK_CHANGED_FILES": '["src/consumer.rs"]', "TEST_LANE_BASELINE_REF": "HEAD"}
+
+        def run(rc, *args):
+            result = subprocess.run([sys.executable, script, *args], cwd=self.repo, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+            return result.stdout + result.stderr
+
+        git("init")
+        self.write("src/consumer.rs", 'fn load() { row.try_get("x").ok(); }')
+        git("add", "src")
+        git("commit", "-m", "Refs #9104")
+        file = baseline(1)
+        self.assertIn("base=initial", run(0))
+        for ref in ("", "missing-ref"):
+            self.assertIn("ERROR", run(1, "--base-ref", ref))
+        invalid = ('{', '{"schema_version":1,"count":1,"count":1}', '{"schema_version":1,"count":1,"x":0}',
+                   '{"schema_version":true,"count":1}', '{"schema_version":2,"count":1}',
+                   '{"schema_version":1,"count":true}', '{"schema_version":1,"count":-1}')
+        for content in invalid:
+            file.write_text(content)
+            self.assertIn("ERROR", run(1))
+        git("add", str(file.relative_to(self.repo)))
+        git("commit", "-m", "Refs #9104")
+        baseline(1)
+        self.assertIn("ERROR", run(1))
+        for actual, count, base, rc in ((2, 1, 1, 1), (0, 1, 1, 1), (2, 2, 1, 1), (1, 1, 0, 1),
+                                        (0, 0, 1, 0), (1, 1, 1, 0)):
+            with self.subTest(actual=actual, count=count, base=base):
+                baseline(base)
+                git("add", str(file.relative_to(self.repo)))
+                git("commit", "--allow-empty", "-m", "Refs #9104")
+                baseline(count)
+                self.write("src/consumer.rs", 'fn read() { ' + 'row.try_get("a").ok();' * actual + ' }')
+                self.assertIn(f"actual={actual} baseline={count} base={base}", run(rc))
+        check = ROOT / "scripts/ci/checks.d/0405-try-get-swallow-ratchet.sh"
+        title = REGISTRATION.search(check.read_text())[1]
+        self.assertNotIn(title, skipped_checks(env))
+        self.write("src/consumer.rs", 'fn load() { row.try_get("before").unwrap_or(0); '
+                   'Values { #[cfg(test)] test_only: 0 < 1, production: row.try_get("count").unwrap_or(0) > 0 }; }')
+        result = subprocess.run(["bash", "-ec", 'run_check() { test "$2" = "$TITLE"; }; source "$1"', "fixture", str(check)],
+                                env={**env, "TITLE": title}, cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("actual=2 baseline=1 base=1", result.stdout)
 
     def test_nested_super_import_alias_is_detected(self):
         rows = self.scan("""

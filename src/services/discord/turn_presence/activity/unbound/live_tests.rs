@@ -113,3 +113,111 @@ fn unbound_registrations_read_only_the_resolved_config_file() {
     );
     drop(env);
 }
+
+#[test]
+fn unbound_registration_cache_shares_immutable_bindings_but_revalidates_profile_home() {
+    use crate::config::snapshot_reader_support::{Fixture, isolated};
+    use std::cell::Cell;
+    use std::os::unix::fs::symlink;
+
+    isolated(|| {
+        let fixture = Fixture::new();
+        let runtime = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock(
+            "AGENTDESK_TEST_RUNTIME",
+        );
+        let home_override = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "HOME",
+            fixture.root(),
+        );
+        let parent = fixture.root().join(".adk/profiles/codex");
+        let home = parent.join("cache-test");
+        std::fs::create_dir_all(&home).unwrap();
+        let org = runtime_store::org_schema_path().unwrap();
+        std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+        let schema = format!(
+            concat!(
+                "version: 1\nprovider_auth_profiles:\n  cache-test: {{ provider: codex, home: {} }}\n",
+                "agents:\n  role: {{ display_name: Role, provider: codex }}\nchannels:\n  by_id:\n",
+                "    '69181701': {{ agent: role }}\n    '69181702': {{ agent: role }}\n",
+            ),
+            serde_json::to_string(&home).unwrap()
+        );
+        std::fs::write(&org, &schema).unwrap();
+        let config = |id: u64| {
+            format!(
+                concat!(
+                    "agents:\n  - id: a\n    name: a\n    provider: codex\n    channels:\n",
+                    "      codex: {{id: '{id}', name: c}}\n",
+                ),
+                id = id
+            )
+        };
+        let initial = config(69_181_703);
+        fixture.install(&initial, &initial);
+        let cache = registration_cache::Cache::default();
+        let decodes = Cell::new(0);
+        let collect = |config: &Arc<Config>| {
+            let raw = std::fs::read(&org).unwrap();
+            cache.collect(fixture.root(), &org, Some(&raw), config, |bytes| {
+                decodes.set(decodes.get() + 1);
+                registration_cache::decode(bytes)
+            })
+        };
+        let snapshot = crate::config::snapshot().unwrap();
+        let cached = collect(&snapshot).unwrap();
+        for channel in [69_181_701, 69_181_702, 69_181_703] {
+            let next = collect(&snapshot).unwrap();
+            assert!(Arc::ptr_eq(&cached, &next));
+            assert!(next.iter().any(|binding| binding.channel_id == channel));
+        }
+        assert_eq!(decodes.get(), 1);
+        assert!(Arc::ptr_eq(
+            &registrations().unwrap(),
+            &registrations().unwrap()
+        ));
+
+        fixture.write(&config(69_181_705));
+        fixture.reload();
+        let replacement = crate::config::snapshot().unwrap();
+        let reloaded = collect(&replacement).unwrap();
+        assert!(!Arc::ptr_eq(&cached, &reloaded));
+        assert!(
+            reloaded
+                .iter()
+                .any(|binding| binding.channel_id == 69_181_705)
+        );
+
+        let changed = schema.replace("69181702", "69181704");
+        assert_eq!(changed.len(), schema.len());
+        std::fs::write(&org, &changed).unwrap();
+        let changed_bindings = collect(&replacement).unwrap();
+        assert!(
+            changed_bindings
+                .iter()
+                .any(|binding| binding.channel_id == 69_181_704)
+        );
+        assert_eq!(decodes.get(), 3);
+        let target = fixture.root().join("actual-org.yaml");
+        std::fs::rename(&org, &target).unwrap();
+        symlink(&target, &org).unwrap();
+        assert!(!Arc::ptr_eq(
+            &changed_bindings,
+            &collect(&replacement).unwrap()
+        ));
+        assert_eq!(decodes.get(), 4);
+        std::fs::write(&org, "version: [").unwrap();
+        assert!(collect(&replacement).is_err());
+        assert!(registrations().is_err());
+        assert_eq!(decodes.get(), 5);
+        std::fs::write(&org, changed).unwrap();
+
+        let moved = fixture.root().join("profile-parent");
+        std::fs::rename(&parent, &moved).unwrap();
+        symlink(&moved, &parent).unwrap();
+        assert!(collect(&replacement).unwrap_err().contains("symlink"));
+        assert!(registrations().unwrap_err().contains("symlink"));
+        assert_eq!(decodes.get(), 5);
+        drop(home_override);
+        drop(runtime);
+    });
+}

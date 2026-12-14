@@ -41,7 +41,6 @@ from env_descriptions import DESCRIPTIONS
 from generate_inventory_docs import (  # noqa: E402
     cfg_requires_test,
     is_test_file,
-    scan_balanced,
     test_only_module_files,
 )
 from rust_lex import COMMENT, StripState, blank_segments, cfg_item_end, strip_line  # noqa: E402
@@ -159,7 +158,7 @@ def blank_test_modules(text: str, *, keep_comments: bool = True) -> str:
         if not cfg_requires_test(view[match.start("predicate") : match.end("predicate")]):
             continue
         try:
-            index = cfg_item_end(code, match.end(), scan_balanced)
+            index = cfg_item_end(text, match.end())
         except Exception as error:  # pragma: no cover - defensive
             raise ParseError(f"unbalanced test item at offset {match.end()}: {error}") from error
         result[match.start():index] = ["\n" if c == "\n" else " " for c in text[match.start():index]]
