@@ -312,7 +312,8 @@ impl<B: BindingEvents> Sources<B> {
     ) -> Result<Rotation, WriterAlarm> {
         super::historical_hops::validate(events, checkpoint, self.channel)?;
         let mut rotation = self.rotation.clone();
-        let attached = |source| self.resume_selected(source) && store.cursor(source).is_some();
+        let attached =
+            |source: &SourceId| self.resume_selected(source) && store.cursor(source).is_some();
         for (key, (old, mut next)) in super::historical_hops::fold(events, checkpoint) {
             let stitch = rotation.successors.get(&key).is_none_or(|stored| {
                 stored.seq.is_none() && stored.proof.is_none() && stored.source == next.source

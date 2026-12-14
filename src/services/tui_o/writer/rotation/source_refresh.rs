@@ -93,7 +93,6 @@ impl<B: BindingEvents> Sources<B> {
         if matches!(&self.current, Current::Known(source) if *source == old) {
             self.current = Current::Known(new.clone());
         }
-        self.replaced = None;
         self.refreshed.push((old, new.clone()));
         Ok(())
     }
