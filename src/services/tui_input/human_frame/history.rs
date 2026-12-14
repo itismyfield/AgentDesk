@@ -139,27 +139,6 @@ fn readable_append(path: &Path) -> Result<std::sync::Arc<Store>, String> {
     read(path).map(std::sync::Arc::new)
 }
 
-/// The attempt a diagnostic receipt thread records into, with no pane write right. A receipt is
-/// evidence that the native record was observed, not that the provider ran the input.
-pub(crate) struct ReceiptScope {
-    context: Option<v2::ReceiptContext>,
-}
-
-impl ReceiptScope {
-    pub(crate) fn capture() -> Self {
-        Self {
-            context: v2::ReceiptContext::capture(),
-        }
-    }
-
-    pub(crate) fn enter<T>(&self, f: impl FnOnce() -> T) -> T {
-        if let Some(context) = &self.context {
-            return context.enter(f);
-        }
-        f()
-    }
-}
-
 /// A non-scoped writer's change; the ledger's format is chosen under its lock.
 fn update<T>(apply: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
     v2::keyless::update(&path()?, apply)
