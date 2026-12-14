@@ -304,9 +304,9 @@ pub(super) struct Channel<'a, I: HostIo> {
     pub(super) gate: &'a OwnershipGate,
 }
 
-pub(super) enum Predecessor {
-    Closed(Snapshot),
-    First(first_successor::Proof),
+pub(super) enum Predecessor<'a> {
+    Closed(&'a Snapshot),
+    First(&'a first_successor::Proof),
 }
 
 pub(super) fn predecessor_log(events: &[BindingEvent], seq: u64) -> &[BindingEvent] {
@@ -329,17 +329,18 @@ pub(super) async fn look<I: HostIo>(
         return Look::Pass("no unique transcript bound since the floor".into());
     };
     let prior = predecessor_log(events, floor.seq);
-    let predecessor = if protected_parent.is_none()
+    let snapshot = if protected_parent.is_none()
         && prior.iter().any(|event| bound_source(event).is_some())
     {
         match deferred::pin(prior.to_vec(), at.channel, true).await {
-            Ok(snapshot) => Some(Predecessor::Closed(snapshot)),
+            Ok(snapshot) => Some(snapshot),
             Err(detail) => return Look::Pass(format!("old source completion unproven: {detail}")),
         }
     } else {
         None
     };
-    commit(at, floor, bound, protected_parent, predecessor.as_ref()).await
+    let predecessor = snapshot.as_ref().map(Predecessor::Closed);
+    commit(at, floor, bound, protected_parent, predecessor).await
 }
 
 pub(super) async fn look_first_successor<I: HostIo>(
@@ -353,7 +354,7 @@ pub(super) async fn look_first_successor<I: HostIo>(
         sends,
     };
     let bound = proof.bound();
-    Some(commit(at, floor, bound, None, Some(&Predecessor::First(proof))).await)
+    Some(commit(at, floor, bound, None, Some(Predecessor::First(&proof))).await)
 }
 
 async fn commit<I: HostIo>(
@@ -361,7 +362,7 @@ async fn commit<I: HostIo>(
     floor: Floor,
     bound: (SourceId, u64),
     protected_parent: Option<u64>,
-    predecessor: Option<&Predecessor>,
+    predecessor: Option<Predecessor<'_>>,
 ) -> Look {
     let takeover = Takeover {
         io: at.io,

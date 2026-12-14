@@ -87,7 +87,7 @@ pub(super) struct Takeover<'a, I: HostIo> {
     pub(super) judge: fn(&SourceId) -> Verdict,
     pub(super) origin: InitOrigin,
     pub(super) protected_parent: Option<u64>,
-    pub(super) predecessor: Option<&'a super::claude::Predecessor>,
+    pub(super) predecessor: Option<super::claude::Predecessor<'a>>,
 }
 
 /// Waits for a rollout bound after the baseline that holds no output yet and commits it; false
@@ -471,7 +471,7 @@ impl<I: HostIo> Takeover<'_, I> {
         } else {
             self.events()?
         };
-        match self.predecessor {
+        match self.predecessor.as_ref() {
             Some(super::claude::Predecessor::Closed(snapshot)) => snapshot
                 .verify(super::claude::predecessor_log(&events, at.seq))
                 .map_err(|detail| Taken::Retry(detail.to_string()))?,
