@@ -83,3 +83,17 @@ impl Fixture {
         }
     }
 }
+
+static HISTORY_READS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, usize>>,
+> = std::sync::LazyLock::new(Default::default);
+
+pub(super) fn note_read(path: &Path) {
+    let mut reads = HISTORY_READS.lock().unwrap_or_else(|e| e.into_inner());
+    *reads.entry(path.to_path_buf()).or_default() += 1;
+}
+
+pub fn history_reads(path: &Path) -> usize {
+    let reads = HISTORY_READS.lock().unwrap_or_else(|e| e.into_inner());
+    reads.get(path).copied().unwrap_or_default()
+}
