@@ -13,6 +13,35 @@ pub(crate) fn startup_artifact_root() -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| root.join("runtime").join("doctor").join("startup"))
 }
 
+pub(crate) fn record_census_start(root: &std::path::Path) -> Result<(), String> {
+    let id = current_boot_id_at(root)?;
+    if id
+        .split_once('-')
+        .and_then(|(pid, _)| pid.parse::<u32>().ok())
+        != Some(std::process::id())
+    {
+        return Err("startup inventory PID mismatch".into());
+    }
+    let doctor = root.join("runtime/doctor");
+    let dir = doctor.join("startup");
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let path = dir.join(format!("{id}.boot"));
+    let start = json!({"schema_version":1,"kind":"boot_start","boot_id":id,
+        "started_at":chrono::Utc::now().to_rfc3339()});
+    let mut draft = tempfile::NamedTempFile::new_in(&dir).map_err(|error| error.to_string())?;
+    draft
+        .write_all(start.to_string().as_bytes())
+        .and_then(|()| draft.as_file().sync_all())
+        .map_err(|error| error.to_string())?;
+    draft
+        .persist_noclobber(&path)
+        .map_err(|error| error.error.to_string())?;
+    for entry in [&path, &dir, &doctor] {
+        crate::domain::file_sync::fsync_parent_dir(entry).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn current_boot_id() -> Result<String, String> {
     let root = crate::config::runtime_root()
         .ok_or_else(|| "AGENTDESK runtime root is not resolvable".to_string())?;
@@ -630,6 +659,26 @@ mod tests {
                 None => unsafe { std::env::remove_var(self.key) },
             }
         }
+    }
+
+    #[test]
+    fn census_start_is_independent_of_a_completed_diagnostic() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        fs::write(runtime.join("dcserver.pid"), std::process::id().to_string()).unwrap();
+        record_census_start(root.path()).unwrap();
+        let boot_id = current_boot_id_at(root.path()).unwrap();
+        let dir = runtime.join("doctor/startup");
+        let stamp = dir.join(format!("{boot_id}.boot"));
+        let bytes = fs::read(&stamp).unwrap();
+        let data: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(data["boot_id"], boot_id);
+        assert_eq!(data["kind"], "boot_start");
+        assert!(chrono::DateTime::parse_from_rfc3339(data["started_at"].as_str().unwrap()).is_ok());
+        assert!(!dir.join(format!("{boot_id}.json")).exists());
+        assert!(record_census_start(root.path()).is_err());
+        assert_eq!(fs::read(stamp).unwrap(), bytes);
     }
 
     #[test]

@@ -792,11 +792,17 @@ pub fn handle_dcserver(token: Option<String>) {
     // Write PID/version files
     if let Some(root) = crate::config::runtime_root() {
         let runtime_dir = root.join("runtime");
-        let _ = std::fs::write(
+        let pid_written = std::fs::write(
             runtime_dir.join("dcserver.pid"),
             std::process::id().to_string(),
         );
         let _ = std::fs::write(runtime_dir.join("dcserver.version"), VERSION);
+        if pid_written.is_ok() {
+            crate::services::process_boot::initialize();
+            if let Err(error) = crate::cli::doctor::startup::record_census_start(&root) {
+                tracing::warn!(%error, "startup census inventory publication failed");
+            }
+        }
     }
 
     // Ensure the persistent session temp-file directory exists so wrappers
