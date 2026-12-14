@@ -351,11 +351,11 @@ impl Registry {
         let mut pending = observation
             .publication
             .hold(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
-        self.refresh_transaction_cache(&mut cached, &mut pending, CANDIDATE_UNCONFIRMED)?;
+        let present =
+            self.refresh_transaction_cache(&mut cached, &mut pending, CANDIDATE_UNCONFIRMED)?;
         check(cached.state().ok_or("history cache unavailable")?)?;
-        let journaled = cached.journaled();
         let state = cached.state_mut().ok_or("history cache unavailable")?;
-        let pruned = journaled && self.prune_due(state);
+        let pruned = present && self.prune_due(state);
         let result = apply(state).and_then(|result| {
             if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("history encoding failed".into());

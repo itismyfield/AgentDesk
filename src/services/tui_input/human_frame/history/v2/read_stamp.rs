@@ -107,10 +107,6 @@ impl Cache {
         self.measure();
     }
 
-    pub(super) fn journaled(&self) -> bool {
-        self.kept.as_ref().is_some_and(|kept| kept.head.is_some())
-    }
-
     pub(super) fn reap_orphans(&self, path: &Path) {
         if let Some(head) = self.kept.as_ref().and_then(|kept| kept.head.as_ref()) {
             head.reap_orphans(path);

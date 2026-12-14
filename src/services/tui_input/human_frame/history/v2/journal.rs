@@ -42,16 +42,28 @@ pub(super) fn digest_value(value: &impl Serialize) -> Result<blake3::Hash, Strin
     Ok(hasher.finalize())
 }
 
-fn directory(path: &Path) -> PathBuf {
+fn directory(path: &Path, follow_link: bool) -> io::Result<PathBuf> {
+    let resolved;
+    let path = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if !follow_link {
+                return Err(io::Error::other("linked history manifest is read-only"));
+            }
+            resolved = fs::canonicalize(path)?;
+            resolved.as_path()
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => path,
+    };
     if path
         .file_name()
         .is_some_and(|name| name == "injected_frames.json")
     {
-        return path.with_extension("");
+        return Ok(path.with_extension(""));
     }
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".parts");
-    path.with_file_name(name)
+    Ok(path.with_file_name(name))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,7 +123,9 @@ impl Head {
     }
 
     pub(super) fn reap_orphans(&self, logical: &Path) {
-        let dir = directory(logical);
+        let Ok(dir) = directory(logical, false) else {
+            return;
+        };
         if !fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir()) {
             return;
         }
@@ -143,9 +157,10 @@ impl Head {
     }
 
     pub(super) fn load(&self, path: &Path) -> Result<Snapshot, String> {
+        let dir = directory(path, true).map_err(|error| error.to_string())?;
         let mut records = RecordSets::default();
         for (&part, &tail) in &self.partitions {
-            self.read(path, part, tail, Cursor::default(), |row| {
+            self.read(&dir, part, tail, Cursor::default(), |row| {
                 records.apply(part, row)
             })?;
         }
@@ -170,6 +185,7 @@ impl Head {
             *state = self.load(path)?;
             return Ok(());
         }
+        let dir = directory(path, true).map_err(|error| error.to_string())?;
         for part in 0..PARTITIONS as u8 {
             let previous = old.partitions.get(&part).copied();
             let tail = self.partitions.get(&part).copied();
@@ -195,7 +211,7 @@ impl Head {
                 }
             };
             if let Some(tail) = tail {
-                self.read(path, part, tail, start, |row| match row {
+                self.read(&dir, part, tail, start, |row| match row {
                     Row::Live(id, data) => state.live.apply(slots::Edit { id, shard: part }, data),
                     Row::Planned(id, data) => {
                         state.planned.apply(slots::Edit { id, shard: part }, data)
@@ -215,13 +231,13 @@ impl Head {
 
     fn read(
         &self,
-        logical: &Path,
+        dir: &Path,
         shard: u8,
         tail: Tail,
         start: Cursor,
         mut apply: impl FnMut(Row) -> Result<(), String>,
     ) -> Result<(), String> {
-        let path = partition(logical, shard, tail.generation);
+        let path = partition(dir, shard, tail.generation);
         let mut file = existing(&path, false).map_err(|error| error.to_string())?;
         if file.metadata().map_err(|error| error.to_string())?.len() < tail.bytes {
             return Err("history partition lost a committed prefix".into());
@@ -274,6 +290,7 @@ impl Head {
         if previous.is_some_and(|old| edits.is_empty() && old.snapshot_version == state.version) {
             return Ok(None);
         }
+        let dir = directory(path, false).map_err(|error| error.to_string())?;
         let sequence = previous.map_or(1, |old| old.sequence + 1);
         if sequence == u64::MAX {
             return Err("history commit sequence exhausted".into());
@@ -312,7 +329,7 @@ impl Head {
             }
             for (part, rows) in groups {
                 head.partitions
-                    .insert(part, write(path, part, None, sequence, &rows)?);
+                    .insert(part, write(&dir, part, None, sequence, &rows)?);
             }
         } else {
             for (part, rows) in edits.rows(state) {
@@ -327,17 +344,17 @@ impl Head {
                         || old.bytes
                             >= (16 * 1024 * 1024).max(old.checkpoint_bytes.saturating_mul(2))
                 }) {
-                    retired.push(partition(path, part, old.generation));
+                    retired.push(partition(&dir, part, old.generation));
                     if active == 0 {
                         head.partitions.remove(&part);
                     } else {
                         let rows = checkpoint(state, part);
                         head.partitions
-                            .insert(part, write(path, part, None, sequence, &rows)?);
+                            .insert(part, write(&dir, part, None, sequence, &rows)?);
                     }
                 } else {
                     head.partitions
-                        .insert(part, write(path, part, tail, sequence, &rows)?);
+                        .insert(part, write(&dir, part, tail, sequence, &rows)?);
                 }
             }
         }
@@ -481,8 +498,8 @@ fn checkpoint(state: &Snapshot, shard: u8) -> Vec<WriteRow<'_>> {
         .collect()
 }
 
-fn partition(path: &Path, shard: u8, generation: uuid::Uuid) -> PathBuf {
-    directory(path).join(format!("{shard:02x}-{}.jsonl", generation.simple()))
+fn partition(dir: &Path, shard: u8, generation: uuid::Uuid) -> PathBuf {
+    dir.join(format!("{shard:02x}-{}.jsonl", generation.simple()))
 }
 
 fn existing(path: &Path, write: bool) -> io::Result<File> {
@@ -520,7 +537,7 @@ fn existing(path: &Path, write: bool) -> io::Result<File> {
 }
 
 fn write(
-    path: &Path,
+    dir: &Path,
     shard: u8,
     previous: Option<Tail>,
     sequence: u64,
@@ -532,7 +549,7 @@ fn write(
         records: 0,
         checkpoint_bytes: 0,
     });
-    let target = partition(path, shard, tail.generation);
+    let target = partition(dir, shard, tail.generation);
     let staged = target.with_extension("jsonl.staged");
     let mut file = if previous.is_some() {
         let mut file = existing(&target, true).map_err(|error| error.to_string())?;
@@ -548,9 +565,8 @@ fn write(
             .map_err(|error| error.to_string())?;
         file
     } else {
-        let dir = directory(path);
-        fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-        if !fs::symlink_metadata(&dir)
+        fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+        if !fs::symlink_metadata(dir)
             .map_err(|error| error.to_string())?
             .is_dir()
         {
@@ -587,8 +603,7 @@ fn write(
         )
         .map_err(|error| error.to_string())?;
         crate::domain::file_sync::fsync_parent_dir(&target).map_err(|error| error.to_string())?;
-        crate::domain::file_sync::fsync_parent_dir(&directory(path))
-            .map_err(|error| error.to_string())?;
+        crate::domain::file_sync::fsync_parent_dir(dir).map_err(|error| error.to_string())?;
         tail.checkpoint_bytes = tail.bytes;
     }
     Ok(tail)
