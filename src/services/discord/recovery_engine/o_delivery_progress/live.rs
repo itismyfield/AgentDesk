@@ -1,4 +1,4 @@
-use crate::services::claude::herdr_turn::{EndedTurn, ended_turn};
+use crate::services::claude::herdr_turn::{EndedTurn, TurnRead, ended_turn_read};
 use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder;
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -109,27 +109,37 @@ pub(in crate::services::discord::recovery_engine) fn read(
     let (shadow, native) = match provider {
         ProviderKind::Claude => (
             ShadowProvider::Claude,
-            ended_turn(&mut file, start.submitted_at?, stamp.len).ok()?,
+            match ended_turn_read(&mut file, start.submitted_at?, stamp.len).ok()? {
+                TurnRead::Terminal(_) => Err(Proof::Terminal),
+                TurnRead::Mixed { after_prompt } if after_prompt || logical.is_none() => {
+                    Err(Proof::Mixed)
+                }
+                TurnRead::Mixed { .. } => Ok(Some(start.offset)),
+                TurnRead::NoTerminal => Ok(None),
+            },
         ),
         ProviderKind::Codex => (
             ShadowProvider::Codex,
-            RolloutRecordDecoder::replay_ended_herdr_turn(
+            match RolloutRecordDecoder::replay_ended_herdr_turn(
                 &mut file,
                 start.offset,
                 stamp.len,
                 actor,
-            )?,
+            )? {
+                EndedTurn::Terminal => Err(Proof::Terminal),
+                EndedTurn::Mixed => Err(Proof::Mixed),
+                EndedTurn::NoTerminal => Ok(None),
+            },
         ),
         _ => return None,
     };
     if Fingerprint::of(&file.metadata().ok()?).ok()? != stamp {
         return None;
     }
-    match native {
-        EndedTurn::Terminal => return Some(Proof::Terminal),
-        EndedTurn::Mixed => return Some(Proof::Mixed),
-        EndedTurn::NoTerminal => {}
-    }
+    let assistant_only_from = match native {
+        Ok(offset) => offset,
+        Err(proof) => return Some(proof),
+    };
     let mut delivery = Box::new(Delivery {
         stamp,
         binding: None,
@@ -163,13 +173,19 @@ pub(in crate::services::discord::recovery_engine) fn read(
             {
                 return None;
             }
+            if assistant_only_from.is_some() && end.end_id != end_id {
+                return Some(Proof::Mixed);
+            }
             end.end_id == end_id
         } else {
             let mut facts = InputFacts::open(binding).ok()?;
             facts.set_restart_ends(ends.clone());
             delivery.candidate = facts
-                .prepare_physical_end(end_id, event, &delivery.stamp)
+                .prepare_physical_end(end_id, event, &delivery.stamp, assistant_only_from)
                 .ok()?;
+            if assistant_only_from.is_some() && delivery.candidate.is_none() {
+                return Some(Proof::Mixed);
+            }
             if let Some(candidate) = &delivery.candidate {
                 if candidate.end().open_after <= start.offset {
                     return None;

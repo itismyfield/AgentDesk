@@ -109,6 +109,7 @@ pub struct InputFacts {
     /// Queued inputs received and not yet run to a close.
     queued: queued::QueuedInputs,
     open_after: Option<u64>,
+    assistant_only_from: Option<u64>,
     restart_ends: Vec<VerifiedEnd>,
     prefix: Option<Sha256>,
     prefix_through: u64,
@@ -181,6 +182,7 @@ impl InputFacts {
             local: false,
             queued: queued::QueuedInputs::default(),
             open_after: None,
+            assistant_only_from: None,
             restart_ends: Vec::new(),
             prefix: (offset == 0).then(Sha256::new),
             prefix_through: offset,
@@ -445,7 +447,7 @@ impl InputFacts {
         event: &super::binding::BindingEvent,
     ) -> Result<bool, String> {
         let snapshot = Fingerprint::path(&self.binding.source).map_err(|(_, e)| e)?;
-        let Some(prepared) = self.prepare_physical_end(end_id, event, &snapshot)? else {
+        let Some(prepared) = self.prepare_physical_end(end_id, event, &snapshot, None)? else {
             return Ok(false);
         };
         let was_open = prepared.was_open;
@@ -457,7 +459,9 @@ impl InputFacts {
         end_id: String,
         event: &super::binding::BindingEvent,
         snapshot: &Fingerprint,
+        assistant_only_from: Option<u64>,
     ) -> Result<Option<PreparedPhysicalEnd>, String> {
+        self.assistant_only_from = assistant_only_from;
         while self.observation_progress().0 < snapshot.len {
             let before = self.observation_progress().0;
             self.poll((8 * 1024 * 1024).min(snapshot.len - before))?;
@@ -470,6 +474,9 @@ impl InputFacts {
             let record = self.capture.take_tail(snapshot)?;
             self.fold(vec![record], Some(snapshot))?;
             opener = self.open_window().or(opener);
+        }
+        if assistant_only_from.is_some() && self.assistant_only_from.is_none() {
+            return Ok(None);
         }
         let Capture::Full(capture) = &self.capture else {
             return Err("physical end requires full capture".into());
@@ -589,6 +596,12 @@ impl InputFacts {
     ) -> Result<(), String> {
         for record in records {
             self.apply_restart_ends(record.start, snapshot);
+            if self.assistant_only_from.is_some_and(|start| {
+                (record.start < start && start < record.end)
+                    || (record.start == start && self.state != TurnState::Idle)
+            }) {
+                self.assistant_only_from = None;
+            }
             record.hash_into(&mut self.prefix, &mut self.prefix_through);
             if record.line.iter().all(u8::is_ascii_whitespace) {
                 continue;
@@ -607,6 +620,18 @@ impl InputFacts {
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
             for fact in scoped_facts(&self.binding, &self.state, &value) {
+                if self
+                    .assistant_only_from
+                    .is_some_and(|start| start <= record.start)
+                    && matches!(
+                        fact,
+                        RecordFact::Prompt(true, _)
+                            | RecordFact::TurnStart(_)
+                            | RecordFact::Idle(_)
+                    )
+                {
+                    self.assistant_only_from = None;
+                }
                 self.saw_turn_evidence |= !matches!(fact, RecordFact::Prompt(false, _));
                 // A foreign closer cannot release this channel's running parent turn.
                 if let (RecordFact::Idle(Some(close)), Some(open)) =
