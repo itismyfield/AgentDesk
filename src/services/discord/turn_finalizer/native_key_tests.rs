@@ -84,7 +84,16 @@ async fn key_and_bind(order: Order) {
     pin_source(&shared, &f.namespace, &f.ticket).await.unwrap();
     let port = f.port();
     let (live, _) = port.custody().await.unwrap();
+    let (repeated, _) = adk_test_support::test_support::wait::await_within(
+        port.custody(),
+        adk_test_support::test_support::wait::WAIT_CAP,
+    )
+    .await
+    .unwrap();
     assert_eq!(live.len(), 1, "O takes custody before the witness starts");
+    assert_eq!(repeated.len(), 1);
+    assert!(Arc::ptr_eq(&live[0], &repeated[0]));
+    drop((live, repeated));
     let (tx, sent) = tokio::sync::oneshot::channel();
     let (proceed, finish) = std::sync::mpsc::channel();
     let rig = HerdrRig::start();
