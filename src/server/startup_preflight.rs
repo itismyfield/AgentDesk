@@ -1,9 +1,6 @@
 //! Startup checks that must run after runtime dependencies are published and
 //! before cluster bootstrap begins.
 
-/// Runs the non-blocking Codex hook trust-hash check during server startup, then starts
-/// managed Herdr config upkeep.
-///
 /// This stage preserves the former `server::run` behavior: the check probes the
 /// same resolved Codex executable that session launches use, and any failed
 /// check only emits operator diagnostics rather than blocking boot.
@@ -12,10 +9,6 @@ pub(crate) fn run() {
         crate::services::codex::resolve_codex_path,
         crate::services::claude_tui::hook_bundle::probe_codex_cli_version,
         crate::services::claude_tui::hook_bundle::run_codex_hook_startup_self_check,
-    );
-    #[cfg(unix)]
-    crate::services::session_host::managed_config::maintenance::spawn(
-        crate::services::discord::health::observe_operator_notice,
     );
 }
 

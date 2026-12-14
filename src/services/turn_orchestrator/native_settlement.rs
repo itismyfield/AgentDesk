@@ -815,6 +815,14 @@ impl ChannelSettlement {
     ) -> Result<bool, Refusal> {
         let attempt = next.attempts.get(id).ok_or(Refusal::UnknownAttempt)?;
         let current = attempt.phase.clone();
+        if origin == Origin::Live
+            && matches!(command, Command::MarkNotSent | Command::MarkAbandoned)
+            && next.clear.as_ref().is_some_and(|clear| {
+                !clear.confirmed() && clear.fence().targets.reservations.contains(id)
+            })
+        {
+            return Err(Refusal::ControlMismatch);
+        }
         if origin != Origin::Effect
             && next
                 .effects

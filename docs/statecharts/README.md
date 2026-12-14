@@ -104,6 +104,8 @@ python3 scripts/ci/statechart_index.py --output docs/statecharts/index.generated
 Open the generated index alongside this README for working relative links. The PR and main
 contracts jobs publish the full tables and an index change summary as an artifact named `statechart-index-*`.
 
+The [campaign ledger deploy-check row](index.d/campaign-ledger-deploy-check.md) covers verified deployment receipts, restart, expiry, and dependent handoff.
+
 The [clear-authorities integration row](index.d/650-input-single-path-clear-authorities.md) records the
 historical **41ace S2-before** public-Ready/invalid-certificate scenario and DualCoupled
 counterexample. Latest B1 public readiness requires a current certificate,

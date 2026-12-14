@@ -1,3 +1,4 @@
+#[cfg(all(test, unix))]
 use super::test_support::forget_session;
 pub use super::test_support::{after_first_look, daemon_restart};
 use super::*;
@@ -118,7 +119,7 @@ impl Rig {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 #[path = "clear_tests.rs"]
 pub(crate) mod clear_tests;
 #[cfg(test)]

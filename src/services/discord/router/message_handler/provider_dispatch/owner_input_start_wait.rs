@@ -413,16 +413,154 @@ pub(super) async fn reject(
 }
 
 #[cfg(test)]
-impl super::OwnerTurn {
-    pub(in crate::services::discord) async fn start_wait_screen_for_test(
-        shared: &Shared,
-        channel: ChannelId,
-        context: &Value,
-    ) -> Option<Screen> {
-        observe(shared, channel, context).await.native()
+pub(super) mod tests {
+    use super::*;
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::{self as rows, HostedState};
+    use crate::services::discord::recovery_engine::host_reconcile::{
+        HostReconcile, reconcile_hosted,
+    };
+    use crate::services::session_host::herdr_socket_rig_tests as herdr;
+    use crate::services::session_host::model::{HostPresence, HostSessionRef};
+    use crate::services::session_host::test_support::InjectedPresenceGuard;
+    use crate::services::session_host::{self, HerdrExecutionMatch};
+
+    pub(crate) struct Orphan {
+        channel: u64,
+        nonce: String,
+        owner: String,
+        token: String,
+        rig: herdr::HerdrRig,
+        pool: sqlx::PgPool,
+    }
+
+    impl Orphan {
+        pub(crate) async fn install_bound(
+            shared: &Shared,
+            channel: ChannelId,
+            rig: herdr::HerdrRig,
+        ) -> (Self, InjectedPresenceGuard) {
+            let channel = channel.get();
+            let orphan = Self {
+                channel,
+                nonce: format!("{channel:032x}"),
+                owner: ProviderKind::Claude.build_tmux_session_name(&format!("orphan-{channel}")),
+                token: shared.token_hash.clone(),
+                rig,
+                pool: shared.pg_pool.as_ref().unwrap().clone(),
+            };
+            orphan.seed().await;
+            orphan.mark("spawn_nonce", &orphan.nonce);
+            let guard = InjectedPresenceGuard::set(
+                HostSessionRef::tmux(&orphan.owner),
+                HostPresence::Missing,
+            );
+            (orphan, guard)
+        }
+
+        pub(crate) fn lose_pane(&self) {
+            self.rig.show_panes(&[]);
+        }
+
+        pub(crate) fn exit_provider(&self) {
+            self.rig.exists(herdr::PROVIDER, false);
+        }
+
+        async fn bound_row(&self) -> rows::HostedObservation {
+            let rows::HostedLookup::Found(row) = self.lookup().await else {
+                panic!("lost earlier row")
+            };
+            assert!(matches!(row.record, rows::HostedRecord::Known(ref record)
+                if record.state == HostedState::Bound && record.execution_nonce == self.nonce));
+            row
+        }
+
+        pub(crate) async fn assert_bound(&self) {
+            self.bound_row().await;
+        }
+
+        pub(crate) async fn bound_source_target(&self) -> serde_json::Value {
+            let rows::HostedRecord::Known(record) = self.bound_row().await.record else {
+                unreachable!()
+            };
+            serde_json::json!({"host":"herdr","owner":record.owner.logical_key,
+                "root":record.owner.runtime_root,"execution_nonce":record.execution_nonce})
+        }
+
+        pub(crate) async fn execution_ended(&self) -> bool {
+            crate::services::herdr_launch::retire::prove(&self.bound_row().await)
+                .await
+                .expect("exact earlier Herdr endpoint")
+                .ended
+        }
+
+        fn mark(&self, kind: &str, value: &str) {
+            let path = session_host::session_temp_path(&self.owner, kind);
+            std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(path, value).unwrap();
+        }
+
+        fn hosted(&self) -> serde_json::Value {
+            let mut owner = rows::test_support::owner(&self.channel.to_string());
+            owner.discord_token_hash.clone_from(&self.token);
+            owner.logical_key.clone_from(&self.owner);
+            owner.owner_node = herdr::NODE.into();
+            owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+            let mut record = rows::test_support::record(&owner, &self.nonce, HostedState::Bound);
+            record.expected = Some(self.rig.expected(&self.nonce));
+            record.location = Some(rows::HostedLocation {
+                host: "herdr".into(),
+                execution_node: herdr::NODE.into(),
+                endpoint_config_key: herdr::KEY.into(),
+                socket_addr: self.rig.socket().display().to_string(),
+                named_session: herdr::SESSION.into(),
+                pane_id: herdr::PANE.into(),
+            });
+            rows::test_support::wire(&record)
+        }
+
+        async fn seed(&self) {
+            let hosted = self.hosted();
+            sqlx::query(
+                "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash,
+                     channel_id, hosted_execution, returned_hosted_execution, status)
+                 VALUES ($1, 'claude', 'discord_channel', $2, $3, $4, $5, 'disconnected')
+                 ON CONFLICT (session_key) DO UPDATE SET hosted_execution = EXCLUDED.hosted_execution,
+                     returned_hosted_execution = EXCLUDED.returned_hosted_execution",
+            )
+            .bind(format!("claude/{}/test-node:{}", self.token, self.owner))
+            .bind(&self.token)
+            .bind(self.channel.to_string())
+            .bind(&hosted)
+            .bind(None::<serde_json::Value>)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+            let context = self.rig.context(&self.nonce);
+            self.rig.run_provider(&context, false);
+            self.rig.exists(herdr::PROVIDER, true);
+            self.rig.foreground(&[herdr::PROVIDER]);
+            self.rig.show_panes(&[herdr::PANE]);
+            self.mark("host_kind", "herdr");
+            let record = serde_json::from_value(hosted).unwrap();
+            let reader = session_host::SocketHerdrReader::of(&record).unwrap();
+            assert_eq!(
+                reconcile_hosted(&self.lookup().await, &reader),
+                HostReconcile::Herdr(HerdrExecutionMatch::Match)
+            );
+        }
+
+        async fn lookup(&self) -> rows::HostedLookup {
+            let identity = CanonicalSessionIdentity {
+                kind: SessionIdentityKind::DiscordChannel,
+                discord_token_hash: &self.token,
+                channel_id: &self.channel.to_string(),
+            };
+            let provider = "claude";
+            let key = rows::HostedLookupKey::Canonical { provider, identity };
+            rows::load_hosted_execution_pg(&self.pool, key).await
+        }
     }
 }
-
-#[cfg(test)]
-#[path = "owner_input_start_wait_tests.rs"]
-pub(super) mod tests;

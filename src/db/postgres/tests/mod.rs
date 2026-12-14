@@ -273,13 +273,14 @@ impl TestDatabase {
                 "db::postgres Config fixtures require POSTGRES_TEST_DATABASE_URL_BASE before CREATE"
             )
         });
-        let parsed_base = crate::db::fixture_target::parse_fixture_url(
-            &base,
-            "db::postgres configured fixture base",
-        )
-        .unwrap_or_else(|error| {
-            panic!("db::postgres fixture base is invalid before CREATE: {error}")
-        });
+        let (parsed_base, base_password, base_url) =
+            crate::db::fixture_target::parse_fixture_url_parts(
+                &base,
+                "db::postgres configured fixture base",
+            )
+            .unwrap_or_else(|error| {
+                panic!("db::postgres fixture base is invalid before CREATE: {error}")
+            });
         crate::db::fixture_target::config_base_is_representable(&parsed_base).unwrap_or_else(
             |error| {
                 panic!(
@@ -293,7 +294,7 @@ impl TestDatabase {
             .unwrap_or_else(|| "postgres".to_string());
         let database_name = format!("agentdesk_pg_{}", uuid::Uuid::new_v4().simple());
         let database_url_for = |database: &str| {
-            let mut url = parsed_base.url.clone();
+            let mut url = base_url.clone();
             url.set_path(&format!("/{database}"));
             url.to_string()
         };
@@ -308,7 +309,7 @@ impl TestDatabase {
             database_name,
             database_url,
             base_options: parsed_base.options,
-            base_password: parsed_base.password,
+            base_password,
             cleanup_armed: true,
         }
     }
@@ -872,9 +873,9 @@ async fn postgres_migrations_and_startup_reseed_prepare_empty_database() {
         serde_json::from_str(&runtime_config_raw).expect("parse runtime-config json");
     assert_eq!(
         runtime_config
-            .get("maxRetries")
+            .get("rateLimitWarningPct")
             .and_then(|value| value.as_u64()),
-        Some(3)
+        Some(80)
     );
 
     let repo_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM github_repos WHERE id = $1")
@@ -973,7 +974,7 @@ async fn postgres_worker_reseed_preserves_all_leader_configuration_and_overrides
         .expect("pool");
     startup_reseed(&pool, &leader).await.expect("seed leader");
     for (key, value) in [
-        ("runtime-config", r#"{"maxRetries":8}"#),
+        ("runtime-config", r#"{"rateLimitWarningPct":88}"#),
         (RETIRED_ESCALATION_KEY, r#"{"mode":"pm"}"#),
         ("workspace_root", "/leader/workspaces"),
     ] {
@@ -984,10 +985,9 @@ async fn postgres_worker_reseed_preserves_all_leader_configuration_and_overrides
     let before = shared_configuration_snapshot(&pool).await;
     let mut worker = leader.clone();
     worker.server.port = 12345;
-    worker.policies.dir = std::path::PathBuf::from("missing-worker-local-policy-directory");
     worker.github.repos = vec!["worker/local-only".to_string()];
     worker.agents.clear();
-    worker.runtime.max_retries = Some(7);
+    worker.runtime.rate_limit_warning_pct = Some(87);
     worker.runtime.reset_overrides_on_restart = true;
     for role in ["runner", "worker", "auto"] {
         worker.cluster.role = role.parse().unwrap();
@@ -1012,14 +1012,14 @@ async fn postgres_worker_reseed_preserves_all_leader_configuration_and_overrides
 
     // The same reset flag remains effective for the configured owner.
     leader.runtime.reset_overrides_on_restart = true;
-    leader.runtime.max_retries = Some(5);
+    leader.runtime.rate_limit_warning_pct = Some(85);
     startup_reseed(&pool, &leader).await.expect("leader reset");
     let raw: String = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = 'runtime-config'")
         .fetch_one(&pool)
         .await
         .expect("runtime config");
     let runtime: serde_json::Value = serde_json::from_str(&raw).expect("runtime JSON");
-    assert_eq!(runtime["maxRetries"], 5);
+    assert_eq!(runtime["rateLimitWarningPct"], 85);
     close_test_pool(pool, "shared config ownership")
         .await
         .expect("close");

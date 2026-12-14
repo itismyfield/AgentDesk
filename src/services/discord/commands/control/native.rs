@@ -43,8 +43,11 @@ pub(super) async fn clear_process_reset_pending(
 
 #[cfg(unix)]
 mod settlement {
+    use super::super::clear_audit::ClearAudit;
     use super::*;
-    use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+    };
     use crate::services::discord::{
         herdr_terminate::{OperatorTerminate, TerminationResult, terminate_explicit_herdr},
         turn_finalizer::{
@@ -55,7 +58,7 @@ mod settlement {
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::native_settlement::{
         AttemptPhase, ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult,
-        ClearHostTarget, ClearTargets, Control, SelectorExpectation,
+        ClearHostTarget, ClearTargets, Control, SelectorExpectation, SelectorResult,
     };
     use serenity::{ChannelId, MessageId};
 
@@ -64,6 +67,26 @@ mod settlement {
         provider: &ProviderKind,
         channel: ChannelId,
         existing_only: bool,
+    ) -> Option<super::super::ClearReport> {
+        route_clear(shared, provider, channel, existing_only, (None, None)).await
+    }
+
+    pub(in crate::services::discord::commands::control) async fn clear_command(
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        explicit_key: Option<&str>,
+        audit: Option<&mut ClearAudit<'_>>,
+    ) -> Option<super::super::ClearReport> {
+        route_clear(shared, provider, channel, false, (explicit_key, audit)).await
+    }
+
+    async fn route_clear(
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        existing_only: bool,
+        command: (Option<&str>, Option<&mut ClearAudit<'_>>),
     ) -> Option<super::super::ClearReport> {
         if *provider != ProviderKind::Claude {
             return None;
@@ -97,7 +120,7 @@ mod settlement {
             return None;
         }
         Some(
-            match settle(shared, provider, channel, &owner, existing_only).await {
+            match settle(shared, provider, channel, &owner, existing_only, command).await {
                 Ok(report) => report,
                 Err(detail) => unconfirmed(&detail),
             },
@@ -111,27 +134,43 @@ mod settlement {
         request: uuid::Uuid,
         result: ClearHostResult,
     ) -> Result<(), String> {
-        let discarded = {
-            let state = owner.lock().await;
+        let (discarded, superseded) = {
+            let mut state = owner.lock().await;
             let clear = state
                 .settlement()
                 .clear_fence()
                 .filter(|clear| clear.fence().request == request)
                 .ok_or("native clear fence changed")?;
-            if clear.host_result() == Some(&result) {
-                return Ok(());
-            }
-            if clear.selector_result().is_none() || clear.host_result().is_some() {
+            if clear.selector_result().is_none()
+                || clear.host_result().is_some_and(|host| host != &result)
+            {
                 return Err("native clear selector or host changed".into());
             }
-            clear
+            if clear.memory_applied() {
+                return Ok(());
+            }
+            let discarded = clear
                 .discarded()
                 .ok_or("native clear removal unconfirmed")?
-                .clone()
+                .clone();
+            let superseded = clear.selector_result() == Some(SelectorResult::Superseded);
+            if clear.host_result().is_none() {
+                let permit = state
+                    .settlement()
+                    .clear_permit()
+                    .ok_or("native clear permit changed")?;
+                state
+                    .commit_clear(ClearEvent::Ack(permit, ClearAck::Host(result)))
+                    .await
+                    .map_err(|error| format!("{error:?}"))?;
+            }
+            (discarded, superseded)
         };
 
-        super::clear_session_memory(shared, channel).await;
-        super::clear_process_reset_pending(shared, channel).await;
+        if !superseded {
+            super::clear_session_memory(shared, channel).await;
+            super::clear_process_reset_pending(shared, channel).await;
+        }
         crate::services::discord::catch_up::retry_state::discard_cleared_backlog(
             shared,
             &ProviderKind::Claude,
@@ -154,7 +193,7 @@ mod settlement {
             })
             .ok_or("native clear permit changed")?;
         state
-            .commit_clear(ClearEvent::Ack(permit, ClearAck::Host(result)))
+            .commit_clear(ClearEvent::Ack(permit, ClearAck::MemoryApplied))
             .await
             .map(|_| ())
             .map_err(|error| format!("{error:?}"))
@@ -167,12 +206,44 @@ mod settlement {
         report
     }
 
+    fn exact_audit_target(
+        fence: &ClearFence,
+        explicit_row: Option<i64>,
+    ) -> Result<Option<(i64, Option<&str>)>, String> {
+        let row = match &fence.selector {
+            SelectorExpectation::Captured(value) => Some(
+                value["session_row_id"]
+                    .as_i64()
+                    .filter(|row| *row > 0)
+                    .ok_or("native clear selector row unavailable")?,
+            ),
+            SelectorExpectation::VerifiedAbsent => None,
+        };
+        if explicit_row.is_some_and(|expected| Some(expected) != row)
+            || fence
+                .host
+                .as_ref()
+                .is_some_and(|host| Some(host.row) != row)
+        {
+            return Err("native clear target differs from the authorized session".into());
+        }
+        Ok(row.map(|row| (row, fence.host.as_ref().map(|host| host.locator.as_str()))))
+    }
+
+    async fn checkpoint(audit: &mut ClearAudit<'_>, target: Option<(i64, Option<&str>)>) {
+        match target {
+            Some((row, locator)) => audit.checkpoint_hosted(row, locator).await,
+            None => audit.checkpoint(None).await,
+        }
+    }
+
     async fn settle(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
         owner: &ChannelOwner,
         existing_only: bool,
+        (explicit_key, mut audit): (Option<&str>, Option<&mut ClearAudit<'_>>),
     ) -> Result<super::super::ClearReport, String> {
         let boot = crate::services::herdr_launch::clear_epoch::begin_clear(
             provider.as_str(),
@@ -191,6 +262,15 @@ mod settlement {
             .pg_pool
             .as_ref()
             .ok_or("native clear PG unavailable")?;
+        let explicit_row =
+            if let Some(key) = explicit_key.map(str::trim).filter(|key| !key.is_empty()) {
+                match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
+                    HostedLookup::Found(row) => Some(row.session_id()),
+                    _ => return Err("native clear explicit session key unconfirmed".into()),
+                }
+            } else {
+                None
+            };
         let mailbox = shared.mailbox(channel);
         let persistence = crate::services::discord::queue_dispatch::persistence_context(
             shared, provider, channel,
@@ -343,6 +423,10 @@ mod settlement {
                 queue: Some(queue),
                 host,
             };
+            let target = exact_audit_target(&fence, explicit_row)?;
+            if let Some(audit) = audit.take() {
+                checkpoint(audit, target).await;
+            }
             state
                 .commit_clear(ClearEvent::Fence(Box::new(fence)))
                 .await
@@ -353,7 +437,11 @@ mod settlement {
             .clear_fence()
             .ok_or("native clear fence unavailable")?;
         let fence = progress.fence().clone();
+        let target = exact_audit_target(&fence, explicit_row)?;
         drop(state);
+        if let Some(audit) = audit {
+            checkpoint(audit, target).await;
+        }
         if let Some(episode) = &fence.episode {
             let pending = owner
                 .lock()
@@ -438,29 +526,35 @@ mod settlement {
                 .await
                 .map_err(|e| format!("{e:?}"))?;
         }
-        if !super::super::clear_report::acknowledge_native_selector(pool, &mut state).await? {
+        if !super::super::clear_report::acknowledge_native_selector(
+            pool,
+            &mut state,
+            &shared.token_hash,
+            channel.get(),
+        )
+        .await?
+        {
             return Err("native clear selector not confirmed".into());
         }
-        let finished_host = state
+        let current = state
             .settlement()
             .clear_fence()
-            .and_then(|clear| clear.host_result())
-            .is_some();
+            .ok_or("native clear fence unavailable")?;
+        let finished_host = current.host_result().cloned().or_else(|| {
+            if fence.host.is_none() {
+                Some(ClearHostResult::VerifiedAbsent)
+            } else if current.selector_result() == Some(SelectorResult::Superseded) {
+                Some(ClearHostResult::Superseded)
+            } else {
+                None
+            }
+        });
         drop(state);
-        if !finished_host && fence.host.is_none() {
-            commit_verified_clear_host(
-                shared,
-                channel,
-                owner,
-                fence.request,
-                ClearHostResult::VerifiedAbsent,
-            )
-            .await?;
-        }
-        drop(transition);
-        if let Some(host) = fence.host
-            && !finished_host
-        {
+        if let Some(result) = finished_host {
+            commit_verified_clear_host(shared, channel, owner, fence.request, result).await?;
+            drop(transition);
+        } else if let Some(host) = fence.host {
+            drop(transition);
             let request = OperatorTerminate {
                 session_key: host.locator,
                 execution_nonce: host.execution.execution_nonce,
@@ -483,12 +577,7 @@ mod settlement {
             .clear_fence()
             .filter(|clear| clear.fence().request == fence.request)
             .ok_or("native clear fence changed")?;
-        let mut report = super::super::ClearReport::from_native(progress);
-        if progress.confirmed() {
-            report.conversation_reset = true;
-            report.turn_removed = fence.episode.is_some();
-        }
-        Ok(report)
+        Ok(super::super::ClearReport::from_native(progress))
     }
 }
 
@@ -496,3 +585,6 @@ mod settlement {
 pub(in crate::services::discord) use settlement::{
     clear as native_clear, commit_verified_clear_host,
 };
+
+#[cfg(unix)]
+pub(super) use settlement::clear_command as native_clear_command;

@@ -11,7 +11,7 @@ import {
 import { serverCampaignFixtures as fixtures } from "../../api/serverCampaignsFixtures";
 import CampaignsPanel from "./CampaignsPanel";
 
-vi.mock("../../api/campaigns", () => ({ getCampaigns: vi.fn(), updateCampaignNode: vi.fn(), setCampaignAutoQueue: vi.fn() }));
+vi.mock("../../api/campaigns", () => ({ getCampaigns: vi.fn(), updateCampaignNode: vi.fn() }));
 vi.mock("../../api/serverCampaigns", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/serverCampaigns")>()),
   getServerCampaignSummaries: vi.fn(), getServerCampaign: vi.fn(), getServerCampaignEvents: vi.fn(),
@@ -53,7 +53,7 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [legacy], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [legacy], live: {} });
   serve(fixtures.prepared);
   vi.mocked(getServerCampaignEvents).mockResolvedValue([]);
 });
@@ -101,9 +101,7 @@ function controlText() {
 it("keeps legacy campaigns on their existing controls and gives server campaigns only server commands", async () => {
   await render();
   expect(detailText()).toContain("Ledger");
-  expect(container.querySelector(".campaign-auto-queue")).not.toBeNull();
   await openServer();
-  expect(container.querySelector(".campaign-auto-queue")).toBeNull();
   expect(detailText()).not.toContain("Ledger");
   expect(buttonByText("Start")?.disabled).toBe(true);
   expect(controlText()).toContain("Execution is not available yet");
@@ -231,7 +229,7 @@ it("marks a campaign past the first list page stale when only its own read fails
 });
 
 it("never calls the screen empty while the server list is pending or failed", async () => {
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [], live: {} });
   let answer: (error: unknown) => void = () => {};
   list.mockImplementationOnce(() => new Promise((_resolve, reject) => { answer = reject; }));
   await render();
@@ -435,9 +433,9 @@ it("puts the selection back into the URL after a navigation drops the query, but
   window.history.pushState(null, "", "/campaigns");
   await click(buttonByText("Refresh"));
   expect(window.location.search).toBe("?mode=server&campaign=release");
-  window.history.pushState(null, "", "/kanban");
+  window.history.pushState(null, "", "/agents");
   await click(buttonByText("Refresh"));
-  expect(`${window.location.pathname}${window.location.search}`).toBe("/kanban");
+  expect(`${window.location.pathname}${window.location.search}`).toBe("/agents");
 });
 
 it("keeps the URL in step on the same page spelled with a trailing slash", async () => {

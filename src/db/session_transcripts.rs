@@ -9,6 +9,7 @@ mod event;
 pub use event::{NO_REPLY_RESULT_STATUS, SessionTranscriptEvent, SessionTranscriptEventKind};
 
 mod channel_clear_boundary;
+pub(crate) use channel_clear_boundary::record_native_context_boundary_tx;
 pub use channel_clear_boundary::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
     fetch_recent_channel_prompt_context, record_recent_context_boundary,
@@ -273,16 +274,7 @@ pub async fn capture_native_transcript_revision(
 
 enum TranscriptWriter<'a> {
     Ordinary(Option<ChannelClearFence>),
-    NativeCompletion(Option<&'a NativeTranscriptRevision>),
-}
-
-pub async fn persist_native_completion_db(
-    pg_pool: Option<&PgPool>,
-    entry: PersistSessionTranscript<'_>,
-    channel_context: bool,
-) -> Result<bool> {
-    let writer = TranscriptWriter::NativeCompletion(None);
-    persist_transcript(pg_pool, entry, channel_context, writer).await
+    NativeCompletion(&'a NativeTranscriptRevision),
 }
 
 pub async fn persist_native_completion_cas_db(
@@ -291,7 +283,7 @@ pub async fn persist_native_completion_cas_db(
     channel_context: bool,
     expected: &NativeTranscriptRevision,
 ) -> Result<NativeTranscriptWrite> {
-    let writer = TranscriptWriter::NativeCompletion(Some(expected));
+    let writer = TranscriptWriter::NativeCompletion(expected);
     let committed = persist_transcript(pg_pool, entry, channel_context, writer).await?;
     Ok(if committed {
         NativeTranscriptWrite::Committed
@@ -323,7 +315,7 @@ async fn persist_transcript(
     };
 
     let expected = match &writer {
-        TranscriptWriter::NativeCompletion(expected) => *expected,
+        TranscriptWriter::NativeCompletion(expected) => Some(*expected),
         TranscriptWriter::Ordinary(_) => None,
     };
     let prepared = prepare_persist_entry_pg(pool, &entry).await?;

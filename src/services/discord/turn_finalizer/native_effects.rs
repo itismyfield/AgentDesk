@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use super::terminal_handler::native_supply::native_completion::{CompletionPayload, capture_stamp};
+use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData};
 use crate::db::turns::TerminalOutcome;
 use crate::services::discord::{
@@ -167,9 +168,10 @@ impl ChannelOwners {
             let root = root.clone();
             let key = key.clone();
             let lock_key = lock_key.clone();
+            let session = binding.session.clone();
             tokio::task::spawn_blocking(move || {
                 crate::services::session_host::with_session_temp_source_authority(&lock_key, || {
-                    root.source_route(&key, device)
+                    root.source_route(&key, device, &session)
                 })
                 .map_err(|error| format!("{error:?}"))
             })
@@ -190,12 +192,13 @@ impl ChannelOwners {
                 &lock_key,
                 move || {
                     let newest = root
-                        .source_route(&key, binding.file[0])
+                        .source_route(&key, binding.file[0], &binding.session)
                         .map_err(|error| format!("{error:?}"))?;
                     if prior != newest {
                         return Err("native source ownership changed".into());
                     }
                     runtime.block_on(async move {
+                        let first = newest.is_none();
                         if let Some((old_key, old)) = newest {
                             if old.binding.channel == channel {
                                 if old_key != key || old.release.is_some() {
@@ -210,7 +213,7 @@ impl ChannelOwners {
                                     old.seal.ok_or("native source predecessor is still open")?;
                                 let release = SourceRelease {
                                     serial: old.serial,
-                                    from: old.binding,
+                                    from: old.binding.clone(),
                                     to: binding.clone(),
                                     to_attempt: attempt.clone(),
                                     through: sealed.through,
@@ -234,6 +237,13 @@ impl ChannelOwners {
                                     .await
                                     .check_source_release(&old_key, &release)
                                     .map_err(|error| format!("{error:?}"))?;
+                                root.pin_source_address(
+                                    &key,
+                                    binding.file[0],
+                                    &old.binding,
+                                    old.serial,
+                                )
+                                .map_err(|error| format!("{error:?}"))?;
                                 owner
                                     .lock()
                                     .await
@@ -265,6 +275,10 @@ impl ChannelOwners {
                                     .await
                                     .map_err(|error| format!("{error:?}"));
                             }
+                        }
+                        if first {
+                            root.pin_source_address(&key, binding.file[0], &binding, 1)
+                                .map_err(|error| format!("{error:?}"))?;
                         }
                         owner
                             .lock()
@@ -395,6 +409,8 @@ struct CapturedProof {
     transcript: Option<CompletionPayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transcript_version: Option<crate::db::session_transcripts::NativeTranscriptRevision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    classifier_view: Option<serde_json::Value>,
 }
 
 pub fn capture_evidence(
@@ -511,6 +527,7 @@ pub fn capture_evidence(
         evidence: evidence.clone(),
         transcript,
         transcript_version,
+        classifier_view: None,
     };
     let confirmed_at = row
         .and_then(|row| row.terminal_receipt.map(|stamp| stamp.confirmed_at))
@@ -546,6 +563,45 @@ pub fn capture_evidence(
             proof: Some(serde_json::to_value(proof).map_err(|error| error.to_string())?),
         },
     ))
+}
+
+pub(super) async fn pin_classifier_view(
+    shared: &SharedData,
+    capture: &mut EffectCapture,
+) -> Result<(), String> {
+    if !matches!(capture.reason, EffectReason::ClassifierRefused { .. }) {
+        return Ok(());
+    }
+    let proof = capture
+        .proof
+        .as_mut()
+        .ok_or("native classifier source proof missing")?;
+    let ticket: crate::services::tui_input::human_frame::history::v2::native::Ticket =
+        serde_json::from_value(proof["evidence"]["ticket"].clone())
+            .map_err(|error| error.to_string())?;
+    let input = ticket.key["identity"]["primary"]
+        .as_u64()
+        .filter(|input| *input != 0)
+        .ok_or("native classifier original missing")?;
+    let queued = ticket.key["identity"]["queued_generation"]
+        .as_u64()
+        .ok_or("native classifier queue generation missing")?;
+    let pending = ticket
+        .owning_episode
+        .as_ref()
+        .map_or(queued, |episode| episode.generation);
+    let target = TurnViewTarget::intake_user_message(
+        ChannelId::new(ticket.channel_id),
+        MessageId::new(input),
+    );
+    if let Some(view) = shared
+        .turn_view_reconciler
+        .capture_classifier_view(shared, target, (pending, queued))
+        .await?
+    {
+        proof["classifier_view"] = view;
+    }
+    Ok(())
 }
 
 fn classifier_refusal(
@@ -961,13 +1017,16 @@ impl<'a> NativeEffectPorts<'a> {
         use crate::services::message_outbox::{
             OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
         };
+        let proof = claim_proof(claim)?;
+        if withdrawal_notice_expired(claim.ticket().input, chrono::Utc::now().timestamp_millis()) {
+            return Ok(());
+        }
         let pool = self
             .shared
             .pg_pool
             .as_ref()
             .ok_or("native withdrawal outbox unavailable")?;
         let target = format!("channel:{}", claim.channel());
-        let proof = claim_proof(claim)?;
         let exact = serde_json::to_vec(&(&proof.evidence.namespace, &proof.evidence.ticket))
             .map_err(|error| error.to_string())?;
         let key = format!("native-withdrawal:{}", blake3::hash(&exact));
@@ -1002,23 +1061,24 @@ impl<'a> NativeEffectPorts<'a> {
         {
             return Err("native classifier result changed".into());
         }
-        let channel = ChannelId::new(claim.channel());
-        let ticket = claim.ticket();
-        let message = MessageId::new(ticket.input);
-        let owner = TurnViewOwner::for_message(channel, message, ticket.generation);
+        let Some(view) = proof.classifier_view else {
+            return Ok(());
+        };
+        if proof.evidence.ticket.key["identity"]["primary"].as_u64() != Some(claim.ticket().input) {
+            return Err("native classifier original changed".into());
+        }
+        let queued = proof.evidence.ticket.key["identity"]["queued_generation"]
+            .as_u64()
+            .ok_or("native classifier queue generation missing")?;
+        let pending = claim.episode().map_or(queued, |episode| episode.generation);
+        let target = TurnViewTarget::intake_user_message(
+            ChannelId::new(claim.channel()),
+            MessageId::new(claim.ticket().input),
+        );
         self.shared
             .turn_view_reconciler
-            .note_queue_marker_removed(
-                self.shared,
-                TurnViewTarget::intake_user_message(channel, message),
-                owner,
-                TurnViewIdentity::IntakeShared,
-                '⏳',
-                "native_classifier_refused",
-            )
+            .close_classifier_view(self.shared, target, (pending, queued), view)
             .await
-            .then_some(())
-            .ok_or_else(|| "native classifier waiting view not settled".into())
     }
 
     async fn release(

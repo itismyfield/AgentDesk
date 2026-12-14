@@ -119,6 +119,113 @@ async fn native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_bo
 }
 
 #[tokio::test]
+async fn native_9054_foreign_prompt_cancels_unanswered_input_live_and_after_boot_pg() {
+    foreign_prompt_cancels_unanswered_input(90540100, "외부 입력".into(), None).await;
+}
+
+#[tokio::test]
+async fn native_9054_foreign_prompt_cancels_input_with_meta_before_reply_live_and_after_boot_pg() {
+    let meta = serde_json::json!({"type":"user","uuid":"meta","isMeta":true,"sessionId":"native","message":{"content":"<task-notification>done</task-notification>"}});
+    foreign_prompt_cancels_unanswered_input(90540102, "외부 입력".into(), Some(meta)).await;
+}
+
+#[tokio::test]
+async fn native_9054_two_foreign_prompts_cancel_input_live_and_after_boot_pg() {
+    let second = serde_json::json!({"type":"user","uuid":"foreign2","sessionId":"native","message":{"content":"두 번째 입력"}});
+    foreign_prompt_cancels_unanswered_input(90540104, "외부 입력".into(), Some(second)).await;
+}
+
+#[tokio::test]
+async fn native_9054_multimodal_foreign_prompt_cancels_unanswered_input_live_and_after_boot_pg() {
+    let content = serde_json::json!([
+        {"type":"text","text":"외부 입력"},
+        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}}
+    ]);
+    foreign_prompt_cancels_unanswered_input(90540106, content, None).await;
+}
+
+async fn foreign_prompt_cancels_unanswered_input(
+    channel_base: u64,
+    foreign_content: serde_json::Value,
+    before_reply: Option<serde_json::Value>,
+) {
+    use super::native_redesign_red::r3_boot;
+    use serde_json::json;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for boot in [false, true] {
+        let channel = channel_base + u64::from(boot);
+        let mut shared = r3_boot(&root, &authority, &pool, 1);
+        let (f, id, mut owner) = effect_fixture(
+            &shared,
+            &root.join(format!("runtime/foreign-{channel}.json")),
+            channel,
+            true,
+            effect_target(&root),
+        )
+        .await;
+        let path = &f.ticket.source.as_ref().unwrap().transcript;
+        let foreign = json!({"type":"user","uuid":"foreign","sessionId":"native","message":{"content":foreign_content}});
+        let assistant = json!({"type":"assistant","uuid":"reply","apiBlockIndex":0,"sessionId":"native","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"foreign reply"}],"stop_reason":"end_turn"}});
+        let duration = json!({"type":"system","subtype":"turn_duration","durationMs":1000,"sessionId":"native"});
+        let prompts = format!("{OWN_ROW}\n{foreign}\n");
+        let own = OWN_ROW.len() as u64 + 1;
+        let end = prompts.len() as u64;
+        fs::write(path, prompts).unwrap();
+        b2b_active(&f, &shared).await;
+        b2b_row(&f);
+        exact_member(&owner, &id, &f, own, end).await;
+        if boot {
+            let mut before = SupplyCapture::new(&f, &root.join(format!("before-{channel}")), true);
+            before.poll(&shared).await;
+            assert!(
+                owner
+                    .lock()
+                    .await
+                    .settlement()
+                    .attempt(&id)
+                    .unwrap()
+                    .phase
+                    .barrier()
+                    .is_some()
+            );
+            drop(owner);
+            drop(shared);
+            shared = r3_boot(&root, &authority, &pool, 2);
+            owner = effect_owner(&shared, channel).await;
+        }
+        let mut transcript = File::options().append(true).open(path).unwrap();
+        if let Some(row) = &before_reply {
+            writeln!(transcript, "{row}").unwrap();
+        }
+        writeln!(transcript, "{assistant}\n{duration}").unwrap();
+        let mut capture = SupplyCapture::new(&f, &root.join(format!("terminal-{channel}")), true);
+        let (port, calls) = recording_port(&f, &shared, &capture, None, false);
+        capture.sources.offer_native(&port).await;
+        {
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.offers, [Ok(true)]);
+            let proof = serde_json::to_value(&calls.proofs[0]).unwrap();
+            assert_eq!(proof["closer_range"], json!([own, end]));
+            assert_eq!(proof["supersedes"]["interrupt_row"], "foreign");
+        }
+        assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
+        assert!(
+            crate::services::discord::inflight::load_inflight_state_read_only(
+                &ProviderKind::Claude,
+                channel
+            )
+            .is_none()
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
     use super::native_redesign_red::r3_boot;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -1608,4 +1715,76 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
         }
     }
+}
+
+#[test]
+fn native_9054_withdrawal_notice_expiry_uses_only_discord_snowflakes() {
+    use crate::services::discord::turn_finalizer::terminal_handler::withdrawal_notice_expired;
+
+    let created_ms = 1_800_000_000_000_i64;
+    let message_id = ((created_ms - 1_420_070_400_000) as u64) << 22 | 19;
+    for (now_ms, expired) in [
+        (created_ms - 1, false),
+        (created_ms + 86_399_999, false),
+        (created_ms + 86_400_000, false),
+        (created_ms + 86_400_001, true),
+        (i64::MIN, false),
+        (i64::MAX, true),
+    ] {
+        assert_eq!(withdrawal_notice_expired(message_id, now_ms), expired);
+    }
+    for synthetic in [
+        0,
+        41,
+        crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE,
+        u64::MAX,
+    ] {
+        assert!(!withdrawal_notice_expired(synthetic, i64::MAX));
+    }
+}
+
+#[tokio::test]
+async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
+    use super::native_redesign_red::r3_boot;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    for (index, age_ms) in [21 * 86_400_000, 1_000].into_iter().enumerate() {
+        let channel = 9054400 + index as u64;
+        let message = ((now_ms - age_ms - 1_420_070_400_000) as u64) << 22 | 19;
+        let (f, id, owner) = effect_fixture_at(
+            &shared,
+            &root.join(format!("runtime/withdraw-{channel}.json")),
+            channel,
+            message,
+            true,
+            effect_target(&root),
+        )
+        .await;
+        b2b_active(&f, &shared).await;
+        b2b_row(&f);
+        supply_rows(&f, true, true);
+        let mut capture = SupplyCapture::new(&f, &root.join(format!("withdraw-{channel}")), true);
+        capture.poll(&shared).await;
+        capture.poll(&shared).await;
+        assert_retired(&owner, &id, settlement::Disposition::WithdrawnNotExecuted).await;
+        let notices: Vec<String> = sqlx::query_scalar(
+            "SELECT content FROM message_outbox WHERE target=$1 AND source='retained_input_notice'",
+        )
+        .bind(format!("channel:{channel}"))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        if index == 0 {
+            assert!(notices.is_empty());
+        } else {
+            assert_eq!(notices, ["입력이 실행 전에 철회되었습니다."]);
+        }
+    }
+    pool.close().await;
+    db.drop().await;
 }

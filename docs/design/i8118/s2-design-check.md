@@ -1,4 +1,6 @@
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
+<!-- doc-path-refs: removed src/services/auto_queue/runtime.rs -->
 # #8118 S2a 착수 1 — 설계 ↔ 코드 대조, 겹침, 구현 계획
 
 

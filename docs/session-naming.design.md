@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed policies/lib/timeouts-helpers.js src/dispatch/dispatch_channel.rs src/services/auto_queue/runtime.rs src/services/discord/tmux_lifecycle.rs -->
 <!-- S1 delta: session environment marker supersedes r2 option/created-session cleanup; historical probe transcripts below are unchanged. -->
 # 세션 이름 단순화 설계 r2 — #8119
 
@@ -231,11 +232,11 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/cluster/session_matcher.rs:365` | prefix 있음/없음으로 UnknownProvider/NotAgentDeskNamed 구분 | M의 schema/provider 오류로 구분, legacy는 현행 decoder 유지 |
 | `src/services/cluster/session_matcher.rs:519` | prefix와 env suffix로 관리 이름 추정(현재 dead_code) | M 기반 조회; 문자열 helper는 legacy 전용 |
 | `src/services/discord/recovery_engine/state_extractors.rs:139` | 저장 tmux_session_name 또는 channel_name을 prefix로 구분하여 이름 재생성 여부 결정 | 필드 자체를 구분: tmux_session_name 있으면 무조건 실제 locator 사용, channel_name만 있으면 S/B/M legacy/new lookup |
-| `src/services/discord/tmux_reaper/host_guard.rs:155` | prefix + -t<thread> 정확한 suffix로 kill 신호 대상 검색 | T+S+M으로 대상 identity 조회 후 기존 teardown guard 유지 |
+| `src/services/discord/tmux_reaper/host_guard.rs` (removed; former lines 155) | prefix + -t<thread> 정확한 suffix로 kill 신호 대상 검색 | T+S+M으로 대상 identity 조회 후 기존 teardown guard 유지 |
 | `src/services/discord/turn_presence/activity/unbound.rs:463` | namespace 안의 unresolved owner가 있으면 absence 판단 Hold | M의 unresolved managed identity를 Hold; 조회 실패도 Hold |
 | `src/services/discord/turn_presence/activity/unbound/hold_leaf.rs:70` | prefix가 맞는 unknown/unbound 개수를 진단에 기록 | M census의 managed/unknown 분류로 동일 진단 |
 | `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:116` | AgentDesk-provider-scheduled-smsg_ 이름으로 routine 후보 제한 | R/S; legacy decoder는 옛 receipt에만 |
-| `src/services/discord/tmux_reaper.rs:834` | wrapper --output-file basename 중 AgentDesk- 이후를 session 이름으로 추출 | wrapper 실행 컨텍스트 B 또는 별도 --logical-session-name 인자; 옛 wrapper만 기존 경로 판독. **새 이름만 바꾸면 orphan wrapper 탐지가 끊김** |
+| `src/services/discord/tmux_reaper.rs` (removed; former lines 834) | wrapper --output-file basename 중 AgentDesk- 이후를 session 이름으로 추출 | wrapper 실행 컨텍스트 B 또는 별도 --logical-session-name 인자; 옛 wrapper만 기존 경로 판독. **새 이름만 바꾸면 orphan wrapper 탐지가 끊김** |
 
 ## 2. provider/channel parser 전체 소비자
 
@@ -268,10 +269,10 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/tmux/monitor_auto_turn_inflight.rs:26` | monitor synthetic inflight의 channel_name 생성 | I/B/M |
 | `src/services/discord/tmux_kill_policy.rs:132` | stop tombstone에 Codex native 출력 offset을 넣을지 결정 | I/B/M |
 | `src/services/discord/tmux_lifecycle.rs:72` | provider 및 thread ID를 복원하여 dispatch teardown 보호 대조 | T/S/I/M |
-| `src/services/discord/tmux_reaper.rs:210` | provider별 orphan/dead 세션 정리 후보 필터; channel owner와 dispatch 보호 대조 | S/I/B/M |
-| `src/services/discord/tmux_reaper.rs:232` | provider별 orphan/dead 세션 정리 후보 필터; channel owner와 dispatch 보호 대조 | S/I/B/M |
-| `src/services/discord/tmux_reaper.rs:395` | provider별 orphan/dead 세션 정리 후보 필터; channel owner와 dispatch 보호 대조 | S/I/B/M |
-| `src/services/discord/tmux_reaper/host_guard.rs:159` | unified thread kill 신호의 정확한 thread·provider 세션 선택 | T/S/M |
+| `src/services/discord/tmux_reaper.rs` (removed; former lines 210) | provider별 orphan/dead 세션 정리 후보 필터; channel owner와 dispatch 보호 대조 | S/I/B/M |
+| `src/services/discord/tmux_reaper.rs` (removed; former lines 232) | provider별 orphan/dead 세션 정리 후보 필터; channel owner와 dispatch 보호 대조 | S/I/B/M |
+| `src/services/discord/tmux_reaper.rs` (removed; former lines 395) | provider별 orphan/dead 세션 정리 후보 필터; channel owner와 dispatch 보호 대조 | S/I/B/M |
+| `src/services/discord/tmux_reaper/host_guard.rs` (removed; former lines 159) | unified thread kill 신호의 정확한 thread·provider 세션 선택 | T/S/M |
 | `src/services/discord/tmux_restart_handoff.rs:497` | watcher 사망 시 provider별 restart recovery 실행 | I/B/M |
 | `src/services/discord/tmux_watcher.rs:234` | watcher provider/channel 초기화; 실패하면 현재 Claude/빈 채널 기본값 | I/B/M |
 | `src/services/discord/tmux_watcher/discrete_trigger_marker.rs:33` | suppressed monitor 알림의 표시 라벨 복원 | I/B/M |
@@ -288,8 +289,8 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/watchers/lifecycle/restore.rs:128` | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
 | `src/services/dispatched_sessions.rs:568` | provider별 native 출력 근거 경로 선택 | S/B/M |
 | 현재 `src/services/dispatched_sessions/termination/session.rs:76` | force kill의 canonical row/provider 및 owner host 조회 | S/M |
-| `src/services/dispatched_sessions/tmux_cleanup.rs:40` | cleanup row/provider 조회 또는 preserve 로그용 채널 표시 | S/M |
-| `src/services/dispatched_sessions/tmux_cleanup.rs:526` | cleanup row/provider 조회 또는 preserve 로그용 채널 표시 | S/M |
+| `src/services/dispatched_sessions/idle_candidates.rs`의 `cleanup_with_context` | cleanup row/provider 조회 또는 preserve 로그용 채널 표시 | S/M |
+| `src/services/dispatched_sessions/idle_candidates.rs`의 `record_idle_cleanup_preserved` | cleanup row/provider 조회 또는 preserve 로그용 채널 표시 | S/M |
 | `src/services/message_outbox/identity.rs` | DM 이름인지 확인하여 delivery bot provider 선택 | S/B/M |
 | `src/services/message_outbox/session_notice.rs:57` | provider/channel/namespace 검증하여 session notice bot fallback 선택 | S/B/M |
 | `src/services/provider/cancel_token_cleanup/authority.rs:100` | published provider와 이름 provider 불일치 경고; 권한은 아님 | B/M |
@@ -308,8 +309,8 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/domain/provider/naming.rs:28` | -t숫자를 절단 후에도 보존 | 새 생성기에 thread ID 별도 인자; legacy write는 더 만들지 않음 |
 | `src/services/cluster/session_matcher.rs:213` | -t 뒤 숫자 u64면 thread binding을 parent binding에서 도출 | T/D/M |
 | `src/services/discord/adk_session.rs:51` | -t 뒤 15자리 이상 u64로 thread 판정 | T; 호출부는 explicit thread 먼저 |
-| `src/services/discord/tmux_reaper.rs:504` | thread면 row 삭제, 일반 채널이면 idle update 분기 | T/S; **수명 전이 영향** |
-| `src/services/discord/tmux_reaper/host_guard.rs:153` | 정확한 -t<id><env> suffix로 kill 대상 찾음 | T/S/M |
+| `src/services/discord/tmux_reaper.rs` (removed; former lines 504) | thread면 row 삭제, 일반 채널이면 idle update 분기 | T/S; **수명 전이 영향** |
+| `src/services/discord/tmux_reaper/host_guard.rs` (removed; former lines 153) | 정확한 -t<id><env> suffix로 kill 대상 찾음 | T/S/M |
 | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:559` | parent name segment 뒤 -t 숫자가 thread channel인지 확인 | T/I/B/M |
 | `src/services/discord/watchers/lifecycle/restore.rs:129` | binding 없는 생존 세션 -t ID를 watcher channel로 사용 | T/S/B/M |
 | `src/services/routines/session_control.rs:564` | SQL session_key ~ '-t<id>(-dev)?$' fallback 조회 | sessions.thread_channel_id 우선 유지; legacy row fallback만 존치 |
@@ -317,12 +318,12 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/db/session_agent_resolution.rs:25` | key→채널 decoder 결과에서 thread ID 반환 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/db/session_agent_resolution.rs:215` | agent resolution에 key 유래 thread fallback 추가 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/db/session_agent_resolution.rs:239` | agent binding lookup 전에 parent segment 복원 | T/S/I/B, 옛 이름만 legacy fallback |
-| `src/services/discord/recovery_engine/restore_inflight.rs:2267` | 복구 후 session status/hook에 thread ID 기록 | T/S/I/B, 옛 이름만 legacy fallback |
+| `src/services/discord/recovery_engine/restore_inflight.rs` | `restore_inflight_states`가 `adk_thread_channel_id`를 계산해 `post_adk_session_status`에 전달 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/router/message_handler/headless_turn.rs:835` | headless hook session row의 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/router/message_handler/intake_turn/adk_thread.rs:10` | thread intake 기존 채널이 thread였는지 판단 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/tmux_lifecycle.rs:77` | dispatch 보호용 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/tmux_lifecycle.rs:81` | dispatch 보호용 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
-| `src/services/discord/tmux_reaper.rs:532` | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
+| `src/services/discord/tmux_reaper.rs` (removed; former lines 532) | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/tmux_watcher.rs:254` | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/tmux_watcher/provider_session_persistence.rs:90` | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
 | `src/services/discord/tmux_watcher/terminal_token_update.rs:43` | watcher session/status/heartbeat에 기록할 thread ID 도출 | T/S/I/B, 옛 이름만 legacy fallback |
@@ -370,7 +371,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 
 ## 6. 상태차트 판정
 
-0단계의 '상태 전이 해당 없음' 판정을 뒤집는다. 근거: tmux_reaper.rs:504의 thread 분류가 delete/idle 전이를 고르고, :210/:395의 provider 판독은 정리 후보를 결정하며 watchers/lifecycle/restore.rs:45/:128은 재획득 대상과 channel을 고른다. 새 관리 표식 미확정·충돌 시 보존하는 분기가 들어간다. `docs/statecharts/session-lifecycle/` 기존 모델에 old/new managed locator·foreign collision·marker unknown·alias ambiguity를 입력 조건으로 추가하고, 신규 cleanup 권한이 없는지 TLC+목표 시험으로 검증하는 계획이 필요하다. 이 전수조사의 d1 시점에는 모델/코드 실행이 없었다. r2 모델 변경·검증은 본문과 부록 G를 따른다.
+0단계의 '상태 전이 해당 없음' 판정을 뒤집는다. 근거: `tmux_reaper.rs` (removed; former lines 504)의 thread 분류가 delete/idle 전이를 고르고, :210/:395의 provider 판독은 정리 후보를 결정하며 watchers/lifecycle/restore.rs:45/:128은 재획득 대상과 channel을 고른다. 새 관리 표식 미확정·충돌 시 보존하는 분기가 들어간다. `docs/statecharts/session-lifecycle/` 기존 모델에 old/new managed locator·foreign collision·marker unknown·alias ambiguity를 입력 조건으로 추가하고, 신규 cleanup 권한이 없는지 TLC+목표 시험으로 검증하는 계획이 필요하다. 이 전수조사의 d1 시점에는 모델/코드 실행이 없었다. r2 모델 변경·검증은 본문과 부록 G를 따른다.
 
 ### r2 추가 외부 소비자와 마지막 관문
 
@@ -393,7 +394,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | `src/services/discord/host_key_derivation.rs:105`, `:117`, `:141` | canonical row의 실제 session_key→name; 다중 행/실패 Conflict/Unknown | 생성한 이름으로 덮으면 host·live locator 상실 | 이미 존재하는 canonical row resolver를 재사용. live old는 그대로, 자연 재생성 후 A로 갱신된 primary key/name을 이후 launch/reattach/stop까지 보존 |
 | `src/db/dispatched_sessions/canonical_identity.rs:33`, `:265`, `:287`, `:297`, `:320`, `:396`, `:469`, `:492`, `:825` | canonical identity `(kind, provider, discord_token_hash, channel_id)`, exact primary·alias 및 ID pin | exact direct SQL만 쓰는 소비자는 alias를 못 봄; name collision을 동일 채널로 잘못 합칠 위험 | main에 identity/alias 해법 이미 있음. exact→alias→canonical 증거가 **한 sessions.id**로 수렴할 때만 사용. divergence/foreign owner는 fail closed. 기존 live 행 primary key/name 변경·무조건 alias 새 생성 금지. 자연 재생성 등록 때 S2에서 primary=new / old alias=same row / outcome=new를 같은 transaction으로 승격 |
 | `src/db/dispatched_sessions/canonical_identity.rs:549` | 서로 다른 host:tmux는 서로 다른 terminal로 분류 | 이름만 rename해도 다른 terminal 승격으로 읽을 수 있음 | old/new 이름을 canonical identity만 같다고 살아 있는 한 terminal로 합치지 않는다. 신규 실행은 새 nonce로 새 lifetime, 옛 실행은 기존 lifetime 유지 |
-| `src/services/discord/idle_relay_drift.rs:601`; `recovery_engine/manual_rebind_output_path.rs:289`; `recovery_engine/manual_rebind_override.rs:222`; `session_runtime/restore_cwd.rs:163`, `:200`, `:261`; `tmux_lifecycle.rs:88`; `watchers/lifecycle/activity.rs:61`, `:142`; `watchers/lifecycle/restore.rs:299`; `watchers/lifecycle/restore_core.rs:27`; `watchers/lifecycle/restore_support.rs:124` (모두 `src/services/discord/` 기준) | build_session_key_candidates 소비자 전수(비시험 호출 12곳) | 생성한 새 이름으로 candidate를 만들면 old row/CWD/override/protection 미조회 | shared resolver로 찾은 실제 name/key를 전달. 각 seam에 old live + new preferred가 다른 fixture. 배열 후보만 4개로 늘리는 방식은 다른 terminal을 alias로 오인하므로 피함 |
+| `src/services/discord/idle_relay_drift.rs:601`; `recovery_engine/manual_rebind_output_path.rs:289`; `recovery_engine/manual_rebind_override.rs:222`; `session_runtime/restore_cwd.rs:163`, `:200`, `:261`; `tmux_lifecycle.rs:88`; `watchers/lifecycle/activity.rs:61`, `:142`; `watchers/lifecycle/restore.rs:299`; `watchers/lifecycle/restore_core.rs:27`; `watchers/lifecycle/restore_support.rs:58` (모두 `src/services/discord/` 기준) | build_session_key_candidates 소비자 전수(비시험 호출 12곳) | 생성한 새 이름으로 candidate를 만들면 old row/CWD/override/protection 미조회 | shared resolver로 찾은 실제 name/key를 전달. 각 seam에 old live + new preferred가 다른 fixture. 배열 후보만 4개로 늘리는 방식은 다른 terminal을 alias로 오인하므로 피함 |
 | `src/services/discord/tmux_lifecycle.rs:65`, `:72`, `:76`, `:101`, `:147` | active dispatch 보호: 실제 key 2개 및 legacy `-tID` 파싱, sessions.thread_channel_id와 namespace LIKE | 새 `<agent>-ID`를 옛 parse로 보면 dispatch 보호 누락; suffix를 넓히면 일반 채널 오인 | thread_id는 sessions.thread_channel_id/inflight.thread_id/명시 descriptor에서 받음. key는 resolved actual; legacy 이름 파서는 legacy prefix에만 적용. 보호 범위·status·기존 SQL 권한 확대 금지 |
 | `src/services/discord/inflight/store.rs:90`, `:117`; `model.rs:122`, `:133`, `:135`, `:137`, `:203`, `:204`, `:205`, `:206`, `:225`, `:233` | 파일은 `<root>/<provider>/<channel_id>.json`, lock은 `.json.lock` — **이름 불포함**. 내용에 actual name/key/output/FIFO/host_locator/session-record-id/nonce | 이름을 바꿔 payload만 고치면 파일명은 같아도 active execution의 경로·authority 다름 | 파일 레이아웃 변경 불필요. old JSON은 그대로 역직렬화, old actual name과 pinned output/FIFO를 계속 사용. 신규 lifetime만 새 name 기록. 저장경로/lock migration 추가 금지 |
 | `src/services/discord/inflight/model/identity.rs:36`, `:57`; `model.rs:70`, `:89`; `model/presence_identity.rs:110` | identity tuple에 name equality, synthetic finalizer ID hash에 name, presence CAS snapshot에도 name/key/path | 실행 중 rename은 same turn을 successor/authority mismatch로 오인·hash 변경 | equality/hash 완화하지 않는다. 살아 있는 이름을 보존해서 기존 fence 그대로 유지. new name은 new incarnation에서만 사용. RED: old-name inflight 저장→preferred new name 적용 후 old turn clear/heartbeat 완료 |
@@ -471,7 +472,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | K10 | `services/discord/host_defer_gate.rs:107,132` | canonical row에서 derive한 key/name으로 hold/defer/recovery 판단 | **자동(A)**. query가 반환하는 primary가 신형이며 row ambiguity/Unknown 정책은 그대로. |
 | K11 | `services/discord/host_key_derivation.rs:105,111,117,164` | canonical row resolver가 돌려준 primary를 그대로 반환하고 name 추출 | **자동(A)**. r1 effective descriptor 대체기계를 삭제해도 `primary tail=current physical name` 불변식으로 정합. |
 | K12 | `services/discord/session_identity.rs:3` | central `SessionIdentity`/tail helper의 re-export | **자동(A)**. re-export 유지, 실행 효과/별도 parse 없음. |
-| K13 | `services/discord/tmux_reaper/host_guard.rs:89` | owned key가 구조적으로 parse되는지 확인한 뒤 keyed teardown guard | current stored primary는 **자동(A)**. old execution pin은 current 이름으로 느슨하게 alias 합치지 않고 기존 nonce/host guard 유지(S5 계약). |
+| K13 | `services/discord/tmux_reaper/host_guard.rs` (removed; former lines 89) | owned key가 구조적으로 parse되는지 확인한 뒤 keyed teardown guard | current stored primary는 **자동(A)**. old execution pin은 current 이름으로 느슨하게 alias 합치지 않고 기존 nonce/host guard 유지(S5 계약). |
 | K14 | `services/dispatched_sessions.rs:10` | 자식 `force_kill` 등에서 사용하는 central tail helper parent import | **자동(A)** / parent 배선 유지. 실제 old-alias 입력 적응은 K15/K19에서 수행. |
 | K15 | 현재 `services/dispatched_sessions/termination/session.rs:76` | HTTP/CLI raw 요청 key를 DB load 전에 parse해 kill 물리 이름으로 보관 | 새 listing primary는 **자동(A)**. **S3**에서 alias load가 찾은 current primary로 물리 name 결정 후 Prepared 생성. raw old tail로 kill하지 않음. provider도 row/marker에서 읽음. |
 | K16 | `services/dispatched_sessions/hosted_cleanup/thread_gc.rs:15` | GC row.session_key의 name 하나에 owner marker와 session_presence 보호 probe | **자동(A)**. 새 primary→새 실제 name probe. old 이름 부재가 새 live session 부재로 오인되지 않는 회귀 시험. |
@@ -991,7 +992,7 @@ HashedV2 basename = "adk-v2-" + lowercase_hex(SHA256(domain, runtime, host, exac
 
 ## 반드시 남는 접점
 
-- `src/services/discord/tmux_reaper.rs:829-835`의 wrapper output basename에서 `AgentDesk-`를 찾는 코드는 hash에서 실제 이름을 복원할 수 없다. 기존 S5의 explicit binding/argv 이름 전달 수리는 그대로 writer 선행이다. 순수 경로안이 이 이름 역추정을 자동으로 고치지는 않는다.
+- `src/services/discord/tmux_reaper.rs` (removed; former lines 829-835)의 wrapper output basename에서 `AgentDesk-`를 찾는 코드는 hash에서 실제 이름을 복원할 수 없다. 기존 S5의 explicit binding/argv 이름 전달 수리는 그대로 writer 선행이다. 순수 경로안이 이 이름 역추정을 자동으로 고치지는 않는다.
 - 신규 이름 예약은 **artifact 하나를 만들기 전**에 완료한다. reservation의 owner는 provider/token/channel/kind 등 실제 identity이고, 정상 다른 owner면 자동 다음 후보, 미지원/손상이면 신규 할당만 거부한다. 이 reservation은 reader·warm follow-up·cleanup의 path 선택 원천이 아니다.
 - 동일 canonical/temp hash 경로들을 cleanup할 때 기존 source authority/nonce/fence 조건을 유지한다. manifest가 없거나 손상됐다는 이유로 새 cleanup/kill 권한을 만들지 않는다.
 
@@ -1098,9 +1099,9 @@ C=실제 채널/합성 thread/DM hint를 담을 수 있는 저장 문자열; R=r
 | `src/services/discord/session_runtime/restore_cwd.rs:162` | C: DB cwd/JSONL selector의 channel-scoped key 또는 correction target 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/session_runtime/restore_cwd.rs:199` | C: DB cwd/JSONL selector의 channel-scoped key 또는 correction target 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/session_runtime/restore_cwd.rs:260` | C: DB cwd/JSONL selector의 channel-scoped key 또는 correction target 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/tmux_reaper.rs:227` | C: channel_name으로 owner 대조/idle-or-delete 상태 갱신 key 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/tmux_reaper.rs:420` | C: channel_name으로 owner 대조/idle-or-delete 상태 갱신 key 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/tmux_reaper.rs:493` | C: channel_name으로 owner 대조/idle-or-delete 상태 갱신 key 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| `src/services/discord/tmux_reaper.rs` (removed; former lines 227) | C: channel_name으로 owner 대조/idle-or-delete 상태 갱신 key 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| `src/services/discord/tmux_reaper.rs` (removed; former lines 420) | C: channel_name으로 owner 대조/idle-or-delete 상태 갱신 key 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| `src/services/discord/tmux_reaper.rs` (removed; former lines 493) | C: channel_name으로 owner 대조/idle-or-delete 상태 갱신 key 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/tmux_restart_handoff.rs:206` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:545` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/turn_stop/owned_input_stop.rs:88` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
@@ -1113,13 +1114,13 @@ C=실제 채널/합성 thread/DM hint를 담을 수 있는 저장 문자열; R=r
 | `src/services/discord/watchers/lifecycle/restore.rs:818` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/watchers/lifecycle/restore_core.rs:26` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/discord/watchers/lifecycle/restore_mapping.rs:36` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
-| `src/services/discord/watchers/lifecycle/restore_support.rs:124` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
+| `src/services/discord/watchers/lifecycle/restore_support.rs:58` | C: core/등록 channel_name에서 조회·guard·복구용 locator 재구성 | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/routines/agent_executor/reliability.rs:245` | R: routine_name/agentID로 fresh provider liveness probe 대상 재구성 | 저장 actual locator 우선; routine name/provider/agentID 경로 |
 | `src/services/routines/fresh_session_reaper.rs:69` | R: routine_name/agentID로 fresh routine 정리 대상 후보 재구성 | 저장 actual locator 우선; routine name/provider/agentID 경로 |
 | `src/services/routines/session_control.rs:433` | C: 저장 session_key 없을 때 primary-name 또는 parent-tID fallback | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/routines/session_control.rs:686` | R: fresh teardown의 routine_name/agentID fallback locator | 저장 actual locator 우선; routine name/provider/agentID 경로 |
 
-중앙 정의는 `src/domain/provider/naming.rs:15`. 간접 소비자 `src/cli/run.rs:597`, `cluster/session_matcher.rs:156,170`은 expected_session_name_for→`:426`을 호출한다. parent cfg(test) 아래 `relay_e2e/registered_bootstrap_e2e_tests.rs`, `relay_e2e/thread_guard_host_e2e_tests.rs` (removed), `watchers/lifecycle/watcher_install_fixture_tests.rs:55`는 prod 호출 수에서 뺐다.
+중앙 정의는 `src/domain/provider/naming.rs:15`. 간접 소비자 `src/cli/run.rs:543`, `cluster/session_matcher.rs:156,170`은 expected_session_name_for→`:426`을 호출한다. parent cfg(test) 아래 `relay_e2e/registered_bootstrap_e2e_tests.rs`, `relay_e2e/thread_guard_host_e2e_tests.rs` (removed), `watchers/lifecycle/watcher_install_fixture_tests.rs:55`는 prod 호출 수에서 뺐다.
 
 ## 5. RED 계약·뮤턴트 보강
 

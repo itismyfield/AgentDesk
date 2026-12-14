@@ -128,7 +128,7 @@ function connectorItem(connector: OperatorConnectorStatus, tr: Tr, isKo: boolean
   return statusItem(connector.id, settingKeyMeta(connector.id) ? undefined : connector.name, connectorState(connector.state, tr), { tone: connectorTone(connector.state), facts, steps: setup.steps.length > 0 ? { lines: setup.steps, translated: setup.translated } : undefined }, isKo);
 }
 
-const METRIC_REASON = /^(provider:|dispatch_outbox_)/;
+const METRIC_REASON = /^provider:/;
 
 export interface ConnectionSignalRow {
   rawKey: string;
@@ -186,11 +186,6 @@ export function connectionItems({ statusRows, health, retention, connectors }: C
       : row.detail ? [[tr("자세히", "Detail"), row.detail]] : [];
     items.push(statusItem(ROW_KEYS[row.key], row.label, row.value, { tone: row.tone, facts }, isKo));
   }
-  const outbox = data?.dispatch_outbox, pending = formatNumber(outbox?.pending ?? 0);
-  items.push(statusItem("health.dispatch_outbox", undefined, pendingText(health, tr) ?? (limited ? "—" : tr(`${pending}건`, `${pending} pending`)), {
-    tone: !data || limited ? "unknown" : (outbox?.permanent_failures ?? 0) > 0 ? "warn" : "ok",
-    facts: !data || limited ? limitedFacts : [[tr("재시도 중", "Retrying"), formatNumber(outbox?.retrying ?? 0)], [tr("실패", "Failed"), formatNumber(outbox?.permanent_failures ?? 0)], [tr("가장 오래 기다린 항목", "Oldest pending"), formatDurationCompact(outbox?.oldest_pending_age ?? 0, isKo)]],
-  }, isKo));
   const kept = retention.data, restartNeeded = kept?.restart_required_for_config_changes ?? true;
   items.push({
     ...statusItem("prompt_manifest_retention", undefined, pendingText(retention, tr) ?? (kept?.enabled ? tr(`${formatNumber(kept.retention_days)}일`, `${formatNumber(kept.retention_days)} days`) : tr("꺼짐", "Off")), {

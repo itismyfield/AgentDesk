@@ -21,7 +21,9 @@ pub async fn check_auth(
     // One read lock yields both the decision and its diagnostic flag from the
     // same settings; the guard drops before logging.
     let (authorized, owner_missing) = {
-        let settings = shared.settings.read().await;
+        let settings =
+            crate::logging::intake_stage::lock_wait("auth_settings_lock", shared.settings.read())
+                .await;
         (
             user_is_authorized(&settings, uid),
             settings.owner_user_id.is_none(),
@@ -338,14 +340,6 @@ pub async fn rate_limit_wait(shared: &SharedData, channel_id: ChannelId) {
         };
         shared.api_timestamps.insert(channel_id, target);
 
-        // #2044 F5: lazy GC of stale `api_timestamps` entries. The map
-        // accumulates one entry per ChannelId ever rate-limited (every
-        // dispatch thread creates a fresh ChannelId) and was never
-        // pruned outside the dedicated session-expire path
-        // (`mod.rs::cleanup_expired_sessions`). On long-lived dcserver
-        // instances that meant unbounded growth + DashMap shard
-        // contention even after threads closed.
-        //
         // Amortize sweep cost by running every ~256 calls; remove any
         // entry whose target is more than 10 minutes in the past
         // (effectively idle channels we will not rate-limit again any

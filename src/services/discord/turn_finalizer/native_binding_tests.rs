@@ -363,6 +363,11 @@ async fn native_8148_coldsource_binding_ack_refines_a_still_live_head_without_an
     let f = Fixture::new().await;
     f.pin().await;
     f.transcript();
+    std::fs::write(
+        f.store_path().with_file_name("42.json"),
+        b"unrelated unreadable channel",
+    )
+    .unwrap();
     f.bind().await.unwrap();
     assert!(matches!(f.phase().await, AttemptPhase::Bound { .. }));
     f.mailbox()

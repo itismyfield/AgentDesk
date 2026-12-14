@@ -630,19 +630,6 @@ fn prepare_ticket(registration: &mut Registration, ticket: &Ticket) -> Result<()
     Ok(())
 }
 
-#[cfg(all(unix, any(test, feature = "test-support")))]
-pub fn scoped_ticket() -> Result<(Registry, String, Ticket), String> {
-    let context = super::context().ok_or("native attempt scope missing")?;
-    if context.receipt_only {
-        return Err("native receipt scope cannot prepare input".into());
-    }
-    let ScopedAttempt::Ledger(registry) = context.attempt else {
-        return Err("native channel attempt does not use shared history".into());
-    };
-    let ticket = registry.native_ticket(&context.namespace, &context.key)?;
-    Ok((registry, context.namespace, ticket))
-}
-
 #[cfg(unix)]
 fn same_entry(a: &Entry, b: &Entry) -> Result<(), String> {
     let mut a = serde_json::to_value(a).map_err(|e| e.to_string())?;

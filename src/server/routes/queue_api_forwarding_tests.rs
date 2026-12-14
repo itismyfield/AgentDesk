@@ -20,7 +20,6 @@ pub(crate) fn app_with(
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = AppState {
         pg_pool: pool,
-        engine: crate::ke_engine_test_host::policy_engine(&config).expect("policy engine"),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
@@ -298,14 +297,92 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         SourceRef,
     };
     use crate::services::agy_acp::lifecycle_tests::{eventually, fake_launch};
-    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay};
+    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
+    use crate::services::provider::ProviderKind;
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-    use crate::test_support::wait::WAIT_CAP;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use adk_discord::services::discord::{
+        inflight::{
+            load_inflight_state_read_only_result, model::InflightTurnState,
+            save_inflight_state_create_new,
+        },
+        make_shared_data_for_tests_with_storage,
+        turn_stop::{CommandStop, begin_user_stop, judged_stop::begin_slash_stop},
+    };
     use poise::serenity_prelude::ChannelId;
     use serde_json::json;
-    use std::process::Stdio;
+    use std::{num::NonZeroU64, path::Path, process::Stdio};
     use uuid::Uuid;
+
+    async fn prompt(controller: &mut Controller, turn: TurnKey, id: u64, conversation: Uuid) {
+        let cause = controller
+            .intent(output::prompt_intent(turn))
+            .await
+            .unwrap()
+            .start;
+        let mut raw = serde_json::to_vec(&json!({
+            "jsonrpc":"2.0", "id":id, "method":"session/prompt",
+            "params":{"sessionId":conversation,"prompt":[]}
+        }))
+        .unwrap();
+        raw.push(b'\n');
+        controller
+            .accept(Action {
+                cause,
+                key: output::prompt_action(turn),
+                members: Vec::new(),
+                direction: Direction::Request,
+                rpc_id: Some(id.into()),
+                raw,
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn wait_for_cancelled(dir: &Path, header: &Header, turn: TurnKey) {
+        let (dir, header) = (dir.to_owned(), header.clone());
+        assert!(
+            tokio::task::spawn_blocking(move || {
+                eventually(WAIT_CAP, || {
+                    output::recorded_prompt(&dir, &header, turn).is_ok_and(|prompt| {
+                        prompt.is_some_and(|prompt| {
+                            matches!(
+                                prompt.terminal,
+                                Some((
+                                    _,
+                                    output::RecordedTerminal::Stop(output::StopReason::Cancelled)
+                                ))
+                            )
+                        })
+                    })
+                })
+            })
+            .await
+            .unwrap()
+        );
+    }
+
+    async fn cancel_after_release(
+        app: &Router,
+        route: &str,
+        auth: (&str, &str),
+    ) -> (StatusCode, Value) {
+        await_within(
+            async {
+                loop {
+                    let reply = post(app, route, &[auth], "").await;
+                    if reply.0 != StatusCode::NOT_FOUND {
+                        return reply;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            },
+            WAIT_CAP,
+        )
+        .await
+    }
 
     let temp = tempfile::tempdir_in("/tmp").unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
@@ -336,16 +413,13 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     };
     let relay_task = tokio::spawn(relay.run(child));
     let mut controller = Controller::attach(&dir, &id).await.unwrap();
-    let cause = controller
-        .intent(json!({"queued_message": 123}))
-        .await
-        .unwrap();
-    controller.accept(Action {
-        cause: cause.start, key: "prompt/1".into(), members: vec!["123".into()],
-        direction: Direction::Request, rpc_id: Some(json!(1)),
-        raw: b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"sess-1\",\"prompt\":[]}}\n".to_vec(),
-    }).await.unwrap();
-    drop(controller);
+    let conversation = Uuid::new_v4();
+    let first = TurnKey {
+        destination: channel.into(),
+        id: NonZeroU64::new(message + 1).unwrap(),
+        nonce: Uuid::new_v4(),
+    };
+    prompt(&mut controller, first, 1, conversation).await;
 
     let owner = HostedOwner {
         provider: "antigravity".into(),
@@ -383,15 +457,16 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     });
     sqlx::query(
         "INSERT INTO sessions (session_key, channel_id, provider, identity_kind,
-                  discord_token_hash, instance_id, status, last_heartbeat, hosted_execution)
+                  discord_token_hash, instance_id, status, last_heartbeat, hosted_execution, active_turn_nonce)
                  VALUES ($1, $2, 'antigravity', 'discord_channel', $3, $4, 'turn_active',
-                         NOW() - INTERVAL '7 hours', $5)",
+                         NOW() - INTERVAL '7 hours', $5, $6)",
     )
     .bind(key)
     .bind(&channel_text)
     .bind(token)
     .bind(node)
     .bind(json!(record))
+    .bind(first.nonce.to_string())
     .execute(&pool)
     .await
     .unwrap();
@@ -431,10 +506,16 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     let bearer = format!("Bearer {TOKEN}");
     let auth = ("authorization", bearer.as_str());
     let log = temp.path().join("cancel.log");
-    for (claimed_owner, claimed_nonce, claimed_log) in [
-        ("previous-holder", id.execution_nonce, id.log_id),
-        (node, id.execution_nonce, Uuid::new_v4()),
-        (node, Uuid::new_v4(), id.log_id),
+    for (claimed_owner, claimed_nonce, claimed_log, claimed_turn) in [
+        (
+            "previous-holder",
+            id.execution_nonce,
+            id.log_id,
+            first.nonce,
+        ),
+        (node, id.execution_nonce, Uuid::new_v4(), first.nonce),
+        (node, Uuid::new_v4(), id.log_id, first.nonce),
+        (node, id.execution_nonce, id.log_id, Uuid::new_v4()),
     ] {
         let headers = [
             auth,
@@ -442,7 +523,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
             ("x-agentdesk-session-owner", claimed_owner),
             (
                 "x-agentdesk-acp-execution",
-                &format!("{claimed_nonce}:{claimed_log}"),
+                &format!("{claimed_nonce}:{claimed_log}:{claimed_turn}"),
             ),
         ];
         assert_eq!(
@@ -495,7 +576,12 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         .unwrap();
     });
     let origin = app_with(config, Some(pool.clone()), None, "origin");
-    let (status, body) = post(&origin, &route, &[auth], "").await;
+    assert_eq!(
+        post(&owner_app, &route, &[auth], "").await.0,
+        StatusCode::NOT_FOUND
+    );
+    drop(controller);
+    let (status, body) = cancel_after_release(&origin, &route, auth).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["session_key"], key);
     assert_eq!(
@@ -503,22 +589,145 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         StatusCode::NOT_FOUND
     );
 
-    let received = tokio::task::spawn_blocking(move || {
-        assert!(eventually(WAIT_CAP, || std::fs::read_to_string(&log)
-            .is_ok_and(|text| text.contains("session/cancel"))));
-        std::fs::read_to_string(log).unwrap()
-    })
-    .await
-    .unwrap();
+    wait_for_cancelled(&dir, &id, first).await;
+
+    let second = TurnKey {
+        id: NonZeroU64::new(message + 2).unwrap(),
+        nonce: Uuid::new_v4(),
+        ..first
+    };
+    let mut controller = Controller::attach(&dir, &id).await.unwrap();
+    prompt(&mut controller, second, 2, conversation).await;
+    drop(controller);
+    sqlx::query("UPDATE sessions SET status='turn_active' WHERE session_key=$1")
+        .bind(key)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        post(&owner_app, &route, &[auth], "").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        output::recorded_prompt(&dir, &id, second)
+            .unwrap()
+            .unwrap()
+            .terminal
+            .is_none()
+    );
+    sqlx::query("UPDATE sessions SET active_turn_nonce=$2 WHERE session_key=$1")
+        .bind(key)
+        .bind(second.nonce.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let former = format!("{}:{}:{}", id.execution_nonce, id.log_id, first.nonce);
+    let former_headers = [
+        auth,
+        ("x-agentdesk-forwarded-by", "origin"),
+        ("x-agentdesk-session-owner", node),
+        ("x-agentdesk-acp-execution", former.as_str()),
+    ];
+    assert_eq!(
+        post(&owner_app, &route, &former_headers, "").await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, body) = cancel_after_release(&origin, &route, auth).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["session_key"], key);
+    assert_eq!(body["lifecycle_path"], "recorded-acp-cancel");
+    wait_for_cancelled(&dir, &id, second).await;
+    assert_eq!(
+        post(&owner_app, &route, &[auth], "").await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    let statuses: (String, Option<String>) =
+        sqlx::query_as("SELECT status, active_turn_nonce FROM sessions WHERE session_key=$1")
+            .bind(key)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        statuses,
+        ("turn_active".into(), Some(second.nonce.to_string()))
+    );
+
+    let provider = ProviderKind::Antigravity;
+    let _hosts = crate::config::session_hosts::force_for_test(Some(node), &[]);
+    let mut restarted = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let fixture = Arc::get_mut(&mut restarted).unwrap();
+    fixture.provider = provider.clone();
+    fixture.set_token_hash_for_test(token);
+    fixture.restart.current_generation = 2;
+    assert!(restarted.mailbox_peek(channel).is_none());
+    let third = TurnKey {
+        id: NonZeroU64::new(message + 3).unwrap(),
+        nonce: Uuid::new_v4(),
+        ..first
+    };
+    let mut controller = Controller::attach(&dir, &id).await.unwrap();
+    prompt(&mut controller, third, 3, conversation).await;
+    drop(controller);
+    let mut pending = InflightTurnState::new(
+        provider.clone(),
+        channel.get(),
+        None,
+        7,
+        third.id.get(),
+        0,
+        "recorded input".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    pending.born_generation = 1;
+    pending.turn_nonce = Some(third.nonce.to_string());
+    pending.agy_recorded_output = true;
+    pending.hosted_execution_nonce = Some(id.execution_nonce.simple().to_string());
+    save_inflight_state_create_new(&pending).unwrap();
+    let (slash, prior_token) = begin_slash_stop(&restarted, &provider, channel).await;
+    assert!(matches!(slash, CommandStop::HostRefused));
+    assert!(prior_token.is_none());
+    sqlx::query("UPDATE sessions SET active_turn_nonce=$2 WHERE session_key=$1")
+        .bind(key)
+        .bind(third.nonce.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    await_within(
+        async {
+            loop {
+                match begin_user_stop(&restarted, &provider, channel, true, "!stop").await {
+                    CommandStop::Observed(true) => break,
+                    CommandStop::Observed(false) => tokio::task::yield_now().await,
+                    _ => panic!("the original recorded turn was not reached"),
+                }
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+    wait_for_cancelled(&dir, &id, third).await;
+    let kept = load_inflight_state_read_only_result(&provider, channel.get())
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.user_msg_id, pending.user_msg_id);
+    assert_eq!(kept.hosted_execution_nonce, pending.hosted_execution_nonce);
+    assert_eq!(kept.turn_nonce, pending.turn_nonce);
+    assert!(restarted.mailbox_peek(channel).is_none());
+
+    let received = std::fs::read_to_string(log).unwrap();
     let cancels = received
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|msg| msg["method"] == "session/cancel")
         .collect::<Vec<_>>();
-    assert_eq!(
-        cancels,
-        [json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"sess-1"}})]
-    );
+    let cancelled =
+        json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":conversation}});
+    assert_eq!(cancels, [cancelled.clone(), cancelled.clone(), cancelled]);
     let survivors = mailbox.snapshot().await.intervention_queue;
     assert_eq!(survivors.len(), 1);
     assert_eq!(survivors[0].message_id.get(), message);

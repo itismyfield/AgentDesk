@@ -62,7 +62,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/github-issues/{owner}/{repo}/{number}/close",
                 patch(github_dashboard::close_issue),
             )
-            .route("/github-closed-today", get(github_dashboard::closed_today))
             .route("/discord/bindings", get(discord::list_bindings))
             .route(
                 "/discord/channels/{id}/messages",

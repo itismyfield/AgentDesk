@@ -8,9 +8,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
+pub(super) mod deploy_checks;
 use crate::db::campaigns::issue_sync::drift_entries;
 use crate::db::campaigns::stale::{closed_issue_waits, open_issues_without_node, stale_nodes};
-use crate::db::campaigns::{self, Campaign, CampaignError, CampaignInput, CampaignStatus};
+use crate::db::campaigns::{self, Campaign, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 
 /// A ledger write carries the whole DAG, so campaign routes need far more than the
@@ -36,8 +37,33 @@ pub async fn body_limit_envelope(response: Response) -> Response {
 }
 
 #[derive(Deserialize)]
+struct ReadOnlyPriority {
+    #[serde(default, deserialize_with = "present")]
+    launch_order: bool,
+    #[serde(default, deserialize_with = "present")]
+    priority_stall: bool,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(input).map(|_| true)
+}
+
+impl ReadOnlyPriority {
+    fn reject(&self) -> AppResult<()> {
+        if self.launch_order || self.priority_stall {
+            return Err(error(CampaignError::Unprocessable(
+                "launch_order and priority_stall are read-only campaign fields".into(),
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
 pub struct CreateCampaign {
     pub id: Option<String>,
+    #[serde(flatten)]
+    read_only_priority: ReadOnlyPriority,
     #[serde(flatten)]
     pub campaign: CampaignInput,
 }
@@ -48,6 +74,8 @@ pub struct ReplaceCampaign {
     /// Set on summary-view copies; saving one would clear the node fields it left out.
     #[serde(default)]
     pub nodes_partial: bool,
+    #[serde(flatten)]
+    read_only_priority: ReadOnlyPriority,
     #[serde(flatten)]
     pub campaign: CampaignInput,
 }
@@ -106,6 +134,11 @@ fn campaign_list_json(campaigns: &[Campaign], view: ListView) -> Value {
 fn error(error: CampaignError) -> AppError {
     match error {
         CampaignError::Validation(message) => AppError::bad_request(message),
+        CampaignError::Unprocessable(message) => AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Validation,
+            message,
+        ),
         CampaignError::NotFound => AppError::not_found("campaign not found"),
         CampaignError::Conflict => {
             AppError::conflict("campaign revision conflict; reload before retrying")
@@ -194,8 +227,11 @@ pub async fn get(
         .await
         .map_err(error)?;
     let stale = stale_nodes(&campaign, chrono::Utc::now(), &closed);
-    let body =
-        json!({ "campaign": campaign, "live": live, "issue_drift": issue_drift, "stale": stale });
+    let (launch_order, priority_stall) = campaigns::priority::project(&campaign, &stale);
+    let body = json!({
+        "campaign": campaign, "live": live, "issue_drift": issue_drift, "stale": stale,
+        "launch_order": launch_order, "priority_stall": priority_stall,
+    });
     Ok(revalidated_json(&headers, &body))
 }
 
@@ -234,15 +270,17 @@ pub async fn create(
     body: Result<Json<CreateCampaign>, JsonRejection>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let body = ledger_body(body)?;
+    body.read_only_priority.reject()?;
     let id = body.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let pool = state.require_pg_pool()?;
-    let campaign = campaigns::create(pool, id, body.campaign)
+    let targets = crate::server::campaign_deploy_checks::targets(
+        &state.config,
+        state.cluster_instance_id.as_deref(),
+    );
+    let campaign = campaigns::create_with_deploy_targets(pool, id, body.campaign, &targets)
         .await
         .map_err(error)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(saved_with_handoff(&state, pool, campaign).await),
-    ))
+    Ok((StatusCode::CREATED, Json(json!({ "campaign": campaign }))))
 }
 
 pub async fn replace(
@@ -251,12 +289,13 @@ pub async fn replace(
     body: Result<Json<ReplaceCampaign>, JsonRejection>,
 ) -> AppResult<Json<Value>> {
     let body = ledger_body(body)?;
+    body.read_only_priority.reject()?;
     if body.nodes_partial {
         return Err(AppError::bad_request(
             "summary view documents cannot be saved; GET /api/campaigns/{id} first",
         ));
     }
-    replace_with_handoff(&state, &id, body.expected_revision, body.campaign).await
+    replace_campaign(&state, &id, body.expected_revision, body.campaign).await
 }
 
 /// Responds with JSON like every other campaign route, so clients parse one body shape.
@@ -267,9 +306,9 @@ pub async fn delete(
     let revisions = campaigns::delete(state.require_pg_pool()?, &id)
         .await
         .map_err(|e| match e {
-            CampaignError::Conflict => {
-                AppError::conflict("active campaign cannot be deleted; pause or cancel it first")
-            }
+            CampaignError::Conflict => AppError::conflict(
+                "active campaign or unresolved deploy verification cannot be deleted",
+            ),
             other => error(other),
         })?;
     Ok(Json(
@@ -311,13 +350,21 @@ pub async fn patch_node(
         return Err(AppError::internal("invalid stored campaign node"));
     };
     for (field, value) in body.fields {
-        if field == "id" || !merged.contains_key(&field) {
+        if field == "deploy_verification" || field == "launch_order" || field == "priority_stall" {
+            return Err(error(CampaignError::Unprocessable(format!(
+                "read-only node field: {field}"
+            ))));
+        }
+        let priority_field = campaigns::priority::is_field(&field);
+        if field == "id"
+            || (!priority_field && field != "deploy_target" && !merged.contains_key(&field))
+        {
             return Err(AppError::bad_request(format!(
                 "unknown or read-only node field: {field}"
             )));
         }
         // Missing fields keep stored values; explicit null uses the node type's empty default.
-        if value.is_null() {
+        if value.is_null() && !priority_field {
             merged.remove(&field);
         } else {
             merged.insert(field, value);
@@ -333,40 +380,25 @@ pub async fn patch_node(
         auto_queue: Some(campaign.auto_queue),
         nodes: campaign.nodes.into_iter().map(|node| node.input).collect(),
     };
-    replace_with_handoff(&state, &id, body.expected_revision, input).await
+    replace_campaign(&state, &id, body.expected_revision, input).await
 }
 
-async fn replace_with_handoff(
+async fn replace_campaign(
     state: &AppState,
     id: &str,
     expected_revision: i64,
     input: CampaignInput,
 ) -> AppResult<Json<Value>> {
     let pool = state.require_pg_pool()?;
-    let campaign = campaigns::replace(pool, id, expected_revision, input)
-        .await
-        .map_err(error)?;
-    Ok(Json(saved_with_handoff(state, pool, campaign).await))
-}
-
-/// A saved write already succeeded, so a failed handoff is reported beside it, not as an error.
-async fn saved_with_handoff(state: &AppState, pool: &sqlx::PgPool, campaign: Campaign) -> Value {
-    if !campaign.auto_queue || campaign.status != CampaignStatus::Active {
-        return json!({ "campaign": campaign });
-    }
-    match crate::services::auto_queue::route::hand_off_ready_nodes_pg(
-        pool,
-        &state.engine,
-        &campaign,
-    )
-    .await
-    {
-        Ok(handoff) => json!({ "campaign": campaign, "handoff": handoff }),
-        Err(message) => {
-            tracing::warn!(campaign = %campaign.id, %message, "campaign handoff after save failed");
-            json!({ "campaign": campaign, "handoff_error": message })
-        }
-    }
+    let targets = crate::server::campaign_deploy_checks::targets(
+        &state.config,
+        state.cluster_instance_id.as_deref(),
+    );
+    let campaign =
+        campaigns::replace_with_deploy_targets(pool, id, expected_revision, input, &targets)
+            .await
+            .map_err(error)?;
+    Ok(Json(json!({ "campaign": campaign })))
 }
 
 #[cfg(test)]
@@ -385,11 +417,9 @@ mod tests {
     fn router_with_pool(pool: Option<sqlx::PgPool>) -> Router {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some("campaign-test-token".into());
-        let engine = crate::ke_engine_test_host::policy_engine(&config).expect("test engine");
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: pool,
-            engine,
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,
@@ -424,11 +454,9 @@ mod tests {
     fn app(pool: sqlx::PgPool) -> Router {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some("campaign-test-token".into());
-        let engine = crate::ke_engine_test_host::policy_engine(&config).expect("test engine");
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: Some(pool),
-            engine,
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,
@@ -516,11 +544,6 @@ mod tests {
             request(&app, Method::PUT, "/campaigns/api-test", Some(opt_in), true).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(saved["campaign"]["auto_queue"], true);
-        assert_eq!(
-            saved["handoff"],
-            json!({"queued": [], "waiting": []}),
-            "an active opted-in save hands off in the same response"
-        );
         assert_eq!(
             request(&app, Method::GET, "/campaigns/absent", None, true)
                 .await

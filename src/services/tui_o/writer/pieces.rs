@@ -268,7 +268,9 @@ impl UnitDeriver {
             }
         });
         let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
-        let derived = self.derive_parsed(record, version, logical_session, parsed);
+        let binding_origin = || notice_origin().ok();
+        let derived =
+            self.derive_parsed(record, version, (logical_session, binding_origin), parsed);
         match origin {
             Some(origin) => self.scope(derived, source, record, origin),
             None => derived,
@@ -319,7 +321,7 @@ impl UnitDeriver {
         logical_session: impl Fn() -> Option<String>,
     ) -> Vec<Derived> {
         let parsed = self.classify_record(record, identity_version);
-        self.derive_parsed(record, identity_version, logical_session, parsed)
+        self.derive_parsed(record, identity_version, (logical_session, || None), parsed)
     }
 
     fn classify_record(
@@ -336,7 +338,10 @@ impl UnitDeriver {
         &mut self,
         record: &CapturedRecord,
         identity_version: u32,
-        logical_session: impl Fn() -> Option<String>,
+        origins: (
+            impl Fn() -> Option<String>,
+            impl Fn() -> Option<NoticeOrigin>,
+        ),
         parsed: serde_json::Result<(serde_json::Value, Vec<RecordFact>)>,
     ) -> Vec<Derived> {
         let (value, facts) = match parsed {
@@ -440,10 +445,15 @@ impl UnitDeriver {
                     if let Some(summary) = &mut self.summary {
                         match boundary {
                             RecordFact::Prompt(true, _) => summary.prompt(&value),
-                            RecordFact::TurnStart(id) => summary.start(&value, id),
-                            RecordFact::Idle(id) => {
-                                out.extend(summary.close(&value, id.as_deref(), &logical_session))
+                            RecordFact::TurnStart(id) => {
+                                summary.start(&value, id, self.source.as_ref())
                             }
+                            RecordFact::Idle(id) => out.extend(summary.close(
+                                &value,
+                                id.as_deref(),
+                                self.source.as_ref(),
+                                (&origins.0, &origins.1),
+                            )),
                             _ => {}
                         }
                     }

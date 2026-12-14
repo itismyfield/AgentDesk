@@ -66,13 +66,6 @@ static PROCESS_STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
 pub(in crate::services::discord) mod notice_store;
 #[path = "unknown_notice.rs"]
 mod notices;
-#[cfg(unix)]
-pub use notices::operator::observe_boxed as observe_operator_notice;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use notices::operator::{
-    restart_for_test as restart_operator_notice_for_test,
-    send_on_this_thread as send_operator_notices_on_this_thread,
-};
 
 pub struct UnknownSnapshot {
     pub channel_id: u64,
@@ -131,8 +124,6 @@ pub fn spawn(shared: Arc<SharedData>, provider: ProviderKind) {
     LazyLock::force(&PROCESS_STARTED);
     let started = Started::new(&provider);
     let effects = Arc::new(LiveEffects { shared, provider });
-    #[cfg(unix)]
-    notices::operator::adopt(&effects);
     tokio::spawn(async move {
         let _started = started;
         Supervisor::new(effects).run().await;

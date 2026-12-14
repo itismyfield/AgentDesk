@@ -417,7 +417,7 @@ pub(super) fn source_route(
     lineage: uuid::Uuid,
     stamp: Option<&BootStamp>,
     source: &super::SourceId,
-    device: u64,
+    (device, session): (u64, &str),
 ) -> Result<Option<(super::SourceId, super::SourceRoute)>, StoreError> {
     let Some((envelope, _)) = load_existing(path, namespace, channel)? else {
         return if stamp.is_none() {
@@ -443,7 +443,10 @@ pub(super) fn source_route(
         .routes
         .into_iter()
         .filter(|(key, route)| {
-            key.ino == source.ino && (key.path == source.path || route.binding.file[0] == device)
+            key.ino == source.ino
+                && (key.path == source.path
+                    || route.binding.file[0] == device
+                    || route.binding.session == session)
         });
     let found = routes.next();
     if routes.next().is_some() {

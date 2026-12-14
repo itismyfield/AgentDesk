@@ -23,7 +23,6 @@ API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
 MANIFEST_NAME = "manifest.json"
 RECEIPT_NAME = "receipt.json"
-PIPELINE_POLICY = "policies/default-pipeline.yaml"
 HOST_DIRS = ("runtime/tmux", "runtime/herdr", HERDR_HOME,
              HERDR_HOME / ".config", HERDR_HOME / HERDR_CONFIG_FILE.parent)
 
@@ -240,15 +239,10 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
         check_claude_slot(claude_login)
         claude_login["config_dir"] = str(provider_home(root, "claude"))
     head = worktree_identity(worktree)
-    try:
-        pipeline = read_regular_text(safe_absolute(worktree) / PIPELINE_POLICY)
-    except (OSError, UnicodeError, InstanceError):
-        raise InstanceError("worktree pipeline policy is missing") from None
     manifest = declared_manifest(base, instance_id, worktree, head, profile,
                                  allocate_port(api_port, API_PORTS), allocate_port(pg_port, PG_PORTS), claude_login, agy_login)
     safe_absolute(base).mkdir(mode=0o700, parents=True, exist_ok=True)
     create_layout(root)
-    write_private_text(root, PIPELINE_POLICY, pipeline)
     if claude_login is not None:
         write_private_json(root, provider_home(root, "claude").relative_to(root) / ".claude.json",
                            {"hasCompletedOnboarding": True, "theme": "dark",
@@ -297,6 +291,18 @@ def resource_spec(value):
 
 def _legacy_config(config, expected, profile):
     """Recognize exact earlier generated configs for teardown only."""
+    unpinned = copy.deepcopy(expected)
+    for agent in unpinned["agents"]:
+        for channel in agent["channels"].values():
+            if agent["provider"] == "antigravity":
+                channel["model"] = "gemini-3.8-flash-low"
+            else:
+                channel.pop("model", None)
+                channel.pop("reasoning_effort", None)
+    return same_json(config, unpinned) or any(_earlier_shape(config, declared, profile) for declared in (expected, unpinned))
+
+
+def _earlier_shape(config, expected, profile):
     previous = copy.deepcopy(expected)
     for endpoint in previous["session_hosts"]["herdr"]["endpoints"].values():
         endpoint["mode"] = "legacy_dedicated"

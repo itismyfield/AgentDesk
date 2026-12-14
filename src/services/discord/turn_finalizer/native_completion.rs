@@ -13,6 +13,7 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_input::human_frame::history::v2::Source;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Settlement};
+use crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use crate::services::turn_orchestrator::native_settlement::AttemptId;
 use poise::serenity_prelude::MessageId;
@@ -38,7 +39,10 @@ pub async fn record(
     ) else {
         return;
     };
-    if evidence.disposition != Disposition::Executed {
+    if !matches!(
+        evidence.disposition,
+        Disposition::Executed | Disposition::Cancelled
+    ) {
         return;
     }
     let Some(saved) = &settlement.outcome else {
@@ -46,7 +50,7 @@ pub async fn record(
     };
     if settlement.ticket != evidence.ticket
         || settlement.cleanup_complete
-        || saved.disposition != Disposition::Executed
+        || saved.disposition != evidence.disposition
     {
         return;
     }
@@ -119,9 +123,10 @@ fn read_run(
     let mut tools = match &evidence.run {
         Some(run) => {
             // The membership can follow the opener. Use its timestamp without widening replay.
-            WatcherToolState::for_native_claude_run(read_opener_timestamp(
-                &mut file, run.start, end,
-            ))
+            WatcherToolState::for_native_claude_run(
+                read_opener_timestamp(&mut file, run.start, end),
+                &source.session_id,
+            )
         }
         None => WatcherToolState::new(),
     };
@@ -152,6 +157,7 @@ fn read_run(
             }
         }
     }
+    tools.attach_native_claude_tools(&source.transcript);
     Ok((body, tools.transcript_events))
 }
 
@@ -411,14 +417,5 @@ async fn complete_metadata(
         } else {
             record_selector(shared, row, session).await;
         }
-    }
-    if dispatch.is_some() {
-        crate::services::discord::turn_bridge::complete_work_dispatch_on_turn_end(
-            shared,
-            dispatch,
-            row.worktree_path.as_deref(),
-            Some(body),
-        )
-        .await;
     }
 }

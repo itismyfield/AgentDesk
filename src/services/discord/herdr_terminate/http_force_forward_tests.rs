@@ -234,7 +234,7 @@ impl Serving {
                 .is_some_and(|v| v == FORWARD_MEDIA);
             if signed {
                 let mut altered: Value = serde_json::from_slice(&body).unwrap();
-                altered["scope"]["options"]["retry"] = false.into();
+                altered["scope"]["options"]["reason"] = "different reason".into();
                 let changed = request(serde_json::to_vec(&altered).unwrap());
                 assert_eq!(
                     self.router.clone().oneshot(changed).await.unwrap().status(),
@@ -384,7 +384,7 @@ fn e08_non_owner_real_forward_once_pg() {
         runs(&node, "turn-a").await;
         drop(old);
         for name in E08_ROWS {
-            let body = json!({"retry": true, "reason": "e08 test"});
+            let body = json!({"reason": "e08 test"});
             node = Node::again_e08(node, &rig).await;
             let wire = match name {
                 "identity-before-owner-read" => Wire {
@@ -428,16 +428,6 @@ fn e08_non_owner_real_forward_once_pg() {
                 assert_eq!(after.closes(), 1, "{name}: the owner closed once");
                 assert_eq!(after.session, kept("disconnected", None), "{name}");
                 assert_eq!(
-                    after.dispatches,
-                    dispatches("failed", "dispatched"),
-                    "{name}"
-                );
-                assert_eq!(
-                    after.retries,
-                    [("pending".to_string(), 1)],
-                    "{name}: one retry"
-                );
-                assert_eq!(
                     (after.row.clone(), after.held),
                     (retired(), false),
                     "{name}"
@@ -460,7 +450,6 @@ fn e08_non_owner_real_forward_once_pg() {
                         (StatusCode::OK, result("retired", "retired")),
                         "{name}: {reply}"
                     );
-                    assert!(reply["retry_dispatch_id"].is_string(), "{reply}");
                     assert!(
                         effects.load(Ordering::SeqCst),
                         "{name}: effects ran in the owner"
@@ -576,8 +565,6 @@ fn e08_non_owner_real_forward_once_pg() {
                         received[0].answered
                     );
                     assert_eq!(after.session, kept("disconnected", None));
-                    assert_eq!(after.dispatches, dispatches("failed", "dispatched"));
-                    assert_eq!(after.retries, [("pending".to_string(), 1)]);
                     assert!(token.cancelled.load(Ordering::SeqCst));
                 }
                 "successor" => {

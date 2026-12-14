@@ -629,7 +629,15 @@ async fn clear_channel_session_state_with_audit(
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
     #[cfg(unix)]
-    if let Some(report) = native::native_clear(shared, provider, channel_id, false).await {
+    if let Some(report) = native::native_clear_command(
+        shared,
+        provider,
+        channel_id,
+        explicit_session_key,
+        audit.as_deref_mut(),
+    )
+    .await
+    {
         return Ok(report);
     }
     let mut report = ClearReport::default();

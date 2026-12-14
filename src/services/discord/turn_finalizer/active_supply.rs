@@ -278,7 +278,7 @@ impl Port {
                 .cloned()
                 .ok_or("native effect attempt missing")?
         };
-        let (command, capture, captured) = tokio::task::spawn_blocking({
+        let (command, mut capture, captured) = tokio::task::spawn_blocking({
             let id = id.clone();
             move || {
                 let (command, capture) = capture_evidence(
@@ -295,6 +295,7 @@ impl Port {
         })
         .await
         .map_err(|error| error.to_string())??;
+        super::native_effects::pin_classifier_view(&self.shared, &mut capture).await?;
         {
             let mut state = owner.lock().await;
             self.check(&state, &observed, &current, &origin)?;
@@ -418,6 +419,9 @@ impl Port {
             && let Err(detail) = owners.recover_source_grants(self.channel, &owner).await
         {
             tracing::debug!(channel_id = self.channel, %detail, "native source grant pending");
+        }
+        if let Err(detail) = super::native_control::recover_terminated(&owner, self.channel).await {
+            tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
         }
         let _ = crate::services::discord::commands::control::native::native_clear(
             &self.shared,

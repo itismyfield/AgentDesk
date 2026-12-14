@@ -2,6 +2,7 @@
 use super::*;
 use crate::services::process_boot::{Gauge, cache};
 use serde_json::{Value, json};
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 #[cfg(unix)]
@@ -117,27 +118,26 @@ struct Bound {
     entry: Entry,
     registration: Registration,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 struct Passive {
     registration: Option<Registration>,
     entry: Option<Entry>,
     state: String,
     /// When a prune pass first saw the entry retired, in seconds since the epoch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     retired_at: Option<u64>,
 }
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Clone)]
 struct Digested<T> {
     value: T,
-    #[serde(skip)]
     digest: Option<u64>,
+    registered_at: Option<NonZeroU64>,
 }
 impl<T> From<T> for Digested<T> {
     fn from(value: T) -> Self {
         Self {
             value,
             digest: None,
+            registered_at: None,
         }
     }
 }
@@ -153,12 +153,12 @@ impl<T> std::ops::DerefMut for Digested<T> {
         &mut self.value
     }
 }
-impl<T: Serialize> Digested<T> {
+impl Digested<Passive> {
     fn digest(&mut self) -> Result<u64, String> {
         if let Some(digest) = self.digest {
             return Ok(digest);
         }
-        let digest = encoded_digest(&self.value)?;
+        let digest = encoded_digest(self)?;
         self.digest = Some(digest);
         Ok(digest)
     }
@@ -291,7 +291,7 @@ impl Registry {
     }
     /// The process's one handle for `path`: callers share its parse cache, unconfirmed publication
     /// and in-process lock instead of reparsing and re-encoding the whole file on every call.
-    fn shared(path: PathBuf) -> Self {
+    pub fn shared(path: PathBuf) -> Self {
         static SHARED: std::sync::LazyLock<Mutex<std::collections::HashMap<PathBuf, Registry>>> =
             std::sync::LazyLock::new(Default::default);
         static GAUGE: Gauge<{ cache::REGISTRY }> = Gauge::new();
@@ -358,11 +358,18 @@ impl Registry {
         }
         check(cached.state().ok_or("history cache unavailable")?)?;
         let state = cached.state_mut().ok_or("history cache unavailable")?;
-        let applied = apply(Ledger::V2(state)).inspect(|_| self.prune_due(state));
+        let pruned = self.prune_due(state);
+        let applied = apply(Ledger::V2(state));
         let (result, shape) = match applied.and_then(|result| Ok((result, cached.changed()?))) {
             Ok(value) => value,
             Err(error) => {
                 cached.clear();
+                if pruned {
+                    *self
+                        .pruned
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = None;
+                }
                 return Err(error);
             }
         };

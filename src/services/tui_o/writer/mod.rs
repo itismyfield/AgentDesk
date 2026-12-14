@@ -36,6 +36,8 @@ pub mod rotation;
 pub mod round_trip;
 pub(crate) mod suspension;
 mod tool_cards;
+#[cfg(unix)]
+pub(crate) use tool_cards::{render_activity_thought, render_activity_tool};
 pub(crate) mod tool_images;
 mod tool_results;
 pub(crate) mod turn_summary;

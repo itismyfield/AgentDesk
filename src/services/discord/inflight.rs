@@ -51,7 +51,7 @@ mod native_stop_pin_serde_tests;
 pub use native_stop_pin::{native_pin_observation_count, wait_native_pin_observations};
 pub mod read_only_owner_snapshot;
 mod runtime_view;
-pub use runtime_view::{install_codex_absence_reader, install_engine_probes};
+pub use runtime_view::install_codex_absence_reader;
 pub(in crate::services::discord) mod terminal_delivery_evidence_loss;
 mod terminal_receipt_stamp;
 pub use terminal_receipt_stamp::stamp_terminal_receipt_if_matches_identity;
@@ -493,73 +493,6 @@ pub fn delete_inflight_state_file_checked(
         channel,
     );
     result.into_inner()
-}
-
-pub use crate::engine::ops::PolicyOpRemoveOutcome;
-/// Unlinks one row for the JS policy op: under the row lock a fresh read refuses a receipt row.
-pub fn remove_inflight_row_for_policy_op(path: &Path) -> PolicyOpRemoveOutcome {
-    use PolicyOpRemoveOutcome as Outcome;
-    if !path.exists() {
-        return Outcome::Missing;
-    }
-    let _lock = match store::try_lock_inflight_state_path_typed(path) {
-        Ok(lock) => lock,
-        Err(store::TryLockRefusal::Failed(error)) => return Outcome::Io(error),
-        Err(_) => return Outcome::Busy,
-    };
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Outcome::Missing,
-        Err(error) => return Outcome::Io(error.to_string()),
-    };
-    if raw_before_start_receipt(&String::from_utf8_lossy(&bytes)) {
-        return Outcome::ProtectedReceipt;
-    }
-    if let Err(detail) = handoff_before_discard_locked(&_lock) {
-        return Outcome::Io(detail);
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    policy_op_unlink_hook::before(path);
-    match crate::services::discord::inflight::row_removed::unlink(path, || fs::remove_file(path)) {
-        Ok(()) => Outcome::Removed,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Outcome::Missing,
-        Err(error) => Outcome::Io(error.to_string()),
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
-pub mod policy_op_unlink_hook {
-    use std::cell::RefCell;
-    use std::path::Path;
-
-    type Hook = Box<dyn Fn(&Path)>;
-    thread_local! {
-        static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
-        static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-    /// Runs `hook` on this thread right before the unlink, and counts the attempts.
-    pub fn install(hook: impl Fn(&Path) + 'static) {
-        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
-        ATTEMPTS.with(|count| count.set(0));
-    }
-    pub fn attempts() -> usize {
-        ATTEMPTS.with(|count| count.get())
-    }
-    pub(super) fn before(path: &Path) {
-        ATTEMPTS.with(|count| count.set(count.get() + 1));
-        HOOK.with(|slot| {
-            if let Some(hook) = slot.borrow().as_ref() {
-                hook(path);
-            }
-        });
-    }
-}
-/// The one path the JS policy op names from outside this store.
-pub mod policy_op {
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub use super::PolicyOpRemoveOutcome as RemoveOutcome;
-    #[cfg(test)]
-    pub(crate) use super::policy_op_unlink_hook as unlink_hook;
-    pub use super::remove_inflight_row_for_policy_op as remove_row;
 }
 
 fn bump_save_generation_for_write(

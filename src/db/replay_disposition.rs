@@ -1,4 +1,3 @@
-//! Reads the request's durable replay disposition and its dispatch projection.
 //! Unclassified starts, no-effect attempts without live permits and withheld requests block reruns.
 
 use sqlx::PgPool;
@@ -58,25 +57,6 @@ pub async fn blocked_receipt_for_sources(
     .bind(sources)
     .fetch_optional(pool)
     .await
-}
-
-/// Whether the dispatch's projected disposition forbids an automatic rerun.
-pub async fn dispatch_blocked(pool: &PgPool, dispatch_id: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT replay_dispatch_blocked($1)")
-        .bind(dispatch_id)
-        .fetch_one(pool)
-        .await
-}
-
-/// Whether the dispatch's projected disposition forbids an automatic rerun.
-pub(crate) async fn dispatch_blocked_on_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    dispatch_id: &str,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT replay_dispatch_blocked($1)")
-        .bind(dispatch_id)
-        .fetch_one(&mut **tx)
-        .await
 }
 
 pub mod hold_notice;

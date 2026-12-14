@@ -253,26 +253,14 @@ pub async fn clear_selector_pg(
             if fence.generation == snapshot.clear_generation && current == snapshot.row =>
         {
             let affected = sqlx::query(
-                "WITH reset AS (
-                     UPDATE sessions
-                     SET claude_session_id = NULL, raw_provider_session_id = NULL,
-                         claude_session_id_recorded_at = NULL,
-                         raw_provider_transcript_len_watermark = 0,
-                         raw_provider_transcript_watermark_session_id = NULL,
-                         raw_provider_transcript_growth_proven = FALSE,
-                         provider_resume_fence = $2
-                     WHERE id = $1 RETURNING channel_id
-                 )
-                 INSERT INTO channel_session_clear_boundaries AS boundary
-                     (channel_id, cleared_at, cleared_through_id, clear_generation)
-                 SELECT reset.channel_id, statement_timestamp(),
-                        COALESCE((SELECT MAX(id) FROM session_transcripts
-                                  WHERE channel_id = reset.channel_id), 0), 1
-                 FROM reset WHERE TRUE
-                 ON CONFLICT (channel_id) DO UPDATE SET
-                     cleared_at = GREATEST(boundary.cleared_at, EXCLUDED.cleared_at),
-                     cleared_through_id = GREATEST(boundary.cleared_through_id, EXCLUDED.cleared_through_id),
-                     clear_generation = boundary.clear_generation + 1",
+                "UPDATE sessions
+                 SET claude_session_id = NULL, raw_provider_session_id = NULL,
+                     claude_session_id_recorded_at = NULL,
+                     raw_provider_transcript_len_watermark = 0,
+                     raw_provider_transcript_watermark_session_id = NULL,
+                     raw_provider_transcript_growth_proven = FALSE,
+                     provider_resume_fence = $2
+                 WHERE id = $1",
             )
             .bind(owner.session_row_id)
             .bind(serde_json::json!({"token":request,"set_at":chrono::Utc::now(),"cause":"user_clear"}))
@@ -283,6 +271,26 @@ pub async fn clear_selector_pg(
             if affected != 1 {
                 return Ok(Unconfirmed);
             }
+            let previous_session = snapshot
+                .row
+                .selector
+                .as_deref()
+                .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+                .map(
+                    |session_id| crate::db::session_transcripts::PreviousProviderSession {
+                        provider: owner.provider.to_owned(),
+                        session_id: session_id.to_owned(),
+                        path: None,
+                    },
+                );
+            crate::db::session_transcripts::record_native_context_boundary_tx(
+                &mut tx,
+                owner.channel_id,
+                request,
+                previous_session,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
             Cleared
         }
         Some(current) => match owner.hosted(&current) {
@@ -303,4 +311,49 @@ pub async fn clear_selector_pg(
         .await
         .map_err(|error| format!("commit exact native selector clear: {error}"))?;
     Ok(observed)
+}
+
+pub async fn clear_absent_selector_pg(
+    pool: &PgPool,
+    token_hash: &str,
+    channel_id: u64,
+    request: uuid::Uuid,
+) -> Result<bool, String> {
+    if request.is_nil() || token_hash.trim().is_empty() || channel_id == 0 {
+        return Ok(false);
+    }
+    let channel = channel_id.to_string();
+    let (mut tx, _) = crate::db::session_transcripts::channel_clear_fence_tx(pool, &channel)
+        .await
+        .map_err(|error| error.to_string())?;
+    let previous = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT recent_context->>'native_clear_request' FROM channel_session_clear_boundaries WHERE channel_id = $1",
+    )
+    .bind(&channel)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    .flatten();
+    let occupied = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider = 'claude'
+                    AND channel_id = $1 AND discord_token_hash = $2)",
+    )
+    .bind(&channel)
+    .bind(token_hash)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if occupied {
+        return Ok(false);
+    }
+    if previous.as_deref() == Some(request.to_string().as_str()) {
+        return Ok(true);
+    }
+    crate::db::session_transcripts::record_native_context_boundary_tx(
+        &mut tx, &channel, request, None,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(true)
 }

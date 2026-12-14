@@ -397,6 +397,7 @@ mod tests {
             token_hash: Some(shared.token_hash.clone()),
             start_attempt_id: None,
             accept_attempt_id: None,
+            classifier_abort_attempt_id: None,
         };
         let path = TurnViewReconciler::persisted_target_path(target).expect("persisted path");
         let json = serde_json::to_string_pretty(&record).expect("serialize persisted anchor");
@@ -460,6 +461,7 @@ mod tests {
             token_hash: Some(shared.token_hash.clone()),
             start_attempt_id: None,
             accept_attempt_id: None,
+            classifier_abort_attempt_id: None,
         };
         let path = TurnViewReconciler::persisted_target_path(completed).expect("path");
         crate::services::discord::runtime_store::atomic_write(
@@ -678,6 +680,7 @@ mod tests {
                 token_hash: Some(shared.token_hash.clone()),
                 start_attempt_id: None,
                 accept_attempt_id: None,
+                classifier_abort_attempt_id: None,
             };
             crate::services::discord::runtime_store::atomic_write(
                 &path,

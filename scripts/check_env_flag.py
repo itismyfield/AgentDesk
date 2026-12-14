@@ -42,7 +42,7 @@ def production_code(text):
     for match in CFG.finditer(code):
         if match[1] is not None and not cfg_requires_test(view[match.start(1):match.end(1)]):
             continue
-        end = cfg_item_end(code, match.end(), scan_balanced)
+        end = cfg_item_end(text, match.end())
         blanked[match.start():end] = ['\n' if c == '\n' else ' ' for c in code[match.start():end]]
     return ''.join(blanked)
 

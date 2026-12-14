@@ -118,6 +118,16 @@ pub(in crate::services::discord) fn removed(path: &Path, pin: Option<InflightEpi
     });
 }
 #[cfg(unix)]
+pub(in crate::services::discord) fn projection_token(row: &InflightTurnState) -> Option<&str> {
+    let (token, locator) = row
+        .session_key
+        .as_deref()?
+        .strip_prefix("claude/")?
+        .split_once('/')?;
+    (!token.is_empty() && !locator.is_empty()).then_some(token)
+}
+
+#[cfg(unix)]
 pub(super) fn claims_native_projection(
     path: &Path,
     row: &InflightTurnState,
@@ -129,6 +139,9 @@ pub(super) fn claims_native_projection(
     if row.provider != "claude" || row.born_generation == 0 || anchor == 0 {
         return Ok(false);
     }
+    let Some(token) = projection_token(row) else {
+        return Ok(false);
+    };
     let runtime = path
         .parent()
         .and_then(Path::parent)
@@ -137,6 +150,7 @@ pub(super) fn claims_native_projection(
         .canonicalize()?;
     crate::services::turn_orchestrator::native_settlement::boot::claims_projection(
         &runtime,
+        token,
         row.channel_id,
         (anchor, row.born_generation, nonce),
         row.hosted_execution_nonce.as_deref(),

@@ -1087,25 +1087,6 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
             None,
             0,
         );
-        if provider == ProviderKind::Claude {
-            let did = format!("work-{id}");
-            let mut config = crate::config::Config::default();
-            config.policies.dir = transcripts.path().to_owned();
-            config.policies.hot_reload = false;
-            Arc::get_mut(&mut shared).unwrap().policy.engine = Some(
-                crate::engine::PolicyEngine::new_with_pg(
-                    &config,
-                    Some(pool.clone()),
-                    crate::services::discord::health::slot_row_host_refusal,
-                )
-                .unwrap(),
-            );
-            sqlx::query("INSERT INTO task_dispatches (id, status, dispatch_type, thread_id) VALUES ($1, 'pending', 'implementation', $2)")
-                .bind(&did).bind(id.to_string()).execute(&pool).await.unwrap();
-            row.user_text = format!("DISPATCH:{did} - prompt");
-            row.thread_id = Some(id);
-            row.dispatch_id = Some(did);
-        }
         row.runtime_kind = Some(kind);
         row.channel_name = Some(
             if provider == ProviderKind::Claude {
@@ -1125,7 +1106,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                         turn_id: &turn_id,
                         channel_id: Some(&id.to_string()),
                         provider: Some(provider.as_str()),
-                        dispatch_id: row.dispatch_id.as_deref(),
+                        dispatch_id: None,
                         user_message: &row.user_text,
                         assistant_message: result,
                         session_key: Some("published-session"),
@@ -1259,11 +1240,6 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         let previous =
             set_owner_wake_for_tests(channel, Some(Arc::new(move || drive::wake(wake.clone()))));
         let discord = o_cut_recorder::start(id).await;
-        let dispatch_state = async |did: &str| {
-            sqlx::query_as::<_, (String, i64)>(
-                "SELECT status, (SELECT count(*) FROM dispatch_outbox WHERE dispatch_id = $1 AND action = 'followup') FROM task_dispatches WHERE id = $1",
-            ).bind(did).fetch_one(&pool).await.unwrap()
-        };
         if !published {
             let mut sibling = shared_on(&pool).await;
             Arc::get_mut(&mut sibling).unwrap().token_hash = "sibling".to_owned();
@@ -1287,27 +1263,15 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 .exists();
             let receipt = sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL)")
                 .bind(&turn_id).fetch_one(&pool).await.unwrap();
-            let dispatched = if let Some(did) = row.dispatch_id.as_deref() {
-                dispatch_state(did).await != ("pending".into(), 0)
-                    || sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS(SELECT FROM session_transcripts WHERE dispatch_id=$1)",
-                    )
-                    .bind(did)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap()
-            } else {
-                false
-            };
             let cleared = inflight::load_inflight_state_read_only(&provider, id).is_none();
             let wakes = owner_wakes(channel);
-            let effects = (posts, reserved, receipt, dispatched, cleared, wakes);
-            if effects != (0, false, false, false, false, 0)
+            let effects = (posts, reserved, receipt, cleared, wakes);
+            if effects != (0, false, false, false, 0)
                 || !submissions.is_empty()
                 || !report_path.is_file()
             {
                 eprintln!(
-                    "cancelled={cancelled} denied={denied} (POST, reserved, receipt, dispatch, clear, wake)={effects:?}"
+                    "cancelled={cancelled} denied={denied} (POST, reserved, receipt, clear, wake)={effects:?}"
                 );
                 violations.push((cancelled, denied, effects));
                 set_owner_wake_for_tests(channel, previous);
@@ -1336,36 +1300,22 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 .bind(&turn_id).fetch_one(&pool).await.unwrap());
             std::fs::remove_file(blocked).unwrap();
         }
-        if let Some(did) = row.dispatch_id.as_deref() {
-            sqlx::query("ALTER TABLE task_dispatches ADD CONSTRAINT reject_completion CHECK (status <> 'completed') NOT VALID")
-                .execute(&pool).await.unwrap();
-            restore_inflight_turns(&discord.http, &shared, &provider).await;
-            assert_eq!(dispatch_state(did).await, ("pending".into(), 0));
-            let evidence: (String, bool) = sqlx::query_as(
-                "SELECT assistant_message, channel_context FROM session_transcripts WHERE dispatch_id = $1",
-            ).bind(did).fetch_one(&pool).await.unwrap();
-            assert_eq!(evidence, (result.to_owned(), published));
-            if published {
-                let duration: i64 = sqlx::query_scalar(
-                    "SELECT duration_ms::bigint FROM session_transcripts WHERE turn_id=$1",
-                )
-                .bind(&turn_id)
-                .fetch_one(&pool)
+        if provider == ProviderKind::Claude {
+            sqlx::query("ALTER TABLE turns ADD CONSTRAINT reject_interrupted_receipt CHECK (terminal_outcome <> 'failed') NOT VALID")
+                .execute(&pool)
                 .await
                 .unwrap();
-                assert_eq!(duration, 77);
-            }
+            restore_inflight_turns(&discord.http, &shared, &provider).await;
             let retained = inflight::load_inflight_state_read_only(&provider, id).unwrap();
             assert_eq!(retained.restart_attempt.as_deref(), Some(attempt.as_str()));
             assert!(report_path.exists());
-            let receipt: (Vec<String>, String) = sqlx::query_as(
-                "SELECT consumed_origin_ids,terminal_outcome FROM turns WHERE turn_id=$1",
-            )
-            .bind(&turn_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            assert_eq!(receipt, (row.input_origin_ids.clone(), "failed".into()));
+            assert!(!sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM turns WHERE turn_id = $1 AND terminal_outcome IS NOT NULL)")
+                .bind(&turn_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap());
+            assert_eq!(owner_wakes(channel), 0);
+            assert!(drive.mailbox.v2_holds_source(next).await.unwrap());
             if !published {
                 let gateway = o_cut_recorder::start(id).await;
                 restart_report::flush_restart_reports(&gateway.http, &shared, &provider).await;
@@ -1381,7 +1331,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 assert_eq!(std::fs::read(&ack).unwrap(), proof);
             }
             assert!(submissions.is_empty());
-            sqlx::query("ALTER TABLE task_dispatches DROP CONSTRAINT reject_completion")
+            sqlx::query("ALTER TABLE turns DROP CONSTRAINT reject_interrupted_receipt")
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -1397,9 +1347,6 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         assert_eq!(resumed.restart_attempt.as_deref(), Some(attempt.as_str()));
         let marker = interrupted_recovery_message_for_test(&resumed, "");
         restore_inflight_turns(&discord.http, &shared, &provider).await;
-        if let Some(did) = row.dispatch_id.as_deref() {
-            assert_eq!(dispatch_state(did).await, ("completed".into(), 1));
-        }
         let observed = poll_within(
             async || {
                 let writes: Vec<_> = discord
@@ -1455,11 +1402,22 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         .await
         .unwrap();
         assert_eq!(receipt, (row.input_origin_ids, "failed".into()));
+        let published_body: Option<(String, bool, i64)> = sqlx::query_as(
+            "SELECT assistant_message, channel_context, duration_ms::bigint FROM session_transcripts WHERE turn_id = $1",
+        )
+        .bind(&turn_id)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            published_body,
+            published.then(|| (result.to_owned(), true, 77))
+        );
     }
     pool.close().await;
     db.drop().await;
     assert!(
         violations.is_empty(),
-        "cancelled, denied, (POST, reserved, receipt, dispatch, clear, wake): {violations:?}"
+        "cancelled, denied, (POST, reserved, receipt, clear, wake): {violations:?}"
     );
 }

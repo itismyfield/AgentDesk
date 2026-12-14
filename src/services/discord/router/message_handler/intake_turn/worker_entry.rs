@@ -29,7 +29,15 @@ pub(crate) async fn execute_intake_turn_core(
         );
         return Ok(IntakeExecution::Deferred);
     }
-    if let Some(stopped) = worker_replay_admission(shared, &request).await {
+    let replay =
+        crate::logging::intake_stage::Span::start(request.user_msg_id.get(), "worker_source_proof");
+    let stopped = worker_replay_admission(shared, &request).await;
+    replay.finish(match &stopped {
+        Some(IntakeExecution::ConsumedProtected) => "protected",
+        Some(_) => "deferred",
+        None => "eligible",
+    });
+    if let Some(stopped) = stopped {
         return Ok(stopped);
     }
     if input_ingress::adopt(shared, &shared.provider, request.channel_id).await != Ok(false) {
@@ -161,9 +169,6 @@ pub(crate) async fn start_exact_retry(
 
 #[cfg(test)]
 mod custody_pg_tests;
-
-#[cfg(all(test, unix))]
-mod preserve_cancel_tests;
 
 #[cfg(all(test, unix))]
 mod goal_fresh_pg_tests;

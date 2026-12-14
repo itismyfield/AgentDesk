@@ -218,8 +218,8 @@ pub async fn pending_unproven(
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn is_non_turn(text: &str) -> bool {
-    super::super::dispatch_policy::has_non_turn_provenance(text)
-        && !super::super::dispatch_policy::should_process_allowed_bot_turn_text(text)
+    super::super::turn_admission::has_non_turn_provenance(text)
+        && !super::super::turn_admission::should_process_allowed_bot_turn_text(text)
 }
 
 #[test]

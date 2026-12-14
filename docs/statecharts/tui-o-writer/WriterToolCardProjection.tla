@@ -98,7 +98,7 @@ PreparedBytesPreserved ==
 
 AtMostOnePost == Len(posts) <= 1
 
-CONSTANT CloseOnCalls
+CONSTANTS CloseOnCalls, WindowSeconds
 VARIABLE batch
 
 InitialBatch == [phase |-> "collecting", time |-> 0, calls |-> 0,
@@ -114,7 +114,7 @@ CallInit == /\ batch = InitialBatch
             /\ saved = 0 /\ receipt = 0 /\ posts = 0
 
 ObserveCall ==
-    /\ batch.phase = "collecting" /\ batch.calls < 8 /\ batch.time < 3
+    /\ batch.phase = "collecting" /\ batch.calls < 8 /\ batch.time < WindowSeconds
     /\ LET count == batch.calls + 1 IN
        batch' = IF CloseOnCalls /\ count = 8
                 THEN [batch EXCEPT !.calls = count, !.phase = "closed",
@@ -122,8 +122,8 @@ ObserveCall ==
                 ELSE [batch EXCEPT !.calls = count]
 
 CloseOnTime ==
-    /\ CloseOnCalls /\ batch.phase = "collecting" /\ batch.time = 2 /\ batch.calls > 0
-    /\ batch' = [batch EXCEPT !.time = 3, !.phase = "closed",
+    /\ CloseOnCalls /\ batch.phase = "collecting" /\ batch.time = WindowSeconds - 1 /\ batch.calls > 0
+    /\ batch' = [batch EXCEPT !.time = WindowSeconds, !.phase = "closed",
                               !.boundary = batch.calls, !.durableBoundary = batch.calls]
 
 CloseOnBody ==
@@ -133,7 +133,7 @@ CloseOnBody ==
 
 AdvanceTime ==
     /\ batch.calls > 0 /\ batch.time < 6
-    /\ ~(CloseOnCalls /\ batch.phase = "collecting" /\ batch.time = 2)
+    /\ ~(CloseOnCalls /\ batch.phase = "collecting" /\ batch.time = WindowSeconds - 1)
     /\ batch' = [batch EXCEPT !.time = @ + 1]
 
 PublishCallCard ==
@@ -157,7 +157,7 @@ ObserveResult ==
 
 EditCallCard ==
     /\ batch.phase = "posted" /\ batch.applied < batch.results
-    /\ batch.time >= batch.firstResult + 3
+    /\ batch.time >= batch.firstResult + WindowSeconds
     /\ batch' = [batch EXCEPT !.editId = batch.durableId,
                               !.applied = batch.results]
 
@@ -165,7 +165,7 @@ CallNext == /\ ObserveCall \/ CloseOnTime \/ CloseOnBody \/ AdvanceTime \/ Publi
                \/ ReplayCallCard \/ CrashCallCard \/ ObserveResult \/ EditCallCard
             /\ UNCHANGED vars
 
-CallDeadline == (batch.calls = 8 \/ (batch.calls > 0 /\ batch.time >= 3))
+CallDeadline == (batch.calls = 8 \/ (batch.calls > 0 /\ batch.time >= WindowSeconds))
                 => batch.phase # "collecting"
 
 ReplayKeepsBoundary == batch.phase \in {"closed", "posted"} => batch.boundary = batch.durableBoundary

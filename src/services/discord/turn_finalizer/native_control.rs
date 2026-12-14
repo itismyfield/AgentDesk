@@ -109,25 +109,66 @@ pub(in crate::services::discord) async fn begin(
         .await
         .map_err(|error| format!("{error:?}"))?;
     drop(state);
-    let current = mailbox
-        .try_snapshot()
-        .await
-        .map_err(|error| format!("{error:?}"))?;
-    if !shared
-        .mailbox_peek(channel)
-        .is_some_and(|current| current.same_actor(&mailbox))
-    {
-        return Err("native control mailbox changed".into());
-    }
-    permit
-        .authorize(store.lock().await.settlement(), &authority, &current)
-        .map_err(|error| format!("{error:?}"))?;
-    Ok(Authority::Claimed(Claim {
+    let claim = Claim {
         store,
         authority,
         permit,
         id,
-    }))
+    };
+    let authorized = async {
+        let current = mailbox.try_snapshot().await.map_err(|e| format!("{e:?}"))?;
+        if !shared
+            .mailbox_peek(channel)
+            .is_some_and(|current| current.same_actor(&mailbox))
+        {
+            return Err("native control mailbox changed".into());
+        }
+        claim
+            .permit
+            .authorize(
+                claim.store.lock().await.settlement(),
+                &claim.authority,
+                &current,
+            )
+            .map_err(|error| format!("{error:?}"))
+    }
+    .await;
+    if let Err(error) = authorized {
+        claim.record(NativeControlResult::Unconfirmed).await?;
+        return Err(error);
+    }
+    Ok(Authority::Claimed(claim))
+}
+
+pub(super) async fn recover_terminated(
+    owner: &super::native_effects::ChannelOwner,
+    channel: u64,
+) -> Result<(), String> {
+    let attempts = {
+        let state = owner.lock().await;
+        state
+            .settlement()
+            .attempts()
+            .filter(|(id, attempt)| {
+                attempt.phase.unresolved()
+                    && state.settlement().native_control_result(id)
+                        == Some(NativeControlResult::Ended)
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>()
+    };
+    if attempts.is_empty() {
+        return Ok(());
+    }
+    let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
+        &crate::services::provider::ProviderKind::Claude,
+        channel,
+    )?
+    .ok_or("native terminated projection missing")?;
+    for id in attempts {
+        cancel_owned(owner, &id, &row).await?;
+    }
+    Ok(())
 }
 
 pub(in crate::services::discord) async fn cancel_owned(

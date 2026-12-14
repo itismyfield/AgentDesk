@@ -51,12 +51,8 @@ mod shared_data;
 pub(crate) use shared_data::shared_data_without_policy_for_tests;
 mod shutdown;
 mod spawns;
-#[cfg(test)]
-pub(in crate::services::discord) use spawns::{
-    ORPHAN_RETRY_CADENCE_FOR_TESTS, run_bot_spawn_execution_runtime_tasks,
-};
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use spawns::{carried_restart_marked, commit_restart_for_tests};
+pub(in crate::services::discord) use spawns::commit_restart_for_tests;
 mod startup_doctor;
 
 pub(in crate::services::discord) use self::framework_setup::run_bot_build_slash_commands;
@@ -99,7 +95,6 @@ pub(crate) struct RunBotContext {
     pub(crate) health_registry: Arc<health::HealthRegistry>,
     pub(crate) api_port: u16,
     pub(crate) pg_pool: Option<sqlx::PgPool>,
-    pub(crate) engine: Option<crate::engine::PolicyEngine>,
     /// #3805 P2: two-message panel rollout gate (default OFF). Scaffolding —
     /// threaded from config into shared UI state, not read by any path in PR-A.
     pub(crate) two_message_panel_enabled: bool,
@@ -184,7 +179,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         health_registry,
         api_port,
         pg_pool,
-        engine,
         two_message_panel_enabled,
     } = context;
 
@@ -307,7 +301,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             api_port,
             health_registry: health_registry.clone(),
             pg_pool,
-            engine,
         },
         ProcessLifecycleCounters {
             global_active,
@@ -991,7 +984,6 @@ mod restart_lifecycle_characterization_tests {
                 api_port: 9,
                 health_registry,
                 pg_pool: None,
-                engine: None,
             },
             ProcessLifecycleCounters {
                 global_active: Arc::new(AtomicUsize::new(0)),

@@ -432,7 +432,6 @@ mod gateway_admission {
                 let node = runtime.block_on(crate::services::cluster::node_registry::bootstrap(
                     &config,
                     Some(pool),
-                    crate::services::dispatches::cluster_hooks::HOOKS,
                 ));
                 assert_eq!(node.instance_id(), "book");
                 runtime.shutdown_background();

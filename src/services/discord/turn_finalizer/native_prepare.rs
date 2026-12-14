@@ -28,7 +28,7 @@ pub async fn prepare_channel_input(
     bind_hosted_row(shared, key, actor, ticket).await?;
     pin_channel_source(shared, namespace, ticket, owner).await?;
     if actor.is_some() {
-        verify_v4_primary_row(key, ticket)?;
+        verify_v4_primary_row(key, ticket, &shared.token_hash)?;
     }
     Ok(())
 }
@@ -158,10 +158,7 @@ pub(in crate::services::discord) async fn bind_hosted_row(
         .ok_or_else(|| format!("native hosted row CAS refused: {outcome:?}"))
 }
 
-pub(in crate::services::discord) fn verify_v4_primary_row(
-    key: TurnKey,
-    ticket: &Ticket,
-) -> Result<(), String> {
+fn verify_v4_primary_row(key: TurnKey, ticket: &Ticket, token_hash: &str) -> Result<(), String> {
     use crate::services::discord::inflight;
     let root = inflight::inflight_runtime_root().ok_or("native runtime root missing")?;
     let path = inflight::inflight_state_path(&root, &ProviderKind::Claude, key.channel_id.get());
@@ -176,6 +173,7 @@ pub(in crate::services::discord) fn verify_v4_primary_row(
         .filter(|nonce| !nonce.is_empty())
         .ok_or("native primary execution missing before first key")?;
     if row.provider != "claude"
+        || inflight::row_removed::projection_token(&row) != Some(token_hash)
         || row.channel_id != key.channel_id.get()
         || row.effective_finalizer_turn_id() != key.user_msg_id
         || row.born_generation != key.generation

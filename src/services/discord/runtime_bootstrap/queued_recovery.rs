@@ -70,9 +70,26 @@ pub(super) async fn restore_queued_and_inflight_work(
                         .map(ChannelId::new),
                 )
                 .collect();
-        for &channel in &channels {
-            super::super::router::message_handler::owner_recover(shared, channel).await;
-        }
+        let (native, ordinary): (Vec<_>, Vec<_>) = channels.iter().copied().partition(|channel| {
+            *provider == ProviderKind::Claude
+                && (crate::services::tui_o::writer::host::channel_accepts(channel.get())
+                    || shared
+                        .restart
+                        .native_channel_owners
+                        .get()
+                        .is_some_and(|owners| owners.knows(channel.get())))
+        });
+        let recover =
+            |channel| super::super::router::message_handler::owner_recover(shared, channel);
+        futures::future::join(
+            futures::future::join_all(native.into_iter().map(recover)),
+            async {
+                for channel in ordinary {
+                    recover(channel).await;
+                }
+            },
+        )
+        .await;
         super::super::queue_io::input_owner::early_pending::sweep_boot_outside_recovery(
             shared, &channels,
         )
