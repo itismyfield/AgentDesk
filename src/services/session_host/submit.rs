@@ -1,6 +1,7 @@
 //! Typed input effects retain the original transport evidence for existing callers.
 use std::path::Path;
 use std::process::Output;
+#[cfg(any(test, feature = "test-support"))]
 use std::time::Duration;
 
 use super::{HerdrTarget, HostError, HostKey, HostKind, HostMutation, HostRefusal};
@@ -18,8 +19,16 @@ pub enum InputSource {
 pub(super) enum TmuxInputMode<'a> {
     Platform,
     Submission,
-    Actor { program: &'a Path, budget: Duration },
-    Busy { program: &'a Path, target: &'a str },
+    #[cfg(any(test, feature = "test-support"))]
+    Actor {
+        program: &'a Path,
+        session: &'a str,
+        budget: Duration,
+    },
+    Busy {
+        program: &'a Path,
+        target: &'a str,
+    },
 }
 
 pub(super) enum Target<'a> {
@@ -223,15 +232,6 @@ impl SubmitOutcome {
         }
     }
 
-    pub(crate) fn into_bounded(self) -> Result<Output, BoundedTmuxError> {
-        match self.evidence {
-            Evidence::Bounded(output) => output,
-            _ => Err(BoundedTmuxError::Spawn(std::io::Error::other(
-                "host submit evidence is not bounded",
-            ))),
-        }
-    }
-
     pub(crate) fn into_herdr(self) -> Result<HostMutation, HostError> {
         match self.evidence {
             Evidence::Herdr(result) => result,
@@ -299,11 +299,11 @@ mod tests {
         }));
         assert!(matches!(outcome.mutation, HostMutation::Indeterminate(_)));
         assert!(matches!(
-            outcome.into_bounded(),
-            Err(BoundedTmuxError::Timeout {
+            outcome.evidence,
+            Evidence::Bounded(Err(BoundedTmuxError::Timeout {
                 killed: true,
                 reaped: false
-            })
+            }))
         ));
     }
 }
