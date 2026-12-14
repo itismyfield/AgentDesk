@@ -284,9 +284,9 @@ const DELIVERY: &str = "SELECT r.request_id,r.reply_bot_identity,r.origin_channe
            OR o.content=CASE WHEN r.state='answered' THEN r.reply_text ELSE $2 END)";
 
 fn delivery_query(
-    sql: &str,
+    sql: impl sqlx::SqlSafeStr,
     outbox_id: i64,
-) -> sqlx::query::QueryAs<'_, Postgres, Delivery, sqlx::postgres::PgArguments> {
+) -> sqlx::query::QueryAs<'static, Postgres, Delivery, sqlx::postgres::PgArguments> {
     sqlx::query_as(sql)
         .bind(outbox_id)
         .bind(TIMEOUT_TEXT)
@@ -305,7 +305,7 @@ pub async fn delivery(pool: &PgPool, outbox_id: i64) -> Result<Option<Delivery>,
 pub async fn begin_delivery(pool: &PgPool, outbox_id: i64) -> Result<Option<Delivery>, Error> {
     let mut tx = pool.begin().await?;
     let locking = format!("{DELIVERY} FOR UPDATE OF r");
-    let Some(current) = delivery_query(&locking, outbox_id)
+    let Some(current) = delivery_query(sqlx::AssertSqlSafe(locking), outbox_id)
         .fetch_optional(&mut *tx)
         .await?
     else {
