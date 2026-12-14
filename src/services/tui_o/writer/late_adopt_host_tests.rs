@@ -5,7 +5,6 @@ use crate::config::Config;
 use crate::services::session_host;
 use crate::services::tui_o::channel_policy;
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
-use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 pub(super) const GATEWAY: &str = "late-adopt-gateway";
@@ -43,36 +42,6 @@ pub(super) fn seed(harness: &Harness, foreign: bool) -> test_override::ChannelsG
     test_override::force_boot(snapshot)
 }
 
-pub(super) struct Legacy {
-    pub(super) path: PathBuf,
-    pub(super) frontier: AtomicU64,
-}
-
-impl LegacyView for Legacy {
-    fn started(&self) -> bool {
-        true
-    }
-
-    fn cursor(&self, _: &str) -> LegacyCursor {
-        LegacyCursor::Bound {
-            path: self.path.clone(),
-            offset: std::fs::metadata(&self.path).unwrap().len(),
-        }
-    }
-
-    fn late_cursor(&self, tmux: &str) -> Result<LegacyCursor, String> {
-        Ok(self.cursor(tmux))
-    }
-
-    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-        Some(self.frontier.load(Ordering::SeqCst))
-    }
-
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
-}
-
 pub(super) fn closed() -> Vec<u8> {
     let row = serde_json::json!({"type":"system", "subtype":"turn_duration", "durationMs":5});
     format!("{row}\n").into_bytes()
@@ -82,7 +51,6 @@ struct Late {
     harness: Harness,
     path: PathBuf,
     io: Arc<TestIo>,
-    legacy: Arc<Legacy>,
     ready: Arc<Readiness>,
     _boot: test_override::ChannelsGuard,
 }
@@ -94,16 +62,10 @@ impl Late {
         let boot = seed(&harness, false);
         let io = TestIo::over(&harness);
         io.late_enabled.store(true, Ordering::SeqCst);
-        let legacy = Arc::new(Legacy {
-            path: path.clone(),
-            frontier: AtomicU64::new(0),
-        });
-        *io.legacy.lock().unwrap() = Some(legacy.clone());
         Self {
             harness,
             path,
             io,
-            legacy,
             ready: Arc::default(),
             _boot: boot,
         }
@@ -357,7 +319,6 @@ fn restarted(f: &Late, rows: usize) -> (Vec<SourceId>, u64) {
     append(&f.path, &row("late-old", "old delivered payload"));
     append(&f.path, &closed());
     let end = std::fs::metadata(&f.path).unwrap().len();
-    f.legacy.frontier.store(end, Ordering::SeqCst);
     sources.push(source_id_for(&format!("s{rows}"), &f.path).unwrap());
     startup_binds(f, &sources);
     (sources, end)
@@ -373,35 +334,10 @@ async fn late_adopt_after_clear_without_a_new_turn_starts_at_retained_eof() {
     )) {
         return;
     }
-    struct ClearedLegacy;
-
-    impl LegacyView for ClearedLegacy {
-        fn started(&self) -> bool {
-            true
-        }
-
-        fn cursor(&self, _: &str) -> LegacyCursor {
-            LegacyCursor::NoPane
-        }
-
-        fn late_cursor(&self, tmux: &str) -> Result<LegacyCursor, String> {
-            Ok(self.cursor(tmux))
-        }
-
-        fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-            Some(0)
-        }
-
-        fn tail_running(&self, _: &str) -> bool {
-            false
-        }
-    }
-
     let f = Late::new();
-    *f.io.legacy.lock().unwrap() = Some(Arc::new(ClearedLegacy));
     let source = source_id_for("s1", &f.path).unwrap();
     startup_binds(&f, &[source]);
-    let history = row("before-clear", "old payload");
+    let history = [row("before-clear", "old payload"), closed()].concat();
     append(&f.path, &history);
     let handle = f.start();
     f.assert_new_once(history.len() as u64).await;
@@ -489,25 +425,16 @@ async fn late_adopt_under_a_busy_legacy_takes_eof_after_the_stall() {
     f.io.busy.store(true, Ordering::SeqCst);
     let source = source_id_for("s1", &f.path).unwrap();
     startup_binds(&f, std::slice::from_ref(&source));
-    let history = row("late-old", "old payload legacy never delivered");
+    let history = [row("late-old", "old payload"), closed()].concat();
     append(&f.path, &history);
     let handle = f.start();
-    tokio::time::sleep(Duration::from_secs(41 * 60)).await;
+    polls(3).await;
     assert_eq!(adoption(CHANNEL), Adoption::Deferred);
     assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
     assert!(f.io.alarms.0.lock().unwrap().is_empty());
-    let end = closed();
-    append(&f.path, &end);
-    let to = (history.len() + end.len()) as u64;
-    f.assert_new_once(to).await;
-    assert!(f.io.alarms.has(
-        CHANNEL,
-        &WriterAlarm::Abandoned {
-            source,
-            from: 0,
-            to
-        }
-    ));
+    f.io.busy.store(false, Ordering::SeqCst);
+    f.assert_new_once(history.len() as u64).await;
+    assert!(f.io.alarms.0.lock().unwrap().is_empty());
     await_within(handle.stop_and_join(), WAIT_CAP)
         .await
         .unwrap();
