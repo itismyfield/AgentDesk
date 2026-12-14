@@ -79,7 +79,7 @@ fn startup_inventory(
             locks.insert(id, (path, meta.modified().ok()?));
             continue;
         }
-        let data: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let data: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
         let at = chrono::DateTime::parse_from_rfc3339(data["started_at"].as_str()?)
             .ok()?
             .timestamp_millis();
