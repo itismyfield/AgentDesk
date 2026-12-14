@@ -132,25 +132,39 @@ mod held_once_tests {
 
     type Requests = Arc<Mutex<Vec<String>>>;
 
+    const PORT_DISCOVERY_AGENT: &str = "Go-http-client/1.1";
+
     /// A Discord REST client whose every request is recorded and whose every post fails.
     async fn failing_rest(
         on_first_post: impl FnOnce() + Send + 'static,
     ) -> (Requests, Arc<crate::services::discord::serenity::Http>) {
-        use axum::http::{Method, StatusCode, Uri};
+        use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
         let requests = Requests::default();
         let seen = requests.clone();
         let on_first_post = Arc::new(Mutex::new(Some(on_first_post)));
-        let app = axum::Router::new().fallback(move |method: Method, uri: Uri| {
-            seen.lock()
-                .unwrap()
-                .push(format!("{method} {}", uri.path()));
-            if method == Method::POST
-                && let Some(on_post) = on_first_post.lock().unwrap().take()
-            {
-                on_post();
-            }
-            async { StatusCode::INTERNAL_SERVER_ERROR }
-        });
+        let app =
+            axum::Router::new().fallback(move |method: Method, uri: Uri, headers: HeaderMap| {
+                let status = if method == Method::GET
+                    && uri == "/"
+                    && !headers.contains_key(header::AUTHORIZATION)
+                    && headers
+                        .get(header::USER_AGENT)
+                        .is_some_and(|value| value == PORT_DISCOVERY_AGENT)
+                {
+                    StatusCode::NOT_FOUND
+                } else {
+                    seen.lock()
+                        .unwrap()
+                        .push(format!("{method} {}", uri.path()));
+                    if method == Method::POST
+                        && let Some(on_post) = on_first_post.lock().unwrap().take()
+                    {
+                        on_post();
+                    }
+                    StatusCode::INTERNAL_SERVER_ERROR
+                };
+                async move { status }
+            });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -178,6 +192,12 @@ mod held_once_tests {
             assert_ne!(readiness.hosted_by(channel), Some(old_host));
         })
         .await;
+        let proxy = http.proxy.clone().unwrap();
+        let transport = reqwest::Client::builder()
+            .no_proxy()
+            .user_agent(PORT_DISCOVERY_AGENT)
+            .build()
+            .unwrap();
         let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
         shared.turn_view_reconciler.record_test_reactions(http);
         let mailbox = shared.mailbox(ChannelId::new(channel));
@@ -236,9 +256,18 @@ mod held_once_tests {
         let drive = owner_drive((mailbox.clone(), None), at, idle, Some(shared.clone()));
         // After each look settled: the queue file's inode and bytes, REST requests, reaction ops.
         let mut after = Vec::new();
+        let mut discovery_status = None;
         for index in 0..=HOLDS.len() {
             drive::wake(drive.clone());
             assert_eq!(await_within(looks.recv(), WAIT_CAP).await, Some(index));
+            if index == 3 {
+                discovery_status = Some(
+                    await_within(transport.get(proxy.as_str()).send(), WAIT_CAP)
+                        .await
+                        .unwrap()
+                        .status(),
+                );
+            }
             let file = (
                 std::fs::metadata(&path).unwrap().ino(),
                 std::fs::read(&path).unwrap(),
@@ -285,6 +314,18 @@ mod held_once_tests {
         }
         // The failed post is never retried by a later hold either: the claim stays spent.
         assert_eq!(posts(&after[8].1), 1, "{:?}", after[8].1);
+        assert_eq!(discovery_status, Some(reqwest::StatusCode::NOT_FOUND));
+
+        let before = requests.lock().unwrap().len();
+        let authenticated = transport
+            .get(proxy.as_str())
+            .header(reqwest::header::AUTHORIZATION, "Bot test-token");
+        let response = await_within(authenticated.send(), WAIT_CAP).await.unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(&requests.lock().unwrap()[before..], ["GET /"]);
     }
 
     #[tokio::test]

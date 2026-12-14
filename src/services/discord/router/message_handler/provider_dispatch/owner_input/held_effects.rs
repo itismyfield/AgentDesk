@@ -1,5 +1,3 @@
-//! A person's refused front owes its handback marker once per hold, and its queue-hold notice at
-//! once only while it waits for a person: a re-judgement of the hold repeats neither.
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;

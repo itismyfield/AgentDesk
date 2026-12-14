@@ -201,8 +201,6 @@ pub fn restart_held(shared: &SharedData) -> bool {
     !restart.reconcile_done.load(Relaxed) || restart.restart_pending.load(Relaxed)
 }
 
-/// The queue notice a refused person front owes: one that waits for a person posts at once, any
-/// other only once the front is still undelivered after [`NOTICE_GRACE`].
 #[cfg(unix)]
 pub fn owed_notice(shared: &SharedData, error: &str) -> Option<Hold> {
     match error {
@@ -322,8 +320,7 @@ impl Original {
         super::admission::admit(handle, &self.item, self.ticket.clone()).await
     }
 
-    /// Resumes the stored original by its stable ticket; whether that admission opened an idle head.
-    async fn resume(&self, handle: &ChannelMailboxHandle) -> (Intake, bool) {
+    async fn admit_first(&self, handle: &ChannelMailboxHandle) -> (Intake, bool) {
         use super::admission::AdmissionState;
         let ticket = self.ticket.as_str().to_string();
         #[cfg(any(test, feature = "test-support"))]
@@ -485,7 +482,7 @@ async fn admit_raw(
                 .get(&channel)
                 .map(|value| value.get());
             let original = original(provider, channel, role, raw)?;
-            Ok(Some(original.resume(&handle).await))
+            Ok(Some(original.admit_first(&handle).await))
         })
         .await;
     let (intake, idle_head) = match admission {

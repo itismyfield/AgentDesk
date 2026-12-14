@@ -130,7 +130,6 @@ fn arrival(message: u64, author: u64, bot: bool, merge: bool) -> Intervention {
     }
 }
 
-/// Catch-up's queue seam during a restart window.
 async fn catch_up_enqueue(shared: &Arc<SharedData>, item: &Intervention) {
     shared.restart.reconcile_done.store(false, Relaxed);
     let queued =
