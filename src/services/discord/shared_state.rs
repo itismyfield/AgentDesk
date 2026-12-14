@@ -13,7 +13,7 @@ mod router_ports;
 pub use router_ports::{PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts};
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use poise::serenity_prelude as serenity;
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -644,6 +644,39 @@ impl ShutdownReader {
 }
 
 impl RestartLifecycle {
+    pub fn for_runtime(
+        current_generation: u64,
+        global_active: Arc<AtomicUsize>,
+        global_finalizing: Arc<AtomicUsize>,
+        shutdown_remaining: Arc<AtomicUsize>,
+    ) -> Self {
+        Self {
+            replay_restart: std::sync::OnceLock::new(),
+            recovering_channels: dashmap::DashMap::new(),
+            shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            intake_worker_lifecycle:
+                crate::services::cluster::intake_worker::IntakeWorkerLifecycle::default(),
+            finalizing_turns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            current_generation,
+            restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
+            deferred_hook_channels: dashmap::DashMap::new(),
+            queued_dependency_reads: dashmap::DashSet::new(),
+            cancelled_host_witnesses: dashmap::DashSet::new(),
+            recovery_started_at: std::time::Instant::now(),
+            recovery_duration_ms: std::sync::atomic::AtomicU64::new(0),
+            global_active,
+            global_finalizing,
+            shutdown_remaining,
+            shutdown_counted: std::sync::atomic::AtomicBool::new(false),
+            shutdown_slot_consumed: std::sync::atomic::AtomicBool::new(false),
+            gateway_waiter_cancellation: std::sync::Mutex::new(None),
+            gateway_lease_diagnostics: Default::default(),
+            gateway_handback_health: Arc::default(),
+        }
+    }
+
     pub fn gateway_handback_reason(&self) -> Option<String> {
         if !crate::config::snapshot()
             .unwrap_or_default()

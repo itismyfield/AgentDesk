@@ -166,31 +166,12 @@ pub(super) fn run_bot_build_shared_data(
         // (`load_queue_exit_placeholder_clears` ↔ `process_generation` ↔
         // `Instant::now` ↔ `TurnFinalizer::spawn` ↔ `broadcast::channel`) is
         // preserved.
-        restart: RestartLifecycle {
-            replay_restart: std::sync::OnceLock::new(),
-            recovering_channels: dashmap::DashMap::new(),
-            shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            intake_worker_lifecycle:
-                crate::services::cluster::intake_worker::IntakeWorkerLifecycle::default(),
-            finalizing_turns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            current_generation: process_generation,
-            restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
-            deferred_hook_channels: dashmap::DashMap::new(),
-            queued_dependency_reads: dashmap::DashSet::new(),
-            cancelled_host_witnesses: dashmap::DashSet::new(),
-            recovery_started_at: std::time::Instant::now(),
-            recovery_duration_ms: std::sync::atomic::AtomicU64::new(0),
+        restart: RestartLifecycle::for_runtime(
+            process_generation,
             global_active,
             global_finalizing,
             shutdown_remaining,
-            shutdown_counted: std::sync::atomic::AtomicBool::new(false),
-            shutdown_slot_consumed: std::sync::atomic::AtomicBool::new(false),
-            gateway_waiter_cancellation: std::sync::Mutex::new(None),
-            gateway_lease_diagnostics: Default::default(),
-            gateway_handback_health: Arc::default(),
-        },
+        ),
         turn_finalizer: crate::services::discord::turn_finalizer::TurnFinalizer::spawn(),
         // #3479 Item 3: dispatch intake/routing cluster. All three members are
         // side-effect-free `DashMap::new()` inits, so grouping them at this
