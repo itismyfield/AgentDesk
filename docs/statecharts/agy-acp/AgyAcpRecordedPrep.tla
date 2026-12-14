@@ -55,7 +55,8 @@ ReplyPermission == /\ source = "written" /\ permit /\ controller /\ permission =
 StopPrompt == /\ Running /\ permit /\ controller /\ stop = "none" /\ stop' = "cancel"
               /\ UNCHANGED <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission>>
 
-ForcePrompt == /\ Running /\ permit /\ controller /\ stop # "force" /\ stop' = "force"
+ForcePrompt == /\ (Running \/ (source = "closed" /\ ~staged))
+               /\ permit /\ controller /\ stop # "force" /\ stop' = "force"
                /\ UNCHANGED <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission>>
 
 PrepareCard == /\ source = "written" /\ permit /\ card = "none" /\ ~retired
@@ -70,8 +71,8 @@ UnjustifiedRetry == /\ RetryUnknown /\ permit /\ card = "unknown" /\ card' = "pr
                     /\ UNCHANGED <<enabled, permit, source, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
 
 ExactTerminal == /\ source = "written" /\ ~retired
-                 /\ source' = "closed" /\ controller' = FALSE
-                 /\ UNCHANGED <<enabled, permit, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, permission, stop>>
+                 /\ source' = "closed"
+                 /\ UNCHANGED <<enabled, permit, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
 ExactExit == /\ Running /\ ~retired
              /\ source' = "failed_exit" /\ controller' = FALSE
              /\ UNCHANGED <<enabled, permit, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, permission, stop>>
@@ -79,8 +80,8 @@ Seal == /\ Closed /\ ~plan /\ permit /\ ~retired
         /\ plan' = TRUE
         /\ UNCHANGED <<enabled, permit, source, card, posts, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
 Complete == /\ plan /\ permit /\ ~staged /\ ~retired
-            /\ staged' = TRUE
-            /\ UNCHANGED <<enabled, permit, source, card, posts, plan, holder, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
+            /\ staged' = TRUE /\ controller' = FALSE
+            /\ UNCHANGED <<enabled, permit, source, card, posts, plan, holder, scan, quiet, retired, legacy, crossed, permission, stop>>
 
 Boot == /\ holder = "A" /\ ~retired
         /\ holder' = "B" /\ permit' = FALSE /\ scan' = FALSE /\ quiet' = FALSE
