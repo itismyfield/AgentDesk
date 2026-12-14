@@ -455,65 +455,40 @@ mod discord_turn_id_no_user_message_tests {
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::{ChannelId, MessageId};
 
-    #[test]
-    fn none_user_msg_id_falls_back_to_session_plus_per_turn_offset() {
-        let turn_id = discord_turn_id(
+    fn turn_id(message: Option<MessageId>, session: Option<&str>, start: Option<u64>) -> String {
+        discord_turn_id(
             &ProviderKind::Claude,
             ChannelId::new(4243),
-            None,
-            Some("session-key-abc"),
-            Some(4096),
-        );
-        assert_eq!(turn_id, "discord:4243:session:session-key-abc:off4096");
-        assert!(
-            !turn_id.ends_with(":0"),
-            "must not produce the bogus discord:<channel>:0 form"
-        );
+            message,
+            session,
+            start,
+        )
+    }
+
+    #[test]
+    fn none_user_msg_id_falls_back_to_session_plus_per_turn_offset() {
+        let key = Some("session-key-abc");
+        for (message, session, start, expected) in [
+            (
+                None,
+                key,
+                Some(4096),
+                "discord:4243:session:session-key-abc:off4096",
+            ),
+            (None, None, Some(512), "discord:4243:recovery:off512"),
+            (Some(MessageId::new(99)), key, None, "discord:4243:99"),
+        ] {
+            assert_eq!(turn_id(message, session, start), expected);
+        }
     }
 
     #[test]
     fn message_less_turns_in_same_session_get_distinct_ids() {
-        // Two message-less turns sharing a session must NOT collide (Codex P2):
-        // the per-turn JSONL start offset keeps their transcript turn ids apart.
-        let first = discord_turn_id(
-            &ProviderKind::Claude,
-            ChannelId::new(4243),
-            None,
-            Some("session-key-abc"),
-            Some(1000),
+        let key = Some("session-key-abc");
+        assert_ne!(
+            turn_id(None, key, Some(1000)),
+            turn_id(None, key, Some(2000))
         );
-        let second = discord_turn_id(
-            &ProviderKind::Claude,
-            ChannelId::new(4243),
-            None,
-            Some("session-key-abc"),
-            Some(2000),
-        );
-        assert_ne!(first, second);
-    }
-
-    #[test]
-    fn none_user_msg_id_and_no_session_uses_recovery_marker() {
-        let turn_id = discord_turn_id(
-            &ProviderKind::Claude,
-            ChannelId::new(4243),
-            None,
-            None,
-            Some(512),
-        );
-        assert_eq!(turn_id, "discord:4243:recovery:off512");
-    }
-
-    #[test]
-    fn some_user_msg_id_keeps_legacy_message_keyed_form() {
-        let turn_id = discord_turn_id(
-            &ProviderKind::Claude,
-            ChannelId::new(4243),
-            Some(MessageId::new(99)),
-            Some("session-key-abc"),
-            None,
-        );
-        assert_eq!(turn_id, "discord:4243:99");
     }
 }
 

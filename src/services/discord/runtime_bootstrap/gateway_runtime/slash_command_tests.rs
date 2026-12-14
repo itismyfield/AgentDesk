@@ -424,6 +424,34 @@ fn registered_skill_autocomplete_filters_caps_and_hides_unauthorized_results() {
             .invoke(&data, "skill", Some(("skill", "build-00")))
             .await;
         assert_eq!(allowed_user["choices"].as_array().unwrap().len(), 1);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let mut skills: Vec<_> = (0..30)
+            .map(|n| (format!("a-{n:02}"), "read this".into()))
+            .collect();
+        skills.extend([
+            ("x-relay".into(), "value contains".into()),
+            ("relay-scan".into(), "prefix".into()),
+            ("restart-scan".into(), "prefix".into()),
+        ]);
+        *data.shared.skills_cache.write().await = skills;
+        let result = rig.invoke(&data, "skill", Some(("skill", "re"))).await;
+        let choices = result["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 25);
+        let values: Vec<_> = choices
+            .iter()
+            .map(|c| c["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            &values[..6],
+            &[
+                "relay-scan",
+                "restart-scan",
+                "x-relay",
+                "pwd",
+                "stop",
+                "a-00"
+            ]
+        );
         assert!(
             rig.replies.lock().unwrap().is_empty(),
             "autocomplete must not send messages"
@@ -697,12 +725,8 @@ fn registered_choices_cover_every_fixed_slash_parameter() {
         assert_eq!(names, expected, "{command}");
         assert!(names.len() <= 25 && names.iter().all(|name| name.chars().count() <= 100));
     }
-}
-
-#[test]
-fn usage_footer_registers_optional_on_off_choices() {
-    let command = run_bot_build_slash_commands()
-        .into_iter()
+    let command = commands
+        .iter()
         .find(|command| command.name == "usage-footer")
         .expect("usage-footer slash command must be registered");
     let registered = serde_json::to_value(command.create_as_slash_command().unwrap()).unwrap();
@@ -828,6 +852,40 @@ fn effort_suggestions_and_command_agree_on_each_codex_model() {
         let rig = Rig::new_for_channel("example-cdx").await;
         let data = data(ProviderKind::Codex);
         data.shared.settings.write().await.owner_user_id = Some(42);
+        effort_model(&data, "gpt-6-luna");
+        let said = rig.effort(&data, "ultra").await;
+        assert_eq!(
+            said,
+            "effort를 바꾸지 않았습니다: 현재 채널 모델은 effort `ultra`를 지원하지 않습니다. 모델은 그대로 유지됩니다."
+        );
+        assert_eq!(effort_state(&data).await, (None, false, None));
+        let model = data
+            .shared
+            .overrides
+            .model_overrides
+            .get(&ChannelId::new(discord_mock::CHANNEL_ID));
+        assert_eq!(
+            model.map(|model| model.clone()).as_deref(),
+            Some("gpt-6-luna")
+        );
+
+        effort_model(&data, "gpt-6-astra");
+        let said = rig.effort(&data, "ultra").await;
+        assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
+        assert!(said.contains("다음 기동부터 적용"), "{said}");
+        let ultra = Some("ultra".to_string());
+        assert_eq!(effort_state(&data).await, (ultra.clone(), true, ultra));
+        let read = crate::services::discord::commands::channel_model_and_effort;
+        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+        let (_, launched) = read(&data.shared, &ProviderKind::Codex, channel).await;
+        assert_eq!(
+            launched.as_deref(),
+            Some("ultra"),
+            "the level a launch reads"
+        );
+        let said = rig.effort(&data, "ultra").await;
+        assert!(said.contains("이미 `ultra`"), "{said}");
+
         for (model, count) in [
             ("gpt-6-astra", 6),
             ("gpt-6-luna", 5),
@@ -875,50 +933,6 @@ fn effort_suggestions_and_command_agree_on_each_codex_model() {
         }
         data.shared.settings.write().await.owner_user_id = Some(7);
         assert!(rig.effort_choices(&data, "").await.is_empty());
-    });
-}
-
-// A Codex channel's `/effort` reaches the channel's saved setting: ultra where the model has it,
-// and a refusal that names the level and keeps the setting where it does not.
-#[test]
-fn codex_effort_command_saves_supported_ultra_and_refuses_it_on_luna() {
-    effort_fixture(async {
-        let rig = Rig::new_for_channel("example-cdx").await;
-        let data = data(ProviderKind::Codex);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        effort_model(&data, "gpt-6-luna");
-        let said = rig.effort(&data, "ultra").await;
-        assert_eq!(
-            said,
-            "effort를 바꾸지 않았습니다: 현재 채널 모델은 effort `ultra`를 지원하지 않습니다. 모델은 그대로 유지됩니다."
-        );
-        assert_eq!(effort_state(&data).await, (None, false, None));
-        let model = data
-            .shared
-            .overrides
-            .model_overrides
-            .get(&ChannelId::new(discord_mock::CHANNEL_ID));
-        assert_eq!(
-            model.map(|model| model.clone()).as_deref(),
-            Some("gpt-6-luna")
-        );
-
-        effort_model(&data, "gpt-6-astra");
-        let said = rig.effort(&data, "ultra").await;
-        assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
-        assert!(said.contains("다음 기동부터 적용"), "{said}");
-        let ultra = Some("ultra".to_string());
-        assert_eq!(effort_state(&data).await, (ultra.clone(), true, ultra));
-        let read = crate::services::discord::commands::channel_model_and_effort;
-        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
-        let (_, launched) = read(&data.shared, &ProviderKind::Codex, channel).await;
-        assert_eq!(
-            launched.as_deref(),
-            Some("ultra"),
-            "the level a launch reads"
-        );
-        let said = rig.effort(&data, "ultra").await;
-        assert!(said.contains("이미 `ultra`"), "{said}");
     });
 }
 
@@ -1025,42 +1039,6 @@ fn slow_thread_autocomplete_uses_remaining_time_instead_of_a_fixed_guard_cutoff(
         .await
         .unwrap();
         assert_eq!(result["choices"][0]["value"], "health");
-    });
-}
-
-#[test]
-fn registered_autocomplete_prioritizes_value_prefix_then_value_contains_then_label() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = data(ProviderKind::Claude);
-        data.shared.settings.write().await.owner_user_id = Some(42);
-        let mut skills: Vec<_> = (0..30)
-            .map(|n| (format!("a-{n:02}"), "read this".into()))
-            .collect();
-        skills.extend([
-            ("x-relay".into(), "value contains".into()),
-            ("relay-scan".into(), "prefix".into()),
-            ("restart-scan".into(), "prefix".into()),
-        ]);
-        *data.shared.skills_cache.write().await = skills;
-        let result = rig.invoke(&data, "skill", Some(("skill", "re"))).await;
-        let choices = result["choices"].as_array().unwrap();
-        assert_eq!(choices.len(), 25);
-        let values: Vec<_> = choices
-            .iter()
-            .map(|c| c["value"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            &values[..6],
-            &[
-                "relay-scan",
-                "restart-scan",
-                "x-relay",
-                "pwd",
-                "stop",
-                "a-00"
-            ]
-        );
     });
 }
 

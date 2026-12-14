@@ -27,8 +27,6 @@ pub async fn capture_bridge_clear_fence(
     rx: mpsc::Receiver<StreamMessage>,
     fence: &tokio::sync::OnceCell<ChannelClearFence>,
 ) -> StreamMessageReceiverAdapter {
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    let channel = resume_pin_tests::capture_channel(channel);
     crate::db::session_transcripts::observe_channel_clear_fence_once(
         fence,
         shared.pg_pool.as_ref(),
