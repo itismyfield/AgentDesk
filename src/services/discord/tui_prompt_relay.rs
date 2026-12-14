@@ -70,7 +70,7 @@ pub(in crate::services::discord) use rehydration::claude_pass_tests::rehydrate_o
 pub(crate) use rehydration::run_codex_rehydrate_pass_for_tests;
 
 #[cfg(test)]
-#[path = "tui_prompt_relay/bridge_gateway_tests.rs"]
+#[path = "tui_prompt_relay/claude_idle_tail_host_tests.rs"]
 pub(in crate::services::discord) mod bridge_gateway;
 use super::turn_view_reconciler::anchor_completion::{
     DeferredAnchorCompletionDrain, complete_tui_direct_prompt_anchor_lifecycle_if_present,

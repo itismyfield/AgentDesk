@@ -132,8 +132,6 @@ impl TurnGateway for TuiDirectBridgeGateway {
                     message_id,
                     content,
                     &self.shared,
-                    // #3805 P1: bridge gateway returns the outcome only; the last-chunk
-                    // footer anchor is consumed exclusively by the tmux watcher.
                     &mut None,
                 ),
             )
