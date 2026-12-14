@@ -767,7 +767,7 @@ mod tests {
         let root = isolated.path().join("runtime");
         fs::create_dir_all(&root).unwrap();
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let history = isolated.path().join("stable-history.json");
+        let history = root.join("stable-history.json");
         let link = root.join("injected_frames.json");
         fs::write(&history, r#"{"entries":[]}"#).unwrap();
         std::os::unix::fs::symlink(&history, &link).unwrap();
@@ -782,7 +782,9 @@ mod tests {
             Ok(None)
         );
         let before = fs::symlink_metadata(&link).unwrap().modified().unwrap();
+        let target_size = fs::metadata(&link).unwrap().len();
         let _fixture = Fixture::at(history, channel, true);
+        assert_ne!(fs::metadata(&link).unwrap().len(), target_size);
         assert_eq!(
             fs::symlink_metadata(&link).unwrap().modified().unwrap(),
             before
