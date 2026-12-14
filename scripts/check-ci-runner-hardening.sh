@@ -773,14 +773,14 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "if" => built_gate,
     "runs_on" => "ubuntu-24.04",
     "job_timeout_minutes" => 50,
-    "job_sha256" => "2c080a64795b7127585e5665e70311cfc8bbf0ecd4bfa9fa41475d717bcedfb6",
+    "job_sha256" => "ec00a8169db29656e577403d1f1e3f2f5a86807e27c9180b6510e7b74bd781a2",
     "cargo_steps" => {
       "Reuse archived lib test binary" => {
         "commands" => ['python3 scripts/ci/lib-test-artifact.py prepare-nextest --source "$RUNNER_TEMP/nextest" --directory "$RUNNER_TEMP/lib-test-artifact"'],
         "timeout_minutes" => 5, "env" => {"BASH_ENV" => "/dev/null"},
       },
       "PostgreSQL 15 exact owner proof" => {
-        "commands" => ["python3 scripts/run_test_lane.py --lane pg --max-summaries 4 --expected-ids scripts/ci/pg15_required_runtime_ids.txt -- env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact -- cargo test -p adk-runtime --lib -- --exact db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior"],
+        "commands" => ["python3 scripts/run_test_lane.py --lane pg --max-summaries 4 --expected-ids scripts/ci/pg15_required_runtime_ids.txt -- env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact -- cargo test -p adk-runtime --lib -- --exact db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior db::postgres::tests::production_literal_sql_prepares_against_migrated_schema_pg"],
         "timeout_minutes" => 40,
         "env" => {"ADK_LIB_TEST_ARTIFACT" => "${{ runner.temp }}/lib-test-artifact", "BASH_ENV" => "/dev/null"},
       },

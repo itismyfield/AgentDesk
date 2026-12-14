@@ -29,7 +29,11 @@ above, so the PR workflow adds one exact proof lane on the floor version:
 - It runs the ids in `scripts/ci/pg15_required_runtime_ids.txt` for `adk-runtime`
   with `--exact`. The `scripts/run_test_lane.py --expected-ids` check ensures a
   missing, extra, ignored or unexecuted id, or an empty list, is red. The
-  runtime id applies every migration on PostgreSQL 15.
+  SQL PREPARE test applies every migration on PostgreSQL 15 and asks PostgreSQL
+  to prepare direct production SQL literals from `src/db/`,
+  `src/services/routines/`, `src/services/tui_o/` and `src/server/` without
+  running their statements. The Rust SQL inventory distinguishes those
+  literals from dynamic SQL, batches and utility statements.
 - Its `needs` and `if` match `test_fast` (`pg_db` or the full-run kill switch),
   and the required `Fast targeted tests (ubuntu-latest)` context mirrors its
   result with the same `pg_db` filter. Branch protection is unchanged.

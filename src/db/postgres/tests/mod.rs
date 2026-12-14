@@ -22,6 +22,8 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
 
+mod rust_sql_prepare;
+
 /// Contract: the three fixtures wired through
 /// `postgres_test_database_url_base()` take the shared lifecycle lock for
 /// their create/connect/drop sequence. The `just test-postgres` recipe is
@@ -1265,6 +1267,11 @@ async fn core_status_constraints_reject_invalid_values_and_allow_valid_states() 
         .await
         .expect("close postgres pool");
     test_db.drop().await;
+}
+
+#[tokio::test]
+async fn production_literal_sql_prepares_against_migrated_schema_pg() {
+    rust_sql_prepare::verify().await;
 }
 
 #[tokio::test]
