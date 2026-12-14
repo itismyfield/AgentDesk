@@ -9,6 +9,8 @@ use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 use crate::services::discord::health::health_port::{QueueCancelPort, TurnStopPort};
 use crate::services::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::session_forwarding::acp_cancel::LiveMailboxCancel;
 use crate::services::turn_lifecycle::{
     ForceKillRow, TurnLifecycleTarget, force_kill_turn_without_cancel_event,
     stop_turn_preserving_queue_without_cancel_event,
@@ -47,6 +49,52 @@ pub(crate) trait CancelRegistry: TurnStopPort + QueueCancelPort {}
 #[cfg(not(unix))]
 impl<T: TurnStopPort + QueueCancelPort> CancelRegistry for T {}
 
+#[cfg(unix)]
+pub async fn cancel_recorded_acp_mailbox(
+    channel: std::num::NonZeroU64,
+    turn_nonce: uuid::Uuid,
+    allow_current_token: bool,
+) -> LiveMailboxCancel {
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+
+    let channel = ChannelId::from(channel);
+    let Some(mailbox) = ChannelMailboxRegistry::global_handle(channel) else {
+        return LiveMailboxCancel::NoActiveTurn;
+    };
+    let Ok(snapshot) = mailbox.try_snapshot().await else {
+        return LiveMailboxCancel::Changed;
+    };
+    if !ChannelMailboxRegistry::global_handle(channel)
+        .is_some_and(|current| current.same_actor(&mailbox))
+    {
+        return LiveMailboxCancel::Changed;
+    }
+    if let Some(token) = snapshot.cancel_token {
+        let same_turn = |value: Option<&str>| {
+            value.and_then(|value| uuid::Uuid::parse_str(value).ok()) == Some(turn_nonce)
+        };
+        if !allow_current_token
+            || !same_turn(token.turn_nonce())
+            || !same_turn(snapshot.active_turn_nonce.as_deref())
+            || snapshot.active_user_message_id.is_none()
+        {
+            return LiveMailboxCancel::Changed;
+        }
+        let result = mailbox
+            .cancel_active_turn_if_current_with_reason(token, "user_cancel_recorded_acp".into())
+            .await;
+        return if result.token.is_some() {
+            LiveMailboxCancel::Cancelled
+        } else {
+            LiveMailboxCancel::Changed
+        };
+    }
+    if snapshot.active_turn_nonce.is_some() || snapshot.active_user_message_id.is_some() {
+        return LiveMailboxCancel::Changed;
+    }
+    LiveMailboxCancel::NoActiveTurn
+}
+
 #[derive(Clone)]
 pub struct QueueService {
     pg_pool: Option<PgPool>,
@@ -80,6 +128,7 @@ impl QueueService {
                 headers,
                 channel_id,
                 force,
+                cancel_recorded_acp_mailbox,
             )
             .await?
             {

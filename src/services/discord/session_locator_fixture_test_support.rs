@@ -255,7 +255,7 @@ with os.fdopen(fd) as stream:
             .unwrap()
     }
     pub(crate) fn app_state(&self) -> crate::app_state::AppState<HealthRegistry> {
-        let mut config = crate::config::Config::default();
+        let config = crate::config::Config::default();
         let broadcast = crate::eventbus::new_broadcast();
         crate::app_state::AppState {
             pg_pool: Some(self.pool.clone()),

@@ -129,7 +129,7 @@ pub async fn restore_inflight_states(
             ChannelId::new(state.channel_id),
             RestartWork::Inflight,
         );
-        if replay_hold::hold_agy_imessage(&state) {
+        if state.agy_recorded_output || replay_hold::hold_agy_imessage(&state) {
             continue;
         }
         #[cfg(unix)]

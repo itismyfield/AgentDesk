@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::memory::ResolvedMemorySettings;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -127,6 +126,7 @@ pub(super) fn legacy_prompt_fallback_path(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod role_prompt_cache_tests {
     use super::*;
+    use crate::domain::memory::ResolvedMemorySettings;
 
     fn binding(path: &Path) -> RoleBinding {
         RoleBinding {

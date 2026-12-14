@@ -835,7 +835,7 @@ async fn s2_withdraw(f: &Fixture, shared: &Arc<SharedData>) -> NativeCleanup {
         f.ticket.clone(),
         TurnKey::new(
             ChannelId::new(f.ticket.channel_id),
-            f.ticket.channel_id + 1,
+            f.ticket.key["identity"]["primary"].as_u64().unwrap(),
             1,
         ),
         None,
