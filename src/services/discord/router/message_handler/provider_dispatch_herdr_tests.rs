@@ -528,7 +528,7 @@ impl Fixture {
             return;
         }
         let session = &started.session;
-        let user = json!({"type": "user", "sessionId": session, "timestamp": chrono::Utc::now().to_rfc3339(),
+        let user = json!({"type": "user", "uuid": uuid(), "sessionId": session, "timestamp": chrono::Utc::now().to_rfc3339(),
             "message": {"role": "user", "content": "질문"}});
         let payload =
             json!({"session_id": session, "prompt": "질문", "transcript_path": started.path});
@@ -540,7 +540,8 @@ impl Fixture {
         if !submit_first {
             submit();
         }
-        let answer = json!({"type": "assistant", "sessionId": session, "message": {
+        let answer = json!({"type": "assistant", "sessionId": session, "uuid": uuid(),
+            "apiBlockIndex": 0, "message": {"id": uuid(),
             "role": "assistant", "stop_reason": "end_turn",
             "content": [{"type": "text", "text": "답"}]}});
         let done = json!({"type": "system", "subtype": "turn_duration", "sessionId": session});
@@ -839,10 +840,10 @@ impl Fixture {
             self.home().as_deref(),
         )
         .unwrap();
-        let said = json!({"type": "user", "sessionId": session, "timestamp": "2026-10-01T00:00:00Z",
+        let said = json!({"type": "user", "uuid": uuid(), "sessionId": session, "timestamp": "2026-10-01T00:00:00Z",
             "message": {"role": "user", "content": "기억해: alpha"}});
-        let answered = json!({"type": "assistant", "sessionId": session,
-            "timestamp": "2026-10-01T00:00:01Z", "message": {"role": "assistant",
+        let answered = json!({"type": "assistant", "sessionId": session, "uuid": uuid(),
+            "timestamp": "2026-10-01T00:00:01Z", "apiBlockIndex": 0, "message": {"id": uuid(), "role": "assistant",
             "stop_reason": "end_turn", "content": [{"type": "text", "text": "alpha"}]}});
         let done = json!({"type":"system","subtype":"turn_duration","sessionId":session});
         append(&path, &[said, answered, done]);
