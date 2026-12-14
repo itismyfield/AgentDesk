@@ -40,8 +40,8 @@ An enqueue receipt never counts as a native user receipt. Census completion prec
 
 | Entry or branch | Code at the stated SHA | Modeled contract |
 |---|---|---|
-| Channel start | `src/server/routes/agents.rs:660`, `:769`, `:802`, `:776` | all backend Ok statuses accept; rejected start has no echo |
-| DM start | `src/server/routes/agents.rs:695`, `:788` | excluded from channel echo; delegated to HTTP tests |
+| Channel start | [agents.rs L660](https://github.com/itismyfield/AgentDesk/blob/a2fdbaf6c52190a8cb1d6b45989fe9f76eb12433/src/server/routes/agents.rs#L660), [L769](https://github.com/itismyfield/AgentDesk/blob/a2fdbaf6c52190a8cb1d6b45989fe9f76eb12433/src/server/routes/agents.rs#L769), [L802](https://github.com/itismyfield/AgentDesk/blob/a2fdbaf6c52190a8cb1d6b45989fe9f76eb12433/src/server/routes/agents.rs#L802), [L776](https://github.com/itismyfield/AgentDesk/blob/a2fdbaf6c52190a8cb1d6b45989fe9f76eb12433/src/server/routes/agents.rs#L776) | all backend Ok statuses accept; rejected start has no echo |
+| DM start | [agents.rs L695](https://github.com/itismyfield/AgentDesk/blob/a2fdbaf6c52190a8cb1d6b45989fe9f76eb12433/src/server/routes/agents.rs#L695), [L788](https://github.com/itismyfield/AgentDesk/blob/a2fdbaf6c52190a8cb1d6b45989fe9f76eb12433/src/server/routes/agents.rs#L788) | excluded from channel echo; delegated to HTTP tests |
 | Start status domain | `src/services/turn_orchestrator/headless_start.rs:37` | accepted, started, consumed are abstracted as Ok |
 | Deliver, origin, obligations ON | `src/server/routes/agents_turn_deliver.rs:212`, `:223` | only winner executes and enqueues; replay has no enqueue |
 | Deliver, origin, obligations OFF | `src/server/routes/agents_turn_deliver.rs:208`; `agents_turn_deliver/legacy_origin.rs:18`, `:23`, `:26`, `:35` | preflight, existing replay, race replay, winner |
