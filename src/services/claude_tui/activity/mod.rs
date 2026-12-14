@@ -38,10 +38,22 @@ struct Entry {
     tools: tools::Tools,
     continuation: u64,
     prompted: Option<Turn>,
-    stopped_prompt: Option<String>,
+    stopped_prompt: Option<(String, DateTime<Utc>)>,
     high_water: u64,
     tainted: bool,
     frame: Option<Frame>,
+}
+impl Entry {
+    fn stop_prompt(&mut self, id: Option<&str>, at: DateTime<Utc>) {
+        if let Some(id) = id
+            && self
+                .stopped_prompt
+                .as_ref()
+                .is_none_or(|(_, seen)| at >= *seen)
+        {
+            self.stopped_prompt = Some((id.to_owned(), at));
+        }
+    }
 }
 #[derive(Default)]
 struct Ledger {
@@ -98,8 +110,16 @@ fn fold(
             .get(&source.session)
             .is_some_and(|hook| hook.matches(source, turn))
     {
-        pending.remove(&source.session);
-        if !entry.tainted && frame.terminal == 0 && entry.stopped_prompt != turn.prompt {
+        if let Some(stop) = pending.remove(&source.session).filter(|hook| hook.stopped) {
+            entry.prompted = None;
+            entry.stop_prompt(turn.prompt.as_deref(), stop.at);
+        } else if !entry.tainted
+            && frame.terminal == 0
+            && !entry
+                .stopped_prompt
+                .as_ref()
+                .is_some_and(|(id, _)| turn.prompt.as_ref() == Some(id))
+        {
             entry.prompted = Some(turn.clone());
         }
     }

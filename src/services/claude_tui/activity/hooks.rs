@@ -6,7 +6,6 @@ use crate::services::tui_prompt_dedupe as dedupe;
 use crate::services::tui_prompt_dedupe::binding_context::{
     self as context, BindingContext, CapturedContext,
 };
-#[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_prompt_dedupe::binding_events;
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
@@ -20,7 +19,8 @@ pub(super) struct Prompt {
     path: PathBuf,
     file: Option<(u64, u64)>,
     id: String,
-    at: DateTime<Utc>,
+    pub(super) at: DateTime<Utc>,
+    pub(super) stopped: bool,
 }
 
 impl Prompt {
@@ -50,17 +50,43 @@ fn before_pin(ctx: &BindingContext, native: &str, path: &Path) -> bool {
         })
         && dedupe::runtime_binding_for_tmux_session(&ctx.tmux_session).is_some_and(|binding| {
             binding.runtime_kind == RuntimeHandoffKind::ClaudeTui
-                && binding.session_id.as_deref() == Some(native)
-                && Path::new(binding.relay_output_path()) == path
+                && ((binding.session_id.as_deref() == Some(native)
+                    && Path::new(binding.relay_output_path()) == path)
+                    || ctx.channel_id.is_some_and(|channel| {
+                        binding_events::claude_history(
+                            channel,
+                            &ctx.tmux_session,
+                            Some(&ctx.execution_nonce),
+                        )
+                        .is_ok_and(|(_, history)| {
+                            history.complete
+                                && history
+                                    .awaiting
+                                    .is_some_and(|visit| visit.session == native)
+                        })
+                    }))
         })
 }
 
-fn remember_prompt(session: &str, source: Option<&Source>, prompt: Prompt) {
+fn remember_prompt(session: &str, source: Option<&Source>, mut prompt: Prompt) {
     let mut state = ledger();
     let pending = &mut state.pending_prompts;
     if let Some(old) = pending.get(session) {
-        if old.nonce == prompt.nonce && old.at >= prompt.at {
-            return;
+        if old.nonce == prompt.nonce {
+            let same_prompt = old.channel == prompt.channel
+                && old.native == prompt.native
+                && old.path == prompt.path
+                && old.id == prompt.id;
+            if old.at > prompt.at
+                || (old.at == prompt.at && !prompt.stopped)
+                || (same_prompt && old.stopped)
+                || (!same_prompt && prompt.stopped)
+            {
+                return;
+            }
+            if same_prompt && prompt.stopped {
+                prompt.file = prompt.file.or(old.file);
+            }
         }
     } else if pending.len() >= SOURCE_LIMIT
         && let Some(old) = pending
@@ -131,11 +157,13 @@ pub fn note_hook(
         return;
     }
     super::poll::start();
-    if *kind == HookEventKind::UserPromptSubmit {
+    let final_stop = *kind == HookEventKind::Stop && !continuing;
+    let prompt_id = payload["prompt_id"].as_str();
+    if *kind == HookEventKind::UserPromptSubmit || (final_stop && source.is_none()) {
         if at < *super::super::readiness::STARTED {
             return;
         }
-        let Some(id) = payload["prompt_id"].as_str().filter(|id| !id.is_empty()) else {
+        let Some(id) = prompt_id.filter(|id| !id.is_empty()) else {
             return;
         };
         if source.is_none() && !before_pin(&ctx, native, path) {
@@ -152,6 +180,7 @@ pub fn note_hook(
                 file: source.as_ref().map(|source| source.file),
                 id: id.into(),
                 at,
+                stopped: final_stop,
             },
         );
     }
@@ -159,19 +188,21 @@ pub fn note_hook(
     let Some(mut frame) = read_source(&source) else {
         return;
     };
-    if !matches!(
-        kind,
-        HookEventKind::UserPromptSubmit
-            | HookEventKind::PreToolUse
-            | HookEventKind::PostToolUse
-            | HookEventKind::SubagentStop
-    ) && frame.caught_up()
-        && frame.turn.as_ref().is_some_and(|turn| {
-            at < turn.at
-                || payload["prompt_id"]
-                    .as_str()
-                    .is_some_and(|id| Some(id) != turn.prompt.as_deref())
-        })
+    let stale = frame.turn.as_ref().is_some_and(|turn| at < turn.at);
+    let other_prompt = frame
+        .turn
+        .as_ref()
+        .is_some_and(|turn| prompt_id.is_some_and(|id| Some(id) != turn.prompt.as_deref()));
+    if !final_stop
+        && !matches!(
+            kind,
+            HookEventKind::UserPromptSubmit
+                | HookEventKind::PreToolUse
+                | HookEventKind::PostToolUse
+                | HookEventKind::SubagentStop
+        )
+        && frame.caught_up()
+        && (stale || other_prompt)
     {
         return;
     }
@@ -186,6 +217,14 @@ pub fn note_hook(
         entries,
         pending_prompts,
     } = &mut *state;
+    let stopped = prompt_id.or_else(|| frame.turn.as_ref()?.prompt.as_deref());
+    let stops_pending = final_stop
+        && pending_prompts.get(&source.session).is_some_and(|pending| {
+            pending.names(&source) && stopped == Some(pending.id.as_str()) && pending.at <= at
+        });
+    if final_stop && (stale || (other_prompt && !stops_pending)) {
+        return;
+    }
     let Some(entry) = entry(entries, &source) else {
         return;
     };
@@ -195,27 +234,19 @@ pub fn note_hook(
     let before = entry.clone();
     fold(entry, pending_prompts, &source, &frame);
     if !entry.tainted {
-        match kind {
-            HookEventKind::Stop => {
-                if continuing || (frame.caught_up() && frame.terminal == 0) {
-                    entry.continuation = frame.stamp.len;
-                }
-                if !continuing {
-                    let stopped = payload["prompt_id"]
-                        .as_str()
-                        .or_else(|| frame.turn.as_ref()?.prompt.as_deref());
+        if *kind == HookEventKind::Stop {
+            if continuing || (!other_prompt && frame.caught_up() && frame.terminal == 0) {
+                entry.continuation = frame.stamp.len;
+            }
+            if final_stop {
+                if !other_prompt {
                     entry.prompted = None;
-                    entry.stopped_prompt = stopped.map(str::to_owned);
-                    if pending_prompts.get(&source.session).is_some_and(|pending| {
-                        pending.names(&source)
-                            && stopped == Some(pending.id.as_str())
-                            && pending.at <= at
-                    }) {
-                        pending_prompts.remove(&source.session);
-                    }
+                }
+                entry.stop_prompt(stopped, at);
+                if stops_pending {
+                    pending_prompts.remove(&source.session);
                 }
             }
-            _ => {}
         }
         if matches!(kind, HookEventKind::PreToolUse | HookEventKind::PostToolUse)
             && (!frame.caught_up() || frame.terminal == 0)

@@ -536,8 +536,17 @@ fn herdr_stop_interrupts_the_submitted_claude_stream_with_an_empty_composer() {
             (841, "/stop", "wrong-id", quiet, Foreground::Unknown),
             (842, "!stop", "no-id", quiet, Foreground::Unknown),
             (843, "/stop", "wrong-source", quiet, Foreground::Unknown),
+            (844, "/stop", "stop-before-pin", quiet, Foreground::Unknown),
+            (
+                845,
+                "/stop",
+                "stop-before-user-flush",
+                quiet,
+                Foreground::Unknown,
+            ),
         ] {
-            let case = if mode == "first" {
+            let before_pin = matches!(mode, "first" | "stop-before-pin");
+            let case = if before_pin {
                 runtime.block_on(Case::unwritten_claude(make, pool, root, n))
             } else {
                 runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n))
@@ -575,17 +584,36 @@ fn herdr_stop_interrupts_the_submitted_claude_stream_with_an_empty_composer() {
                 }
                 _ => {}
             }
+            if mode == "stop-before-user-flush" {
+                activity::deliver_hook_for_tests(session, UserPromptSubmit, None);
+                assert_eq!(
+                    activity::observe_for_stop(session).foreground,
+                    Foreground::Generating
+                );
+            }
             if !matches!(mode, "post" | "orphan") {
-                if mode == "first" {
+                if before_pin {
                     assert!(!case.path.exists());
                 }
                 hook(UserPromptSubmit, &submitted, false);
-                assert!(!matches!(
-                    activity::observe_for_stop(session).foreground,
-                    Foreground::Generating | Foreground::Tool
-                ));
+                if mode == "stop-before-user-flush" {
+                    hook(Stop, &payload(stop), false);
+                    assert_eq!(
+                        activity::observe_for_stop(session).foreground,
+                        Foreground::Generating
+                    );
+                } else {
+                    assert!(!matches!(
+                        activity::observe_for_stop(session).foreground,
+                        Foreground::Generating | Foreground::Tool
+                    ));
+                }
+                if mode == "stop-before-pin" {
+                    hook(Stop, &payload(stop), false);
+                    hook(UserPromptSubmit, &submitted, false);
+                }
             }
-            if mode == "first" {
+            if before_pin {
                 std::fs::write(&case.path, format!("{enqueue}\n")).unwrap();
                 activity::bind_source_for_tests(session);
             } else {
@@ -646,6 +674,13 @@ fn herdr_stop_interrupts_the_submitted_claude_stream_with_an_empty_composer() {
                         crate::services::tui_turn_state::TuiTurnState::Idle,
                     );
                 }
+                "stop-before-pin" | "stop-before-user-flush" => {
+                    assert_eq!(
+                        activity::observe_for_stop(session).foreground,
+                        Foreground::Unknown
+                    );
+                    hook(UserPromptSubmit, &submitted, false);
+                }
                 "restart" => activity::forget_for_tests(session),
                 _ => {}
             }
@@ -668,6 +703,123 @@ fn herdr_stop_interrupts_the_submitted_claude_stream_with_an_empty_composer() {
                 "{mode}"
             );
             assert_eq!(case.escapes(), usize::from(sent), "{mode}");
+        }
+    });
+}
+
+#[test]
+fn herdr_slash_stop_keeps_a_prompt_submitted_during_a_pending_claude_switch() {
+    use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::claude_tui::hook_server::HookEventKind::UserPromptSubmit;
+    use crate::services::tui_prompt_dedupe::binding_events as events;
+
+    with_pool(|pool, root, runtime| {
+        for (n, cause) in [
+            (1_408, events::BindingCause::Clear),
+            (1_409, events::BindingCause::Fork),
+        ] {
+            let mut case = runtime.block_on(Case::unwritten_claude(make, pool, root, n));
+            let session = &case.owner.logical_key;
+            std::fs::write(
+                &case.path,
+                format!("{}\n", json!({"type":"mode","sessionId":"parent"})),
+            )
+            .unwrap();
+            activity::bind_source_for_tests(session);
+            let old = dedupe::runtime_binding_for_tmux_session(session).unwrap();
+            let path = case.path.with_file_name("fresh.jsonl");
+            let next = path.to_str().unwrap();
+            let now = chrono::Utc::now();
+            let signal = events::HookSignal {
+                event: "session_start".into(),
+                source: Some(
+                    if cause == events::BindingCause::Clear {
+                        "clear"
+                    } else {
+                        "fork"
+                    }
+                    .into(),
+                ),
+                transcript_path: Some(next.into()),
+                received_at: now,
+                published_at: Some(now),
+            };
+            let proposal = events::Proposal {
+                channel_id: case.channel.get(),
+                provider: "claude",
+                tmux_session: session,
+                session_id: Some("fresh"),
+                path: next,
+                replaced: Some((old.output_path.as_str(), old.session_id.as_deref())),
+                cause: events::CauseSource::Hook(cause),
+                hook: Some(&signal),
+            };
+            assert_eq!(
+                events::record_pending(&proposal).unwrap(),
+                events::PendingRecord::Recorded
+            );
+            assert_eq!(
+                dedupe::runtime_binding_for_tmux_session(session)
+                    .unwrap()
+                    .session_id
+                    .as_deref(),
+                Some("parent")
+            );
+            assert!(!path.exists());
+            activity::deliver_hook_payload_for_tests(
+                session,
+                UserPromptSubmit,
+                &json!({
+                    "session_id":"fresh","transcript_path":path,"prompt_id":"fresh-prompt"
+                }),
+                false,
+            );
+            assert_eq!(
+                activity::observe_for_stop(session).foreground,
+                Foreground::Unknown
+            );
+
+            std::fs::write(
+                &path,
+                format!("{}\n", json!({"type":"mode","sessionId":"fresh"})),
+            )
+            .unwrap();
+            let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
+                &std::fs::metadata(&path).unwrap(),
+            );
+            let source = events::SourceId {
+                session_id: "fresh".into(),
+                path: path.clone(),
+                dev,
+                ino,
+            };
+            assert_eq!(
+                events::record_verified(&proposal, &source).unwrap(),
+                events::Committed::Appended
+            );
+            dedupe::register_tmux_runtime_binding(
+                session,
+                dedupe::TuiRuntimeBinding {
+                    session_id: Some("fresh".into()),
+                    output_path: next.into(),
+                    ..old
+                },
+            );
+            case.path = path;
+            case.append_claude_row(json!({"type":"user","uuid":"fresh-row","promptId":"fresh-prompt","sessionId":"fresh",
+                "timestamp":chrono::Utc::now(),"message":{"role":"user","content":"go"}}));
+            activity::advance_clock_for_tests(session, chrono::Duration::seconds(31));
+            assert_eq!(
+                activity::observe_for_stop(session).foreground,
+                Foreground::Generating,
+                "{cause:?}"
+            );
+            assert_eq!(
+                user_stop(&case, runtime, "/stop"),
+                HerdrStop::Requested(HerdrDelivery::Sent),
+                "{cause:?}"
+            );
+            assert_eq!(case.escapes(), 1, "{cause:?}");
         }
     });
 }
