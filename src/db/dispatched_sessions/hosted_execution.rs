@@ -563,8 +563,39 @@ pub async fn bind_pg(
     owner: &HostedOwner,
     execution_nonce: &str,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
+    bind_published_source_pg(pool, observed, owner, execution_nonce, None).await
+}
+
+pub type BoundSource<'a> = (&'a str, &'a std::path::Path, (u64, u64));
+
+pub async fn bind_published_source_pg(
+    pool: &PgPool,
+    observed: &HostedObservation,
+    owner: &HostedOwner,
+    execution_nonce: &str,
+    source: Option<BoundSource<'_>>,
+) -> Result<HostedCasOutcome, HostedTransitionError> {
     let next = plan_state_change(&observed.record, owner, execution_nonce, HostedState::Bound)?;
-    compare_and_set_pg(pool, observed, &next, None).await
+    let (mut tx, clear) =
+        crate::db::session_transcripts::channel_clear_fence_tx(pool, &owner.channel_id)
+            .await
+            .map_err(|error| HostedTransitionError::Database(error.to_string()))?;
+    let database = |error: sqlx::Error| HostedTransitionError::Database(error.to_string());
+    if compare_and_set_pg(&mut *tx, observed, &next, None).await? != HostedCasOutcome::Written
+        || !resume_plan::complete_operator_bind_pg(
+            &mut tx,
+            observed.session_id,
+            execution_nonce,
+            clear.generation,
+            source,
+        )
+        .await
+        .map_err(database)?
+    {
+        return Ok(HostedCasOutcome::Stale);
+    }
+    tx.commit().await.map_err(database)?;
+    Ok(HostedCasOutcome::Written)
 }
 
 /// Retire the confirmed-ended execution of this nonce; any other nonce is refused.
