@@ -452,7 +452,7 @@ fn make_snapshot(
         return Snapshot::unknown();
     };
     let lease = entry.tools.lease_end(frame, now, entry.continuation);
-    let open = explicit_stop && entry.tools.open_non_bash(frame, now, entry.continuation);
+    let open = explicit_stop && entry.tools.open_for_stop(frame, now, entry.continuation);
     let prompted = explicit_stop
         && frame
             .turn
