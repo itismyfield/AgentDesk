@@ -7,43 +7,9 @@ use crate::services::tui_o::store::{OStore, StoreConfig};
 use crate::services::tui_o::writer::activation::{self, ActivationFacts};
 use crate::services::tui_o::writer::binding::{BindingCause, BindingEvidence};
 use std::io::Write;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::watch;
 
 const TMUX: &str = "adoption-unit";
-
-/// Legacy's state as each test sets it; every fact passes unless the test changes it.
-struct Legacy {
-    cursor: Mutex<Option<u64>>,
-    path: PathBuf,
-    frontier: Mutex<Option<u64>>,
-    tail: AtomicBool,
-}
-
-impl LegacyView for Legacy {
-    fn started(&self) -> bool {
-        true
-    }
-
-    fn cursor(&self, tmux: &str) -> LegacyCursor {
-        assert_eq!(
-            tmux, TMUX,
-            "the cursor is read for the session the log binds"
-        );
-        let offset = self.cursor.lock().unwrap().expect("cursor set");
-        let path = self.path.clone();
-        LegacyCursor::Bound { path, offset }
-    }
-
-    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-        *self.frontier.lock().unwrap()
-    }
-
-    fn tail_running(&self, _: &str) -> bool {
-        self.tail.load(Ordering::Acquire)
-    }
-}
 
 struct Log(Vec<BindingEvent>);
 
@@ -99,13 +65,10 @@ fn append(path: &Path, text: &str) {
     file.write_all(text.as_bytes()).unwrap();
 }
 
-/// A channel whose one bound transcript holds a closed turn, with Legacy's cursor at its end and
-/// the delivery frontier covering it.
 struct Channel {
     dir: tempfile::TempDir,
     channel: u64,
     source: SourceId,
-    legacy: Legacy,
     log: Log,
     candidate: Candidate,
 }
@@ -116,27 +79,15 @@ impl Channel {
         let path = dir.path().join("current.jsonl");
         std::fs::write(&path, turn("first")).unwrap();
         let source = source_id_for("unit", &path).unwrap();
-        let end = std::fs::metadata(&path).unwrap().len();
-        let legacy = Legacy {
-            cursor: Mutex::new(Some(end)),
-            path,
-            frontier: Mutex::new(Some(end)),
-            tail: AtomicBool::new(false),
-        };
         let log = Log(vec![bound(1, channel, None, &source)]);
         let candidate = Candidate::new(Adoption::Pending);
         Self {
             dir,
             channel,
             source,
-            legacy,
             log,
             candidate,
         }
-    }
-
-    fn end(&self) -> u64 {
-        std::fs::metadata(&self.source.path).unwrap().len()
     }
 
     fn store(&self) -> OStore {
@@ -147,13 +98,13 @@ impl Channel {
     }
 
     fn pin(&self) -> Result<Snapshot, String> {
-        pin(&self.legacy, &self.log.0, self.channel).map_err(String::from)
+        pin(&self.log.0, self.channel).map_err(String::from)
     }
 
     /// The host's first activation over `snapshot`, with no gateway or local blocker.
     fn activate(&self, store: &OStore, snapshot: &Snapshot) -> Result<(), String> {
-        let (legacy, log, channel) = (&self.legacy, &self.log, self.channel);
-        let sources = || snapshot.recheck(legacy, log, channel).map_err(String::from);
+        let (log, channel) = (&self.log, self.channel);
+        let sources = || snapshot.recheck(log, channel).map_err(String::from);
         let facts = Ok(ActivationFacts::default());
         activation::activate_with(
             store,
@@ -163,16 +114,6 @@ impl Channel {
             &self.candidate,
             sources,
         )
-    }
-
-    fn assert_released(&self, store: &OStore, result: Result<(), String>, reason: &str) {
-        let detail = result.expect_err("the adoption is refused");
-        assert!(
-            detail.contains(reason),
-            "refused for {reason}, not: {detail}"
-        );
-        assert_eq!(self.candidate.peek(), Adoption::Released);
-        assert_eq!(store.read_init(self.channel).unwrap(), None, "no init");
     }
 }
 
@@ -222,71 +163,4 @@ fn past_sources_exactly_at_the_byte_budget_are_all_pinned_and_the_next_older_is_
     let pad = PAST_BUDGET_BYTES - newest - middle;
     append(&past[1].path, &"\n".repeat(pad as usize));
     assert_eq!(adopted_sources(&channel), head_then(&channel, &past[1..]));
-}
-
-fn prompt(key: &str) -> serde_json::Value {
-    serde_json::json!({"type":"user", "uuid":format!("{key}-q"), "message":{"content":key}})
-}
-
-fn answer(key: &str) -> serde_json::Value {
-    serde_json::json!({"type":"assistant", "uuid":format!("{key}-a"), "apiBlockIndex":0,
-        "message":{"id":key, "content":[{"type":"text", "text":format!("answer {key}")}]}})
-}
-
-fn system(subtype: &str) -> serde_json::Value {
-    serde_json::json!({"type":"system", "subtype":subtype})
-}
-
-/// A channel whose transcript is `rows`, with Legacy's cursor at its end and its delivered
-/// frontier at the end of the first `delivered` rows.
-fn delivered(channel: u64, rows: &[serde_json::Value], delivered: usize) -> Channel {
-    let adopted = Channel::new(channel);
-    let lines: Vec<String> = rows.iter().map(|row| format!("{row}\n")).collect();
-    std::fs::write(&adopted.source.path, lines.concat()).unwrap();
-    let frontier = lines[..delivered].iter().map(String::len).sum::<usize>();
-    *adopted.legacy.cursor.lock().unwrap() = Some(adopted.end());
-    *adopted.legacy.frontier.lock().unwrap() = Some(frontier as u64);
-    adopted
-}
-
-/// How far past Legacy's frontier the undelivered records the adopted `channel` reports start.
-fn abandoned_past_frontier(channel: &Channel) -> u64 {
-    let snapshot = channel
-        .pin()
-        .expect("undelivered records do not refuse the channel");
-    let frontier = channel.legacy.frontier.lock().unwrap().unwrap();
-    match snapshot.abandoned() {
-        Some(WriterAlarm::Abandoned { source, from, to }) => {
-            assert_eq!((source, to), (channel.source.clone(), channel.end()));
-            from - frontier
-        }
-        other => panic!("{other:?}"),
-    }
-}
-
-#[test]
-fn assistant_text_past_legacys_frontier_is_reported_undelivered() {
-    // The TUI can write late text after the stop hook, where Legacy's reader ends the turn.
-    let late = [answer("first"), system("stop_hook_summary"), answer("late")];
-    let rows = [&[prompt("q")], &late[..], &[system("turn_duration")]].concat();
-    let channel = delivered(641008, &rows, 3);
-    assert_eq!(abandoned_past_frontier(&channel), 0);
-}
-
-/// The length of `row` as a transcript line.
-fn line_len(row: &serde_json::Value) -> u64 {
-    format!("{row}\n").len() as u64
-}
-
-#[test]
-fn a_prompt_past_legacys_frontier_is_reported_undelivered() {
-    let first = [prompt("q"), answer("first"), system("stop_hook_summary")];
-    let next = [
-        system("turn_duration"),
-        prompt("next"),
-        system("turn_duration"),
-    ];
-    let channel = delivered(641009, &[first, next].concat(), 3);
-    let quiet = line_len(&system("turn_duration"));
-    assert_eq!(abandoned_past_frontier(&channel), quiet);
 }
