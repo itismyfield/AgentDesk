@@ -1,10 +1,14 @@
 //! Replay authority remains in PostgreSQL when a worker or its in-memory runtime is replaced.
-use crate::db::intake_outbox::{InsertPendingPayload, insert_pending};
+use crate::db::intake_outbox::{
+    InsertPendingPayload, claim_pending_for_target_except, has_pending_worker_candidate,
+    insert_pending,
+};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::cluster::intake_worker::*;
+use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick, test_executor};
 use crate::services::discord::health::owner_runtime_for_tests;
 use sqlx::PgPool;
-use test_executor::Checkpoint;
+use std::time::Duration;
+use test_executor::{Checkpoint, wait_for_intake_work};
 
 const WORKER: &str = "replay-worker";
 
