@@ -178,6 +178,10 @@ fn deleted_hosted_prelaunch_source_needs_the_exact_observed_nonce_and_local_cont
     let mut event = bound(1, channel, None, &source);
     event.tmux_session = format!("cold-herdr-{channel}");
     event.execution_nonce = nonce.clone();
+    let BindingRecord::Bound { cause, .. } = &mut event.record else {
+        panic!("expected a bound source");
+    };
+    *cause = BindingCause::Clear;
     std::fs::remove_file(&path).unwrap();
     let log = Log(vec![event]);
     let prior = &log.0[0];
@@ -196,7 +200,7 @@ fn deleted_hosted_prelaunch_source_needs_the_exact_observed_nonce_and_local_cont
         channel_id: Some(channel),
         owner_runtime_root: crate::services::session_host::current_tmux_owner_marker(),
         host: None,
-        expected_native_session_id: Some("old-native".into()),
+        expected_native_session_id: Some("before-clear".into()),
         launch_mode: "fresh".into(),
         provider_root: Some(root.path().to_owned()),
         first_prompt_digest: None,
@@ -205,6 +209,21 @@ fn deleted_hosted_prelaunch_source_needs_the_exact_observed_nonce_and_local_cont
     })
     .unwrap();
     assert!(pin(Some(uuid::Uuid::new_v4().simple().to_string())).is_err());
+    let mut compact = prior.clone();
+    let BindingRecord::Bound { cause, .. } = &mut compact.record else {
+        panic!("expected a bound source");
+    };
+    *cause = BindingCause::Compact;
+    assert!(
+        pin_for_prelaunch(
+            &legacy,
+            &[compact],
+            channel,
+            At::Cursor,
+            Some(nonce.clone())
+        )
+        .is_ok()
+    );
     let settled = pin(Some(nonce)).unwrap();
     assert!(settled.recheck(&legacy, &log, channel).unwrap().is_empty());
     std::fs::remove_file(context.path).unwrap();

@@ -67,6 +67,10 @@ pub trait HostIo: Send + Sync + 'static {
     {
         None
     }
+    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str)> {
+        None
+    }
+
     /// Only a current Absent publication permits parking the latest missing source.
     fn producer_observation(
         &self,
@@ -426,7 +430,7 @@ pub(in crate::services::tui_o) fn install_fresh_start_checks() {
     #[cfg(unix)]
     crate::services::claude::herdr_turn::handoff::install_missing_writer_checks(
         has_claude_missing_claim,
-        |channel, logical, nonce| admits_claude_missing(channel, Some((logical, nonce))),
+        admits_claude_missing,
     );
     crate::services::codex::fresh_start::install(initial_fresh_refusal, |channel| {
         if cutover::intake_route::selected_codex_input("codex", channel)
@@ -448,6 +452,7 @@ pub fn channel_accepts(channel: u64) -> bool {
     PROCESS.accepts(channel)
 }
 
+#[cfg(unix)]
 fn claude_missing_claim(channel: u64) -> Option<Arc<missing::ClaudeMissing>> {
     let gate = cutover::with_boot_channels(|snapshot| {
         let snapshot = snapshot?;
@@ -477,17 +482,28 @@ fn claude_missing_claim(channel: u64) -> Option<Arc<missing::ClaudeMissing>> {
     live.claude_missing.clone()
 }
 
+#[cfg(unix)]
 pub(crate) fn has_claude_missing_claim(channel: u64) -> bool {
     locked(&PROCESS.live)
         .get(&channel)
         .is_some_and(|live| live.claude_missing.is_some())
 }
 
-pub(crate) fn admits_claude_missing(channel: u64, prior: Option<(&str, &str)>) -> bool {
+#[cfg(unix)]
+fn admits_claude_missing(channel: u64, pane: &str, retired_nonce: &str) -> bool {
     let Some(claim) = claude_missing_claim(channel) else {
         return false;
     };
-    claim.admits(channel, prior)
+    claim.admits(channel, pane, retired_nonce)
+        && claude_missing_claim(channel).is_some_and(|live| Arc::ptr_eq(&live, &claim))
+}
+
+#[cfg(unix)]
+pub(crate) async fn claude_missing_can_start(channel: u64) -> bool {
+    let Some(claim) = claude_missing_claim(channel) else {
+        return false;
+    };
+    claim.retired_at_endpoint(channel).await
         && claude_missing_claim(channel).is_some_and(|live| Arc::ptr_eq(&live, &claim))
 }
 

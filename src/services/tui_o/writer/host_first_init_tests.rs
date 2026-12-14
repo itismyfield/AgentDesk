@@ -270,7 +270,7 @@ async fn a_transition_waits_while_its_activation_waits_on_the_serial_lock() {
 }
 
 #[cfg(unix)]
-struct EndedBoot;
+struct EndedBoot(bool);
 
 #[cfg(unix)]
 impl LegacyView for EndedBoot {
@@ -291,7 +291,7 @@ impl LegacyView for EndedBoot {
     }
 
     fn session_ended(&self, _: &str) -> Result<bool, String> {
-        Ok(true)
+        Ok(self.0)
     }
 }
 
@@ -365,7 +365,7 @@ async fn cold_claude_boot(channel: u64, pending: bool) {
 
     harness.gate.acquired();
     let io = TestIo::for_late_adoption(&harness);
-    *io.legacy.lock().unwrap() = Some(Arc::new(EndedBoot));
+    *io.legacy.lock().unwrap() = Some(Arc::new(EndedBoot(true)));
     let readiness = Arc::new(Readiness::default());
     assert!(cutover::intake_route::prelaunch_reserved(channel));
     let changed = Arc::new(AtomicBool::new(false));
@@ -465,6 +465,88 @@ async fn a_deleted_bound_claude_source_at_boot_admits_and_posts_only_the_next_la
 #[tokio::test(start_paused = true)]
 async fn a_deleted_bound_claude_source_plus_dead_pending_does_not_hold_the_next_launch() {
     cold_claude_boot(9_299_102, true).await;
+}
+
+#[cfg(unix)]
+#[test]
+fn a_retired_herdr_pending_closes_the_older_own_pane_prefix_at_boot() {
+    use crate::services::tui_o::writer::binding::{
+        BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
+    };
+    use crate::services::tui_o::writer::{adoption, host::first_init::only_dead_pending};
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+
+    const CHANNEL: u64 = 9_299_103;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let pane = "expired-before-a-second-herdr-execution";
+    let prepare = |native| {
+        PreparedIncarnation::prepare_at(
+            "claude",
+            pane,
+            Some(CHANNEL),
+            Some(native),
+            false,
+            Some(root.path().to_owned()),
+        )
+        .unwrap()
+    };
+    let (old, next) = (prepare("old"), prepare("next"));
+    let path = root.path().join("old.jsonl");
+    std::fs::write(&path, b"old file that was already settled").unwrap();
+    let source = source_id_for("old", &path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let pending_path = root.path().join("next.jsonl");
+    let bind = |seq, nonce: &str, old, new| BindingEvent {
+        seq,
+        channel_id: CHANNEL,
+        provider: ShadowProvider::Claude,
+        tmux_session: pane.into(),
+        execution_nonce: nonce.into(),
+        committed_at: Utc::now(),
+        record: BindingRecord::Bound {
+            old,
+            new,
+            cause: BindingCause::Startup,
+            parent_hint: None,
+            evidence: BindingEvidence {
+                hook_event: String::new(),
+                received_at: Utc::now(),
+                reclaims: false,
+            },
+        },
+    };
+    let nonce = next.context.execution_nonce.as_str();
+    crate::services::tmux_common::spawn_markers::stamp_spawn_markers(pane, Some(&next)).unwrap();
+    let mut events = [
+        bind(
+            1,
+            &old.context.execution_nonce,
+            None,
+            BindingTarget::Source(source.clone()),
+        ),
+        bind(
+            2,
+            nonce,
+            Some(source),
+            BindingTarget::Pending {
+                payload_session_id: "next".into(),
+                payload_transcript_path: pending_path.clone(),
+            },
+        ),
+    ];
+    let held =
+        |events: &[BindingEvent], end| !only_dead_pending(&EndedBoot(false), events, CHANNEL, end);
+    assert!(held(&events, None));
+    assert!(held(&events, Some(old.context.execution_nonce.as_str())));
+    assert!(!held(&events, Some(nonce)));
+    std::fs::write(&pending_path, b"").unwrap();
+    assert!(adoption::prelaunch_needs_absence(&events));
+    assert!(!held(&events, Some(nonce)));
+    std::fs::write(&pending_path, b"unsettled bytes").unwrap();
+    assert!(held(&events, Some(nonce)));
+    std::fs::remove_file(pending_path).unwrap();
+    events[0].tmux_session.push_str("-foreign");
+    assert!(held(&events, Some(nonce)));
 }
 
 #[path = "host_codex_takeover_tests.rs"]

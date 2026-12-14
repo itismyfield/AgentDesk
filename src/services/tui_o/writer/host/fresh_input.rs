@@ -20,10 +20,6 @@ pub fn initial_fresh_refusal(channel: u64) -> Option<&'static str> {
     if live.halted_fresh {
         return None;
     }
-    if live.claude_missing.is_some() {
-        drop(actors);
-        return (!admits_claude_missing(channel, None)).then_some("writer_sources_unready");
-    }
     if live.resumed.has_changed().is_err() {
         return Some("actor_closed");
     }

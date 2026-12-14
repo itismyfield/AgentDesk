@@ -72,9 +72,9 @@ pub fn route(provider: &str, channel: u64) -> IntakeRoute {
 }
 
 /// `route` for a claimed input row: unlike a readiness read, it supersedes a retired child store.
-pub(crate) fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
+pub(crate) async fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
     match super::claimed_child_input(channel) {
-        Ok(()) => input::claude_missing_route(provider, channel, route(provider, channel)),
+        Ok(()) => input::claude_missing_route(provider, channel, route(provider, channel)).await,
         Err(detail) => IntakeRoute::Hold(detail),
     }
 }
@@ -248,6 +248,7 @@ fn writer_route(channel: u64) -> IntakeRoute {
     }
 }
 
+#[cfg(unix)]
 fn can_check_claude_missing(provider: &str, channel: u64, route: &IntakeRoute) -> bool {
     use crate::services::tui_o::writer::host;
     provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui)

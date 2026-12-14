@@ -195,17 +195,22 @@ fn own_context(channel: u64, session: &str, nonce: &str) -> Option<BindingContex
     .then_some(context)
 }
 
-pub(in crate::services::tui_o) fn matches_prelaunch_source(
-    event: &BindingEvent,
-    native: &str,
-) -> bool {
-    !native.is_empty()
+pub(in crate::services::tui_o) fn owns_binding_context(event: &BindingEvent) -> bool {
+    event.provider == ShadowProvider::Claude
         && own_context(
             event.channel_id,
             &event.tmux_session,
             &event.execution_nonce,
         )
-        .is_some_and(|context| context.expected_native_session_id.as_deref() == Some(native))
+        .is_some()
+}
+
+pub(in crate::services::tui_o) fn matches_prelaunch_source(
+    event: &BindingEvent,
+    native: &str,
+) -> bool {
+    !native.is_empty()
+        && owns_binding_context(event)
         && match observe_spawn_nonce_marker(&event.tmux_session) {
             SpawnNonceMarker::Known(current) => current == event.execution_nonce,
             SpawnNonceMarker::Absent => true,

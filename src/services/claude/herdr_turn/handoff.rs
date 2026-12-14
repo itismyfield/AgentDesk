@@ -438,6 +438,16 @@ fn select_session(
     let (pin, history) =
         events::claude_history_at(channel, logical, nonce).map_err(|e| e.to_string())?;
     if history.awaiting.is_some() {
+        if let (Some(nonce), Some((missing, _))) = (nonce, pin)
+            && prior.retired(nonce)
+            && missing_writer_admits(channel, logical, nonce)
+        {
+            return Ok(Selection {
+                binding: Some(latest.clone()),
+                missing: Some(missing),
+                ..Selection::default()
+            });
+        }
         return Err("handoff native session is still Pending".into());
     }
     let needs_pin = pin.is_none();
@@ -746,6 +756,34 @@ pub(super) async fn promote_auth(turn: &HerdrTurn<'_>, id: i64, nonce: &str) -> 
         }
         crate::services::tmux_common::write_claude_session_auth(logical, &native, &profile)
     })
+}
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub fn missing_relaunch_binding_for_test(
+    channel: u64,
+    logical: &str,
+    row: &HostedRecord,
+) -> Result<Option<BindingEvent>, String> {
+    struct Ended;
+    impl EarlierExecution for Ended {
+        fn liveness(&mut self) -> session_handoff::Liveness {
+            session_handoff::Liveness::Ended
+        }
+
+        fn send_exit(&mut self) -> session_handoff::ExitSend {
+            panic!("the missing binding check never sends a key");
+        }
+    }
+    let HostedRecord::Known(record) = row else {
+        return Ok(None);
+    };
+    let mut prior = PriorExecution {
+        earlier: &mut Ended,
+        owner: &record.owner,
+        row: Some(row),
+    };
+    let selected = select_session(channel, logical, None, &mut prior)?;
+    Ok(selected.missing.and(selected.binding))
 }
 
 #[cfg(test)]

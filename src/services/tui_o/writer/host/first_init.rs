@@ -490,39 +490,64 @@ fn cleared(legacy: &dyn LegacyView, tmux: &str, channel: u64) -> bool {
     idle && legacy.session_ended(tmux) == Ok(true)
 }
 
-fn bare(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0)
-}
-
 /// Whether every Pending in `events` is of a cleared session and no transcript holds a byte:
 /// a launch that died before its transcript leaves nothing for O to start at.
-fn only_dead_pending(
+pub(in crate::services::tui_o::writer) fn only_dead_pending(
     legacy: &dyn LegacyView,
     events: &[BindingEvent],
     channel: u64,
     absent_nonce: Option<&str>,
 ) -> bool {
+    use crate::services::tui_o::cutover::claude_thread::{
+        matches_prelaunch_source, owns_binding_context,
+    };
+    let retired = events
+        .iter()
+        .rfind(|event| !matches!(event.record, BindingRecord::Rejected { .. }))
+        .filter(|event| {
+            absent_nonce == Some(event.execution_nonce.as_str())
+                && event.channel_id == channel
+                && matches!(
+                    event.record,
+                    BindingRecord::Bound {
+                        parent_hint: None,
+                        ..
+                    }
+                )
+                && adoption::dead_pending(event, |native| {
+                    matches_prelaunch_source(event, native)
+                        && adoption::prelaunch_ended(legacy, event, native, absent_nonce)
+                })
+        });
+    let ended = |event: &BindingEvent, native: &str| {
+        adoption::prelaunch_ended(legacy, event, native, absent_nonce)
+            || retired.is_some_and(|retired| {
+                !native.is_empty()
+                    && event.seq < retired.seq
+                    && event.channel_id == channel
+                    && event.tmux_session == retired.tmux_session
+                    && event.execution_nonce != retired.execution_nonce
+                    && owns_binding_context(event)
+            })
+    };
     let dead = |event: &BindingEvent| {
         if let BindingRecord::Bound {
             new:
                 BindingTarget::Pending {
-                    payload_session_id,
                     payload_transcript_path,
+                    ..
                 },
             ..
         } = &event.record
         {
-            let path = payload_transcript_path;
-            if path.as_os_str().is_empty() {
+            if payload_transcript_path.as_os_str().is_empty() {
                 return cleared(legacy, &event.tmux_session, channel);
             }
-            return (bare(path) || adoption::prelaunch_absent(path))
-                && adoption::prelaunch_ended(legacy, event, payload_session_id, absent_nonce);
+            return adoption::dead_pending(event, |native| ended(event, native));
         }
         crate::services::tui_o::writer::rotation::bound_source(event).is_none_or(|source| {
             activation::still_empty(source).is_ok()
-                || (adoption::missing_source(source)
-                    && adoption::prelaunch_ended(legacy, event, &source.session_id, absent_nonce))
+                || (adoption::missing_source(source) && ended(event, &source.session_id))
         })
     };
     events.iter().all(dead)

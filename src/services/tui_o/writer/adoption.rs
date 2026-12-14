@@ -576,8 +576,21 @@ pub(super) struct MissingPrelaunch {
     named: Vec<SourceId>,
 }
 
-pub(super) fn prelaunch_absent(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+pub(super) fn empty_pending(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta.is_file() && meta.len() == 0,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+}
+
+pub(super) fn dead_pending(event: &BindingEvent, ended: impl FnOnce(&str) -> bool) -> bool {
+    matches!(&event.record, BindingRecord::Bound {
+        new: BindingTarget::Pending { payload_session_id, payload_transcript_path },
+        ..
+    } if !payload_session_id.is_empty()
+        && empty_pending(payload_transcript_path)
+        && ended(payload_session_id))
 }
 
 pub(super) fn missing_source(source: &SourceId) -> bool {
@@ -592,8 +605,7 @@ pub(super) fn prelaunch_needs_absence(events: &[BindingEvent]) -> bool {
         bound_source(event).is_some_and(missing_source)
             || matches!(&event.record, BindingRecord::Bound {
                 new: BindingTarget::Pending { payload_transcript_path, .. }, ..
-            } if !payload_transcript_path.as_os_str().is_empty()
-                && prelaunch_absent(payload_transcript_path))
+            } if empty_pending(payload_transcript_path))
     };
     match logged(events) {
         Ok((bound, _)) => bound.last().is_some_and(|source| missing_source(source)),

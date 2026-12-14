@@ -96,7 +96,7 @@ async fn placement(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, 
     if !channel.is_some_and(|channel| selected_codex_input(provider, channel)) {
         let route = super::placed_with(provider, channel, super::judge)?;
         return Ok(match channel {
-            Some(channel) => claude_missing_route(provider, channel, route),
+            Some(channel) => claude_missing_route(provider, channel, route).await,
             None => route,
         });
     }
@@ -114,7 +114,7 @@ pub async fn for_claimed_input(
     phase: &'static str,
 ) -> IntakeRoute {
     if !selected_codex_input(provider, channel) {
-        return super::route_claimed(provider, channel);
+        return super::route_claimed(provider, channel).await;
     }
     if let Err(detail) = super::super::claimed_child_input(channel) {
         return IntakeRoute::Hold(detail);
@@ -133,13 +133,15 @@ pub async fn for_claimed_input(
 /// Advisory discovery only; both claimed-row boundaries observe eligibility again.
 pub async fn held_input_channels(provider: &str) -> Result<Vec<String>, String> {
     if provider.trim().eq_ignore_ascii_case("claude") {
-        let mut held = super::held_channels(provider);
-        held.retain(|channel| {
-            !channel.parse::<u64>().is_ok_and(|channel| {
-                host::has_claude_missing_claim(channel)
-                    && admits_claude_missing(provider, channel, &super::route(provider, channel))
-            })
-        });
+        let mut held = Vec::new();
+        for raw in super::held_channels(provider) {
+            if let Ok(channel) = raw.parse::<u64>()
+                && admits_claude_missing(provider, channel, &super::route(provider, channel)).await
+            {
+                continue;
+            }
+            held.push(raw);
+        }
         return Ok(held);
     }
     if !provider.trim().eq_ignore_ascii_case("codex")
@@ -155,17 +157,25 @@ pub async fn held_input_channels(provider: &str) -> Result<Vec<String>, String> 
         .map_err(|error| format!("O input discovery failed: {error}"))
 }
 
-fn admits_claude_missing(provider: &str, channel: u64, route: &IntakeRoute) -> bool {
-    super::can_check_claude_missing(provider, channel, route)
-        && host::admits_claude_missing(channel, None)
+async fn admits_claude_missing(provider: &str, channel: u64, route: &IntakeRoute) -> bool {
+    #[cfg(unix)]
+    {
+        super::can_check_claude_missing(provider, channel, route)
+            && host::claude_missing_can_start(channel).await
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (provider, channel, route);
+        false
+    }
 }
 
-pub(super) fn claude_missing_route(
+pub(super) async fn claude_missing_route(
     provider: &str,
     channel: u64,
     route: IntakeRoute,
 ) -> IntakeRoute {
-    if admits_claude_missing(provider, channel, &route) {
+    if admits_claude_missing(provider, channel, &route).await {
         IntakeRoute::Gateway
     } else {
         route
