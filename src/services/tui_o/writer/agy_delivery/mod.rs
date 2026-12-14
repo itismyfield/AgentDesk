@@ -1,5 +1,6 @@
 //! Delivery and terminal replay for a verified agy seal. The channel actor must opt in explicitly.
 
+pub mod boot_recovery;
 #[cfg(unix)]
 mod live;
 pub(crate) mod plan;
