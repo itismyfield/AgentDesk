@@ -1,5 +1,13 @@
 use super::*;
 
+#[derive(Serialize, Deserialize)]
+pub(super) struct CompletionMarker {
+    #[serde(flatten)]
+    pub(super) state: PersistedTargetState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) nonce: Option<String>,
+}
+
 impl TurnViewReconciler {
     pub(super) fn target_lock(&self, target: TurnViewTarget) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self
@@ -39,11 +47,15 @@ impl TurnViewReconciler {
         source: &'static str,
         target_lock: &Arc<tokio::sync::Mutex<()>>,
     ) {
+        self.remember_finalized(target, current);
+        self.finish_target_locked(target, source, target_lock, false);
+    }
+
+    pub(super) fn remember_finalized(&self, target: TurnViewTarget, current: &AppliedTarget) {
         self.recently_finalized
             .lock()
             .expect("turn view recently finalized guard")
             .remember(target, current.owner.generation, current.applied);
-        self.finish_target_locked(target, source, target_lock, false);
     }
 
     pub(super) fn recently_finalized_state(
@@ -65,6 +77,15 @@ impl TurnViewReconciler {
         force_remove_target: bool,
     ) {
         self.delete_persisted_target(target, source);
+        self.release_target_locked(target, target_lock, force_remove_target);
+    }
+
+    pub(super) fn release_target_locked(
+        &self,
+        target: TurnViewTarget,
+        target_lock: &Arc<tokio::sync::Mutex<()>>,
+        force_remove_target: bool,
+    ) {
         let mut locks = self
             .target_locks
             .lock()
@@ -236,6 +257,82 @@ impl TurnViewReconciler {
         })
     }
 
+    pub(super) fn read_completion_target(
+        target: TurnViewTarget,
+    ) -> Result<Option<CompletionMarker>, String> {
+        let path = Self::persisted_target_path(target).ok_or("completion view path unavailable")?;
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let marker: CompletionMarker =
+            serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        let record = &marker.state;
+        if TurnViewTargetKind::from_str(&record.kind) != Some(target.kind)
+            || record.channel_id != target.channel_id.get()
+            || record.message_id != target.message_id.get()
+            || !matches!(
+                record.version,
+                PERSISTED_STATE_VERSION
+                    | LEGACY_QUEUED_HOURGLASS_STATE_VERSION
+                    | QUEUED_MARKER_ONLY_STATE_VERSION
+                    | LIVE_QUEUED_MARKER_STATE_VERSION
+            )
+            || TurnViewState::from_str(&record.applied).is_none()
+        {
+            return Err("completion view record identity or format differs".into());
+        }
+        Ok(Some(marker))
+    }
+
+    pub(super) fn bind_completion_nonce(
+        shared: &SharedData,
+        target: TurnViewTarget,
+        owner: &TurnViewOwner,
+        attempt: TurnStartAttempt,
+        nonce: &str,
+    ) -> Result<(), String> {
+        let path = Self::persisted_target_path(target).ok_or("completion view path unavailable")?;
+        let lock = runtime_store::record_lock::lock_record_path(&path)?;
+        let mut marker =
+            Self::read_completion_target(target)?.ok_or("completion start was not persisted")?;
+        let record = &marker.state;
+        if record.provider != shared.provider.as_str()
+            || record.owner_generation != owner.generation
+            || record.owner_turn_id != owner.turn_id
+            || record.start_attempt_id != Some(attempt.get())
+            || record.token_hash.as_deref() != Some(shared.token_hash.as_str())
+            || TurnViewState::from_str(&record.applied) != Some(TurnViewState::Pending)
+            || marker
+                .nonce
+                .as_deref()
+                .is_some_and(|existing| existing != nonce)
+        {
+            return Err("start-attempt or original reaction authority changed".into());
+        }
+        marker.nonce = Some(nonce.to_owned());
+        let json = serde_json::to_string(&marker).map_err(|error| error.to_string())?;
+        runtime_store::atomic_write(&path, &json)?;
+        runtime_store::fsync_parent_and_ancestors(&path).map_err(|error| error.to_string())?;
+        drop(lock);
+        Ok(())
+    }
+
+    pub(super) fn completion_http(
+        shared: &SharedData,
+        token_hash: &str,
+    ) -> Option<Arc<serenity::Http>> {
+        if token_hash == shared.token_hash {
+            return shared.serenity_http_or_token_fallback();
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        return settings::resolve_discord_token_by_hash(token_hash)
+            .map(|token| Arc::new(serenity::Http::new(&token)));
+        #[cfg(any(test, feature = "test-support"))]
+        None
+    }
+
     pub(super) fn load_persisted_target(
         &self,
         target: TurnViewTarget,
@@ -378,7 +475,12 @@ impl TurnViewReconciler {
         let Ok(json) = serde_json::to_string_pretty(&record) else {
             return;
         };
-        if let Err(error) = runtime_store::atomic_write(&path, &json) {
+        let write = runtime_store::record_lock::lock_record_path(&path).and_then(|guard| {
+            let result = runtime_store::atomic_write(&path, &json);
+            drop(guard);
+            result
+        });
+        if let Err(error) = write {
             tracing::warn!(
                 path = %path.display(),
                 error = %error,
@@ -386,6 +488,24 @@ impl TurnViewReconciler {
                 "turn view persisted reaction state write failed"
             );
         }
+    }
+
+    pub(super) fn delete_matching_completion_view(
+        view: &CompletionView,
+        provider: &str,
+    ) -> Result<bool, String> {
+        let target = view.target();
+        let path = Self::persisted_target_path(target).ok_or("completion view path unavailable")?;
+        let lock = runtime_store::record_lock::lock_record_path(&path)?;
+        let result = match Self::read_completion_target(target)? {
+            Some(record) if !view.matches_record(&record, provider) => Ok(false),
+            Some(_) => fs::remove_file(&path)
+                .map(|()| true)
+                .map_err(|error| error.to_string()),
+            None => Ok(true),
+        };
+        drop(lock);
+        result
     }
 
     pub(super) fn delete_persisted_target(&self, target: TurnViewTarget, source: &'static str) {

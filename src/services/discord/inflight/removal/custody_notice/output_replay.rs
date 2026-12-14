@@ -90,6 +90,8 @@ impl Slice {
 pub(super) enum Verdict {
     Pending,
     Posted,
+    #[cfg(unix)]
+    Gap,
     Unsettled,
 }
 
@@ -105,7 +107,10 @@ pub(super) async fn observe(notice: &Notice) -> Verdict {
             .map(|view| view.published.has_changed().is_ok());
         // A quiet poll can report zero debt before this turn's next output arrives. The live
         // episode must finish before missing layout or a rejected piece can trigger a notice.
-        if (position.is_some() || publishing == Some(true)) && turn_is_live(notice).await {
+        let o_owned = notice.output_owner() == Some(true);
+        if (o_owned || position.is_some() || publishing == Some(true))
+            && turn_is_live(notice, o_owned).await
+        {
             return Verdict::Pending;
         }
         let (Some(slice), Some(root)) = (&notice.replay, notice.dir.ancestors().nth(3)) else {
@@ -118,7 +123,15 @@ pub(super) async fn observe(notice: &Notice) -> Verdict {
             None => publishing.unwrap_or_else(|| recently_preserved(notice)),
         };
         let (root, slice) = (root.to_path_buf(), slice.clone());
-        tokio::task::spawn_blocking(move || read(&root, &slice, starting))
+        let exact = if o_owned {
+            let Some(row) = notice.row.as_ref() else {
+                return Verdict::Unsettled;
+            };
+            Some(row.clone())
+        } else {
+            None
+        };
+        tokio::task::spawn_blocking(move || read(&root, &slice, starting, exact.as_ref()))
             .await
             .unwrap_or(Verdict::Unsettled)
     }
@@ -130,7 +143,7 @@ pub(super) async fn observe(notice: &Notice) -> Verdict {
 }
 
 #[cfg(unix)]
-async fn turn_is_live(notice: &Notice) -> bool {
+async fn turn_is_live(notice: &Notice, unknown_is_live: bool) -> bool {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use poise::serenity_prelude::ChannelId;
 
@@ -145,9 +158,12 @@ async fn turn_is_live(notice: &Notice) -> bool {
     else {
         return false;
     };
-    mailbox.try_snapshot().await.is_ok_and(|snapshot| {
-        snapshot.cancel_token.is_some() && snapshot.active_turn_nonce.as_deref() == Some(nonce)
-    })
+    mailbox
+        .try_snapshot()
+        .await
+        .map_or(unknown_is_live, |snapshot| {
+            snapshot.cancel_token.is_some() && snapshot.active_turn_nonce.as_deref() == Some(nonce)
+        })
 }
 
 #[cfg(unix)]
@@ -161,7 +177,12 @@ fn recently_preserved(notice: &Notice) -> bool {
 }
 
 #[cfg(unix)]
-fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
+fn read(
+    root: &std::path::Path,
+    slice: &Slice,
+    replaying: bool,
+    row: Option<&super::InflightTurnState>,
+) -> Verdict {
     use crate::services::discord::outbound::o_delivery_manifest::{self, Query};
     use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
     use tokio::time::Instant;
@@ -196,6 +217,9 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     } else {
         Verdict::Unsettled
     };
+    if row.is_some_and(|row| !exact_source(row, slice, &cursor.source)) {
+        return Verdict::Unsettled;
+    }
     let end = match slice.end {
         Some(end) => end,
         None => match turn_end(slice, &cursor.source, version, deadline) {
@@ -215,6 +239,9 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     let Some(plan) = o_delivery_manifest::build_replay(query, cursor, version, deadline) else {
         return pending;
     };
+    if row.is_some() && !plan.completed {
+        return pending;
+    }
     let requested: Vec<_> = plan
         .pieces
         .iter()
@@ -225,6 +252,7 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     };
 
     let mut remaining = false;
+    let mut rejected = false;
     for piece in &plan.pieces {
         match ledger
             .latest_piece(&piece.key, piece.index)
@@ -241,16 +269,69 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
                 if matches!(record.outcome, Some(PieceOutcome::Rejected(_)))
                     && record.local_retry.is_none() =>
             {
-                return Verdict::Unsettled;
+                if row.is_none() {
+                    return Verdict::Unsettled;
+                }
+                rejected |= record.payload == piece.payload;
+                remaining = true;
             }
             _ => remaining = true,
         }
     }
     if !remaining && captured_through >= plan.range.1 {
         Verdict::Posted
+    } else if row.is_some() && rejected && !replaying && captured_through >= plan.range.1 {
+        Verdict::Gap
     } else {
         pending
     }
+}
+
+#[cfg(unix)]
+fn exact_source(
+    row: &super::InflightTurnState,
+    slice: &Slice,
+    source: &crate::services::tui_o::shadow::SourceId,
+) -> bool {
+    use crate::services::agent_protocol::NativeTerminalKind;
+    use crate::services::tui_prompt_dedupe::binding_events::{self, BindingTarget};
+    let Some(execution) = row
+        .hosted_execution_nonce
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    else {
+        return false;
+    };
+    let matches = match row.herdr_turn_start.as_ref() {
+        Some(start) => {
+            row.turn_nonce.as_deref() == Some(start.turn_nonce.as_str())
+                && start.start.execution_nonce == execution
+                && start.start.source == slice.path
+                && start.start.file == Some(slice.file)
+                && start.start.offset == slice.start
+        }
+        None => {
+            row.output_path
+                .as_deref()
+                .is_some_and(|path| slice.path == std::path::Path::new(path))
+                && row.turn_start_offset == Some(slice.start)
+                && row.tui_terminal_source_file_identity == Some(slice.file)
+                && row.tui_terminal_generation_mtime_ns.is_some()
+        }
+    };
+    if !matches
+        || row.tui_terminal_kind != Some(NativeTerminalKind::Completed)
+        || row.session_id.as_deref() != Some(source.session_id.as_str())
+    {
+        return false;
+    }
+    binding_events::binding_events_since(slice.channel, 0).is_ok_and(|events| {
+        events.iter().any(|event| {
+            event.execution_nonce.as_deref() == Some(execution)
+                && matches!(&event.new, BindingTarget::Source(bound)
+                    | BindingTarget::Resolved { source: bound, .. } if bound == source)
+        })
+    })
 }
 
 #[cfg(unix)]

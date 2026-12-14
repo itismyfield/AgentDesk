@@ -17,15 +17,32 @@ use crate::services::tui_o::shadow::capture::Fingerprint;
 pub(crate) const DIR_NAME: &str = "o_restart_notices";
 static WRITE: Mutex<()> = Mutex::new(());
 const DIRECT_RESERVATION: &[u8] = b"direct-attempt";
+pub(crate) const RESTART_CUT_TEXT: &str = "재시작으로 턴이 끊겼습니다.";
+const OUTPUT_GAP_TEXT: &str = "⚠️ 종료된 턴의 출력 일부를 전달하지 못했습니다.";
+type Artifact = crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reason {
+    #[default]
+    RestartCut,
+    OutputGap,
+}
 
 /// The exact episode a restart cut: the row's channel, provider, turn nonce and born generation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Intent {
     pub channel: u64,
     pub provider: ShadowProvider,
     pub turn_nonce: String,
     pub born_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<Reason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    home: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<Artifact>,
 }
 
 impl Intent {
@@ -44,7 +61,35 @@ impl Intent {
             provider,
             turn_nonce: turn_nonce.to_string(),
             born_generation,
+            reason: None,
+            home: None,
+            origin: None,
         })
+    }
+
+    pub fn body(&self) -> &'static str {
+        if self.reason == Some(Reason::OutputGap) {
+            OUTPUT_GAP_TEXT
+        } else {
+            RESTART_CUT_TEXT
+        }
+    }
+
+    pub fn with_origin(mut self, origin: Option<Artifact>) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    pub(crate) fn origin(&self) -> Option<Artifact> {
+        self.origin.clone()
+    }
+
+    pub(crate) fn handed_off(&self) -> bool {
+        self.reason.is_some()
+    }
+
+    pub fn matches_home(&self, home: Option<&str>) -> bool {
+        self.home.as_deref() == home
     }
 
     pub(crate) fn key(&self) -> String {
@@ -55,6 +100,17 @@ impl Intent {
         hex::encode(Sha256::digest(named.as_bytes()))
     }
 }
+
+impl PartialEq for Intent {
+    fn eq(&self, other: &Self) -> bool {
+        self.channel == other.channel
+            && self.provider == other.provider
+            && self.turn_nonce == other.turn_nonce
+            && self.born_generation == other.born_generation
+    }
+}
+
+impl Eq for Intent {}
 
 fn dir(root: &Path, channel: u64) -> PathBuf {
     root.join(DIR_NAME).join(channel.to_string())
@@ -76,11 +132,15 @@ pub fn record(root: &Path, intent: &Intent) -> Result<(), String> {
         Some(&intent.turn_nonce),
         intent.born_generation,
     );
-    if exact.as_ref() != Some(intent) {
+    if exact.is_none_or(|exact| exact.turn_nonce != intent.turn_nonce) {
         return Err("restart notice has no exact episode".into());
     }
-    let bytes = serde_json::to_vec(intent).map_err(|error| error.to_string())?;
-    record_once(root, intent, &bytes).map(|_| ())
+    let intent = Intent {
+        reason: Some(intent.reason.unwrap_or_default()),
+        ..intent.clone()
+    };
+    let bytes = serde_json::to_vec(&intent).map_err(|error| error.to_string())?;
+    record_once(root, &intent, &bytes).map(|_| ())
 }
 
 /// The same immutable episode slot is shared by the writer and the direct attempt.
@@ -88,25 +148,58 @@ pub fn reserve_direct(root: &Path, intent: &Intent) -> Result<bool, String> {
     record_once(root, intent, DIRECT_RESERVATION)
 }
 
+pub fn at_home(intent: &Intent, home: Option<String>, gap: bool) -> Intent {
+    Intent {
+        reason: gap.then_some(Reason::OutputGap),
+        home,
+        ..intent.clone()
+    }
+}
+
+pub fn suppress(root: &Path, intent: &Intent) -> Result<(), String> {
+    reserve_direct(root, intent)?;
+    settle(root, intent).map_err(|error| error.to_string())
+}
+
+pub(crate) fn suppressed(root: &Path, intent: &Intent) -> bool {
+    fs::symlink_metadata(done(root, intent)).is_ok()
+}
+
 fn record_once(root: &Path, intent: &Intent, bytes: &[u8]) -> Result<bool, String> {
     let write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     let target = path(root, intent);
     let direct = bytes == DIRECT_RESERVATION;
-    let same =
-        || fs::read(&target).is_ok_and(|now| direct || now == bytes || now == DIRECT_RESERVATION);
     let already_recorded = || fsync_parent_dir(&target).map(|()| false);
-    if fs::symlink_metadata(&target).is_ok() {
-        return if same() {
-            already_recorded().map_err(|error| error.to_string())
-        } else {
-            Err("restart notice key already names another episode".into())
-        };
-    }
+    let advance = || -> io::Result<bool> {
+        let now = fs::read(&target)?;
+        if direct || now == bytes || now == DIRECT_RESERVATION {
+            return already_recorded();
+        }
+        match serde_json::from_slice::<Intent>(&now) {
+            Ok(prior)
+                if prior == *intent
+                    && !prior.handed_off()
+                    && (prior.home.is_none() || prior.home == intent.home) =>
+            {
+                super::durable::replace(&target, bytes).map(|()| true)
+            }
+            Ok(prior) if prior == *intent && prior.home == intent.home => already_recorded(),
+            _ => Err(io::Error::other(
+                "restart notice key already names another episode",
+            )),
+        }
+    };
     super::durable::ensure_dir(&root.join(DIR_NAME)).map_err(|error| error.to_string())?;
     super::durable::ensure_dir(&dir(root, intent.channel)).map_err(|error| error.to_string())?;
-    let written = match super::durable::create_once(&target, bytes) {
-        Ok(()) => Ok(true),
-        Err(_) if same() => already_recorded().map_err(|error| error.to_string()),
+    let written = match if target.exists() {
+        advance()
+    } else {
+        super::durable::create_once(&target, bytes).map(|()| true)
+    } {
+        Ok(written) => Ok(written),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            advance().map_err(|error| error.to_string())
+        }
         Err(error) => Err(error.to_string()),
     };
     drop(write);

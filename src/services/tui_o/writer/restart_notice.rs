@@ -8,8 +8,6 @@ use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome};
 use crate::services::tui_o::store::restart_notice::{self, Intent};
 
-pub(crate) const TEXT: &str = "재시작으로 턴이 끊겼습니다.";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Notice {
     Delivered(u64),
@@ -19,6 +17,7 @@ pub(crate) enum Notice {
     Unknown,
     /// Not yet admitted, or the open attempt is still settling.
     Pending,
+    NeedsHandoff,
 }
 
 #[derive(Default)]
@@ -56,6 +55,22 @@ fn settled(ledger: &LedgerState, key: &UnitKey) -> Option<Notice> {
     })
 }
 
+fn home_is_current(intent: &Intent) -> bool {
+    use crate::services::tui_o::{channel_policy::Site, cutover};
+    cutover::with_boot_channels(|boot| match boot {
+        None => intent.matches_home(None),
+        Some(boot) if intent.matches_home(boot.configured_id()) => {
+            match boot.execution(intent.channel) {
+                Some(view) => view
+                    .permit
+                    .is_ok_and(|permit| intent.matches_home(Some(&permit.executor))),
+                None => matches!(boot.site(), Site::Home),
+            }
+        }
+        Some(_) => false,
+    })
+}
+
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     /// Under the channel lease and durable Prepared; no local-retry budget and no re-post intent.
     pub(crate) async fn post_restart_notice(&mut self, intent: &Intent) -> Notice {
@@ -66,12 +81,22 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if let Some(notice) = settled(self.store().ledger(), &key) {
             return notice;
         }
+        if !intent.handed_off() || !home_is_current(intent) {
+            return Notice::NeedsHandoff;
+        }
+        if self
+            .store()
+            .restart_notice_root()
+            .is_some_and(|root| restart_notice::suppressed(root, intent))
+        {
+            return Notice::Unknown;
+        }
         let piece = PieceWork {
             tool_card_members: Vec::new(),
             unit_key: key.clone(),
             index: 0,
-            payload: TEXT.to_string(),
-            output_origin: None,
+            payload: intent.body().to_owned(),
+            output_origin: intent.origin(),
             notice_origin: None,
             reply: None,
         };
@@ -95,12 +120,18 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             work.settle_retry = None;
         }
         let (intents, unreadable) = restart_notice::scan(&root, self.channel());
-        work.pending = unreadable || !intents.is_empty();
+        work.pending = unreadable
+            || intents
+                .iter()
+                .any(|intent| intent.handed_off() && home_is_current(intent));
         if !ready {
             return;
         }
         for intent in intents {
             let notice = self.post_restart_notice(&intent).await;
+            if notice == Notice::NeedsHandoff {
+                continue;
+            }
             if notice == Notice::Pending {
                 return;
             }

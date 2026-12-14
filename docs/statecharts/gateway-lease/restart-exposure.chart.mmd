@@ -1,0 +1,28 @@
+stateDiagram-v2
+    state "A. 원본 인수" as Intake {
+        [*] --> LocalDeferred
+        LocalDeferred --> UnknownBeforeCommit: 마지막 권한 확인 불가
+        LocalDeferred --> ForeignBeforeCommit: 다른 실행 노드 확인
+        UnknownBeforeCommit --> ForeignBeforeCommit: 다른 실행 노드 확인
+        LocalDeferred --> LocalAccepted: 로컬 접수 영속화
+        UnknownBeforeCommit --> LocalAccepted: 로컬 접수 영속화
+        ForeignBeforeCommit --> LocalAccepted: handback 뒤 home 접수 1회
+    }
+    state "B. 재시작 출력 공지" as Notice {
+        [*] --> Unknown
+        Unknown --> ReplayPending: 앵커 또는 nonce 관측
+        ReplayPending --> Delivered: 정확한 범위에 전량 게시 확인
+        ReplayPending --> VerifiedGap: 정확한 실행의 전달 불능 확인
+        Delivered --> Settled: 공지 없음
+        VerifiedGap --> Prepared: 기존 발송권 인계 및 슬롯 확보
+        Prepared --> Prepared: ACK 유실 또는 읽기 불가로 보존
+        Prepared --> Settled: 같은 슬롯의 게시 이력 확인
+    }
+    state "C. 원본 반응 정산" as Reaction {
+        [*] --> WaitBody
+        WaitBody --> Receipt: 정확한 게시와 완료 영수증
+        Receipt --> ViewOwed: 원본·봇·실행에 묶인 의무 영속화
+        ViewOwed --> Archived: 반응 ACK 대기 없이 행 보관
+        Archived --> Archived: 재시작 또는 반응 오류 뒤 같은 의무 유지
+        Archived --> ViewSettled: 적용·이미 적용·대상 삭제·새 소유 확인
+    }

@@ -5,7 +5,7 @@ use super::super::carried_turn_close::{
 };
 use super::*;
 use crate::services::discord::inflight::{self, GuardedClearOutcome, InflightTurnState};
-use crate::services::discord::outbound::delivery_record;
+use crate::services::discord::outbound::{completed_turn_ledger::o_pending, delivery_record};
 use crate::services::discord::relay_coord::SettledTerminal;
 use crate::services::discord::turn_presence::activity::{ClosedBoundary, reading_now};
 
@@ -81,6 +81,17 @@ pub(super) async fn clear(
         }
     }
     let cleared = async {
+        let project_view = if o_owned && !end.aborted {
+            o_pending::capture_before_archive(
+                provider,
+                &row,
+                Some((&end.source, end.file, range, &end.session)),
+            )
+            .await
+            .ok()?
+        } else {
+            false
+        };
         commit_receipt(shared, provider, &row, end.aborted, false)
             .await
             .ok()?;
@@ -125,6 +136,9 @@ pub(super) async fn clear(
         drop(settled);
         drop(source_guard);
         drop(transition);
+        if project_view {
+            o_pending::schedule_projection(shared, provider, channel.get());
+        }
         tracing::info!(
             provider = provider.as_str(),
             channel_id = channel.get(),

@@ -345,6 +345,12 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
         #[cfg(unix)]
         super::super::outbound::completed_turn_ledger::o_pending::capture(&provider, state).await;
     }
+    if owned
+        && (state.restart_mode.is_some()
+            || matches!(&payload, state_extractors::RecoveryPayload::Text(_)))
+    {
+        return RecoveryRelayOutcome::NoticeOnly;
+    }
     let marker = payload.marker(state, owned);
     let claim = (marker.is_none() && carries_body(state, text))
         .then(|| recovery_body_claim(state, channel_id.get()));

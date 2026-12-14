@@ -1,6 +1,103 @@
-use super::*;
+use super::{api::RECOVERED_COMPLETION, *};
 
 impl TurnViewReconciler {
+    pub(super) async fn finish_recovered_completion(
+        &self,
+        shared: &SharedData,
+        view: &CompletionView,
+    ) -> CompletionViewResult {
+        use CompletionViewResult::{AlreadyApplied, Applied, Gone, Retry, Superseded};
+        let target = view.target();
+        let owner = view.owner();
+        let lock = self.target_lock(target);
+        let guard = lock.lock().await;
+        let recorded = match Self::read_completion_target(target) {
+            Ok(record) => record,
+            Err(error) => {
+                tracing::warn!(channel_id = target.channel_id.get(), %error, "completion reaction owner unreadable");
+                return Retry;
+            }
+        };
+        let live = self.targets.get(&target).map(|entry| entry.clone());
+        if let Some(current) = live.as_ref() {
+            if current.owner != owner
+                || current.identity.token_hash.as_deref() != Some(view.token_hash.as_str())
+                || (current.applied == TurnViewState::Pending
+                    && current.start_attempt != Some(view.attempt))
+            {
+                return Superseded;
+            }
+            if current.applied == TurnViewState::Completed {
+                return AlreadyApplied;
+            }
+            if current.applied != TurnViewState::Pending {
+                return Superseded;
+            }
+        }
+        if let Some(record) = recorded.as_ref() {
+            if !view.matches_record(record, shared.provider.as_str()) {
+                return Superseded;
+            }
+        } else if self.recently_finalized_state(target, owner.generation)
+            == Some(TurnViewState::Completed)
+        {
+            drop(guard);
+            drop(lock);
+            self.prune_target_lock_if_idle(target);
+            return AlreadyApplied;
+        }
+
+        let Some(http) = Self::completion_http(shared, &view.token_hash) else {
+            return Retry;
+        };
+        if recorded.is_none() {
+            let result = Self::probe_completion_view(&http, target).await;
+            drop(guard);
+            drop(lock);
+            self.prune_target_lock_if_idle(target);
+            return result;
+        }
+
+        let identity = ResolvedIdentity {
+            label: target.kind.identity_label().into(),
+            token_hash: Some(view.token_hash.clone()),
+            #[cfg(not(any(test, feature = "test-support")))]
+            http: http.clone(),
+        };
+        let delivery = self
+            .apply_diff(
+                shared,
+                target,
+                TurnViewState::Pending,
+                TurnViewState::Completed,
+                &identity,
+                RECOVERED_COMPLETION,
+            )
+            .await;
+        let result = match delivery {
+            TurnViewDelivery::Delivered => Applied,
+            TurnViewDelivery::FailedPermanent => Self::probe_completion_view(&http, target).await,
+            TurnViewDelivery::Failed => Retry,
+        };
+        if matches!(result, Applied | AlreadyApplied | Gone) {
+            match Self::delete_matching_completion_view(view, shared.provider.as_str()) {
+                Ok(true) => {}
+                Ok(false) => return Superseded,
+                Err(error) => {
+                    tracing::warn!(channel_id = target.channel_id.get(), %error, "completion reaction receipt awaits exact target retirement");
+                    return Retry;
+                }
+            }
+            if result != Gone {
+                let finished =
+                    Self::applied_target(owner, TurnViewState::Completed, identity, None);
+                self.remember_finalized(target, &finished);
+            }
+            self.release_target_locked(target, &lock, true);
+        }
+        result
+    }
+
     pub(super) async fn note_state(
         &self,
         shared: &SharedData,

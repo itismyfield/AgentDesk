@@ -1,11 +1,12 @@
 //! Only the existing O Hold branch retains input here; ordinary local execution is unchanged.
 use super::{
-    IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission, TransientIntake, intake_route,
+    IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission, SourceDisposition,
+    TransientIntake, intake_route,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::queue_io;
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::ownership::GatewayOwnership;
+use crate::services::tui_o::{channel_policy::Site, ownership::GatewayOwnership};
 use crate::services::tui_o::{cutover, ownership, writer::host};
 
 mod retry {
@@ -620,10 +621,8 @@ pub(super) fn can_hold(provider: &str, channel: u64) -> bool {
     let Some(snapshot) = cutover::boot_snapshot() else {
         return false;
     };
-    let kind = match provider {
-        "claude" => RuntimeHandoffKind::ClaudeTui,
-        "codex" => RuntimeHandoffKind::CodexTui,
-        _ => return false,
+    let Some(kind) = writer_kind(provider) else {
+        return false;
     };
     if snapshot.kind(channel) != Some(kind) {
         return false;
@@ -671,85 +670,251 @@ pub(in crate::services::discord) async fn writer_boot_held(
     }
 }
 
+type PendingUploads = crate::services::cluster::attachment_transfer::uploads::PendingUploads;
+
+enum Custody {
+    Ordinary,
+    Local(queue_io::EnqueueCustody),
+    Foreign(String),
+    Unconfirmed,
+    Refused(String),
+}
+
+fn writer_kind(provider: &str) -> Option<RuntimeHandoffKind> {
+    match provider {
+        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
+        "codex" => Some(RuntimeHandoffKind::CodexTui),
+        _ => None,
+    }
+}
+
+async fn custody_authority(
+    deps: &IntakeDeps<'_>,
+    submission: &IntakeSubmission,
+    writer_hold: bool,
+) -> Result<Custody, sqlx::Error> {
+    use crate::services::cluster::{intake_router_hook::owner_record, node_registry};
+    let provider = submission.provider.as_str();
+    let channel = submission.request.channel_id.get();
+    if let Some(remote) = intake_route::remote_writer(provider, channel) {
+        return Ok(Custody::Foreign(remote.owner));
+    }
+    let snapshot = cutover::boot_snapshot().filter(|snapshot| {
+        writer_kind(provider).is_some_and(|kind| snapshot.kind(channel) == Some(kind))
+    });
+    let Some(snapshot) = snapshot else {
+        return Ok(if writer_hold {
+            Custody::Unconfirmed
+        } else {
+            Custody::Ordinary
+        });
+    };
+    let published = node_registry::SELF_INSTANCE_ID.get().map(String::as_str);
+    let local = match (snapshot.configured_id(), published) {
+        (Some(configured), Some(published)) if configured != published => {
+            return Ok(Custody::Unconfirmed);
+        }
+        (configured, published) => configured.or(published),
+    };
+    let (Some(pool), Some(local)) = (deps.shared.pg_pool.as_ref(), local) else {
+        return Ok(Custody::Unconfirmed);
+    };
+    let id = owner_record::OwnerIdentity::new(provider, &channel.to_string());
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout='2s'")
+        .execute(&mut *tx)
+        .await?;
+    owner_record::custody::lock(&mut tx, &id).await?;
+    let owner = owner_record::read_latest_owner_in_tx(&mut tx, &id).await?;
+
+    if let Some(owner) = owner.as_ref() {
+        if owner.status != "active" || owner.owner_instance_id.trim().is_empty() {
+            return Ok(Custody::Unconfirmed);
+        }
+        if owner.owner_instance_id != local {
+            return Ok(Custody::Foreign(owner.owner_instance_id.clone()));
+        }
+    }
+    if let Some(remote) = intake_route::remote_writer(provider, channel) {
+        return Ok(Custody::Foreign(remote.owner));
+    }
+    let gateway = ownership::gate(provider).current();
+    if gateway == GatewayOwnership::Lost {
+        return Ok(Custody::Unconfirmed);
+    }
+    if let Some(error) = host::channel_startup_failure(channel) {
+        tx.rollback().await?;
+        return Ok(Custody::Refused(error.to_string()));
+    }
+    if let Some(permit) = snapshot.execution(channel).and_then(|view| view.verified()) {
+        let current = owner.as_ref().is_some_and(|owner| {
+            owner.generation == permit.generation && owner.owner_instance_id == permit.executor
+        });
+        if permit.identity != id || !current || permit.gate().current() == GatewayOwnership::Lost {
+            return Ok(Custody::Unconfirmed);
+        }
+    } else if !matches!(snapshot.site(), Site::Home)
+        || (owner.is_none() && !matches!(gateway, GatewayOwnership::Owned { .. }))
+    {
+        return Ok(Custody::Unconfirmed);
+    }
+    Ok(Custody::Local(tx))
+}
+
 pub(super) async fn retain(
     deps: &IntakeDeps<'_>,
-    mut submission: IntakeSubmission,
-    prepared: Result<
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        String,
-    >,
-) -> Result<(), crate::services::discord::Error> {
+    submission: IntakeSubmission,
+    prepared: Result<PendingUploads, String>,
+) -> Result<SourceDisposition, crate::services::discord::Error> {
     let provider = submission.provider.clone();
     let channel = submission.request.channel_id;
-    let uploads = match prepared {
-        Ok(uploads) if can_hold(provider.as_str(), channel.get()) => uploads,
-        Ok(_) => {
-            return refuse(
-                deps,
-                &submission,
-                "local writer ownership changed before custody".into(),
-            )
-            .await;
-        }
-        Err(detail) => return refuse(deps, &submission, detail).await,
-    };
-    submission.preloaded_uploads.extend(uploads);
-    submission.attachments.clear();
-    commit_writer_custody(deps, submission, "writer is held".into()).await?;
-    // A ready edge before this commit saw an empty queue; this level check closes that window.
-    if host::channel_accepts(channel.get()) {
+    let result = commit_writer_custody(deps, submission, prepared, true, "writer is held").await?;
+    if result == SourceDisposition::Checkpoint && host::channel_accepts(channel.get()) {
         queue_io::schedule_writer_ready_queue_kick(deps.shared.clone(), provider, channel);
     }
-    Ok(())
+    Ok(result)
 }
 
 pub(super) async fn retain_transient(
     deps: &IntakeDeps<'_>,
-    mut submission: IntakeSubmission,
+    submission: IntakeSubmission,
     reason: TransientIntake,
-) -> Result<(), crate::services::discord::Error> {
+) -> Result<SourceDisposition, crate::services::discord::Error> {
     use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
-    if !submission.attachments.is_empty() {
-        let request = &submission.request;
-        let identity = AttachmentMessageIdentity {
-            provider: submission.provider.as_str().into(),
-            channel_id: request.channel_id.to_string(),
-            user_msg_id: request.user_msg_id.to_string(),
-        };
-        let uploads = super::message_handler::prepare_portable_attachments(
-            None,
-            identity,
-            &submission.attachments,
-        )
-        .await?;
-        submission.preloaded_uploads.extend(uploads);
-        submission.attachments.clear();
-    }
     let provider = submission.provider.clone();
     let source = (
         submission.request.channel_id,
         submission.request.user_msg_id,
     );
-    commit_writer_custody(deps, submission, format!("{reason:?}")).await?;
-    retry::start((deps.shared, deps.http), provider, source, Some(reason));
-    Ok(())
+    if intake_route::remote_writer(provider.as_str(), source.0.get()).is_some() {
+        return Ok(SourceDisposition::LeaveUnread);
+    }
+    let writer = cutover::boot_snapshot().is_some_and(|snapshot| {
+        writer_kind(provider.as_str())
+            .is_some_and(|kind| snapshot.kind(source.0.get()) == Some(kind))
+    });
+    let pool = if writer {
+        let Some(pool) = deps.shared.pg_pool.as_ref() else {
+            return Ok(SourceDisposition::LeaveUnread);
+        };
+        Some(pool)
+    } else {
+        None
+    };
+    let uploads = if submission.attachments.is_empty() {
+        Ok(Vec::new())
+    } else {
+        let identity = AttachmentMessageIdentity {
+            provider: provider.as_str().into(),
+            channel_id: source.0.to_string(),
+            user_msg_id: source.1.to_string(),
+        };
+        super::message_handler::prepare_portable_attachments(
+            pool,
+            identity,
+            &submission.attachments,
+        )
+        .await
+        .map_err(|error| error.to_string())
+    };
+    let why = format!("{reason:?}");
+    let result = commit_writer_custody(deps, submission, uploads, false, &why).await?;
+    if result == SourceDisposition::Checkpoint {
+        retry::start((deps.shared, deps.http), provider, source, Some(reason));
+    }
+    Ok(result)
 }
 
-/// Preserve the checkpoint on any failed commit. Only definitive loss warrants a refusal.
 async fn commit_writer_custody(
     deps: &IntakeDeps<'_>,
-    submission: IntakeSubmission,
-    why: String,
-) -> Result<(), crate::services::discord::Error> {
+    mut submission: IntakeSubmission,
+    prepared: Result<PendingUploads, String>,
+    writer_hold: bool,
+    why: &str,
+) -> Result<SourceDisposition, crate::services::discord::Error> {
+    use super::SourceDisposition::{Checkpoint, LeaveUnread};
+    use crate::services::turn_orchestrator::EnqueueRefusalReason;
+    if matches!(submission.origin, super::IntakeOrigin::QueuedDrain(_)) {
+        return Ok(LeaveUnread);
+    }
     let provider = submission.provider.clone();
     let request = submission.request.clone();
-    let outcome = super::enqueue_live_submission(deps, submission, true).await;
-    let Some(outcome) = outcome.filter(|outcome| !super::live_enqueue_committed(outcome)) else {
-        return Ok(());
-    };
     let channel = request.channel_id.get();
+    let custody = match custody_authority(deps, &submission, writer_hold).await {
+        Ok(Custody::Local(custody)) => Some(custody),
+        Ok(Custody::Ordinary) => None,
+        Ok(Custody::Refused(detail)) => return refuse(deps, &submission, detail).await,
+        Ok(Custody::Foreign(owner)) => {
+            tracing::info!(channel, %owner, "O input left unread at custody commit");
+            return Ok(LeaveUnread);
+        }
+        Ok(Custody::Unconfirmed) => {
+            tracing::info!(
+                channel,
+                "O input left unread because custody is unconfirmed"
+            );
+            return Ok(LeaveUnread);
+        }
+        Err(error) => {
+            tracing::warn!(channel, %error, "O input custody observation failed");
+            return Ok(LeaveUnread);
+        }
+    };
+    let uploads = match prepared {
+        Ok(uploads) => uploads,
+        Err(detail) => {
+            if let Some(tx) = custody {
+                if let Err(error) = tx.rollback().await {
+                    tracing::warn!(channel, %error, "O input custody release failed before refusal");
+                    return Ok(LeaveUnread);
+                }
+                return refuse(deps, &submission, detail).await;
+            }
+            return Err(detail.into());
+        }
+    };
+    submission.preloaded_uploads.extend(uploads);
+    submission.attachments.clear();
+    let local = custody.is_some();
+    let outcome = super::enqueue_submission(deps, submission, true, custody).await;
+    let Some(outcome) = outcome else {
+        return Ok(LeaveUnread);
+    };
+    let committed = if local {
+        outcome.persistence_error.is_none()
+            && (outcome.enqueued
+                || outcome.merged
+                || (outcome.refusal_reason == Some(EnqueueRefusalReason::SourceIdAlreadyQueued)
+                    && durable_original(deps.shared, &provider, &request).await))
+    } else {
+        super::live_enqueue_committed(&outcome)
+    };
+    if committed {
+        return Ok(Checkpoint);
+    }
     if outcome.owner_pending {
-        return Err(format!("{why}; channel {channel} awaits custody confirmation").into());
+        return if local {
+            Ok(LeaveUnread)
+        } else {
+            Err(format!("{why}; channel {channel} awaits custody confirmation").into())
+        };
+    }
+    if local
+        && matches!(
+            outcome.refusal_reason,
+            Some(
+                EnqueueRefusalReason::ActorUnreachable
+                    | EnqueueRefusalReason::MailboxClosed
+                    | EnqueueRefusalReason::SourceIdAlreadyQueued
+                    | EnqueueRefusalReason::ClaimedSinceObservation
+                    | EnqueueRefusalReason::LastItemDedup
+                    | EnqueueRefusalReason::SourceIdPendingOrActive
+                    | EnqueueRefusalReason::AlreadyActiveTurn
+                    | EnqueueRefusalReason::AbsorbedByActiveTurn
+            )
+        )
+    {
+        return Ok(LeaveUnread);
     }
     let notice = IntakeSubmission {
         provider,
@@ -769,11 +934,36 @@ async fn commit_writer_custody(
     .await
 }
 
+async fn durable_original(
+    shared: &crate::services::discord::SharedData,
+    provider: &ProviderKind,
+    request: &super::message_handler::IntakeRequest,
+) -> bool {
+    let (provider, token, request) = (provider.clone(), shared.token_hash.clone(), request.clone());
+    tokio::task::spawn_blocking(move || {
+        crate::services::turn_orchestrator::load_channel_pending_queue_checked(
+            &provider,
+            &token,
+            request.channel_id,
+        )
+        .is_ok_and(|(queue, _)| {
+            queue.iter().any(|item| {
+                let names = |id| item.message_id == id || item.source_message_ids.contains(&id);
+                item.author_id == request.request_owner
+                    && names(request.user_msg_id)
+                    && request.source_message_ids.iter().copied().all(names)
+            })
+        })
+    })
+    .await
+    .unwrap_or(false)
+}
+
 async fn refuse(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
     detail: String,
-) -> Result<(), crate::services::discord::Error> {
+) -> Result<SourceDisposition, crate::services::discord::Error> {
     let reason = IntakeBlockedReason::RoutingDependencyFailed {
         detail: detail.clone(),
     };

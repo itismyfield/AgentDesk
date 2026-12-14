@@ -1,4 +1,5 @@
 //! Raw custody at the existing ingress seams; an installed actor owns admission, never a callback.
+use super::super::{EnqueueCustody, release_enqueue_custody};
 #[cfg(any(test, feature = "test-support"))]
 use super::admission::Admission;
 use super::admission::AdmissionTicket;
@@ -456,6 +457,7 @@ pub async fn intake(
         &raw,
         uploads_pending,
         live,
+        &mut None,
     )
     .await
 }
@@ -467,6 +469,7 @@ async fn admit_raw(
     raw: &Intervention,
     uploads_pending: bool,
     live: bool,
+    custody: &mut Option<EnqueueCustody>,
 ) -> Option<Intake> {
     let admission = shared
         .mailboxes
@@ -484,6 +487,10 @@ async fn admit_raw(
             Ok(Some((handle, original, admitted)))
         })
         .await;
+    if matches!(&admission, Ok(None)) {
+        return None;
+    }
+    release_enqueue_custody(custody, channel).await;
     let (handle, original, (intake, first, idle_head)) = match admission {
         Ok(row) => row?,
         Err(error) => return Some(Intake::Rejected(error)),
@@ -593,7 +600,26 @@ pub async fn enqueue(
     channel: ChannelId,
     intervention: &Intervention,
 ) -> Option<MailboxEnqueueOutcome> {
-    let intake = admit_raw(shared, provider, channel, intervention, false, false).await?;
+    enqueue_in_custody(shared, provider, channel, intervention, &mut None).await
+}
+
+pub(in crate::services::discord::queue_io) async fn enqueue_in_custody(
+    shared: &std::sync::Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    intervention: &Intervention,
+    custody: &mut Option<EnqueueCustody>,
+) -> Option<MailboxEnqueueOutcome> {
+    let intake = admit_raw(
+        shared,
+        provider,
+        channel,
+        intervention,
+        false,
+        false,
+        custody,
+    )
+    .await?;
     let owner_pending = matches!(intake, Intake::Pending(_));
     let (enqueued, persistence_error) = match intake {
         Intake::Accepted => (true, None),

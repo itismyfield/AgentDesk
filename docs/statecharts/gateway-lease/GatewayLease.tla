@@ -14,7 +14,8 @@ EXTENDS Naturals
 CONSTANTS Mode, MaxRestarts, Refusable
 VARIABLES lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, sawPreferredHolder, refused, checkpointed, deliveries
 runtime == <<lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed, deliveries>>
-vars == <<runtime, sawPreferredHolder>>
+VARIABLE intake
+vars == <<runtime, sawPreferredHolder, intake>>
 
 PStates == {"down", "booting", "dead", "waiting", "serving"}
 NStates == {"down", "booting", "yielding", "graceExpired", "serving", "standby"}
@@ -25,7 +26,7 @@ TypeOK == /\ lease \in {"free", "P", "N"} /\ pRt \in PStates /\ nRt \in NStates
 
 Init == /\ lease = "P" /\ pRt = "serving" /\ nRt = "standby"
         /\ blocker = "none" /\ queued = FALSE /\ pRestarts = 0 /\ nRestarts = 0 /\ sawPreferredHolder = FALSE
-        /\ refused = FALSE /\ checkpointed = FALSE /\ deliveries = 0
+        /\ refused = FALSE /\ checkpointed = FALSE /\ deliveries = 0 /\ intake = "none"
 
 \* The backend keeps advertising the same provider after P acquires.
 PWaiting == pRt = "waiting"
@@ -96,9 +97,27 @@ Deliver == /\ queued /\ lease = "P" /\ pRt = "serving" /\ queued' = FALSE
            /\ checkpointed' = TRUE /\ deliveries' = deliveries + 1
            /\ UNCHANGED <<lease, pRt, nRt, blocker, pRestarts, nRestarts, refused>>
 
-Next == /\ \/ PRestart \/ PBoot \/ PPrepare \/ PRefuse \/ PAcquire \/ ClearBlocker
-           \/ NRestart \/ NBoot \/ NStart \/ NYieldEnd \/ NAfterGrace \/ NStandbyTake \/ NKeepaliveYield
-           \/ Arrive \/ Deliver
+LateIngress == Mode \in {"late", "late-refuse", "late-checkpoint"}
+LocalDeferred == /\ LateIngress /\ intake = "none" /\ lease = "P"
+                 /\ ~queued /\ ~checkpointed /\ intake' = "LocalDeferred"
+                 /\ UNCHANGED runtime
+UnknownBeforeCommit == /\ intake = "LocalDeferred" /\ lease = "free"
+                       /\ intake' = "UnknownBeforeCommit" /\ UNCHANGED runtime
+DeferredLocalCommit == /\ intake \in {"LocalDeferred", "UnknownBeforeCommit"} /\ lease = "P"
+                       /\ intake' = "LocalAccepted" /\ checkpointed' = TRUE
+                       /\ deliveries' = deliveries + 1
+                       /\ UNCHANGED <<lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, refused>>
+ForeignBeforeCommit == /\ intake \in {"LocalDeferred", "UnknownBeforeCommit"} /\ lease = "N"
+                       /\ intake' = "ForeignBeforeCommit"
+                       /\ queued' = TRUE
+                       /\ refused' = (Mode = "late-refuse")
+                       /\ checkpointed' = (Mode = "late-checkpoint")
+                       /\ UNCHANGED <<lease, pRt, nRt, blocker, pRestarts, nRestarts, deliveries>>
+
+LeaseNext == \/ PRestart \/ PBoot \/ PPrepare \/ PRefuse \/ PAcquire \/ ClearBlocker
+             \/ NRestart \/ NBoot \/ NStart \/ NYieldEnd \/ NAfterGrace \/ NStandbyTake \/ NKeepaliveYield
+Next == /\ \/ (LeaseNext \/ Deliver \/ (~LateIngress /\ Arrive)) /\ UNCHANGED intake
+           \/ LocalDeferred \/ UnknownBeforeCommit \/ DeferredLocalCommit \/ ForeignBeforeCommit
         /\ sawPreferredHolder' = ((NStart \/ NYieldEnd) /\ lease = "P")
 
 \* PAcquire is strong-fair: the lock is free only between N's unlock and N's own retry.
@@ -118,7 +137,7 @@ PreferredHolderSettles == sawPreferredHolder => (nRt = "standby")
 LeaseReturnsToPreferred == <>[](lease = "P")
 \* Foreign leaves the original unread with zero refusals.
 NoForeignRefusal == ~refused
-UnreadSourcePreserved == queued => ~checkpointed
+UnreadSourcePreserved == (queued \/ intake \in {"LocalDeferred", "UnknownBeforeCommit"}) => ~checkpointed
 
 \* The original arrives in home custody once handback lets the sweep run.
 ForeignAtMostOnce == deliveries <= 1

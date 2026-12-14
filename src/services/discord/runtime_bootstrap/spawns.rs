@@ -632,9 +632,18 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
             return;
         }
 
+        #[cfg(unix)]
+        let project =
+            super::super::outbound::completed_turn_ledger::o_pending::start_owed_view_projection;
+        #[cfg(unix)]
+        let mut owed_views = project(&shared_for_catch_up, &provider_for_catch_up);
         let interval = periodic_catch_up_interval();
         tokio::time::sleep(interval).await;
         loop {
+            #[cfg(unix)]
+            if owed_views.is_finished() {
+                owed_views = project(&shared_for_catch_up, &provider_for_catch_up);
+            }
             catch_up_missed_messages(&http, &shared_for_catch_up, &provider_for_catch_up).await;
             tokio::time::sleep(interval).await;
         }

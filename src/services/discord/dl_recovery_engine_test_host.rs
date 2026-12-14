@@ -618,6 +618,7 @@ mod custody_notice_drain_tests {
     async fn legacy_custody_notice_remote_leader_cannot_bypass_validation_pg() {
         use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
 
+        let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         let (env, db, pool) = harness("remote custody outbox leader")
             .await
             .expect("mandatory PostgreSQL fixture");
@@ -635,8 +636,9 @@ mod custody_notice_drain_tests {
             .into_iter()
             .find(|notice| notice.session != native_only.session)
             .unwrap();
-        let legacy = "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.\nfixture stale";
-        let wrong = seed_legacy_notice(&pool, &native_only, legacy).await;
+        let prior_warning =
+            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.\nfixture stale";
+        let wrong = seed_legacy_notice(&pool, &native_only, prior_warning).await;
         let right = seed_legacy_notice(&pool, &actual_output, &actual_output.text).await;
         let leader = tempfile::tempdir().unwrap();
         let before = snapshot(&custody);
@@ -659,6 +661,7 @@ mod custody_notice_drain_tests {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
+        drop(legacy);
         finish(db, pool).await;
 
         assert!(premature.is_empty(), "legacy rows need shared validation");

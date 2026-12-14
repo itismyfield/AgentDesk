@@ -300,9 +300,42 @@ pub async fn mailbox_enqueue_observed_intervention(
     intervention: Intervention,
     observed: Option<ClaimObservation>,
 ) -> MailboxEnqueueOutcome {
-    if let Some(outcome) =
-        super::input_owner::ingress::enqueue(shared, provider, channel_id, &intervention).await
-    {
+    mailbox_enqueue(shared, provider, channel_id, intervention, observed, None).await
+}
+
+pub async fn mailbox_enqueue_in_custody(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    intervention: Intervention,
+    custody: EnqueueCustody,
+) -> MailboxEnqueueOutcome {
+    mailbox_enqueue(
+        shared,
+        provider,
+        channel_id,
+        intervention,
+        None,
+        Some(custody),
+    )
+    .await
+}
+
+async fn mailbox_enqueue(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    intervention: Intervention,
+    observed: Option<ClaimObservation>,
+    mut custody: Option<EnqueueCustody>,
+) -> MailboxEnqueueOutcome {
+    use super::input_owner::ingress;
+    let admitted = if custody.is_some() {
+        ingress::enqueue_in_custody(shared, provider, channel_id, &intervention, &mut custody).await
+    } else {
+        ingress::enqueue(shared, provider, channel_id, &intervention).await
+    };
+    if let Some(outcome) = admitted {
         return outcome;
     }
     let persistence = queue_persistence_context(shared, provider, channel_id);
@@ -314,6 +347,7 @@ pub async fn mailbox_enqueue_observed_intervention(
                 .await
         })
         .await;
+    release_enqueue_custody(&mut custody, channel_id).await;
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     if let Some(error) = result.persistence_error.as_ref() {
         tracing::error!(

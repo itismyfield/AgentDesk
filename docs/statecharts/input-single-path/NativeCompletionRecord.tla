@@ -7,9 +7,11 @@ CONSTANTS Mode, Scenario
 VARIABLES outcome, row, cleared, stage, ended, recorded, rows, scope, sched, schedWrites,
           afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, registry,
           selector, inputView, residueListed
-vars == <<outcome, row, cleared, stage, ended, recorded, rows, scope, sched, schedWrites,
+VARIABLE view
+base == <<outcome, row, cleared, stage, ended, recorded, rows, scope, sched, schedWrites,
           afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, registry,
           selector, inputView, residueListed>>
+vars == <<base, view>>
 
 Primary == Scenario # "Follower"
 EmptyBody == Scenario = "Empty"
@@ -37,13 +39,15 @@ WatcherMayComplete == \/ WatcherScenario /\ (~Primary \/ Mode = "NoWatcherWorkGa
                       \/ ~RowHasId /\ WatcherReads /\ Mode # "GateAll"
 Expected == IF EmptyBody THEN "EmptyResponse" ELSE "Delivered"
 
-Init == /\ outcome = "None" /\ row = TRUE /\ cleared = FALSE
+BaseInit == /\ outcome = "None" /\ row = TRUE /\ cleared = FALSE
         /\ stage = "Pending" /\ ended = FALSE /\ recorded = FALSE
         /\ rows = 0 /\ scope = "None" /\ sched = "None" /\ schedWrites = 0
         /\ afterClear = FALSE /\ deleted = FALSE /\ acked = FALSE
         /\ booted = TRUE /\ crashed = FALSE
         /\ nativeWork = FALSE /\ watcherWork = FALSE /\ registry = "Free"
         /\ selector = "Empty" /\ inputView = "Waiting" /\ residueListed = FALSE
+
+Init == BaseInit /\ view = "Dormant"
 
 Commit == /\ booted /\ outcome = "None"
           /\ outcome' = IF Scenario = "Cancelled" THEN "Cancelled" ELSE "Executed"
@@ -175,12 +179,13 @@ ClearResidue == /\ residueListed /\ ResidueRecheckAllows /\ inputView = "Waiting
                                schedWrites, afterClear, deleted, acked, booted, crashed, nativeWork,
                                watcherWork, registry, selector, residueListed>>
 
-Next == Commit \/ AdjacentClear \/ WatcherClear \/ WatcherCompleteWork \/ Record \/ DeleteRow
-        \/ Ack \/ Crash \/ Boot \/ HoldRegistry \/ ReleaseRegistry \/ ListResidue \/ ClearResidue
-Spec == Init /\ [][Next]_vars /\ WF_vars(Commit) /\ WF_vars(Record) /\ WF_vars(DeleteRow)
-        /\ WF_vars(Ack) /\ WF_vars(Boot) /\ WF_vars(WatcherCompleteWork)
-        /\ WF_vars(Crash) /\ WF_vars(HoldRegistry) /\ WF_vars(ReleaseRegistry)
-        /\ WF_vars(ListResidue) /\ WF_vars(ClearResidue)
+BaseNext == Commit \/ AdjacentClear \/ WatcherClear \/ WatcherCompleteWork \/ Record \/ DeleteRow
+            \/ Ack \/ Crash \/ Boot \/ HoldRegistry \/ ReleaseRegistry \/ ListResidue \/ ClearResidue
+Next == BaseNext /\ UNCHANGED view
+Spec == Init /\ [][Next]_vars /\ WF_base(Commit) /\ WF_base(Record) /\ WF_base(DeleteRow)
+        /\ WF_base(Ack) /\ WF_base(Boot) /\ WF_base(WatcherCompleteWork)
+        /\ WF_base(Crash) /\ WF_base(HoldRegistry) /\ WF_base(ReleaseRegistry)
+        /\ WF_base(ListResidue) /\ WF_base(ClearResidue)
 
 TranscriptRowAtMostOne == rows <= 1
 \* Transcript and work completion are both written from the run's own body only.
@@ -211,4 +216,70 @@ InputEventuallyDone == (outcome = "Executed" /\ ExactInput /\ ~ClearScenario /\ 
                        ~> inputView = "Done"
 SettledIntakeResidueEventuallyClears == (Residue /\ acked /\ outcome = "Executed")
                                         ~> inputView = "Cleared"
+RestartViewFrame == UNCHANGED base
+RestartViewInit ==
+    /\ BaseInit
+    /\ \E target \in {"Original", "Promoted", "Unbound"} :
+       view = [target |-> target, published |-> FALSE, receipt |-> FALSE,
+           archived |-> FALSE, active |-> TRUE, restarted |-> FALSE, owed |-> "None",
+           marker |-> IF target = "Unbound" THEN "Foreign" ELSE "Original",
+           marked |-> FALSE, lost |-> FALSE, fails |-> FALSE,
+           removed |-> 0, completed |-> 0, touchedOther |-> FALSE]
+ViewTargetExact == view.target \in {"Original", "Promoted"}
+ViewPublish ==
+    /\ RestartViewFrame /\ view.active /\ ~view.published
+    /\ view' = [view EXCEPT !.published = TRUE]
+ViewReceipt ==
+    /\ RestartViewFrame /\ view.active /\ view.published /\ ~view.receipt
+    /\ view' = [view EXCEPT !.receipt = TRUE]
+ViewOwe ==
+    /\ RestartViewFrame /\ view.active /\ view.receipt /\ ViewTargetExact /\ view.owed = "None"
+    /\ ~view.archived
+    /\ view' = [view EXCEPT !.owed = "ViewOwed"]
+ViewArchive ==
+    /\ RestartViewFrame /\ view.active /\ ~view.archived
+    /\ (view.receipt \/ Mode = "ArchiveBeforeReceipt")
+    /\ (~ViewTargetExact \/ view.owed # "None" \/ Mode \in {"ArchiveWithoutView", "ArchiveBeforeReceipt"})
+    /\ view' = [view EXCEPT !.archived = TRUE]
+ViewCrash ==
+    /\ RestartViewFrame /\ view.archived /\ ~view.restarted
+    /\ view' = [view EXCEPT !.active = FALSE, !.restarted = TRUE]
+ViewBoot ==
+    /\ RestartViewFrame /\ ~view.active
+    /\ view' = [view EXCEPT !.active = TRUE]
+ViewOtherMarker ==
+    /\ RestartViewFrame /\ ViewTargetExact /\ ~view.marked /\ view.receipt
+    /\ \E owner \in {"Successor", "Foreign", "Deleted"} :
+       view' = [view EXCEPT !.marker = owner, !.marked = TRUE]
+ViewRestFailure ==
+    /\ RestartViewFrame /\ view.active /\ view.owed = "ViewOwed"
+    /\ view.marker = "Original" /\ ~view.fails
+    /\ view' = [view EXCEPT !.fails = TRUE]
+ViewApply ==
+    /\ RestartViewFrame /\ view.active /\ view.receipt /\ view.owed = "ViewOwed"
+    /\ (view.marker = "Original" \/ (Mode = "UnfencedView" /\ view.marker = "Successor"))
+    /\ \E ack \in BOOLEAN :
+       view' = [view EXCEPT !.marker = "Done",
+           !.removed = IF view.marker = "Original" THEN @ + 1 ELSE @,
+           !.completed = IF view.marker = "Original" THEN @ + 1 ELSE @,
+           !.owed = IF ack THEN "Settled" ELSE @, !.lost = ~ack,
+           !.touchedOther = @ \/ view.marker # "Original"]
+ViewVerify ==
+    /\ RestartViewFrame /\ view.active /\ view.owed = "ViewOwed"
+    /\ view.marker # "Original"
+    /\ (Mode # "UnfencedView" \/ view.marker # "Successor")
+    /\ view' = [view EXCEPT !.owed = "Settled"]
+RestartViewNext == \/ ViewPublish \/ ViewReceipt \/ ViewOwe \/ ViewArchive \/ ViewCrash \/ ViewBoot
+                   \/ ViewOtherMarker \/ ViewRestFailure \/ ViewApply \/ ViewVerify
+                   \/ UNCHANGED vars
+RestartViewSpec == RestartViewInit /\ [][RestartViewNext]_vars
+    /\ WF_vars(ViewPublish) /\ WF_vars(ViewReceipt) /\ WF_vars(ViewOwe) /\ WF_vars(ViewArchive)
+    /\ WF_vars(ViewBoot) /\ WF_vars(ViewApply) /\ WF_vars(ViewVerify)
+RestartViewReceiptBeforeArchive == view.archived => view.receipt
+RestartViewOwedBeforeArchive == (view.archived /\ view.receipt /\ ViewTargetExact) => view.owed # "None"
+RestartViewSuccessorUntouched == ~view.touchedOther
+RestartViewNoOverpost == /\ view.removed <= 1 /\ view.completed <= 1
+                        /\ (view.completed > 0 => ViewTargetExact /\ view.receipt /\ view.published)
+RestartViewSettles == (view.archived /\ ViewTargetExact) ~> (view.owed = "Settled")
+
 =============================================================================

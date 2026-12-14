@@ -1467,3 +1467,126 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
         }).await;
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn pending_o_gateway_intake_keeps_original_unread_after_late_foreign_owner_pg() {
+    for (channel, attachment_only) in [(73_369_558, false), (73_369_559, true)] {
+        scenario(
+            "boot_input_gateway_tests::pending_o_gateway_intake_keeps_original_unread_after_late_foreign_owner_pg",
+            channel, "mac-a", |f| Box::pin(async move {
+                use crate::services::cluster::attachment_transfer::{
+                    ATTACHMENT_BUNDLE_V1, AttachmentBundleV1, AttachmentEntryV1,
+                    AttachmentMessageIdentity, store, uploads::Upload,
+                    validate_attachment_bundle_v1,
+                };
+                use crate::services::tui_o::{channel_policy::Adoption, store::Initialized};
+                prepare_gateway(f).await;
+                let pool = f.shared.pg_pool.as_ref().unwrap();
+                let provider = ProviderKind::Claude;
+                let snapshot = cutover::boot_snapshot().unwrap();
+                let inherited = if attachment_only {
+                    let parent = f.channel + 100;
+                    let config = serde_json::from_value(json!({
+                        "server": {},
+                        "cluster": { "enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-a" },
+                        "agents": [{ "id": "parent-fixture", "name": "parent", "channels": {
+                            "claude": { "id": parent.to_string(), "runtime": "tui" }
+                        }}],
+                        "tui_o": { "writer": { "channels": [parent] } }
+                    })).unwrap();
+                    let view = BootChannels::validate(&config).unwrap().adopted(Adoption::Committed);
+                    view.record_child_fixture(&Initialized {
+                        initial_binding_seq: None, channel: f.channel, sources: Vec::new(),
+                        initial_anchor: 100, build_digest: "fixture".into(),
+                        policy_parent: Some(parent), at: chrono::Utc::now(),
+                    });
+                    view.install_execution(f.channel, Some(snapshot.execution(f.channel).unwrap().permit));
+                    assert_eq!(view.writer_policy_channel(f.channel), parent);
+                    Some(cutover::test_override::force_boot(view))
+                } else {
+                    None
+                };
+                let mut request = f.request();
+                let uploads = if attachment_only {
+                    request.user_text.clear();
+                    let identity = AttachmentMessageIdentity {
+                        provider: provider.as_str().into(),
+                        channel_id: f.channel.to_string(),
+                        user_msg_id: f.message.to_string(),
+                    };
+                    let bytes = b"fixture upload".to_vec();
+                    let bundle = validate_attachment_bundle_v1(AttachmentBundleV1 {
+                        version: ATTACHMENT_BUNDLE_V1, identity: identity.clone(), source_attachment_count: 1,
+                        entries: vec![AttachmentEntryV1 {
+                            filename: "fixture.txt".into(), sha256: crate::services::cluster::attachment_transfer::attachment_sha256_hex(&bytes), bytes,
+                        }],
+                    }, &identity).unwrap();
+                    vec![Upload::Bundle(store::put_checked(pool, &bundle).await.unwrap())]
+                } else {
+                    Vec::new()
+                };
+                let entered = Arc::new(tokio::sync::Notify::new());
+                let resume = Arc::new(tokio::sync::Semaphore::new(0));
+                let pause = boot_probe::pause_boot_preflight_for_tests(entered.clone(), resume.clone());
+                let deps = router::IntakeDeps {
+                    http: &f.discord.http, cache: None, ctx_for_chained_dispatch: None,
+                    shared: &f.shared, token: "test-token",
+                };
+                let launch = || {
+                    let checkpoints = f.checkpoints.clone();
+                    let shared = f.shared.clone();
+                    let (channel, message) = (request.channel_id, request.user_msg_id);
+                    boot_probe::dispatch_boot_payload_for_tests(
+                        &deps, request.clone(), uploads.clone(),
+                        move || {
+                            crate::services::discord::advance_last_message_checkpoint(
+                                &shared, &ProviderKind::Claude, channel, message,
+                            );
+                            checkpoints.fetch_add(1, Ordering::SeqCst);
+                        },
+                    )
+                };
+                let set_owner = |owner: &'static str| async move {
+                    use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, custody};
+                    let mut tx = pool.begin().await.unwrap();
+                    let id = OwnerIdentity::new("claude", &channel.to_string());
+                    custody::lock(&mut tx, &id).await.unwrap();
+                    assert_eq!(sqlx::query(
+                        "UPDATE intake_session_owners SET owner_instance_id=$1 WHERE provider='claude' AND raw_channel_id=$2 AND status='active'",
+                    ).bind(owner).bind(channel.to_string()).execute(&mut *tx).await.unwrap().rows_affected(), 1);
+                    tx.commit().await.unwrap();
+                };
+                {
+                    let live = launch();
+                    tokio::pin!(live);
+                    tokio::time::timeout(WAIT_CAP, async {
+                        tokio::select! {
+                            result = &mut live => panic!("did not reach the local preflight: {result:?}"),
+                            () = entered.notified() => {},
+                        }
+                    }).await.unwrap();
+                    set_owner("mac-b").await;
+                    assert!(cutover::intake_route::remote_writer("claude", f.channel).is_none(), "boot view is deliberately stale");
+                    resume.add_permits(1);
+                    live.await.unwrap();
+                }
+                drop(pause);
+                assert_eq!(f.checkpoints.load(Ordering::SeqCst), 0);
+                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+                assert!(f.disk().is_empty());
+                assert!(f.discord.posts.lock().unwrap().is_empty());
+                assert!(f.shared.turn_view_reconciler.ops().is_empty());
+
+                set_owner("mac-a").await;
+                launch().await.unwrap();
+                assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
+                let original = f.disk();
+                assert_eq!(original.len(), 1);
+                assert_eq!(original[0].message_id.get(), f.message);
+                assert_eq!(original[0].pending_uploads, uploads);
+                drop(inherited);
+                release_and_assert_one_effect(f).await;
+            }),
+        ).await;
+    }
+}

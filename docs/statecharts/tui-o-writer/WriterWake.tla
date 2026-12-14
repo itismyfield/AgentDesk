@@ -1,5 +1,5 @@
 ---------------------------- MODULE WriterWake ----------------------------
-EXTENDS Naturals
+EXTENDS Naturals, FiniteSets
 CONSTANTS ParkRule, Case
 VARIABLE restart, transient
 TransientDormant == transient = [stage |-> "dormant"]
@@ -629,5 +629,90 @@ TransientLongHoldNotified ==
 
 TransientFailureSettled == transient.failed ~> (transient.stage = "rejected" /\ transient.blocked = 1)
 TransientNoStaleNotice == (transient.stage \in {"executed", "rejected"}) ~> ~transient.visible
+
+NoticeFrame == UNCHANGED <<vars, bootVars, routeVars, transient>>
+NoticeInit ==
+    /\ BaseInit /\ BootDormant /\ RouteDormant /\ TransientDormant
+    /\ \E basis \in {"Delivered", "VerifiedGap", "WrongEpisode"} :
+       \E pg \in {"Absent", "Pending", "Fenced", "Sent", "Unkeyed"} :
+          restart = [basis |-> basis, evidence |-> "Unknown", pg |-> pg,
+              seen |-> {}, stage |-> "Empty", home |-> TRUE, outage |-> 0,
+              restarted |-> FALSE, ready |-> FALSE, delivery |-> "none",
+              historyReadable |-> Case # "notice-history-missing",
+              posts |-> IF pg = "Sent" THEN 1 ELSE 0, bad |-> FALSE]
+
+NoticeObserve ==
+    /\ NoticeFrame /\ \E representation \in {"Anchor", "Nonce"} \ restart.seen :
+        restart' = [restart EXCEPT !.seen = @ \cup {representation}]
+NoticeReplayPending ==
+    /\ NoticeFrame /\ restart.evidence = "Unknown" /\ restart.seen # {}
+    /\ restart' = [restart EXCEPT !.evidence = "ReplayPending"]
+NoticeVerify ==
+    /\ NoticeFrame /\ restart.evidence = "ReplayPending"
+    /\ restart.home /\ restart.basis # "WrongEpisode"
+    /\ restart' = [restart EXCEPT !.evidence = restart.basis]
+NoticeRelinquish ==
+    /\ NoticeFrame /\ restart.pg = "Pending" /\ restart.evidence = "VerifiedGap" /\ restart.home
+    /\ restart' = [restart EXCEPT !.pg = "Relinquished"]
+NoticeOldFence ==
+    /\ NoticeFrame /\ restart.pg = "Pending"
+    /\ restart' = [restart EXCEPT !.pg = "Fenced"]
+NoticeOldAck ==
+    /\ NoticeFrame /\ restart.pg = "Fenced"
+    /\ restart' = [restart EXCEPT !.pg = "Sent", !.posts = Min2(@ + 1)]
+NoticeEligible == /\ restart.evidence = "VerifiedGap" /\ restart.home
+                  /\ restart.pg \in {"Absent", "Relinquished"}
+NoticePrepare ==
+    /\ NoticeFrame /\ restart.stage = "Empty"
+    /\ (NoticeEligible \/ (Case = "notice-no-proof" /\ restart.pg = "Absent" /\ restart.seen # {}))
+    /\ restart' = [restart EXCEPT !.stage = "Prepared", !.ready = TRUE]
+NoticeLoseHome ==
+    /\ NoticeFrame /\ restart.home /\ restart.outage = 0
+    /\ Case \in {"notice-move", "notice-stale"}
+    /\ restart' = [restart EXCEPT !.home = FALSE, !.outage = 1]
+NoticeHomeReturns ==
+    /\ NoticeFrame /\ ~restart.home /\ restart.outage = 1
+    /\ restart' = [restart EXCEPT !.home = TRUE, !.outage = 2]
+NoticePost ==
+    /\ NoticeFrame /\ restart.stage = "Prepared" /\ restart.ready
+    /\ (NoticeEligible \/ Case = "notice-no-proof" \/ Case = "notice-stale")
+    /\ \E delivery \in {"not-sent", "accepted-unacked"} :
+        restart' = [restart EXCEPT !.ready = FALSE, !.delivery = delivery,
+            !.posts = IF delivery = "accepted-unacked" THEN Min2(@ + 1) ELSE @,
+            !.bad = @ \/ ~NoticeEligible]
+NoticeRestart ==
+    /\ NoticeFrame /\ restart.stage = "Prepared" /\ ~restart.restarted /\ ~restart.ready
+    /\ restart' = [restart EXCEPT !.restarted = TRUE,
+        !.ready = Case = "notice-repost" /\ restart.delivery = "accepted-unacked"]
+NoticeConfirmHistory ==
+    /\ NoticeFrame /\ NoticeEligible /\ restart.stage = "Prepared" /\ ~restart.ready
+    /\ restart.delivery = "accepted-unacked" /\ restart.historyReadable
+    /\ restart' = [restart EXCEPT !.stage = "Settled"]
+NoticeRetryNotSent ==
+    /\ NoticeFrame /\ NoticeEligible /\ restart.stage = "Prepared" /\ ~restart.ready
+    /\ restart.delivery = "not-sent"
+    /\ restart' = [restart EXCEPT !.ready = TRUE]
+NoticeRecordDelivered ==
+    /\ NoticeFrame /\ restart.stage = "Empty"
+    /\ (restart.evidence = "Delivered" \/ restart.pg = "Sent")
+    /\ restart' = [restart EXCEPT !.stage = "Settled"]
+NoticeSecondRepresentation ==
+    /\ NoticeFrame /\ Case = "notice-split-key" /\ NoticeEligible
+    /\ restart.stage = "Settled" /\ restart.posts = 1 /\ Cardinality(restart.seen) = 2
+    /\ restart' = [restart EXCEPT !.stage = "Prepared", !.ready = TRUE]
+NoticeNext == \/ NoticeObserve \/ NoticeReplayPending \/ NoticeVerify
+              \/ NoticeRelinquish \/ NoticeOldFence \/ NoticeOldAck
+              \/ NoticePrepare \/ NoticeLoseHome \/ NoticeHomeReturns \/ NoticePost
+              \/ NoticeRestart \/ NoticeConfirmHistory \/ NoticeRetryNotSent
+              \/ NoticeRecordDelivered \/ NoticeSecondRepresentation
+              \/ UNCHANGED bootAll
+NoticeSpec == NoticeInit /\ [][NoticeNext]_bootAll
+    /\ WF_bootAll(NoticeObserve) /\ WF_bootAll(NoticeReplayPending) /\ WF_bootAll(NoticeVerify)
+    /\ WF_bootAll(NoticeRelinquish) /\ WF_bootAll(NoticePrepare) /\ WF_bootAll(NoticeHomeReturns)
+    /\ SF_bootAll(NoticePost /\ restart.delivery' = "accepted-unacked")
+    /\ WF_bootAll(NoticeConfirmHistory) /\ WF_bootAll(NoticeRetryNotSent) /\ WF_bootAll(NoticeRecordDelivered)
+RestartNoticeOnce == restart.posts <= 1
+RestartNoticeVerified == ~restart.bad
+RestartNoticeGapSettles == (NoticeEligible /\ restart.stage = "Prepared") ~> restart.stage = "Settled"
 
 =============================================================================

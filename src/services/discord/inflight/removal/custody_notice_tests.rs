@@ -1483,3 +1483,186 @@ async fn pending_notify_readdresses_when_custody_copy_identifies_provider_bot_pg
     assert_eq!((&*actual[0].1, &*actual[1].1), ("claude", "claude"));
     finish(db, pool).await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn restart_cut_hands_off_exact_custody_aliases_without_reposting_pg() {
+    use crate::services::tui_o::shadow::ShadowProvider;
+    use crate::services::tui_o::store::restart_notice::{self, Intent};
+
+    let (env, db, pool) = harness("restart notice aliases").await.unwrap();
+    let policy = crate::services::tui_o::cutover::test_override::force_channels(&[
+        (
+            5_998_191,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        ),
+        (
+            5_998_192,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        ),
+        (
+            5_998_193,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        ),
+        (
+            5_998_194,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        ),
+    ]);
+    for (channel, status) in [
+        (5_998_191, "pending"),
+        (5_998_192, "processing"),
+        (5_998_193, "sent"),
+    ] {
+        let mut row = tui_direct(&env, channel, true);
+        row.born_generation = G - 1;
+        env.seed(&row, 0);
+        super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+        let mut notice = notices(&custody(&env), &CLAUDE)
+            .into_iter()
+            .find(|notice| notice.target == format!("channel:{channel}"))
+            .unwrap();
+        let warning = "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.";
+        let anchor_alias = notice.session.clone();
+        let anchored = seed_legacy_notice(&pool, &notice, warning).await;
+        let intent = Intent::exact(
+            channel,
+            ShadowProvider::Claude,
+            row.turn_nonce.as_deref(),
+            row.born_generation,
+        )
+        .unwrap();
+        notice.session = format!("boot_custody/claude/{}", intent.turn_nonce);
+        let nonce = seed_legacy_notice(&pool, &notice, warning).await;
+        assert_ne!(anchored, nonce);
+        if status == "pending" {
+            let claimed: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+                "UPDATE message_outbox SET status = 'processing', claim_owner = 'foreign',
+                        claimed_at = NOW(), custody_notice_validated = TRUE WHERE id = $1
+                  RETURNING claimed_at",
+            )
+            .bind(anchored)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let foreign = crate::services::tui_o::cutover::test_override::force_foreign(
+                &[(
+                    channel,
+                    crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                )],
+                "original-home",
+            );
+            let remote = tempfile::tempdir().unwrap();
+            let fence = env
+                .with_root(remote.path(), async {
+                    super::custody_notice::fence_custody_notice(
+                        &pool,
+                        anchored,
+                        &notice.target,
+                        &anchor_alias,
+                        ("foreign", claimed),
+                    )
+                    .await
+                    .unwrap()
+                })
+                .await;
+            assert_eq!(
+                fence,
+                crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome::Fenced
+            );
+            let held: String =
+                sqlx::query_scalar("SELECT status FROM message_outbox WHERE id = $1")
+                    .bind(anchored)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(held, "held");
+            drop(foreign);
+        }
+        let exposed = status != "pending";
+        if exposed {
+            sqlx::query(
+                "UPDATE message_outbox SET status = $2, claimed_at = NOW(),
+                        delivery_fence_checked_at = NOW() WHERE id = $1",
+            )
+            .bind(nonce)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for _ in 0..2 {
+            super::custody_notice::record_restart_cut(&pool, &CLAUDE, &row, &intent)
+                .await
+                .unwrap();
+        }
+        let pending = restart_notice::pending(&crate::config::runtime_root().unwrap(), channel);
+        assert_eq!(pending, if exposed { vec![] } else { vec![intent] });
+        let statuses: Vec<String> = sqlx::query_scalar(
+            "SELECT status FROM message_outbox WHERE id IN ($1, $2) ORDER BY id",
+        )
+        .bind(anchored)
+        .bind(nonce)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            statuses,
+            ["cancelled", if exposed { status } else { "cancelled" }]
+        );
+    }
+
+    let channel = 5_998_194;
+    let mut row = tui_direct(&env, channel, true);
+    row.born_generation = G - 1;
+    row.user_msg_id = 0;
+    row.turn_start_offset = Some(0);
+    let root = custody(&env);
+    earlier_build_episode(&root, &row, "legacy-anchorless-cut");
+    let dir = root.join("legacy-anchorless-cut");
+    let marker: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("episode.json")).unwrap()).unwrap();
+    let hash = super::boot_custody::sha(marker["episode"].to_string().as_bytes());
+    let mut notice = notices(&root, &CLAUDE)
+        .into_iter()
+        .find(|notice| notice.dir == dir)
+        .unwrap();
+    notice.session = format!("boot_custody/claude/{hash}");
+    let id = seed_legacy_notice(
+        &pool,
+        &notice,
+        "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+    )
+    .await;
+    sqlx::query("UPDATE message_outbox SET status='sent' WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let intent = Intent::exact(
+        channel,
+        ShadowProvider::Claude,
+        row.turn_nonce.as_deref(),
+        row.born_generation,
+    )
+    .unwrap();
+    let runtime = crate::config::runtime_root().unwrap();
+    assert!(
+        super::custody_notice::record_restart_cut(&pool, &CLAUDE, &row, &intent)
+            .await
+            .is_err()
+    );
+    assert!(restart_notice::pending(&runtime, channel).is_empty());
+    let revision = dir.join("rev-0000");
+    let copy = fs::read(revision.join("0-row.json")).unwrap();
+    fs::write(revision.join("manifest.json"), json!({
+        "complete": true,
+        "entries": [{"kind": "row", "copy": "0-row.json", "sha256": super::boot_custody::sha(&copy)}]
+    }).to_string()).unwrap();
+    super::custody_notice::record_restart_cut(&pool, &CLAUDE, &row, &intent)
+        .await
+        .unwrap();
+    assert!(restart_notice::pending(&runtime, channel).is_empty());
+    drop(policy);
+    finish(db, pool).await;
+}

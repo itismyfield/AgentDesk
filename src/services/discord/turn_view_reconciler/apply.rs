@@ -1,6 +1,36 @@
 use super::*;
 
 impl TurnViewReconciler {
+    pub(super) async fn probe_completion_view(
+        http: &serenity::Http,
+        target: TurnViewTarget,
+    ) -> CompletionViewResult {
+        use CompletionViewResult::{AlreadyApplied, Gone, Retry};
+        match http.get_message(target.channel_id, target.message_id).await {
+            Ok(message) => {
+                let own = |emoji: &str| {
+                    message.reactions.iter().any(|record| {
+                    record.me
+                        && matches!(&record.reaction_type, serenity::ReactionType::Unicode(value) if value == emoji)
+                })
+                };
+                if own("✅") && !own("⏳") {
+                    AlreadyApplied
+                } else {
+                    Retry
+                }
+            }
+            Err(serenity::Error::Http(error))
+                if error
+                    .status_code()
+                    .is_some_and(|status| matches!(status.as_u16(), 404 | 410)) =>
+            {
+                Gone
+            }
+            Err(_) => Retry,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn apply_diff_or_cold_terminal(
         &self,

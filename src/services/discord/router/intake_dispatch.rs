@@ -293,28 +293,43 @@ async fn finish_deferred(
     submission: IntakeSubmission,
     checkpoint: impl FnOnce(),
 ) -> Result<(), super::super::Error> {
-    let refused = matches!(&admission, IntakeAdmission::WriterBlocked { .. });
-    finish_text_intake_admission(deps, admission, submission).await?;
-    if !refused {
+    if finish_admission(deps, admission, submission).await? == SourceDisposition::Checkpoint {
         checkpoint();
     }
     Ok(())
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SourceDisposition {
+    Checkpoint,
+    LeaveUnread,
+}
+
 pub(crate) async fn finish_text_intake_admission(
     deps: &IntakeDeps<'_>,
     admission: IntakeAdmission,
-    mut submission: IntakeSubmission,
+    submission: IntakeSubmission,
 ) -> Result<(), super::super::Error> {
+    finish_admission(deps, admission, submission)
+        .await
+        .map(|_| ())
+}
+
+async fn finish_admission(
+    deps: &IntakeDeps<'_>,
+    admission: IntakeAdmission,
+    mut submission: IntakeSubmission,
+) -> Result<SourceDisposition, super::super::Error> {
     match admission {
         IntakeAdmission::Transient(reason) => {
-            boot_custody::retain_transient(deps, submission, reason).await?
+            return boot_custody::retain_transient(deps, submission, reason).await;
         }
         IntakeAdmission::DeferredWriterBoot(prepared) => {
-            boot_custody::retain(deps, submission, prepared).await?;
+            return boot_custody::retain(deps, submission, prepared).await;
         }
         IntakeAdmission::WriterBlocked { ref reason } => {
             notify_blocked_intake(deps, &submission, reason).await;
+            return Ok(SourceDisposition::LeaveUnread);
         }
         IntakeAdmission::Local(permit) => {
             finish_admitted_local(deps, permit, submission).await?;
@@ -368,7 +383,7 @@ pub(crate) async fn finish_text_intake_admission(
         | IntakeAdmission::ConsumedToHold
         | IntakeAdmission::Blocked { .. } => {}
     }
-    Ok(())
+    Ok(SourceDisposition::Checkpoint)
 }
 
 pub(crate) async fn finish_admitted_text_intake(
@@ -476,6 +491,15 @@ async fn enqueue_live_submission(
     submission: IntakeSubmission,
     all_sources: bool,
 ) -> Option<super::super::MailboxEnqueueOutcome> {
+    enqueue_submission(deps, submission, all_sources, None).await
+}
+
+async fn enqueue_submission(
+    deps: &IntakeDeps<'_>,
+    submission: IntakeSubmission,
+    all_sources: bool,
+    custody: Option<super::super::queue_io::EnqueueCustody>,
+) -> Option<super::super::MailboxEnqueueOutcome> {
     if matches!(submission.origin, IntakeOrigin::QueuedDrain(_)) {
         return None;
     }
@@ -507,15 +531,33 @@ async fn enqueue_live_submission(
         intervention.source_message_ids.push(source);
         intervention.source_message_queued_generations.push(queued);
     }
-    let outcome = super::super::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-        super::super::mailbox_enqueue_intervention(
-            deps.shared,
-            &submission.provider,
-            channel_id,
-            intervention,
-        ),
-    )
-    .await;
+    let enqueue = async {
+        if let Some(custody) = custody {
+            let message = intervention.message_id.get();
+            let outcome = super::super::queue_io::mailbox_enqueue_in_custody(
+                deps.shared,
+                &submission.provider,
+                channel_id,
+                intervention,
+                custody,
+            )
+            .await;
+            if outcome.enqueued && outcome.persistence_error.is_none() {
+                crate::logging::intake_stage::mark(message, "queued", None);
+            }
+            outcome
+        } else {
+            super::super::mailbox_enqueue_intervention(
+                deps.shared,
+                &submission.provider,
+                channel_id,
+                intervention,
+            )
+            .await
+        }
+    };
+    let outcome =
+        super::super::queue_io::with_post_enqueue_idle_queue_kick_suppressed(enqueue).await;
     // The in-memory enqueue may still have succeeded when durable persistence
     // reports an error. Always arm the lost-wakeup net when backlog exists.
     super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(

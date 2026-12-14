@@ -781,7 +781,7 @@ pub(super) async fn handle_text_message(
             final_thread_parent.as_ref().map(|(parent, _)| *parent),
         );
         // Owned input remains durable while its pane decides between a start and a busy paste.
-        let _turn_start_attempt = if add_turn_pending && !defer_busy_view {
+        let turn_start_attempt = if add_turn_pending && !defer_busy_view {
             tv_start_current_with_attempt(shared, http, original_channel_id, user_msg_id, "intake_start")
                 .await
                 .attempt()
@@ -1295,17 +1295,17 @@ pub(super) async fn handle_text_message(
             }
         };
         #[cfg(unix)]
-        let _turn_start_attempt = if defer_busy_view && add_turn_pending && tui_busy_diagnostic.is_none() {
+        let turn_start_attempt = if defer_busy_view && add_turn_pending && tui_busy_diagnostic.is_none() {
             tv_start_current_with_attempt(shared, http, original_channel_id, user_msg_id, "intake_start")
                 .await.attempt()
-        } else { _turn_start_attempt };
+        } else { turn_start_attempt };
         #[cfg(unix)]
         if let Some(diagnostic) = tui_busy_diagnostic {
             if let Some(owner) = owner {
                 busy_retry::defer_owned_front(
                     busy_retry::FinalizeEnqueueContext {
                         shared, http, provider: &provider, channel_id, user_msg_id,
-                        placeholder_msg_id, turn_start_attempt: _turn_start_attempt,
+                        placeholder_msg_id, turn_start_attempt,
                         session_retry_context: None,
                         wip_warning: wip_warning.as_deref(),
                     },
@@ -1373,7 +1373,7 @@ pub(super) async fn handle_text_message(
                     channel_id,
                     user_msg_id,
                     placeholder_msg_id,
-                    turn_start_attempt: _turn_start_attempt,
+                    turn_start_attempt,
                     session_retry_context: None,
                     wip_warning: wip_warning.as_deref(),
                 },
@@ -1630,9 +1630,26 @@ pub(super) async fn handle_text_message(
             prelaunch_runtime_kind,
         );
 
-        if preserve_queued_view {
-            tv_start_current_with_attempt(shared, http, channel_id, user_msg_id, "queued_replay_input_started")
-                .await;
+        let (view_channel, view_attempt) = if preserve_queued_view {
+            let attempt = tv_start_current_with_attempt(
+                shared, http, channel_id, user_msg_id, "queued_replay_input_started",
+            ).await.attempt();
+            (channel_id, attempt)
+        } else {
+            (original_channel_id, turn_start_attempt)
+        };
+        if inflight_saved
+            && let (Some(attempt), Some(nonce), Some(kind)) = (
+                view_attempt, inflight_state.turn_nonce.as_deref(), inflight_state.runtime_kind,
+            )
+            && matches!(kind, RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
+            && crate::services::tui_o::cutover::with_boot_channels(|snapshot| {
+                snapshot.is_some_and(|snapshot| snapshot.kind(channel_id.get()) == Some(kind))
+            })
+        {
+            super::super::super::turn_view_reconciler::bind_intake_completion_view(
+                shared, view_channel, user_msg_id, attempt, nonce,
+            ).await;
         }
 
         // Create channel for streaming

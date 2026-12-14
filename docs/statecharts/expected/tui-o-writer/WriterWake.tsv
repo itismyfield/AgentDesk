@@ -18,6 +18,13 @@ tui-o-writer/WriterWakeI8055NoReadyWake.cfg	WriterWake	-	BootHeldEventuallyExecu
 tui-o-writer/WriterWakeI8055RouteCurrent.cfg	WriterWake	BootRouteNoBlockedSelfWake	-
 tui-o-writer/WriterWakeI8055RouteDesign.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeMain.cfg	WriterWake	NoQuietReboot	WaitingInputGetsFirstReply
+tui-o-writer/WriterWakeNoticeFixed.cfg	WriterWake	-	-
+tui-o-writer/WriterWakeNoticeHistoryUnavailable.cfg	WriterWake	-	-
+tui-o-writer/WriterWakeNoticeHomeMove.cfg	WriterWake	-	-
+tui-o-writer/WriterWakeNoticeRepost.cfg	WriterWake	RestartNoticeOnce	-
+tui-o-writer/WriterWakeNoticeSplitKey.cfg	WriterWake	RestartNoticeOnce	-
+tui-o-writer/WriterWakeNoticeStaleHome.cfg	WriterWake	RestartNoticeVerified	-
+tui-o-writer/WriterWakeNoticeWithoutProof.cfg	WriterWake	RestartNoticeVerified	-
 tui-o-writer/WriterWakePark.cfg	WriterWake	-	-
 tui-o-writer/WriterWakeSupersededMain.cfg	WriterWake	-	NewSourceGetsFirstReply
 tui-o-writer/WriterWakeSupersededPark.cfg	WriterWake	-	-

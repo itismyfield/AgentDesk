@@ -32,6 +32,8 @@ fn pending(id: u64, nonce: &str) -> Pending {
         body: "body".into(),
         captured_ms: now_epoch_ms(),
         manifest: None,
+        through: None,
+        view_owed: None,
     }
 }
 
@@ -974,4 +976,248 @@ async fn persisted_v9_boundary_manifest_survives_spool_gc() {
         assert_eq!(fixture.port.messages.lock().unwrap().len(), 2);
     }
     assert_eq!(outcomes, [(9, true, true, false), (10, false, false, true)]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_o_completion_finishes_only_the_captured_original_reaction() {
+    use axum::{
+        Router,
+        http::{Method, StatusCode, Uri},
+        response::IntoResponse,
+    };
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
+
+    let root = tempfile::tempdir().unwrap();
+    let root_guard = crate::config::set_agentdesk_root_for_test(root.path());
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for (channel, queued, current_wins) in [
+        (848705, false, false),
+        (848706, true, false),
+        (848707, false, true),
+    ] {
+        let f = Fixture::new(channel, ProviderKind::Claude, &["body"]).await;
+        let proof_context = f.http().await;
+        let status = Arc::new(Mutex::new((false, false)));
+        let fail = Arc::new(AtomicBool::new(false));
+        let interrupt = Arc::new(AtomicBool::new(false));
+        let changed = Arc::new(Notify::new());
+        let ack = Arc::new(Notify::new());
+        let operations = Arc::new(Mutex::new(Vec::new()));
+        let port = (
+            status.clone(),
+            fail.clone(),
+            interrupt.clone(),
+            changed.clone(),
+            ack.clone(),
+            operations.clone(),
+        );
+        let source_channel = if queued { channel + 100 } else { channel };
+        let source = f.row.user_msg_id;
+        let app = Router::new().fallback(move |method: Method, uri: Uri| {
+            let (status, fail, interrupt, changed, ack, operations) = port.clone();
+            async move {
+                let endpoint = format!("/channels/{source_channel}/messages/{source}/reactions/");
+                let route = uri.path();
+                if !(route.contains(&endpoint) && route.ends_with("/@me")) {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
+                let hourglass = route.contains("%E2%8F%B3");
+                let complete = route.contains("%E2%9C%85");
+                let queued = route.contains("%F0%9F%93%AC");
+                if !(hourglass || complete || queued)
+                    || (method != Method::PUT && method != Method::DELETE)
+                {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
+                operations.lock().unwrap().push((method.clone(), hourglass));
+                if fail.swap(false, Ordering::SeqCst) {
+                    return StatusCode::CONFLICT.into_response();
+                }
+                {
+                    let mut view = status.lock().unwrap();
+                    let on = method == Method::PUT;
+                    if hourglass {
+                        view.0 = on;
+                    } else if complete {
+                        view.1 = on;
+                    }
+                }
+                if complete && method == Method::PUT && interrupt.swap(false, Ordering::SeqCst) {
+                    changed.notify_one();
+                    ack.notified().await;
+                }
+                StatusCode::NO_CONTENT.into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let react_http = Arc::new(
+            serenity::HttpBuilder::new("recorded-reaction-fixture")
+                .proxy(format!("http://{}", listener.local_addr().unwrap()))
+                .ratelimiter_disabled(true)
+                .build(),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let new_runtime = || {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
+            shared
+                .turn_view_reconciler
+                .use_test_reaction_http(react_http.clone());
+            shared
+        };
+        let runtime = new_runtime();
+        let o_channels = cutover::test_override::force_channels(&[(
+            channel,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        let mut row = f.row.clone();
+        row.born_generation = 10;
+        row.tui_terminal_source_file_identity = Some((f.source.dev, f.source.ino));
+        let target = serenity::ChannelId::new(source_channel);
+        let input = serenity::MessageId::new(source);
+        if queued {
+            row.input_origin_ids
+                .push(format!("discord:{source_channel}:{source}"));
+            assert!(
+                turn_view_reconciler::note_intake_queue_marker_added(
+                    &runtime,
+                    &react_http,
+                    target,
+                    input,
+                    9,
+                    '📬',
+                    "fixture",
+                )
+                .await
+            );
+        }
+        let start = turn_view_reconciler::note_intake_turn_started_current_with_attempt(
+            &runtime,
+            &react_http,
+            target,
+            input,
+            "fixture",
+        )
+        .await
+        .attempt()
+        .unwrap();
+        row.born_generation = runtime.restart.current_generation;
+        turn_view_reconciler::bind_intake_completion_view(
+            &runtime,
+            target,
+            input,
+            start,
+            row.turn_nonce.as_deref().unwrap(),
+        )
+        .await;
+        assert_eq!(*status.lock().unwrap(), (true, false));
+        let capture = capture_before_archive(
+            &ProviderKind::Claude,
+            &row,
+            Some((
+                &f.source.path,
+                (f.source.dev, f.source.ino),
+                (0, row.last_offset),
+                "native-session",
+            )),
+        );
+        assert_eq!(capture.await, Ok(true));
+        let pending_path = path(&ProviderKind::Claude, channel).unwrap();
+        assert!(read(&pending_path).unwrap()[0].view_owed.is_some());
+        drop(runtime);
+
+        let body = std::mem::take(&mut *f.port.messages.lock().unwrap());
+        let restarted = new_runtime();
+        project(&restarted, &ProviderKind::Claude, channel).await;
+        assert_eq!(*status.lock().unwrap(), (true, false));
+        *f.port.messages.lock().unwrap() = body;
+        if current_wins {
+            let successor = turn_view_reconciler::note_intake_turn_started_with_attempt(
+                &restarted,
+                &react_http,
+                target,
+                input,
+                row.born_generation,
+                "successor",
+            )
+            .await
+            .attempt()
+            .unwrap();
+            turn_view_reconciler::bind_intake_completion_view(
+                &restarted,
+                target,
+                input,
+                successor,
+                "new-exact-execution",
+            )
+            .await;
+            assert_eq!(
+                capture_before_archive(
+                    &ProviderKind::Claude,
+                    &row,
+                    Some((
+                        &f.source.path,
+                        (f.source.dev, f.source.ino),
+                        (0, row.last_offset),
+                        "native-session"
+                    )),
+                )
+                .await,
+                Ok(false)
+            );
+            let before = operations.lock().unwrap().len();
+            project(&restarted, &ProviderKind::Claude, channel).await;
+            assert_eq!(operations.lock().unwrap().len(), before);
+            assert_eq!(*status.lock().unwrap(), (true, false));
+            assert!(read(&pending_path).unwrap().is_empty());
+            server.abort();
+            continue;
+        }
+
+        fail.store(true, Ordering::SeqCst);
+        project(&restarted, &ProviderKind::Claude, channel).await;
+        assert_eq!(*status.lock().unwrap(), (true, false));
+        assert!(read(&pending_path).unwrap()[0].view_owed.is_some());
+
+        interrupt.store(true, Ordering::SeqCst);
+        {
+            let projection = project(&restarted, &ProviderKind::Claude, channel);
+            tokio::pin!(projection);
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::select! {
+                    () = &mut projection => panic!("completed before the simulated crash boundary"),
+                    () = changed.notified() => {},
+                }
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(*status.lock().unwrap(), (false, true));
+        assert!(read(&pending_path).unwrap()[0].view_owed.is_some());
+        drop(restarted);
+        ack.notify_one();
+        let resumed = new_runtime();
+        project_owed_views(&resumed, &ProviderKind::Claude).await;
+        assert_eq!(*status.lock().unwrap(), (false, true));
+        assert!(read(&pending_path).unwrap().is_empty());
+        assert!(
+            read_ledger(&ProviderKind::Claude, channel)
+                .unwrap()
+                .settled_ids()
+                .contains(&source)
+        );
+        assert_eq!(f.sends.load(Ordering::SeqCst), 0);
+        let count = operations.lock().unwrap().len();
+        project(&resumed, &ProviderKind::Claude, channel).await;
+        assert_eq!(operations.lock().unwrap().len(), count);
+        server.abort();
+        drop((proof_context, o_channels));
+    }
+    pool.close().await;
+    db.drop().await;
+    drop(root_guard);
 }

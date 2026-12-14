@@ -196,6 +196,7 @@ type Held = &'static str;
 struct Seen {
     idle: bool,
     outcome: Outcome,
+    source: Option<SourceId>,
     nonce: String,
     /// The live execution an E retires.
     retire: Option<(HostedObservation, HostedExecution)>,
@@ -258,11 +259,35 @@ async fn settle_row(
     // A restart-cut O turn hands its notice to the writer durably and then ends as a silent one.
     if let Settle::Restart(intent) = &settle {
         diagnostics::phase(provider, channel.get(), "restart_notice");
-        let root = crate::config::runtime_root().ok_or("runtime_root_unavailable")?;
-        if let Err(error) = crate::services::tui_o::store::restart_notice::record(&root, intent) {
+        if let Err(error) =
+            inflight::removal::custody_notice::record_restart_cut(pool, provider, &row, intent)
+                .await
+        {
             tracing::warn!(channel_id = row.channel_id, %error, "restart notice not recorded");
             return Err("restart_notice_unrecorded");
         }
+    }
+    use super::super::outbound::completed_turn_ledger::o_pending;
+    let project_view = if o_owned
+        && let Outcome::Terminal(terminal) = &seen.outcome
+        && terminal.kind == NativeTerminalKind::Completed
+    {
+        let closed = seen.source.as_ref().map(|source| {
+            (
+                source.path.as_path(),
+                (source.dev, source.ino),
+                (terminal.start, terminal.end),
+                source.session_id.as_str(),
+            )
+        });
+        o_pending::capture_before_archive(provider, &row, closed)
+            .await
+            .map_err(|_| "completion_view_unrecorded")?
+    } else {
+        false
+    };
+    if o_owned && !project_view {
+        o_pending::capture(provider, &row).await;
     }
     let silent = matches!(settle, Settle::Silent | Settle::Restart(_));
     let mut cleanup_card = silent;
@@ -291,9 +316,6 @@ async fn settle_row(
     let report = (shared.runtime_ports.load_restart_report)(provider, &row).report;
     #[cfg(any(test, feature = "test-support"))]
     row_end_hook_tests::hook("before_clear").await;
-    if o_owned {
-        super::super::outbound::completed_turn_ledger::o_pending::capture(provider, &row).await;
-    }
     diagnostics::phase(provider, channel.get(), "clear");
     let (snapshot, owner) = (row.clone(), provider.clone());
     let clear = move || snapshot.clear_restarted_pathless_row(&owner, current, silent);
@@ -305,6 +327,9 @@ async fn settle_row(
     (shared.runtime_ports.clear_loaded_restart_report)(report.as_ref());
     diagnostics::settled(provider, &row);
     drop(transition);
+    if project_view {
+        o_pending::schedule_projection(shared, provider, channel.get());
+    }
     let notice = super::super::queue_io::input_owner::closed::closed;
     notice(shared, provider, channel, "herdr_row_end");
     if cleanup_card {
@@ -354,6 +379,11 @@ pub(super) async fn relay_neutral_notice(
 ) -> RecoveryRelayOutcome {
     use crate::services::discord::outbound::confirmation::send_terminal_notice_http_once;
 
+    match o_owns_output(row) {
+        Some(true) => return RecoveryRelayOutcome::NoticeOnly,
+        None => return RecoveryRelayOutcome::TransientFailure,
+        Some(false) => {}
+    }
     let Some(channel) = inflight::opt_channel_id(row.channel_id) else {
         return RecoveryRelayOutcome::TransientFailure;
     };
@@ -467,10 +497,11 @@ async fn observe(
                 }
                 ExecutionEnd::Ended => Some((observation, record)),
                 ExecutionEnd::Unconfirmed => {
-                    let outcome = idle(provider, row, &record, target, &nonce).await?;
+                    let (outcome, source) = idle(provider, row, &record, target, &nonce).await?;
                     return Ok(Seen {
                         idle: true,
                         outcome,
+                        source: Some(source),
                         nonce,
                         retire: None,
                     });
@@ -481,13 +512,23 @@ async fn observe(
     let source = logged_source(row.channel_id, &logical, &nonce).ok();
     let source = source.filter(|logged| same_session(row, &logged.source));
     let (kind, submitted) = (provider.clone(), submitted_at(row));
-    let read = move || ended_read(&kind, source.as_ref(), submitted);
-    let outcome = tokio::task::spawn_blocking(read)
+    let read = move || {
+        let outcome = ended_read(&kind, source.as_ref(), submitted);
+        let source = source.and_then(|mut logged| {
+            let (dev, ino) = logged.opened.get()?;
+            logged.source.dev = dev;
+            logged.source.ino = ino;
+            Some(logged.source)
+        });
+        (outcome, source)
+    };
+    let (outcome, source) = tokio::task::spawn_blocking(read)
         .await
-        .unwrap_or(Outcome::Unknown);
+        .unwrap_or((Outcome::Unknown, None));
     Ok(Seen {
         idle: false,
         outcome,
+        source,
         nonce,
         retire,
     })
@@ -500,7 +541,7 @@ async fn idle(
     record: &HostedExecution,
     target: HerdrTarget,
     nonce: &str,
-) -> Result<Outcome, Held> {
+) -> Result<(Outcome, SourceId), Held> {
     let view = herdr_endpoints()
         .view(record)
         .ok_or("endpoint_unavailable")?;
@@ -510,7 +551,10 @@ async fn idle(
     }
     let expected = record.expected.clone().ok_or("execution_unpinned")?;
     let (kind, submitted) = (provider.clone(), submitted_at(row));
-    let read = move || idle_read(&kind, &view, &target, &expected, &source, submitted);
+    let read = move || {
+        let outcome = idle_read(&kind, &view, &target, &expected, &source, submitted)?;
+        Ok((outcome, source))
+    };
     tokio::task::spawn_blocking(read)
         .await
         .map_err(|_| "source_unreadable")?
@@ -554,11 +598,11 @@ fn ended_read(
                 return None;
             }
         }
-        Some(
-            ended_turn_read(&mut file, submitted, meta.len())
-                .ok()?
-                .into(),
-        )
+        let outcome = ended_turn_read(&mut file, submitted, meta.len())
+            .ok()?
+            .into();
+        logged.opened.set(Some((meta.dev(), meta.ino())));
+        Some(outcome)
     };
     read().unwrap_or(Outcome::Unknown)
 }
@@ -616,6 +660,7 @@ async fn hosted_record(
 struct LoggedSource {
     source: SourceId,
     committed_at: DateTime<Utc>,
+    opened: std::cell::Cell<Option<(u64, u64)>>,
 }
 
 /// The pane's latest logged source and the time the same execution committed its binding.
@@ -635,6 +680,7 @@ fn logged_source(channel: u64, logical: &str, nonce: &str) -> Result<LoggedSourc
             Ok(LoggedSource {
                 source,
                 committed_at: last.committed_at,
+                opened: std::cell::Cell::new(None),
             })
         }
         _ => Err("source_pending"),

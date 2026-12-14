@@ -196,8 +196,16 @@ pub async fn run_terminal_outcome_delivery(
     #[allow(unused_mut)]
     let mut bridge_should_emit_completion = true;
     let inflight_generation = inflight_state.born_generation;
+    #[cfg(unix)]
+    let keeps_o_completion_view = completion_proof::ran_to_end(&ctx, &inflight_state, false)
+        && super::super::outbound::completed_turn_ledger::o_pending::o_answers_input(
+            &inflight_state,
+        );
+    #[cfg(not(unix))]
+    let keeps_o_completion_view = false;
 
     if may_publish
+        && !keeps_o_completion_view
         && !(admitted.is_some() && inflight_state.requires_pinned_terminal_recovery())
         && !bridge_output_owner
             .map(|owner| owner.skips_bridge_spinner_cleanup())
@@ -975,7 +983,7 @@ pub async fn run_terminal_outcome_delivery(
                 gateway: &gateway,
                 provider: &provider,
                 channel_id,
-                user_msg_id,
+                user_msg_id: user_msg_id.filter(|_| !keeps_o_completion_view || provider_failure),
                 current_msg_id,
                 adk_session_key: &adk_session_key,
                 dispatch_id: &dispatch_id,
@@ -1024,7 +1032,8 @@ pub async fn run_terminal_outcome_delivery(
         )
     {
         let done = super::super::outbound::completed_turn_ledger::o_pending::mark_o_done;
-        done(&shared_owned, &inflight_state, user_msg_id).await;
+        preserve_inflight_for_cleanup_retry |=
+            !done(&shared_owned, &inflight_state, user_msg_id).await;
     }
     // A terminal answer without a busy requeue unties the card so no later turn edits it; any
     // spent retries stay with the input.

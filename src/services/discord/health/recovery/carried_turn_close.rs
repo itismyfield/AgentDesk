@@ -253,6 +253,10 @@ async fn try_close(
     #[cfg(test)]
     tests::pause("locked", channel.get()).await;
     unchanged_under_lock(shared, provider, channel, &end, &before).await?;
+    #[cfg(unix)]
+    use crate::services::discord::outbound::completed_turn_ledger::o_pending;
+    #[cfg(unix)]
+    let mut project_view = false;
     if let Carried::Row(row) = &carried {
         #[cfg(unix)]
         if command
@@ -264,6 +268,23 @@ async fn try_close(
         let orphan_input =
             row.managed_submission.is_some() && !row.readopted_from_inflight && !target_episode;
         let outcome = end.aborted && !orphan_input;
+        #[cfg(unix)]
+        if !unverified_input
+            && !end.aborted
+            && row.session_id.as_deref() == Some(end.session.as_str())
+        {
+            let closed = end.range.map(|(opener, end_offset)| {
+                (
+                    end.source.as_path(),
+                    end.file,
+                    (opener.0, end_offset),
+                    end.session.as_str(),
+                )
+            });
+            project_view = o_pending::capture_before_archive(provider, row, closed)
+                .await
+                .map_err(kept)?;
+        }
         commit_receipt(shared, provider, row, outcome, !unverified_input).await?;
         #[cfg(test)]
         tests::pause("receipt", channel.get()).await;
@@ -345,6 +366,10 @@ async fn try_close(
             .await;
     }
     drop(transition);
+    #[cfg(unix)]
+    if project_view {
+        o_pending::schedule_projection(shared, provider, channel.get());
+    }
     // With no episode no finalizer release kicks the queue, and a front the row refused has no
     // other wake: kick it once here.
     if !target_episode {

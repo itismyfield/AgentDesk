@@ -64,7 +64,7 @@ pub(super) async fn interrupt(
     text: &str,
     owner: Option<&ProviderKind>,
 ) -> RecoveryRelayOutcome {
-    let reserved = schedule(http, shared, row, channel, shadow, text).await;
+    let reserved = owner.is_some() || schedule(http, shared, row, channel, shadow, text).await;
     let captured = match owner {
         None => true,
         #[cfg(unix)]

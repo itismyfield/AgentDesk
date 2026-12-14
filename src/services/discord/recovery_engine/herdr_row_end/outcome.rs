@@ -58,14 +58,13 @@ pub(super) fn settle(
         (true, Outcome::Terminal(_)) => Settle::Silent,
         // The input reached the provider and the latest turn closed; O relays what followed.
         (true, Outcome::Mixed { after_prompt: true }) if idle => Settle::Silent,
-        (true, Outcome::NoTerminal) => match restart_intent(provider, row) {
-            Some(intent) => Settle::Restart(intent),
-            None => Settle::Notice(interrupted_recovery_message(row, &row.full_response)),
-        },
+        (true, Outcome::NoTerminal) if !idle => {
+            restart_intent(provider, row).map_or(Settle::Silent, Settle::Restart)
+        }
         (false, Outcome::NoTerminal) => {
             Settle::Notice(interrupted_recovery_message(row, &row.full_response))
         }
-        (true, _) => Settle::Neutral(NEUTRAL_NOTICE.to_string()),
+        (true, _) => Settle::Silent,
         (false, Outcome::Terminal(terminal)) if terminal.kind == Completed => {
             Settle::Notice(match turn_body(Some(terminal.clone())) {
                 Some(body) => {

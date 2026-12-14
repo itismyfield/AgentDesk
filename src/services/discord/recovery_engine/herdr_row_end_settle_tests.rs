@@ -368,19 +368,19 @@ fn a_row_without_its_input_time_ends_with_the_neutral_notice_pg() {
 }
 
 #[test]
-fn neutral_notice_does_not_post_after_unconfirmed_edit_pg() {
+fn o_unknown_recovery_does_not_edit_its_existing_card_pg() {
     let path = concat!(
         module_path!(),
-        "::neutral_notice_does_not_post_after_unconfirmed_edit_pg"
+        "::o_unknown_recovery_does_not_edit_its_existing_card_pg"
     );
     unconfirmed_neutral_notice(path, 1_479_671_399_000_129, false);
 }
 
 #[test]
-fn neutral_notice_unconfirmed_post_settles_on_next_pass_without_repost_pg() {
+fn o_unknown_recovery_does_not_post_a_replacement_notice_pg() {
     let path = concat!(
         module_path!(),
-        "::neutral_notice_unconfirmed_post_settles_on_next_pass_without_repost_pg"
+        "::o_unknown_recovery_does_not_post_a_replacement_notice_pg"
     );
     unconfirmed_neutral_notice(path, 1_479_671_399_000_130, true);
 }
@@ -420,24 +420,26 @@ fn unconfirmed_neutral_notice(path: &str, channel: u64, card_gone: bool) {
             let (taken, _reset) = run.sentinel().await;
             run.pass().await;
 
-            assert!(run.mock.unconfirmed_write.lock().unwrap().is_none());
-            assert_eq!(
-                run.mock.post_count(channel, NEUTRAL_NOTICE),
-                usize::from(card_gone)
-            );
-            assert_eq!(run.mock.delivered_texts(), [NEUTRAL_NOTICE]);
+            assert!(run.mock.unconfirmed_write.lock().unwrap().is_some());
+            assert_eq!(run.mock.post_count(channel, NEUTRAL_NOTICE), 0);
+            assert!(run.mock.delivered_texts().is_empty());
             assert!(delivery_record::read_record(&run.provider, channel).is_none());
             assert!(completed_turn_ledger::settled_user_msg_ids(&run.provider, channel).is_empty());
-            let kept = run.durable().expect("the unconfirmed turn stays pending");
-            assert_eq!(kept.turn_nonce, run.row.turn_nonce);
-            assert!(!kept.terminal_delivery_committed && kept.terminal_receipt.is_none());
-            assert!(taken.lock().unwrap().is_empty());
-            if card_gone {
-                run.pass().await;
-                assert_eq!(run.mock.post_count(channel, NEUTRAL_NOTICE), 1);
-                assert_ended(&run, NEUTRAL_NOTICE, &taken).await;
-                assert!(delivery_record::read_record(&run.provider, channel).is_none());
-            }
+            assert_silent(&run).await;
+            let root = crate::config::runtime_root().unwrap();
+            assert!(
+                crate::services::tui_o::store::restart_notice::pending(&root, channel).is_empty()
+            );
+            crate::test_support::wait::poll_within(
+                async || {
+                    (taken.lock().unwrap().as_slice() == [false])
+                        .then_some(())
+                        .ok_or_else(|| "no next input after O settlement".into())
+                },
+                WAIT_CAP,
+                "queue restarts after silent settlement",
+            )
+            .await;
             run.close().await;
         },
     );

@@ -1,11 +1,15 @@
 //! Boot custody notice: one message_outbox row per TUI-direct custody episode, deduped for good
 //! by what its marker records; what PostgreSQL does not take waits for the next boot.
 
+use super::InflightTurnState;
 use super::boot_custody::{revision_index, sha};
 use crate::domain::bot_role::UtilityBotRole;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::outbound::DISCORD_SAFE_LIMIT_CHARS;
 use crate::services::discord::{ProviderKind, runtime_store};
 use crate::services::message_outbox::delivery_bot_for_target_session;
+#[cfg(unix)]
+use crate::services::tui_o::store::restart_notice::Intent;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::fs;
@@ -70,6 +74,7 @@ pub struct Notice {
     output_identified: bool,
     delivery: Option<TurnDelivery>,
     replay: Option<output_replay::Slice>,
+    row: Option<InflightTurnState>,
 }
 
 /// Starts the notice pass off the boot path over the provider's custody.
@@ -199,7 +204,8 @@ async fn try_enqueue_custody_notices(
         };
         let (session, dir) = (notice.session.as_str(), notice.dir.display());
         match retention::terminal(pool, &notice).await {
-            Ok(true) => continue,
+            Ok(true) if notice.output_owner() != Some(true) => continue,
+            Ok(true) => {}
             Ok(false) => {}
             Err(error) => {
                 tracing::warn!(%session, %error, "custody delivery state unknown");
@@ -232,6 +238,112 @@ async fn try_enqueue_custody_notices(
         );
     }
     Some(pass)
+}
+
+fn output_owner(
+    provider: &ProviderKind,
+    channel: u64,
+    kind: Option<RuntimeHandoffKind>,
+) -> Option<bool> {
+    use crate::services::tui_o::cutover::{self, intake_route};
+    let expected = match provider {
+        ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
+        ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
+        _ => return Some(false),
+    };
+    if kind.is_some_and(|recorded| recorded != expected) {
+        return Some(false);
+    }
+    let selected = cutover::with_boot_channels(|boot| {
+        boot.is_some_and(|boot| {
+            boot.kind(channel) == Some(expected)
+                && (boot.channels().contains(&channel) || boot.child(channel).is_some())
+        })
+    });
+    let claimed =
+        intake_route::route(provider.as_str(), channel) != intake_route::IntakeRoute::Unselected;
+    Some(selected || claimed)
+}
+
+impl Notice {
+    fn output_owner(&self) -> Option<bool> {
+        if matches!(self.kind, Some(NoticeKind::InputNotSent { .. })) {
+            return Some(false);
+        }
+        let channel = self.target.strip_prefix("channel:")?.parse().ok()?;
+        let (provider, _) = self
+            .session
+            .strip_prefix("boot_custody/")?
+            .split_once('/')?;
+        output_owner(
+            &ProviderKind::from_str(provider)?,
+            channel,
+            self.row.as_ref().and_then(|row| row.runtime_kind),
+        )
+    }
+}
+
+#[cfg(unix)]
+fn intent_for(provider: &ProviderKind, row: &InflightTurnState) -> Option<Intent> {
+    use crate::services::tui_o::shadow::ShadowProvider;
+    let provider = match provider {
+        ProviderKind::Claude => ShadowProvider::Claude,
+        ProviderKind::Codex => ShadowProvider::Codex,
+        _ => return None,
+    };
+    Intent::exact(
+        row.channel_id,
+        provider,
+        row.turn_nonce.as_deref(),
+        row.born_generation,
+    )
+}
+
+#[cfg(unix)]
+fn original_home(row: &InflightTurnState) -> Option<Option<String>> {
+    use super::super::host_locator::PersistedHostLocator;
+    use crate::services::tui_o::{channel_policy::Site, cutover};
+    cutover::with_boot_channels(|boot| {
+        let boot = boot?;
+        let configured = boot.configured_id();
+        let current = match boot.execution(row.channel_id) {
+            Some(view) => view
+                .permit
+                .is_ok_and(|permit| Some(permit.executor.as_str()) == configured),
+            None => matches!(boot.site(), Site::Home),
+        };
+        if !current {
+            return None;
+        }
+        let Some(home) = configured else {
+            return Some(None);
+        };
+        let Some(PersistedHostLocator::Known(location)) = row.host_locator.as_ref() else {
+            return None;
+        };
+        (location.execution_node.as_deref() == Some(home)
+            && row
+                .hosted_execution_nonce
+                .as_ref()
+                .is_some_and(|value| !value.is_empty()))
+        .then(|| Some(home.to_owned()))
+    })
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) async fn record_restart_cut(
+    pool: &PgPool,
+    provider: &ProviderKind,
+    row: &InflightTurnState,
+    intent: &Intent,
+) -> Result<(), String> {
+    let root = runtime_store::runtime_root().ok_or("runtime root unavailable")?;
+    if intent_for(provider, row).as_ref() != Some(intent) {
+        return Err("restart cut did not name its exact episode".into());
+    }
+    delivery::record_o_notice(pool, &root, provider, row, intent, false)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 async fn needs_notice(pool: &PgPool, notice: &Notice) -> bool {
@@ -418,6 +530,7 @@ fn episode_notice(
         input_executed: evidence.input_executed,
         output_identified: evidence.output_identified,
         replay: evidence.replay,
+        row: evidence.row,
         delivery: if evidence.output {
             evidence.delivery
         } else {
@@ -458,6 +571,7 @@ struct Evidence {
     input_executed: bool,
     delivery: Option<TurnDelivery>,
     replay: Option<output_replay::Slice>,
+    row: Option<InflightTurnState>,
 }
 
 impl Evidence {
@@ -479,6 +593,7 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
         input_executed: false,
         delivery: None,
         replay: None,
+        row: None,
     };
     let Ok(revisions) = fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>) else {
         evidence.unknown();
@@ -559,6 +674,9 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
         }
         if has_identity_copy {
             evidence.delivery = delivery;
+            evidence.row = replay_row
+                .as_ref()
+                .and_then(|row| serde_json::from_value(row.clone()).ok());
             evidence.replay = replay_row.as_ref().and_then(|row| {
                 replay
                     .or_else(|| output_replay::Slice::from_row(row, episode, provider))
