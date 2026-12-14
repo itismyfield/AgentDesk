@@ -682,6 +682,9 @@ mod herdr_env_tests {
         use std::os::unix::fs::PermissionsExt;
         use std::path::Path;
         const CODE_MODE: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
+        const MODEL: &str = "test-claude";
+        const PROMPT: &str = "same agent's context";
+        const EFFORT: &str = "low";
         let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let _lock = crate::services::tui_prompt_dedupe::TEST_LOCK
             .lock()
@@ -698,18 +701,39 @@ mod herdr_env_tests {
         let claude = executable(
             "claude",
             &format!(
-                "#!/bin/bash\n[ \"$1\" = --version ] && echo '2.1.0 (Claude Code)' && exit 0\n\
-                 if [[ $CHILD_TAG == *-resume-on && \" ${{*}} \" == *' --resume '* && ${{{CODE_MODE}:-}} != 1 ]]; then\n\
-                   echo \"This session was started in Code Mode (experimental), which is off, so it can't be resumed.\" >&2\n\
-                   exit 1\n\
-                 fi\n\
-                 env > {dump}/$CHILD_TAG.env\nprintf '%s\\n' \"$@\" > {dump}/$CHILD_TAG.args\n"
+                r#"#!/bin/bash
+[ "$1" = --version ] && echo '2.1.0 (Claude Code)' && exit 0
+mode=${{{CODE_MODE}:-}}
+if grep -qsF '"{CODE_MODE}":"0"' "$CLAUDE_CONFIG_DIR/managed-settings.json"; then
+  mode=0
+elif [ -z "$mode" ] && grep -qsF '"{CODE_MODE}":"1"' "$CLAUDE_CONFIG_DIR/settings.json"; then
+  mode=1
+fi
+if [[ $CHILD_TAG == *-resume-on && " ${{*}} " == *' --resume '* && $mode != 1 ]]; then
+  echo "This session was started in Code Mode (experimental), which is off, so it can't be resumed." >&2
+  exit 1
+fi
+env > "{dump}/$CHILD_TAG.env"
+printf '%s\n' "$@" > "{dump}/$CHILD_TAG.args"
+{{
+  if [ "$mode" = 1 ]; then
+    printf '{{"type":"repl-mode","sessionId":"%s","replMode":true}}\n' "$3"
+  fi
+  printf '{{"type":"assistant","sessionId":"%s","entrypoint":"cli"}}\n' "$3"
+}} > "{dump}/$CHILD_TAG.jsonl"
+"#
             ),
         );
         let path = format!("{dump}:{}", std::env::var("PATH").unwrap());
         let _path = Guard::set_value_after_shared_test_env_lock("PATH", path.as_ref());
         let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
         let home = root.path().join("claude-home");
+        std::fs::create_dir(&home).unwrap();
+        let write_mode = |name: &str, mode: &str| {
+            let settings = serde_json::json!({"env": {(CODE_MODE): mode}});
+            std::fs::write(home.join(name), settings.to_string()).unwrap();
+        };
+        write_mode("settings.json", "1");
         // The auth overlay sets a Herdr variable too: removal must follow every export.
         let auth = format!(
             "export CLAUDE_CONFIG_DIR={}\nexport HERDR_SOCKET_PATH=/overlay/herdr.sock\n",
@@ -767,7 +791,7 @@ mod herdr_env_tests {
         .unwrap();
         assert_eq!(herdr.cwd, root.path());
         let (env, args) = run("herdr", &herdr.command, false);
-        assert!(!env.contains_key(CODE_MODE));
+        assert_eq!(env.get(CODE_MODE).map(String::as_str), Some("0"));
         let herdr_env: Vec<_> = env
             .iter()
             .filter(|(key, _)| key.starts_with("HERDR_"))
@@ -809,8 +833,12 @@ mod herdr_env_tests {
                 &dump.to_string(),
                 root.path(),
                 native,
-                None,
-                Default::default(),
+                Some(PROMPT),
+                crate::services::claude_tui::session::ClaudeTuiLaunchSettings {
+                    model: Some(MODEL),
+                    effort: Some(EFFORT),
+                    ..Default::default()
+                },
                 "http://127.0.0.1:1".into(),
                 native.1.is_some(),
                 &auth,
@@ -827,7 +855,7 @@ mod herdr_env_tests {
             run(tag, &format!("bash {script}"), inherited_mode)
         };
         let (env, _) = run_tmux("tmux", (id, None), None, false);
-        assert!(!env.contains_key(CODE_MODE));
+        assert_eq!(env.get(CODE_MODE).map(String::as_str), Some("0"));
         let kept: Vec<_> = PANE_ENV.iter().filter_map(|key| env.get(*key)).collect();
         assert_eq!(
             kept,
@@ -848,16 +876,22 @@ mod herdr_env_tests {
             Some(&home.display().to_string())
         );
 
-        std::fs::write(
-            root.path().join("config.yaml"),
-            r#"
-server: {}
+        let configure = |agentdesk: bool, other: bool| {
+            let config = root.path().join("config.yaml");
+            std::fs::write(&config, format!(r#"
+server: {{}}
 agents:
-  - {id: launch-on, name: On, claude: {code_mode: true}, channels: {claude: '75231'}}
-  - {id: launch-off, name: Off, channels: {claude: '75232'}}
-"#,
-        )
-        .unwrap();
+  - {{id: agentdesk, name: AgentDesk, claude: {{code_mode: {agentdesk}}}, channels: {{claude: '75231'}}}}
+  - {{id: launch-omitted, name: Omitted, channels: {{claude: '75232'}}}}
+  - {{id: launch-off, name: Other, claude: {{code_mode: {other}}}, channels: {{claude: '75233'}}}}
+"#)).unwrap();
+            assert!(matches!(
+                crate::config_live_reload::reload_from_path(&config),
+                crate::config_live_reload::ReloadOutcome::Applied { restart_required }
+                    if restart_required.is_empty()
+            ));
+        };
+        configure(true, false);
         let code_mode = r#"{"type":"repl-mode","sessionId":"SESSION","replMode":true}
 "#;
         let plain_mode = r#"{"type":"repl-mode","sessionId":"SESSION","replMode":false}
@@ -874,13 +908,11 @@ invalid
 "#,
             plain_mode.trim_end(),
         );
-        let mut mode_mismatches = Vec::new();
         for (case, agent_id, channel, record, long, inherited, enabled) in [
-            // A thread can carry the parent agent role without its own YAML channel binding.
             (
                 "thread-fresh-on",
-                Some("launch-on"),
-                75233,
+                Some("agentdesk"),
+                75232,
                 None,
                 false,
                 false,
@@ -895,10 +927,12 @@ invalid
                 true,
                 false,
             ),
+            ("fresh-omitted", None, 75232, None, false, true, false),
+            ("fresh-reloaded-off", None, 75231, None, false, true, false),
             (
                 "resume-on",
                 None,
-                75232,
+                75231,
                 Some(code_mode),
                 false,
                 false,
@@ -907,7 +941,7 @@ invalid
             (
                 "resume-on-interrupted",
                 None,
-                75232,
+                75231,
                 Some(interrupted.as_str()),
                 false,
                 false,
@@ -916,7 +950,7 @@ invalid
             (
                 "resume-off",
                 None,
-                75231,
+                75233,
                 Some(plain_mode),
                 false,
                 true,
@@ -925,7 +959,7 @@ invalid
             (
                 "resume-long-on",
                 None,
-                75232,
+                75231,
                 Some(code_mode),
                 true,
                 false,
@@ -934,7 +968,7 @@ invalid
             (
                 "resume-long-off",
                 None,
-                75231,
+                75233,
                 Some(plain_mode),
                 true,
                 false,
@@ -943,7 +977,7 @@ invalid
             (
                 "resume-ordinary",
                 None,
-                75231,
+                75233,
                 Some(ordinary),
                 true,
                 true,
@@ -952,13 +986,20 @@ invalid
             (
                 "resume-unknown",
                 None,
-                75231,
+                75233,
                 Some(unknown),
                 false,
                 false,
                 true,
             ),
+            ("fresh-managed-off", None, 75233, None, false, false, true),
         ] {
+            if case == "fresh-reloaded-off" {
+                configure(false, true);
+            }
+            if case == "fresh-managed-off" {
+                write_mode("managed-settings.json", "0");
+            }
             let id = uuid::Uuid::new_v4().to_string();
             let transcript = root.path().join(format!("{id}.jsonl"));
             if let Some(record) = record {
@@ -998,8 +1039,8 @@ invalid
                     &prepared,
                     root.path(),
                     native,
-                    None,
-                    (None, None),
+                    Some(PROMPT),
+                    (Some(MODEL), Some(EFFORT)),
                     "http://127.0.0.1:1".into(),
                     &auth,
                 )
@@ -1014,20 +1055,46 @@ invalid
                         run_tmux(&format!("tmux-{case}"), native, channel, inherited),
                     ),
                 ] {
-                    let actual = env.get(CODE_MODE).map(String::as_str);
-                    if actual != enabled.then_some("1") {
-                        mode_mismatches.push(format!(
-                            "{host}-{case}: expected enabled={enabled}, got {actual:?}"
-                        ));
-                    }
-                    assert!(
-                        args.windows(2).any(|pair| pair == [selector, id.as_str()]),
-                        "{case}: {args:?}"
+                    assert_eq!(
+                        env.get(CODE_MODE).map(String::as_str),
+                        Some(if enabled { "1" } else { "0" }),
+                        "{host}-{case}"
+                    );
+                    let argv: Vec<_> = args.iter().map(String::as_str).collect();
+                    let settings = argv.get(4).copied().expect("hook settings argument");
+                    assert!(Path::new(settings).is_file());
+                    assert_eq!(
+                        argv,
+                        [
+                            "--dangerously-skip-permissions",
+                            selector,
+                            id.as_str(),
+                            "--settings",
+                            settings,
+                            "--model",
+                            MODEL,
+                            "--append-system-prompt",
+                            PROMPT,
+                            "--effort",
+                            EFFORT,
+                        ],
+                        "{host}-{case}"
+                    );
+                    assert_eq!(
+                        env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+                        home.to_str()
+                    );
+                    let output = root.path().join(format!("{host}-{case}.jsonl"));
+                    assert_eq!(
+                        crate::services::claude_tui::transcript_tail::recorded_code_mode(
+                            &output, &id
+                        ),
+                        Some(enabled && case != "fresh-managed-off"),
+                        "{host}-{case}"
                     );
                 }
             });
         }
-        assert!(mode_mismatches.is_empty(), "{}", mode_mismatches.join("\n"));
     }
 }
 

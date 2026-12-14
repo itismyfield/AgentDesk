@@ -544,7 +544,7 @@ fn write_launch_script(
     if code_mode {
         env_exports.push_str("export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\n");
     } else {
-        env_exports.push_str("unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n");
+        env_exports.push_str("export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0\n");
     }
     effort.append_shell_env(&mut env_exports);
     if owner_first_submit && resumed {
