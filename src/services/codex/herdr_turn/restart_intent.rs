@@ -78,6 +78,32 @@ pub(super) fn resume_of(
     Ok(Some((session, start)))
 }
 
+pub fn operator_codex_root(
+    overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
+) -> Option<std::path::PathBuf> {
+    super::codex_herdr_home(overlay).map(|home| home.join("sessions"))
+}
+
+pub(super) fn operator_resume(
+    turn: &CodexHerdrTurn<'_>,
+    profile: &str,
+    root: &std::path::Path,
+    target: &crate::db::dispatched_sessions::hosted_execution::resume_plan::OperatorTarget,
+) -> Result<ResumeStart, String> {
+    if target.owner != turn.owner
+        || target.profile != profile
+        || target.provider_root != root
+        || std::path::Path::new(turn.working_dir)
+            .canonicalize()
+            .ok()
+            .as_deref()
+            != Some(std::path::Path::new(&target.cwd))
+    {
+        return Err("Codex operator resume target does not match the launch".into());
+    }
+    crate::services::herdr_launch::operator_codex_start(target)
+}
+
 /// The live O cursor of the exact execution, while older sources can still be draining.
 pub fn live_source(
     channel: u64,
