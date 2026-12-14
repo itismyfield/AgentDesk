@@ -500,7 +500,7 @@
   `src/services/claude_compact_trigger.rs`. The once-per-fill-cycle "armed" latch
   is a **worker-local** process-global `LazyLock<Mutex<HashMap<channel_id, bool>>>`
   and the injection drives the node-local tmux pane via
-  `claude_tui::input::send_followup_prompt`. A channel's live tmux session is
+  `claude_tui::input::compact::Target::send`. A channel's live tmux session is
   pinned to a single worker (see `tmux_provider_sessions`), so the per-channel
   latch never needs cross-node coordination; a worker restart simply re-arms the
   channel (re-injecting at most one redundant `/compact` is harmless and idle-gated).

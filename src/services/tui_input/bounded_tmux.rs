@@ -62,6 +62,7 @@ pub fn spawn_bounded(handle: &Handle, command: &mut Command) -> Result<Pending, 
     spawn_with_budget(handle, command, Duration::from_secs(5))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn run_with_budget(
     command: &mut Command,
     budget: Duration,
