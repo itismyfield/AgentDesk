@@ -212,7 +212,6 @@ pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
 
 pub enum IdleCleanupRow<'a> {
     Legacy(&'a str),
-    #[cfg(unix)]
     Retired(&'a crate::services::turn_orchestrator::RetiredExclusion),
 }
 
@@ -237,7 +236,6 @@ pub async fn mark_session_disconnected_for_idle_cleanup<'a>(
     };
     let session_key = match target.into() {
         IdleCleanupRow::Legacy(key) => key,
-        #[cfg(unix)]
         IdleCleanupRow::Retired(held) => {
             return held
                 .disconnect_session_keeping_provider(pool)

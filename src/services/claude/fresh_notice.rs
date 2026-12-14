@@ -14,6 +14,7 @@ pub(super) enum Lost<'a> {
     Missing(&'a Path),
     Unresumable,
     OtherAccount,
+    Replaced,
 }
 
 struct Notice {
@@ -40,6 +41,12 @@ fn prepare(channel: Option<u64>, requested: &str, lost: Lost<'_>) -> Option<Noti
             "other_account",
             None,
             "은 이 계정에서 이어받을 수 없어",
+            "시작했습니다",
+        ),
+        Lost::Replaced => (
+            "transcript_replaced",
+            None,
+            "의 기록 파일이 바뀌어",
             "시작했습니다",
         ),
     };
