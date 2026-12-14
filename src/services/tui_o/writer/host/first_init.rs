@@ -348,7 +348,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     let events = history()?;
     let judged = events.last().map_or(0, |event| event.seq);
     let pinned = match logged(&events) {
-        Ok(_) => Some(deferred::pin(renumbered::first_named(events), channel).await?),
+        Ok(_) => Some(deferred::pin(renumbered::first_named(events), channel, false).await?),
         Err(refused) if refused.hold == adoption::Hold::Binding => return Err(refused.to_string()),
         Err(_) => None,
     };

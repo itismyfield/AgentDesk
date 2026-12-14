@@ -4,9 +4,11 @@ use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::{InitOrigin, OStore};
+use crate::services::tui_o::writer::adoption::Snapshot;
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingRecord, BindingTarget,
 };
+use crate::services::tui_o::writer::deferred;
 use crate::services::tui_o::writer::host::HostIo;
 use crate::services::tui_o::writer::rotation::bound_source;
 
@@ -302,17 +304,22 @@ pub(super) struct Channel<'a, I: HostIo> {
     pub(super) gate: &'a OwnershipGate,
 }
 
+pub(super) enum Predecessor {
+    Closed(Snapshot),
+    First(first_successor::Proof),
+}
+
+pub(super) fn predecessor_log(events: &[BindingEvent], seq: u64) -> &[BindingEvent] {
+    &events[..events.partition_point(|event| event.seq <= seq)]
+}
+
 /// Commits the transcript bound after `floor` while its bytes hold no output, from its first byte.
 pub(super) async fn look<I: HostIo>(
     at: &Channel<'_, I>,
     events: &[BindingEvent],
     floor: Floor,
 ) -> Look {
-    let protected_parent = at
-        .candidate
-        .child_surface()
-        .filter(|_| thread::is_protected(events))
-        .map(|surface| surface.parent());
+    let protected_parent = at.candidate.child_surface().map(|surface| surface.parent());
     let bound = if let Some(parent) = protected_parent {
         thread::plan(events, parent).map(|(bound, _)| bound)
     } else {
@@ -321,7 +328,18 @@ pub(super) async fn look<I: HostIo>(
     let Some(bound) = bound else {
         return Look::Pass("no unique transcript bound since the floor".into());
     };
-    commit(at, floor, bound, protected_parent, None).await
+    let prior = predecessor_log(events, floor.seq);
+    let predecessor = if protected_parent.is_none()
+        && prior.iter().any(|event| bound_source(event).is_some())
+    {
+        match deferred::pin(prior.to_vec(), at.channel, true).await {
+            Ok(snapshot) => Some(Predecessor::Closed(snapshot)),
+            Err(detail) => return Look::Pass(format!("old source completion unproven: {detail}")),
+        }
+    } else {
+        None
+    };
+    commit(at, floor, bound, protected_parent, predecessor.as_ref()).await
 }
 
 pub(super) async fn look_first_successor<I: HostIo>(
@@ -335,7 +353,7 @@ pub(super) async fn look_first_successor<I: HostIo>(
         sends,
     };
     let bound = proof.bound();
-    Some(commit(at, floor, bound, None, Some(&proof)).await)
+    Some(commit(at, floor, bound, None, Some(&Predecessor::First(proof))).await)
 }
 
 async fn commit<I: HostIo>(
@@ -343,7 +361,7 @@ async fn commit<I: HostIo>(
     floor: Floor,
     bound: (SourceId, u64),
     protected_parent: Option<u64>,
-    first_successor: Option<&first_successor::Proof>,
+    predecessor: Option<&Predecessor>,
 ) -> Look {
     let takeover = Takeover {
         io: at.io,
@@ -360,7 +378,7 @@ async fn commit<I: HostIo>(
         },
         origin: InitOrigin::LateClaudeTakeover,
         protected_parent,
-        first_successor,
+        predecessor,
     };
     let prefix = match (takeover.judge)(&bound.0) {
         Verdict::Eligible(prefix) => prefix,

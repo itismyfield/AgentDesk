@@ -31,10 +31,20 @@ pub(super) struct Waiting<'a, I: HostIo> {
     pub(super) log: &'a I::Bindings,
 }
 
-pub(super) async fn pin(events: Vec<BindingEvent>, channel: u64) -> Result<Snapshot, Refused> {
-    tokio::task::spawn_blocking(move || adoption::pin(&events, channel))
-        .await
-        .map_err(|error| Refused::retry(format!("pin task: {error}")))?
+pub(super) async fn pin(
+    events: Vec<BindingEvent>,
+    channel: u64,
+    require_close: bool,
+) -> Result<Snapshot, Refused> {
+    tokio::task::spawn_blocking(move || {
+        if require_close {
+            adoption::pin_closed(&events, channel)
+        } else {
+            adoption::pin(&events, channel)
+        }
+    })
+    .await
+    .map_err(|error| Refused::retry(format!("pin task: {error}")))?
 }
 
 pub(super) async fn retry<I: HostIo>(waiting: Waiting<'_, I>) -> bool {
@@ -49,7 +59,7 @@ pub(super) async fn retry<I: HostIo>(waiting: Waiting<'_, I>) -> bool {
             .binding_events_since(channel, 0)
             .map(super::renumbered::first_named);
         let result = match events {
-            Ok(events) => attempt(&waiting, events).await,
+            Ok(events) => attempt(&waiting, events, false).await,
             Err(detail) => Err(Refused::retry(detail)),
         };
         match result {
@@ -91,6 +101,7 @@ pub(super) fn stop_after_refusal<I: HostIo>(
 pub(super) async fn attempt<I: HostIo>(
     waiting: &Waiting<'_, I>,
     events: Vec<BindingEvent>,
+    require_close: bool,
 ) -> Result<(), Refused> {
     let (io, channel, provider) = (waiting.io, waiting.channel, waiting.provider);
     let Some(expected) = waiting.gate.current().epoch() else {
@@ -103,7 +114,7 @@ pub(super) async fn attempt<I: HostIo>(
             "an active turn or pending input holds the channel",
         ));
     }
-    let snapshot = pin(events, channel).await?;
+    let snapshot = pin(events, channel, require_close).await?;
     #[cfg(any(test, feature = "test-support"))]
     activation::test_hook::run(channel, activation::test_hook::Step::BeforeFence)
         .map_err(Refused::retry)?;

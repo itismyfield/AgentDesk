@@ -157,8 +157,6 @@ pub async fn activate<I: HostIo>(
                 seq: boundary.takeover_after,
                 sends: boundary.sends,
             };
-            let reserved =
-                candidate.child_surface().is_some() && claude::thread::is_protected(&events);
             let mut looked = claude::look(&at, &events, floor).await;
             if let claude::Look::Pass(_) = &looked
                 && let Some(first) = claude::look_first_successor(&at, &events, sends).await
@@ -202,7 +200,7 @@ pub async fn activate<I: HostIo>(
                     }
                 }
             }
-            if reserved {
+            if candidate.child_surface().is_some() {
                 wake.wait().await;
                 continue;
             }
@@ -217,7 +215,7 @@ pub async fn activate<I: HostIo>(
                     store,
                     log,
                 };
-                match deferred::attempt(&waiting, events).await {
+                match deferred::attempt(&waiting, events, true).await {
                     Ok(()) => return true,
                     Err(refused) if deferred::stop_after_refusal(&waiting, &alarms, &refused) => {
                         return false;

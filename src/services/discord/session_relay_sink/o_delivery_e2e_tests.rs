@@ -58,7 +58,7 @@ enum Turn {
 fn transcript(turn: Turn) -> String {
     let assistant = serde_json::json!({"type":"assistant", "uuid":"row-answer", "apiBlockIndex":0,
         "message":{"id":"answer", "content":[{"type":"text", "text":BODY}]}});
-    let rows = match turn {
+    let mut rows = match turn {
         Turn::Codex | Turn::LateCodex => vec![
             serde_json::json!({"type":"response_item", "payload":{"type":"message", "role":"assistant", "id":"answer", "content":[{"type":"output_text", "text":BODY}]}}),
             serde_json::json!({"type":"event_msg", "payload":{"type":"task_complete", "last_agent_message":BODY}}),
@@ -69,6 +69,15 @@ fn transcript(turn: Turn) -> String {
             serde_json::json!({"type":"result", "result":BODY}),
         ],
     };
+    if matches!(turn, Turn::LateCodex) {
+        let id = "late-e2e-turn";
+        rows[1]["payload"]["turn_id"] = serde_json::json!(id);
+        rows.insert(
+            0,
+            serde_json::json!({"type":"session_meta", "payload":{"id":"e2e"}}),
+        );
+        rows.insert(1, serde_json::json!({"type":"event_msg", "payload":{"type":"task_started", "turn_id":id}}));
+    }
     rows.iter().map(|row| format!("{row}\n")).collect()
 }
 

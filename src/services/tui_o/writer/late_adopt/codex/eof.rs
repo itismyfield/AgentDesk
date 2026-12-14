@@ -1,5 +1,5 @@
 use super::{Baseline, Taken, Takeover};
-use crate::services::tui_o::writer::host::{FencedFacts, HostIo};
+use crate::services::tui_o::writer::host::{Custody, FencedFacts, HostIo};
 use crate::services::tui_o::writer::{activation, adoption};
 
 pub(super) async fn take<I: HostIo>(
@@ -62,7 +62,8 @@ pub(super) async fn take<I: HostIo>(
             pinned.unchanged()?;
             Ok(vec![pinned.init()])
         };
-        let local = || Ok(io.local_custody(channel, provider)?.active() || io.relaying(channel));
+        let local =
+            || Ok(io.local_custody(channel, provider)? != Custody::Free || io.relaying(channel));
         gate.admit(|epoch| {
             (epoch == expected).then(|| {
                 activation::activate_with(store, channel, Ok(facts), local, candidate, sources)

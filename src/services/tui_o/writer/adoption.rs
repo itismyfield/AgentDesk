@@ -316,6 +316,18 @@ pub struct Snapshot {
 }
 
 pub fn pin(events: &[BindingEvent], channel: u64) -> Result<Snapshot, Refused> {
+    pin_frontier(events, channel, false)
+}
+
+pub(super) fn pin_closed(events: &[BindingEvent], channel: u64) -> Result<Snapshot, Refused> {
+    pin_frontier(events, channel, true)
+}
+
+fn pin_frontier(
+    events: &[BindingEvent],
+    channel: u64,
+    require_close: bool,
+) -> Result<Snapshot, Refused> {
     #[cfg(any(test, feature = "test-support"))]
     super::activation::test_hook::run(channel, super::activation::test_hook::Step::Snapshot)
         .map_err(Refused::retry)?;
@@ -343,6 +355,12 @@ pub fn pin(events: &[BindingEvent], channel: u64) -> Result<Snapshot, Refused> {
             format!("a turn after {} is still open", turns.closed_at),
         ));
     }
+    if require_close && turns.closed_at == 0 {
+        return Err(Refused::new(
+            Hold::OpenTurn,
+            "the current transcript has no closed turn",
+        ));
+    }
     let mut pinned = vec![head];
     // Only the newest past sources within budget that still exist are pinned; a later bind of any
     // other has no cursor, so O's rotation holds it as a pending boundary instead of posting it.
@@ -360,7 +378,14 @@ pub fn pin(events: &[BindingEvent], channel: u64) -> Result<Snapshot, Refused> {
         if total > PAST_BUDGET_BYTES {
             break;
         }
-        match read(source, len, None) {
+        let mut turns = Turns::default();
+        match read(source, len, require_close.then_some(&mut turns)) {
+            Ok(_) if turns.open => {
+                return Err(Refused::new(
+                    Hold::OpenTurn,
+                    "an earlier transcript still has an open turn",
+                ));
+            }
             Ok(read) => pinned.push(read),
             Err(Unread::Short(detail) | Unread::Other(detail)) => {
                 return Err(Refused::retry(detail));
@@ -423,6 +448,11 @@ impl Snapshot {
             .binding_events_since(channel, 0)
             .map(super::renumbered::first_named)
             .map_err(|error| Refused::retry(format!("binding log: {error}")))?;
+        self.verify(&events)?;
+        Ok(self.pinned.iter().map(Pinned::init).collect())
+    }
+
+    pub(super) fn verify(&self, events: &[BindingEvent]) -> Result<(), Refused> {
         let (current, past) = self
             .pinned
             .split_first()
@@ -447,7 +477,7 @@ impl Snapshot {
             super::activation::still_empty(source)
                 .map_err(|detail| Refused::new(Hold::Final, detail))?;
         }
-        Ok(self.pinned.iter().map(Pinned::init).collect())
+        Ok(())
     }
 }
 
