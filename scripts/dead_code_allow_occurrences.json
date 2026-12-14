@@ -18,7 +18,7 @@
   "src/services/agent_protocol.rs": 4,
   "src/services/claude/tui_session_launch.rs": 1,
   "src/services/claude_tui/composer_lock.rs": 2,
-  "src/services/claude_tui/host_input.rs": 6,
+  "src/services/claude_tui/host_input.rs": 4,
   "src/services/claude_tui/hosting/host_draft.rs": 1,
   "src/services/cluster/intake_router_hook/owner_record.rs": 1,
   "src/services/cluster/node_registry.rs": 1,

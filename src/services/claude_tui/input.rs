@@ -440,7 +440,10 @@ pub(super) fn prompt_marker_confirms_prompt_ready(
 ) -> bool {
     snapshot.prompt_marker_detected
         && !snapshot.prompt_draft_detected
-        && snapshot_allows_prompt_readiness(snapshot)
+        && (!snapshot.capture_available
+            || !crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(
+                &snapshot.pane_tail,
+            ))
 }
 
 /// A live, captured pane whose marker passes the follow-up send's draft and busy vetoes.
@@ -448,17 +451,6 @@ pub fn final_prompt_ready(snapshot: &PromptReadinessSnapshot) -> bool {
     snapshot.tmux_pane_alive
         && snapshot.capture_available
         && prompt_marker_confirms_prompt_ready(PromptReadinessKind::Followup, snapshot)
-}
-
-/// Draft and live busy evidence veto this shared renderer used by adjacent UI paths. An
-/// MCP auth banner is no veto; the submit's own receipt window settles a dropped prompt unconfirmed.
-fn snapshot_allows_prompt_readiness(snapshot: &PromptReadinessSnapshot) -> bool {
-    !snapshot.prompt_draft_detected
-        && !crate::services::claude_tui::prompt_readiness::pane_has_foreground_busy_evidence(
-            &snapshot.pane_tail,
-            snapshot.capture_available,
-            None,
-        )
 }
 
 /// Whether a readiness timeout considers clearing a stranded follow-up composer draft

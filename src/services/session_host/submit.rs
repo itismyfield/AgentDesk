@@ -1,8 +1,6 @@
 //! Typed input effects retain the original transport evidence for existing callers.
 use std::path::Path;
 use std::process::Output;
-#[cfg(any(test, feature = "test-support"))]
-use std::time::Duration;
 
 use super::{HerdrTarget, HostError, HostKey, HostKind, HostMutation, HostRefusal};
 use crate::services::tui_input::bounded_tmux::BoundedTmuxError;
@@ -19,16 +17,7 @@ pub enum InputSource {
 pub(super) enum TmuxInputMode<'a> {
     Platform,
     Submission,
-    #[cfg(any(test, feature = "test-support"))]
-    Actor {
-        program: &'a Path,
-        session: &'a str,
-        budget: Duration,
-    },
-    Busy {
-        program: &'a Path,
-        target: &'a str,
-    },
+    Busy { program: &'a Path, target: &'a str },
 }
 
 pub(super) enum Target<'a> {
@@ -239,11 +228,6 @@ impl SubmitOutcome {
                 "host submit evidence is not Herdr".into(),
             )),
         }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn into_key_for_test(self) -> KeyOutcome {
-        self.into_key()
     }
 
     pub(crate) fn into_key(self) -> KeyOutcome {
