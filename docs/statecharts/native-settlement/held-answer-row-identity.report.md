@@ -1,6 +1,6 @@
 # Held answer pin and native custody row identity (#8081, #8118)
 
-Baseline code SHA `d94e44667e8b1af8bbbbd2f4e00a0c4b5e60a3d1`.
+Baseline code SHA `d94e44667ebce8306f8f7781b1dbb2a34009bb36`.
 
 The candidate thread's second turn held its answer while the native receipt waited on a busy registry (`native control cache busy`). The session relay sink then pinned the held answer into the inflight row. The pin rewrote `output_path` to the canonical transcript path. Every native close compares that string with the ticket's bound source, so the episode's own row read as another execution and the lease stayed held.
 
