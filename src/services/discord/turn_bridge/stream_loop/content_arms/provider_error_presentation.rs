@@ -1,12 +1,9 @@
 use super::truncate_str;
-use crate::services::agent_recovery::detector::has_account_quota_marker;
 use crate::services::discord::formatting::owner_error_response;
-use crate::services::discord::turn_bridge::status_panel::provider_failure::PROVIDER_FAILURE_SUMMARY;
+use crate::services::turn_summary_line::provider_error_presentation::{
+    PROVIDER_FAILURE_SUMMARY, codex_quota_code, quota_summary,
+};
 use chrono::{DateTime, Utc};
-use chrono_tz::Asia::Seoul;
-use std::fmt::Write as _;
-
-mod quota_reset;
 
 pub(super) enum ProviderErrorPresentation {
     PromptTooLong(String),
@@ -26,6 +23,7 @@ pub(super) fn provider_error_presentation(
     message: &str,
     stderr: &str,
     now: DateTime<Utc>,
+    fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> ProviderErrorPresentation {
     let combined = format!("{message} {stderr}").to_lowercase();
     let prompt_too_long = combined.contains("prompt is too long")
@@ -36,34 +34,30 @@ pub(super) fn provider_error_presentation(
         || combined.contains("token limit");
     let detail = provider_error_detail(message, stderr);
 
-    if prompt_too_long {
+    if prompt_too_long && !codex_quota_code(provider_name, &combined) {
         return ProviderErrorPresentation::PromptTooLong(
             super::super::super::response_delivery::prompt_too_long_guidance(&detail),
         );
     }
 
-    let summary = if has_account_quota_marker(&combined) {
-        let mut summary =
-            format!("{PROVIDER_FAILURE_SUMMARY}\n{provider_name} 계정 사용량 한도에 도달했어요.");
-        let reset = [message, stderr]
-            .into_iter()
-            .find_map(|error| quota_reset::from_error(provider_name, error, now));
-        if let Some(reset) = reset {
-            let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
-            let _ = write!(summary, "\n재설정 시각은 {reset}입니다.");
-        }
-        summary
-    } else {
-        format!(
+    let summary = quota_summary(provider_name, message, stderr, Some(now), fallback)
+        .unwrap_or_else(|| format!(
             "{PROVIDER_FAILURE_SUMMARY}\n같은 요청을 다시 시도해 주세요. 문제가 반복되면 `!clear`로 세션을 초기화한 뒤 다시 보내 주세요."
-        )
-    };
+        ));
     ProviderErrorPresentation::Failure(owner_error_response(&summary, &detail))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ProviderErrorPresentation, Utc, provider_error_presentation};
+    use super::{ProviderErrorPresentation, Utc};
+    fn provider_error_presentation(
+        provider: &str,
+        message: &str,
+        code: &str,
+        now: chrono::DateTime<Utc>,
+    ) -> ProviderErrorPresentation {
+        super::provider_error_presentation(provider, message, code, now, || None)
+    }
     use crate::services::provider::ProviderKind;
     use chrono::TimeZone;
 
@@ -193,6 +187,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn codex_structured_quota_error_uses_verified_fallback_before_generic_error() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 13, 0, 0, 0).unwrap();
+        let reset = now + chrono::Duration::hours(2);
+        let ProviderErrorPresentation::Failure(response) = super::provider_error_presentation(
+            "Codex",
+            "The request exceeded a token limit",
+            "usage_limit_exceeded",
+            now,
+            || Some(reset),
+        ) else {
+            panic!("account quota must not become a prompt-length failure");
+        };
+        assert!(response.contains("Codex 계정 사용량 한도에 도달했어요."));
+        assert!(response.contains("2026-12-13 11:00:00 KST"));
+        assert!(!response.contains("응답 내용 없이"));
+        assert!(!response.contains("`!clear`"));
     }
 
     #[test]

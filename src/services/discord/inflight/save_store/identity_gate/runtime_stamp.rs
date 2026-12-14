@@ -1153,7 +1153,13 @@ impl InflightTurnState {
         .map_err(|_| GuardedSaveOutcome::IoError)?;
         *self = local;
         *baseline = persisted;
-        admitted.map(|kind| (done, None, true, Some(kind)))
+        admitted.map(|kind| {
+            let message = self
+                .tui_terminal_error
+                .clone()
+                .map_or(done, StreamMessage::from);
+            (message, None, true, Some(kind))
+        })
     }
 }
 

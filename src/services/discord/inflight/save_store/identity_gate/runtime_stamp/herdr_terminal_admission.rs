@@ -23,6 +23,7 @@ struct Replayed {
     kind: NativeTerminalKind,
     start: u64,
     end: u64,
+    error: Option<crate::services::agent_protocol::CodexTurnError>,
 }
 
 impl HerdrFrame {
@@ -147,6 +148,7 @@ impl HerdrFrame {
                 ));
             }
             fresh.tui_terminal_kind = Some(self.kind);
+            fresh.tui_terminal_error.clone_from(&replayed.error);
             // The bridge ends on this kind before any runtime handoff, so the row names its TUI
             // here: the body's owner is judged from it.
             fresh.runtime_kind = fresh.runtime_kind.or(match self.provider {
@@ -186,6 +188,9 @@ impl HerdrFrame {
             }
             baseline.clone_from(&persisted);
             local.tui_terminal_kind = persisted.tui_terminal_kind;
+            local
+                .tui_terminal_error
+                .clone_from(&persisted.tui_terminal_error);
             local.runtime_kind = persisted.runtime_kind;
             local.save_generation = persisted.save_generation;
             Ok(self.kind)
@@ -218,6 +223,7 @@ impl HerdrFrame {
             kind: NativeTerminalKind::Aborted,
             start: turn.start,
             end: self.end,
+            error: None,
         };
         (turn.start == self.source_start).then_some((replayed, turn.prompt))
     }
@@ -365,13 +371,19 @@ fn replay(
                 kind: terminal.kind,
                 start: start.offset,
                 end: terminal.end,
+                error: terminal.error,
             })
         }
         #[cfg(unix)]
         ProviderKind::Claude => {
             let replay = crate::services::claude::herdr_turn::replay_herdr_turn;
             let (start, kind, end) = replay(file, start.submitted_at?, len)?;
-            Some(Replayed { kind, start, end })
+            Some(Replayed {
+                kind,
+                start,
+                end,
+                error: None,
+            })
         }
         _ => None,
     }

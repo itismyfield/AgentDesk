@@ -1,3 +1,6 @@
+use crate::services::turn_summary_line::provider_error_presentation::TEMPORARY_USAGE_LIMIT_MARKER;
+pub use crate::services::turn_summary_line::provider_error_presentation::has_account_quota_marker;
+
 use super::policy::{RecoveryPolicy, TriggerKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,28 +58,6 @@ pub fn classify_trigger(
         }
     };
     policy.allows(trigger).then_some(trigger)
-}
-
-const TEMPORARY_USAGE_LIMIT_MARKER: &str = "not your usage limit";
-
-/// Match account quota markers in a lowercased provider error.
-pub fn has_account_quota_marker(lowercase_message: &str) -> bool {
-    // Claude can append "The usage limit has been reached" to this temporary error.
-    if lowercase_message.contains(TEMPORARY_USAGE_LIMIT_MARKER) {
-        return false;
-    }
-    [
-        "quota exceeded",
-        "quota exhausted",
-        "exceeded your current quota",
-        "insufficient_quota",
-        "resource_exhausted",
-        "usage limit",
-        "you've hit your limit",
-        "quota has been exceeded",
-    ]
-    .iter()
-    .any(|marker| lowercase_message.contains(marker))
 }
 
 pub fn trigger_from_error_message(message: &str) -> Option<DetectorSignal> {

@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 use crate::services::agent_protocol::{
-    NativeTerminalKind, StreamMessage, codex_payload_turn_id, same_codex_turn,
+    CodexTurnError, NativeTerminalKind, StreamMessage, codex_payload_turn_id, same_codex_turn,
 };
 use crate::services::provider::ReadOutputResult;
 
@@ -39,6 +39,9 @@ impl RolloutRecordDecoder {
     }
 
     pub fn completed_response(mut self) -> Result<String, String> {
+        if let Some(error) = &self.0.terminal_error {
+            return Err(error.message.clone());
+        }
         super::promote_task_complete_fallback_text(&mut self.0);
         if self.0.has_pending_tool_call()
             || !self.0.turn_complete_seen
@@ -54,7 +57,25 @@ impl RolloutRecordDecoder {
         if !Self::is_native_record(record) {
             return None;
         }
+        if self.0.terminal_error.is_some() {
+            let payload = &record["payload"];
+            if record["type"] != "event_msg"
+                || payload["type"] != "task_started"
+                || !codex_payload_turn_id(payload)
+                    .is_some_and(|id| self.0.latest_turn.as_deref() != Some(id))
+            {
+                return Some(Vec::new());
+            }
+            self.0 = RolloutParseState {
+                session_id: self.0.session_id.take(),
+                ..RolloutParseState::default()
+            };
+        }
         let mut messages = decode_rollout_record(record, &mut self.0);
+        if let Some(error) = &self.0.terminal_error {
+            messages.push(error.clone().into());
+            return Some(messages);
+        }
         // An agent-message item can finish before the next tool call starts.
         // Only a turn completion witness authorizes this streaming consumer;
         // pending tools may defer that witnessed completion until their output.
@@ -110,6 +131,7 @@ pub(super) struct RolloutParseState {
     pub(super) lifecycle_activity: bool,
     pub(super) turn_complete_seen: bool,
     pub(super) task_complete_fallback_text: Option<String>,
+    pub(super) terminal_error: Option<CodexTurnError>,
     pub(super) seen_any_event_msg: bool,
     pub(super) composer_ready_seen: bool,
     pub(super) explicit_composer_ready_seen: bool,
@@ -511,10 +533,27 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
             None
         }
         "task_complete" => {
+            let own = started_turn_named_by(state, payload);
+            if let Some(error) = CodexTurnError::from_task_complete(payload) {
+                if !state.mixed_turn
+                    && !state.turn_aborted_seen
+                    && !state.own_turn_complete_seen
+                    && (own
+                        || same_codex_turn(
+                            state.managed_turn.as_deref(),
+                            codex_payload_turn_id(payload),
+                        ))
+                {
+                    state.terminal_error = Some(error);
+                    state.own_turn_complete_seen = true;
+                    state.turn_complete_seen = true;
+                    state.lifecycle_activity = true;
+                }
+                return None;
+            }
             state.turn_complete_seen = true;
             // A previous turn's tail after this turn's input boundary but before its start.
             state.mixed_turn |= state.started_turn.is_none();
-            let own = started_turn_named_by(state, payload);
             state.own_turn_complete_seen |= own;
             let text = payload
                 .get("last_agent_message")
@@ -555,8 +594,9 @@ pub(super) fn herdr_terminal_kind(state: &RolloutParseState) -> Option<NativeTer
     if state.turn_aborted_seen {
         return Some(NativeTerminalKind::Aborted);
     }
-    (state.own_turn_complete_seen && !state.has_pending_tool_call())
-        .then_some(NativeTerminalKind::Completed)
+    (state.terminal_error.is_some()
+        || (state.own_turn_complete_seen && !state.has_pending_tool_call()))
+    .then_some(NativeTerminalKind::Completed)
 }
 
 /// A seeded native turn ended: its own abort or completion with no tool open, or a newer turn.
@@ -682,6 +722,9 @@ impl<'a> RecordAcceptance<'a> {
     }
 
     pub(super) fn accept_next_record(&self, state: &RolloutParseState) -> NextRecord {
+        if state.terminal_error.is_some() {
+            return NextRecord::StopBefore;
+        }
         // A direct input's turn ends at its own terminal or once another turn has started.
         if self.own_turn.is_some() && native_turn_ended(state) {
             return NextRecord::StopBefore;
@@ -714,7 +757,7 @@ fn emit_herdr_terminal(
     (source_start, turn_nonce): (u64, Option<&str>),
 ) -> u64 {
     let complete_record_end = source_start.saturating_add(state.bytes_read);
-    if terminal.kind == NativeTerminalKind::Completed {
+    if terminal.kind == NativeTerminalKind::Completed && state.terminal_error.is_none() {
         promote_own_task_complete_fallback_text(state);
     }
     let (source_file_dev, source_file_ino) =
@@ -810,7 +853,9 @@ fn replay_captured_reader(reader: impl std::io::BufRead) -> Result<RolloutParseS
             continue;
         }
         let json = serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())?;
-        let _ = rollout_messages(&json, &mut state);
+        if state.terminal_error.is_none() {
+            let _ = rollout_messages(&json, &mut state);
+        }
     }
     Ok(state)
 }
@@ -823,6 +868,10 @@ pub(super) fn emit_done(
     offset: u64,
     terminal_range: (u64, Option<&str>, bool),
 ) {
+    if let Some(error) = &state.terminal_error {
+        sender.send(error.clone().into());
+        return;
+    }
     let (source_start, turn_nonce, terminal_range_eligible) = terminal_range;
     let complete_record_end = source_start.saturating_add(state.bytes_read);
     state.harvest.decoded_terminal = finalize_path != RolloutFinalizePath::Heuristic

@@ -140,7 +140,7 @@ impl UnitDeriver {
     }
 
     pub fn with_turn_summary(mut self, inputs: SummaryInputs) -> Self {
-        self.summary = Some(TurnSummaryRun::new(self.provider, inputs));
+        self.summary = Some(TurnSummaryRun::new(self.channel, self.provider, inputs));
         self
     }
 
@@ -447,7 +447,7 @@ impl UnitDeriver {
                             RecordFact::Idle(id) => out.extend(summary.close(
                                 &value,
                                 id.as_deref(),
-                                self.source.as_ref(),
+                                (self.source.as_ref(), identity_version),
                                 (&origins.0, &origins.1),
                             )),
                             _ => {}

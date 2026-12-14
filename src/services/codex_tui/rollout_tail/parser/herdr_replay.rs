@@ -7,7 +7,9 @@ use super::{
     NextRecord, RecordAcceptance, RelaySuppressionSender, RolloutParseState, herdr_terminal_kind,
     promote_own_task_complete_fallback_text,
 };
-use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage, codex_payload_turn_id};
+use crate::services::agent_protocol::{
+    CodexTurnError, NativeTerminalKind, StreamMessage, codex_payload_turn_id,
+};
 #[cfg(unix)]
 use crate::services::claude::herdr_turn::EndedTurn;
 use crate::services::provider::CancelToken;
@@ -18,6 +20,7 @@ pub struct ReplayedTerminal {
     pub kind: NativeTerminalKind,
     pub end: u64,
     pub(crate) result: String,
+    pub error: Option<CodexTurnError>,
 }
 
 impl super::RolloutRecordDecoder {
@@ -75,6 +78,9 @@ impl super::RolloutRecordDecoder {
             }
         }
         promote_own_task_complete_fallback_text(&mut state);
+        if state.terminal_error.is_some() {
+            return None;
+        }
         Some((
             end?,
             output
@@ -94,13 +100,14 @@ impl super::RolloutRecordDecoder {
     ) -> Option<ReplayedTerminal> {
         let mut state = replay(file, (start, len), Some(actor), false)?;
         let kind = herdr_terminal_kind(&state)?;
-        if kind == NativeTerminalKind::Completed {
+        if kind == NativeTerminalKind::Completed && state.terminal_error.is_none() {
             promote_own_task_complete_fallback_text(&mut state);
         }
         Some(ReplayedTerminal {
             kind,
             end: start.saturating_add(state.bytes_read),
             result: state.final_text,
+            error: state.terminal_error,
         })
     }
 

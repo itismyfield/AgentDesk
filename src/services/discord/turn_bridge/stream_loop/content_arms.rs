@@ -436,7 +436,17 @@ pub(super) async fn handle_stream_content_message(
                             let ordinary = crate::services::discord::replay_policy::error_is_ordinary(shared_owned.pg_pool.as_ref(), ctx.cancel_token, inflight_state, is_stale_resume).await;
                             recovery_retry = recovery_retry || (ordinary && super::provider_recovery::on_error(&shared_owned, &provider, channel_id, ctx.recovery_lease, expected_identity, inflight_state, !done, any_tool_used || !active_background_child_session_ids.is_empty(), &full_response, &message, &stderr).await);
                             let session_reset_required = ordinary && stream_error_requires_terminal_session_reset(&message, &stderr);
-                            let error_resolution = resolve_tui_error(&provider, &message, &stderr);
+                            let error_resolution = resolve_tui_error(&provider, &message, &stderr, || {
+                                inflight_state.tui_terminal_error.as_ref()?;
+                                let owner = ctx.cancel_token.herdr_interrupt_state()?;
+                                let start = owner.turn_start.get()?;
+                                let now = chrono::Utc::now();
+                                crate::services::turn_summary_line::quota::verified_codex_execution_reset(
+                                    channel_id.get(), &start.source,
+                                    (&owner.owner.logical_key, &start.execution_nonce),
+                                    start.submitted_at.unwrap_or(now), now,
+                                )
+                            });
                             tui_error_classification =
                                 error_resolution.tui_error_classification;
                             transport_error = !recovery_retry;
