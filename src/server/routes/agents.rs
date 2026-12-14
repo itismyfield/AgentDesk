@@ -589,7 +589,9 @@ pub async fn start_agent_turn(
 
 #[path = "agents_stop.rs"]
 mod stop;
+#[cfg(test)]
 pub use stop::stop_agent_turn;
+pub(crate) use stop::{stop_agent_turn_request, stop_forwarded_agent_turn};
 
 /// GET /api/agents/:id/timeline?limit=30
 pub async fn agent_timeline(
@@ -750,7 +752,7 @@ pub async fn agent_handoff(
     let HandoffOrigin {
         metadata,
         delegation,
-        mut route,
+        route,
     } = match handoff_origin(
         pool,
         &body.from_agent_id,
@@ -780,22 +782,9 @@ pub async fn agent_handoff(
         body.expect_reply,
         body.source,
         metadata,
-        route.as_mut(),
+        route,
     )
     .await;
-    if let Some(route) = route {
-        // An unavailable start may have reached the owner before its response was lost.
-        let keep_route = started
-            .as_ref()
-            .err()
-            .is_none_or(|error| error.status() == StatusCode::SERVICE_UNAVAILABLE);
-        if settle_delegation_route(route, keep_route).await.is_err() {
-            return delegation_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "delegation_route_unavailable",
-            );
-        }
-    }
     match started {
         Ok(response) => {
             super::imessage_input_notice::echo(
@@ -807,13 +796,11 @@ pub async fn agent_handoff(
             .await;
             let mut value = response.to_value();
             if let Some(delegation) = delegation {
-                use crate::services::discord::delegation_card::post_accept_card;
-                let card = post_accept_card(registry, &delegation, response.channel_id_num).await;
-                value["origin_id"] = json!(delegation.origin.id());
-                value["accept_card"] = match card {
-                    Ok(message_id) => json!({"message_id": message_id.to_string()}),
-                    Err(error) => json!({"error": error}),
-                };
+                let origin = delegation.origin.id();
+                let card =
+                    crate::services::agents::delegation::stage_accept_response(pool, &origin).await;
+                value["origin_id"] = json!(origin);
+                value["accept_card"] = card.unwrap_or_else(|error| json!({"error": error}));
             }
             (StatusCode::OK, Json(value))
         }
@@ -827,19 +814,6 @@ pub async fn agent_handoff(
             (error.status(), Json(error.body()))
         }
     }
-}
-
-#[tracing::instrument(skip_all, level = "debug", err(Debug))]
-async fn settle_delegation_route(
-    route: sqlx::Transaction<'_, sqlx::Postgres>,
-    keep: bool,
-) -> Result<(), anyhow::Error> {
-    let result = if keep {
-        route.commit().await
-    } else {
-        route.rollback().await
-    };
-    result.map_err(|error| anyhow::Error::new(error).context("delegation route settlement failed"))
 }
 
 #[cfg(all(test, unix))]

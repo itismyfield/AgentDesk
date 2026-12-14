@@ -86,7 +86,9 @@ async fn drain(pool: &PgPool, status: &str, body: &str, lose_lease: bool) -> Vec
     drain_message_outbox_batch_once(pool, Some("incident-test"), move |row| {
         let (reply, observed, db) = (reply.clone(), observed.clone(), db.clone());
         async move {
-            if row.reason_code.as_deref() != Some(INCIDENT) {
+            if row.reason_code.as_deref() != Some(INCIDENT)
+                && !routine_incident::is_delegation(&row.source, row.reason_code.as_deref())
+            {
                 return ("200 OK".to_string(), String::new());
             }
             let state: Option<String> =
@@ -378,7 +380,11 @@ async fn a_lost_lease_never_posts_and_only_an_aged_posting_row_is_swept_pg() {
         claim_owner: "other",
         claimed_at,
     };
-    assert!(routine_incident::begin_posting(&pool, lease).await.unwrap());
+    assert!(
+        routine_incident::begin_posting(&pool, lease, ("routine-runtime", INCIDENT))
+            .await
+            .unwrap()
+    );
     let swept = || async {
         routine_incident::close_abandoned_posting(&pool)
             .await
@@ -492,6 +498,125 @@ async fn a_redriven_incident_keeps_its_fence_and_its_key_reserves_the_same_row_p
             .await
             .unwrap();
     assert_eq!(rows, 1);
+
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn enqueue_card(pool: &PgPool, origin: &str, reason: &str) -> i64 {
+    let prefix = match reason {
+        routine_incident::DELEGATION_ACCEPT => "delegation-accept:",
+        routine_incident::DELEGATION_RESULT => "delegation-result:",
+        other => panic!("unexpected card reason {other}"),
+    };
+    let key = format!("{prefix}{origin}");
+    message_outbox::enqueue_delegation_card(
+        pool,
+        origin,
+        OutboxMessage {
+            target: "channel:6551001",
+            content: "delegation fixture",
+            bot: "notify",
+            source: message_outbox::LIFECYCLE_NOTIFIER_SOURCE,
+            reason_code: Some(reason),
+            session_key: Some(origin),
+        },
+        &key,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn delegation_cards_converge_on_one_row_even_after_failed_or_cancelled_pg() {
+    use routine_incident::{DELEGATION_ACCEPT, DELEGATION_RESULT};
+
+    let (db, pool, store) = setup().await;
+    drop(store);
+    let origin = "delegate-row-identity";
+    let (accept, duplicated_accept, result, duplicated_result) = tokio::join!(
+        enqueue_card(&pool, origin, DELEGATION_ACCEPT),
+        enqueue_card(&pool, origin, DELEGATION_ACCEPT),
+        enqueue_card(&pool, origin, DELEGATION_RESULT),
+        enqueue_card(&pool, origin, DELEGATION_RESULT),
+    );
+    assert_eq!(accept, duplicated_accept);
+    assert_eq!(result, duplicated_result);
+    assert_ne!(accept, result);
+
+    for (id, status, reason) in [
+        (accept, "failed", DELEGATION_ACCEPT),
+        (result, "cancelled", DELEGATION_RESULT),
+    ] {
+        sqlx::query(
+            "UPDATE message_outbox SET status = $2, cancelled_at = NOW(), dedupe_key = NULL
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(status)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(enqueue_card(&pool, origin, reason).await, id);
+        assert_eq!(state(&pool, id).await, (status.to_string(), None, None));
+    }
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE session_key = $1")
+            .bind(origin)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 2);
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn delegation_transport_never_reposts_after_ack_loss_but_retries_proven_no_post_pg() {
+    use routine_incident::{DELEGATION_ACCEPT, DELEGATION_RESULT};
+
+    let (db, pool, store) = setup().await;
+    drop(store);
+    let origin = "delegate-card-transport";
+    let accept = enqueue_card(&pool, origin, DELEGATION_ACCEPT).await;
+    assert_eq!(
+        drain(
+            &pool,
+            super::routine_incident::DEFINITELY_NOT_SENT,
+            "not posted",
+            false
+        )
+        .await,
+        posting(),
+    );
+    assert_eq!(state(&pool, accept).await, ("pending".into(), None, None));
+    sqlx::query("UPDATE message_outbox SET next_attempt_at = NULL WHERE id = $1")
+        .bind(accept)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let ack = r#"{"ok":true,"message_id":"8287001"}"#;
+    assert_eq!(drain(&pool, "200 OK", ack, true).await, posting());
+    assert_eq!(state(&pool, accept).await, held("posting"));
+    assert_eq!(
+        routine_incident::close_abandoned_posting(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(state(&pool, accept).await, held("unknown"));
+    assert_eq!(enqueue_card(&pool, origin, DELEGATION_ACCEPT).await, accept);
+
+    let result = enqueue_card(&pool, origin, DELEGATION_RESULT).await;
+    let result_ack = r#"{"ok":true,"message_id":"8287002"}"#;
+    assert_eq!(drain(&pool, "200 OK", result_ack, false).await, posting());
+    assert_eq!(
+        state(&pool, result).await,
+        ("sent".into(), Some("acked".into()), Some("8287002".into())),
+    );
+    assert_eq!(state(&pool, accept).await, held("unknown"));
+    assert_eq!(drain(&pool, "200 OK", result_ack, false).await, []);
 
     pool.close().await;
     db.drop().await;

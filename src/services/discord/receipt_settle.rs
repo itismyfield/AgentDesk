@@ -14,6 +14,10 @@ use super::inflight::{
 };
 use super::outbound::completed_turn_ledger;
 use super::turn_finalizer::{FinalizeContext, TerminalEvent};
+use crate::db::session_transcripts::{
+    AgyDelegationTerminal, PersistSessionTranscript, persist_agy_delegation_receipt,
+    persist_delegation_transcript,
+};
 use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_input::input_key::is_discord_key;
@@ -57,21 +61,68 @@ pub async fn record(
     outcome: TerminalOutcome,
     confirmed_at: DateTime<Utc>,
 ) -> bool {
-    commit_terminal(pool, state, outcome, confirmed_at)
-        .await
-        .unwrap_or(true)
+    commit_terminal(
+        pool,
+        state,
+        (outcome, confirmed_at),
+        state.agy_delegation_terminal.as_ref(),
+    )
+    .await
+    .unwrap_or(true)
+}
+
+pub(in crate::services::discord) async fn record_agy_delegation(
+    pool: &PgPool,
+    state: &InflightTurnState,
+    terminal: &AgyDelegationTerminal,
+    transcript: Option<(PersistSessionTranscript<'_>, bool)>,
+) -> bool {
+    let stamp = TerminalReceiptStamp {
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: Utc::now(),
+    };
+    let marked = inflight::stamp_agy_delegation_terminal(state, stamp, terminal);
+    if marked != GuardedSaveOutcome::Saved {
+        tracing::warn!(
+            channel_id = state.channel_id,
+            ?marked,
+            "delegation terminal custody not written"
+        );
+        return false;
+    }
+    if let Some((entry, channel_context)) = transcript
+        && let Err(error) = persist_delegation_transcript(pool, entry, channel_context).await
+    {
+        tracing::warn!(channel_id = state.channel_id, %error, "delegation transcript needs receipt recovery");
+    }
+    commit_terminal(
+        Some(pool),
+        state,
+        (stamp.outcome, stamp.confirmed_at),
+        Some(terminal),
+    )
+    .await
+    .unwrap_or(false)
 }
 
 /// None when there is nothing to commit, otherwise whether the receipt became durable.
 async fn commit_terminal(
     pool: Option<&PgPool>,
     state: &InflightTurnState,
-    outcome: TerminalOutcome,
-    confirmed_at: DateTime<Utc>,
+    (outcome, confirmed_at): (TerminalOutcome, DateTime<Utc>),
+    delegation: Option<&AgyDelegationTerminal>,
 ) -> Option<bool> {
+    if delegation.is_some() && (!state.owns_agy_delegation() || pool.is_none()) {
+        return Some(false);
+    }
     let (Some(pool), Some(provider)) = (pool, state.provider_kind()) else {
         return None;
     };
+    let (outcome, confirmed_at) = delegation
+        .and(state.terminal_receipt)
+        .map_or((outcome, confirmed_at), |stamp| {
+            (stamp.outcome, stamp.confirmed_at)
+        });
     if state.user_msg_id == 0 {
         return None;
     }
@@ -79,7 +130,7 @@ async fn commit_terminal(
     let receipt = TurnReceipt {
         turn_id: &turn_id,
         channel_id: &channel,
-        agent_id: None,
+        agent_id: delegation.and_then(AgyDelegationTerminal::agent_id),
         provider: provider.as_str(),
         session_key: state.session_key.as_deref(),
         started_at: Some(state.started_at.as_str()),
@@ -87,7 +138,7 @@ async fn commit_terminal(
         outcome,
         confirmed_at,
     };
-    Some(commit(pool, &receipt).await)
+    Some(commit(pool, &receipt, delegation).await)
 }
 
 fn execution_key(state: &InflightTurnState) -> (String, String) {
@@ -150,13 +201,21 @@ pub(in crate::services::discord) fn delivery_origins(
         .map(move |id| crate::db::turns::discord_delivery_origin(channel_id, id))
 }
 
-async fn commit(pool: &PgPool, receipt: &TurnReceipt<'_>) -> bool {
+async fn commit(
+    pool: &PgPool,
+    receipt: &TurnReceipt<'_>,
+    delegation: Option<&AgyDelegationTerminal>,
+) -> bool {
     let turn_id = receipt.turn_id;
     for delay in RECORD_RETRY_DELAYS {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        match record_turn_receipt(pool, receipt).await {
+        let written = match delegation {
+            Some(terminal) => persist_agy_delegation_receipt(pool, receipt, terminal).await,
+            None => record_turn_receipt(pool, receipt).await,
+        };
+        match written {
             Ok(()) => return true,
             Err(error) => tracing::warn!(%error, turn_id, "turn receipt not committed"),
         }
@@ -230,7 +289,7 @@ pub(in crate::services::discord) async fn retry_refused(
         outcome: TerminalOutcome::Failed,
         confirmed_at: Utc::now(),
     };
-    commit(pool, &receipt).await;
+    commit(pool, &receipt, None).await;
 }
 
 /// Records the terminal before the caller removes the row. False when the row must stay: the
@@ -253,7 +312,14 @@ pub(in crate::services::discord) async fn settle_terminal(
         outcome,
         confirmed_at: Utc::now(),
     });
-    match commit_terminal(pool, state, stamp.outcome, stamp.confirmed_at).await {
+    match commit_terminal(
+        pool,
+        state,
+        (stamp.outcome, stamp.confirmed_at),
+        state.agy_delegation_terminal.as_ref(),
+    )
+    .await
+    {
         Some(true) => Some(true),
         None => Some(false),
         Some(false) => (!keep_marked(state, stamp)).then_some(false),

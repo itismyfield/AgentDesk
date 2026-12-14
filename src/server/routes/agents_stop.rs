@@ -1,5 +1,83 @@
 use super::*;
 
+use crate::services::agents::delegation::{DelegationIncarnation, ExactStop, ForwardedExactStop};
+use crate::services::session_forwarding::ForwardCallerContext;
+
+pub(crate) async fn stop_agent_turn_request(
+    caller: Result<super::auth::HumanInputCaller, axum::response::Response>,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> (StatusCode, Json<Value>) {
+    if body.is_empty() {
+        return stop_agent_turn(State(state), Path(id)).await;
+    }
+    if caller.is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok":false,"error":"caller_not_allowed"})),
+        );
+    }
+    let Ok(input) = serde_json::from_slice::<ExactStop>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok":false,"error":"delegation_stop_invalid"})),
+        );
+    };
+    exact(&state, &id, input, &headers, None).await
+}
+
+pub(crate) async fn stop_forwarded_agent_turn(
+    caller: Result<super::auth::HumanInputCaller, axum::response::Response>,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ForwardedExactStop>,
+) -> (StatusCode, Json<Value>) {
+    if caller.is_err() || !crate::services::session_forwarding::is_forwarded_request(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok":false,"error":"caller_not_allowed"})),
+        );
+    }
+    exact(&state, &id, body.input, &headers, Some(body.incarnation)).await
+}
+
+async fn exact(
+    state: &AppState,
+    agent: &str,
+    input: ExactStop,
+    headers: &axum::http::HeaderMap,
+    expected: Option<DelegationIncarnation>,
+) -> (StatusCode, Json<Value>) {
+    let Some(registry) = state.health_registry.as_deref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"ok":false,"error":"delegation_stop_unavailable"})),
+        );
+    };
+    let forwarded = ForwardCallerContext {
+        pg_pool: state.pg_pool.clone(),
+        config: state.config.clone(),
+        cluster_instance_id: state.cluster_instance_id.clone().or_else(|| {
+            Some(crate::services::cluster::node_registry::resolve_self_instance_id_without_config())
+        }),
+    };
+    match crate::services::discord::delegation_card::stop_exact(
+        &forwarded,
+        registry,
+        headers,
+        (agent, input),
+        expected,
+    )
+    .await
+    {
+        Ok(body) => (StatusCode::OK, Json(body)),
+        Err((status, body)) => (status, Json(body)),
+    }
+}
+
 /// POST /api/agents/:id/turn/stop
 pub async fn stop_agent_turn(
     State(state): State<AppState>,

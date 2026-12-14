@@ -167,7 +167,6 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "commands/system_prompt.rs": {".say": 3},
     "commands/tui_passthrough.rs": {".say": 4},
     "commands/tool_call.rs": {".say": 1},
-    "delegation_card.rs": {"send_channel_message*": 1},
     "discord_io.rs": {"dispatch_channel_message": 1},
     "footer_view_reconciler/mod.rs": {"edit_channel_message*": 6},
     "formatting/delivery.rs": {".say": 2, "dispatch_channel_message": 1, "send_channel_message*": 6, "send_long_message*": 2},
@@ -285,7 +284,6 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "commands/skill.rs": ("CMD", "KEEP_NONBODY"),
     "commands/system_prompt.rs": ("CMD", "KEEP_NONBODY"),
     "commands/tui_passthrough.rs": ("CMD", "KEEP_NONBODY"),
-    "delegation_card.rs": ("DELEGATION-CARD", "KEEP_NONBODY"),
     "discord_io.rs": ("W19", "KEEP_TRANSPORT"),
     # W04 still edits bodyless panels and body-bearing targets outside confirmed Claude/Codex TUI.
     "footer_view_reconciler/mod.rs": ("1-B-panel/W04", "KEEP_MIXED"),

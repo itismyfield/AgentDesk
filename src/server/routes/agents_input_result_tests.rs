@@ -485,6 +485,11 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     .await;
     let body = ask_answer(&app, "G-running").await;
     assert_eq!(body["terminal"]["outcome"], "completed", "{body}");
+    assert_eq!(body["terminal"]["answer_state"], "verified", "{body}");
+    assert_eq!(
+        body["terminal"]["worker_result"]["status"], "unreported",
+        "{body}"
+    );
     assert_eq!(
         (
             &body["terminal"]["final_answer_text"],
@@ -520,6 +525,16 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         let body = ask_answer(&app, origin).await;
         assert_eq!(body["terminal"]["outcome"], outcome.as_str(), "{body}");
         assert_eq!(answer_fields(&body), nulls, "{origin}: {body}");
+        assert_eq!(body["terminal"]["answer_state"], "unavailable", "{body}");
+        assert_eq!(
+            body["terminal"]["worker_result"]["status"],
+            if outcome == TerminalOutcome::Empty {
+                "unreported"
+            } else {
+                outcome.as_str()
+            },
+            "{body}"
+        );
     }
 
     // Only the execution's own record answers; two results are ambiguous, and Claude/Codex
@@ -567,6 +582,8 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     .execute(&pool)
     .await
     .unwrap();
+    let copied = ask_answer(&app, "G-running").await;
+    assert_eq!(copied["terminal"]["final_answer_text"], "The answer is 42.");
     sqlx::query("DELETE FROM session_transcripts WHERE turn_id = $1")
         .bind(turn(10))
         .execute(&pool)
@@ -577,7 +594,6 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         body["terminal"]["final_answer_text"], "The answer is 42.",
         "{body}"
     );
-    // A duplicate archived record: the newest one answers. A live record outranks both.
     let reinsert = |sql: &'static str, id: i64, body: &str| {
         let pool = pool.clone();
         let events = json!([{"kind": "result", "status": "success", "content": body}]);
@@ -591,9 +607,134 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         VALUES ($1, $2, $3, 'antigravity', $4)";
     reinsert(archive, 9_000_002, "newer archive").await;
     let text = |body: Value| body["terminal"]["final_answer_text"].clone();
-    assert_eq!(text(ask_answer(&app, "G-running").await), "newer archive");
+    assert!(text(ask_answer(&app, "G-running").await).is_null());
     reinsert(live, 9_000_001, "live record").await;
-    assert_eq!(text(ask_answer(&app, "G-running").await), "live record");
+    assert!(text(ask_answer(&app, "G-running").await).is_null());
+
+    write_row(
+        "antigravity",
+        channel,
+        &json!({
+            "user_msg_id": 25, "input_origin_ids": ["G-owing-answer"],
+            "terminal_receipt": {"outcome": "completed", "confirmed_at": "2026-11-01T00:00:00Z"}
+        })
+        .to_string(),
+    );
+    let pending = ask_answer(&app, "G-owing-answer").await;
+    assert_eq!(pending["terminal"]["answer_state"], "pending", "{pending}");
+    assert_eq!(answer_fields(&pending), nulls);
+    use crate::db::session_transcripts::{
+        AgyDelegationTerminal, PersistSessionTranscript, SessionTranscriptEvent,
+        SessionTranscriptEventKind, persist_agy_delegation_receipt,
+    };
+    let turn_id = turn(25);
+    let channel_id = channel.to_string();
+    let event = |kind, content: &str| SessionTranscriptEvent {
+        content: content.to_owned(),
+        ..SessionTranscriptEvent::new(kind)
+    };
+    let evidence_for = |turn_id: &str| {
+        AgyDelegationTerminal::capture(&PersistSessionTranscript {
+            turn_id,
+            session_key: None,
+            channel_id: Some(&channel_id),
+            agent_id: Some("answer-agent"),
+            provider: Some("antigravity"),
+            dispatch_id: None,
+            user_message: "",
+            assistant_message: "progress must not become the answer",
+            events: &[
+                event(SessionTranscriptEventKind::ToolResult, "tool output"),
+                event(SessionTranscriptEventKind::Assistant, "progress"),
+                event(SessionTranscriptEventKind::Result, "recovered answer"),
+            ],
+            duration_ms: None,
+            turn_started_at_millis: None,
+        })
+        .expect("single exact terminal evidence")
+    };
+    let evidence = evidence_for(&turn_id);
+    let recovered: AgyDelegationTerminal =
+        serde_json::from_value(serde_json::to_value(evidence).unwrap()).unwrap();
+    let receipt = crate::db::turns::TurnReceipt {
+        turn_id: &turn_id,
+        session_key: None,
+        channel_id: &channel_id,
+        agent_id: Some("answer-agent"),
+        provider: "antigravity",
+        started_at: None,
+        consumed_origin_ids: &["G-owing-answer".into()],
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: "2026-11-01T00:00:00Z".parse().unwrap(),
+    };
+    sqlx::query(
+        "ALTER TABLE session_transcripts ADD CONSTRAINT test_refuse_result
+                   CHECK (events_json <> events_json) NOT VALID",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        persist_agy_delegation_receipt(&pool, &receipt, &recovered)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        ask_answer(&app, "G-owing-answer").await["terminal"]["answer_state"],
+        "pending"
+    );
+    sqlx::query("ALTER TABLE session_transcripts DROP CONSTRAINT test_refuse_result")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for attempt in 0..2 {
+        persist_agy_delegation_receipt(&pool, &receipt, &recovered)
+            .await
+            .unwrap();
+        let verified = ask_answer(&app, "G-owing-answer").await;
+        assert_eq!(
+            verified["terminal"]["answer_state"], "verified",
+            "{attempt}: {verified}"
+        );
+        assert_eq!(
+            verified["terminal"]["final_answer_boundary"],
+            json!({
+                "turn_id": turn_id, "result_event_index": 2
+            })
+        );
+        assert_eq!(text(verified), "recovered answer");
+    }
+
+    persist_transcript(&pool, &turn(26), "antigravity", &["different result"]).await;
+    let conflicting_turn = turn(26);
+    let conflicting = crate::db::turns::TurnReceipt {
+        turn_id: &conflicting_turn,
+        consumed_origin_ids: &["G-conflicting-answer".into()],
+        ..receipt
+    };
+    assert!(
+        persist_agy_delegation_receipt(&pool, &conflicting, &recovered)
+            .await
+            .is_err()
+    );
+    persist_agy_delegation_receipt(&pool, &conflicting, &evidence_for(&conflicting_turn))
+        .await
+        .unwrap();
+    let conflicting = ask_answer(&app, "G-conflicting-answer").await;
+    assert_eq!(conflicting["terminal"]["answer_state"], "unavailable");
+    assert_eq!(answer_fields(&conflicting), nulls);
+
+    sqlx::query("ALTER TABLE session_transcripts_archive RENAME TO unavailable_transcripts")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = local_get(
+        &app,
+        "/agents/answer-agent/input-result?origin_id=G-owing-answer",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"], "input_result_unavailable");
 
     pool.close().await;
     db.drop().await;

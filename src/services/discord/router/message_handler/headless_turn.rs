@@ -64,7 +64,8 @@ async fn start_reserved_headless_turn_admitted(
         ));
     }
 
-    let reservation = if owner.is_none() {
+    let delegated_owner = reservation.delegation_owner();
+    let reservation = if owner.is_none() && delegated_owner.is_none() {
         reservation.for_input(channel_id, source, metadata.as_ref())
     } else {
         reservation
@@ -129,6 +130,36 @@ async fn start_reserved_headless_turn_admitted(
             shared.provider.as_str(),
             provider.as_str()
         )));
+    }
+    if delegated_owner.is_some_and(|owner_only| {
+        owner_only
+            != crate::services::discord::queue_io::input_ingress::takes_start(
+                &provider,
+                channel_id.get(),
+            )
+    }) {
+        return Err(HeadlessTurnStartError::Conflict(
+            "delegation input owner changed".into(),
+        ));
+    }
+    let delegated = if delegated_owner.is_some() || owner.is_some() {
+        crate::services::agents::delegation::validate_delegated_start(
+            shared.pg_pool.as_ref(),
+            (provider.as_str(), channel_id.get(), user_msg_id.get()),
+            role_binding
+                .as_ref()
+                .map(|binding| binding.role_id.as_str()),
+            metadata.as_ref(),
+        )
+        .await
+        .map_err(HeadlessTurnStartError::Conflict)?
+    } else {
+        false
+    };
+    if delegated_owner.is_some() && !delegated {
+        return Err(HeadlessTurnStartError::Conflict(
+            "delegation origin custody unavailable".into(),
+        ));
     }
     let replay_request = replay_start::Request {
         ctx,
@@ -212,6 +243,11 @@ async fn start_reserved_headless_turn_admitted(
         )
         .await,
     ) {
+        if delegated {
+            return Err(HeadlessTurnStartError::InvalidTarget(
+                "a delegation cannot consume a channel lifecycle command".into(),
+            ));
+        }
         consume_codex_goal_lifecycle_command(
             &ctx.http,
             shared,
@@ -227,6 +263,7 @@ async fn start_reserved_headless_turn_admitted(
     }
     #[cfg(unix)]
     if owner.is_none()
+        && delegated_owner != Some(false)
         && let Some(outcome) = owner_start(
             (shared, channel_id, &reservation),
             prompt,
@@ -241,6 +278,11 @@ async fn start_reserved_headless_turn_admitted(
         .await
     {
         return outcome;
+    }
+    if delegated_owner == Some(true) {
+        return Err(HeadlessTurnStartError::Conflict(
+            "delegation input owner unavailable".into(),
+        ));
     }
     if prepared_herdr && let Some(refusal) = start_key.refusal(&replay_request, standing).await {
         admission::observe_host(&replay_request, standing, Err(&refusal), false).await;

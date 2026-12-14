@@ -58,6 +58,51 @@ pub fn reserve_headless_agent_turn(channel_id: ChannelId) -> HeadlessAgentTurnRe
     }
 }
 
+impl HealthRegistry {
+    pub(crate) fn delegation_reservation(
+        channel: ChannelId,
+        (source, metadata): (Option<&str>, Option<&serde_json::Value>),
+        message: Option<u64>,
+    ) -> HeadlessAgentTurnReservation {
+        let inner = router::reserve_headless_turn().for_input(channel, source, metadata);
+        let inner = match message {
+            Some(message) => inner.preserve_reserved_message(serenity::MessageId::new(message)),
+            None => inner,
+        };
+        HeadlessAgentTurnReservation {
+            channel_id: channel,
+            turn_id: inner.turn_id(channel),
+            inner,
+        }
+    }
+
+    pub(crate) fn delegation_uses_owner(provider: &ProviderKind, channel: u64) -> bool {
+        crate::services::discord::queue_io::input_ingress::takes_start(provider, channel)
+    }
+
+    pub(crate) async fn start_reserved_delegation(
+        &self,
+        provider: ProviderKind,
+        (prompt, source, metadata): (String, Option<String>, Option<serde_json::Value>),
+        mut reservation: HeadlessAgentTurnReservation,
+        owner_only: bool,
+    ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
+        let channel = reservation.channel_id;
+        reservation.inner = reservation.inner.for_delegation(owner_only);
+        start_reserved_headless_agent_turn(
+            self,
+            channel,
+            provider,
+            prompt,
+            source,
+            metadata,
+            None,
+            reservation,
+        )
+        .await
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn start_reserved_headless_agent_turn(
     registry: &HealthRegistry,

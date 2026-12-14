@@ -2155,13 +2155,13 @@
       },
       "delegation": {
         "default": false,
-        "description": "Delegation: returns the supplied origin_id or mints one when omitted, posts an accept card with [상태]/[중단] in the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
+        "description": "Reserve one execution for the origin and freeze its requester and worker routes. Returns accept_card.state queued with message_id null before posting, or the confirmed message id; a transport failure is not a second start. The server outbox handles acceptance and terminal results, without requiring the worker to send a separate reply.",
         "location": "body",
         "required": false,
         "type": "boolean"
       },
       "expect_reply": {
-        "description": "Reply-expectation contract appended to the prompt: true → 회신 필수, false → 회신 불필요, omitted → no contract",
+        "description": "Reply-expectation contract appended to the prompt: true → 회신 필수, false → 회신 불필요, omitted → no contract An enabled delegation uses the server result card instead.",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -2185,7 +2185,7 @@
         "type": "object"
       },
       "origin_id": {
-        "description": "Accepted-input id the execution's receipt names, as on turn/start. A delegation rejects an ID already assigned to a different requester or worker.",
+        "description": "Accepted-input id, max 256 bytes. Reuse the same key only for the same requester, target and normalized request; a conflict is 400. Supply the key to retry after an ambiguous response.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -2511,7 +2511,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8787/api/agents/family-counsel/turn/stop",
-    "description": "Stop the active turn for agent",
+    "description": "With no body, stop the active agent turn through the existing operator path. An optional exact body containing both origin_id and execution_id addresses only the registered delegation and its captured incarnation. An accepted stop is stopping or withdrawal_requested, not a confirmed terminal cancellation; stale execution and unconfirmed delivery do not fall back to another turn.",
     "error_example": {
       "request": {
         "path": {
@@ -2540,13 +2540,31 @@
     },
     "method": "POST",
     "params": {
+      "execution_id": {
+        "description": "Reserved execution id for that origin (required if origin_id is provided)",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "id": {
         "description": "Agent id",
         "location": "path",
         "required": true,
         "type": "string"
+      },
+      "origin_id": {
+        "description": "Exact delegated origin (required if execution_id is provided)",
+        "location": "body",
+        "required": false,
+        "type": "string"
       }
     },
+    "path": "/api/agents/{id}/turn/stop"
+  },
+  {
+    "category": "agents",
+    "description": "Internal owner-to-owner delegation stop at the same path. Requires authenticated forwarding and revalidates the stored incarnation; older receivers reject PATCH instead of applying a channel-wide POST.",
+    "method": "PATCH",
     "path": "/api/agents/{id}/turn/stop"
   },
   {
@@ -2557,7 +2575,7 @@
   },
   {
     "category": "agents",
-    "description": "Report which execution consumed an accepted input and how that execution ended (contract input-result-v1). The answer comes only from owner records: the input owner's queue file (consumption=accepted, execution_id null, while the input waits), the running execution's inflight row on any of the agent's bound channels (terminal null), then the committed execution receipt in turns or turns_archive (the receipt wins). consumption=consumed means an execution took the input; with outcome cancelled it does not prove the model read it. outcome is completed, cancelled, failed or empty; an input removed before it ran (/clear, /cancel-queued, force cancel) ends cancelled and one never submittable failed, each with started_at equal to finished_at, and final_answer_text, final_answer_boundary and final_answer_source are null except on a completed execution whose own transcript record (live or archived, same turn_id) holds exactly one non-blank result event from a provider with a verified final record: today agy headless only (source agy_terminal_result, boundary {turn_id, result_event_index}); Claude and Codex stay null until their verified final record lands (#8216). Cancelled, failed and empty ends are always null, never an empty string. Origins are accepted from any source (turn/start origin_id, turn/deliver origin_id with delivery=started). 404 origin_not_found when no owner record names the input (a delivery status alone is never read as one), 404 agent_not_found, 503 input_result_unavailable when an owner record cannot be read. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
+    "description": "Report which execution consumed an accepted input and how that execution ended (contract input-result-v1). The answer comes only from owner records: the input owner's queue file (consumption=accepted, execution_id null, while the input waits), the running execution's inflight row on any of the agent's bound channels (terminal null), then the committed execution receipt in turns or turns_archive (the receipt wins). consumption=consumed means an execution took the input; with outcome cancelled it does not prove the model read it. outcome is completed, cancelled, failed or empty; an input removed before it ran (/clear, /cancel-queued, force cancel) ends cancelled and one never submittable failed, each with started_at equal to finished_at, and final_answer_text, final_answer_boundary and final_answer_source are null except on a completed execution whose own transcript record (live or archived, same turn_id) holds exactly one non-blank result event from a provider with a verified final record: today agy headless only (source agy_terminal_result, boundary {turn_id, result_event_index}); Claude and Codex stay null until their verified final record lands (#8216). Cancelled, failed and empty ends are always null, never an empty string. Origins are accepted from any source (turn/start origin_id, turn/deliver origin_id with delivery=started). 404 origin_not_found when no owner record names the input (a delivery status alone is never read as one), 404 agent_not_found, 503 input_result_unavailable when an owner record cannot be read. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed. For a delegated origin, the original worker, channel, execution and receipt reference must match its stored route. terminal.answer_state is verified, pending, or unavailable. terminal.worker_result is versioned separately from the execution outcome: success, partial, failed, cancelled, blocked, or unreported. Pending evidence is not a placeholder answer; no body or reference is inferred from progress or tool events.",
     "error_example": {
       "request": {
         "path": {
@@ -2593,6 +2611,7 @@
         "ok": true,
         "origin_id": "p:0/ABCD-1234",
         "terminal": {
+          "answer_state": "verified",
           "confirmed_at": "2026-10-28T01:02:03+00:00",
           "final_answer_boundary": {
             "result_event_index": 2,
@@ -2600,7 +2619,16 @@
           },
           "final_answer_source": "agy_terminal_result",
           "final_answer_text": "The answer is 42.",
-          "outcome": "completed"
+          "outcome": "completed",
+          "worker_result": {
+            "artifacts": [],
+            "human_action": null,
+            "status": "unreported",
+            "summary": null,
+            "unresolved": [],
+            "verification": [],
+            "version": 1
+          }
         },
         "turn_id": "discord:example-id-19d-03:example-id-19d-18"
       },

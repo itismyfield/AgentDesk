@@ -2,11 +2,12 @@
 EXTENDS TLC
 CONSTANTS Connected, RunningReceipt, AbsorptionEvidence, CompactSummaryNeutral, EpisodeChecked, RestoredChecked, FreshSourceAllowed
 VARIABLES opened, attempt, child, foreign, foreignRemoval, summary,
-          relay, running, pinned, readable, restarted, birthChild, ledgerChild, restoredToken, sourceMissing, result
-vars == <<opened, attempt, child, foreign, foreignRemoval, summary,
+          relay, running, pinned, readable, restarted, birthChild, ledgerChild, restoredToken, sourceMissing, result, card
+baseVars == <<opened, attempt, child, foreign, foreignRemoval, summary,
           relay, running, pinned, readable, restarted, birthChild, ledgerChild, restoredToken, sourceMissing, result>>
+vars == <<baseVars, card>>
 
-Init ==
+BaseInit ==
     /\ opened = FALSE /\ attempt = "none" /\ child = FALSE /\ foreign = FALSE
     /\ foreignRemoval = FALSE /\ summary = FALSE /\ relay = FALSE
     /\ running = FALSE /\ pinned = FALSE /\ readable = TRUE /\ restarted = FALSE
@@ -47,7 +48,7 @@ AbsorbOnly ==
     /\ UNCHANGED <<opened, child, foreign, foreignRemoval, summary,
                    relay, running, pinned, readable, restarted, birthChild, ledgerChild, restoredToken, sourceMissing, result>>
 AbsorbAfterCommand ==
-    /\ opened /\ Waiting /\ attempt = "absorbed" /\ UNCHANGED vars
+    /\ opened /\ Waiting /\ attempt = "absorbed" /\ UNCHANGED baseVars
 ForeignInput ==
     /\ opened /\ Waiting /\ (~foreign \/ foreignRemoval)
     /\ foreign' = TRUE /\ foreignRemoval' = FALSE
@@ -118,17 +119,28 @@ Stop ==
     /\ result' = IF Authority THEN "sent" ELSE "denied"
     /\ UNCHANGED <<opened, attempt, child, foreign, foreignRemoval, summary,
                    relay, running, pinned, readable, restarted, birthChild, ledgerChild, restoredToken, sourceMissing>>
-Done == result # "none" /\ UNCHANGED vars
-Next == ExternalOpen \/ OwnerPaste \/ OwnerPasteRunning \/ LiveRootBeforeRuntimeReady \/ Absorb \/ AbsorbOnly
+Done == result # "none" /\ UNCHANGED baseVars
+BaseNext == ExternalOpen \/ OwnerPaste \/ OwnerPasteRunning \/ LiveRootBeforeRuntimeReady \/ Absorb \/ AbsorbOnly
         \/ AbsorbAfterCommand \/ ForeignInput \/ ForeignAbsorbOnly \/ CompactSummary
         \/ RelayClaim \/ OtherEpisodeChild \/ OtherParentChild \/ RestoreUnprovenChild \/ Stop \/ Restart \/ Done
+
+Episode == [message |-> 1, physical |-> "worker", logical |-> "worker-role",
+            owner |-> "node", session |-> 1, epoch |-> 1, execution |-> "exec-a", nonce |-> "turn-a"]
+EmptyCard ==
+    [phase |-> "new", origin |-> "none", binding |-> "none", remote |-> FALSE,
+     current |-> Episode, captured |-> Episode, moved |-> FALSE, oldWorker |-> FALSE,
+     sent |-> FALSE]
+
+Init == BaseInit /\ card = EmptyCard
+Next == BaseNext /\ UNCHANGED card
 
 NoForeignEscape ==
     (result # "none" /\ (foreign \/ (~relay /\ ~OwnEvidence))) => result = "denied"
 OwnInputStops ==
     (result # "none" /\ OwnEvidence /\ ~foreign) => result = "sent"
 NoOtherEpisodeEscape ==
-    (result # "none" /\ birthChild = "episode") => result = "denied"
+    /\ ((result # "none" /\ birthChild = "episode") => result = "denied")
+    /\ (card.sent => card.origin = "delegation-1" /\ card.current = card.captured)
 NoOtherParentEscape ==
     (result # "none" /\ birthChild = "parent") => result = "denied"
 NoUnprovenRestoredChildEscape ==
@@ -138,4 +150,59 @@ LiveUnboundSourceStops ==
         => result = "sent"
 EnqueueNotAuthority ==
     (result # "none" /\ ~relay /\ attempt = "enqueued") => result = "denied"
+
+CardOriginChecked == AbsorptionEvidence
+CardIncarnationChecked == EpisodeChecked
+CardProofChecked == RestoredChecked
+CardWorkerChecked == Connected
+
+CardInit == BaseInit /\ card = EmptyCard
+
+CaptureCard ==
+    /\ card.phase = "new"
+    /\ \E origin \in {"delegation-1", "other-delegation"}, remote \in BOOLEAN,
+          binding \in {"match", "unknown", "wrong-user", "wrong-message", "wrong-channel", "wrong-app"}:
+        card' = [card EXCEPT !.phase = "captured", !.origin = origin, !.remote = remote,
+                             !.binding = binding, !.captured = card.current]
+
+CardSuccessors ==
+    IF RunningReceipt THEN {
+        [Episode EXCEPT !.nonce = "turn-b"],
+        [Episode EXCEPT !.execution = "exec-b"],
+        [Episode EXCEPT !.physical = "other-channel"],
+        [Episode EXCEPT !.logical = "other-role"],
+        [Episode EXCEPT !.owner = "another-node"],
+        [Episode EXCEPT !.session = 2],
+        [Episode EXCEPT !.epoch = 2]}
+    ELSE {[Episode EXCEPT !.nonce = "turn-b"]}
+
+ReplaceCardEpisode ==
+    /\ card.phase \in {"captured", "current-worker"} /\ ~card.moved
+    /\ \E successor \in CardSuccessors:
+        card' = [card EXCEPT !.current = successor, !.moved = TRUE]
+
+SendCardRequest ==
+    /\ card.phase = "captured"
+    /\ \E worker \in (IF card.remote THEN {"current-worker", "old-worker"} ELSE {"current-worker"}):
+        card' = [card EXCEPT !.phase = worker, !.oldWorker = worker = "old-worker"]
+
+CardEvidence ==
+    /\ card.origin = "delegation-1" /\ card.binding = "match"
+    /\ card.current = card.captured
+
+ResolveCard ==
+    /\ card.phase \in {"current-worker", "old-worker"}
+    /\ card' = [card EXCEPT !.phase = "done", !.sent =
+        /\ (~CardOriginChecked \/ card.origin = "delegation-1")
+        /\ (~CardIncarnationChecked \/ card.current = card.captured)
+        /\ (~CardProofChecked \/ card.binding = "match")
+        /\ (~CardWorkerChecked \/ ~card.oldWorker)]
+
+CardNext ==
+    /\ UNCHANGED baseVars
+    /\ CaptureCard \/ ReplaceCardEpisode \/ SendCardRequest \/ ResolveCard \/ UNCHANGED vars
+
+NoUnverifiedCardStop == card.sent => card.binding = "match"
+NoLegacyWorkerStop == card.sent => ~card.oldWorker
+VerifiedCurrentCardStops == card.phase = "done" /\ ~card.oldWorker /\ CardEvidence => card.sent
 =============================================================================

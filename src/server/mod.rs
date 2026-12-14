@@ -1296,13 +1296,20 @@ where
                 continue;
             }
         }
-        if crate::services::message_outbox::routine_incident::is_incident(
-            &row.source,
-            row.reason_code.as_deref(),
-        ) {
-            outbox_actionable_delivery::routine_incident::deliver(pg_pool, row, || {
-                deliver(row.clone())
-            })
+        if row.reason_code.as_deref().is_some_and(|reason| {
+            crate::services::message_outbox::routine_incident::is_fenced(&row.source, reason)
+        }) {
+            let send = &mut deliver;
+            outbox_actionable_delivery::routine_incident::deliver(
+                pg_pool,
+                row,
+                move || async move {
+                    match &row.attachment {
+                        Err(error) => ("invalid_attachment".to_string(), error.to_string()),
+                        Ok(_) => send(row.clone()).await,
+                    }
+                },
+            )
             .await;
             continue;
         }

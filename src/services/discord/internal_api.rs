@@ -159,9 +159,17 @@ pub async fn get_input_result(agent_id: &str, origin_id: &str) -> Result<Value, 
     request_query(Method::GET, &path, &[("origin_id", origin_id)]).await
 }
 
-/// `POST /api/turns/{channel}/cancel` without force; the id is a checked numeric channel id.
-pub async fn cancel_channel_turn(channel_id: &str) -> Result<Value, String> {
-    request_json(Method::POST, &format!("/api/turns/{channel_id}/cancel")).await
+pub async fn stop_delegated_turn(
+    agent: &str,
+    origin: &str,
+    execution: &str,
+) -> Result<Value, String> {
+    request_body(
+        Method::POST,
+        &format!("/api/agents/{agent}/turn/stop"),
+        &serde_json::json!({"origin_id":origin,"execution_id":execution}),
+    )
+    .await
 }
 
 pub async fn lookup_dispatch_info(dispatch_id: &str) -> Result<Value, String> {

@@ -156,6 +156,106 @@ pub(crate) async fn run_herdr_agent_stop(
     )
 }
 
+impl crate::services::discord::health::HealthRegistry {
+    pub(crate) async fn stop_delegated_active(
+        &self,
+        (pool, agent): (&sqlx::PgPool, &str),
+        route: &crate::services::agents::delegation::CallerRoute,
+        pinned: &crate::services::agents::delegation::DelegationIncarnation,
+    ) -> Option<serde_json::Value> {
+        if pool.is_closed() || agent.is_empty() {
+            return None;
+        }
+        let run = route.run.as_ref()?;
+        let provider = ProviderKind::from_str(&run.provider)?;
+        let channel = ChannelId::new(run.channel);
+        let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
+            &provider,
+            run.channel,
+        )
+        .ok()??;
+        if !route.matches_live(
+            (
+                &row.provider,
+                row.channel_id,
+                row.logical_channel_id.unwrap_or(row.channel_id),
+                row.user_msg_id,
+            ),
+            &row.input_origin_ids,
+        ) || row.turn_nonce.as_deref() != Some(pinned.turn_nonce.as_str())
+            || row.terminal_receipt.is_some()
+            || row.born_generation != pinned.generation
+            || crate::services::discord::runtime_store::process_generation() != pinned.generation
+        {
+            return None;
+        }
+        #[cfg(unix)]
+        if let (Some(session_id), Some(execution_nonce)) =
+            (row.hosted_record_id, row.hosted_execution_nonce.as_deref())
+        {
+            let shared = self
+                .shared_for_provider_on_channel(&provider, channel)
+                .await?;
+            let expected = crate::services::agents::turn::AgentHerdrStop::for_delegation(
+                pool,
+                (session_id, agent, &pinned.turn_nonce),
+                (
+                    execution_nonce,
+                    &pinned.owner,
+                    &run.provider,
+                    &run.channel.to_string(),
+                    &shared.token_hash,
+                ),
+            )
+            .await
+            .ok()??;
+            return run_herdr_agent_stop(self, &expected).await;
+        }
+        if row.hosted_record_id.is_some() || row.hosted_execution_nonce.is_some() {
+            return None;
+        }
+        let reference = route.evidence_ref();
+        let origin = route.origin();
+        self.cancel_delegated_process(
+            &provider,
+            channel,
+            &run.execution,
+            (&pinned.turn_nonce, pinned.generation),
+            (&origin.id(), &reference),
+        )
+        .await
+        .then(|| serde_json::json!({"intent":"recorded", "delivery":"pending", "settlement":"pending"}))
+    }
+
+    pub(crate) async fn withdraw_delegated_input(
+        &self,
+        route: &crate::services::agents::delegation::CallerRoute,
+    ) -> Result<bool, String> {
+        let run = route
+            .run
+            .as_ref()
+            .ok_or("delegation reservation unavailable")?;
+        let channel = ChannelId::new(run.channel);
+        let message = run.message().ok_or("delegation reservation invalid")?;
+        let provider =
+            ProviderKind::from_str(&run.provider).ok_or("delegation provider unsupported")?;
+        let Some(shared) = self
+            .shared_for_provider_on_channel(&provider, channel)
+            .await
+        else {
+            return Ok(false);
+        };
+        crate::services::discord::queue_io::cancel_delegated_original(
+            &shared,
+            &provider,
+            channel,
+            poise::serenity_prelude::MessageId::new(message),
+            (route.origin().id(), route.evidence_ref()),
+        )
+        .await
+    }
+}
+
 /// What `/stop` answers once its owner took the cancel: a Herdr holder's answer as it is, and
 /// "stopping" for a cancel that carries none.
 pub(in crate::services::discord) fn remote_cancel_reply(answer: &serde_json::Value) -> String {

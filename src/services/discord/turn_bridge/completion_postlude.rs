@@ -508,39 +508,52 @@ pub(super) async fn run_completion_postlude(
             "standby_relay": bridge_output_owner == Some(BridgeOutputOwner::StandbyRelay),
         }),
     );
-    if should_persist_transcript
+    use crate::db::session_transcripts::{AgyDelegationTerminal, PersistSessionTranscript};
+    let can_persist_transcript = should_persist_transcript
         && shared_owned.pg_pool.is_some()
         && (!routine_attempt_owns_turn
-            || !should_suppress_headless_delivery_for_cancel(Some(&cancel_token)))
-    {
-        let channel_id_text = channel_id.get().to_string();
-        if let Err(e) = crate::db::session_transcripts::persist_turn_db_in_context(
+            || !should_suppress_headless_delivery_for_cancel(Some(&cancel_token)));
+    let channel_id_text = channel_id.get().to_string();
+    let channel_context = !inflight_state.routine_presentation.out_of_conversation();
+    let transcript = PersistSessionTranscript {
+        turn_id: turn_id.as_str(),
+        session_key: adk_session_key.as_deref(),
+        channel_id: Some(channel_id_text.as_str()),
+        agent_id: role_binding
+            .as_ref()
+            .map(|binding| binding.role_id.as_str()),
+        provider: Some(provider.as_str()),
+        dispatch_id: dispatch_id.as_deref(),
+        user_message: &user_text_owned,
+        assistant_message: &full_response,
+        events: &transcript_events,
+        duration_ms: Some(turn_duration_ms(turn_start)),
+        turn_started_at_millis: crate::db::session_transcripts::discord_message_started_at_millis(
+            user_msg_id,
+        ),
+    };
+    let agy_delegation = (primary_turn_outcome == "completed"
+        && !input_runs_again
+        && !preserve_inflight_for_cleanup_retry
+        && !routine_attempt_owns_turn
+        && provider == ProviderKind::Antigravity
+        && user_msg_id.is_some_and(|message| message.get() == inflight_state.user_msg_id)
+        && channel_id.get() == inflight_state.channel_id
+        && inflight_state.owns_agy_delegation())
+    .then(|| AgyDelegationTerminal::capture(&transcript))
+    .flatten();
+    if can_persist_transcript
+        && agy_delegation.is_none()
+        && let Err(e) = crate::db::session_transcripts::persist_turn_db_in_context(
             shared_owned.pg_pool.as_ref(),
-            crate::db::session_transcripts::PersistSessionTranscript {
-                turn_id: turn_id.as_str(),
-                session_key: adk_session_key.as_deref(),
-                channel_id: Some(channel_id_text.as_str()),
-                agent_id: role_binding
-                    .as_ref()
-                    .map(|binding| binding.role_id.as_str()),
-                provider: Some(provider.as_str()),
-                dispatch_id: dispatch_id.as_deref(),
-                user_message: &user_text_owned,
-                assistant_message: &full_response,
-                events: &transcript_events,
-                duration_ms: Some(turn_duration_ms(turn_start)),
-                turn_started_at_millis:
-                    crate::db::session_transcripts::discord_message_started_at_millis(user_msg_id),
-            },
+            transcript.clone(),
             routine_attempt_owns_turn.then_some(ctx.clear_fence),
-            // A silent isolated routine run keeps its evidence out of the channel's conversation.
-            !inflight_state.routine_presentation.out_of_conversation(),
+            channel_context,
         )
         .await
-        {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!("  [{ts}] ⚠ failed to persist session transcript: {e}");
-        }
+    {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        tracing::warn!("  [{ts}] ⚠ failed to persist session transcript: {e}");
     }
 
     // #4307 PR-A: persist per-turn memento recall/feedback stats so the
@@ -839,6 +852,34 @@ pub(super) async fn run_completion_postlude(
         let receipt_kept = match turn_analytics::terminal_receipt_outcome(primary_turn_outcome)
             .filter(|_| !input_runs_again)
         {
+            Some(_) if agy_delegation.is_some() => {
+                if let Some((pool, terminal)) =
+                    shared_owned.pg_pool.as_ref().zip(agy_delegation.as_ref())
+                {
+                    let full_transcript = can_persist_transcript.then(|| {
+                        let elapsed = turn_duration_ms(turn_start);
+                        let started = chrono::Utc::now()
+                            .timestamp_millis()
+                            .saturating_sub(elapsed);
+                        (
+                            PersistSessionTranscript {
+                                turn_started_at_millis: Some(started),
+                                ..transcript
+                            },
+                            channel_context,
+                        )
+                    });
+                    !crate::services::discord::receipt_settle::record_agy_delegation(
+                        pool,
+                        &inflight_state,
+                        terminal,
+                        full_transcript,
+                    )
+                    .await
+                } else {
+                    true
+                }
+            }
             Some(outcome) => {
                 !turn_analytics::record_terminal_receipt(
                     shared_owned.pg_pool.as_ref(),

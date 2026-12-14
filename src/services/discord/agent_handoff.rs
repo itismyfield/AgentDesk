@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::PgPool;
 
 use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
@@ -390,22 +390,66 @@ pub(crate) async fn start_agent_handoff_turn(
     expect_reply: Option<bool>,
     source: Option<String>,
     metadata: Option<Value>,
-    delegation_route: Option<&mut Transaction<'_, Postgres>>,
+    delegation_route: Option<crate::services::agents::delegation::CallerRoute>,
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
     super::queue_io::decision_drain::reject_handoff_source(source.as_deref(), metadata.as_ref())
         .map_err(AgentHandoffError::bad_request)?;
     let to_agent_id_trimmed = to_agent_id.trim();
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id_trimmed)
-        .await
-        .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
-        .ok_or_else(|| AgentHandoffError::agent_not_found(to_agent_id_trimmed))?;
-
+    if let Some(route) = delegation_route {
+        let fingerprint = crate::services::agents::delegation::request_fingerprint(json!([
+            prompt.trim(),
+            channel_kind.as_str(),
+            prefix,
+            expect_reply,
+            source,
+            metadata
+        ]));
+        let target = match &route.run {
+            Some(run) if run.fingerprint == fingerprint => None,
+            Some(_) => return Err(AgentHandoffError::bad_request("origin_id_conflict")),
+            None => {
+                let bindings = handoff_bindings(pg_pool, to_agent_id_trimmed).await?;
+                Some(resolve_agent_handoff_turn_target(
+                    &bindings,
+                    from_agent_id,
+                    to_agent_id,
+                    prompt.trim(),
+                    channel_kind,
+                    prefix,
+                    None,
+                    ReplyRoute::Mailbox,
+                )?)
+            }
+        };
+        return start_delegated_turn(
+            registry,
+            pg_pool,
+            route,
+            DelegatedTurnRequest {
+                worker: to_agent_id_trimmed,
+                channel_kind,
+                content: build_agent_handoff_content(
+                    from_agent_id.trim(),
+                    to_agent_id_trimmed,
+                    prompt.trim(),
+                    prefix,
+                    None,
+                    ReplyRoute::Mailbox,
+                ),
+                fingerprint,
+                source,
+                metadata,
+            },
+            target,
+        )
+        .await;
+    }
+    let bindings = handoff_bindings(pg_pool, to_agent_id_trimmed).await?;
     let reply_route = if expect_reply == Some(true) {
         resolve_reply_route(pg_pool, from_agent_id).await?
     } else {
         ReplyRoute::Mailbox
     };
-
     let target = resolve_agent_handoff_turn_target(
         &bindings,
         from_agent_id,
@@ -416,16 +460,6 @@ pub(crate) async fn start_agent_handoff_turn(
         expect_reply,
         reply_route,
     )?;
-
-    // A delegation's channel is recorded before its turn starts, so its result names this run.
-    crate::services::agents::delegation::record_target(
-        pg_pool,
-        metadata.as_ref(),
-        target.channel_id_num,
-        delegation_route,
-    )
-    .await
-    .map_err(AgentHandoffError::internal)?;
     let result = health::start_headless_agent_turn(
         registry,
         poise::serenity_prelude::ChannelId::new(target.channel_id_num),
@@ -436,8 +470,125 @@ pub(crate) async fn start_agent_handoff_turn(
         None,
     )
     .await;
-
     map_turn_start_result(&target, result)
+}
+
+async fn handoff_bindings(
+    pool: &PgPool,
+    worker: &str,
+) -> Result<AgentChannelBindings, AgentHandoffError> {
+    crate::db::agents::load_agent_channel_bindings_pg(pool, worker)
+        .await
+        .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
+        .ok_or_else(|| AgentHandoffError::agent_not_found(worker))
+}
+
+struct DelegatedTurnRequest<'a> {
+    worker: &'a str,
+    channel_kind: AgentHandoffChannelKind,
+    content: String,
+    fingerprint: String,
+    source: Option<String>,
+    metadata: Option<Value>,
+}
+
+async fn start_delegated_turn(
+    registry: &HealthRegistry,
+    pool: &PgPool,
+    route: crate::services::agents::delegation::CallerRoute,
+    request: DelegatedTurnRequest<'_>,
+    target: Option<AgentHandoffTurnTarget>,
+) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
+    use crate::services::agents::delegation::ReservedRun;
+    use poise::serenity_prelude::ChannelId;
+    let unavailable = || AgentHandoffError::turn_unavailable("delegation_admission_unconfirmed");
+    let input = (request.source.as_deref(), request.metadata.as_ref());
+    let route = match target {
+        Some(target) => {
+            let channel = target.channel_id_num;
+            let reserved =
+                HealthRegistry::delegation_reservation(ChannelId::new(channel), input, None);
+            let run = ReservedRun::new(
+                channel,
+                target.provider.as_str().to_owned(),
+                reserved.turn_id().to_owned(),
+                request.fingerprint,
+                HealthRegistry::delegation_uses_owner(&target.provider, channel),
+            );
+            route
+                .reserve(pool, run)
+                .await
+                .map_err(|reason| match reason {
+                    "origin_id_conflict" => AgentHandoffError::bad_request(reason),
+                    _ => unavailable(),
+                })?
+        }
+        None => route,
+    };
+    let run = route.run.as_ref().ok_or_else(unavailable)?;
+    let reply = |status| AgentHandoffTurnResponse {
+        channel_id_num: run.channel,
+        channel_id: run.channel.to_string(),
+        to_agent_id: request.worker.to_string(),
+        channel_kind: request.channel_kind.as_str(),
+        turn_id: run.execution.clone(),
+        status,
+    };
+    if let Some(status) = route.admitted(pool).await.map_err(|_| unavailable())? {
+        return Ok(reply(if status == "accepted" {
+            "accepted"
+        } else {
+            "started"
+        }));
+    }
+    let claim = route.begin(pool).await.map_err(|_| unavailable())?;
+    if claim.is_none() && !run.owner_only {
+        return Err(unavailable());
+    }
+    let provider = ProviderKind::from_str(&run.provider).ok_or_else(unavailable)?;
+    let message = run.message().ok_or_else(unavailable)?;
+    let reservation =
+        HealthRegistry::delegation_reservation(ChannelId::new(run.channel), input, Some(message));
+    let started = registry
+        .start_reserved_delegation(
+            provider,
+            (request.content, request.source, request.metadata),
+            reservation,
+            run.owner_only,
+        )
+        .await;
+    match started {
+        Ok(outcome)
+            if outcome.turn_id == run.execution
+                && outcome.status
+                    != crate::services::turn_orchestrator::HeadlessTurnStartStatus::Consumed =>
+        {
+            let status = outcome.status.as_str();
+            route
+                .accept(pool, status)
+                .await
+                .map_err(|_| unavailable())?;
+            Ok(reply(status))
+        }
+        Ok(_) => Err(unavailable()),
+        Err(error) => {
+            if let Some(claim) = claim.filter(|_| !run.owner_only) {
+                route
+                    .release_unstarted(pool, claim)
+                    .await
+                    .map_err(|_| unavailable())?;
+            }
+            Err(match error {
+                HeadlessTurnStartError::Conflict(reason)
+                | HeadlessTurnStartError::InvalidTarget(reason) => {
+                    AgentHandoffError::conflict(reason)
+                }
+                HeadlessTurnStartError::Internal(reason) => {
+                    AgentHandoffError::turn_unavailable(reason)
+                }
+            })
+        }
+    }
 }
 
 fn channel_for_kind(
@@ -927,39 +1078,48 @@ mod tests {
         );
     }
 
-    /// A delegation records the channel the handoff picked before its turn starts, so the result
-    /// card checks that very run, not the worker's channels as read earlier or later.
     #[tokio::test(flavor = "current_thread")]
     async fn delegation_records_the_picked_channel_before_its_turn_starts_pg() {
         use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
-        use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
+        use crate::services::agents::delegation::{handoff_origin, stored_delegation};
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         seed_agent(&pool, "sec", Some("7100001"), None).await;
         seed_agent(&pool, "worker", Some("7100011"), Some("7100012")).await;
-        let HandoffOrigin {
-            metadata,
-            delegation,
-            ..
-        } = handoff_origin(&pool, "sec", "worker", true, None, None)
+        let prepared = handoff_origin(&pool, "sec", "worker", true, None, None)
             .await
             .unwrap();
-        let origin = delegation.unwrap().origin.id();
+        let origin = prepared.delegation.unwrap().origin.id();
         let registry = HealthRegistry::new();
         let cdx = AgentHandoffChannelKind::Cdx;
-        let start = start_agent_handoff_turn(
-            &registry, &pool, "sec", "worker", "prompt", cdx, true, None, None, metadata, None,
+        assert!(
+            start_agent_handoff_turn(
+                &registry,
+                &pool,
+                "sec",
+                "worker",
+                "prompt",
+                cdx,
+                true,
+                None,
+                None,
+                prepared.metadata,
+                prepared.route,
+            )
+            .await
+            .is_err()
         );
-        let _ = start.await;
-        let recorded: Vec<(String, String)> = sqlx::query_as(
-            "SELECT entity_id, action FROM audit_logs WHERE entity_type = 'delegation_target'",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let run = stored_delegation(&pool, &origin)
+            .await
+            .unwrap()
+            .unwrap()
+            .run
+            .unwrap();
+        assert_eq!(run.channel, 7_100_012);
+        assert_eq!(run.provider, "codex");
+        assert!(run.execution.starts_with("discord:7100012:"));
         pool.close().await;
         db.drop().await;
-        assert_eq!(recorded, [(origin, "channel=7100012".to_string())]);
     }
 
     #[test]

@@ -22,9 +22,21 @@ pub(crate) struct HeadlessTurnReservation {
     pub(super) placeholder_msg_id: MessageId,
     /// How the start claims the mailbox: at once, or behind input queued or reserved before it.
     admission: TurnAdmissionOrder,
+    delegation_owner: Option<bool>,
 }
 
 impl HeadlessTurnReservation {
+    pub(in crate::services::discord) fn for_delegation(self, owner_only: bool) -> Self {
+        Self {
+            delegation_owner: Some(owner_only),
+            ..self
+        }
+    }
+
+    pub(super) fn delegation_owner(&self) -> Option<bool> {
+        self.delegation_owner
+    }
+
     /// Names a new iMessage or Decision admission by its origin (iMessage before its reply episode binds); restored owner fronts keep their ID.
     pub(in crate::services::discord) fn for_input(
         self,
@@ -125,6 +137,7 @@ pub(in crate::services::discord) fn owner_headless_turn(
         user_msg_id: message,
         placeholder_msg_id,
         admission,
+        delegation_owner: None,
     }
 }
 
@@ -133,6 +146,7 @@ pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReser
         user_msg_id: next_headless_turn_message_id(),
         placeholder_msg_id: next_headless_turn_message_id(),
         admission: TurnAdmissionOrder::Immediate,
+        delegation_owner: None,
     }
 }
 

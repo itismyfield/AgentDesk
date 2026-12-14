@@ -80,6 +80,33 @@ impl AgentHerdrStop {
         }))
     }
 
+    pub async fn for_delegation(
+        pool: &sqlx::PgPool,
+        (session_id, agent, turn_nonce): (i64, &str, &str),
+        (execution_nonce, owner, provider, channel, token): (&str, &str, &str, &str, &str),
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT id, hosted_execution, active_turn_nonce FROM sessions
+             WHERE id=$1 AND agent_id=$2 AND active_turn_nonce=$3",
+        )
+        .bind(session_id)
+        .bind(agent)
+        .bind(turn_nonce)
+        .fetch_optional(pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Self::from_row(&row, agent)?.filter(|expected| {
+            let execution = &expected.execution;
+            execution.execution_nonce == execution_nonce
+                && execution.owner.owner_node == owner
+                && execution.owner.provider == provider
+                && execution.owner.channel_id == channel
+                && execution.owner.discord_token_hash == token
+        }))
+    }
+
     pub fn matches(&self, row: &HostedObservation) -> bool {
         row.session_id() == self.session_id
             && matches!(&row.record, HostedRecord::Known(record) if record == self.execution.as_ref())

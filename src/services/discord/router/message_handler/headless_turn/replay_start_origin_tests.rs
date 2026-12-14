@@ -206,7 +206,9 @@ fn p7340_exact_retry_keeps_the_origin_on_the_same_execution_pg() {
             None,
         )
         .await;
-        use crate::services::agents::delegation::{handoff_origin, publish_result_cards};
+        use crate::services::agents::delegation::{
+            ReservedRun, handoff_origin, publish_result_cards,
+        };
         let prepared = handoff_origin(
             &host.pool,
             "delegation-requester",
@@ -217,7 +219,19 @@ fn p7340_exact_retry_keeps_the_origin_on_the_same_execution_pg() {
         )
         .await
         .unwrap();
-        prepared.route.unwrap().commit().await.unwrap();
+        let run = ReservedRun::new(
+            channel.get(),
+            "claude".into(),
+            turn_id.clone(),
+            "exact-retry-fixture".into(),
+            false,
+        );
+        prepared
+            .route
+            .unwrap()
+            .reserve(&host.pool, run)
+            .await
+            .unwrap();
         let outcome = host
             .start(channel, "imessage", prepared.metadata, reservation)
             .await;

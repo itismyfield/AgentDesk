@@ -65,7 +65,7 @@ pub(super) async fn message_outbox_loop(
                 )
                 .await
             {
-                tracing::warn!("[outbox] abandoned incident posting sweep failed: {error}");
+                tracing::warn!("[outbox] abandoned fenced posting sweep failed: {error}");
             }
             next_gc_at = std::time::Instant::now() + Duration::from_secs(3600);
         }

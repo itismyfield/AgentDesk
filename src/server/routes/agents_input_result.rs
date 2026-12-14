@@ -14,7 +14,8 @@ use super::auth::HumanInputCaller;
 use super::respond::{POOL_UNAVAILABLE, Reply, fail, ok};
 use crate::db::agents::AgentChannelBindings;
 use crate::services::agents::input_result::{
-    FinalAnswer, InputResult, MAX_ORIGIN_ID_LEN, OriginChannel, final_answer, lookup,
+    InputResult, MAX_ORIGIN_ID_LEN, OriginChannel, WorkerResultProjection, lookup,
+    project_worker_result,
 };
 use crate::services::provider::ProviderKind;
 
@@ -43,19 +44,30 @@ pub async fn input_result(
     let Some(pool) = state.pg_pool_ref() else {
         return fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE);
     };
-    let bindings = match crate::db::agents::load_agent_channel_bindings_pg(pool, &id).await {
-        Ok(Some(bindings)) => bindings,
-        Ok(None) => return fail(StatusCode::NOT_FOUND, "agent_not_found"),
-        Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable"),
+    let exact = crate::services::agents::delegation::lookup_by_origin(pool, &id, origin).await;
+    let result = match exact {
+        Ok(Some(result)) => Ok(result),
+        Err(error) => Err(error),
+        Ok(None) => {
+            let bindings = match crate::db::agents::load_agent_channel_bindings_pg(pool, &id).await
+            {
+                Ok(Some(bindings)) => bindings,
+                Ok(None) => return fail(StatusCode::NOT_FOUND, "agent_not_found"),
+                Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable"),
+            };
+            lookup(pool, &id, origin, &origin_channels(&bindings)).await
+        }
     };
-    match lookup(pool, &id, origin, &origin_channels(&bindings)).await {
+    match result {
         Ok(Some(result)) => {
-            let answer = match &result {
-                InputResult::Terminal(receipt) => final_answer(pool, receipt).await,
+            let projection = match &result {
+                InputResult::Terminal(receipt) => {
+                    project_worker_result(pool, receipt).await.map(Some)
+                }
                 _ => Ok(None),
             };
-            match answer {
-                Ok(answer) => ok(result_body(&id, origin, result, answer)),
+            match projection {
+                Ok(projection) => ok(result_body(&id, origin, result, projection)),
                 Err(error) => {
                     tracing::warn!(agent_id = %id, %error, "input result answer read failed");
                     fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable")
@@ -112,7 +124,7 @@ fn result_body(
     agent_id: &str,
     origin_id: &str,
     result: InputResult,
-    answer: Option<FinalAnswer>,
+    projection: Option<WorkerResultProjection>,
 ) -> Value {
     let (channel_id, execution_id, terminal) = match result {
         // Admitted and waiting: no execution has taken the input yet.
@@ -127,18 +139,23 @@ fn result_body(
             channel_id,
             execution_id,
         } => (channel_id.to_string(), execution_id, Value::Null),
-        InputResult::Terminal(receipt) => (
-            receipt.channel_id,
-            receipt.turn_id,
-            json!({
-                "outcome": receipt.terminal_outcome,
-                "confirmed_at": receipt.terminal_confirmed_at.to_rfc3339(),
-                // All three null unless the execution completed with a verified final record.
-                "final_answer_text": answer.as_ref().map(|a| a.text.as_str()),
-                "final_answer_boundary": answer.as_ref().map(|a| &a.boundary),
-                "final_answer_source": answer.as_ref().map(|a| a.source),
-            }),
-        ),
+        InputResult::Terminal(receipt) => {
+            let projection = projection.expect("a terminal result has a projection");
+            let answer = projection.answer;
+            (
+                receipt.channel_id,
+                receipt.turn_id,
+                json!({
+                    "outcome": receipt.terminal_outcome,
+                    "confirmed_at": receipt.terminal_confirmed_at.to_rfc3339(),
+                    "worker_result": projection.worker_result,
+                    "answer_state": projection.answer_state,
+                    "final_answer_text": answer.as_ref().map(|a| a.text.as_str()),
+                    "final_answer_boundary": answer.as_ref().map(|a| &a.boundary),
+                    "final_answer_source": answer.as_ref().map(|a| a.source),
+                }),
+            )
+        }
     };
     json!({
         "ok": true,

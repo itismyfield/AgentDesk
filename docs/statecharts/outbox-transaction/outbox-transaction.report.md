@@ -114,3 +114,11 @@ cd docs/statecharts/outbox-transaction
 ownerTx/ownerConnection, provider/insert 실행 target, 실행 결과에 기록하는 tx/connection ID를 분리했다. foreign-tx는 다른 INSERT tx/connection(9), foreign-provider-connection은 다른 SELECT connection(9)을 선택한다. SameTransaction/SameProviderConnection이 각각 RED다. split-insert도 이제 SameTransaction이 함께 RED다. 이는 모델이 선언한 연결 관계의 검출력 보강이며 실제 Rust/PG의 connection 증거가 아니다.
 
 보강 전 7 cfg는 Current/Service GREEN, 5 expected RED였고 SameTransaction은 split-insert에서 GREEN이었다. 보강 후 9 cfg는 Current/Service GREEN, 기존 5 + foreign 2 expected RED이며 split-insert의 SameTransaction도 RED다. 모든 cfg를 plain TLC로 재실행했고 `logs/s13-1/tlc-*.log`에 raw trace/상태 수, `tlc-commands.json`에 명령/exit를 남겼다. 전체 broken 집합은 `p2-checker.log`로 확인했다. 앞 절의 상태 수·시간·trace state 개수는 보강 전 설계 실행의 기록이다.
+
+## #8287 위임 접수·결과
+
+기준 코드: `d94e44667ebce8306f8f7781b1dbb2a34009bb36`. 위임 origin 하나에서 접수·결과 키를 나눠 모델링했다. 접수는 원본 인수 커밋, 결과는 종료 영수증 커밋이 먼저다. 실패·취소 행까지 조회하므로 두 리더나 재시작으로 같은 종류가 재적재돼도 기존 행을 쓴다. 확실히 보내지 못한 행만 같은 행으로 되돌린다. POST 전에 작업자가 사라지거나 POST 뒤 ACK만 사라져도 미확정 행을 재발송하지 않는다. 동일 발송의 지연 ACK는 새 POST 없이 확정할 수 있다.
+
+`OutboxTransactionDelegation.cfg`는 정상이다. 실패·취소 행을 잊는 변이는 `OneRowPerOriginAndRole`, 재시작 후 미확정 행을 재발송하는 변이는 `UnknownDoesNotRepost`와 `NoDuplicateCardPost`를 위반한다. 관측 성공을 보장하는 모델이 아니라 중복 효과를 막는 모델이다.
+
+TLC 1.7.4 공식 러너: OutboxTransaction 12/12(기존 9, 신규 3), 수정된 두 모델 합계 25/25 기대 일치, 미완료 0, 종료 0(24.2초). Rust 빌드·시험이나 운영 검증은 이 결과에 포함하지 않는다.

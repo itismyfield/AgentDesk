@@ -11,6 +11,7 @@ pub mod mentions;
 mod plain;
 pub mod routine_incident;
 use diagnostics::{warn_lifecycle_enqueue_failure, warn_outbox_enqueue_failure};
+pub use routine_incident::enqueue_delegation_card;
 mod session_notice;
 pub mod source_registry;
 pub use attachments::{

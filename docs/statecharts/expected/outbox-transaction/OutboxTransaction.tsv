@@ -1,4 +1,7 @@
 outbox-transaction/OutboxTransactionCurrent.cfg	OutboxTransaction	-	-
+outbox-transaction/OutboxTransactionDelegation.cfg	OutboxTransaction	-	-
+outbox-transaction/OutboxTransactionDelegationDropRowFence.cfg	OutboxTransaction	OneRowPerOriginAndRole	-
+outbox-transaction/OutboxTransactionDelegationRetryUnknown.cfg	OutboxTransaction	UnknownDoesNotRepost,NoDuplicateCardPost	-
 outbox-transaction/OutboxTransactionEarlyCensus.cfg	OutboxTransaction	CensusObservationPointPreserved	-
 outbox-transaction/OutboxTransactionForeignProviderConnection.cfg	OutboxTransaction	SameProviderConnection	-
 outbox-transaction/OutboxTransactionForeignTx.cfg	OutboxTransaction	SameTransaction	-

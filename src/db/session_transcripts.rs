@@ -226,6 +226,7 @@ pub(crate) async fn persist_turn_db_with_clear_fence(
 enum TranscriptWriter {
     Ordinary(Option<ChannelClearFence>),
     NativeCompletion,
+    Delegation,
 }
 
 pub async fn persist_native_completion_db(
@@ -247,6 +248,20 @@ pub async fn persist_turn_db_in_context(
 ) -> Result<bool> {
     let writer = TranscriptWriter::Ordinary(fence);
     persist_transcript(pg_pool, entry, channel_context, writer).await
+}
+
+pub async fn persist_delegation_transcript(
+    pool: &PgPool,
+    entry: PersistSessionTranscript<'_>,
+    channel_context: bool,
+) -> Result<bool> {
+    persist_transcript(
+        Some(pool),
+        entry,
+        channel_context,
+        TranscriptWriter::Delegation,
+    )
+    .await
 }
 
 async fn persist_transcript(
@@ -294,20 +309,22 @@ async fn persist_transcript(
             );
             return Ok(false);
         }
-        persist_turn_pg_on(&mut *tx, &prepared).await?;
+        persist_turn_pg_on(&mut *tx, &prepared, true).await?;
         tx.commit().await?;
         return Ok(true);
     }
 
     let native = matches!(writer, TranscriptWriter::NativeCompletion);
+    let delegation = matches!(writer, TranscriptWriter::Delegation);
+    let require_fence = native || delegation;
     let started = entry
         .turn_started_at_millis
         .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis);
     let (Some(channel_id), Some(turn_started_at)) = (prepared.channel_id.as_deref(), started)
     else {
-        if native {
+        if require_fence {
             return Err(anyhow!(
-                "native completion requires a channel and turn start"
+                "terminal transcript requires a channel and turn start"
             ));
         }
         persist_turn_pg(pool, &prepared).await?;
@@ -316,7 +333,7 @@ async fn persist_transcript(
 
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
-        Err(error) if native => return Err(error.into()),
+        Err(error) if require_fence => return Err(error.into()),
         Err(error) => {
             tracing::warn!(
                 channel_id,
@@ -328,7 +345,7 @@ async fn persist_transcript(
         }
     };
     if let Err(error) = lock_channel_transcript_clear_fence(&mut tx, channel_id).await {
-        if native {
+        if require_fence {
             return Err(error);
         }
         tracing::warn!(
@@ -373,7 +390,7 @@ async fn persist_transcript(
             prepared.channel_context &= covered;
         }
         Ok(_) => {}
-        Err(error) if native => return Err(error.into()),
+        Err(error) if require_fence => return Err(error.into()),
         Err(error) => {
             tracing::warn!(
                 channel_id,
@@ -390,7 +407,7 @@ async fn persist_transcript(
         }
     }
 
-    persist_turn_pg_on(&mut *tx, &prepared).await?;
+    persist_turn_pg_on(&mut *tx, &prepared, !delegation).await?;
     tx.commit()
         .await
         .map_err(|error| anyhow!("commit postgres transcript failed: {error}"))?;
@@ -410,10 +427,14 @@ async fn lock_channel_transcript_clear_fence(
 }
 
 async fn persist_turn_pg(pool: &PgPool, entry: &PreparedSessionTranscript) -> Result<()> {
-    persist_turn_pg_on(pool, entry).await
+    persist_turn_pg_on(pool, entry, true).await
 }
 
-async fn persist_turn_pg_on<'e, E>(executor: E, entry: &PreparedSessionTranscript) -> Result<()>
+async fn persist_turn_pg_on<'e, E>(
+    executor: E,
+    entry: &PreparedSessionTranscript,
+    replace: bool,
+) -> Result<()>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
@@ -441,7 +462,8 @@ where
             assistant_message = EXCLUDED.assistant_message,
             events_json = EXCLUDED.events_json,
             duration_ms = EXCLUDED.duration_ms,
-            channel_context = session_transcripts.channel_context AND EXCLUDED.channel_context",
+            channel_context = session_transcripts.channel_context AND EXCLUDED.channel_context
+         WHERE $12::boolean",
     )
     .bind(&entry.turn_id)
     .bind(&entry.session_key)
@@ -454,10 +476,207 @@ where
     .bind(&entry.events_json)
     .bind(entry.duration_ms)
     .bind(entry.channel_context)
+    .bind(replace)
     .execute(executor)
     .await
     .map_err(|e| anyhow!("persist postgres transcript failed: {e}"))?;
     Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AgyDelegationTerminal {
+    turn_id: String,
+    channel_id: String,
+    result_event_index: u32,
+    event: SessionTranscriptEvent,
+    agent_id: Option<String>,
+}
+
+impl AgyDelegationTerminal {
+    pub fn capture(entry: &PersistSessionTranscript<'_>) -> Option<Self> {
+        if entry.provider != Some("antigravity") {
+            return None;
+        }
+        let channel_id = normalized_opt(entry.channel_id)?;
+        let turn_id = normalized_opt(Some(entry.turn_id))?;
+        let mut results = entry
+            .events
+            .iter()
+            .filter_map(normalize_event)
+            .enumerate()
+            .filter(|(_, event)| event.kind == SessionTranscriptEventKind::Result);
+        let (index, event) = results.next()?;
+        if results.next().is_some() || event.is_error {
+            return None;
+        }
+        Some(Self {
+            turn_id,
+            channel_id,
+            result_event_index: u32::try_from(index).ok()?,
+            event,
+            agent_id: normalized_opt(entry.agent_id),
+        })
+    }
+
+    pub fn agent_id(&self) -> Option<&str> {
+        self.agent_id.as_deref()
+    }
+}
+
+pub async fn persist_agy_delegation_receipt(
+    pool: &PgPool,
+    receipt: &crate::db::turns::TurnReceipt<'_>,
+    terminal: &AgyDelegationTerminal,
+) -> Result<()> {
+    use crate::db::turns::TerminalOutcome;
+    if receipt.provider != "antigravity"
+        || receipt.turn_id != terminal.turn_id
+        || receipt.channel_id != terminal.channel_id
+        || receipt.outcome != TerminalOutcome::Completed
+        || terminal.event.kind != SessionTranscriptEventKind::Result
+        || terminal.event.is_error
+    {
+        return Err(anyhow!(
+            "delegation terminal evidence does not name a completed AGY turn"
+        ));
+    }
+    let mut event = serde_json::to_value(&terminal.event)?;
+    event["result_event_index"] = terminal.result_event_index.into();
+    let mut tx = pool.begin().await?;
+    crate::db::turns::record_turn_receipt_on(&mut *tx, receipt).await?;
+    sqlx::query(
+        r#"INSERT INTO session_transcripts (
+             turn_id, session_key, channel_id, agent_id, provider, user_message, assistant_message,
+             events_json, channel_context
+         )
+         SELECT $1, $2, $3, $4, 'antigravity', '', '', jsonb_build_array($5::jsonb), FALSE
+         FROM turns
+         WHERE turn_id = $1 AND channel_id = $3 AND provider = 'antigravity'
+           AND (agent_id IS NULL OR $4::text IS NULL OR agent_id = $4)
+           AND terminal_outcome = 'completed' AND terminal_confirmed_at = $6
+         ON CONFLICT (turn_id) DO UPDATE SET events_json = session_transcripts.events_json
+           || CASE WHEN EXISTS (
+               SELECT 1 FROM jsonb_array_elements(
+                   CASE WHEN jsonb_typeof(session_transcripts.events_json) = 'array'
+                        THEN session_transcripts.events_json ELSE '[]'::jsonb END
+               ) AS prior(event)
+               WHERE prior.event->>'kind' = 'result'
+           ) THEN '[{"kind":"result","status":"delegation_evidence_conflict","is_error":true}]'::jsonb
+             ELSE EXCLUDED.events_json END
+         WHERE session_transcripts.channel_id = EXCLUDED.channel_id
+           AND session_transcripts.provider = EXCLUDED.provider
+           AND (session_transcripts.agent_id IS NULL OR EXCLUDED.agent_id IS NULL
+                OR session_transcripts.agent_id = EXCLUDED.agent_id)
+           AND jsonb_typeof(session_transcripts.events_json) = 'array'
+           AND NOT (session_transcripts.events_json @> '[{"status":"delegation_evidence_conflict"}]'::jsonb)
+           AND NOT EXISTS (
+               SELECT 1 FROM jsonb_array_elements(
+                   CASE WHEN jsonb_typeof(session_transcripts.events_json) = 'array'
+                        THEN session_transcripts.events_json ELSE '[]'::jsonb END
+               ) WITH ORDINALITY AS prior(event, ordinal)
+               WHERE (prior.event - 'result_event_index') = ($5::jsonb - 'result_event_index')
+                 AND COALESCE(prior.event->>'result_event_index', (prior.ordinal - 1)::text)
+                      = $5::jsonb->>'result_event_index'
+           )"#,
+    )
+    .bind(receipt.turn_id)
+    .bind(receipt.session_key)
+    .bind(receipt.channel_id)
+    .bind(terminal.agent_id())
+    .bind(event)
+    .bind(receipt.confirmed_at)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub enum TerminalTranscriptEvidence {
+    Uncommitted,
+    Unavailable,
+    Antigravity(Vec<serde_json::Value>),
+}
+
+#[derive(sqlx::FromRow)]
+struct TerminalTranscriptRow {
+    receipt: bool,
+    agrees: bool,
+    provider: Option<String>,
+    agent_id: Option<String>,
+    events: Option<serde_json::Value>,
+}
+
+pub async fn load_terminal_transcript_evidence(
+    pool: &PgPool,
+    receipt: &crate::db::turns::OriginReceipt,
+) -> Result<TerminalTranscriptEvidence> {
+    let rows = sqlx::query_as::<_, TerminalTranscriptRow>(
+        "WITH stored_receipts AS (
+             SELECT channel_id, provider, agent_id, terminal_outcome, terminal_confirmed_at
+               FROM turns WHERE turn_id = $1 AND terminal_outcome IS NOT NULL
+             UNION ALL
+             SELECT channel_id, provider, agent_id, terminal_outcome, terminal_confirmed_at
+               FROM turns_archive WHERE turn_id = $1 AND terminal_outcome IS NOT NULL
+         ), stored_transcripts AS (
+             SELECT channel_id, provider, agent_id, events_json
+               FROM session_transcripts WHERE turn_id = $1
+             UNION ALL
+             SELECT channel_id, provider, agent_id, events_json
+               FROM session_transcripts_archive WHERE turn_id = $1
+         )
+         SELECT TRUE AS receipt,
+                COALESCE(channel_id = $2 AND terminal_outcome = $3 AND terminal_confirmed_at = $4, FALSE) AS agrees,
+                provider, agent_id, NULL::JSONB AS events
+           FROM stored_receipts
+         UNION ALL
+         SELECT FALSE, COALESCE(channel_id = $2, FALSE), provider, agent_id,
+                CASE WHEN provider = 'antigravity' THEN events_json END
+           FROM stored_transcripts
+          LIMIT 9",
+    )
+    .bind(&receipt.turn_id)
+    .bind(&receipt.channel_id)
+    .bind(&receipt.terminal_outcome)
+    .bind(receipt.terminal_confirmed_at)
+    .fetch_all(pool)
+    .await?;
+    use TerminalTranscriptEvidence::{Antigravity, Unavailable, Uncommitted};
+    if rows.len() >= 9 {
+        return Ok(Unavailable);
+    }
+    let mut receipts = rows.iter().filter(|row| row.receipt);
+    let Some(first) = receipts.next() else {
+        return Ok(Uncommitted);
+    };
+    let mut agent = first.agent_id.as_deref();
+    if first.provider.as_deref() != Some("antigravity") || !first.agrees {
+        return Ok(Unavailable);
+    }
+    let compatible = |row: &TerminalTranscriptRow, agent: Option<&str>| {
+        row.agrees
+            && row.provider.as_deref() == Some("antigravity")
+            && agent
+                .zip(row.agent_id.as_deref())
+                .is_none_or(|(expected, actual)| expected == actual)
+    };
+    for row in receipts {
+        if !compatible(row, agent) {
+            return Ok(Unavailable);
+        }
+        agent = agent.or(row.agent_id.as_deref());
+    }
+    let mut events = Vec::new();
+    for row in rows.iter().filter(|row| !row.receipt) {
+        if !compatible(row, agent) {
+            return Ok(Unavailable);
+        }
+        agent = agent.or(row.agent_id.as_deref());
+        let Some(event) = row.events.as_ref() else {
+            return Ok(Unavailable);
+        };
+        events.push(event.clone());
+    }
+    Ok(Antigravity(events))
 }
 
 /// #4307: per-turn memento recall/feedback stats surfaced by the `/api/stats`
@@ -670,47 +889,31 @@ where
 }
 
 fn normalize_events(events: &[SessionTranscriptEvent]) -> Vec<SessionTranscriptEvent> {
-    events
-        .iter()
-        .filter_map(|event| {
-            let mut normalized = event.clone();
-            normalized.content = normalized.content.trim().to_string();
-            normalized.summary = normalized
-                .summary
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string);
-            normalized.tool_name = normalized
-                .tool_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string);
-            normalized.status = normalized
-                .status
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToString::to_string);
+    events.iter().filter_map(normalize_event).collect()
+}
 
-            if normalized.content.is_empty()
-                && normalized.summary.is_none()
-                && normalized.tool_name.is_none()
-                && !matches!(
-                    normalized.kind,
-                    SessionTranscriptEventKind::Thinking
-                        | SessionTranscriptEventKind::Result
-                        | SessionTranscriptEventKind::Error
-                        | SessionTranscriptEventKind::System
-                )
-            {
-                return None;
-            }
+fn normalize_event(event: &SessionTranscriptEvent) -> Option<SessionTranscriptEvent> {
+    let mut normalized = event.clone();
+    normalized.content = normalized.content.trim().to_string();
+    normalized.summary = normalized_opt(normalized.summary.as_deref());
+    normalized.tool_name = normalized_opt(normalized.tool_name.as_deref());
+    normalized.status = normalized_opt(normalized.status.as_deref());
 
-            Some(normalized)
-        })
-        .collect()
+    if normalized.content.is_empty()
+        && normalized.summary.is_none()
+        && normalized.tool_name.is_none()
+        && !matches!(
+            normalized.kind,
+            SessionTranscriptEventKind::Thinking
+                | SessionTranscriptEventKind::Result
+                | SessionTranscriptEventKind::Error
+                | SessionTranscriptEventKind::System
+        )
+    {
+        return None;
+    }
+
+    Some(normalized)
 }
 
 fn normalized_opt(value: Option<&str>) -> Option<String> {

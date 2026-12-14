@@ -14,6 +14,16 @@ use crate::services::discord::router::intake_dispatch::replay_admission::{
 
 tokio::task_local! { static REENTRY: Arc<OwnedRequest>; }
 
+impl HeadlessTurnReservation {
+    pub(in crate::services::discord) fn preserve_reserved_message(
+        mut self,
+        message: MessageId,
+    ) -> Self {
+        self.user_msg_id = message;
+        self
+    }
+}
+
 pub(super) struct Request<'a> {
     pub ctx: &'a serenity::Context,
     pub shared: &'a Arc<SharedData>,
@@ -80,6 +90,26 @@ impl Request<'_> {
             created,
         )
         .await?;
+        if saved
+            && let (Some(pool), Some(turn_nonce)) =
+                (self.shared.pg_pool.as_ref(), state.turn_nonce.as_deref())
+        {
+            use crate::services::agents::delegation::{DelegationLiveEvidence, observe_running};
+            let evidence = DelegationLiveEvidence {
+                position: (
+                    &state.provider,
+                    state.channel_id,
+                    state.logical_channel_id.unwrap_or(state.channel_id),
+                    state.user_msg_id,
+                ),
+                origin_ids: &state.input_origin_ids,
+                turn_nonce,
+                generation: state.born_generation,
+            };
+            if let Err(error) = observe_running(pool, evidence).await {
+                tracing::warn!(channel_id = state.channel_id, %error, "delegation incarnation was not recorded");
+            }
+        }
         Ok(AgyForeground::from_http_claim(
             saved,
             state,

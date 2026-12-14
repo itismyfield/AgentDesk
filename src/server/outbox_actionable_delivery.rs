@@ -138,6 +138,68 @@ async fn deliver_with_bot(
     .await
 }
 
+async fn deliver_delegation_accept(
+    registry: &HealthRegistry,
+    pool: &PgPool,
+    row: &PendingMessageOutboxRow,
+) -> (String, String) {
+    use crate::services::discord::{delegation_card, http, session_notice};
+    use poise::serenity_prelude as serenity;
+
+    if row.attachment.as_ref().is_ok_and(Option::is_some) {
+        return (
+            "400 Bad Request".into(),
+            "delegation card cannot carry an attachment".into(),
+        );
+    }
+    let (provider, channel, buttons) = match delegation_card::prepare_accept_card(
+        pool,
+        (
+            row.target.as_str(),
+            row.bot.as_str(),
+            row.session_key.as_deref(),
+            row.content.as_str(),
+        ),
+    )
+    .await
+    {
+        Ok(prepared) => prepared,
+        Err((status, body)) if status.starts_with('5') => {
+            return (routine_incident::DEFINITELY_NOT_SENT.into(), body);
+        }
+        Err(error) => return error,
+    };
+    let http = match session_notice::provider_http(registry, &provider, channel).await {
+        Ok(http) => http,
+        Err(error) => return (routine_incident::DEFINITELY_NOT_SENT.into(), error),
+    };
+    match http::send_channel_message_with_components(&http, channel, &row.content, buttons).await {
+        Ok(message) => (
+            "200 OK".into(),
+            serde_json::json!({"ok": true, "message_id": message.id.get().to_string()}).to_string(),
+        ),
+        Err(error) => {
+            let code = match &error {
+                serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
+                    Some(response.status_code.as_u16())
+                }
+                _ => None,
+            };
+            let status = match code {
+                Some(400) => "400 Bad Request",
+                Some(401 | 403) => "403 Forbidden",
+                Some(404) => "404 Not Found",
+                Some(429) => routine_incident::DEFINITELY_NOT_SENT,
+                _ => "503 Service Unavailable",
+            };
+            (
+                status.into(),
+                crate::utils::redact::redact_known_secrets(&error.to_string()),
+            )
+        }
+    }
+}
+
 pub(super) async fn deliver(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
@@ -145,6 +207,12 @@ pub(super) async fn deliver(
 ) -> (String, String) {
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
         return ("retired_source".into(), "retired_source".into());
+    }
+    if row.source == crate::services::message_outbox::LIFECYCLE_NOTIFIER_SOURCE
+        && row.reason_code.as_deref()
+            == Some(crate::services::message_outbox::routine_incident::DELEGATION_ACCEPT)
+    {
+        return deliver_delegation_accept(registry, pg_pool, row).await;
     }
     if let Some(result) = crate::services::discord::outbound::recovery_notice::deliver(
         registry,

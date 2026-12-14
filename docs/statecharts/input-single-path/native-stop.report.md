@@ -187,3 +187,11 @@ working Rust SHA는 모델 실행 시 함께 관측한 worktree의 코드 스냅
 원시 chart/report/TLC는 `sc-out/s1-10-{fixed,before,running-before,absorption-before,summary-before,episode-before,restored-before,source-before}/`, 로그는 `logs/s1-10-statechart-<이름>.log`다. `run-statecharts-s1-10.py`는 같은 명령과 별도 새 출력 폴더로 재생하는 레인 runner다. cfg·TLA·view SHA와 실제 위반 집합은 `s1-10-statechart-evidence.json`에 있다.
 
 전체 checker는 **rc0 / 불일치0 / 95cfg / 218.7초**다. 원시 로그는 `logs/s1-10-statecharts-all.log`, 전체 TLA/cfg/expected 입력 SHA와 전후 동일 증거는 `s1-10-statecharts-all-evidence.json`이다. 모델 작업시간은 `s1-10-model-work.json`에 기록했으며 30분 상한 이내다. 새8cfg를 포함해 전수 실행했으며 s1-9의94cfg 결과를 새 PASS로 재사용하지 않았다. 이후 main 병합이 모델 입력을 바꾸면 그 입력에 대해 다시 실행해야 한다. production 코드는 root가 병행 수리하므로 이 checker는 해당 Rust 스냅샷의 빌드·시험 성공 증거가 아니다.
+
+## #8287 위임 카드에서 중단
+
+기준 코드: `d94e44667ebce8306f8f7781b1dbb2a34009bb36`. 기존 입력·중단 전이는 그대로 둔다. 위임 카드 경로는 현재 소유자와 실제 ACK된 카드의 채널·앱·메시지를 확인한 뒤 origin과 실행을 고정한다. 로컬·원격 실행 직전 물리·논리 채널, owner·세대, 세션, 실행 nonce, 턴 nonce를 대조한다. 구버전 수신자에는 일반 중단으로 되돌아가지 않는다. 모델의 성공 효과는 중단 의도의 발급이며, 실제 취소 영수증을 뜻하지 않는다.
+
+`InputNativeStopDelegation.cfg`는 정상이다. origin만 생략하거나, 메시지 ID가 같은 후속 턴의 nonce 대조만 생략하면 각각 `NoOtherEpisodeEscape`가 깨진다. 카드 증거 생략 및 구버전 fallback 변이는 각각 `NoUnverifiedCardStop`, `NoLegacyWorkerStop`을 깨뜨린다.
+
+TLC 1.7.4 공식 러너: InputNativeStop 13/13(기존 8, 신규 5), 수정된 두 모델 합계 25/25 기대 일치, 미완료 0, 종료 0(24.2초). Rust 빌드·시험이나 운영 검증은 이 결과에 포함하지 않는다.

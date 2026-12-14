@@ -1,6 +1,13 @@
 use super::*;
 use serde_json::json;
 
+fn final_answer_in(turn_id: &str, provider: Option<&str>, events: &Value) -> Option<FinalAnswer> {
+    (provider == Some("antigravity"))
+        .then(|| project_terminal_event(turn_id, events))
+        .flatten()?
+        .answer
+}
+
 #[test]
 fn a_start_origin_lands_on_the_metadata_path_the_execution_reads() {
     let placed = start_metadata_with_origin(Some(json!({"routine_id": "r"})), Some(" G-1 "))
@@ -109,4 +116,90 @@ fn only_a_single_verified_result_record_is_a_final_answer() {
             "{provider:?} {events}"
         );
     }
+}
+
+#[test]
+fn worker_result_comes_only_from_the_single_terminal_record() {
+    let data = |status| {
+        json!({
+            "version": 1, "status": status, "summary": "작업 확인",
+            "artifacts": [{"kind": "commit", "ref": "abc123", "label": "증거"}],
+            "verification": [{"label": "단위 시험", "outcome": "not_run", "ref": null}],
+            "unresolved": ["진행 필요"],
+            "human_action": {"one_action": "검토", "tried": ["읽기"]}
+        })
+    };
+    let terminal = |body, structured| {
+        json!({
+            "kind": "result", "status": "success", "content": body, "worker_result_v1": structured
+        })
+    };
+    let projected = |events| project_terminal_event("discord:1:2", &events).unwrap();
+    for status in ["success", "partial", "failed", "blocked"] {
+        let projection = projected(json!([
+            {"kind": "thinking", "worker_result_v1": data("success")},
+            {"kind": "tool_result", "worker_result_v1": data("success")},
+            terminal("answer", data(status))
+        ]));
+        assert_eq!(projection.answer_state, AnswerState::Verified);
+        assert_eq!(projection.answer.unwrap().text, "answer");
+        assert_eq!(
+            serde_json::to_value(&projection.worker_result).unwrap(),
+            data(status)
+        );
+    }
+
+    let ordinary = projected(json!([
+        {"kind": "assistant", "worker_result_v1": data("success")},
+        terminal("ordinary", Value::Null)
+    ]));
+    assert_eq!(ordinary.worker_result.status, WorkerStatus::Unreported);
+
+    let partial = projected(json!([{"kind":"result","status":"partial","content":"partial"}]));
+    assert_eq!(partial.worker_result.status, WorkerStatus::Partial);
+    let no_reply = projected(json!([{"kind":"result","status":"no_reply","content":"NO_REPLY"}]));
+    assert_eq!(no_reply.answer_state, AnswerState::Unavailable);
+    assert!(no_reply.answer.is_none());
+
+    let mut excessive = data("blocked");
+    excessive["unresolved"] = json!(vec!["x"; 13]);
+    assert_eq!(
+        projected(json!([terminal("exact answer", excessive)]))
+            .worker_result
+            .status,
+        WorkerStatus::Unreported
+    );
+    let mut invalid = data("partial");
+    invalid["version"] = 2.into();
+    assert_eq!(
+        projected(json!([terminal("exact answer", invalid)]))
+            .worker_result
+            .status,
+        WorkerStatus::Unreported
+    );
+    let envelope =
+        json!({"final_answer_text":"answer from envelope","worker_result_v1":data("blocked")})
+            .to_string();
+    let projection = projected(json!([terminal(envelope.as_str(), Value::Null)]));
+    assert_eq!(projection.answer.unwrap().text, "answer from envelope");
+    assert_eq!(projection.worker_result.status, WorkerStatus::Blocked);
+    let malformed_envelope =
+        json!({"final_answer_text":"not an exact answer", "worker_result_v1":{"version":7}})
+            .to_string();
+    assert!(
+        project_terminal_event(
+            "discord:1:2",
+            &json!([terminal(malformed_envelope.as_str(), Value::Null)])
+        )
+        .is_none()
+    );
+    let recovered = projected(json!([{
+        "kind":"result", "status":"success", "content":"verified", "result_event_index":17
+    }]));
+    assert_eq!(
+        recovered.answer.unwrap().boundary,
+        json!({
+            "turn_id":"discord:1:2", "result_event_index":17
+        })
+    );
 }

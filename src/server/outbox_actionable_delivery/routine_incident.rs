@@ -1,5 +1,3 @@
-//! Delivery of the routine failure incident row: post at most once, ack only on a real Discord
-//! message id, and close every uncertain outcome as `unknown` instead of retrying it.
 use sqlx::PgPool;
 
 use super::super::{MessageOutboxFailureAction, PendingMessageOutboxRow};
@@ -15,13 +13,16 @@ enum Outcome {
 
 /// Statuses the send path returns before it reaches Discord; 403 and 404 are its target and
 /// source refusals, and Discord's own 403 or 404 creates no message either.
-const PRE_POST_REFUSALS: [&str; 6] = [
+pub(super) const DEFINITELY_NOT_SENT: &str = "definitely_not_sent";
+
+const PRE_POST_REFUSALS: [&str; 7] = [
     "400 Bad Request",
     "403 Forbidden",
     "404 Not Found",
     "409 Conflict",
     "retired_source",
     "invalid_attachment",
+    DEFINITELY_NOT_SENT,
 ];
 
 fn outcome(status: &str, body: &str) -> Outcome {
@@ -37,7 +38,10 @@ fn outcome(status: &str, body: &str) -> Outcome {
             .and_then(|value| value.get("message_id"))
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
-            .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
+            .filter(|id| {
+                id.bytes().all(|byte| byte.is_ascii_digit())
+                    && id.parse::<u64>().is_ok_and(|id| id > 0)
+            });
         return match message_id {
             Some(id) if !skipped => Outcome::Ack(id.to_string()),
             _ => Outcome::MayHaveSent,
@@ -63,11 +67,14 @@ pub(in crate::server) async fn deliver<F, Fut>(
         claim_owner: &row.claim_owner,
         claimed_at: row.claimed_at,
     };
-    match routine_incident::begin_posting(pool, lease).await {
+    let Some(reason) = row.reason_code.as_deref() else {
+        return;
+    };
+    match routine_incident::begin_posting(pool, lease, (&row.source, reason)).await {
         Ok(true) => {}
         Ok(false) => return,
         Err(error) => {
-            tracing::warn!(outbox_id = row.id, %error, "[outbox] incident posting not stored; send deferred");
+            tracing::warn!(outbox_id = row.id, %error, "[outbox] fenced posting not stored; send deferred");
             return;
         }
     }
@@ -103,7 +110,7 @@ pub(in crate::server) async fn deliver<F, Fut>(
         (Ok(true), None) => {}
         // Neither close is retried, so the log is the only signal besides the run projection.
         (Ok(true), Some(closed)) => {
-            tracing::warn!(outbox_id = row.id, %status, closed, "[outbox] incident closed without a confirmed post");
+            tracing::warn!(outbox_id = row.id, %status, closed, "[outbox] fenced row closed without a confirmed post");
             if closed == "failed" {
                 super::super::outbox_delivery_alert::note_terminal_outbox_delivery_failure(
                     row,
@@ -113,7 +120,7 @@ pub(in crate::server) async fn deliver<F, Fut>(
         }
         // The row stays `posting`; the abandoned-posting sweep closes it as unknown.
         _ => {
-            tracing::warn!(outbox_id = row.id, %status, ?settled, "[outbox] incident outcome not stored");
+            tracing::warn!(outbox_id = row.id, %status, ?settled, "[outbox] fenced outcome not stored");
         }
     }
 }
@@ -135,6 +142,8 @@ mod tests {
         );
         for body in [
             r#"{"ok":true,"message_id":""}"#,
+            r#"{"ok":true,"message_id":"0"}"#,
+            r#"{"ok":true,"message_id":"18446744073709551616"}"#,
             r#"{"ok":true,"message_id":"","delivery":"skipped"}"#,
             r#"{"ok":true,"message_id":"1234","delivery":"skipped"}"#,
             r#"{"ok":true}"#,

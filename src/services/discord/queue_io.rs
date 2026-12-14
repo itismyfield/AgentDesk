@@ -90,17 +90,51 @@ pub async fn cancel_queued_primary_message_with_audit(
             queue_persistence_context(shared, provider, channel_id),
         )
         .await;
+    let audit_missing = settle_queued_cancel(shared, provider, channel_id, &mailbox, &result).await;
+    (result, audit_missing)
+}
+
+pub async fn cancel_delegated_original(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    message: MessageId,
+    (origin, reference): (String, String),
+) -> Result<bool, String> {
+    let Some(mailbox) = shared.mailbox_peek(channel_id) else {
+        return Ok(false);
+    };
+    let result = mailbox
+        .v2_request(move |slot| {
+            slot.as_mut()
+                .map(|owner| owner.cancel_delegation(message, (&origin, &reference)))
+                .ok_or_else(|| "delegation input owner unavailable".to_owned())
+        })
+        .await?;
+    let applied = result.removed.is_some();
+    settle_queued_cancel(shared, provider, channel_id, &mailbox, &result).await;
+    if let Some(error) = result.persistence_error {
+        return Err(error);
+    }
+    Ok(applied)
+}
+
+async fn settle_queued_cancel(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    result: &CancelQueuedMessageResult,
+) -> Vec<u64> {
     super::receipt_settle::settle_v2_drops(
         shared.pg_pool.as_ref(),
-        &mailbox,
+        mailbox,
         provider.as_str(),
         channel_id,
     )
     .await;
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-    let audit_missing =
-        waiting_inputs::record_cancelled(shared, channel_id, &result.queue_exit_events).await;
-    (result, audit_missing)
+    waiting_inputs::record_cancelled(shared, channel_id, &result.queue_exit_events).await
 }
 
 pub(in crate::services::discord) async fn clear_exited_early(

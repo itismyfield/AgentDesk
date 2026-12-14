@@ -79,6 +79,31 @@ impl SnapshotV2 {
 }
 
 impl Owner {
+    pub fn cancel_delegation(
+        &mut self,
+        message: poise::serenity_prelude::MessageId,
+        (origin, reference): (&str, &str),
+    ) -> crate::services::turn_orchestrator::CancelQueuedMessageResult {
+        let exact = self.snapshot.admission_binds.iter().any(|bind| {
+            let BindAt::Queued { index, .. } = bind.at else {
+                return false;
+            };
+            self.snapshot.items.get(index).is_some_and(|item| {
+                item.message_id == message.get()
+                    && item.source_message_ids.as_slice() == [message.get()]
+            }) && origins_of(bind).eq([origin.to_string(), reference.to_string()])
+        });
+        if exact {
+            super::control::cancel(self, message, true)
+        } else {
+            crate::services::turn_orchestrator::CancelQueuedMessageResult {
+                removed: None,
+                queue_exit_events: Vec::new(),
+                persistence_error: None,
+            }
+        }
+    }
+
     /// The owed receipts as committed; reading leaves them owed.
     pub fn owed_drops(&self) -> Vec<OwedDrop> {
         self.snapshot.owed_drop_receipts.clone()

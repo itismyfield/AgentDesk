@@ -5,7 +5,7 @@
 EXTENDS Naturals
 CONSTANTS Boundary, Mutation, Cases
 ASSUME Boundary \in {"current", "service"}
-ASSUME Mutation \in {"none", "preobserve", "pre-source", "split-insert", "early-census", "fresh-task", "foreign-tx", "foreign-provider-connection"}
+ASSUME Mutation \in {"none", "preobserve", "pre-source", "split-insert", "early-census", "fresh-task", "foreign-tx", "foreign-provider-connection", "duplicate-card-row", "retry-unknown-card"}
 ASSUME Cases \subseteq {"completion", "no-target", "no-entry", "lifecycle",
                        "headless", "exact", "dynamic", "padded", "replay", "circuit"}
 ASSUME Cases # {}
@@ -222,4 +222,77 @@ CensusObservationPointPreserved == s.censusUsed = s.censusRef
 ProducerObservationPreserved == s.pc \in {"savepoint", "metadata", "commit", "done"} /\ s.censusUsed \notin {"absent", "unread"}
                                => s.producerUsed = s.producerRef
 CensusFollowsInsert == s.censusUsed # "unread" => s.insertedTx > 0
+
+CardRoles == {"accept", "result"}
+EmptyCard == [status |-> "absent", rows |-> 0, posts |-> 0, attempted |-> FALSE,
+              uncertain |-> FALSE, postedAfterUnknown |-> FALSE]
+
+DelegationInit ==
+    s = [origin |-> "delegation-1", admitted |-> FALSE, terminal |-> FALSE,
+         restarted |-> FALSE, cards |-> [role \in CardRoles |-> EmptyCard]]
+
+AdmitDelegation ==
+    /\ ~s.admitted
+    /\ s' = [s EXCEPT !.admitted = TRUE]
+
+CommitDelegationTerminal ==
+    /\ s.admitted /\ ~s.terminal
+    /\ s' = [s EXCEPT !.terminal = TRUE]
+
+StageDelegationCard(role) ==
+    /\ IF role = "accept" THEN s.admitted ELSE s.terminal
+    /\ \/ s.cards[role].status = "absent"
+       \/ /\ Mutation = "duplicate-card-row"
+          /\ s.cards[role].rows = 1
+          /\ s.cards[role].status \in {"failed", "cancelled"}
+    /\ s' = [s EXCEPT !.cards[role].rows = @ + 1, !.cards[role].status = "pending"]
+
+CancelDelegationCard(role) ==
+    /\ s.cards[role].status = "pending"
+    /\ s' = [s EXCEPT !.cards[role].status = "cancelled"]
+
+ClaimDelegationCard(role) ==
+    /\ s.cards[role].status = "pending"
+    /\ s' = [s EXCEPT !.cards[role].status = "posting", !.cards[role].attempted = FALSE]
+
+RefusedBeforePost(role) ==
+    /\ s.cards[role].status = "posting" /\ ~s.cards[role].attempted
+    /\ \E status \in {"pending", "failed"}:
+        s' = [s EXCEPT !.cards[role].status = status]
+
+PostDelegationCard(role) ==
+    /\ s.cards[role].status = "posting" /\ ~s.cards[role].attempted
+    /\ s' = [s EXCEPT !.cards[role].posts = @ + 1, !.cards[role].attempted = TRUE,
+                     !.cards[role].postedAfterUnknown = s.cards[role].uncertain]
+
+AckDelegationCard(role) ==
+    /\ s.cards[role].status \in {"posting", "unknown"} /\ s.cards[role].attempted
+    /\ s' = [s EXCEPT !.cards[role].status = "acked"]
+
+LoseDelegationPostResult(role) ==
+    /\ s.cards[role].status = "posting"
+    /\ s' = [s EXCEPT !.cards[role].status = "unknown", !.cards[role].uncertain = TRUE]
+
+RestartDelegation ==
+    /\ ~s.restarted
+    /\ s' = [s EXCEPT !.restarted = TRUE]
+
+RetryUncertainCard(role) ==
+    /\ Mutation = "retry-unknown-card" /\ s.restarted
+    /\ s.cards[role].status = "unknown" /\ s.cards[role].posts < 2
+    /\ s' = [s EXCEPT !.cards[role].status = "pending"]
+
+DelegationNext ==
+    \/ AdmitDelegation \/ CommitDelegationTerminal \/ RestartDelegation \/ UNCHANGED vars
+    \/ \E role \in CardRoles:
+        \/ StageDelegationCard(role) \/ CancelDelegationCard(role)
+        \/ ClaimDelegationCard(role) \/ RefusedBeforePost(role) \/ PostDelegationCard(role)
+        \/ AckDelegationCard(role) \/ LoseDelegationPostResult(role) \/ RetryUncertainCard(role)
+
+OneRowPerOriginAndRole == \A role \in CardRoles: s.cards[role].rows <= 1
+UnknownDoesNotRepost == \A role \in CardRoles: ~s.cards[role].postedAfterUnknown
+CardsRequireCommittedEvidence ==
+    /\ (s.cards["accept"].rows > 0 => s.admitted)
+    /\ (s.cards["result"].rows > 0 => s.terminal)
+NoDuplicateCardPost == \A role \in CardRoles: s.cards[role].posts <= 1
 =============================================================================

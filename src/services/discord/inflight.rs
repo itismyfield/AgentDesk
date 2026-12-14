@@ -54,6 +54,7 @@ mod runtime_view;
 pub use runtime_view::{install_codex_absence_reader, install_engine_probes};
 pub(in crate::services::discord) mod terminal_delivery_evidence_loss;
 mod terminal_receipt_stamp;
+pub(in crate::services::discord) use terminal_receipt_stamp::stamp_agy_delegation_terminal;
 pub use terminal_receipt_stamp::stamp_terminal_receipt_if_matches_identity;
 // Re-export the domain model at its existing visibility for root and sibling callers.
 pub use model::{

@@ -146,9 +146,23 @@ fn queued(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputRes
     Ok(None)
 }
 
-fn running_execution(
+pub(super) fn running_delegation(
+    channel: &OriginChannel,
+    origin: &str,
+    reference: &str,
+    message: u64,
+) -> Result<Option<InputResult>, String> {
+    running(channel, origin, Some((reference, message)))
+}
+
+fn running_execution(channel: &OriginChannel, origin: &str) -> Result<Option<InputResult>, String> {
+    running(channel, origin, None)
+}
+
+fn running(
     channel: &OriginChannel,
     origin_id: &str,
+    expected: Option<(&str, u64)>,
 ) -> Result<Option<InputResult>, String> {
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
     let path = root
@@ -168,6 +182,20 @@ fn running_execution(
         .and_then(Value::as_array)
         .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(origin_id)));
     let message = row.get("user_msg_id").and_then(Value::as_u64).unwrap_or(0);
+    if expected.is_some_and(|(reference, expected_message)| {
+        message != expected_message
+            || row["channel_id"].as_u64() != Some(channel.channel_id)
+            || row["logical_channel_id"]
+                .as_u64()
+                .unwrap_or(channel.channel_id)
+                != channel.channel_id
+            || row["provider"].as_str() != Some(channel.provider.as_str())
+            || !row["input_origin_ids"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(reference)))
+    }) {
+        return Ok(None);
+    }
     if !names_origin || message == 0 {
         return Ok(None);
     }
@@ -191,11 +219,143 @@ fn running_execution(
     }))
 }
 
-/// Providers whose single transcript `result` event is their terminal `Done` body; Claude and
-/// Codex join once their result is a verified final record rather than a commentary mix.
-const FINAL_ANSWER_SOURCES: &[(&str, &str)] = &[("antigravity", "agy_terminal_result")];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerState {
+    Verified,
+    Pending,
+    Unavailable,
+}
 
-/// The final answer of one completed execution and the record it came from.
+#[derive(Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerStatus {
+    Success,
+    Partial,
+    Failed,
+    Cancelled,
+    Blocked,
+    Unreported,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum VerificationOutcome {
+    Passed,
+    Failed,
+    NotRun,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Artifact {
+    kind: String,
+    #[serde(rename = "ref")]
+    reference: String,
+    label: String,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Verification {
+    label: String,
+    outcome: VerificationOutcome,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct HumanAction {
+    one_action: String,
+    tried: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerResult {
+    version: u8,
+    status: WorkerStatus,
+    summary: Option<String>,
+    artifacts: Vec<Artifact>,
+    verification: Vec<Verification>,
+    unresolved: Vec<String>,
+    human_action: Option<HumanAction>,
+}
+
+impl WorkerResult {
+    pub fn status(&self) -> &WorkerStatus {
+        &self.status
+    }
+
+    pub fn summary(&self) -> Option<&str> {
+        self.summary.as_deref()
+    }
+
+    fn with_status(status: WorkerStatus) -> Self {
+        Self {
+            version: 1,
+            status,
+            summary: None,
+            artifacts: Vec::new(),
+            verification: Vec::new(),
+            unresolved: Vec::new(),
+            human_action: None,
+        }
+    }
+
+    fn validated(self) -> Option<Self> {
+        let result = self;
+        let label = |value: &str| bounded_text(value, 240);
+        let reference =
+            |value: &str| bounded_text(value, 512) && !value.chars().any(char::is_control);
+        (result.version == 1
+            && result
+                .summary
+                .as_deref()
+                .is_none_or(|text| bounded_text(text, 2000))
+            && result.artifacts.len() <= 12
+            && result
+                .artifacts
+                .iter()
+                .all(|a| label(&a.kind) && label(&a.label) && reference(&a.reference))
+            && result.verification.len() <= 12
+            && result
+                .verification
+                .iter()
+                .all(|v| label(&v.label) && v.reference.as_deref().is_none_or(reference))
+            && result.unresolved.len() <= 12
+            && result.unresolved.iter().all(|item| bounded_text(item, 512))
+            && result.human_action.as_ref().is_none_or(|action| {
+                bounded_text(&action.one_action, 512)
+                    && action.tried.len() <= 12
+                    && action.tried.iter().all(|item| bounded_text(item, 512))
+            }))
+        .then_some(result)
+    }
+}
+
+fn bounded_text(text: &str, bytes: usize) -> bool {
+    !text.trim().is_empty() && text.len() <= bytes && !text.contains('\0')
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct WorkerResultProjection {
+    pub answer: Option<FinalAnswer>,
+    pub answer_state: AnswerState,
+    pub worker_result: WorkerResult,
+}
+
+impl WorkerResultProjection {
+    fn without_answer(answer_state: AnswerState, status: WorkerStatus) -> Self {
+        Self {
+            answer: None,
+            answer_state,
+            worker_result: WorkerResult::with_status(status),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct FinalAnswer {
     pub text: String,
@@ -203,55 +363,53 @@ pub struct FinalAnswer {
     pub source: &'static str,
 }
 
-/// Read from the ended execution's own transcript, live or archived; None unless it completed and
-/// that record holds exactly one non-blank result from a listed provider.
-pub async fn final_answer(
+pub async fn project_worker_result(
     pool: &PgPool,
     receipt: &OriginReceipt,
-) -> Result<Option<FinalAnswer>, String> {
-    if receipt.terminal_outcome != TerminalOutcome::Completed.as_str() {
-        return Ok(None);
+) -> Result<WorkerResultProjection, String> {
+    use {AnswerState::Unavailable, WorkerStatus::Unreported};
+    let status = match receipt.terminal_outcome.as_str() {
+        "cancelled" => Some(WorkerStatus::Cancelled),
+        "failed" => Some(WorkerStatus::Failed),
+        outcome if outcome != TerminalOutcome::Completed.as_str() => Some(Unreported),
+        _ => None,
+    };
+    if let Some(status) = status {
+        return Ok(WorkerResultProjection::without_answer(Unavailable, status));
     }
-    // Live first, so the unindexed archive is read only once retention moved the record; the
-    // events of an unlisted provider are never loaded.
-    let providers: Vec<&str> = FINAL_ANSWER_SOURCES.iter().map(|(name, _)| *name).collect();
-    let read_failed = |error: sqlx::Error| format!("read final answer record failed: {error}");
-    let live: Option<(Option<String>, Option<Value>)> = sqlx::query_as(
-        "SELECT provider, CASE WHEN provider = ANY($2) THEN events_json END
-           FROM session_transcripts WHERE turn_id = $1",
-    )
-    .bind(&receipt.turn_id)
-    .bind(&providers)
-    .fetch_optional(pool)
-    .await
-    .map_err(read_failed)?;
-    let record = match live {
-        Some((provider, events)) => Some((provider, events.unwrap_or(Value::Null))),
-        None => sqlx::query_as(
-            "SELECT provider, events_json FROM session_transcripts_archive
-              WHERE turn_id = $1 AND provider = ANY($2) ORDER BY id DESC LIMIT 1",
-        )
-        .bind(&receipt.turn_id)
-        .bind(&providers)
-        .fetch_optional(pool)
-        .await
-        .map_err(read_failed)?,
-    };
-    let Some((provider, events)) = record else {
-        return Ok(None);
-    };
-    Ok(final_answer_in(
-        &receipt.turn_id,
-        provider.as_deref(),
-        &events,
-    ))
+
+    let projection =
+        crate::db::session_transcripts::load_terminal_transcript_evidence(pool, receipt)
+            .await
+            .map_err(|error| format!("read final answer record failed: {error}"))?;
+    match projection {
+        crate::db::session_transcripts::TerminalTranscriptEvidence::Uncommitted => Ok(
+            WorkerResultProjection::without_answer(AnswerState::Pending, Unreported),
+        ),
+        crate::db::session_transcripts::TerminalTranscriptEvidence::Unavailable => Ok(
+            WorkerResultProjection::without_answer(Unavailable, Unreported),
+        ),
+        crate::db::session_transcripts::TerminalTranscriptEvidence::Antigravity(events) => {
+            let mut candidates = events
+                .iter()
+                .map(|record| project_terminal_event(&receipt.turn_id, record));
+            let first = candidates.next().flatten();
+            let matching =
+                first.filter(|first| candidates.all(|candidate| candidate.as_ref() == Some(first)));
+            Ok(matching
+                .unwrap_or_else(|| WorkerResultProjection::without_answer(Unavailable, Unreported)))
+        }
+    }
 }
 
-fn final_answer_in(turn_id: &str, provider: Option<&str>, events: &Value) -> Option<FinalAnswer> {
-    let source = FINAL_ANSWER_SOURCES
-        .iter()
-        .find(|(name, _)| Some(*name) == provider)?
-        .1;
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TerminalEnvelope {
+    final_answer_text: Value,
+    worker_result_v1: WorkerResult,
+}
+
+fn project_terminal_event(turn_id: &str, events: &Value) -> Option<WorkerResultProjection> {
     let mut results = events
         .as_array()?
         .iter()
@@ -261,11 +419,69 @@ fn final_answer_in(turn_id: &str, provider: Option<&str>, events: &Value) -> Opt
     if results.next().is_some() || event.get("is_error").and_then(Value::as_bool) == Some(true) {
         return None;
     }
-    let text = event.get("content").and_then(Value::as_str)?;
-    (!text.trim().is_empty()).then(|| FinalAnswer {
-        text: text.to_string(),
-        boundary: json!({"turn_id": turn_id, "result_event_index": index}),
-        source,
+    let index = event
+        .get("result_event_index")
+        .map_or_else(|| u64::try_from(index).ok(), Value::as_u64)?;
+    let content = event.get("content").and_then(Value::as_str);
+    let status = event.get("status").and_then(Value::as_str);
+    if status.is_some_and(|status| !matches!(status, "success" | "partial" | "no_reply")) {
+        return None;
+    }
+    let declared = event.get("worker_result_v1").and_then(|value| {
+        let result: WorkerResult = serde::Deserialize::deserialize(value).ok()?;
+        result.validated()
+    });
+    let envelope = content
+        .filter(|text| text.len() <= 128 * 1024)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .filter(|value| {
+            value.get("worker_result_v1").is_some() || value.get("final_answer_text").is_some()
+        });
+    let envelope = match envelope {
+        Some(value) => {
+            let envelope: TerminalEnvelope = serde_json::from_value(value).ok()?;
+            let result = envelope.worker_result_v1.validated()?;
+            let answer = match envelope.final_answer_text {
+                Value::String(answer) => Some(answer),
+                Value::Null => None,
+                _ => return None,
+            };
+            Some((result, answer))
+        }
+        None => None,
+    };
+    let (worker_result, text) = match (declared, envelope) {
+        (Some(declared), None) => (declared, content.map(str::to_string)),
+        (None, Some((result, text))) => (result, text),
+        (Some(_), Some(_)) => return None,
+        (None, None) => (
+            WorkerResult::with_status(if status == Some("partial") {
+                WorkerStatus::Partial
+            } else {
+                WorkerStatus::Unreported
+            }),
+            content.map(str::to_string),
+        ),
+    };
+    let answer = text
+        .filter(|text| {
+            !text.trim().is_empty()
+                && text.trim() != "NO_REPLY"
+                && status != Some(crate::db::session_transcripts::NO_REPLY_RESULT_STATUS)
+        })
+        .map(|text| FinalAnswer {
+            text,
+            boundary: json!({"turn_id": turn_id, "result_event_index": index}),
+            source: "agy_terminal_result",
+        });
+    Some(WorkerResultProjection {
+        answer_state: if answer.is_some() {
+            AnswerState::Verified
+        } else {
+            AnswerState::Unavailable
+        },
+        answer,
+        worker_result,
     })
 }
 

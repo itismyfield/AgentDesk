@@ -125,6 +125,9 @@ pub struct InflightTurnState {
     /// the next admission on its channel records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_receipt: Option<TerminalReceiptStamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::services::discord) agy_delegation_terminal:
+        Option<crate::db::session_transcripts::AgyDelegationTerminal>,
     /// Primary key of the `intake_outbox` row that produced this turn. Worker
     /// turns carry `Some`; leader-local and legacy turns carry `None`. Production
     /// construction sets it through `adopt_intake_outbox`; serde deserialization
@@ -1098,6 +1101,7 @@ impl InflightTurnState {
             input_origin_ids: Vec::new(),
             agy_imessage_source_sha256: None,
             terminal_receipt: None,
+            agy_delegation_terminal: None,
             intake_outbox_id: None,
             managed_submission: None,
             native_stop_user_pin: None,

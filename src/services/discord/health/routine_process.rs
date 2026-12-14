@@ -19,6 +19,49 @@ pub(crate) async fn cancel_routine_process_turn(
     turn_id: &str,
     reason: &str,
 ) -> bool {
+    cancel_exact_process_turn(registry, provider, channel, (turn_id, reason), None).await
+}
+
+pub(super) struct ProcessTurnPin<'a> {
+    pub turn_nonce: &'a str,
+    pub generation: u64,
+    pub origin: &'a str,
+    pub reference: &'a str,
+}
+
+impl HealthRegistry {
+    pub(crate) async fn cancel_delegated_process(
+        &self,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        turn_id: &str,
+        (turn_nonce, generation): (&str, u64),
+        (origin, reference): (&str, &str),
+    ) -> bool {
+        let pin = ProcessTurnPin {
+            turn_nonce,
+            generation,
+            origin,
+            reference,
+        };
+        cancel_exact_process_turn(
+            self,
+            provider,
+            channel,
+            (turn_id, "delegation_stop"),
+            Some(pin),
+        )
+        .await
+    }
+}
+
+async fn cancel_exact_process_turn(
+    registry: &HealthRegistry,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    (turn_id, reason): (&str, &str),
+    expected: Option<ProcessTurnPin<'_>>,
+) -> bool {
     if reason.trim().is_empty() {
         return false;
     }
@@ -64,6 +107,14 @@ pub(crate) async fn cancel_routine_process_turn(
         || snapshot.active_turn_nonce.as_deref() != Some(nonce)
         || row.turn_nonce.as_deref() != Some(nonce)
     {
+        return false;
+    }
+    if expected.is_some_and(|pin| {
+        pin.turn_nonce != nonce
+            || pin.generation != row.born_generation
+            || !row.input_origin_ids.iter().any(|id| id == pin.origin)
+            || !row.input_origin_ids.iter().any(|id| id == pin.reference)
+    }) {
         return false;
     }
     // The mailbox compares the captured token, so a successor admitted while
@@ -179,6 +230,43 @@ mod tests {
                 .await;
             assert!(!cancel(&registry).await);
             assert!(!newer.cancelled.load(Ordering::Acquire));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_same_message_successor_cannot_receive_an_old_delegation_stop() {
+        with_isolated_runtime_root(|| async {
+            let (registry, shared, previous, mut row) = fixture().await;
+            let old = previous.turn_nonce().unwrap().to_string();
+            let newer = Arc::new(CancelToken::new());
+            shared
+                .mailbox(ChannelId::new(CHANNEL))
+                .restore_active_turn(newer.clone(), UserId::new(7), MessageId::new(USER_MESSAGE))
+                .await;
+            let current = newer.turn_nonce().unwrap();
+            row.turn_nonce = Some(current.into());
+            row.input_origin_ids = vec!["origin-new".into(), "reference-new".into()];
+            inflight::save_inflight_state(&row).unwrap();
+            let execution = format!("discord:{CHANNEL}:{USER_MESSAGE}");
+            for (nonce, origin, reference) in [
+                (old.as_str(), "origin-new", "reference-new"),
+                (current, "origin-old", "reference-old"),
+            ] {
+                assert!(
+                    !registry
+                        .cancel_delegated_process(
+                            &ProviderKind::Codex,
+                            ChannelId::new(CHANNEL),
+                            &execution,
+                            (nonce, row.born_generation),
+                            (origin, reference),
+                        )
+                        .await
+                );
+                assert!(!newer.cancelled.load(Ordering::Acquire));
+            }
+            assert!(!previous.cancelled.load(Ordering::Acquire));
         })
         .await;
     }
