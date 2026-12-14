@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
+use super::binding::{BindingEvent, BindingEvents, bound_source};
 use super::deliver::ChannelWriter;
 use super::input_notices::NoticeOrigin;
 use super::pieces::UnitDeriver;
@@ -31,14 +31,6 @@ pub(super) fn scope_matches(
     event: &BindingEvent,
     binding: &SourceBinding,
 ) -> bool {
-    let source = match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        }
-        | BindingRecord::Resolved { source, .. } => Some(source),
-        _ => None,
-    };
     end.channel == binding.channel_id
         && end.provider == binding.provider
         && same_source(&end.source, &binding.source)
@@ -47,7 +39,7 @@ pub(super) fn scope_matches(
         && event.seq == end.binding_seq
         && event.tmux_session == end.tmux_session
         && event.execution_nonce == end.execution_nonce
-        && source == Some(&end.source)
+        && bound_source(event) == Some(&end.source)
 }
 
 #[derive(Clone, Debug)]
@@ -256,6 +248,24 @@ pub fn validated_durable(
     verify(ends, history, Some(binding), &[])
 }
 
+pub fn durable_for_binding(
+    root: &std::path::Path,
+    history: &[BindingEvent],
+    binding: &SourceBinding,
+    binding_seq: u64,
+) -> Result<Vec<VerifiedEnd>, String> {
+    let mut records = restart_end::read_durable(root, binding.channel_id)?;
+    records.retain(|end| {
+        end.provider == binding.provider && same_source(&end.source, &binding.source)
+    });
+    let count = records.len();
+    let verified = validated_durable(records, history, binding)?;
+    if verified.len() != count || verified.iter().any(|end| end.binding_seq > binding_seq) {
+        return Err("unverified previous physical end".into());
+    }
+    Ok(verified)
+}
+
 fn verify(
     mut ends: Vec<RestartEnd>,
     history: &[BindingEvent],
@@ -344,16 +354,12 @@ impl Projection {
         &mut self,
         mut ends: Vec<VerifiedEnd>,
         source: &SourceId,
-        start: u64,
     ) -> Option<()> {
         for end in &mut ends {
             if !same_source(&end.source, source) {
                 return None;
             }
             end.end.source.clone_from(source);
-            if end.cutoff <= start {
-                self.applied.insert(end.end_id.clone());
-            }
         }
         self.ends = ends;
         Some(())

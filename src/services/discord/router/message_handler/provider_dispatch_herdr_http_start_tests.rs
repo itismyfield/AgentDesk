@@ -812,10 +812,28 @@ fn body_posted(root: &std::path::Path, key: &str) -> bool {
     .unwrap_or(false)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExitTranscript {
+    Ordinary,
+    PendingTail,
+    AllPosted,
+    TruncatedWithoutOpener,
+    SummaryWithoutOpener,
+    AssistantAfterClosedTurn,
+}
+
 /// `foreign` hands the channel's hosted record to another execution before the raw closer lands.
-fn execution_gone(terminal: Option<bool>, foreign: bool, residual: bool) {
+fn execution_gone(terminal: Option<bool>, foreign: bool, transcript: ExitTranscript) {
+    use ExitTranscript::*;
+    let residual = transcript == PendingTail;
+    let no_opener = matches!(transcript, TruncatedWithoutOpener | SummaryWithoutOpener | AssistantAfterClosedTurn);
+    let review_case = transcript != Ordinary && !residual;
     let tag = match (terminal, foreign) {
         (None, _) if residual => "residual",
+        (None, _) if transcript == AllPosted => "all-posted",
+        (None, _) if transcript == TruncatedWithoutOpener => "truncated",
+        (None, _) if transcript == SummaryWithoutOpener => "summary",
+        (None, _) if transcript == AssistantAfterClosedTurn => "assistant-only",
         (None, _) => "missing",
         (Some(false), false) => "raw",
         (Some(false), true) => "foreign",
@@ -841,6 +859,16 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: bool) {
         ),
         202
     );
+    let prior_end = if no_opener {
+        let previous = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+        append(&started.path, &[
+            json!({"type":"user","uuid":uuid(),"sessionId":started.session,"timestamp":previous,
+                "message":{"role":"user","content":"the previous turn"}}),
+            json!({"type":"system","subtype":"turn_duration","sessionId":started.session,
+                "timestamp":previous,"durationMs":100}),
+        ]);
+        Some(std::fs::metadata(&started.path).unwrap().len())
+    } else { None };
     let gate = Arc::new(OutputGate::default());
     inflight::install_turn_start_sink();
     let intake = Intake::with_launch(
@@ -862,7 +890,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: bool) {
                 .into();
         }
         // The native Enter writes a user row; the later shell launch command does not.
-        if params["keys"] == json!(["enter"]) && params["text"].as_str().is_none_or(str::is_empty) {
+        if !no_opener && params["keys"] == json!(["enter"]) && params["text"].as_str().is_none_or(str::is_empty) {
             append(
                 &path,
                 &[json!({"type":"user","uuid":uuid(),"sessionId":session,
@@ -927,6 +955,35 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: bool) {
             "message":{"id":id,"role":"assistant","content":[{"type":"text","text":text}],
                 "stop_reason":"tool_use"}
         });
+        if let Some(prior_end) = prior_end {
+            assert!(prior_end > 0);
+            assert_eq!(row.herdr_turn_start.as_ref().unwrap().start.offset, prior_end);
+            assert_eq!(std::fs::metadata(&started.path).unwrap().len(), prior_end);
+        }
+        match transcript {
+            AllPosted => {
+                append(&started.path, &[make_body("live-A", "HTTP session answered A")]);
+                tokio::time::timeout(LIMIT, async {
+                    while !body_posted(&root, "live-A:0") {
+                        tokio::task::yield_now().await;
+                    }
+                }).await.expect("A has an O receipt before the provider exits");
+            }
+            TruncatedWithoutOpener | SummaryWithoutOpener => {
+                let tail = if transcript == TruncatedWithoutOpener {
+                    r#"{"type":"user","uuid":"truncated"#.to_owned()
+                } else {
+                    json!({"type":"summary","summary":"not an assistant response"}).to_string()
+                };
+                let mut file = std::fs::OpenOptions::new().append(true).open(&started.path).unwrap();
+                std::io::Write::write_all(&mut file, tail.as_bytes()).unwrap();
+            }
+            AssistantAfterClosedTurn => {
+                gate.held.store(true, Ordering::SeqCst);
+                append(&started.path, &[make_body("live-A", "HTTP session answered A")]);
+            }
+            Ordinary | PendingTail => {}
+        }
         if residual {
             append(&started.path, &[make_body("live-A", "HTTP session answered A")]);
             tokio::time::timeout(LIMIT, async {
@@ -945,7 +1002,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: bool) {
         }
         let notice = "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답을 이어붙이지 못했습니다.".to_owned();
         let mut next_message = None;
-        if terminal.is_none() && !residual {
+        if terminal.is_none() && !residual && !review_case {
             let next = call_source(&app, "start", "after-execution-gone-machine", "api").await;
             assert_eq!(next.0, StatusCode::OK, "{}", next.1);
             next_message = Some(next.1["turn_id"].as_str().unwrap().rsplit(':').next().unwrap().parse::<u64>().unwrap());
@@ -956,6 +1013,39 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: bool) {
         fx.rig.show_panes(&[PANE]);
         fx.rig.foreground(&[crate::services::session_host::herdr_socket_rig_tests::SHELL]);
         fx.rig.provider_seen(&context, false);
+        if review_case {
+            use discord::recovery_engine::herdr_row_end::{row_end_hook_tests, row_end_pass};
+            let pass = || row_end_pass(&intake.shared, &ProviderKind::Claude);
+            if transcript == AssistantAfterClosedTurn {
+                tokio::time::timeout(LIMIT, async {
+                    while crate::services::tui_o::store::restart_end::read_durable(&root, CHANNEL).unwrap().is_empty() {
+                        pass().await;
+                        tokio::task::yield_now().await;
+                    }
+                }).await.expect("assistant-only replay publishes the authenticated end before delivery");
+                assert!(!body_posted(&root, "live-A:0"));
+                assert!(intake.mailbox.has_active_turn().await.unwrap());
+                gate.open();
+            }
+            tokio::time::timeout(LIMIT, async {
+                while intake.mailbox.has_active_turn().await.unwrap() {
+                    pass().await;
+                    tokio::task::yield_now().await;
+                }
+            }).await.expect("the ended source must not hold the mailbox");
+            let answers = usize::from(matches!(transcript, AllPosted | AssistantAfterClosedTurn));
+            completed(&intake, answers).await;
+            pass().await;
+            row_end_hook_tests::settled_tasks().await;
+            assert!(actor.is_completion_cleanup());
+            let notices = intake.mock.delivered_texts();
+            assert_eq!(notices.iter().filter(|text| *text == &notice).count(),
+                usize::from(transcript != AssistantAfterClosedTurn));
+            assert!(!notices.iter().any(|text| text.contains("재시작") || text.contains("[Interrupted by restart]")));
+            assert_eq!(intake.posts.to(CHANNEL).iter().filter(|text| text.contains("HTTP session answered A")).count(), answers);
+            fallback.assert_none();
+            return;
+        }
         if residual {
             use discord::recovery_engine::herdr_row_end::{row_end_hook_tests, row_end_pass};
             use crate::services::tui_o::store::restart_end;
@@ -1144,12 +1234,28 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: bool) {
 
 #[test]
 fn external_herdr_http_execution_gone_without_terminal_settles_once_pg() {
-    execution_gone(None, false, false);
+    execution_gone(None, false, ExitTranscript::Ordinary);
 }
 
 #[test]
 fn external_herdr_http_exit_drains_pending_and_unterminated_body_once_pg() {
-    execution_gone(None, false, true);
+    execution_gone(None, false, ExitTranscript::PendingTail);
+}
+
+#[test]
+fn external_herdr_http_exit_with_all_progress_posted_notices_once_pg() {
+    execution_gone(None, false, ExitTranscript::AllPosted);
+}
+
+#[test]
+fn external_herdr_http_exit_without_opener_consumes_nonbody_tail_pg() {
+    execution_gone(None, false, ExitTranscript::TruncatedWithoutOpener);
+    execution_gone(None, false, ExitTranscript::SummaryWithoutOpener);
+}
+
+#[test]
+fn external_herdr_http_exit_replays_assistant_only_after_prior_turn_pg() {
+    execution_gone(None, false, ExitTranscript::AssistantAfterClosedTurn);
 }
 
 /// Native results saved for this channel's inputs.

@@ -152,7 +152,7 @@ pub(super) async fn end_live(
         .await
         .or_else(|| keep(&row, "execution ended, delivery evidence changed"))?;
     let noticed = notices().contains(&nonce);
-    if delivery.body == Body::Empty && !noticed {
+    if delivery.body == Body::Notice && !noticed {
         let http = shared.serenity_http_or_token_fallback()?;
         let placeholder = inflight::opt_message_id(row.current_msg_id);
         let outcome = relay_recovery_body_to_placeholder(

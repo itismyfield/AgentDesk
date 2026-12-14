@@ -166,3 +166,96 @@ fn failed_first_write_can_be_retried_without_an_end_or_duplicate() {
         [witness]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn ended_body_replay_applies_the_previous_unterminated_cut_at_turn_start() {
+    use crate::services::tui_o::shadow::{IDENTITY_VERSION, SourceBinding, capture::Fingerprint};
+    use crate::services::tui_o::store::spool::Cursor;
+    use crate::services::tui_o::writer::{
+        binding::{BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget},
+        restart_end::durable_for_binding,
+        rotation::replay_ended_body,
+    };
+    use std::io::Write;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut prior = witness(root.path(), "prior");
+    let row = |id, text| {
+        serde_json::to_vec(&serde_json::json!({
+            "type":"assistant", "uuid":id, "sessionId":prior.source.session_id, "apiBlockIndex":0,
+            "message":{"id":id, "role":"assistant", "content":[{"type":"text", "text":text}]}
+        }))
+        .unwrap()
+    };
+    let first = row("first", "already settled");
+    let second = row("second", "only this response belongs to the new turn");
+    fs::write(&prior.source.path, &first).unwrap();
+    let start = first.len() as u64;
+    prior.cutoff = start;
+    prior.open_after = start;
+    prior.prefix_hash = hex::encode(Sha256::digest(&first));
+    prior.native_turn_id = Some("first".into());
+    let before = Fingerprint::path(&prior.source).unwrap();
+    assert_eq!(append_observed(root.path(), &prior, Some(&before)), Ok(Appended::Durable));
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&prior.source.path)
+        .unwrap()
+        .write_all(&second)
+        .unwrap();
+
+    let stamp = Fingerprint::path(&prior.source).unwrap();
+    let end = RestartEnd {
+        end_id: "next".into(),
+        cutoff: stamp.len,
+        prefix_hash: hex::encode(Sha256::digest([first, second].concat())),
+        open_after: stamp.len,
+        native_turn_id: Some("second".into()),
+        ..prior.clone()
+    };
+    assert_eq!(append_observed(root.path(), &end, Some(&stamp)), Ok(Appended::Durable));
+    let at = chrono::Utc::now();
+    let event = BindingEvent {
+        seq: prior.binding_seq,
+        channel_id: prior.channel,
+        provider: prior.provider,
+        tmux_session: prior.tmux_session.clone(),
+        execution_nonce: prior.execution_nonce.clone(),
+        committed_at: at,
+        record: BindingRecord::Bound {
+            old: None,
+            new: BindingTarget::Source(prior.source.clone()),
+            cause: BindingCause::Startup,
+            parent_hint: None,
+            evidence: BindingEvidence { hook_event: "SessionStart".into(), received_at: at, reclaims: false },
+        },
+    };
+    let history = std::slice::from_ref(&event);
+    let binding = SourceBinding { channel_id: prior.channel, provider: prior.provider, source: prior.source.clone() };
+    let ends = durable_for_binding(root.path(), history, &binding, event.seq).unwrap();
+    let cursor = Cursor {
+        source: prior.source,
+        captured_through: start,
+        prefix_hash: prior.prefix_hash,
+        retired: false,
+        transition_cleanup: None,
+    };
+    let replay = || replay_ended_body(
+        &event,
+        history,
+        &cursor,
+        (start, &stamp),
+        IDENTITY_VERSION,
+        ends.clone(),
+        tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+    );
+    let pieces = replay().unwrap();
+    assert_eq!(pieces.len(), 1);
+    assert_eq!(pieces[0].payload, "only this response belongs to the new turn");
+
+    let saved = cursor.source.path.with_extension("saved");
+    fs::rename(&cursor.source.path, &saved).unwrap();
+    fs::copy(&saved, &cursor.source.path).unwrap();
+    assert!(replay().is_none());
+}

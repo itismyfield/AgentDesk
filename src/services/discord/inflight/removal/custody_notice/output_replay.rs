@@ -230,13 +230,7 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
             .latest_piece(&piece.key, piece.index)
             .map(|(_, record)| record)
         {
-            Some(record)
-                if matches!(record.outcome, Some(PieceOutcome::Posted(id)) if id != 0)
-                    && (record.payload == piece.payload
-                        || (piece.thinking_label
-                            && piece.payload.strip_prefix(
-                                crate::services::tui_o::shadow::identity::THINKING_LABEL,
-                            ) == Some(record.payload.as_str()))) => {}
+            Some(record) if record.matches_posted_payload(&piece.payload, piece.thinking_label) => {}
             Some(record)
                 if matches!(record.outcome, Some(PieceOutcome::Rejected(_)))
                     && record.local_retry.is_none() =>
