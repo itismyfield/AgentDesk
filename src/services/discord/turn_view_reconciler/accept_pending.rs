@@ -1,4 +1,5 @@
 //! Reconciles the idle acceptance reaction until a start takes ownership of it.
+use super::apply::display_result;
 use super::*;
 
 impl TurnViewReconciler {
@@ -10,17 +11,24 @@ impl TurnViewReconciler {
     ) -> bool {
         let noted = crate::logging::intake_stage::after(async {
             let lock = self.target_lock(target);
-            let _guard = lock.lock().await;
+            let guard = crate::logging::intake_stage::lock_wait_for(
+                target.message_id.get(),
+                "reaction_target_lock",
+                lock.lock(),
+            )
+            .await;
             let generation = shared.restart.current_generation;
             if self.targets.contains_key(&target)
                 || self.recently_finalized_state(target, generation).is_some()
                 || self.load_persisted_target(target, shared, source).is_some()
             {
+                display_result(target, TurnViewState::Pending, "already_tracked");
                 return false;
             }
             let Some(identity) =
                 self.resolve_identity(shared, target.kind, TurnViewIdentity::IntakeShared, source)
             else {
+                display_result(target, TurnViewState::Pending, "identity_unavailable");
                 return false;
             };
             let delivery = self
@@ -47,6 +55,7 @@ impl TurnViewReconciler {
             applied.early_accept = true;
             self.persist_target(target, &applied, shared, source);
             self.targets.insert(target, applied);
+            drop(guard);
             true
         })
         .await;
@@ -130,11 +139,12 @@ impl TurnViewReconciler {
             let Some(lock) = lock else {
                 return;
             };
-            let done = {
+            let done = crate::logging::intake_stage::after(async {
                 let _guard = lock.lock().await;
                 self.settle_early_locked(shared, target, &desired, source, &lock)
                     .await
-            };
+            })
+            .await;
             drop(lock);
             if !self.targets.contains_key(&target) {
                 self.prune_target_lock_if_idle(target);

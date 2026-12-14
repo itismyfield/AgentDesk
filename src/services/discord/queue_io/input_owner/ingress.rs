@@ -468,6 +468,7 @@ async fn admit_raw(
     uploads_pending: bool,
     live: bool,
 ) -> Option<Intake> {
+    let commit = crate::logging::intake_stage::Span::start(raw.message_id.get(), "owner_commit");
     let admission = shared
         .mailboxes
         .with_current_mailbox(channel, |handle| async move {
@@ -485,9 +486,23 @@ async fn admit_raw(
         })
         .await;
     let (handle, original, (intake, first, idle_head)) = match admission {
-        Ok(row) => row?,
-        Err(error) => return Some(Intake::Rejected(error)),
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            commit.finish("not_owned");
+            return None;
+        }
+        Err(error) => {
+            commit.finish("owner_unavailable");
+            return Some(Intake::Rejected(error));
+        }
     };
+    commit.finish(match &intake {
+        Intake::Accepted if first && idle_head => "committed_idle_head",
+        Intake::Accepted if first => "committed_queued",
+        Intake::Accepted => "already_committed",
+        Intake::Pending(_) => "pending",
+        Intake::Rejected(_) => "rejected",
+    });
     let hold = ingress_hold(shared, uploads_pending);
     if first && let Some(hold) = hold {
         #[cfg(any(test, feature = "test-support"))]
