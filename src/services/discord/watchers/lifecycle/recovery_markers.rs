@@ -1,39 +1,30 @@
 use super::*;
 
-pub(in crate::services::discord) fn recovery_handled_channel_exists(
+pub(in crate::services::discord) async fn recovery_handled_channel_exists(
     shared: &SharedData,
     channel_id: u64,
 ) -> bool {
     let key = recovery_handled_channel_key(channel_id);
 
-    if let Ok(value) = super::super::super::internal_api::get_kv_value(&key) {
+    if let Ok(value) = super::super::super::internal_api::get_kv_value_async(None, &key).await {
         return value.is_some();
     }
 
-    if let Some(pg_pool) = shared.pg_pool.as_ref() {
-        return crate::utils::async_bridge::block_on_pg_result(
-            pg_pool,
-            move |pool| async move {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(
-                         SELECT 1
-                         FROM kv_meta
-                         WHERE key = $1
-                           AND (expires_at IS NULL OR expires_at > NOW())
-                     )",
-                )
-                .bind(&key)
-                .fetch_one(&pool)
-                .await
-                .map_err(|error| format!("load recovery handled marker {key}: {error}"))
-            },
-            |message| message,
-        )
-        .unwrap_or(false);
-    }
-
-    let _ = (shared, key);
-    false
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return false;
+    };
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+             SELECT 1
+             FROM kv_meta
+             WHERE key = $1
+               AND (expires_at IS NULL OR expires_at > NOW())
+         )",
+    )
+    .bind(&key)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false)
 }
 
 pub async fn store_recovery_handled_channels(shared: &SharedData, channel_ids: &[u64]) {
@@ -45,7 +36,9 @@ pub async fn store_recovery_handled_channels(shared: &SharedData, channel_ids: &
     let mut stored_via_internal_api = true;
     for channel_id in channel_ids {
         let key = recovery_handled_channel_key(*channel_id);
-        if let Err(error) = super::super::super::internal_api::set_kv_value(&key, &marker_value) {
+        if let Err(error) =
+            super::super::super::internal_api::set_kv_value(&key, &marker_value).await
+        {
             tracing::debug!(
                 "recovery handled marker fallback for {key}: direct runtime API unavailable: {error}"
             );
@@ -96,7 +89,7 @@ pub async fn store_recovery_handled_channels(shared: &SharedData, channel_ids: &
 
 pub async fn clear_recovery_handled_channels(shared: &SharedData) {
     if let Err(error) =
-        super::super::super::internal_api::clear_kv_prefix("recovery_handled_channel:")
+        super::super::super::internal_api::clear_kv_prefix("recovery_handled_channel:").await
     {
         tracing::debug!(
             "recovery handled marker clear fallback: direct runtime API unavailable: {error}"
