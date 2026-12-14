@@ -483,6 +483,25 @@ pub fn extra_accounts_root() -> Result<PathBuf, AuthProfileError> {
     )
 }
 
+pub(crate) fn codex_profile_for_sessions(root: &Path) -> Option<String> {
+    let home = root.parent()?;
+    if !root.is_absolute() || root.file_name()? != "sessions" {
+        return None;
+    }
+    if crate::runtime_layout::expand_user_path("~/.codex").as_deref() == Some(home) {
+        return Some(DEFAULT_PROFILE_ID.to_owned());
+    }
+    let profile = home.file_name()?.to_str()?;
+    validate_managed_profile_home(
+        &ProviderKind::Codex,
+        profile,
+        home,
+        ManagedHomeValidationMode::Existing,
+    )
+    .ok()?;
+    Some(profile.to_owned())
+}
+
 pub fn extra_account_home(
     provider: &ProviderKind,
     profile_id: &str,

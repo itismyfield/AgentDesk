@@ -768,12 +768,11 @@ jobs:
       full_workers: ${{ steps.plan.outputs.full_workers }}
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}
     runs-on: >-
-      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
-      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
+      vars.ADK_CI_BUILD_RUNNER == 'gcp' && '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
     # Timeout, permissions and checkout depth stay equal to CI Main's rust_build, which hardening compares.
     timeout-minutes: 100
     permissions:
@@ -792,7 +791,7 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
-          GCP_RUST_BUILD: ${{ runner.environment == 'self-hosted' && vars.ADK_CI_BUILD_RUNNER != 'wsl' && vars.ADK_CI_BUILD_RUNNER != 'hosted' }}
+          GCP_RUST_BUILD: ${{ runner.environment == 'self-hosted' && vars.ADK_CI_BUILD_RUNNER == 'gcp' }}
         run: bash scripts/ci/runner-memory.sh start
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -1276,7 +1275,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 7161f96dd5a463e96616515f4fe65915c9fd294891dfa6ae1307a9991fde8b62
+          pin scripts/check-ci-runner-hardening.sh 04dceb18189d4c0a24832d7fd3aa1a5cc404691a2f4c78cb66d2bcf0cb8a71f3
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

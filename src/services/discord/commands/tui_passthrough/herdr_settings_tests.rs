@@ -98,6 +98,7 @@ impl Fixture {
         .unwrap();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         rig.run_provider(&rig.context(&nonce), false);
+        rig.show_panes(&[PANE]);
         let owner = HostedOwner {
             provider: "claude".into(),
             discord_token_hash: shared.token_hash.clone(),
@@ -406,7 +407,14 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     for case in [
-        "channel", "cwd", "agent", "pane-cwd", "pending", "gate", "modal",
+        "channel",
+        "cwd",
+        "agent",
+        "pane-cwd",
+        "pane-missing",
+        "pending",
+        "gate",
+        "modal",
     ] {
         let rig = HerdrRig::start();
         let keys = Arc::new(AtomicUsize::new(0));
@@ -419,12 +427,18 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
                 "cwd" => {sqlx::query("UPDATE sessions SET cwd='/other'").execute(pool).await.unwrap();},
                 "agent" => {sqlx::query("UPDATE sessions SET agent_id='other-agent'").execute(pool).await.unwrap();},
                 "pane-cwd" => rig.answer("pane.get",json!({"type":"pane_info","pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,"cwd":"/other","foreground_cwd":"/other"}})),
+                "pane-missing" => rig.show_panes(&[]),
                 "gate" => {rig.run_provider(&rig.context(&uuid::Uuid::new_v4().simple().to_string()),false);},
                 "modal" => rig.answer("pane.read", screen(&format!("{READY}\nAllow / Deny\nEnter to confirm · Esc to cancel"))),
                 _ => unreachable!(),
             }
             if matches!(case,"channel"|"pending") {sqlx::query("UPDATE sessions SET hosted_execution=$1").bind(serde_json::to_value(&fx.bound).unwrap()).execute(pool).await.unwrap();}
             let notice = short_wait(fx.command()).await;
+            if case == "pane-missing" {
+                let requests = rig.requests();
+                assert!(requests.iter().any(|r| r["method"] == "session.snapshot"));
+                assert!(requests.iter().all(|r| r["method"] != "pane.get"));
+            }
             assert!(rig.sends().is_empty(),"{case}: {:?}",rig.sends());
             assert_eq!(keys.load(Ordering::SeqCst),0);
             assert!(!notice.contains("적용했습니다"),"{case}: {notice}");

@@ -12,7 +12,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import generate_inventory_docs
 import rust_lex
-from generate_inventory_docs import scan_balanced
 from rust_lex import StripState, cfg_item_end, strip_line
 import audit_maintainability.common as audit_common
 from audit_maintainability.checks import legacy_sqlite
@@ -24,53 +23,171 @@ import rust_test_sources
 
 class CfgItemEndTests(unittest.TestCase):
     def test_rejects_multiple_top_level_match_arms(self):
-        for source in (
+        for arms in (
             'K::T => if c { a } else { TEST } &K::U => PROD, _ => 0',
             "K::T => 'b: loop { break TEST; } &K::U => PROD, _ => 0",
         ):
+            source = "match value { " + arms + " }"
             with self.subTest(source=source):
-                with self.assertRaisesRegex(ValueError, 'multiple match arms') as raised:
-                    cfg_item_end(source, 0, scan_balanced)
-                self.assertEqual(type(raised.exception).__name__, 'ParseError')
+                with self.assertRaisesRegex(rust_lex.ParseError, 'multiple match arms'):
+                    cfg_item_end(source, source.index("K::T"))
 
     def test_rejects_production_cfg_inside_range(self):
-        for source in (
+        for item in (
             '#[cfg(not(test))] fn f() { PROD; }',
             'let value = { #[ cfg ( not ( test ) ) ] PROD };',
         ):
-            with self.subTest(source=source):
-                with self.assertRaisesRegex(ValueError, 'production cfg'):
-                    cfg_item_end(source, 0, scan_balanced)
+            with self.subTest(item=item):
+                with self.assertRaisesRegex(rust_lex.ParseError, 'production cfg'):
+                    cfg_item_end("fn run() { " + item + " }", len("fn run() { "))
 
     def test_rejects_unconsumed_continuation_tokens(self):
         for tail in ('else { PROD }', '=> PROD', '.probe(TEST2),', '? ,'):
             with self.subTest(tail=tail):
-                with self.assertRaisesRegex(ValueError, 'before continuation'):
-                    cfg_item_end('K::T => { TEST } ' + tail, 0, scan_balanced)
+                with self.assertRaisesRegex(rust_lex.ParseError, 'before continuation'):
+                    cfg_item_end('match k { K::T => { TEST } ' + tail + ' }', len('match k { '))
 
     def test_statement_chains_include_arguments_and_try(self):
         for statement in ("'b: { TEST }.probe(TEST2)", "'b: { TEST }?", "'b: { TEST }.probe(TEST2)?"):
             with self.subTest(statement=statement):
-                source = statement + '; PROD;'
-                end = cfg_item_end(source, 0, scan_balanced)
-                self.assertEqual(source[:end], statement + ';')
-                self.assertEqual(source[end:], ' PROD;')
+                source = 'fn f() { ' + statement + '; PROD; }'
+                end = cfg_item_end(source, source.index("'b"))
+                self.assertEqual(source[:end], 'fn f() { ' + statement + ';')
+                self.assertEqual(source[end:], ' PROD; }')
 
     def test_complete_boundaries_preserve_following_code(self):
-        for gated, following in (
-            ('hook();', ' if live { PROD; }'),
-            ('if c { TEST; }', ' if live { PROD; }'),
-            ('probe: { TEST },', ' ..PROD'),
-            ("'b: { TEST }", '; PROD;'),
-            ('K::T => { TEST }', ' &K::U => PROD,'),
+        for prefix, gated, following in (
+            ('fn f() { ', 'hook();', ' if live { PROD; } }'),
+            ('fn f() { ', 'if c { TEST; }', ' if live { PROD; } }'),
+            ('fn f() { ', 'if c { TEST; }', ' { PROD; } }'),
+            ('fn f() { ', 'if { cond() } { TEST; }', ' { PROD; } }'),
+            ('fn f() { ', 'if let Foo { x } = v { TEST; }', ' { PROD; } }'),
+            ('fn f() { ', 'if c { TEST; }', ' ..prod; }'),
+            ('Values { ', 'probe: { TEST },', ' ..PROD }'),
+            ('fn f() { ', "'b: { TEST }", '; PROD; }'),
+            ('match k { ', 'K::T => { TEST }', ' &K::U => PROD, }'),
+            ('struct Record { ', 'pub(crate) field: Pair<A,B>,', ' keep: bool }'),
+            ('struct S<T = u8> { ', 'x: Pair<T, B>,', ' keep: bool }'),
+            ('struct S<const N: usize = {8 >> 1}> { ', 'x: Pair<A,B>,', ' keep: bool }'),
+            ('fn f() { ', 'for Pattern { a } in list { use_it(a) }', ' keep(); }'),
+            ('struct Record(', 'pub Pair<A, Outer<fn(A,B) -> C>>,', ' usize);'),
+            ('fn f<T, U>(', 'field: Wrapper<Pair<T, U>, {1 < 2}>,', ' prod: P) { live(); }'),
+            ('enum E { V { ', 'field: Pair<A,B>,', ' live: P } }'),
+            ('enum E { U { v: T }, V(', 'Pair<A,B>,', ' P) }'),
+            ('enum E { ', 'Test = if 0 < 1 { 2 } else { 3 },', ' Production = 4 }'),
+            ('let xs = [', 'a < b,', ' keep::<A,B>()];'),
+            ('sink(', 'x < y,', ' prod > 0);'),
+            ('sink(', 'move |a, b| a < b,', ' prod());'),
+            ('sink(', '|x: Pair<A,B>, y| x.test(y),', ' prod());'),
+            ('sink(', 'x as Map<A,B>,', ' prod());'),
+            ('sink(', '<Pair<A,B> as T<C,D>>::make()', ');'),
+            ('Values { ', 'test: 0 < 1,', ' live: read::<A,B>() > 0 }'),
+            ('match k { ', 'K::T { n } if n < 1 => do_it::<A,B>(),', ' _ => PROD }'),
+            ('match k { ', '<A as T<B,C>>::ITEM => false,', ' _ => true }'),
+            ('thread_local! { ', 'static A: Cell<u8> = const { Cell::new(0) };', ' static B: T = B; }'),
+            ('fn f() { ', 'let val = r##"a, }\r\n// hi"## /* , > */;', ' PROD(); }'),
+            ('mod m { ', 'const V: Pair<A,B> = Pair { a: 0, b: 1 };', ' fn prod() {} }'),
+            ('mod m { ', 'fn f<const N: usize>() -> Pair<A, B> { todo!() }', ' fn prod() {} }'),
         ):
             with self.subTest(gated=gated):
-                source = gated + following
-                self.assertEqual(source[cfg_item_end(source, 0, scan_balanced):], following)
+                source = prefix + "#[cfg(test)] " + gated + following
+                for start in (len(prefix), len(prefix + "#[cfg(test)]")):
+                    self.assertEqual(source[cfg_item_end(source, start):], following)
+
+    def test_cast_comparisons_preserve_following_fields_and_blocks(self):
+        for expr in (
+            'flag as u8 & 1 < 2', 'n as usize * 2 < 10', 'ok as bool && a < b', 'x as u8 ^ 1 < 2',
+            'ok as bool && a < b && c < d', 'n as usize > 1 && a < b',
+        ):
+            for prefix, gated, following in (
+                ('Values { ', f'test_only: {expr},',
+                 ' production: row.try_get::<i32, _>("count").unwrap_or(0) > 0 }'),
+                ('fn f() { ', f'if {expr} {{ probe(); }}', ' if live { PROD; } }'),
+            ):
+                with self.subTest(gated=gated):
+                    source = prefix + '#[cfg(test)] ' + gated + following
+                    self.assertEqual(source[cfg_item_end(source, len(prefix)):], following)
+
+    def test_adjacent_less_equal_after_cast_preserves_product_field(self):
+        prefix = 'Values { #[cfg(test)] test_only: bytes.len() as u64 '
+        following = ' production: row.try_get::<i32, _>("count").unwrap_or(0) > 0 }'
+        source = prefix + '<= cap,' + following
+        start = source.index('#[')
+        self.assertEqual(source[cfg_item_end(source, start):], following)
+        for split in ('< =', '</* gap */='):
+            with self.subTest(split=split), self.assertRaisesRegex(rust_lex.ParseError, 'unclosed Rust type arguments'):
+                cfg_item_end(prefix + split + ' cap, production: keep() }', start)
+
+    def test_expression_blocks_end_cast_type_context(self):
+        for gated, following in (
+            ('if x as bool { test_only(); } else if a < b { test_only_2(); }', ' if live > 0 { prod(); } }'),
+            ('let x = match x as u8 { 0 => 1, _ => 2 } < 3;', ' prod(); }'),
+        ):
+            with self.subTest(gated=gated):
+                source = 'fn f() { #[cfg(test)] ' + gated + following
+                self.assertEqual(source[cfg_item_end(source, source.index('#[')):], following)
+
+    def test_labeled_loop_initializer_stays_in_expression_context(self):
+        source = "fn f() { #[cfg(test)] let x = 'a: while a < b { break; }; prod(); }"
+        self.assertEqual(source[cfg_item_end(source, source.index('#[')):], ' prod(); }')
+
+    def test_casts_keep_pointer_reference_and_function_type_arguments(self):
+        for cast in (
+            'value as *const *mut Pair<A, B>', 'value as &&Pair<A, B>', "value as &'a &'b Pair<A, B>",
+            "value as *const &'a mut &Pair<A, B>",
+            'value as unsafe extern "C" fn(&T) -> Option<*const Pair<A, B>>',
+            'value as fn() -> *const Pair<A, B> as usize & mask < limit',
+            'value as *const Pair<A, B> as usize & mask < limit',
+            'value as IntAlias<A, B> & mask < limit',
+        ):
+            with self.subTest(cast=cast):
+                source = f'sink(#[cfg(test)] {cast}, keep());'
+                self.assertEqual(source[cfg_item_end(source, len('sink(')):], ' keep());')
+
+    def test_extern_item_preserves_following_product_function(self):
+        for item in ('unsafe extern "C" { fn mock(); }', 'extern "C" { fn mock(); }',
+                     'unsafe extern "C" fn mock() {}', 'extern "C" fn mock() {}'):
+            with self.subTest(item=item):
+                source = f'#[cfg(test)] {item} fn prod() {{}}'
+                self.assertEqual(source[cfg_item_end(source, 0):], ' fn prod() {}')
+
+    def test_raw_identifiers_preserve_cfg_context(self):
+        for prefix, gated, following in (
+            ('enum E { r#type(', 'Pair<A, B>,', ' P), U }'),
+            ('fn r#match<T, U>(', 'value: Pair<T, U>,', ' prod: P) {}'),
+            ('r#thread_local! { ', 'static X: Cell<u8> = const { Cell::new(0) };', ' static Y: T = T; }'),
+        ):
+            with self.subTest(prefix=prefix):
+                source = prefix + '#[cfg(test)] ' + gated + following
+                self.assertEqual(source[cfg_item_end(source, len(prefix)):], following)
+        source = 'r#opaque!(#[cfg(test)] x: Pair<A, B>, keep);'
+        with self.assertRaisesRegex(rust_lex.ParseError, 'cfg boundary in macro fragment'):
+            cfg_item_end(source, source.index('#['))
 
     def test_nested_match_arrows_do_not_count_at_depth_zero(self):
-        source = 'K::T => match value { A => B, B => C }, PROD'
-        self.assertEqual(source[cfg_item_end(source, 0, scan_balanced):], ' PROD')
+        source = 'match k { K::T => match value { A => B, B => C }, _ => PROD }'
+        self.assertEqual(source[cfg_item_end(source, source.index('K::T')):], ' _ => PROD }')
+
+    def test_rejects_uncertain_macro_fragment_and_unclosed_generic(self):
+        for source in ('unknown!(#[cfg(test)] secret: Pair<A,B>, keep)',
+                       'struct S { #[cfg(test)] x: Pair<A,B, live: bool }',
+                       'fn f() { #[cfg(test)] fail::<Foo<{8 >> 1}>(); live(); }'):
+            with self.subTest(source=source), self.assertRaises(rust_lex.ParseError):
+                cfg_item_end(source, source.index("#"))
+
+    def test_full_fidelity_tokens_keep_raw_offsets_and_values(self):
+        from audit_maintainability import rust_accessor_scan
+
+        source = 'r#try_get /* x */ ("A\\n",\r\nr##"a,\r\nb"##)'
+        ts = rust_lex.tokens(source)
+        self.assertIs(rust_accessor_scan.tokens, rust_lex.tokens)
+        self.assertEqual([(t.value, t.start, t.line, t.kind) for t in ts], [
+            ('try_get', 0, 1, 'code'), ('(', source.index('('), 1, 'code'),
+            ('"A\\n"', source.index('"'), 1, 'literal'), (',', source.index(','), 1, 'code'),
+            ('r##"a,\r\nb"##', source.index('r##'), 2, 'literal'),
+            (')', len(source) - 1, 3, 'code'),
+        ])
+        self.assertEqual(rust_accessor_scan.pairs(ts), {1: 5})
 
 
 class RustLexStripperTests(unittest.TestCase):

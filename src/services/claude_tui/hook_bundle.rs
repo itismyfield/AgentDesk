@@ -124,7 +124,7 @@ pub fn codex_hook_config_overrides(config: &HookBundleConfig) -> Vec<String> {
 /// The hook bundle alone, as the fixtures that need no launch setting write it.
 #[cfg(test)]
 pub fn write_claude_hook_settings(path: &Path, config: &HookBundleConfig) -> Result<(), String> {
-    write_claude_launch_settings(path, config, None, None)
+    write_claude_launch_settings(path, config, None, None, None)
 }
 
 fn hook_relay_command(config: &HookBundleConfig, event: &str) -> String {
