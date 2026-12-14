@@ -116,7 +116,7 @@ pub(super) async fn handle_text_message(
     (durable_reply_context, discord_message): (bool, Option<MessageId>),
 ) -> Result<IntakeExecution, Error> {
     // Keep the intake body on the heap so worker and local caller frames stay small.
-    Box::pin(async move {
+    host_refusal::scope_admission(Box::pin(async move {
         let restore_deadline = crate::utils::bridge_deadline::current();
         let IntakeDeps {
             http,
@@ -197,15 +197,16 @@ pub(super) async fn handle_text_message(
             .unwrap_or_else(|| settings_provider.clone());
         let early_fast_mode_channel_id =
             feature_key(shared, &early_provider, channel_id, early_thread_parent.as_ref()).await;
+        #[cfg(unix)]
+        if early_provider == settings_provider {
+            agy_recorded::capture_admission(
+                (channel_id, user_msg_id),
+                (discord_message, turn_kind, preserve_on_cancel),
+            );
+        }
         let inbound = (channel_id, channel_id, _queued_drain);
         let input = (preloaded_uploads, None);
-        #[cfg(not(unix))]
-        let recorded = false;
-        #[cfg(unix)]
-        let recorded = owner.is_none() && early_provider == settings_provider && agy_recorded::candidate(
-            shared, &settings_provider, (channel_id, user_msg_id), (discord_message, turn_kind, preserve_on_cancel),
-        ).is_some();
-        let admitted = host_refusal::admitted_owner_uploads(http, shared, &settings_provider, inbound, (owner.as_ref(), recorded), input);
+        let admitted = host_refusal::admitted_owner_uploads(http, shared, &settings_provider, inbound, owner.as_ref(), input);
         let Some(preloaded_uploads) = admitted.await? else {
             return Ok(IntakeExecution::Executed);
         };
@@ -1928,7 +1929,7 @@ pub(super) async fn handle_text_message(
         }
 
         Ok(IntakeExecution::Executed)
-    })
+    }))
     .await
 }
 

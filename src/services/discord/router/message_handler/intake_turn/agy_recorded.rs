@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
+use std::{cell::Cell, future::Future, num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use super::{
     CancelToken, ChannelId, InflightTurnState, MessageId, ProviderKind, SharedData, TurnKind,
@@ -24,6 +24,40 @@ use crate::services::tui_o::{
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
+
+struct AdmissionInput {
+    turn: (ChannelId, MessageId),
+    source: (Option<MessageId>, TurnKind, bool),
+}
+
+tokio::task_local! {
+    static INTAKE_ADMISSION: Cell<Option<AdmissionInput>>;
+}
+
+pub(super) async fn scope_admission<T>(turn: impl Future<Output = T>) -> T {
+    INTAKE_ADMISSION.scope(Cell::new(None), turn).await
+}
+
+pub(super) fn capture_admission(
+    turn: (ChannelId, MessageId),
+    source: (Option<MessageId>, TurnKind, bool),
+) {
+    INTAKE_ADMISSION.with(|slot| slot.set(Some(AdmissionInput { turn, source })));
+}
+
+pub(super) fn allows_provider_unsupported(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    destination: ChannelId,
+    owner: Option<&super::super::OwnerTurn>,
+) -> bool {
+    let input = INTAKE_ADMISSION.try_with(Cell::take).ok().flatten();
+    owner.is_none()
+        && input.is_some_and(|input| {
+            input.turn.0 == destination
+                && candidate(shared, provider, input.turn, input.source).is_some()
+        })
+}
 
 pub(super) struct Candidate {
     root: PathBuf,
