@@ -85,6 +85,134 @@ fn resumed_session(
     Ok(Some(source))
 }
 
+pub fn operator_claude_root(overlay: &ProviderAuthOverlay) -> Option<PathBuf> {
+    overlay
+        .home
+        .as_ref()
+        .map(|path| path.join("projects"))
+        .or_else(crate::services::claude_tui::hook_output_guard::configured_claude_projects_root)
+}
+
+pub fn operator_claude_source(
+    target: &resume_plan::OperatorTarget,
+) -> Result<events::SourceId, String> {
+    let source = session_handoff::transcript_file(
+        Path::new(&target.cwd),
+        &target.source.session_id,
+        target.provider_root.parent(),
+    )?
+    .ok_or("Claude operator resume transcript is absent")?;
+    let proof = &target.source;
+    let channel = target
+        .owner
+        .channel_id
+        .parse::<u64>()
+        .map_err(|e| e.to_string())?;
+    let root = Path::new(&target.owner.runtime_root);
+    let store = crate::services::tui_o::store::OStore::existing(root)
+        .ok_or("Claude operator resume has no O store")?;
+    let cursors = store
+        .peek_cursors(channel)
+        .map_err(|error| format!("{error:?}"))?;
+    if source.path != proof.path
+        || (source.dev, source.ino) != (proof.dev, proof.ino)
+        || verified_file(&source, None)?.as_ref() != Some(&source)
+        || !operator_claude_cwd(&source, Path::new(&target.cwd))
+            .map_err(|error| error.to_string())?
+        || cursors
+            .iter()
+            .filter(|cursor| cursor.source == source)
+            .count()
+            != 1
+        || !session_handoff::o_reads(channel, &source)?
+    {
+        return Err("Claude operator resume has no exact transcript and O cursor".into());
+    }
+    Ok(source)
+}
+
+fn operator_claude_cwd(source: &events::SourceId, cwd: &Path) -> std::io::Result<bool> {
+    use crate::services::cluster::stream_relay::SourceFileIdentity;
+    use std::io::{BufRead, BufReader, Read};
+    let file = std::fs::File::open(&source.path)?;
+    if SourceFileIdentity::from_open_file(&file)
+        != (SourceFileIdentity::Unix {
+            dev: source.dev,
+            ino: source.ino,
+        })
+    {
+        return Ok(false);
+    }
+    let mut reader = BufReader::new(file.take(1 << 20));
+    let mut line = Vec::new();
+    for _ in 0..64 {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 || line.last() != Some(&b'\n') {
+            break;
+        }
+        let Ok(event) = serde_json::from_slice::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if event.get("sessionId").and_then(serde_json::Value::as_str) != Some(&source.session_id)
+            || event
+                .get("isSidechain")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        {
+            continue;
+        }
+        if let Some(path) = event.get("cwd").and_then(serde_json::Value::as_str) {
+            return Ok(Path::new(path).canonicalize().ok().as_deref() == Some(cwd));
+        }
+    }
+    Ok(false)
+}
+
+fn select_operator(
+    turn: &HerdrTurn<'_>,
+    overlay: &ProviderAuthOverlay,
+    target: &resume_plan::OperatorTarget,
+) -> Result<(Selection, Option<events::SourceId>), String> {
+    let root = operator_claude_root(overlay);
+    if target.owner != turn.owner
+        || overlay.profile_id != target.profile
+        || root.as_ref() != Some(&target.provider_root)
+        || Path::new(turn.working_dir).canonicalize().ok().as_deref()
+            != Some(Path::new(&target.cwd))
+        || turn.force_fresh
+    {
+        return Err("Claude operator resume target does not match the launch".into());
+    }
+    let source = operator_claude_source(target)?;
+    let records = crate::services::herdr_launch::operator_resume_records(
+        turn.channel_id,
+        &turn.owner.runtime_root,
+    )?;
+    let pin = records.iter().find(|event| {
+        event.seq == target.source.binding_seq && event.tmux_session == turn.owner.logical_key
+            && event.channel_id == turn.channel_id && event.provider == "claude"
+            && event.execution_nonce.as_deref() == Some(&target.source.binding_nonce)
+            && matches!(&event.new, BindingTarget::Source(seen) | BindingTarget::Resolved {source: seen, ..}
+                        if *seen == source)
+    }).ok_or("Claude operator resume binding no longer matches")?;
+    Ok((
+        Selection {
+            session: Some(source.session_id.clone()),
+            retired: true,
+            binding: bound_event(&records, &turn.owner.logical_key).cloned(),
+            target: Some(Approval {
+                source: source.clone(),
+                pin: pin.clone(),
+                prior_end: "operator_retired",
+                reboot_handoff: false,
+            }),
+            renumbered: None,
+            replaced: None,
+        },
+        Some(source),
+    ))
+}
+
 /// The launch and attach of a turn's source, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn launched_source_for_test(
@@ -117,7 +245,7 @@ pub(super) fn launched_source(
     let auth = crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay)
         .map_err(|e| launch_error("auth_overlay", e))?;
     let original = crate::services::claude_tui::owner_input::original_identity();
-    let (clear_generation, fence, observed, plan) = runtime
+    let (clear_generation, fence, observed, plan, operator) = runtime
         .block_on(async {
             let generation = resume_plan::clear_generation_pg(turn.pool, &turn.owner)
                 .await
@@ -133,7 +261,10 @@ pub(super) fn launched_source(
                     .map_err(|e| e.to_string())?,
                 None => None,
             };
-            Ok((generation, fence, row, plan))
+            let operator = resume_plan::load_operator_target_pg(turn.pool, &row)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok((generation, fence, row, plan, operator))
         })
         .map_err(|e| launch_error("resume_fence", e))?;
     let mut earlier = ports.earlier_tmux(logical);
@@ -159,22 +290,31 @@ pub(super) fn launched_source(
         select_session(turn.channel_id, logical, turn.session_id, &mut prior)
             .map_err(|e| launch_error("current_session", e))
     };
-    let first = select(earlier.as_mut())?;
-    let prior = resumed_session(turn, runtime, &overlay, &first)
-        .map_err(|e| launch_error("resume_source", e))?;
-    if prior.is_some() && !first.retired && earlier.liveness() != session_handoff::Liveness::Ended {
-        runtime
-            .block_on(session_handoff::pinned_tmux::end(
-                logical,
-                turn.channel_id,
-                None,
-                |_| async { Ok(!cancel_requested(turn.cancel.as_deref())) },
-            ))
-            .map_err(|e| launch_error("close_legacy", e))?;
-    }
-    let selected = select(earlier.as_mut())?;
-    let resumed = resumed_session(turn, runtime, &overlay, &selected)
-        .map_err(|e| launch_error("resume_source", e))?;
+    let (selected, resumed) = if let Some(operator) = &operator {
+        select_operator(turn, &overlay, &operator.target)
+            .map_err(|error| launch_error("operator_resume", error))?
+    } else {
+        let first = select(earlier.as_mut())?;
+        let prior = resumed_session(turn, runtime, &overlay, &first)
+            .map_err(|e| launch_error("resume_source", e))?;
+        if prior.is_some()
+            && !first.retired
+            && earlier.liveness() != session_handoff::Liveness::Ended
+        {
+            runtime
+                .block_on(session_handoff::pinned_tmux::end(
+                    logical,
+                    turn.channel_id,
+                    None,
+                    |_| async { Ok(!cancel_requested(turn.cancel.as_deref())) },
+                ))
+                .map_err(|e| launch_error("close_legacy", e))?;
+        }
+        let selected = select(earlier.as_mut())?;
+        let resumed = resumed_session(turn, runtime, &overlay, &selected)
+            .map_err(|e| launch_error("resume_source", e))?;
+        (selected, resumed)
+    };
     let home = overlay.home.as_deref();
     let session_id = if let Some(source) = &resumed {
         source.session_id.clone()
@@ -242,6 +382,8 @@ pub(super) fn launched_source(
     let source = resumed.clone();
     let approved = target.is_some();
     let profile = overlay.profile_id.clone();
+    let attached_target = operator.as_ref().map(|pin| pin.target.clone());
+    let operator_approved = attached_target.is_some();
     let recheck = move |nonce: Option<&str>| {
         session_host::with_tmux_source_authority(&owner, |_| {
             let current = context::observe_spawn_nonce_marker(&owner);
@@ -258,11 +400,12 @@ pub(super) fn launched_source(
                     Some(file) => {
                         events::codex::source_file_matches(file)
                             && (!approved || verified_file(file, None).ok().flatten().is_some())
-                            && crate::services::tmux_common::claude_session_auth_matches(
-                                &owner,
-                                &file.session_id,
-                                &profile,
-                            ) == Ok(true)
+                            && (operator_approved
+                                || crate::services::tmux_common::claude_session_auth_matches(
+                                    &owner,
+                                    &file.session_id,
+                                    &profile,
+                                ) == Ok(true))
                             && log.as_ref().map_or(binding.is_none(), |path| {
                                 matches!(events::records_strict_at(path), Ok(Ok(records))
                         if bound_event(&records, &owner) == binding.as_ref())
@@ -283,6 +426,7 @@ pub(super) fn launched_source(
             original,
             profile: overlay.profile_id.clone(),
             spent: spent.as_ref().map(|spent| spent.nonce.clone()),
+            operator,
         },
     };
     // Subscribe before the create so SessionStart cannot pass unseen.
@@ -316,7 +460,7 @@ pub(super) fn launched_source(
     )
     .map_err(|e| super::retry_probe::armed(turn, &session_id, e))
     .map_err(|e| launch_error("session_start", e))?;
-    if let Some(captured) = fence {
+    if !operator_approved && let Some(captured) = fence {
         runtime
             .block_on(provider_resume_fence::release_pg(
                 turn.pool,
@@ -325,14 +469,28 @@ pub(super) fn launched_source(
             ))
             .map_err(|error| launch_error("release_resume_fence", error))?;
     }
-    attach(
+    if let Some(target) = attached_target {
+        operator_claude_source(&target)
+            .map_err(|error| launch_error("operator_resume_confirm", error))?;
+    }
+    let mut attached = attach(
         turn,
         runtime,
         ports,
         &nonce,
         (&session_id, resumed.is_some()),
     )
-    .map_err(|e| launch_error("attach", e))
+    .map_err(|e| launch_error("attach", e))?;
+    if operator_approved && !attached.bound {
+        attached.bound = runtime.block_on(bind_once_logged(turn, &nonce));
+        if !attached.bound {
+            return Err(launch_error(
+                "operator_resume_confirm",
+                "selection was superseded".into(),
+            ));
+        }
+    }
+    Ok(attached)
 }
 
 fn bound_event<'a>(records: &'a [BindingEvent], logical: &str) -> Option<&'a BindingEvent> {
