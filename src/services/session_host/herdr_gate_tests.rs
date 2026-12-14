@@ -1145,7 +1145,7 @@ fn m2t_u8_stop_between_close_and_cas_then_rerun_pg() {
 struct IdleCleanupOs {
     env: Vec<String>,
     tree: Option<std::collections::BTreeMap<u32, u32>>,
-    commands: std::collections::HashMap<u32, (&'static str, &'static [&'static str])>,
+    commands: std::collections::HashMap<u32, (String, Vec<String>)>,
     new_child: Option<u32>,
 }
 
@@ -1159,15 +1159,15 @@ impl IdleCleanupOs {
         }
     }
 
-    fn child(
-        mut self,
-        pid: u32,
-        parent: u32,
-        exec: &'static str,
-        args: &'static [&'static str],
-    ) -> Self {
+    fn child(mut self, pid: u32, parent: u32, exec: impl Into<String>, args: &[&str]) -> Self {
         self.tree.as_mut().unwrap().insert(pid, parent);
-        self.commands.insert(pid, (exec, args));
+        self.commands.insert(
+            pid,
+            (
+                exec.into(),
+                args.iter().map(|arg| (*arg).to_owned()).collect(),
+            ),
+        );
         self
     }
 }
@@ -1185,7 +1185,7 @@ impl ProcessOs for IdleCleanupOs {
     fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
         self.commands
             .get(&pid)
-            .map(|(_, args)| args.iter().map(|arg| (*arg).to_owned()).collect())
+            .map(|(_, args)| args.clone())
             .ok_or(RestoreUnverified::ProcessUnreadable)
     }
 
@@ -1222,8 +1222,16 @@ impl ProcessOs for IdleCleanupOs {
     }
 
     fn exec_path(&self, pid: u32) -> Option<String> {
-        self.commands.get(&pid).map(|(exec, _)| (*exec).to_owned())
+        self.commands.get(&pid).map(|(exec, _)| exec.clone())
     }
+}
+
+fn resident_stdio_executable(home: &std::path::Path, name: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = home.join(name);
+    std::fs::write(&path, "").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path.canonicalize().unwrap().display().to_string()
 }
 
 #[test]
@@ -1252,6 +1260,7 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
     const MCP: u32 = 30;
     const LSP: u32 = 31;
     const TOOL: u32 = 32;
+    const CONFIGURED: u32 = 33;
     let root = TestRuntimeRootGuard::new();
     let rig = HerdrRig::start();
     let registry = rig.registry_on_this_thread();
@@ -1341,8 +1350,12 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
     )
     .unwrap();
 
+    let configured = resident_stdio_executable(root.path(), "claude-profile-stdio");
+    let catalog =
+        json!({"mcpServers":{"local":{"type":"stdio","command":configured, "args":["--stdio"]}}});
+    std::fs::write(root.path().join(".claude.json"), catalog.to_string()).unwrap();
     rig.show_panes(&[PANE]);
-    rig.foreground(&[PROVIDER, MCP, LSP]);
+    rig.foreground(&[PROVIDER, MCP, LSP, CONFIGURED]);
     let rule = "─".repeat(44);
     let idle = format!("Claude Code\n\n{rule}\n❯ \n{rule}\n  MCP: 2");
     rig.answer(
@@ -1356,23 +1369,44 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
             MCP,
             PROVIDER,
             "/opt/bin/python3.13",
-            &["python3.13", "/opt/mcp/bin/mcp-server-fetch"],
+            &["python3.13", "/opt/mcp/bin/mcp-server-memento"],
         )
-        .child(LSP, PROVIDER, "/opt/bin/clangd", &["clangd"]);
+        .child(
+            LSP,
+            PROVIDER,
+            "/opt/bin/clangd",
+            &["clangd", "--background-index"],
+        )
+        .child(
+            CONFIGURED,
+            PROVIDER,
+            configured.clone(),
+            &[&configured, "--stdio"],
+        );
     rig.use_process_os_for_tests(Arc::new(os.clone()));
     let target = herdr_registry::registry().target(&row).unwrap();
     assert!(target.idle_cleanup_proven(&row, 360));
     assert_eq!(target.hold_bound_foreground_idle(), Ok(false));
 
-    const TOOLS: [(&str, &[&str]); 3] = [
+    const TOOLS: [(&str, &[&str]); 6] = [
         ("/bin/bash", &["mcp-server-fetch"]),
         ("/bin/sleep", &["sleep", "90"]),
         ("/opt/claude", &["claude", "--agent"]),
+        ("/usr/bin/rg", &["rg", "--files"]),
+        ("/usr/bin/cargo", &["cargo", "test"]),
+        ("/usr/bin/python3", &["python3", "/fixture/one-off.py"]),
     ];
     for (exec, args) in TOOLS {
         rig.use_process_os_for_tests(Arc::new(os.clone().child(TOOL, PROVIDER, exec, args)));
         assert!(!target.idle_cleanup_proven(&row, 360), "{exec}");
     }
+    rig.use_process_os_for_tests(Arc::new(os.clone().child(
+        CONFIGURED,
+        PROVIDER,
+        configured.clone(),
+        &[&configured, "--different"],
+    )));
+    assert!(!target.idle_cleanup_proven(&row, 360));
     rig.use_process_os_for_tests(Arc::new(os.clone().child(
         TOOL,
         MCP,
@@ -1423,6 +1457,8 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
     const EXECUTION: &str = "81280700000000000000000000000001";
     const SID: &str = "81280700-0000-0000-0000-000000000001";
     const IDLE: &str = "\n› \n\n  gpt-5.4 · Fast off · Context 100% left";
+    const MCP: u32 = 31;
+    const CONFIGURED: u32 = 32;
     let root = TestRuntimeRootGuard::new();
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
@@ -1444,6 +1480,11 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
     row.expected = Some(expected);
 
     let at = chrono::Utc::now() - chrono::Duration::hours(7);
+    let sessions = root.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let configured = resident_stdio_executable(root.path(), "codex-profile-stdio");
+    let config = "[mcp_servers.custom]\ncommand = \"codex-profile-stdio\"\nargs = [\"--stdio\"]\n";
+    std::fs::write(root.path().join("config.toml"), config).unwrap();
     let prepared = PreparedIncarnation::create(BindingContext {
         schema: 1,
         provider: owner.provider.clone(),
@@ -1455,13 +1496,13 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
         host: None,
         expected_native_session_id: None,
         launch_mode: "fresh".into(),
-        provider_root: Some(root.path().to_owned()),
+        provider_root: Some(sessions.clone()),
         first_prompt_digest: None,
         source_policy: None,
         resume_start: None,
     })
     .unwrap();
-    let path = root.path().join(format!("rollout-{SID}.jsonl"));
+    let path = sessions.join(format!("rollout-{SID}.jsonl"));
     let event = |kind, timestamp| {
         json!({"timestamp":timestamp,"type":"event_msg",
         "payload":{"type":kind,"turn_id":"t1","root_turn_id":"t1"}})
@@ -1488,9 +1529,25 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
         },
     );
     rig.show_panes(&[PANE]);
-    let os = IdleCleanupOs::new(&prepared.path, SHELL, PROVIDER);
+    let mut os = IdleCleanupOs::new(&prepared.path, SHELL, PROVIDER)
+        .child(
+            MCP,
+            PROVIDER,
+            "/opt/bin/node",
+            &[
+                "node",
+                "/opt/mcp/node_modules/@brave/brave-search-mcp-server/dist/index.js",
+            ],
+        )
+        .child(
+            CONFIGURED,
+            PROVIDER,
+            configured,
+            &["codex-profile-stdio", "--stdio"],
+        );
+    os.env.push(format!("PATH={}", root.path().display()));
     rig.use_process_os_for_tests(Arc::new(os.clone()));
-    rig.foreground(&[PROVIDER]);
+    rig.foreground(&[PROVIDER, MCP, CONFIGURED]);
     let target = herdr_registry::registry().target(&row).unwrap();
     let admitted = |text: &str| {
         rig.answer(
@@ -1502,6 +1559,18 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
         target.idle_cleanup_proven(&row, 360)
     };
     assert!(admitted(IDLE));
+    let mut recent = os.clone();
+    recent.new_child = Some(MCP);
+    rig.use_process_os_for_tests(Arc::new(recent));
+    assert!(!admitted(IDLE));
+    rig.use_process_os_for_tests(Arc::new(os.clone()));
+    std::fs::write(
+        root.path().join("config.toml"),
+        format!("{config}enabled = false\n"),
+    )
+    .unwrap();
+    assert!(!admitted(IDLE));
+    std::fs::write(root.path().join("config.toml"), config).unwrap();
     assert!(!admitted(&format!(
         "• Working (1s • esc to interrupt)\n{IDLE}"
     )));
@@ -1512,6 +1581,17 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
     )));
     assert!(!admitted(&shortcut.replace('›', "› unfinished draft")));
     assert!(!admitted(&format!("Approval required\n{shortcut}")));
+    for suffix in [
+        " · ← for agents",
+        "\n  ← for agents · ? for shortcuts  ⚠ 2 warnings",
+    ] {
+        assert!(!admitted(&format!(
+            "Select an option\n1. Continue\nenter to confirm\n{IDLE}{suffix}"
+        )));
+        assert!(!admitted(&format!(
+            "Press enter to confirm or esc to cancel\n{IDLE}{suffix}"
+        )));
+    }
     assert!(!admitted(&format!("• Queued follow-up inputs\n{shortcut}")));
     assert!(!admitted(&format!("  [Image #1]\n{shortcut}")));
     assert!(!admitted("unknown pane layout"));

@@ -49,6 +49,13 @@ impl FakeOs {
         }
     }
 
+    #[cfg(unix)]
+    pub(crate) fn without_provider_child(mut self) -> Self {
+        self.parents.remove(&CHILD);
+        self.starts.get_mut().unwrap().remove(&CHILD);
+        self
+    }
+
     pub fn starting(self, pid: u32, starts: &[ProcessStart]) -> Self {
         self.starts
             .lock()
@@ -76,6 +83,30 @@ impl ProcessOs for FakeOs {
     #[cfg(unix)]
     fn has_children(&self, root: u32) -> Result<bool, RestoreUnverified> {
         Ok(self.parents.values().any(|parent| *parent == root))
+    }
+
+    #[cfg(unix)]
+    fn descendants(
+        &self,
+        root: u32,
+    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
+        if !self.parents.contains_key(&root) {
+            return Err(RestoreUnverified::ProcessUnreadable);
+        }
+        let mut descendants = std::collections::BTreeMap::new();
+        let mut frontier = vec![root];
+        while let Some(parent) = frontier.pop() {
+            for (&pid, &owner) in &self.parents {
+                if owner != parent {
+                    continue;
+                }
+                if pid == root || descendants.insert(pid, parent).is_some() {
+                    return Err(RestoreUnverified::ProcessUnreadable);
+                }
+                frontier.push(pid);
+            }
+        }
+        Ok(descendants)
     }
 
     fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {

@@ -59,9 +59,11 @@ impl HerdrTarget {
         &self,
         foreground: ForegroundProcesses,
         resident_before: Option<SystemTime>,
+        context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
     ) -> Option<Vec<ResidentProcess>> {
         use crate::services::{
             claude_tui::activity::processes::resident_server_command,
+            mcp_config::profile_stdio_commands,
             tui_prompt_dedupe::binding_context::context_names_execution,
         };
 
@@ -86,7 +88,8 @@ impl HerdrTarget {
         }
 
         let cutoff = resident_before?;
-        if expected.binding_provider != "claude" || expected.binding_nonce != self.execution_nonce()
+        if expected.binding_provider != context.provider
+            || expected.binding_nonce != self.execution_nonce()
         {
             return None;
         }
@@ -94,6 +97,7 @@ impl HerdrTarget {
         if pane_probe::start_text(provider_start.identity) != expected.provider_process.start {
             return None;
         }
+        let profile = std::cell::OnceCell::new();
         children
             .into_iter()
             .map(|(pid, parent)| {
@@ -101,23 +105,51 @@ impl HerdrTarget {
                     return None;
                 }
                 let start = pane.os.start(pid).ok()?;
-                if start.wall_clock < provider_start.wall_clock || start.wall_clock >= cutoff {
+                let latest_start = match start.identity {
+                    provenance::StartIdentity::LinuxTicks(_) => {
+                        start.wall_clock.checked_add(pane_probe::START_SLACK)?
+                    }
+                    provenance::StartIdentity::Darwin { .. } => start.wall_clock,
+                };
+                if start.wall_clock < provider_start.wall_clock || latest_start >= cutoff {
                     return None;
                 }
                 let exec = pane.os.exec_path(pid)?;
                 let argv = pane.os.argv(pid).ok()?;
-                if !resident_server_command(Path::new(&exec), &argv) {
-                    return None;
-                }
                 let env = pane.os.environ(pid).ok()?;
                 let mut bindings = env
                     .iter()
                     .filter_map(|entry| entry.strip_prefix("AGENTDESK_BINDING_CONTEXT="));
                 let binding = Path::new(bindings.next()?);
                 if bindings.next().is_some()
-                    || context_names_execution("claude", &expected.binding_nonce, binding).is_err()
-                    || pane.os.start(pid).ok()?.identity != start.identity
+                    || context_names_execution(&context.provider, &expected.binding_nonce, binding)
+                        .ok()
+                        .as_ref()
+                        != Some(context)
                 {
+                    return None;
+                }
+                if !resident_server_command(Path::new(&exec), &argv) {
+                    let (commands, search_path) = profile.get_or_init(|| {
+                        let commands = profile_stdio_commands(
+                            &context.provider,
+                            context.provider_root.as_deref(),
+                        );
+                        let path = pane.os.environ(provider).ok().and_then(|env| {
+                            let mut paths =
+                                env.iter().filter_map(|entry| entry.strip_prefix("PATH="));
+                            let path = paths.next()?;
+                            paths.next().is_none().then(|| path.to_owned())
+                        });
+                        (commands, path)
+                    });
+                    if !commands.iter().any(|command| {
+                        command.matches(Path::new(&exec), &argv, search_path.as_deref())
+                    }) {
+                        return None;
+                    }
+                }
+                if pane.os.start(pid).ok()?.identity != start.identity {
                     return None;
                 }
                 Some(ResidentProcess {
@@ -162,6 +194,24 @@ impl HerdrTarget {
             return false;
         };
         let path = Path::new(binding.relay_output_path());
+        let stamp = || {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(path).ok()?;
+            meta.is_file().then(|| {
+                (
+                    meta.dev(),
+                    meta.ino(),
+                    meta.len(),
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    meta.ctime(),
+                    meta.ctime_nsec(),
+                )
+            })
+        };
+        let Some(source) = stamp() else {
+            return false;
+        };
         let Some(last) = tui_turn_state::latest_provider_record_unix_nanos(&provider, path) else {
             return false;
         };
@@ -186,23 +236,30 @@ impl HerdrTarget {
         let Ok(foreground) = self.foreground(&witness) else {
             return false;
         };
-        let claude = match (&provider, binding.runtime_kind) {
+        let (claude, resident_before) = match (&provider, binding.runtime_kind) {
             (ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui) => {
-                Some(activity::observe(session))
-            }
-            (ProviderKind::Codex, RuntimeHandoffKind::CodexTui) => None,
-            _ => return false,
-        };
-        let resident_before = match &claude {
-            Some(snapshot) => {
+                let snapshot = activity::observe(session);
                 let Some(started) = snapshot.idle_turn_started_at(path, nonce) else {
                     return false;
                 };
-                Some(SystemTime::from(started))
+                (Some(snapshot), Some(SystemTime::from(started)))
             }
-            None => None,
+            (ProviderKind::Codex, RuntimeHandoffKind::CodexTui) => {
+                let pane = readiness::Pane {
+                    liveness: PaneLiveness::Live,
+                    nonce: Some(nonce.to_owned()),
+                    floor: Some(context.created_at),
+                    source: path.into(),
+                    children: &|| activity::processes::Descendants::Unknown,
+                };
+                let readiness::Verdict::Idle(proof) = readiness::decide(pane, now) else {
+                    return false;
+                };
+                (None, proof.resident_before().map(SystemTime::from))
+            }
+            _ => return false,
         };
-        let Some(processes) = self.idle_processes(foreground, resident_before) else {
+        let Some(processes) = self.idle_processes(foreground, resident_before, &context) else {
             return false;
         };
         let call = self
@@ -218,29 +275,21 @@ impl HerdrTarget {
         let idle = match &claude {
             Some(_) => claude_composer_idle(&capture),
             None => {
-                let pane = readiness::Pane {
-                    liveness: PaneLiveness::Live,
-                    nonce: Some(nonce.to_owned()),
-                    floor: Some(context.created_at),
-                    source: path.into(),
-                    children: &|| activity::processes::Descendants::Unknown,
-                };
                 codex_composer_idle(&capture)
-                    && matches!(readiness::decide(pane, now), readiness::Verdict::Idle(_))
                     && readiness::cleanup_agents_clear(path, context.created_at)
             }
         };
         idle && self
             .foreground(&witness)
             .ok()
-            .and_then(|read| self.idle_processes(read, resident_before))
+            .and_then(|read| self.idle_processes(read, resident_before, &context))
             .as_ref()
             == Some(&processes)
             && self.0.transport.server_witness().as_ref() == Ok(&witness)
             && claude.as_ref().is_none_or(|snapshot| snapshot.current())
             && nonce_matches()
             && runtime_binding_for_tmux_session(session).as_ref() == Some(&binding)
-            && tui_turn_state::latest_provider_record_unix_nanos(&provider, path) == Some(last)
+            && stamp() == Some(source)
     }
 }
 
@@ -273,38 +322,11 @@ fn claude_composer_idle(capture: &str) -> bool {
 fn codex_composer_idle(capture: &str) -> bool {
     use crate::services::codex_tui::{busy_inject::screen, input};
     let plain = input::strip_ansi_escape_sequences(capture);
-    let shortcut_row = plain
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-        .last()
-        .and_then(|(at, line)| {
-            matches!(
-                line.trim(),
-                "← for agents" | "← for agents · ? for shortcuts"
-            )
-            .then_some(at)
-        });
-    let without_shortcut;
-    let composer = if let Some(at) = shortcut_row {
-        without_shortcut = capture.lines().take(at).collect::<Vec<_>>().join("\n");
-        without_shortcut.as_str()
-    } else {
-        capture
-    };
-    let observed = screen::read(composer);
-    if observed.modal
-        || observed.queued
-        || observed.attachments
-        || observed.composer != screen::Composer::Empty
-        || screen::delivery_veto(capture).is_some()
-    {
-        return false;
-    }
-    !input::pane_has_codex_active_turn_in_pane(&plain)
-        && shortcut_row.is_none_or(|_| {
-            !input::pane_has_codex_active_turn_in_pane(&input::strip_ansi_escape_sequences(
-                composer,
-            ))
-        })
+    let observed = screen::read(capture);
+    !observed.modal
+        && !observed.queued
+        && !observed.attachments
+        && observed.composer == screen::Composer::Empty
+        && screen::delivery_veto(capture).is_none()
+        && !input::pane_has_codex_active_turn_in_pane(&plain)
 }

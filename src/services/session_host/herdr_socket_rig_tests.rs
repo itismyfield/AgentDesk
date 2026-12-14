@@ -74,9 +74,7 @@ impl ProcessOs for LateOs {
         self.now()?.environ(pid)
     }
     fn exec_path(&self, pid: u32) -> Option<String> {
-        let os = self.now().ok()?;
-        os.argv(pid).ok()?;
-        os.exec_path(pid)
+        self.now().ok()?.exec_path(pid)
     }
     fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
         self.now()?.argv(pid)
@@ -138,6 +136,12 @@ struct Seen(FakeOs, bool);
 impl ProcessOs for Seen {
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
         Ok(pid != PROVIDER || self.1)
+    }
+    fn descendants(
+        &self,
+        root: u32,
+    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
+        self.0.descendants(root)
     }
     fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
         self.0.parent(pid)
@@ -396,6 +400,14 @@ impl HerdrRig {
     /// The pane runs the launch at `context`, and its provider process is seen to exist or not.
     pub fn provider_seen(&self, context: &Path, alive: bool) {
         let os = Seen(FakeOs::launched(env_naming(context)), alive);
+        *self.os.os.lock().unwrap() = Some(Arc::new(os));
+    }
+
+    pub fn provider_seen_without_children(&self, context: &Path) {
+        let os = Seen(
+            FakeOs::launched(env_naming(context)).without_provider_child(),
+            true,
+        );
         *self.os.os.lock().unwrap() = Some(Arc::new(os));
     }
 

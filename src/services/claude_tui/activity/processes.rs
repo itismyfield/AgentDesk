@@ -106,10 +106,31 @@ pub(crate) fn resident_server_command(exec: &std::path::Path, argv: &[String]) -
                 | "mcp-server-time"
                 | "mcp-server-filesystem"
                 | "mcp-server-memory"
+                | "mcp-server-memento"
+                | "memento-mcp"
+                | "mcp-server-brave-search"
+                | "brave-search-mcp-server"
         )
     };
     match binary {
-        "clangd" | "rust-analyzer" => entry_name == Some(binary) && (args.is_empty() || stdio),
+        "clangd" => {
+            entry_name == Some(binary)
+                && args.iter().all(|arg| {
+                    matches!(
+                        arg.as_str(),
+                        "--stdio"
+                            | "--background-index"
+                            | "--clang-tidy"
+                            | "--pch-storage=memory"
+                            | "--pch-storage=disk"
+                            | "--header-insertion=never"
+                            | "--header-insertion=iwyu"
+                    ) || arg
+                        .strip_prefix("-j=")
+                        .is_some_and(|count| count.parse::<u16>().is_ok_and(|count| count > 0))
+                })
+        }
+        "rust-analyzer" => entry_name == Some(binary) && (args.is_empty() || stdio),
         "gopls" => {
             entry_name == Some(binary)
                 && (args.is_empty() || (args.len() == 1 && args[0] == "serve"))
@@ -119,7 +140,8 @@ pub(crate) fn resident_server_command(exec: &std::path::Path, argv: &[String]) -
                 return false;
             };
             let script = Path::new(script);
-            script.is_absolute()
+            entry_name == Some(binary)
+                && script.is_absolute()
                 && ((flags.len() == 1
                     && flags[0] == "--stdio"
                     && [
@@ -131,6 +153,9 @@ pub(crate) fn resident_server_command(exec: &std::path::Path, argv: &[String]) -
                     || [
                         "node_modules/@modelcontextprotocol/server-filesystem/dist/index.js",
                         "node_modules/@modelcontextprotocol/server-memory/dist/index.js",
+                        "node_modules/@modelcontextprotocol/server-brave-search/dist/index.js",
+                        "node_modules/@brave/brave-search-mcp-server/dist/index.js",
+                        "node_modules/@brave/brave-search-mcp-server/dist/index.cjs",
                     ]
                     .iter()
                     .any(|suffix| script.ends_with(suffix)))
@@ -141,19 +166,21 @@ pub(crate) fn resident_server_command(exec: &std::path::Path, argv: &[String]) -
                     .strip_prefix("python3.")
                     .is_some_and(|version| version.parse::<u16>().is_ok()) =>
         {
-            args.first().is_some_and(|script| {
-                let script = Path::new(script);
-                script.is_absolute()
-                    && script
-                        .parent()
-                        .and_then(|parent| parent.file_name())
-                        .is_some_and(|leaf| leaf == "bin")
-                    && script
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(mcp)
-            })
+            entry_name == Some(binary)
+                && args.first().is_some_and(|script| {
+                    let script = Path::new(script);
+                    script.is_absolute()
+                        && script
+                            .parent()
+                            .and_then(|parent| parent.file_name())
+                            .is_some_and(|leaf| leaf == "bin")
+                        && script
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(mcp)
+                })
         }
+        "memento" => entry_name == Some(binary) && matches!(args, [sub] if sub == "mcp"),
         _ => entry_name == Some(binary) && mcp(binary),
     }
 }
