@@ -6,6 +6,47 @@ use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
 use crate::services::session_host::{self, HostKindMarker, read_host_kind_marker};
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, same_file};
 use crate::services::tui_prompt_dedupe::{binding_context as context, binding_events as events};
+use std::sync::OnceLock;
+
+struct MissingWriterChecks {
+    present: fn(u64) -> bool,
+    admits: MissingWriterAdmits,
+}
+
+pub(crate) enum MissingWriterAdmission {
+    Existing,
+    UnboundSuccessor,
+}
+
+type MissingWriterAdmits = fn(u64, &str, &str, Option<&str>) -> Option<MissingWriterAdmission>;
+
+static MISSING_WRITER_CHECKS: OnceLock<MissingWriterChecks> = OnceLock::new();
+
+pub(crate) fn install_missing_writer_checks(present: fn(u64) -> bool, admits: MissingWriterAdmits) {
+    let _ = MISSING_WRITER_CHECKS.set(MissingWriterChecks { present, admits });
+}
+
+pub(crate) fn missing_writer_admits(channel: u64, logical: &str, nonce: &str) -> bool {
+    missing_writer_admission(channel, logical, nonce, None).is_some()
+}
+
+pub(crate) fn missing_writer_admits_unplaced(channel: u64, logical: &str, nonce: &str) -> bool {
+    matches!(
+        missing_writer_admission(channel, logical, nonce, None),
+        Some(MissingWriterAdmission::UnboundSuccessor)
+    )
+}
+
+fn missing_writer_admission(
+    channel: u64,
+    logical: &str,
+    nonce: &str,
+    installing: Option<&str>,
+) -> Option<MissingWriterAdmission> {
+    MISSING_WRITER_CHECKS
+        .get()
+        .and_then(|checks| (checks.admits)(channel, logical, nonce, installing))
+}
 
 #[derive(Default)]
 struct Selection {
@@ -16,6 +57,7 @@ struct Selection {
     target: Option<Approval>,
     renumbered: Option<events::SourceId>,
     replaced: Option<String>,
+    missing: Option<events::SourceId>,
 }
 
 struct Approval {
@@ -43,6 +85,15 @@ fn resumed_session(
     selected: &Selection,
 ) -> Result<Option<events::SourceId>, String> {
     let target = (turn.pool, turn.channel_id);
+    if let Some(source) = &selected.missing {
+        announce_herdr(
+            runtime,
+            target,
+            &source.session_id,
+            Lost::Missing(&source.path),
+        );
+        return Ok(None);
+    }
     let Some(session) = selected.session.as_deref() else {
         if let Some(replaced) = &selected.replaced {
             announce_herdr(runtime, target, replaced, Lost::Replaced);
@@ -136,6 +187,25 @@ pub(super) fn launched_source(
             Ok((generation, fence, row, plan))
         })
         .map_err(|e| launch_error("resume_fence", e))?;
+    let channel = turn.channel_id;
+    let parked = if MISSING_WRITER_CHECKS
+        .get()
+        .is_some_and(|checks| (checks.present)(channel))
+    {
+        let Some(HostedRecord::Known(prior)) = turn.row else {
+            return Err("herdr launch: missing writer has no retired execution".into());
+        };
+        if prior.state != HostedState::Retired
+            || prior.owner != turn.owner
+            || !matches!(&observed.record, HostedRecord::Known(current) if current == prior)
+            || !missing_writer_admits(channel, logical, &prior.execution_nonce)
+        {
+            return Err("herdr launch: missing writer claim changed".into());
+        }
+        Some(prior.execution_nonce.clone())
+    } else {
+        None
+    };
     let mut earlier = ports.earlier_tmux(logical);
     let spent = super::dead_resume::spent(turn, &observed.record);
     let stale = super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
@@ -160,8 +230,12 @@ pub(super) fn launched_source(
             .map_err(|e| launch_error("current_session", e))
     };
     let first = select(earlier.as_mut())?;
-    let prior = resumed_session(turn, runtime, &overlay, &first)
-        .map_err(|e| launch_error("resume_source", e))?;
+    let prior = if first.missing.is_some() {
+        None
+    } else {
+        resumed_session(turn, runtime, &overlay, &first)
+            .map_err(|e| launch_error("resume_source", e))?
+    };
     if prior.is_some() && !first.retired && earlier.liveness() != session_handoff::Liveness::Ended {
         runtime
             .block_on(session_handoff::pinned_tmux::end(
@@ -240,13 +314,28 @@ pub(super) fn launched_source(
     }));
     let owner = logical.clone();
     let source = resumed.clone();
+    let missing = selected.missing;
     let approved = target.is_some();
     let profile = overlay.profile_id.clone();
     let recheck = move |nonce: Option<&str>| {
         session_host::with_tmux_source_authority(&owner, |_| {
             let current = context::observe_spawn_nonce_marker(&owner);
             let owns_marker = nonce.map_or(current == marker, |nonce| matches!(current, context::SpawnNonceMarker::Known(current) if current == nonce));
+            let binding_current = || {
+                log.as_ref().map_or(binding.is_none(), |path| {
+                    matches!(events::records_strict_at(path), Ok(Ok(records))
+                    if bound_event(&records, &owner) == binding.as_ref())
+                })
+            };
             owns_marker
+                && parked.as_ref().is_none_or(|prior| {
+                    missing_writer_admission(channel, &owner, prior, nonce).is_some()
+                })
+                && missing.as_ref().is_none_or(|lost| {
+                    std::fs::metadata(&lost.path)
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                        && binding_current()
+                })
                 && match &source {
                     None => {
                         nonce.is_none()
@@ -263,10 +352,7 @@ pub(super) fn launched_source(
                                 &file.session_id,
                                 &profile,
                             ) == Ok(true)
-                            && log.as_ref().map_or(binding.is_none(), |path| {
-                                matches!(events::records_strict_at(path), Ok(Ok(records))
-                        if bound_event(&records, &owner) == binding.as_ref())
-                            })
+                            && binding_current()
                     }
                 }
         })
@@ -372,6 +458,16 @@ fn select_session(
     let (pin, history) =
         events::claude_history_at(channel, logical, nonce).map_err(|e| e.to_string())?;
     if history.awaiting.is_some() {
+        if let (Some(nonce), Some((missing, _))) = (nonce, pin)
+            && prior.retired(nonce)
+            && missing_writer_admits(channel, logical, nonce)
+        {
+            return Ok(Selection {
+                binding: Some(latest.clone()),
+                missing: Some(missing),
+                ..Selection::default()
+            });
+        }
         return Err("handoff native session is still Pending".into());
     }
     let needs_pin = pin.is_none();
@@ -416,9 +512,13 @@ fn select_session(
     }
     let metadata = match std::fs::metadata(&source.path) {
         Ok(metadata) => metadata,
-        // The existing resume check owns the missing-transcript fresh launch and notice.
-        Err(error) if legacy && error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(fallback(Some(latest.clone())));
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut selected = fallback(Some(latest.clone()));
+            if !legacy {
+                selected.session = None;
+                selected.missing = Some(source);
+            }
+            return Ok(selected);
         }
         Err(error) => return Err(error.to_string()),
     };
@@ -676,6 +776,34 @@ pub(super) async fn promote_auth(turn: &HerdrTurn<'_>, id: i64, nonce: &str) -> 
         }
         crate::services::tmux_common::write_claude_session_auth(logical, &native, &profile)
     })
+}
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub fn missing_relaunch_binding_for_test(
+    channel: u64,
+    logical: &str,
+    row: &HostedRecord,
+) -> Result<Option<BindingEvent>, String> {
+    struct Ended;
+    impl EarlierExecution for Ended {
+        fn liveness(&mut self) -> session_handoff::Liveness {
+            session_handoff::Liveness::Ended
+        }
+
+        fn send_exit(&mut self) -> session_handoff::ExitSend {
+            panic!("the missing binding check never sends a key");
+        }
+    }
+    let HostedRecord::Known(record) = row else {
+        return Ok(None);
+    };
+    let mut prior = PriorExecution {
+        earlier: &mut Ended,
+        owner: &record.owner,
+        row: Some(row),
+    };
+    let selected = select_session(channel, logical, None, &mut prior)?;
+    Ok(selected.missing.and(selected.binding))
 }
 
 #[cfg(test)]
@@ -1568,6 +1696,47 @@ mod tests {
         assert_eq!(
             super::super::super::fresh_notice::posted_for_tests(&session),
             1
+        );
+    }
+
+    #[test]
+    fn a_deleted_verified_pin_starts_fresh_but_a_read_error_still_refuses() {
+        let root_guard = crate::config::TestRuntimeRootGuard::new();
+        let mut log = Log::new(9299001);
+        let parent = root_guard.path().join("claude-project");
+        std::fs::create_dir(&parent).unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let path = parent.join(format!("{session}.jsonl"));
+        std::fs::write(&path, b"{}\n").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let source = events::SourceId {
+            session_id: session,
+            path,
+            dev: meta.dev(),
+            ino: meta.ino(),
+        };
+        log.push(events::BindingTarget::Source(source.clone()));
+        let mut prior = PriorExecution {
+            earlier: &mut Earlier(Liveness::Ended),
+            owner: &owner(),
+            row: Some(&HostedRecord::Legacy),
+        };
+        std::fs::remove_file(&source.path).unwrap();
+        let different = uuid::Uuid::new_v4().to_string();
+        let selected =
+            select_session(log.channel, log.logical, Some(&different), &mut prior).unwrap();
+        assert_eq!(selected.session, None);
+        assert_eq!(selected.missing.as_ref(), Some(&source));
+        assert!(selected.target.is_none());
+        assert_eq!(selected.binding.as_ref().map(|row| row.seq), Some(1));
+
+        std::fs::remove_dir(&parent).unwrap();
+        std::fs::write(&parent, b"not a directory").unwrap();
+        let unreadable = std::fs::metadata(&source.path).unwrap_err();
+        assert_ne!(unreadable.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(
+            select_session(log.channel, log.logical, Some(&different), &mut prior).err(),
+            Some(unreadable.to_string())
         );
     }
 
