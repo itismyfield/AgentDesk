@@ -197,6 +197,8 @@ impl Cache {
         {
             self.reads += 1;
         }
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        super::native_support::note_read(path);
         let (raw, stamp, present) = match read(path, now, stat) {
             Ok((raw, stamp)) => (raw, stamp, true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && missing_is_empty => {

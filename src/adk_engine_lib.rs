@@ -149,7 +149,6 @@ pub mod services {
     pub mod imsg_reply;
     pub mod issue_announcements;
     pub mod maintenance;
-    pub mod manual_steer;
     pub mod message_outbox_circuit_authority;
     #[cfg(test)]
     mod message_outbox_circuit_authority_tests;

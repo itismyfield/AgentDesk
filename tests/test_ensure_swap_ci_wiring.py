@@ -155,9 +155,15 @@ class SwapStepWiring(unittest.TestCase):
         hosted = ["ubuntu-24.04"]
         repo = "owner/project"
 
-        def build_routes(label):
-            gcp = ["self-hosted", "linux", "x64", label, "gcp"]
-            return {"": gcp, "self-hosted": gcp, "gcp": gcp, "wsl": gcp[:-1], "hosted": hosted}
+        wsl = ["self-hosted", "linux", "x64", "adk-wsl-rust"]
+        build_routes = {
+            "": hosted,
+            "hosted": hosted,
+            "self-hosted": hosted,
+            "unapproved-runner": hosted,
+            "gcp": [*wsl, "gcp"],
+            "wsl": wsl,
+        }
 
         cases = (
             ("push", "refs/heads/main", None, None),
@@ -186,7 +192,7 @@ class SwapStepWiring(unittest.TestCase):
                 push = {key: value for key, value in events["push"].items() if key != "paths-ignore"}
                 events = {**events, "push": push}
             self.assertEqual(events, expected_events, workflow)
-            runners = {"rust_build": build_routes("adk-wsl-rust")}
+            runners = {"rust_build": build_routes}
             self.assertEqual(jobs["test_non_lib"]["runs-on"], "ubuntu-24.04")
             if is_main:
                 self.assertEqual(jobs["rust_tests"]["runs-on"], "ubuntu-24.04")

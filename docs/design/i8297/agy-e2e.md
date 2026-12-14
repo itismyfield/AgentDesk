@@ -53,7 +53,7 @@
 
 - [U] agy 인증이 keychain에 있어 새 HOME에서도 그대로 통하는지, 전용 홈에서 한 번 로그인해야 하는지는 이 조사에서 실행해 보지 않았다. 어느 쪽이든 선언은 같다. O4의 확인 명령이 가른다. 인증이 없으면 `BLOCKED_AUTH`이고 skip이나 PASS가 아니다(`docs/test-infra.design.md:59–60`).
 - [U] agy가 `mcp_config.json` 말고 다른 파일로도 MCP 서버를 읽는지는 확인하지 못했다. S1은 `agy mcp list`의 실제 출력으로 admission 판독을 고정하고, 서버가 하나라도 보이면 거절한다.
-- API 키 모드(사용자 결정 agy-verify-1123): 셀은 브라우저 로그인 없이 돈다. 디렉터리 이름 `agy-login`은 그대로 두지만 로그인 상태가 아니라 agy HOME이다. 이 홈에는 `.gemini/antigravity-cli/settings.json`의 `{"modelProvider":"gemini"}`만 둔다. 키는 instance root의 `credential/gemini_api_key`(0600)에 두고, 바이너리가 agy 마커가 붙은 자식을 띄울 때만 읽어 `GEMINI_API_KEY`로 넣는다(dcserver env·overlay·org에는 없다). 모델은 settings.json의 `model` 키를 agy 1.5.14가 따르지 않아 채널 `model: gemini-3.8-flash-low`(`--model`)로 지정한다. effort는 모델 id의 `-low`가 맡는다.
+- API 키 모드(사용자 결정 agy-verify-1123): 셀은 브라우저 로그인 없이 돈다. 디렉터리 이름 `agy-login`은 그대로 두지만 로그인 상태가 아니라 agy HOME이다. 이 홈에는 `.gemini/antigravity-cli/settings.json`의 `{"modelProvider":"gemini"}`만 둔다. 키는 instance root의 `credential/gemini_api_key`(0600)에 두고, 바이너리가 agy 마커가 붙은 자식을 띄울 때만 읽어 `GEMINI_API_KEY`로 넣는다(dcserver env·overlay·org에는 없다). 모델은 settings.json의 `model` 키를 agy 1.5.14가 따르지 않아 채널 `model: gemini-4-hydrogen-low`(`--model`)로 지정한다. effort는 모델 id의 `-low`가 맡는다.
 
 **실패하면 입력 0.** root 선언·identity·credential 집합·env·로그인 홈 검사 중 하나라도 실패하면 `up`이 Gateway에 붙기 전에 끝난다. E-65·E-66·E-67은 Discord 입력과 HTTP 호출을 한 번도 하지 않고 `UNEVALUABLE(precondition)` 또는 `BLOCKED_*`로 남는다. 시험 토큰이 없을 때 릴리스 root나 운영 토큰으로 넘어가는 경로는 없다. 봇 이름으로 읽는 파일은 선언된 root 하나뿐이고(`src/credential.rs:54–57`), 빠진 파일은 기동 승인의 집합 비교에서 걸린다.
 

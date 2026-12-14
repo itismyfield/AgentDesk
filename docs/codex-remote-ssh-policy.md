@@ -25,11 +25,8 @@ AgentDesk host at all.
 
 AgentDesk hosts Codex via three local strategies — direct TUI hosting,
 the legacy tmux wrapper, and ProcessBackend — all of which run Codex as a
-child of the AgentDesk process on the same host. `RemoteProfile` exists in
-the codebase (`src/services/remote_stub.rs`) only as the Codex
-`execute_command_streaming` parameter, which production always passes as
-`None` and which refuses any profile. SSH is unavailable in the AgentDesk
-build; no other provider takes a remote profile.
+child of the AgentDesk process on the same host. The retired [remote-profile stub](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/remote_stub.rs) was never a production SSH path: production passed no profile and the
+dispatch rejected one if supplied. SSH remains unavailable in the build.
 
 The gap remote SSH would fill is operator-driven: running a Codex turn
 *as* a different machine (typically `mac-mini` or `mac-book`) when that
@@ -105,7 +102,7 @@ AgentDesk authenticates to the remote host using the operator's
   `~/.ssh/id_*` private key files directly, and it MUST NOT accept a
   passphrase or password from `RemoteProfile`.
 - `RemoteAuth::Password { password }` and `RemoteAuth::KeyFile { path,
-  passphrase }` in `remote_stub.rs` are **deprecated by this ADR**.
+  passphrase }` in the [historical stub](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/remote_stub.rs) were deprecated by this ADR and removed in #8705.
   When remote SSH is enabled, those variants MUST be rejected at
   config-load time with a clear error pointing at this document. The
   enum variants stay in the source for backwards-compat parse

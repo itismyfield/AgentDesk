@@ -397,6 +397,24 @@ pub fn deliver(ch: u64) {{
         self.assertTrue(ok, message)
         self.assertIn("1 rows deferred", message)
 
+    def test_periodic_claude_tail_only_resumes_retained_body(self) -> None:
+        rel = census.CLAUDE_IDLE_RUNTIME
+        source = census._load_classifier()._production_text(ROOT / rel)
+
+        def problems(text: str) -> list[str]:
+            return census._claude_periodic_idle_problems(rel, text, census._fn_bodies(text))
+
+        self.assertEqual(problems(source), [])
+        self.assertIsNone(census.body_probe_snapshot(ROOT)["error"])
+        old = source.replace(
+            "clear_external_input_bridge_lease_if_current(",
+            "spawn_claude_idle_response_tail_once(",
+            1,
+        )
+        self.assertIn("fresh prompt path", "\n".join(problems(old)))
+        missing = source.replace("recover_idle_partial_response(", "other_case(", 1)
+        self.assertIn("retain the unpublished and pinned recovery paths", "\n".join(problems(missing)))
+
     def test_watcher_source_omits_retired_yield_wrapper(self) -> None:
         classifier = census._load_classifier()
         state = classifier.StripState()

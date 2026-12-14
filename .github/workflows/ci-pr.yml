@@ -444,7 +444,6 @@ jobs:
               - 'src/services/discord/turn_presence/supervisor_fixture_test_support.rs'
               - 'src/services/discord/turn_presence/supervisor_injected_tests.rs'
               - 'src/services/discord/turn_presence/supervisor_tests.rs'
-              - 'src/services/discord/turn_presence/unknown_notice.rs'
               - 'src/services/discord/turn_stop/**'
               - 'src/services/discord/turn_view_reconciler.rs'
               - 'src/services/discord/turn_view_reconciler/**'
@@ -768,12 +767,11 @@ jobs:
       full_workers: ${{ steps.plan.outputs.full_workers }}
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}
     runs-on: >-
-      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
-      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
+      vars.ADK_CI_BUILD_RUNNER == 'gcp' && '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
     # Timeout, permissions and checkout depth stay equal to CI Main's rust_build, which hardening compares.
     timeout-minutes: 100
     permissions:
@@ -792,7 +790,7 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
-          GCP_RUST_BUILD: ${{ runner.environment == 'self-hosted' && vars.ADK_CI_BUILD_RUNNER != 'wsl' && vars.ADK_CI_BUILD_RUNNER != 'hosted' }}
+          GCP_RUST_BUILD: ${{ runner.environment == 'self-hosted' && vars.ADK_CI_BUILD_RUNNER == 'gcp' }}
         run: bash scripts/ci/runner-memory.sh start
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -1276,7 +1274,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 3bad45edd7a41c23051e7d7688c75655da20bca3ec2d8a194c5fe6f3c459edda
-          pin scripts/check-ci-runner-hardening.sh c124e04e920ab1f69284f2ea1ec35941152df55374fc0d2df4fd02e1c763b096
+          pin scripts/check-ci-runner-hardening.sh 51331a8fde5cfd3d14db867f337ab7c6ba9d19e23202b815932814f5f3c36a17
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

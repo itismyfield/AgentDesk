@@ -247,12 +247,8 @@ impl HerdrRegistry {
 
     /// Reads cwd only on the endpoint named by this execution, never another endpoint's pane.
     pub fn working_dir(&self, stored: &HostedExecution) -> Option<PathBuf> {
-        let entry = self.endpoints.iter().find(|entry| {
-            HerdrPaneView::new(&entry.endpoint, Arc::new(entry.transport.clone()), stored).is_some()
-        })?;
-        let pane = &stored.location.as_ref()?.pane_id;
-        let reference = HostSessionRef::herdr_pane(pane);
-        entry.host.current_working_dir(reference).ok().flatten()
+        let (_, cwd) = self.read_execution(stored, InteractiveSessionHost::current_working_dir)?;
+        cwd.ok().flatten()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -373,6 +369,14 @@ impl HerdrRegistry {
         stored: &HostedExecution,
         scroll_back: i32,
     ) -> Option<(&'static str, Result<String, HostError>)> {
+        self.read_execution(stored, |host, pane| host.capture_screen(pane, scroll_back))
+    }
+
+    fn read_execution<T>(
+        &self,
+        stored: &HostedExecution,
+        read: impl FnOnce(&HerdrHost<Shared>, HostSessionRef<'_>) -> Result<T, HostError>,
+    ) -> Option<(&'static str, Result<T, HostError>)> {
         if stored.state != HostedState::Bound {
             return None;
         }
@@ -382,20 +386,22 @@ impl HerdrRegistry {
         transport.witness = Some(transport.server_witness().ok()?);
         let view = self.view_on(stored, &entry.endpoint, transport.clone())?;
         let matches_execution = || {
-            matches!(view.read_execution(), PaneReading::Present {
-            root, provider: PaneProvider::Execution(provider),
-        } if root == expected.root && provider == expected.provider_process)
+            matches!(
+                view.read_execution(),
+                PaneReading::Present { root, provider: PaneProvider::Execution(provider) }
+                    if root == expected.root && provider == expected.provider_process
+            )
         };
         if !matches_execution() {
             return None;
         }
 
         let host = HerdrHost::new(entry.endpoint.clone(), transport);
-        let screen = host.capture_screen(HostSessionRef::herdr_pane(view.pane_id()), scroll_back);
-        if screen.is_ok() && !matches_execution() {
+        let result = read(&host, HostSessionRef::herdr_pane(view.pane_id()));
+        if result.is_ok() && !matches_execution() {
             return None;
         }
-        Some((host.kind().as_str(), screen))
+        Some((host.kind().as_str(), result))
     }
 
     #[cfg(unix)]
