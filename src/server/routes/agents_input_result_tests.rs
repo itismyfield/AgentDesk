@@ -598,6 +598,76 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn agent_transcripts_get_preserves_child_parent_span_from_postgres_pg() {
+    use crate::db::session_transcripts::{
+        PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
+        persist_turn_db,
+    };
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO agents (id, name) VALUES ('span-agent', 'Span agent')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let event = |name: &str, span: &str, parent: Option<&str>| SessionTranscriptEvent {
+        tool_name: Some(name.to_owned()),
+        span_id: Some(span.to_owned()),
+        parent_span_id: parent.map(str::to_owned),
+        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
+    };
+    let events = [
+        event("Agent", "toolu_parent", None),
+        event("Read", "toolu_child", Some("toolu_parent")),
+        event("Bash", "toolu_top", None),
+    ];
+    assert!(
+        persist_turn_db(
+            Some(&pool),
+            PersistSessionTranscript {
+                turn_id: "span-turn",
+                session_key: None,
+                channel_id: Some("42"),
+                agent_id: Some("span-agent"),
+                provider: Some("claude"),
+                dispatch_id: None,
+                user_message: "question",
+                assistant_message: "answer",
+                events: &events,
+                duration_ms: None,
+                turn_started_at_millis: None,
+            }
+        )
+        .await
+        .unwrap()
+    );
+
+    let stored: Value =
+        sqlx::query_scalar("SELECT events_json FROM session_transcripts WHERE turn_id = $1")
+            .bind("span-turn")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let app = Router::new().nest(
+        "/api",
+        router_with(crate::config::Config::default(), Some(pool.clone())),
+    );
+    let (status, body) = local_get(&app, "/api/agents/span-agent/transcripts").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let transcript = &body["transcripts"][0];
+    assert_eq!(transcript["turn_id"], "span-turn");
+    assert_eq!(transcript["events"], stored);
+    assert_eq!(stored[1]["parent_span_id"], stored[0]["span_id"]);
+    assert_eq!(stored[1]["parent_span_id"], "toolu_parent");
+    assert!(stored[0].get("parent_span_id").is_none());
+    assert!(stored[2].get("parent_span_id").is_none());
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
