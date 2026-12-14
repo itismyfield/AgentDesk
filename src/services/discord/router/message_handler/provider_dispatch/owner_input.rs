@@ -1008,6 +1008,9 @@ async fn start_idle(
     front: Front,
 ) -> Attempt {
     use crate::services::discord::queue_io::transport::QueueTransport;
+    use crate::services::discord::recovery_engine::herdr_reader::{
+        FirstInputHold, first_input_hold, first_input_waits,
+    };
     let transport = QueueTransport::from_runtime(&shared);
     let deps = transport
         .as_ref()
@@ -1020,17 +1023,51 @@ async fn start_idle(
     preclaim_wait::before_claim(&shared, channel, &front)
         .await
         .map_err(Failure::legacy)?;
+    let origin = InputOrigin::from_context(kept.as_ref());
+    if origin != InputOrigin::RestartSeed
+        && let Some(hold) = first_input_hold(&shared, &shared.provider, channel, None).await
+    {
+        start_wait::note_wait(
+            Some(Screen::Unknown),
+            &shared,
+            channel,
+            (&mailbox, &front),
+            kept.as_ref(),
+        )
+        .await;
+        let runtime = shared.clone();
+        let read = move || {
+            let waiting = first_input_waits(&runtime, &runtime.provider, channel);
+            if tokio::runtime::Handle::current().block_on(waiting) {
+                Screen::Unknown
+            } else {
+                Screen::Ready
+            }
+        };
+        held_watch::arm(channel.get(), Box::new(read));
+        if hold == FirstInputHold::SourceUnproven
+            && origin.joins_running_turn()
+            && mailbox.has_active_turn().await == Ok(false)
+            && matches!(
+                crate::services::discord::inflight::load_inflight_state_read_only_result(
+                    &shared.provider,
+                    channel.get(),
+                ),
+                Ok(None)
+            )
+        {
+            held_watch::readiness::hold_identity(drive(&shared, channel), &front).await;
+        } else {
+            hold_start(&mailbox, channel, &front).await;
+        }
+        return Err(Failure::legacy(START_WAITS.into()));
+    }
     // A start waits unclaimed behind a turn it did not start; that turn's idle wakes the owner.
     let wait = match &kept {
-        // The greeting's permit, not a tmux pane read, decides when it may start.
-        Some(context) if InputOrigin::from_context(Some(context)) == InputOrigin::RestartSeed => {
-            Wait::Go
-        }
-        Some(context) if !InputOrigin::from_context(Some(context)).joins_running_turn() => {
+        Some(context) if origin != InputOrigin::RestartSeed && !origin.joins_running_turn() => {
             start_waits(&shared, channel, context).await
         }
-        Some(_) => Wait::Go,
-        None => Wait::Go,
+        Some(_) | None => Wait::Go,
     };
     start_wait::note_wait(
         wait.cause(),
@@ -1057,7 +1094,6 @@ async fn start_idle(
             .map_err(Failure::legacy);
     }
     let (settled, answer) = tokio::sync::oneshot::channel();
-    let origin = InputOrigin::from_context(kept.as_ref());
     let recovery = super::start_failure::MissingRecovery::default();
     let failed =
         super::start_failure::Failure::claimed(&mailbox, &claim).with_recovery(recovery.clone());
