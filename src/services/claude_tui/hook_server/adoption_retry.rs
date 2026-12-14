@@ -440,15 +440,24 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
             match persisted {
                 // Only the in-memory binding moved here; the rotation ledger carries the rest,
                 // so the message must not read as end-to-end delivery.
-                Ok(changed) => tracing::warn!(
+                Ok(true) => tracing::warn!(
                     provider,
                     command_session_id,
                     payload_session_id,
                     tmux_session_name,
                     transcript_path,
-                    persistent_artifacts_changed = changed,
+                    persistent_artifacts_changed = true,
                     "rebound Claude TUI runtime binding to the continuation session reported by \
                      the hook payload; rotation queued for delivery-path propagation (#5188)"
+                ),
+                Ok(false) => tracing::debug!(
+                    provider,
+                    command_session_id,
+                    payload_session_id,
+                    tmux_session_name,
+                    transcript_path,
+                    persistent_artifacts_changed = false,
+                    "Claude TUI runtime binding already follows the continuation session"
                 ),
                 Err(error) => tracing::error!(
                     provider,
