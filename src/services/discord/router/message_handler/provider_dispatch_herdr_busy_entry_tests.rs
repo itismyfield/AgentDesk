@@ -4,6 +4,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
     Admission as OwnerAdmission, AdmissionTicket, admit,
 };
 use crate::services::discord::queue_io::input_owner::claude_handoff;
+use crate::services::discord::queue_io::input_owner::refusal::Failure;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{self as discord, SharedData, inflight};
 use crate::services::session_host;
@@ -905,11 +906,11 @@ fn source_retry_drive(
     let shared = intake.shared.clone();
     let idle: Handoff = Arc::new(move |front| {
         let shared = shared.clone();
-        Box::pin(dispatch::start_idle_for_test(
-            shared,
-            ChannelId::new(CHANNEL),
-            front,
-        ))
+        Box::pin(async move {
+            dispatch::start_idle_for_test(shared, ChannelId::new(CHANNEL), front)
+                .await
+                .map_err(Failure::legacy)
+        })
     });
     dispatch::owner_drive_for_test(
         (intake.mailbox.clone(), intake.shared.pg_pool.clone()),

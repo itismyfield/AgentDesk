@@ -1,10 +1,11 @@
 use super::*;
+use crate::services::discord::queue_io::input_owner::refusal::Failure;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
 fn cold_claude_first_input_waits_for_the_same_execution() {
     use crate::services::discord::queue_io::input_owner::effect::{
-        cold_claude, cold_claude_fixture, publish_cold_execution, unsent,
+        cold_claude, cold_claude_fixture, publish_cold_execution,
     };
     use crate::services::discord::queue_io::input_owner::{drive, held_watch};
     use adk_test_support::test_support::wait::await_within;
@@ -134,17 +135,14 @@ exec "$d/fixture-tmux" "$@"
                             if !first_submit && front.1.message_id == message {
                                 let result = execute_cold_retry_for_test(mailbox, claim, channel, name.into()).await;
                                 if replaced {
-                                    assert_eq!(result, Err(unsent("cold pane execution unavailable".into())));
+                                    assert_eq!(result, Err(Failure::before_key("cold pane execution unavailable")));
                                 }
                                 if pane_replaced {
-                                    assert!(result.as_ref().is_err_and(|e| effect::surely_unsent(e)), "{result:?}");
+                                    assert!(result.as_ref().is_err_and(|e| e.proof().surely_unsent()), "{result:?}");
                                 }
                                 return result;
                             }
-                            match pump::submit_front(&mailbox, Some(claim), prepared, Arc::new(move || chrono::Utc::now().timestamp_millis() as u64), leaf).await? {
-                                Completion::Submitted => Ok(()),
-                                other => Err(format!("{other:?}")),
-                            }
+                            pump::submit_front(&mailbox, Some(claim), prepared, Arc::new(move || chrono::Utc::now().timestamp_millis() as u64), leaf).await?.for_handoff()
                         })
                     })
             };

@@ -1,7 +1,7 @@
 //! Owned Codex delivery on either host, with physical refusals kept apart from uncertain writes.
 use std::path::PathBuf;
 
-use super::{Completion, Leaf, codex_waits, refused};
+use super::{Cause, Completion, Leaf, NoKey, Wait, refused};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::{busy_inject, owner_input};
 use crate::services::codex_tui::busy_inject as codex_inject;
@@ -139,7 +139,7 @@ impl BusyCodexHerdr {
             // The owner's first ready pins this pane, so it is bound before the adapter runs.
             if let Err(refused) = owner_input::bind_writer(&self.writer) {
                 owner_input::vetoed(&refused);
-                return Ok(Completion::NotSent(refused));
+                return Ok(Completion::NotSent(refused.into()));
             }
             let busy = crate::services::codex::herdr_turn::busy::inject;
             let target = self.target.clone();
@@ -176,7 +176,7 @@ pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Lea
     use codex_inject::Veto;
     Box::new(move |frame| {
         let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
-        let vetoed = |veto: Veto| refused(format!("{veto:?}"), codex_waits(veto), pre_key_hold);
+        let vetoed = |veto: Veto| refuse_veto(veto, pre_key_hold);
         let send = || {
             let before = match admit_owned_codex_prompt(&session, &frame) {
                 Ok((_, before)) => Some(before),
@@ -191,7 +191,12 @@ pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Lea
                     } else {
                         prompt
                     };
-                    return refused(reason, super::Wait::Never, pre_key_hold);
+                    let cause = if pre_key_hold {
+                        Cause::InvalidPrompt
+                    } else {
+                        Cause::Other
+                    };
+                    return refused(NoKey::new(cause, reason), Wait::Never, pre_key_hold);
                 }
             };
             let buffer = format!("agentdesk-owner-idle-{session}");
@@ -211,7 +216,11 @@ pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Lea
             }
             if owner_input::ready_payload().is_err() || owner_input::start_payload().is_err() {
                 let _ = pane.ok(&["delete-buffer", "-b", &buffer]);
-                return refused("owner_refused".into(), super::Wait::Never, pre_key_hold);
+                return refused(
+                    NoKey::new(Cause::OwnerRefused, "owner_refused"),
+                    Wait::Never,
+                    pre_key_hold,
+                );
             }
             owner_input::keyed();
             match codex_inject::key(
@@ -254,6 +263,38 @@ pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Lea
     })
 }
 
+fn refuse_veto(veto: codex_inject::Veto, pre_key_hold: bool) -> Completion {
+    use codex_inject::Veto::*;
+    let cause = match veto {
+        InvalidInput => Cause::Other,
+        Modal => Cause::Modal,
+        LockContended => Cause::WriterBusy,
+        PaneUnavailable => Cause::PaneUnavailable,
+        ComposerUnread => Cause::ComposerUnread,
+        DraftNavigationUnproven
+        | DraftSelectionUnproven
+        | DraftCommandUnproven
+        | DraftPasteTransformUnproven
+        | DraftPlaceholderUnproven
+        | DraftNotFullyVisible
+        | DraftImagePositionUnproven => Cause::DraftUnproven,
+        NotSteerable => Cause::NotSteerable,
+        NotBusy => Cause::NotBusy,
+        TurnUnknown => Cause::TurnUnknown,
+        TurnChanged => Cause::TurnChanged,
+        TranscriptUnavailable => Cause::TranscriptUnavailable,
+        LoadFailed => Cause::BufferUnavailable,
+        LedgerFull => Cause::LedgerUnavailable,
+        AmbiguousIdenticalPending => Cause::PriorPending,
+    };
+    let wait = match veto {
+        InvalidInput => Wait::Never,
+        Modal => Wait::Turn,
+        _ => Wait::Unproven,
+    };
+    refused(NoKey::new(cause, format!("{veto:?}")), wait, pre_key_hold)
+}
+
 /// Main's `run_codex` mapping: a veto proves nothing reached the pane, a paste or Enter failure
 /// and a panic may have, and a local paste and Enter is the submission.
 fn map(
@@ -263,7 +304,7 @@ fn map(
 ) -> Completion {
     use codex_inject::{Outcome, Unconfirmed};
     match outcome {
-        Ok(Outcome::NotSent(veto)) => refused(format!("{veto:?}"), codex_waits(veto), pre_key_hold),
+        Ok(Outcome::NotSent(veto)) => refuse_veto(veto, pre_key_hold),
         Ok(Outcome::Injected) => Completion::Submitted,
         Ok(Outcome::Unconfirmed(Unconfirmed::PasteFailed)) => {
             Completion::WriteUncertain(alert("paste_failed"))

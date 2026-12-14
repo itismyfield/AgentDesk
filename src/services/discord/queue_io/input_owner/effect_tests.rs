@@ -313,32 +313,38 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
         (
             1,
             "preparation window ended",
-            (|r| Ok(Completion::Refused(r))) as fn(String) -> Result<Completion, String>,
+            (|r| Ok(Completion::Refused(r.into()))) as fn(String) -> Result<Completion, String>,
             true,
             false,
         ),
         (
             2,
             "writer_unbound",
-            |r| Ok(Completion::NotSent(r)),
+            |r| Ok(Completion::NotSent(r.into())),
             true,
             false,
         ),
         (
             3,
             "owner_refused",
-            |r| Ok(Completion::NotSent(r)),
+            |r| Ok(Completion::NotSent(r.into())),
             true,
             false,
         ),
         (
             4,
             "InvalidInput",
-            |r| Ok(Completion::NotSent(r)),
+            |r| Ok(Completion::NotSent(r.into())),
             true,
             true,
         ),
-        (5, "no proof", |r| Ok(Completion::NotSent(r)), false, false),
+        (
+            5,
+            "no proof",
+            |r| Ok(Completion::NotSent(r.into())),
+            false,
+            false,
+        ),
         // A vetoed leaf that also returns Err (cold source execution changed) still holds.
         (6, "cold source execution changed", Err, true, false),
     ] {
@@ -461,7 +467,7 @@ fn warm_pre_key_hold(runtime: &tokio::runtime::Runtime, channel: u64, moved: boo
         crate::test_support::wait::join_within(move_source, crate::test_support::wait::WAIT_CAP);
     }
     let cause = if moved { "Refused" } else { "Retained" };
-    assert!(matches!(result, Completion::NotSent(reason) if reason.contains(cause)));
+    assert!(matches!(result, Completion::NotSent(reason) if reason.as_str().contains(cause)));
     assert!(tmux.sends().is_empty());
     let snapshot = runtime
         .block_on(mailbox.v2_request(|slot| slot.as_ref().unwrap().json()))
@@ -588,7 +594,7 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
                 Box::pin(async move {
                     let claim = drive::claim_turn(&mailbox, front.1.message_id, &front).await?;
                     let claim = claim.ok_or("front not granted")?;
-                    match pump::submit_front(
+                    pump::submit_front(
                         &mailbox,
                         Some(claim),
                         prepared,
@@ -596,10 +602,7 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
                         leaf,
                     )
                     .await?
-                    {
-                        Completion::Submitted => Ok(()),
-                        other => Err(format!("{other:?}")),
-                    }
+                    .for_handoff()
                 })
             })
         },
@@ -670,7 +673,7 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
                          "expected_transcript":null,"binding_watermark":null}})
     };
     const WINDOW: &str = "preparation window ended";
-    let rows: [(u64, &str, fn(String) -> Completion, usize); 4] = [
+    let rows: [(u64, &str, fn(NoKey) -> Completion, usize); 4] = [
         (1_000, WINDOW, Completion::Refused, 1),
         (700_000, WINDOW, Completion::Refused, 1),
         (700_001, MODAL, Completion::Held, 0),
@@ -730,4 +733,82 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
             }
         }
     });
+}
+
+#[test]
+fn send_proof_and_hold_are_independent_of_display_text() {
+    use super::super::ingress::Hold;
+    use super::super::refusal::Refusal;
+
+    for detail in [
+        "writer guard",
+        "modal or TurnChanged mentioned by the writer guard",
+    ] {
+        let error = Completion::NotSent(NoKey::new(Cause::WriterBusy, detail))
+            .for_handoff()
+            .unwrap_err();
+        assert!(error.proof().surely_unsent());
+        assert_eq!(
+            Hold::from_refusal(error.proof()),
+            Some(Hold::ScreenContention)
+        );
+        assert_eq!(error.as_str(), format!("NotSent({detail:?})"));
+    }
+
+    let detail = "NotSent(\"Modal\")";
+    let uncertain = Completion::WriteUncertain(detail.into())
+        .for_handoff()
+        .unwrap_err();
+    assert_eq!(uncertain.proof(), Refusal::Unknown);
+    assert_eq!(Hold::from_refusal(uncertain.proof()), None);
+    assert_eq!(Failure::from(detail).proof(), Refusal::Unknown);
+
+    let failed = Completion::Failed("the draft could not be parked".into())
+        .for_handoff()
+        .unwrap_err();
+    assert_eq!(failed.proof(), Refusal::BeforeContent);
+    assert!(failed.proof().surely_unsent());
+    assert!(!failed.proof().no_key());
+    assert_eq!(Hold::from_refusal(failed.proof()), None);
+    assert_eq!(failed.as_str(), "Failed(\"the draft could not be parked\")");
+}
+
+#[test]
+fn legacy_refusal_requires_a_tagged_outcome_and_a_known_hold_code() {
+    use super::super::ingress::Hold;
+    use super::super::refusal::Refusal;
+
+    for response in [
+        "network error mentioning NotSent(\"Modal\")",
+        "NotSent(user message mentions Modal)",
+        "NotSent(\"Modal\") with missing receipt",
+        "Failed(\"stash failure",
+    ] {
+        assert_eq!(
+            Refusal::decode_wire(response),
+            Refusal::Unknown,
+            "{response}"
+        );
+    }
+    for (response, hold) in [
+        (
+            "NotSent(\"input_target_refused: Waits(Modal)\")",
+            Some(Hold::Dialog),
+        ),
+        (
+            "NotSent(\"busy_target_identity_unavailable: message references TurnChanged and Modal\")",
+            Some(Hold::ScreenMissing),
+        ),
+        (
+            "NotSent(\"diagnostic mentions modal, lockcontended, turnchanged\")",
+            None,
+        ),
+        ("Failed(\"Modal\")", None),
+    ] {
+        assert_eq!(
+            Hold::from_refusal(Refusal::decode_wire(response)),
+            hold,
+            "{response}"
+        );
+    }
 }

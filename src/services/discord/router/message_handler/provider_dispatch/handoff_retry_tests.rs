@@ -5,6 +5,7 @@ mod held_once_tests {
     use super::super::super::super::owner_input::held_effects::spy;
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
     use crate::services::discord::queue_io::input_owner::drive::{self, Front, Handoff};
+    use crate::services::discord::queue_io::input_owner::refusal::Failure;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext};
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -113,7 +114,7 @@ mod held_once_tests {
                 };
                 let held = held.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
                 held.await.unwrap();
-                Err(format!("NotSent({hold:?})"))
+                Err(Failure::before_key(*hold))
             })
         });
         let at = (ProviderKind::Codex, channel);

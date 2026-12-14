@@ -7,6 +7,7 @@ use crate::services::discord::queue_io::decision_drain::{
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
+use crate::services::discord::queue_io::input_owner::refusal::Failure;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use sqlx::PgPool;
 use std::sync::atomic::Ordering;
@@ -268,7 +269,7 @@ fn idle(
             counted.fetch_add(1, Ordering::SeqCst);
             let state = pg_row(&pool, event).await.0;
             journal.lock().unwrap().push(state);
-            result
+            result.map_err(Failure::legacy)
         })
     });
     (handoff, calls, seen)

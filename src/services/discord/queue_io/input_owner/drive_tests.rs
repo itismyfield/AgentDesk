@@ -7,6 +7,7 @@ use crate::services::discord::queue_io::input_owner::effect::{
     Completion, Leaf, MODAL, PreparedPayload,
 };
 use crate::services::discord::queue_io::input_owner::pump;
+use crate::services::discord::queue_io::input_owner::refusal::Failure;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -78,18 +79,17 @@ fn handoff(
                 | Completion::Held(reason)
                 | Completion::ReadinessHeld(reason) = &completion
                 {
-                    owner_input::vetoed(reason);
+                    owner_input::vetoed(reason.as_str());
                 }
                 Ok(completion)
             });
             let clock = Arc::new(move || test_clock::now(channel).unwrap_or(10_000));
             let prepared = prepared(channel, &text);
             let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
-            let claim = claim.ok_or("NotSent(\"front_not_granted\")")?;
-            match pump::submit_front(&mailbox, Some(claim), prepared, clock, leaf).await? {
-                Completion::Submitted => Ok(()),
-                other => Err(format!("{other:?}")),
-            }
+            let claim = claim.ok_or_else(|| Failure::before_key("front_not_granted"))?;
+            pump::submit_front(&mailbox, Some(claim), prepared, clock, leaf)
+                .await?
+                .for_handoff()
         })
     })
 }
@@ -451,8 +451,10 @@ async fn owner_front_not_delivered_warns_once_through_an_identity_hold() {
                     Screen::Unknown
                 }),
             );
-            Err("NotSent(\"retire: ProviderRunning\")".into())
-        }) as Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+            Err(Failure::legacy(
+                "NotSent(\"retire: ProviderRunning\")".into(),
+            ))
+        }) as Pin<Box<dyn Future<Output = Result<(), Failure>> + Send>>
     });
 
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
@@ -774,7 +776,9 @@ async fn a_claim_reserves_only_as_its_owners_current_claim() {
     };
     let (of_a, earlier) = (claim(a.clone()).await, claim(b.clone()).await);
     let current = claim(b.clone()).await;
-    let refused = Err("NotSent(\"front_not_granted\")".to_string());
+    let refused = Err(Failure::legacy(
+        "NotSent(\"front_not_granted\")".to_string(),
+    ));
     assert_eq!(
         submit(b.clone(), of_a).await,
         refused,
@@ -892,7 +896,10 @@ async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
     )
     .await
     .unwrap();
-    assert_eq!(handoff(front).await, Err("NotSent(\"Modal\")".into()));
+    assert_eq!(
+        handoff(front).await,
+        Err(Failure::legacy("NotSent(\"Modal\")".into()))
+    );
     assert_eq!(requeued.load(Ordering::SeqCst), 1);
     let expected: Vec<String> = [0, 1, 2, 3]
         .iter()
@@ -996,7 +1003,10 @@ async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it()
         settled: None,
     };
     let (front, _) = grant(&drive, false, Pass::Wake).await.unwrap();
-    assert_eq!(handoff(front).await, Err("NotSent(\"Modal\")".into()));
+    assert_eq!(
+        handoff(front).await,
+        Err(Failure::legacy("NotSent(\"Modal\")".into()))
+    );
     let (front, _) = grant(&drive, false, Pass::Wake).await.unwrap();
     assert_eq!(front.1.message_id, original(channel, 1).message_id);
     assert_eq!(handoff(front).await, Ok(()));
@@ -1188,7 +1198,7 @@ fn idle_observer_and_transition_refusals_keep_the_cap_across_restart() {
                     Box::pin(async move {
                         let claim = claim_turn(&mailbox, front.1.message_id, &front);
                         assert!(await_within(claim, WAIT_CAP).await?.is_some());
-                        Err(refusal.into())
+                        Err(Failure::legacy(refusal.into()))
                     })
                 });
                 let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();

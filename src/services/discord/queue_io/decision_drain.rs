@@ -9,6 +9,10 @@ use uuid::Uuid;
 
 #[cfg(unix)]
 use super::input_owner::drive::{Front, Handoff};
+#[cfg(unix)]
+use super::input_owner::refusal::{Attempt, Failure};
+#[cfg(not(unix))]
+type Attempt = Result<(), String>;
 use super::input_owner::origin::InputOrigin;
 use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
 use crate::services::turn_orchestrator::{
@@ -105,7 +109,7 @@ fn claim_of(context: Option<&serde_json::Value>) -> Claim<'_> {
 /// Removes a front that claims the Decision source without its event's approval: nothing of it
 /// is written and no event moves. The id alone names it, since its origin proves nothing.
 #[cfg(unix)]
-async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Result<(), String> {
+async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Attempt {
     let message = front.1.message_id;
     let removed = mailbox.v2_request(move |slot| match slot.as_mut() {
         Some(owner) => owner.discard_decision(message, "decision:"),
@@ -114,7 +118,7 @@ async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Res
     if let Err(error) = removed.await {
         tracing::warn!(message_id = message, %error, "unapproved decision front left queued");
     }
-    Err(UNAPPROVED.into())
+    Err(Failure::legacy(UNAPPROVED.into()))
 }
 
 /// The message id the event's original is admitted under on its channel.
@@ -225,7 +229,7 @@ pub(in crate::services::discord) async fn settle(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
     row: &Unsettled,
-    written: Option<&Result<(), String>>,
+    written: Option<&Attempt>,
 ) -> Result<(), String> {
     settle_as(pool, mailbox, row, written, None).await
 }
@@ -236,7 +240,7 @@ async fn settle_as(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
     row: &Unsettled,
-    written: Option<&Result<(), String>>,
+    written: Option<&Attempt>,
     run: Option<&decisions::Run>,
 ) -> Result<(), String> {
     use AttemptState::{
@@ -250,9 +254,9 @@ async fn settle_as(
     };
     let sent =
         matches!(written, Some(Ok(()))) || held == Some(Held::Delivered) || receipt == Some(true);
-    let proven_unsent = match written {
+    let proven_unsent: Option<&str> = match written {
         #[cfg(unix)]
-        Some(Err(error)) if super::input_owner::effect::surely_unsent(error) => Some(error),
+        Some(Err(error)) if error.proof().surely_unsent() => Some(error.as_str()),
         _ => None,
     };
     match (row.state, held) {
@@ -280,7 +284,7 @@ async fn settle_as(
                 .map(drop)
         }
         (MayHaveSent, Some(Held::Gone)) if proven_unsent.is_some() => {
-            fail(pool, mailbox, row, proven_unsent.map_or("", String::as_str)).await
+            fail(pool, mailbox, row, proven_unsent.unwrap_or("")).await
         }
         // No proof either way: a write the owner never confirmed, a turn that ended incomplete
         // or a journal whose holder's run is over closes without another write.
@@ -310,7 +314,7 @@ pub async fn hand_idle(
     context: Option<&serde_json::Value>,
     front: Front,
     idle: &Handoff,
-) -> Result<(), String> {
+) -> Attempt {
     use AttemptState::{Closing, Delivered, Failed, MayHaveSent, UnknownClosed};
     let (event_id, origin) = match claim_of(context) {
         Claim::Other => return idle(front).await,
@@ -318,7 +322,7 @@ pub async fn hand_idle(
         Claim::Event(event_id, origin) => (event_id, origin),
     };
     note_open();
-    let unavailable = || "NotSent(\"decision_store_unavailable\")".to_string();
+    let unavailable = || Failure::before_key("decision_store_unavailable");
     let Some(pool) = pool else {
         return Err(unavailable());
     };
@@ -370,7 +374,7 @@ pub async fn hand_idle(
                 }
                 _ => {}
             }
-            return Err(CLOSED.into());
+            return Err(Failure::legacy(CLOSED.into()));
         }
         Err(_) => return Err(unavailable()),
     }
@@ -484,5 +488,11 @@ pub async fn settle_for_test(
     row: &Unsettled,
     written: Option<&Result<(), String>>,
 ) -> Result<(), String> {
+    #[cfg(unix)]
+    let typed = written
+        .cloned()
+        .map(|result| result.map_err(Failure::legacy));
+    #[cfg(unix)]
+    let written = typed.as_ref();
     settle(pool, mailbox, row, written).await
 }

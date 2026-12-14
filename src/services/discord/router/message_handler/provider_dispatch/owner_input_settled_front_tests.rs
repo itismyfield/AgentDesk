@@ -219,7 +219,7 @@ async fn start_front_logging(
         .filter(|line| line.contains(kind))
         .map(str::to_string)
         .collect();
-    (result, retired)
+    (result.map_err(String::from), retired)
 }
 
 /// This node is not the channel's O home, as the standby was, so a start it may not run is held.

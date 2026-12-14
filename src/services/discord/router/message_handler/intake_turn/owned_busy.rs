@@ -251,7 +251,7 @@ impl OwnerTurn {
                     Ok(_) => super::super::start_failure::RECOVERY_REFUSED.to_string(),
                     Err(error) => effect::unsent(error),
                 };
-                let _ = self.settled.send(Err(refused));
+                let _ = self.settled.send(Err(super::Failure::legacy(refused)));
                 return Err(());
             }
             Err(Reobserve(reason)) => (
@@ -512,17 +512,19 @@ async fn hold(
             held_watch::readiness::hold(drive.clone(), front).await;
         }
     }
+    let refusal = super::Failure::legacy(reason.to_owned());
+    let refusal = if refusal.proof().surely_unsent() {
+        refusal
+    } else {
+        super::Failure::before_key(reason)
+    };
     super::super::super::busy_retry::note_busy_result(
         shared,
         &ProviderKind::Claude,
         channel,
         std::slice::from_ref(&front.1),
         &[],
-        &Err(if effect::surely_unsent(reason) {
-            reason.to_owned()
-        } else {
-            effect::unsent(reason.into())
-        }),
+        &Err(refusal),
     )
     .await;
     let Some(probe) = probe else {

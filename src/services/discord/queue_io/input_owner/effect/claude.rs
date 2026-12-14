@@ -1,7 +1,7 @@
 //! One owned Claude busy effect; the prepared host operation preserves its key-time guards.
 use std::path::PathBuf;
 
-use super::{Completion, DraftNotice, Leaf, refused};
+use super::{Cause, Completion, DraftNotice, Leaf, NoKey, refused};
 use crate::services::claude_tui::busy_inject;
 use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome};
 use crate::services::claude_tui::owner_input;
@@ -93,6 +93,7 @@ impl BusyClaude {
             Ok(match report.outcome {
                 BusyOutcome::NotSent {
                     reason,
+                    veto,
                     wait,
                     probe,
                 } => {
@@ -103,6 +104,23 @@ impl BusyClaude {
                         };
                         super::super::held_watch::arm(channel, probe);
                     }
+                    use busy_inject::Veto;
+                    let reason = match veto {
+                        Some(veto) => NoKey::new(
+                            match veto {
+                                Veto::InvalidInput => Cause::Other,
+                                Veto::LockContended => Cause::WriterBusy,
+                                Veto::PaneUnavailable => Cause::PaneUnavailable,
+                                Veto::Modal => Cause::Modal,
+                                Veto::NotBusy => Cause::NotBusy,
+                                Veto::TranscriptUnavailable => Cause::TranscriptUnavailable,
+                                Veto::LoadFailed => Cause::BufferUnavailable,
+                                Veto::CopyMode => Cause::CopyMode,
+                            },
+                            reason,
+                        ),
+                        None => reason.into(),
+                    };
                     refused(reason, wait, pre_key_hold)
                 }
                 BusyOutcome::Submitted => Completion::Submitted,

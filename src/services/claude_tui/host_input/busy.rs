@@ -27,6 +27,7 @@ pub enum BusyWait {
 pub enum BusyOutcome {
     NotSent {
         reason: String,
+        veto: Option<Veto>,
         wait: BusyWait,
         probe: Option<BusyProbe>,
     },
@@ -52,6 +53,7 @@ impl BusyReport {
     fn not_sent(veto: Veto, probe: Option<BusyProbe>) -> Self {
         Self::outcome(BusyOutcome::NotSent {
             reason: format!("{veto:?}"),
+            veto: Some(veto),
             wait: match veto {
                 Veto::Modal | Veto::CopyMode => BusyWait::Turn,
                 Veto::InvalidInput => BusyWait::Never,
@@ -68,6 +70,7 @@ impl BusyReport {
     fn refused(reason: String) -> Self {
         Self::outcome(BusyOutcome::NotSent {
             reason,
+            veto: None,
             wait: BusyWait::Never,
             probe: None,
         })
@@ -312,6 +315,7 @@ impl BusyObservation {
     fn target_changed(&self) -> BusyReport {
         BusyReport::outcome(BusyOutcome::NotSent {
             reason: TARGET_CHANGED.into(),
+            veto: None,
             wait: BusyWait::Unproven,
             probe: Some(self.probe()),
         })

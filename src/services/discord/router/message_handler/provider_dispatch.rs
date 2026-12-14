@@ -347,7 +347,7 @@ fn execute_inner(
     }
     #[cfg(all(any(test, feature = "test-support"), unix))]
     match owner_input::take(&turn) {
-        Some(owner_input::Taken::Done(result)) => return result,
+        Some(owner_input::Taken::Done(result)) => return result.map_err(String::from),
         Some(owner_input::Taken::Launch(guard)) => return guard.finish(drive(turn, sender)),
         None => {}
     }

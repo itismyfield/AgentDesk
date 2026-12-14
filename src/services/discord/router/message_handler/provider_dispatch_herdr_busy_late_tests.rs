@@ -1,6 +1,7 @@
 //! A real owned late hold recovers only its unchanged front through a verified clear.
 use super::*;
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, wake};
+use crate::services::discord::queue_io::input_owner::refusal::Failure;
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
 use tokio::sync::mpsc;
 
@@ -15,7 +16,11 @@ fn actual_drive(intake: &Intake) -> (Arc<Drive>, mpsc::UnboundedSender<Pass>, Pa
     let channel = ChannelId::new(CHANNEL);
     let idle: Handoff = Arc::new(move |front| {
         let shared = shared.clone();
-        Box::pin(dispatch::start_idle_for_test(shared, channel, front))
+        Box::pin(async move {
+            dispatch::start_idle_for_test(shared, channel, front)
+                .await
+                .map_err(Failure::legacy)
+        })
     });
     let mut drive = dispatch::owner_drive_for_test(
         (intake.mailbox.clone(), intake.shared.pg_pool.clone()),
@@ -30,7 +35,7 @@ fn actual_drive(intake: &Intake) -> (Arc<Drive>, mpsc::UnboundedSender<Pass>, Pa
         let (actual, handed) = (actual.clone(), handed.clone());
         Box::pin(async move {
             let result = actual(front).await;
-            *handed.lock().unwrap() = Some(result.clone());
+            *handed.lock().unwrap() = Some(result.clone().map_err(String::from));
             result
         })
     });

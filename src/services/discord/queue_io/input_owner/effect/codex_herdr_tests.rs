@@ -380,10 +380,7 @@ fn a_codex_modal_is_retried_by_the_drive_on_its_next_wake() {
                 let completion =
                     pump::submit_front(&m, Some(claim), payload, Arc::new(|| 10_000), leaf).await?;
                 observed.store(true, Ordering::SeqCst);
-                match completion {
-                    Completion::Submitted => Ok(()),
-                    other => Err(format!("{other:?}")),
-                }
+                completion.for_handoff()
             })
         });
         let drive = Arc::new(Drive {

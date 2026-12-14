@@ -8,6 +8,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
     AdmissionTicket, TurnBind, admit, exact_turn,
 };
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Front, Handoff, claim_turn};
+use crate::services::discord::queue_io::input_owner::refusal::Failure;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
@@ -427,7 +428,7 @@ impl Rig {
     ) -> Option<Result<(), String>> {
         let (front, reply) = inbox.recv_timeout(Duration::from_secs(secs)).ok()?;
         let result = self.handoff(front, provider.clone(), *phase, &self.transcript());
-        let _ = reply.send(result.clone());
+        let _ = reply.send(result.clone().map_err(Failure::legacy));
         Some(result)
     }
 
@@ -810,7 +811,7 @@ async fn execute_cold_retry_for_test(
     claim: FrontClaim,
     channel: u64,
     session: String,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     let (settled, answer) = tokio::sync::oneshot::channel();
     let cancel = Arc::new(CancelToken::new());
@@ -847,7 +848,7 @@ async fn execute_cold_retry_for_test(
     let finished = await_within(task, WAIT_CAP)
         .await
         .expect("cold turn panicked");
-    result.unwrap_or(finished)
+    result.unwrap_or_else(|_| finished.map_err(Failure::legacy))
 }
 
 #[path = "owner_input_stop_gate_tests.rs"]

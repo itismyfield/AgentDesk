@@ -83,13 +83,16 @@ async fn placement_case(late: bool) {
 
             let shared = f.shared.clone();
             let idle: drive::Handoff = Arc::new(move |front| {
-                Box::pin(
+                let shared = shared.clone();
+                Box::pin(async move {
                     crate::services::discord::router::message_handler::start_idle_for_test(
-                        shared.clone(),
-                        channel,
-                        front,
-                    ),
-                )
+                        shared, channel, front,
+                    )
+                    .await
+                    .map_err(
+                        crate::services::discord::queue_io::input_owner::refusal::Failure::legacy,
+                    )
+                })
             });
             let mut owner = crate::services::discord::router::message_handler::owner_drive_for_test(
                 (f.shared.mailbox(channel), f.shared.pg_pool.clone()),

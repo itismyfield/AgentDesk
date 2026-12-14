@@ -22,6 +22,8 @@ pub mod origin;
 pub mod pending_recovery;
 pub mod pump;
 pub mod recovery;
+#[cfg(unix)]
+pub mod refusal;
 pub mod restart_gate;
 pub mod restart_seed;
 pub mod routine;
