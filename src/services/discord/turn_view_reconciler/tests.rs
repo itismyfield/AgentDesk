@@ -129,6 +129,7 @@ fn persisted_record_with_version(
         token_hash: Some(shared.token_hash.clone()),
         start_attempt_id: None,
         accept_attempt_id: None,
+        classifier_abort_attempt_id: None,
     }
 }
 

@@ -44,11 +44,10 @@ CONFIG_TIMEOUTS = {
         "eight TLC runs plus fairness validation; keep every rule and state."),
 }
 
-# JVM GC/JIT thread pools scale with host cores; cap them so `--jobs N` TLC runs do not
-# oversubscribe the CPU. (env name, flag, default, minimum: tiered JIT needs two compilers)
-JVM_THREAD_CAPS = (("TLC_GC_THREADS", "-XX:ParallelGCThreads", 1, 1),
-                   ("TLC_JIT_THREADS", "-XX:CICompilerCount", 2, 2))
-JVM_THREAD_FLAGS = [f"{flag}={default}" for _, flag, default, _ in JVM_THREAD_CAPS]
+JVM_THREAD_CAPS = (
+    ("TLC_ACTIVE_PROCESSOR_COUNT", "-XX:ActiveProcessorCount", 1, 1),
+    ("TLC_JIT_THREADS", "-XX:CICompilerCount", 2, 2),
+)
 
 
 # tlc2.output.EC message codes and tlc2.TLC exit codes (tla2tools 1.7.4).
@@ -249,7 +248,7 @@ def run_java(java: str, jar: Path, workdir: Path, cfg_name: str, arguments: list
         raise CheckError("timed out")
     jtmp = workdir / f"{cfg_name}.tmp"
     jtmp.mkdir()
-    cmd = [java, "-XX:+UseParallelGC", *JVM_THREAD_FLAGS, f"-Djava.io.tmpdir={jtmp}", "-cp", str(jar), *arguments]
+    cmd = [java, *JVM_THREAD_FLAGS, f"-Djava.io.tmpdir={jtmp}", "-cp", str(jar), *arguments]
     proc = subprocess.Popen(cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, start_new_session=True)
     try:
@@ -262,14 +261,16 @@ def run_java(java: str, jar: Path, workdir: Path, cfg_name: str, arguments: list
 
 
 def jvm_thread_flags(environ: dict[str, str]) -> list[str]:
-    """Return the JVM thread cap flags; an empty or unset variable keeps the default."""
-    flags = []
+    flags = ["-XX:+UseSerialGC"]
     for name, flag, default, minimum in JVM_THREAD_CAPS:
         text = environ.get(name, "").strip() or str(default)
         if not re.fullmatch(r"[0-9]+", text) or int(text) < minimum:
             raise CheckError(f"{name} must be an integer >= {minimum}, got {text!r}")
         flags.append(f"{flag}={int(text)}")
     return flags
+
+
+JVM_THREAD_FLAGS = jvm_thread_flags({})
 
 
 def run_tlc(java: str, jar: Path, workdir: Path, module: str, cfg_name: str, deadline: float) -> tuple[int, str]:
@@ -625,7 +626,10 @@ def summarize(report: dict, selected_count: int, summary: Path | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="SerialGC is fixed. Set TLC_ACTIVE_PROCESSOR_COUNT or TLC_JIT_THREADS to adjust the JVM limits.",
+    )
     parser.add_argument("--java", default=os.environ.get("JAVA", "java"))
     parser.add_argument("--jar", default=os.environ.get("TLA2TOOLS"), help="tla2tools.jar 1.7.4 (env TLA2TOOLS)")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)

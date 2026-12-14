@@ -987,12 +987,6 @@ async fn load_context_threshold_rows(
 /// exact final context usage onto the status panel AND — for Claude only — inject
 /// `/compact` if live usage just crossed the configured
 /// `context_compact_percent_claude` threshold.
-///
-/// Extracted from the tmux_watcher completion path so the trigger rides the same
-/// turn-idle signal the panel backfill already uses (exact usage, resolvable
-/// window). Degrades safely: no exact usage, a `0` window, or a non-Claude
-/// provider simply skips. The compact injection itself is once-per-fill-cycle and
-/// pane-ready-gated inside `claude_compact_trigger` / `send_followup_prompt`.
 pub(super) async fn backfill_completed_panel_usage_and_maybe_inject_compact(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
