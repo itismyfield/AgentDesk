@@ -102,11 +102,7 @@ pub fn start_managed<I: HostIo>(
         ShadowProvider::Antigravity => return Vec::new(),
     };
     let ours = |(channel, channel_kind, candidate): (u64, _, Option<Candidate>)| {
-        Some((
-            channel,
-            candidate
-                .filter(|candidate| channel_kind == Some(kind) && !candidate.child_parked())?,
-        ))
+        Some((channel, candidate.filter(|_| channel_kind == Some(kind))?))
     };
     let channels: Vec<_> = owned.into_iter().filter_map(ours).collect();
     if channels.is_empty() {
@@ -120,7 +116,7 @@ pub fn start_managed<I: HostIo>(
     } = prepare();
     let mut tasks = Vec::new();
     for (channel, candidate) in channels {
-        let Some(claim) = claim(&candidate, &readiness, channel) else {
+        let Some(claim) = readiness.claim(channel) else {
             continue;
         };
         let keep = Arc::new(AtomicBool::new(false));
@@ -196,18 +192,6 @@ pub fn start_managed<I: HostIo>(
         });
     }
     tasks
-}
-
-fn claim(
-    candidate: &Candidate,
-    readiness: &Arc<Readiness>,
-    channel: u64,
-) -> Option<ReadinessClaim> {
-    let state = candidate.lock();
-    if candidate.child_parked_in(*state) {
-        return None;
-    }
-    readiness.claim(channel)
 }
 
 #[cfg(test)]
