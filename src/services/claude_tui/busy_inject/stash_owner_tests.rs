@@ -1,7 +1,7 @@
 //! The A leaf under an owner, read from the transport trace: ready before any key, the payload
 //! start just before content, and paste/Enter that only the pinned pane identity runs.
 use super::*;
-use crate::services::claude_tui::input::submission::tests::{FAST, events, renderer, wait};
+use crate::services::claude_tui::input::submission::tests::{events, renderer, wait};
 use crate::services::claude_tui::owner_input::{self, Commit, Hold, Pin};
 use crate::services::session_host;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
@@ -13,6 +13,12 @@ use std::sync::{
 };
 
 const TEXT: &str = "[User: test]\nowner leaf question";
+const FAST: Timing = Timing {
+    lock_retries: &[],
+    settle: std::time::Duration::from_millis(30),
+    confirm_window: std::time::Duration::from_secs(1),
+    confirm_poll: std::time::Duration::from_millis(10),
+};
 /// Long enough for a test to replace the pane process between paste and Enter.
 const SLOW: Timing = Timing {
     lock_retries: &[],
