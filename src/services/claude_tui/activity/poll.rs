@@ -51,6 +51,8 @@ pub(super) fn start_with(started: &Mutex<bool>, spawn: impl FnOnce(fn()) -> bool
 }
 
 pub(super) fn start() {
+    #[cfg(any(test, feature = "test-support"))]
+    return;
     static STARTED: Mutex<bool> = Mutex::new(false);
     start_with(&STARTED, |work| {
         std::thread::Builder::new()
