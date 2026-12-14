@@ -12,7 +12,6 @@ use crate::services::tui_o::writer::actor::automatic_age::{self, ClaudeAge};
 use crate::services::tui_o::writer::actor::codex_retention::{Bind, last_bind, superseded};
 
 impl<B: BindingEvents> Sources<B> {
-    /// Apply the cached replacement judgment at every count, including below the alarm limit.
     pub(in crate::services::tui_o::writer) fn publish_reader_count<
         P: DiscordPort,
         L: DeliveryLease,
@@ -21,15 +20,24 @@ impl<B: BindingEvents> Sources<B> {
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
     ) {
-        let raw = self.readers.iter().filter(|r| r.reading()).count();
-        let left_out: Vec<usize> = (0..self.readers.len())
-            .filter(|&i| self.readers[i].reading() && self.replaced_and_read(&self.readers[i]))
-            .collect();
-        let count = raw - left_out.len();
+        let (mut raw, mut count) = (0, 0);
         let (claude, now) = (self.provider == ShadowProvider::Claude, SystemTime::now());
+        let current = self.replacement_current();
         let mut stalled = Vec::new();
-        for i in left_out {
-            let reader = &mut self.readers[i];
+        for reader in self.readers.iter_mut().filter(|reader| reader.reading()) {
+            raw += 1;
+            if !current
+                || !replaced(&self.rotation, reader)
+                || reader.pending.is_some()
+                || reader.drain_to.is_some()
+                || !reader
+                    .capture
+                    .as_ref()
+                    .is_some_and(|c| c.file_len().ok() == Some(c.captured_through()))
+            {
+                count += 1;
+                continue;
+            }
             let reason = if claude {
                 retained_reason(reader, writer.store(), now)
             } else {
@@ -64,17 +72,20 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     pub(super) fn replaced_source(&self, reader: &Reader) -> bool {
-        self.checkpoint.is_some_and(|seq| *self.notice.borrow() <= seq)
-            && self.rotation.successors.get(&reader.key).is_some_and(|next| next.replaced_by.is_some())
+        self.replacement_current() && replaced(&self.rotation, reader)
     }
 
-    fn replaced_and_read(&self, reader: &Reader) -> bool {
-        self.replaced_source(reader)
-            && reader.pending.is_none()
-            && reader.drain_to.is_none()
-            && (reader.capture.as_ref())
-                .is_some_and(|c| c.file_len().ok() == Some(c.captured_through()))
+    fn replacement_current(&self) -> bool {
+        self.checkpoint
+            .is_some_and(|seq| *self.notice.borrow() <= seq)
     }
+}
+
+fn replaced(rotation: &Rotation, reader: &Reader) -> bool {
+    rotation
+        .successors
+        .get(&reader.key)
+        .is_some_and(|next| next.replaced_by.is_some())
 }
 
 impl Reader {
@@ -166,64 +177,45 @@ fn retained_reason(
     reason
 }
 
-pub(super) fn project_replacements(rotation: &mut Rotation, history: Option<&[BindingEvent]>, checkpoint: u64) {
-    let applied = history.map(|events| &events[..events.partition_point(|event| event.seq <= checkpoint)])
+pub(super) fn project_replacements(
+    rotation: &mut Rotation,
+    history: Option<&[BindingEvent]>,
+    checkpoint: u64,
+) {
+    let applied = history
+        .map(|events| &events[..events.partition_point(|event| event.seq <= checkpoint)])
         .filter(|events| events.last().is_some_and(|event| event.seq == checkpoint));
     for (key, next) in &mut rotation.successors {
-        next.replaced_by = applied.and_then(|events| replacement(events, key, next.seq?, next.tmux_session.as_deref()?));
+        next.replaced_by = applied
+            .and_then(|events| replacement(events, key, next.seq?, next.tmux_session.as_deref()?));
     }
 }
 
 fn replacement(events: &[BindingEvent], key: &str, seq: u64, pane: &str) -> Option<u64> {
-    let now = events.iter().rev()
+    let now = events
+        .iter()
+        .rev()
         .find(|event| event.tmux_session == pane && !event.execution_nonce.trim().is_empty())?;
     let last = last_bind(binds(events, key), seq, pane).ok()?;
     (superseded(&last, &now.tmux_session, &now.execution_nonce) == Some(true)
-        && now.seq > last.binder_seq).then_some(now.seq)
+        && now.seq > last.binder_seq)
+        .then_some(now.seq)
 }
 
-/// Binds of `key` in seq order; a Pending binds the source its one Resolved names, a Pending a
-/// rejection closed binds nothing, and an open or doubly settled Pending makes the history unknown.
 fn binds<'a>(
     events: &'a [BindingEvent],
     key: &'a str,
 ) -> impl Iterator<Item = Result<Bind<'a>, &'static str>> {
     events.iter().filter_map(move |event| {
-        let bind = |binder: &BindingEvent| Bind {
-            seq: event.seq,
-            binder_seq: binder.seq,
-            pane: &event.tmux_session,
-            nonce: &event.execution_nonce,
-        };
-        let pending = match &event.record {
-            BindingRecord::Bound {
-                new: BindingTarget::Source(source),
-                ..
-            } => return (source_key(source) == key).then(|| Ok(bind(event))),
-            BindingRecord::Bound {
-                new: BindingTarget::Pending { .. },
-                ..
-            } => event.seq,
-            _ => return None,
-        };
-        let mut settled = events.iter().filter(|later| match &later.record {
-            BindingRecord::Resolved { resolves_seq, .. } => *resolves_seq == pending,
-            BindingRecord::Rejected { closes, .. } => *closes == Some(pending),
-            _ => false,
-        });
-        let later = match (settled.next(), settled.next()) {
-            (Some(later), None) => later,
-            (None, _) => return Some(Err("codex_retention_pending")),
-            _ => return Some(Err("codex_retention_resolution_ambiguous")),
-        };
-        let BindingRecord::Resolved { source, .. } = &later.record else {
-            return None;
-        };
-        if later.tmux_session != event.tmux_session
-            || later.execution_nonce != event.execution_nonce
-        {
-            return Some(Err("codex_retention_resolution_ambiguous"));
+        match super::super::historical_hops::resolved(event, events) {
+            Ok(Some((source, binder_seq))) if source_key(source) == key => Some(Ok(Bind {
+                seq: event.seq,
+                binder_seq,
+                pane: &event.tmux_session,
+                nonce: &event.execution_nonce,
+            })),
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
         }
-        (source_key(source) == key).then(|| Ok(bind(later)))
     })
 }

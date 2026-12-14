@@ -211,24 +211,10 @@ fn hop<'a>(
     event: &'a BindingEvent,
     events: &'a [BindingEvent],
 ) -> Option<(&'a SourceId, &'a SourceId)> {
-    let BindingRecord::Bound {
-        old: Some(old),
-        new,
-        ..
-    } = &event.record
-    else {
+    let BindingRecord::Bound { old: Some(old), .. } = &event.record else {
         return None;
     };
-    let new = match new {
-        BindingTarget::Source(source) => source,
-        BindingTarget::Pending { .. } => events.iter().find_map(|later| match &later.record {
-            BindingRecord::Resolved {
-                resolves_seq,
-                source,
-            } if *resolves_seq == event.seq => Some(source),
-            _ => None,
-        })?,
-    };
+    let (new, _) = super::historical_hops::resolved(event, events).ok()??;
     (old != new).then_some((old, new))
 }
 
@@ -358,9 +344,12 @@ impl<B: BindingEvents> Sources<B> {
         events: &[BindingEvent],
         checkpoint: u64,
     ) -> Result<(), WriterAlarm> {
-        let mut rotation = self.seed_rotation(writer.store(), events, checkpoint, |old, next| {
-            next.drain_to = std::fs::metadata(&old.path).ok().map(|metadata| metadata.len());
-        })?;
+        let mut rotation =
+            self.seed_rotation(writer.store(), events, checkpoint, |old, next| {
+                next.drain_to = std::fs::metadata(&old.path)
+                    .ok()
+                    .map(|metadata| metadata.len());
+            })?;
         if !rotation.successors.is_empty() {
             let history = self.replacement_history(writer.store());
             reader_count::project_replacements(&mut rotation, history.as_deref(), checkpoint);
@@ -395,9 +384,13 @@ impl<B: BindingEvents> Sources<B> {
             return Ok(());
         };
         self.flush(writer)?;
-        let can_replace = !self.rotation.successors.is_empty() || events.iter()
-            .any(|event| matches!(event.record, BindingRecord::Bound { old: Some(_), .. }));
-        let history = can_replace.then(|| self.replacement_history(writer.store())).flatten();
+        let can_replace = !self.rotation.successors.is_empty()
+            || events
+                .iter()
+                .any(|event| matches!(event.record, BindingRecord::Bound { old: Some(_), .. }));
+        let history = can_replace
+            .then(|| self.replacement_history(writer.store()))
+            .flatten();
         let history = history.as_deref();
         let mut expected = checkpoint + 1;
         for event in &events {
@@ -408,25 +401,20 @@ impl<B: BindingEvents> Sources<B> {
             if event.channel_id != self.channel {
                 return Err(halt("a binding event names another channel"));
             }
-            match &event.record {
-                BindingRecord::Bound { .. } => {
-                    match current::bound_target(&events, event, &events) {
-                        current::BoundTarget::Source(source) => {
-                            self.refresh_binding(writer, event)?;
-                            self.bind(writer, event, source.clone(), history)?;
-                        }
-                        current::BoundTarget::Skipped => {
-                            self.commit_event(writer, event, None, None, history)?
-                        }
-                        current::BoundTarget::Waiting => {
-                            self.wait_resolution(writer, event);
-                            return Ok(());
-                        }
-                    }
-                    self.clear_due = true;
+            match current::bound_target(&events, event, &events) {
+                current::BoundTarget::Source(source) => {
+                    self.refresh_binding(writer, event)?;
+                    self.bind(writer, event, source.clone(), history)?;
                 }
-                _ => self.commit_event(writer, event, None, None, history)?,
+                current::BoundTarget::Skipped => {
+                    self.commit_event(writer, event, None, None, history)?
+                }
+                current::BoundTarget::Waiting => {
+                    self.wait_resolution(writer, event);
+                    return Ok(());
+                }
             }
+            self.clear_due |= matches!(event.record, BindingRecord::Bound { .. });
             expected += 1;
         }
         self.settle_ends(writer)
@@ -473,7 +461,7 @@ impl<B: BindingEvents> Sources<B> {
         let Some(logged) = self.read_log(writer, 0)? else {
             return Ok(None);
         };
-        let seq = self.names.start(writer.store(), &logged, None)?;
+        let seq = self.names.start(writer.store(), &logged)?;
         let no_baseline = "no binding baseline: no event binds a source attached at the switch";
         let seq = seq.ok_or_else(|| halt(no_baseline))?;
         self.seed_hops(writer, &logged.1, seq)?;
@@ -511,7 +499,13 @@ impl<B: BindingEvents> Sources<B> {
         new: SourceId,
         history: Option<&[BindingEvent]>,
     ) -> Result<(), WriterAlarm> {
-        let BindingRecord::Bound { old, cause, parent_hint, .. } = &event.record else {
+        let BindingRecord::Bound {
+            old,
+            cause,
+            parent_hint,
+            ..
+        } = &event.record
+        else {
             return Err(halt("a non-bind event cannot attach a source"));
         };
         let (old, cause, parent_hint) = (old.as_ref(), *cause, parent_hint.as_ref());

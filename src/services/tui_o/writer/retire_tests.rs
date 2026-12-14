@@ -150,8 +150,13 @@ struct Legacy {
 
 #[tokio::test(start_paused = true)]
 async fn an_old_checkpoint_upgrades_once_without_losing_unread_or_late_tails() {
-    let Legacy { harness, a_path, a, b, bindings } =
-        legacy_rotation(|old, new| rotate(2, old, new, BindingCause::Clear));
+    let Legacy {
+        harness,
+        a_path,
+        a,
+        b,
+        bindings,
+    } = legacy_rotation(|old, new| rotate(2, old, new, BindingCause::Clear));
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
     polls(3).await;
     let upgraded = successor(&harness, &a);

@@ -98,7 +98,9 @@ fn the_initial_checkpoint_waits_for_resume_and_is_seeded_only_by_follow() {
             assert_eq!(writer.store().binding_checkpoint().unwrap(), None);
             assert_eq!(writer.store().rotation().unwrap(), before);
             if missing {
-                assert!(matches!(resumed, Err(WriterAlarm::HaltedMissingSource { source, .. }) if source == *old));
+                assert!(
+                    matches!(resumed, Err(WriterAlarm::HaltedMissingSource { source, .. }) if source == *old)
+                );
             } else {
                 resumed.unwrap();
                 assert!(sources.replayed.order_links_checked > 0);
@@ -106,7 +108,10 @@ fn the_initial_checkpoint_waits_for_resume_and_is_seeded_only_by_follow() {
                 assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(2));
                 let committed = writer.store().rotation().unwrap();
                 let hop = &committed.successors[&source_key(old)];
-                assert_eq!((&hop.source, hop.seq, hop.replaced_by), (new, Some(2), Some(2)));
+                assert_eq!(
+                    (&hop.source, hop.seq, hop.replaced_by),
+                    (new, Some(2), Some(2))
+                );
                 break;
             }
         }

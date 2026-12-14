@@ -168,7 +168,7 @@ impl Cursor {
 
 pub(super) fn write_cursor(dir: &Path, key: &str, cursor: &Cursor) -> Result<(), StoreError> {
     let path = dir.join(CURSOR_DIR).join(format!("{key}.json"));
-    Ok(durable::replace(&path, &serde_json::to_vec(cursor)?)?)
+    durable::replace_json(&path, cursor)
 }
 
 fn listed(dir: &Path, suffix: &str) -> io::Result<Vec<(String, PathBuf)>> {

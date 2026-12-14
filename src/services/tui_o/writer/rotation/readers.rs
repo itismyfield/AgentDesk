@@ -94,8 +94,9 @@ impl<B: BindingEvents> Sources<B> {
             match checkpoint {
                 Some(checkpoint) if !atomic => self.seed_hops(writer, &logged.1, checkpoint)?,
                 None => {
-                    if let Some(seq) = self.names.start(writer.store(), logged, None)? {
-                        replay_rotation = Some(self.seed_rotation(writer.store(), &logged.1, seq, |_, _| {})?);
+                    if let Some(seq) = self.names.start(writer.store(), logged)? {
+                        replay_rotation =
+                            Some(self.seed_rotation(writer.store(), &logged.1, seq, |_, _| {})?);
                     }
                 }
                 Some(_) => {}
@@ -108,7 +109,10 @@ impl<B: BindingEvents> Sources<B> {
             .cloned()
             .collect();
         replay.costs.sources = cursors.len();
-        let _order_work = replay_order::sort(replay_rotation.as_ref().unwrap_or(&self.rotation), &mut cursors);
+        let _order_work = replay_order::sort(
+            replay_rotation.as_ref().unwrap_or(&self.rotation),
+            &mut cursors,
+        );
         let now = Instant::now();
         let consumed: HashMap<String, (u64, String)> = (cursors.iter())
             .map(|cursor| {
@@ -204,7 +208,10 @@ impl<B: BindingEvents> Sources<B> {
                     RetiredWatch::Expired
                 });
             }
-            reader.drain_to = self.rotation.successors.get(&key)
+            reader.drain_to = self
+                .rotation
+                .successors
+                .get(&key)
                 .and_then(|next| next.drain_to)
                 .filter(|end| cursor.captured_through < *end);
             // A retired reader is never captured again, so its prefix-only end is judged here.
@@ -259,72 +266,69 @@ impl<B: BindingEvents> Sources<B> {
                 )?;
             }
         }
-        if self.reader_config.is_some() {
-            for index in 0..self.readers.len() {
-                if missing_reader(&self.readers[index]) {
-                    if let Err(alarm) = self.cleanup_missing(writer, index, wall_now) {
-                        if writer.store().io_failure().is_some()
-                            || !self.park_missing(writer, index, deriver.has_unsealed())
-                        {
-                            return Err(alarm);
-                        }
-                    }
-                    continue;
-                }
-                let reader = &mut self.readers[index];
-                let cursor = writer
-                    .store()
-                    .cursor(&reader.source)
-                    .cloned()
-                    .ok_or_else(|| halt("restore cursor missing"))?;
-                if !cursor.retired
-                    && self
-                        .rotation
-                        .successors
-                        .contains_key(&source_key(&reader.source))
-                    && reader.drain_to.is_none()
-                    && let Some(capture) = reader.capture.as_ref().filter(|capture| {
-                        add_elapsed(&mut replay.costs.source_open_verify, || {
-                            capture.file_len().ok() == Some(cursor.captured_through)
-                        })
-                    })
-                {
-                    let (fingerprint, current) =
-                        add_elapsed(&mut replay.costs.source_open_verify, || {
-                            capture
-                                .verify_eof(cursor.captured_through, &cursor.prefix_hash)
-                                .map(|fingerprint| {
-                                    (fingerprint, Fingerprint::path(&reader.source).ok())
-                                })
-                        })
-                        .map_err(|e| halt(format!("restore validation: {e}")))?;
-                    if current.as_ref() != Some(&fingerprint) {
-                        return Err(halt("source changed during restore"));
-                    }
-                    let witness = witness(&cursor, fingerprint, wall_now);
-                    writer
-                        .store()
-                        .write_cleanup_witness(&witness)
-                        .map_err(halted("restore witness"))?;
-                    reader.persisted_at = Some(wall_now);
-                    reader.observation = Some(witness);
-                    if self.reader_config.is_some_and(|c| c.dormant) {
-                        reader.capture = None;
-                        reader.dormant = Some(now + DORMANT_POLL);
-                    }
-                }
-            }
-        }
-        if self.reader_config.is_none() {
-            for index in 0..self.readers.len() {
-                if missing_reader(&self.readers[index])
-                    && !self.park_missing(writer, index, deriver.has_unsealed())
-                {
-                    return Err(WriterAlarm::HaltedMissingSource {
+        let observed = self.reader_config.is_some();
+        for index in 0..self.readers.len() {
+            if missing_reader(&self.readers[index]) {
+                let failure = if observed {
+                    self.cleanup_missing(writer, index, wall_now).err()
+                } else {
+                    Some(WriterAlarm::HaltedMissingSource {
                         source: self.readers[index].source.clone(),
                         detail: "source reopen: missing source still has a capture obligation"
                             .into(),
-                    });
+                    })
+                };
+                if let Some(alarm) = failure
+                    && (writer.store().io_failure().is_some()
+                        || !self.park_missing(writer, index, deriver.has_unsealed()))
+                {
+                    return Err(alarm);
+                }
+                continue;
+            }
+            if !observed {
+                continue;
+            }
+            let reader = &mut self.readers[index];
+            let cursor = writer
+                .store()
+                .cursor(&reader.source)
+                .cloned()
+                .ok_or_else(|| halt("restore cursor missing"))?;
+            if !cursor.retired
+                && self
+                    .rotation
+                    .successors
+                    .contains_key(&source_key(&reader.source))
+                && reader.drain_to.is_none()
+                && let Some(capture) = reader.capture.as_ref().filter(|capture| {
+                    add_elapsed(&mut replay.costs.source_open_verify, || {
+                        capture.file_len().ok() == Some(cursor.captured_through)
+                    })
+                })
+            {
+                let (fingerprint, current) =
+                    add_elapsed(&mut replay.costs.source_open_verify, || {
+                        capture
+                            .verify_eof(cursor.captured_through, &cursor.prefix_hash)
+                            .map(|fingerprint| {
+                                (fingerprint, Fingerprint::path(&reader.source).ok())
+                            })
+                    })
+                    .map_err(|e| halt(format!("restore validation: {e}")))?;
+                if current.as_ref() != Some(&fingerprint) {
+                    return Err(halt("source changed during restore"));
+                }
+                let witness = witness(&cursor, fingerprint, wall_now);
+                writer
+                    .store()
+                    .write_cleanup_witness(&witness)
+                    .map_err(halted("restore witness"))?;
+                reader.persisted_at = Some(wall_now);
+                reader.observation = Some(witness);
+                if self.reader_config.is_some_and(|c| c.dormant) {
+                    reader.capture = None;
+                    reader.dormant = Some(now + DORMANT_POLL);
                 }
             }
         }
@@ -364,8 +368,12 @@ impl<B: BindingEvents> Sources<B> {
             None
         };
         let now = Instant::now();
-        let captured: HashSet<_> = self.readers.iter().filter(|r| r.captured_any)
-            .map(|r| source_key(&r.source)).collect();
+        let captured: HashSet<_> = self
+            .readers
+            .iter()
+            .filter(|r| r.captured_any)
+            .map(|r| source_key(&r.source))
+            .collect();
         for index in 0..self.readers.len() {
             let reader = &self.readers[index];
             if reader.parked {
@@ -398,12 +406,19 @@ impl<B: BindingEvents> Sources<B> {
                     Err((kind, detail)) => return Err(halt(format!("source {kind:?}: {detail}"))),
                 }
             } else {
-                let Some(fp) = reader.capture.as_ref().and_then(|capture| capture.fingerprint().ok()) else {
+                let Some(fp) = reader
+                    .capture
+                    .as_ref()
+                    .and_then(|capture| capture.fingerprint().ok())
+                else {
                     continue;
                 };
                 fp
             };
-            let cursor = writer.store().cursor(&reader.source).cloned()
+            let cursor = writer
+                .store()
+                .cursor(&reader.source)
+                .cloned()
                 .ok_or_else(|| halt("reader cursor missing"))?;
             if observed && fp.modified > wall_now {
                 return Err(halt("source mtime is in the future"));
@@ -412,20 +427,27 @@ impl<B: BindingEvents> Sources<B> {
                 return Err(halt("source shrank below durable cursor"));
             }
             let grew = fp.len > cursor.captured_through;
-            let late_growth = grew || (!observed && reader.quiet.is_some_and(|(len, _)| fp.len != len));
+            let late_growth =
+                grew || (!observed && reader.quiet.is_some_and(|(len, _)| fp.len != len));
             let successor_captured = captured.contains(&source_key(&next.source));
             let proven = next.proof.is_some();
-            let aged = !proven && self.aged_replacement_due(reader, now, wall_now)
+            let aged = !proven
+                && self.aged_replacement_due(reader, now, wall_now)
                 && reader.idle.as_ref().is_some_and(|(held, _)| *held == fp);
             if grew {
                 self.wake(writer, index)?;
             }
             let reader = &mut self.readers[index];
-            if late_growth && !reader.growth_alarmed
-                && reader.rotated_at.is_some_and(|at| now - at > OLD_GROWTH_ALARM)
+            if late_growth
+                && !reader.growth_alarmed
+                && reader
+                    .rotated_at
+                    .is_some_and(|at| now - at > OLD_GROWTH_ALARM)
             {
                 reader.growth_alarmed = true;
-                writer.alarm(WriterAlarm::SourceStillGrowing { source: reader.source.clone() });
+                writer.alarm(WriterAlarm::SourceStillGrowing {
+                    source: reader.source.clone(),
+                });
             }
             if grew || !drained(reader, &cursor) {
                 reader.idle = None;
@@ -437,15 +459,21 @@ impl<B: BindingEvents> Sources<B> {
             }
             let same = reader.idle.as_ref().filter(|(old, _)| *old == fp);
             let idle_since = same.map_or(now, |(_, since)| *since);
-            let quiet_since = reader.quiet.filter(|(len, _)| *len == fp.len && successor_captured
-                && (!observed || same.is_some())).map_or(now, |(_, since)| since);
+            let quiet_since = reader
+                .quiet
+                .filter(|(len, _)| {
+                    *len == fp.len && successor_captured && (!observed || same.is_some())
+                })
+                .map_or(now, |(_, since)| since);
             reader.idle = Some((fp.clone(), idle_since));
             reader.quiet = Some((fp.len, quiet_since));
-            let retire = (proven || aged) && successor_captured && now - quiet_since >= RETIRE_QUIET;
+            let retire =
+                (proven || aged) && successor_captured && now - quiet_since >= RETIRE_QUIET;
             let (offset, mut watch) = (cursor.captured_through, None);
             if observed {
                 let unchanged = reader.observation.as_mut().is_some_and(|observation| {
-                    let matches = observation.bound_to(&cursor) && observation.fingerprint == fp
+                    let matches = observation.bound_to(&cursor)
+                        && observation.fingerprint == fp
                         && wall_now >= observation.observed_at;
                     if matches {
                         observation.observed_at = wall_now;
@@ -455,10 +483,13 @@ impl<B: BindingEvents> Sources<B> {
                 if !unchanged {
                     reader.observation = None;
                 }
-                let sleep = self.reader_config.is_some_and(|c| c.dormant) && reader.dormant.is_none()
+                let sleep = self.reader_config.is_some_and(|c| c.dormant)
+                    && reader.dormant.is_none()
                     && now - idle_since >= DORMANT_QUIET;
                 let refresh = reader.persisted_at.is_none_or(|at| {
-                    wall_now.duration_since(at).is_ok_and(|gap| gap >= WITNESS_REFRESH)
+                    wall_now
+                        .duration_since(at)
+                        .is_ok_and(|gap| gap >= WITNESS_REFRESH)
                 });
                 if verified == Some(index) {
                     if retire {
@@ -471,28 +502,34 @@ impl<B: BindingEvents> Sources<B> {
                     self.start_validation(cursor, fp, wall_now);
                 }
             } else if retire {
-                let path = Fingerprint::path(&reader.source).ok();
                 if aged {
-                    let checked = reader.capture.as_ref().map(|capture| {
-                        capture.verify_eof(cursor.captured_through, &cursor.prefix_hash)
-                    }).transpose().map_err(|e| halt(format!("aged EOF validation: {e}")))?;
-                    if checked.as_ref() != Some(&fp)
-                        || Fingerprint::path(&reader.source).ok().as_ref() != checked.as_ref()
+                    let checked = reader
+                        .capture
+                        .as_ref()
+                        .ok_or_else(|| halt("aged reader is not open"))?
+                        .verify_eof(offset, &cursor.prefix_hash)
+                        .map_err(|e| halt(format!("aged EOF validation: {e}")))?;
+                    if checked != fp
+                        || Fingerprint::path(&reader.source).ok().as_ref() != Some(&checked)
                     {
                         reader.idle = None;
                         continue;
                     }
                 }
                 let until = now + RETIRED_WATCH;
-                watch = Some(if path.as_ref().is_some_and(|same| same.dev == fp.dev && same.ino == fp.ino) {
-                    RetiredWatch::PathUntil(until)
-                } else {
-                    RetiredWatch::Descriptor(until)
+                watch = Some(match Fingerprint::path(&reader.source) {
+                    Ok(path) if (path.dev, path.ino) == (fp.dev, fp.ino) => {
+                        RetiredWatch::PathUntil(until)
+                    }
+                    _ => RetiredWatch::Descriptor(until),
                 });
             }
             let reader = &mut self.readers[index];
             if let Some(watch) = watch {
-                writer.store().set_retired(&reader.source, true).map_err(halted("retire"))?;
+                writer
+                    .store()
+                    .set_retired(&reader.source, true)
+                    .map_err(halted("retire"))?;
                 if !proven {
                     tracing::info!(channel = self.channel, source = %reader.source.path.display(),
                         offset, "[tui_o] cleanup retired drained source after long silence");

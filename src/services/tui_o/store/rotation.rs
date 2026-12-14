@@ -80,13 +80,7 @@ impl ChannelStore {
             nonce,
             keys,
         };
-        let bytes = serde_json::to_vec(&record)?;
-        self.mutate(|store| {
-            Ok(durable::replace(
-                &store.dir.join(FRESH_SELECTION_FILE),
-                &bytes,
-            )?)
-        })
+        self.mutate(|store| durable::replace_json(&store.dir.join(FRESH_SELECTION_FILE), &record))
     }
 }
 
@@ -222,12 +216,7 @@ pub(super) struct BindingPublication {
 
 impl BindingPublication {
     pub(super) fn install(self, dir: &Path) -> Result<(), StoreError> {
-        if dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.parse::<u64>().ok())
-            != Some(self.checkpoint.channel)
-            || !self.checkpoint.atomic
+        if !dir.ends_with(self.checkpoint.channel.to_string()) || !self.checkpoint.atomic
         {
             return Err(damage("binding publication names another channel"));
         }
@@ -249,10 +238,7 @@ impl Checkpoint {
     }
 
     fn write(self, dir: &Path) -> Result<(), StoreError> {
-        Ok(durable::replace(
-            &dir.join(CHECKPOINT_FILE),
-            &serde_json::to_vec(&self)?,
-        )?)
+        durable::replace_json(&dir.join(CHECKPOINT_FILE), &self)
     }
 }
 
@@ -263,10 +249,7 @@ pub(crate) struct RefinedLink {
 }
 
 fn replace_rotation(dir: &Path, next: &Rotation) -> Result<(), StoreError> {
-    Ok(durable::replace(
-        &dir.join(BOUNDARY_FILE),
-        &serde_json::to_vec(next)?,
-    )?)
+    durable::replace_json(&dir.join(BOUNDARY_FILE), next)
 }
 
 fn immutable_boundaries(
@@ -337,7 +320,9 @@ impl ChannelStore {
             if let Some(previous) = previous {
                 if seq < previous.seq
                     || seq == previous.seq
-                        && (cursor.is_some() || refined.is_some() || previous.atomic && current != *next)
+                        && (cursor.is_some()
+                            || refined.is_some()
+                            || previous.atomic && current != *next)
                 {
                     return Err(StoreError::Rejected(
                         "binding checkpoint is no longer current".into(),
@@ -626,9 +611,7 @@ impl OStore {
 
     /// Kept beside the init, so neither a later execution nor a restart loses it.
     pub fn keep_takeover_end(&self, channel: u64, end: &TakeoverEnd) -> Result<(), StoreError> {
-        let bytes = serde_json::to_vec(end)?;
-        let path = self.channel_dir(channel).join(TAKEOVER_END_FILE);
-        Ok(durable::replace(&path, &bytes)?)
+        durable::replace_json(&self.channel_dir(channel).join(TAKEOVER_END_FILE), end)
     }
 
     /// The channel's cursors read without opening it, an init source without a file at its delivery

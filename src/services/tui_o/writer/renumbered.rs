@@ -118,14 +118,19 @@ impl Reopen {
     pub(super) fn unread_at(error: std::io::Error, source: &SourceId, stage: &str) -> WriterAlarm {
         let detail = format!("{stage}: {error}");
         if error.kind() == std::io::ErrorKind::NotFound
-            && matches!(Fingerprint::path(source), Err((SourceAnomalyKind::Missing, _)))
+            && matches!(
+                Fingerprint::path(source),
+                Err((SourceAnomalyKind::Missing, _))
+            )
         {
-            WriterAlarm::HaltedMissingSource { source: source.clone(), detail }
+            WriterAlarm::HaltedMissingSource {
+                source: source.clone(),
+                detail,
+            }
         } else {
             halted(detail)
         }
     }
-
 }
 
 pub(super) fn reopen(cursor: &Cursor) -> Result<SourceCapture, Reopen> {
@@ -314,17 +319,13 @@ impl Names {
         Ok(())
     }
 
-    /// Where a resume or seed starts: the checkpoint, else the last bind of an attached source,
-    /// whose name an empty session leaves compatible must still read as stored to be taken.
     pub(super) fn start(
         &self,
         store: &ChannelStore,
         (raw, named): &Logged,
-        checkpoint: Option<u64>,
     ) -> Result<Option<u64>, WriterAlarm> {
-        let floor = store.init().binding_floor(checkpoint);
-        if floor.is_some() {
-            return Ok(floor);
+        if let Some(floor) = store.init().binding_floor(None) {
+            return Ok(Some(floor));
         }
         // An init with no source binds every source later, so the whole log is still ahead.
         if store.init().sources.is_empty() {

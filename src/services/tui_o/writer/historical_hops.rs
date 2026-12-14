@@ -35,22 +35,11 @@ pub(super) fn fold(
     let applied = &events[..events.partition_point(|event| event.seq <= checkpoint)];
     let mut hops = BTreeMap::new();
     for event in applied {
-        let BindingRecord::Bound { old, new, .. } = &event.record else {
+        let BindingRecord::Bound { old, .. } = &event.record else {
             continue;
         };
-        let new = match new {
-            BindingTarget::Source(source) => source,
-            BindingTarget::Pending { .. } => {
-                let resolved = applied.iter().find_map(|later| match &later.record {
-                    BindingRecord::Resolved {
-                        resolves_seq,
-                        source,
-                    } if *resolves_seq == event.seq => Some(source),
-                    _ => None,
-                });
-                let Some(source) = resolved else { continue };
-                source
-            }
+        let Ok(Some((new, _))) = resolved(event, applied) else {
+            continue;
         };
         hops.remove(&source_key(new));
         if let Some(old) = old.as_ref().filter(|old| *old != new) {
@@ -71,4 +60,35 @@ pub(super) fn fold(
         }
     }
     hops
+}
+
+pub(super) fn resolved<'a>(
+    event: &'a BindingEvent,
+    events: &'a [BindingEvent],
+) -> Result<Option<(&'a SourceId, u64)>, &'static str> {
+    let BindingRecord::Bound { new, .. } = &event.record else {
+        return Ok(None);
+    };
+    if let BindingTarget::Source(source) = new {
+        return Ok(Some((source, event.seq)));
+    }
+    let mut settled = events.iter().filter(|later| match &later.record {
+        BindingRecord::Resolved { resolves_seq, .. } => *resolves_seq == event.seq,
+        BindingRecord::Rejected { closes, .. } => *closes == Some(event.seq),
+        _ => false,
+    });
+    let later = settled.next().ok_or("binding resolution missing")?;
+    if settled.next().is_some() || later.seq <= event.seq {
+        return Err("binding resolution ambiguous");
+    }
+    match &later.record {
+        BindingRecord::Resolved { source, .. }
+            if later.tmux_session == event.tmux_session
+                && later.execution_nonce == event.execution_nonce =>
+        {
+            Ok(Some((source, later.seq)))
+        }
+        BindingRecord::Rejected { .. } => Ok(None),
+        _ => Err("binding resolution ambiguous"),
+    }
 }

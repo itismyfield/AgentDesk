@@ -53,11 +53,7 @@ pub(super) fn publish_binding(dir: &Path, binding: BindingPublication) -> Result
 }
 
 pub(super) fn lock_for_publish(dir: &Path) -> Result<durable::LockedFile, StoreError> {
-    let lock = durable::LockedFile::lock(File::open(dir)?)?;
-    if dir.join(INTENT).try_exists()? {
-        return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
-    }
-    Ok(lock)
+    ready_lock(dir, false)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound).into())
 }
 
 fn publish(dir: &Path, publication: &Publication) -> Result<(), StoreError> {
@@ -101,13 +97,19 @@ fn staged(dir: &Path, index: usize) -> PathBuf {
     dir.join(STAGE).join(format!("{index}.tmp"))
 }
 
+fn lock_dir(dir: &Path, shared: bool) -> io::Result<Option<durable::LockedFile>> {
+    match File::open(dir) {
+        Ok(file) if shared => durable::LockedFile::try_shared(file).map(Some),
+        Ok(file) => durable::LockedFile::lock(file).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn recover(dir: &Path) -> Result<Option<durable::LockedFile>, StoreError> {
-    let file = match File::open(dir) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+    let Some(lock) = lock_dir(dir, false)? else {
+        return Ok(None);
     };
-    let lock = durable::LockedFile::lock(file)?;
     finish(dir)?;
     let stage = dir.join(STAGE);
     if stage.try_exists()? {
@@ -116,17 +118,16 @@ pub(super) fn recover(dir: &Path) -> Result<Option<durable::LockedFile>, StoreEr
     Ok(Some(lock))
 }
 
-pub(super) fn snapshot(dir: &Path) -> Result<Option<durable::LockedFile>, StoreError> {
-    let file = match File::open(dir) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let lock = durable::LockedFile::try_shared(file)?;
-    if dir.join(INTENT).try_exists()? {
+fn ready_lock(dir: &Path, shared: bool) -> Result<Option<durable::LockedFile>, StoreError> {
+    let lock = lock_dir(dir, shared)?;
+    if lock.is_some() && dir.join(INTENT).try_exists()? {
         return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
     }
-    Ok(Some(lock))
+    Ok(lock)
+}
+
+pub(super) fn snapshot(dir: &Path) -> Result<Option<durable::LockedFile>, StoreError> {
+    ready_lock(dir, true)
 }
 
 fn finish(dir: &Path) -> Result<(), StoreError> {

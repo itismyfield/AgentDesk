@@ -194,7 +194,11 @@ async fn claude_replaced_aged_sources_retire_without_retention_alarm() {
 fn replacement_health_reuses_the_committed_checkpoint_without_history_reads() {
     struct CurrentOnly(Arc<FakeBindings>);
     impl BindingEvents for CurrentOnly {
-        fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
+        fn binding_events_since(
+            &self,
+            channel: u64,
+            after: u64,
+        ) -> Result<Vec<BindingEvent>, String> {
             self.0.binding_events_since(channel, after)
         }
         fn binding_history(&self, _: u64) -> Result<Vec<BindingEvent>, String> {
@@ -206,7 +210,9 @@ fn replacement_health_reuses_the_committed_checkpoint_without_history_reads() {
     }
 
     let (harness, ids, bindings) = fixture(MAX_READERS + 2);
-    executions(&harness, &bindings, &ids, |seq| ("tmux", format!("execution-{seq}")));
+    executions(&harness, &bindings, &ids, |seq| {
+        ("tmux", format!("execution-{seq}"))
+    });
     let (mut sources, (mut writer, _, counts), _) =
         restarted(&harness, Arc::new(CurrentOnly(bindings.clone())));
     assert_eq!(counts.lock().unwrap().last(), Some(&1));
