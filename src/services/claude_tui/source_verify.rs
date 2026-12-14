@@ -2,7 +2,7 @@
 //! Payload path, session id, opened-file identity and first record decide; mtime never does.
 //! A session the pane left comes back only on a hook published after every transition the log knows.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
@@ -477,64 +477,9 @@ pub fn is_top_level_transcript(root: &Path, path: &Path, session_id: &str) -> bo
             if *name == OsStr::new(&file_name))
 }
 
-/// Byte offset where a fork's own rows start, and how many leading rows it inherited.
-#[allow(dead_code)] // Dormant until the fork boundary path calls it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ForkBoundary {
-    pub offset: u64,
-    pub inherited_rows: usize,
-}
-
-/// Why a fork boundary cannot be named; the caller stops that source instead of guessing.
-#[allow(dead_code)] // Dormant until the fork boundary path calls it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ForkBoundaryError {
-    ParentUuidsUnknown,
-    UnreadableRow,
-    NoInheritedRows,
-    MixedRows,
-    EofBeforeNewRow,
-}
-
-/// Finds the byte after the leading rows whose `uuid` the parent already had.
-/// Rows are matched by native uuid only; bodies are never compared.
-#[allow(dead_code)] // Dormant until the fork boundary path calls it.
-pub(crate) fn fork_start_boundary(
-    parent_uuids: &HashSet<String>,
-    fork_head: &[u8],
-) -> Result<ForkBoundary, ForkBoundaryError> {
-    if parent_uuids.is_empty() {
-        return Err(ForkBoundaryError::ParentUuidsUnknown);
-    }
-    let (mut read, mut offset, mut inherited, mut seen_new) = (0u64, 0u64, 0usize, false);
-    for line in fork_head.split_inclusive(|byte| *byte == b'\n') {
-        if line.last() != Some(&b'\n') {
-            break;
-        }
-        read += line.len() as u64;
-        let record: Value =
-            serde_json::from_slice(line).map_err(|_| ForkBoundaryError::UnreadableRow)?;
-        let Some(uuid) = record.get("uuid").and_then(Value::as_str) else {
-            continue;
-        };
-        match (parent_uuids.contains(uuid), seen_new) {
-            (true, true) => return Err(ForkBoundaryError::MixedRows),
-            (true, false) => (inherited, offset) = (inherited + 1, read),
-            (false, _) if inherited == 0 => return Err(ForkBoundaryError::NoInheritedRows),
-            (false, _) => seen_new = true,
-        }
-    }
-    if !seen_new {
-        return Err(ForkBoundaryError::EofBeforeNewRow);
-    }
-    Ok(ForkBoundary {
-        offset,
-        inherited_rows: inherited,
-    })
-}
-
 #[cfg(all(test, unix))]
 mod tests {
+    use std::collections::HashSet;
     use std::time::{Duration, SystemTime};
 
     use serde_json::json;
@@ -897,61 +842,5 @@ mod tests {
             matches!(feed(root, &mut history, &submit), SourceVerdict::Rotate(source) if source.session_id == B)
         );
         assert_eq!(history.len(), 2);
-    }
-
-    #[test]
-    fn fork_boundary_follows_inherited_row_uuids_not_bodies() {
-        let parent_rows: Vec<Value> = (0..8)
-            .map(|index| {
-                json!({"type": "assistant", "uuid": format!("inherited-{index}"), "sessionId": A,
-                    "message": {"id": "msg_parent", "content": format!("block {index}")}, "apiBlockIndex": index})
-            })
-            .collect();
-        let parent: HashSet<String> = parent_rows
-            .iter()
-            .map(|row| row["uuid"].as_str().unwrap().to_string())
-            .collect();
-        let line = |row: &Value, uuid: Option<&str>| {
-            let mut row = row.clone();
-            row["sessionId"] = json!(B);
-            if let Some(uuid) = uuid {
-                row["uuid"] = json!(uuid);
-            }
-            format!("{row}\n")
-        };
-        let mut head = line(&json!({"type": "mode"}), None);
-        for row in &parent_rows {
-            head += &line(row, None);
-        }
-        // The new row repeats the last inherited body under a fresh uuid; only the uuid decides.
-        let fresh = line(&parent_rows[7], Some("new-0"));
-        let fork = format!(
-            "{head}{fresh}{}",
-            line(&json!({"type": "last-prompt"}), None)
-        );
-        let boundary = ForkBoundary {
-            offset: head.len() as u64,
-            inherited_rows: 8,
-        };
-        assert_eq!(fork_start_boundary(&parent, fork.as_bytes()), Ok(boundary));
-
-        let fail = |bytes: &str| fork_start_boundary(&parent, bytes.as_bytes()).unwrap_err();
-        assert_eq!(
-            fork_start_boundary(&HashSet::new(), fork.as_bytes()),
-            Err(ForkBoundaryError::ParentUuidsUnknown)
-        );
-        assert_eq!(fail(&head), ForkBoundaryError::EofBeforeNewRow);
-        assert_eq!(
-            fail(&format!("{head}{}", fresh.trim_end())),
-            ForkBoundaryError::EofBeforeNewRow
-        );
-        assert_eq!(
-            fail(&format!("{fork}{}", line(&parent_rows[0], None))),
-            ForkBoundaryError::MixedRows
-        );
-        assert_eq!(
-            fail(&format!("{fresh}{head}")),
-            ForkBoundaryError::NoInheritedRows
-        );
     }
 }

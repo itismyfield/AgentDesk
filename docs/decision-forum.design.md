@@ -70,7 +70,7 @@
 ### 6. 게시·버튼·물리 lifecycle
 
 - 최초 Forum starter는 provider Http 어댑터로 만든다. CLI subprocess를 부르지 않는다. intent/handle을 PG에 먼저 저장하고 비활성 버튼 글을 만든 뒤 같은 starter의 버튼을 활성화한다. timeout 뒤에는 request ID marker·author·app으로 같은 글만 회수하고 새 글을 POST하지 않는다.
-- 버튼 handle은 ActionHandle 코덱에 `decision:v1` namespace를 더한다. 기존 `msteer:v1` 직렬화는 바이트 호환이다. 실제 일회성은 choice PK/row CAS다.
+- 버튼 handle은 `decision:v1` namespace를 사용한다. 실제 일회성은 choice PK/row CAS다.
 - component는 빠른 deferred ACK 뒤 owner·글·handle을 검증하고 선택부터 commit한다. live target 검사를 INSERT 앞에 두지 않는다. 재클릭은 최초 선택만 알린다.
 - 물리 목표: Open=열림, Selecting=버튼 비활성, Closed=archived+locked. reply 정비 중에는 잠시 editable일 수 있으나 작업 뒤 최신 lifecycle 목표로 복원한다. 출력 순서는 바인딩 확인 → announce unlock/unarchive → provider PATCH/POST → 최신 PG lifecycle 재조회 → archive+lock 복원이다.
 - 출력 POST는 followup key/nonce를 먼저 기록한다. 응답 유실은 같은 message를 marker/nonce로 확인할 뿐 주기 재POST하지 않는다. logical/physical 상태를 분리하고 즉시 화면 일치를 주장하지 않는다.
@@ -221,7 +221,6 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E26 | 기존 src/services/discord/router/intake_gate.rs:128 | Click 진입: InteractionCreate → message component. 일반 채팅 intake와 분리 |
 | E27 | 기존 src/services/discord/router/intake_gate/component_events.rs:12 | 신규 decision namespace를 기존 component 라우팅에 추가할 지점 |
 | E28 | 기존 src/services/discord/router/herdr_consent.rs:128 | ACK/글 바인딩 검사 형태 재사용. 원래 target live 검사는 선택 INSERT 조건에서 제외 |
-| E29 | 기존 src/services/manual_steer/action_handle.rs:24 | one-time 128-bit handle 생성/코덱. PG 소비 여부는 별도로 필요 |
 | E30 | 기존 src/services/discord/router/herdr_consent/transport.rs:49, src/services/discord/http.rs:306 | Render·버튼 비활성화. send helper는 일반 메시지용, 최초 forum post는 별도 어댑터 필요 |
 | E31 | 기존 src/services/discord/runtime_bootstrap/gateway_runtime.rs:113, src/services/discord/runtime_bootstrap/orphan_recovery.rs:32 | gateway 이벤트 수신. utility bot은 agent runtime launch 제외 가능 |
 | E32 | 기존 src/services/discord/health/runtime_resolve.rs:233 | 요청 채널을 소유하는 provider bot 선택. 포럼 ID로 runtime을 고르면 안 됨 |
