@@ -95,12 +95,6 @@ pub struct RenderSeedState {
 pub struct ActiveReadState {
     pub last_output_at: tokio::time::Instant,
     pub(in crate::services::discord::tmux::tmux_watcher) tmux_death_observed: bool,
-    pub(in crate::services::discord::tmux::tmux_watcher) ready_for_input_failure_notice:
-        Option<String>,
-    pub(in crate::services::discord::tmux::tmux_watcher) ready_for_input_stall_dispatch_id:
-        Option<String>,
-    pub(in crate::services::discord::tmux::tmux_watcher) ready_for_input_stall_inflight_snapshot:
-        Option<InflightTurnState>,
     pub(in crate::services::discord::tmux::tmux_watcher) fresh_ready_for_input_idle: bool,
 }
 

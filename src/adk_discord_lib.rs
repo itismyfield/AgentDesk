@@ -73,10 +73,6 @@
     clippy::useless_format
 )]
 
-pub(crate) use adk_engine::dispatch;
-pub(crate) use adk_engine::engine;
-#[cfg(any(test, feature = "test-support"))]
-pub use adk_engine::supervisor;
 pub(crate) use adk_engine::ui;
 pub(crate) use adk_runtime::config;
 pub(crate) use adk_runtime::config_live_reload;
@@ -99,20 +95,16 @@ pub mod services {
     pub(crate) use adk_engine::services::agent_channels;
     pub(crate) use adk_engine::services::agents;
     pub(crate) use adk_engine::services::api_friction;
-    pub(crate) use adk_engine::services::auto_queue;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::discord_config_audit;
     pub(crate) use adk_engine::services::discord_dm_reply_store;
     pub(crate) use adk_engine::services::dispatched_sessions;
-    pub(crate) use adk_engine::services::dispatches;
-    pub(crate) use adk_engine::services::dispatches_followup;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::hang_forensics;
     pub(crate) use adk_engine::services::imsg_reply;
     pub(crate) use adk_engine::services::maintenance;
     pub(crate) use adk_engine::services::message_outbox_circuit_authority;
     pub(crate) use adk_engine::services::queue;
-    pub(crate) use adk_engine::services::review_decision;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
     pub(crate) use adk_engine::services::stale_turn_reconciler;
@@ -224,7 +216,6 @@ pub mod services {
         pub mod delivery_lease_cell;
         pub mod destructive_cancel_gate;
         pub mod discord_io;
-        pub mod dispatch_policy;
         #[cfg(unix)]
         #[path = "execution_identity.rs"]
         pub mod execution_identity;
@@ -319,7 +310,6 @@ pub mod services {
         pub mod skills_scan;
         pub mod status_panel_orphan_store;
         pub mod status_panel_singleton_store;
-        pub mod streaming_finalizer;
         pub mod task_notification_delivery;
         pub mod task_supervisor;
         pub mod terminal_delivery_custody;
@@ -328,14 +318,13 @@ pub mod services {
         #[cfg(unix)]
         pub mod tmux;
         #[cfg(unix)]
-        pub mod tmux_lifecycle;
-        #[cfg(unix)]
         pub mod tmux_overload_retry;
         #[cfg(unix)]
         pub mod tmux_restart_handoff;
         pub mod tmux_watcher_registry;
         pub mod tui_direct_abort_marker;
         pub mod tui_direct_pending_start;
+        pub mod turn_admission;
         pub mod turn_bridge;
         pub mod turn_completion_events;
         pub mod turn_context;
@@ -354,8 +343,6 @@ pub mod services {
         use crate::services::discord::health::state::EngineRuntime;
         #[cfg(any(test, feature = "test-support"))]
         pub(super) use crate::services::discord::health::state::session::CoreState;
-        #[cfg(any(test, feature = "test-support"))]
-        pub use crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg;
         use crate::services::provider::{CancelToken, ProviderKind, ReadOutputResult};
         use crate::services::turn_orchestrator::ChannelMailboxHandle;
         #[cfg(any(test, feature = "test-support"))]
@@ -373,10 +360,7 @@ pub mod services {
         pub(super) use crate::services::turn_orchestrator::{Intervention, InterventionMode};
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::ui::ai_screen::{HistoryItem, HistoryType};
-        use adk_session::{
-            build_adk_session_key, derive_adk_session_info, lookup_pending_dispatch_for_thread,
-            parse_dispatch_id,
-        };
+        use adk_session::{build_adk_session_key, derive_adk_session_info, parse_dispatch_id};
         pub(super) use bot_runtime::Data;
         pub(super) use bot_runtime::Error;
         pub(super) use bot_runtime::IdleQueueKickoffChannelOutcome;
@@ -384,7 +368,6 @@ pub mod services {
         pub use bot_runtime::advance_last_message_checkpoint;
         #[cfg(any(test, feature = "test-support"))]
         pub use bot_runtime::check_deferred_restart;
-        pub(crate) use bot_runtime::has_fresh_inflight_for_channel;
         #[cfg(any(test, feature = "test-support"))]
         pub use bot_runtime::increment_counter;
         pub(in crate::services::discord) use bot_runtime::increment_global_active;
@@ -409,9 +392,6 @@ pub mod services {
             retry_failed_dm_notifications, send_file_to_channel, send_message_to_channel,
             send_message_to_user,
         };
-        pub(in crate::services::discord) use dispatch_policy::{
-            prepend_monitor_auto_turn_origin, stale_dispatch_turn_for_queued_intervention,
-        };
         use formatting::{
             format_for_discord, format_tool_input, send_long_message_raw, truncate_str,
         };
@@ -420,9 +400,6 @@ pub mod services {
         use inflight::InflightTurnState;
         #[cfg(any(test, feature = "test-support"))]
         pub(crate) use inflight::install_codex_absence_reader;
-        #[cfg(any(test, feature = "test-support"))]
-        pub use inflight::install_engine_probes;
-        pub(crate) use inflight::policy_op;
         #[cfg(any(test, feature = "test-support"))]
         pub use inflight::read_only_owner_snapshot::{
             CodexEpisodeOwnerSnapshot, codex_episode_snapshot, save_actual_episode_for_tests,
@@ -518,8 +495,6 @@ pub mod services {
         };
         pub(crate) use shared_data::SharedData;
         pub(in crate::services) use shared_state::DispatchRoutingState;
-        #[cfg(any(test, feature = "test-support"))]
-        pub(in crate::services::discord) use shared_state::PolicyRuntime;
         pub(in crate::services) use shared_state::RestartLifecycle;
         pub(in crate::services) use shared_state::SessionOverrideState;
         pub(in crate::services::discord) use shared_state::{
@@ -554,6 +529,7 @@ pub mod services {
             confirmed_now as claude_takeover_confirmed_now,
             test_support::seed_takeover as seed_claude_takeover,
         };
+        pub(in crate::services::discord) use turn_admission::prepend_monitor_auto_turn_origin;
         use turn_bridge::spawn_turn_bridge;
         use turn_context::TurnBridgeContext;
         use turn_stop::tmux_runtime_paths;

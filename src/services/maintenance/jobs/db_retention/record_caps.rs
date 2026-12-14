@@ -702,13 +702,6 @@ mod tests {
             .await
             .expect("outbox status");
         assert_eq!(outbox, "failed", "the kept key blocks a second redrive");
-        assert_eq!(
-            crate::db::auto_queue::current_batch_phase_pg(&pool, "run-open")
-                .await
-                .expect("phase gate"),
-            Some(1),
-            "the manual_skip entry still does not hold phase 0 open"
-        );
 
         pool.close().await;
         db.drop().await;
@@ -759,21 +752,6 @@ mod tests {
                  ('e-norun', 'norun-2', 'done', 'auto', NOW() - INTERVAL '100 days')",
         )
         .await;
-        // The two `100 days` values above are one statement's `NOW()`, so they tie exactly.
-        let phases = |pool: PgPool| async move {
-            let mut out = Vec::new();
-            for run in ["tie-a", "tie-b"] {
-                out.push(
-                    crate::db::auto_queue::current_batch_phase_pg(&pool, run)
-                        .await
-                        .expect("phase gate"),
-                );
-            }
-            out
-        };
-        // `tie-a`'s latest skip is the automatic one, so its entry holds phase 0.
-        assert_eq!(phases(pool.clone()).await, vec![Some(0), Some(1)]);
-
         let report = db_retention_job(&pool, false).await.expect("live pass");
         assert_eq!(
             report
@@ -793,11 +771,6 @@ mod tests {
             ]
             .map(String::from),
             "tied skips keep the larger id; unknown-status and run-less entries keep all"
-        );
-        assert_eq!(
-            phases(pool.clone()).await,
-            vec![Some(0), Some(1)],
-            "the phase gate answers as before the pass"
         );
 
         pool.close().await;

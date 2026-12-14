@@ -256,13 +256,9 @@ with os.fdopen(fd) as stream:
     }
     pub(crate) fn app_state(&self) -> crate::app_state::AppState<HealthRegistry> {
         let mut config = crate::config::Config::default();
-        config.policies.hot_reload = false;
-        config.policies.dir = self.root.path().join("policies");
-        std::fs::create_dir_all(&config.policies.dir).unwrap();
         let broadcast = crate::eventbus::new_broadcast();
         crate::app_state::AppState {
             pg_pool: Some(self.pool.clone()),
-            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast.clone()),
             broadcast_tx: broadcast,

@@ -5,10 +5,7 @@ pub mod session_evidence;
 
 use sqlx::PgPool;
 
-use crate::db::agents::{load_agent_channel_bindings_pg, resolve_agent_channel_for_provider_pg};
-use crate::db::dispatches::latest_completed_review_provider_pg;
-use crate::dispatch::dispatch_destination_provider_override;
-use crate::domain::dispatch_route::use_counter_model_channel;
+use crate::db::agents::load_agent_channel_bindings_pg;
 
 pub async fn resolve_agent_primary_channel_pg(
     pool: &PgPool,
@@ -17,89 +14,6 @@ pub async fn resolve_agent_primary_channel_pg(
     Ok(load_agent_channel_bindings_pg(pool, agent_id)
         .await?
         .and_then(|bindings| bindings.primary_channel()))
-}
-
-pub async fn resolve_agent_counter_model_channel_pg(
-    pool: &PgPool,
-    agent_id: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    Ok(load_agent_channel_bindings_pg(pool, agent_id)
-        .await?
-        .and_then(|bindings| bindings.counter_model_channel()))
-}
-
-pub async fn resolve_agent_dispatch_channel_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    dispatch_type: Option<&str>,
-) -> Result<Option<String>, sqlx::Error> {
-    Ok(load_agent_channel_bindings_pg(pool, agent_id)
-        .await?
-        .and_then(|bindings| {
-            if use_counter_model_channel(dispatch_type) {
-                bindings.counter_model_channel()
-            } else {
-                bindings.primary_channel()
-            }
-        }))
-}
-
-async fn resolve_agent_channel_with_provider_override_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    dispatch_type: Option<&str>,
-    provider_override: Option<&str>,
-) -> Result<Option<String>, String> {
-    if let Some(provider) = provider_override.filter(|provider| !provider.trim().is_empty()) {
-        if let Some(channel) = resolve_agent_channel_for_provider_pg(pool, agent_id, Some(provider))
-            .await
-            .map_err(|error| {
-                format!("resolve postgres provider channel for {agent_id} ({provider}): {error}")
-            })?
-        {
-            return Ok(Some(channel));
-        }
-    }
-
-    resolve_agent_dispatch_channel_pg(pool, agent_id, dispatch_type)
-        .await
-        .map_err(|error| format!("resolve postgres dispatch channel for {agent_id}: {error}"))
-}
-
-pub(crate) async fn resolve_dispatch_delivery_channel_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    card_id: &str,
-    dispatch_type: Option<&str>,
-    dispatch_context: Option<&str>,
-) -> Result<Option<String>, String> {
-    let provider_override = if dispatch_type == Some("review") {
-        dispatch_destination_provider_override(dispatch_type, dispatch_context)
-    } else if dispatch_type == Some("review-decision") {
-        match dispatch_destination_provider_override(dispatch_type, dispatch_context) {
-            Some(provider) => Some(provider),
-            None => latest_completed_review_provider_pg(pool, card_id).await?,
-        }
-    } else {
-        None
-    };
-
-    resolve_agent_channel_with_provider_override_pg(
-        pool,
-        agent_id,
-        dispatch_type,
-        provider_override.as_deref(),
-    )
-    .await
-}
-
-pub(crate) async fn resolve_review_followup_channel_pg(
-    pool: &PgPool,
-    agent_id: &str,
-) -> Result<Option<String>, String> {
-    resolve_agent_primary_channel_pg(pool, agent_id)
-        .await
-        .map_err(|error| format!("resolve postgres primary review channel for {agent_id}: {error}"))
 }
 
 #[cfg(test)]

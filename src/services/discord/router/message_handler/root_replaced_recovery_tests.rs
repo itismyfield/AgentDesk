@@ -162,8 +162,7 @@ impl Case {
         };
         Arc::get_mut(&mut shared).unwrap().token_hash = TOKEN.into();
         shared.restart.reconcile_done.store(true, Ordering::Release);
-        crate::services::tui_prompt_dedupe::reset_state_for_tests();
-        crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(CHANNEL);
+        forget_launched_process(&fx, &nonce);
         fx.rig.restore_as_new_shell(&context_of(&nonce));
         fx.rig.exists(SHELL, false);
         fx.rig.exists(PROVIDER, false);

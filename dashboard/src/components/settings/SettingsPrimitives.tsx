@@ -1,9 +1,9 @@
-import { ChevronDown, Info } from "lucide-react";
-import { useId, type CSSProperties, type ReactNode } from "react";
+import { Info } from "lucide-react";
+import { type CSSProperties, type ReactNode } from "react";
 import { Button, type ButtonProps } from "../../kit/free/button-clean";
 import { Switch, type SwitchProps } from "../../kit/free/switch-clean";
 import { TextField, type TextFieldProps } from "../../kit/free/text-field-clean";
-import { CardNote, Desc, KitCard } from "../common/KitPrimitives";
+import { Desc } from "../common/KitPrimitives";
 
 // Settings v3 wrappers over KitPrimitives and vendored free kit controls.
 // Promotion candidates for common/: SettingsButton, SettingsSwitch, SettingsTextField.
@@ -152,58 +152,6 @@ export function SettingsSectionHead({
   );
 }
 
-interface SettingsDisclosureProps {
-  title: string;
-  description?: string;
-  openLabel: string;
-  closeLabel: string;
-  open: boolean;
-  onToggle: () => void;
-  children: ReactNode;
-  variant?: "rows" | "plain";
-  testId?: string;
-}
-
-/** Collapsible section card used by the deferred pipeline editor block. */
-export function SettingsDisclosure({
-  title,
-  description,
-  openLabel,
-  closeLabel,
-  open,
-  onToggle,
-  children,
-  variant = "rows",
-  testId,
-}: SettingsDisclosureProps) {
-  const bodyId = useId();
-  return (
-    <section className="min-w-0" data-testid={testId}>
-      <SettingsSectionHead
-        title={title}
-        description={description}
-        actions={
-          <SettingsAction
-            aria-expanded={open}
-            aria-controls={bodyId}
-            onClick={onToggle}
-            iconRight={<ChevronDown className={`transition-transform motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />}
-          >
-            {open ? closeLabel : openLabel}
-          </SettingsAction>
-        }
-      />
-      {open ? (
-        <div id={bodyId} className="mt-3">
-          <KitCard pad={variant === "plain" ? "md" : "none"} className={variant === "rows" ? "[&>*+*]:border-t [&>*+*]:border-[var(--line-soft)]" : undefined}>
-            {children}
-          </KitCard>
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
 /** Soft notice strip with a glyph, for alerts and status notices inside a panel. */
 export function SettingsNotice({
   children,
@@ -235,14 +183,5 @@ export function SettingsNotice({
       </span>
       <div className="min-w-0">{children}</div>
     </div>
-  );
-}
-
-/** Status line inside a card (kept for SettingsPipelineEditorSection). */
-export function SettingsStatusMessage({ children, tone = "muted" }: { children: ReactNode; tone?: "muted" | "error" }) {
-  return (
-    <CardNote className={join("border-t-0", tone === "error" && "text-[var(--fg-dim)]")}>
-      <span role={tone === "error" ? "alert" : "status"}>{children}</span>
-    </CardNote>
   );
 }

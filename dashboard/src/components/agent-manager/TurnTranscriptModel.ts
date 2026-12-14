@@ -1,9 +1,7 @@
 import * as api from "../../api";
 import { parseTranscriptDate } from "./turn-transcript-utils";
 
-export type TranscriptSource =
-  | { type: "agent"; id: string; refreshSeed?: string | number | null; limit?: number }
-  | { type: "card"; id: string; refreshSeed?: string | number | null; limit?: number };
+export type TranscriptSource = { type: "agent"; id: string; refreshSeed?: string | number | null; limit?: number };
 
 export type TranscriptTranslator = (ko: string, en: string) => string;
 
@@ -266,35 +264,6 @@ export function shouldRefreshAgent(event: Event, agentId: string): boolean {
     type === "dispatched_session_update"
   ) {
     return payload.linked_agent_id === agentId;
-  }
-
-  return false;
-}
-
-export function shouldRefreshCard(event: Event, cardId: string): boolean {
-  const detail = (event as CustomEvent).detail as
-    | { type?: string; payload?: Record<string, unknown> }
-    | undefined;
-  const type = detail?.type;
-  const payload = detail?.payload;
-  if (!type || !payload) return false;
-
-  if (
-    type === "kanban_card_new" ||
-    type === "kanban_card_update" ||
-    type === "kanban_card_created" ||
-    type === "kanban_card_updated"
-  ) {
-    return payload.id === cardId;
-  }
-
-  if (
-    type === "dispatch_new" ||
-    type === "dispatch_update" ||
-    type === "task_dispatch_created" ||
-    type === "task_dispatch_updated"
-  ) {
-    return payload.kanban_card_id === cardId;
   }
 
   return false;

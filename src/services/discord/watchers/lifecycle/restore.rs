@@ -1,7 +1,6 @@
 use super::*;
 
 use crate::services::discord::inflight::KeyedTeardown;
-use crate::services::discord::tmux_lifecycle::DispatchTmuxProtection;
 use crate::services::session_host::current_tmux_owner_marker;
 use crate::services::session_host::{self, HostLiveness};
 
@@ -482,11 +481,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             if let Some(restored_tmux) =
                 restored_watcher_turn_from_inflight(&state, session_name, false)
             {
-                let rebound =
-                    rebind_restored_dispatch_if_missing(shared.pg_pool.as_ref(), &state).await;
-                if rebound == RestoreDispatchRebindOutcome::NotRebound
-                    && consume_dispatched_origin_ghost_if_current(shared.pg_pool.as_ref(), &state)
-                        .await
+                if consume_dispatched_origin_ghost_if_current(shared.pg_pool.as_ref(), &state).await
                 {
                     tracing::info!(
                         channel_id = state.channel_id,
@@ -737,8 +732,6 @@ impl DeadSessionCleanup {
 
 /// The dispatch failure and idle report a startup cleanup makes; tests record them.
 trait DeadSessionEffects {
-    fn dispatch_protection(&self, dc: &DeadSessionCleanup) -> Option<DispatchTmuxProtection>;
-    async fn fail_dispatch(&self, protection: &DispatchTmuxProtection, name: &str) -> bool;
     async fn report_idle(&self, dc: &DeadSessionCleanup, session_key: &str);
 }
 
@@ -748,27 +741,6 @@ struct StartupDeadSessionEffects<'a> {
 }
 
 impl DeadSessionEffects for StartupDeadSessionEffects<'_> {
-    fn dispatch_protection(&self, dc: &DeadSessionCleanup) -> Option<DispatchTmuxProtection> {
-        super::super::super::tmux_lifecycle::resolve_dispatch_tmux_protection(
-            self.shared.pg_pool.as_ref(),
-            &self.shared.token_hash,
-            self.provider,
-            &dc.session_name,
-            Some(&dc.channel_name),
-        )
-    }
-
-    async fn fail_dispatch(&self, protection: &DispatchTmuxProtection, name: &str) -> bool {
-        let api_port = self.shared.api_port;
-        super::super::super::tmux_lifecycle::fail_active_dispatch_for_dead_tmux_session(
-            api_port,
-            protection,
-            name,
-            "tmux_startup",
-        )
-        .await
-    }
-
     async fn report_idle(&self, dc: &DeadSessionCleanup, session_key: &str) {
         let thread_channel_id =
             super::super::super::adk_session::parse_thread_channel_id_from_name(&dc.channel_name);
@@ -821,39 +793,7 @@ async fn clean_dead_startup_session(
     if matches!(teardown, KeyedTeardown::Kept) {
         return false;
     }
-    let dispatch_protection = effects.dispatch_protection(dc);
-    let dispatch_failed_for_dead_session = match dispatch_protection.as_ref() {
-        Some(protection) => effects.fail_dispatch(protection, name).await,
-        None => false,
-    };
-    let cleanup_plan = dead_session_cleanup_plan(
-        dispatch_protection.is_some() && !dispatch_failed_for_dead_session,
-    );
-
-    if let Some(protection) = dispatch_protection {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        if dispatch_failed_for_dead_session {
-            tracing::warn!(
-                "  [{ts}] tmux startup: failed active dispatch for dead session {} — {}",
-                name,
-                protection.log_reason()
-            );
-        } else {
-            tracing::info!(
-                "  [{ts}] ♻ tmux startup: preserving dispatch session {} — {}",
-                name,
-                protection.log_reason()
-            );
-        }
-    }
-
-    if cleanup_plan.report_idle_status {
-        effects.report_idle(dc, &session_key).await;
-    }
-    if cleanup_plan.preserve_tmux_session {
-        return false;
-    }
-
+    effects.report_idle(dc, &session_key).await;
     // Kill the dead tmux session; one with no sessions row keeps main's name-only audit.
     let name = name.to_string();
     let _ = tokio::task::spawn_blocking(move || {
@@ -895,24 +835,10 @@ mod keyed_teardown_tests {
     use crate::services::platform::tmux::PaneLiveness::{DeadOrAbsent, ProbeError};
     use crate::services::tmux_diagnostics::PaneLivenessOverrideGuard;
 
-    /// Protects every session with an active dispatch and records what main would change.
     #[derive(Default)]
     struct Recorded(Mutex<Vec<&'static str>>);
 
     impl DeadSessionEffects for Recorded {
-        fn dispatch_protection(&self, _dc: &DeadSessionCleanup) -> Option<DispatchTmuxProtection> {
-            Some(DispatchTmuxProtection::SessionRow {
-                dispatch_id: "p4c3w1-dispatch".to_string(),
-                session_status: "turn_active".to_string(),
-                dispatch_status: "dispatched".to_string(),
-            })
-        }
-
-        async fn fail_dispatch(&self, _protection: &DispatchTmuxProtection, _name: &str) -> bool {
-            self.0.lock().unwrap().push("fail_dispatch");
-            true
-        }
-
         async fn report_idle(&self, _dc: &DeadSessionCleanup, _session_key: &str) {
             self.0.lock().unwrap().push("idle");
         }
@@ -965,11 +891,7 @@ mod keyed_teardown_tests {
             let effects = Recorded::default();
             let done = clean_dead_startup_session(Some(&pool), TOKEN, &claude, &dc, &effects);
             assert_eq!(done.await, cleaned, "{channel_name}");
-            let changed: &[&str] = if cleaned {
-                &["fail_dispatch", "idle"]
-            } else {
-                &[]
-            };
+            let changed: &[&str] = if cleaned { &["idle"] } else { &[] };
             assert_eq!(*effects.0.lock().unwrap(), changed, "{channel_name}");
             let exit_reason = session_host::session_temp_path(&session_name, "exit_reason");
             let killed = std::path::Path::new(&exit_reason).exists();

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::amplification_verdict_tests::{
-    Acquire, Answer, Attempt, BlockingRead, ClaimAttempt, ClaimOutcome, Endpoint, Lane, Outcome,
-    Peak, PolicyAttempt, PolicyOutcome, Profile, Resources, RunData, Sample,
+    Answer, Attempt, BlockingRead, ClaimAttempt, ClaimOutcome, Endpoint, Outcome, Peak, Profile,
+    Resources, RunData, Sample,
 };
 
 pub(super) const NONE: &str = "-";
@@ -69,46 +69,13 @@ pub(super) fn write_run(out: &Path, run: &RunData) {
             rows.push(format!("{point}.{field}\t{}", opt(sample.field(field))));
         }
     }
-    if run.profile().is_some_and(Profile::has_policy) {
+    if run.profile() == Some(Profile::S3) {
         rows.push(format!("peak.proxy_open\t{}", opt(r.peak.proxy_open)));
         rows.push(format!("peak.pool_size\t{}", opt(r.peak.pool_size)));
         rows.push(format!("peak.beyond_pool\t{}", opt(r.peak.beyond_pool)));
-        rows.push(format!("policy_statements\t{}", opt(r.policy_statements)));
-        write_policy(out, run);
-    }
-    if run.profile() == Some(Profile::S3) {
         write_claims(out, run);
     }
     std::fs::write(out.join("resources.tsv"), lines(rows)).unwrap();
-}
-
-fn write_policy(out: &Path, run: &RunData) {
-    let lines = |rows: Vec<String>| rows.join("\n") + "\n";
-    let mut rows = vec!["lane\tseq\tmeasured\tscheduled_us\tsent_us\tend_us\toutcome".to_string()];
-    for hook in &run.policy {
-        let outcome = match &hook.outcome {
-            PolicyOutcome::Unsent => "unsent".to_string(),
-            PolicyOutcome::Timeout => "timeout".to_string(),
-            PolicyOutcome::Read => "read".to_string(),
-            PolicyOutcome::Failed(error) => format!("failed:{}", flat(error)),
-            PolicyOutcome::Mismatch(detail) => format!("mismatch:{}", flat(detail)),
-        };
-        rows.push(format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{outcome}",
-            hook.lane.name(),
-            hook.seq,
-            hook.measured,
-            hook.scheduled,
-            opt(hook.sent),
-            opt(hook.end),
-        ));
-    }
-    std::fs::write(out.join("policy.tsv"), lines(rows)).unwrap();
-    let mut rows = vec!["measured\twaited_us".to_string()];
-    for acquire in &run.acquires {
-        rows.push(format!("{}\t{}", acquire.measured, opt(acquire.waited)));
-    }
-    std::fs::write(out.join("acquire.tsv"), lines(rows)).unwrap();
 }
 
 fn write_claims(out: &Path, run: &RunData) {
@@ -215,35 +182,7 @@ pub(super) fn load_run(dir: &Path, runner: bool) -> RunData {
             pool_size: number("peak.pool_size").and_then(|size| size.try_into().ok()),
             beyond_pool: number("peak.beyond_pool"),
         },
-        policy_statements: number("policy_statements"),
     };
-    if let Ok(policy) = std::fs::read_to_string(dir.join("policy.tsv")) {
-        for line in policy.lines().skip(1) {
-            let fields: Vec<&str> = line.split('\t').collect();
-            match (fields.len() == 7).then(|| hook_from(&fields)).flatten() {
-                Some(hook) => run.policy.push(hook),
-                None => run.invalid.push("policy_unreadable".to_string()),
-            }
-        }
-    }
-    if let Ok(acquires) = std::fs::read_to_string(dir.join("acquire.tsv")) {
-        for line in acquires.lines().skip(1) {
-            let acquire = line.split_once('\t').and_then(|(measured, waited)| {
-                let waited = match waited {
-                    NONE => None,
-                    waited => Some(waited.parse().ok()?),
-                };
-                Some(Acquire {
-                    measured: measured.parse().ok()?,
-                    waited,
-                })
-            });
-            match acquire {
-                Some(acquire) => run.acquires.push(acquire),
-                None => run.invalid.push("acquires_unreadable".to_string()),
-            }
-        }
-    }
     if let Ok(claims) = std::fs::read_to_string(dir.join("claims.tsv")) {
         for line in claims.lines().skip(1) {
             let fields: Vec<&str> = line.split('\t').collect();
@@ -303,28 +242,6 @@ fn attempt_from(fields: &[&str]) -> Option<Attempt> {
         scheduled: fields[3].parse().ok()?,
         sent: parse(fields[4]),
         last_byte: parse(fields[5]),
-        outcome,
-    })
-}
-
-fn hook_from(fields: &[&str]) -> Option<PolicyAttempt> {
-    let outcome = match fields[6] {
-        "unsent" => PolicyOutcome::Unsent,
-        "timeout" => PolicyOutcome::Timeout,
-        "read" => PolicyOutcome::Read,
-        other => match other.split_once(':')? {
-            ("failed", error) => PolicyOutcome::Failed(error.to_string()),
-            ("mismatch", detail) => PolicyOutcome::Mismatch(detail.to_string()),
-            _ => return None,
-        },
-    };
-    Some(PolicyAttempt {
-        lane: Lane::parse(fields[0])?,
-        seq: fields[1].parse().ok()?,
-        measured: fields[2].parse().ok()?,
-        scheduled: fields[3].parse().ok()?,
-        sent: parse(fields[4]),
-        end: parse(fields[5]),
         outcome,
     })
 }

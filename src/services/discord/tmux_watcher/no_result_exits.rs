@@ -89,9 +89,6 @@ pub(super) async fn handle_no_result_exits(
     if !found_result {
         let ActiveReadState {
             tmux_death_observed,
-            ready_for_input_failure_notice,
-            ready_for_input_stall_dispatch_id,
-            ready_for_input_stall_inflight_snapshot,
             fresh_ready_for_input_idle,
             ..
         } = active_read_state.expect("active read state must exist when result was not found");
@@ -623,135 +620,6 @@ pub(super) async fn handle_no_result_exits(
             }
             return NoResultExitOutcome::BreakWatcherLoop;
         }
-
-        if let Some(notice) = ready_for_input_failure_notice {
-            let notice_ok = match *state.placeholder_msg_id {
-                Some(msg_id) => {
-                    rate_limit_wait(&shared, channel_id).await;
-                    crate::services::discord::http::edit_channel_message(
-                        &http, channel_id, msg_id, &notice,
-                    )
-                    .await
-                    .is_ok()
-                }
-                None => {
-                    crate::services::discord::http::send_channel_message(&http, channel_id, &notice)
-                        .await
-                        .is_ok()
-                }
-            };
-            if !notice_ok {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::warn!(
-                    "  [{ts}] ⚠ watcher: Ready-for-input stall notice failed before dispatch failure — preserving inflight for retry"
-                );
-                finish_monitor_auto_turn_if_claimed(
-                    &shared,
-                    &watcher_provider,
-                    channel_id,
-                    &mut *state.monitor_auto_turn_claimed,
-                    &mut *state.monitor_auto_turn_finished,
-                    &mut *state.monitor_auto_turn_synthetic_msg_id,
-                    &mut *state.monitor_auto_turn_ledger_generation,
-                )
-                .await;
-                return NoResultExitOutcome::ContinueWatcherLoop;
-            }
-
-            if let Some(dispatch_id) = ready_for_input_stall_dispatch_id {
-                match fail_dispatch_for_ready_for_input_stall(
-                    &shared,
-                    &dispatch_id,
-                    &tmux_session_name,
-                )
-                .await
-                {
-                    Ok(result) => {
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::warn!(
-                            "  [{ts}] ⚠ watcher marked post-work Ready-for-input stall as failed for {} / dispatch {} (card={:?}, card_marked={})",
-                            tmux_session_name,
-                            dispatch_id,
-                            result.card_id,
-                            result.card_marked
-                        );
-                        // Skip rebind-origin (synthetic, no real user
-                        // message) and user_msg_id == 0 (a TUI-direct turn
-                        // with no anchored Discord user message): there is
-                        // no message to react against, and
-                        // `MessageId::new(0)` would panic.
-                        if let Some(state) = ready_for_input_stall_inflight_snapshot
-                            .as_ref()
-                            .filter(|state| !state.rebind_origin && state.user_msg_id != 0)
-                        {
-                            let user_msg_id = serenity::MessageId::new(state.user_msg_id);
-                            crate::services::discord::turn_view_reconciler::note_intake_turn_failed(
-                                    &shared,
-                                    &http,
-                                    channel_id,
-                                    user_msg_id,
-                                    state.born_generation,
-                                    "tmux_watcher_ready_for_input_stall",
-                                )
-                                .await;
-                        }
-                        finalize_pinned_watcher_exit(
-                            &shared,
-                            &watcher_provider,
-                            channel_id,
-                            ready_for_input_stall_inflight_snapshot.as_ref(),
-                            "watcher_ready_for_input_stall",
-                        )
-                        .await;
-                    }
-                    Err(error) => {
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::warn!(
-                            "  [{ts}] ⚠ watcher failed to persist Ready-for-input stall failure for {} / dispatch {}: {}",
-                            tmux_session_name,
-                            dispatch_id,
-                            error
-                        );
-                        let failure_notice = format!(
-                            "⚠️ 작업 후 `Ready for input` 상태에서 멈췄지만 dispatch 실패 처리를 저장하지 못했습니다.\n사유: {}",
-                            truncate_str(&error, 300)
-                        );
-                        match *state.placeholder_msg_id {
-                            Some(msg_id) => {
-                                rate_limit_wait(&shared, channel_id).await;
-                                let _ = crate::services::discord::http::edit_channel_message(
-                                    &http,
-                                    channel_id,
-                                    msg_id,
-                                    &failure_notice,
-                                )
-                                .await;
-                            }
-                            None => {
-                                let _ = crate::services::discord::http::send_channel_message(
-                                    &http,
-                                    channel_id,
-                                    &failure_notice,
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                }
-            }
-            clear_provider_overload_retry_state(channel_id);
-            finish_monitor_auto_turn_if_claimed(
-                &shared,
-                &watcher_provider,
-                channel_id,
-                &mut *state.monitor_auto_turn_claimed,
-                &mut *state.monitor_auto_turn_finished,
-                &mut *state.monitor_auto_turn_synthetic_msg_id,
-                &mut *state.monitor_auto_turn_ledger_generation,
-            )
-            .await;
-            return NoResultExitOutcome::ContinueWatcherLoop;
-        }
     }
 
     NoResultExitOutcome::Fallthrough
@@ -805,9 +673,6 @@ pub async fn exercise_fresh_idle_with_row(
             active_read_state: Some(ActiveReadState {
                 last_output_at: tokio::time::Instant::now(),
                 tmux_death_observed: false,
-                ready_for_input_failure_notice: None,
-                ready_for_input_stall_dispatch_id: None,
-                ready_for_input_stall_inflight_snapshot: None,
                 fresh_ready_for_input_idle: true,
             }),
         },
