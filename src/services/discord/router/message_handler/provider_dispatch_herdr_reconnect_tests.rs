@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::services::discord::recovery_engine::herdr_reader::{
-    ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
+    ATTACHES, ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
 };
 use crate::services::session_host;
 
@@ -242,6 +242,19 @@ fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> Reconn
         drop(transition);
     }
     reconnect_restarted_herdr_with_shared(&shared, &provider);
+    let published = reconnect_counts();
+    assert_eq!((published.channels, published.published, published.withheld), (1, 1, 0));
+    let attempts = ATTACHES.get();
+    let reads = crate::services::discord::herdr_terminate::root_replaced::CURRENT_READS.get();
+    let transition = SessionTransitionLease::try_acquire(shared.as_ref(), channel).unwrap();
+    reconnect_restarted_herdr_with_shared(&shared, &provider);
+    assert_eq!(reconnect_counts(), published);
+    assert_eq!(ATTACHES.get(), attempts);
+    assert_eq!(
+        crate::services::discord::herdr_terminate::root_replaced::CURRENT_READS.get(),
+        reads
+    );
+    drop(transition);
     if !queue_first {
         fx.rt.block_on(queue());
     }
@@ -266,6 +279,77 @@ fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> Reconn
         [102]
     );
     reconnect_counts()
+}
+
+#[test]
+fn a_live_row_outside_the_restart_route_is_refused_once_pg() {
+    let fx = Fixture::new("refused-route-once", None);
+    let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+    forget_launched_process(&fx, &nonce);
+    fx.rig.show_panes(&[PANE]);
+    let shared = restarted_runtime(&fx);
+    let mut config = restart_hosts(&fx);
+    config.session_hosts.herdr.channels.clear();
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _registry = fx.rig.registry_on_this_thread();
+    let _runtime = fx.rt.enter();
+    let before = ATTACHES.get();
+    reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+    let refused = reconnect_counts();
+    assert_eq!((refused.channels, refused.withheld), (1, 1));
+    assert_eq!(ATTACHES.get(), before + 1);
+    reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+    assert_eq!(reconnect_counts(), refused);
+    assert_eq!(ATTACHES.get(), before + 1);
+    assert_eq!(fx.row(), Some(HostedState::Bound));
+    assert!(crate::services::tui_prompt_dedupe::herdr_listing(fx.logical()).is_none());
+}
+
+#[test]
+fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
+    use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
+    use crate::services::discord::tui_prompt_relay::herdr_source::{
+        admitted_herdr_source_is_live, attach_restarted_herdr_source,
+    };
+    use crate::services::tui_prompt_dedupe::herdr_listing;
+
+    let fx = Fixture::new("stale-restart-admission", None);
+    let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+    forget_launched_process(&fx, &nonce);
+    fx.rig.show_panes(&[PANE]);
+    let mut shared = restarted_runtime(&fx);
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .router_ports
+        .attach_restarted_herdr_source = |pool, row, channel, reader| {
+        Box::pin(async move {
+            let attached = attach_restarted_herdr_source(pool, row, channel, reader).await;
+            assert!(matches!(
+                attached,
+                HerdrSourceAttach::Published { bound: true, .. }
+            ));
+            let HostedRecord::Known(record) = &row.record else {
+                panic!("expected the launched execution");
+            };
+            assert!(admitted_herdr_source_is_live(
+                channel,
+                &record.owner.logical_key
+            ));
+            sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE id = $1")
+                .bind(row.session_id())
+                .execute(pool)
+                .await
+                .unwrap();
+            attached
+        })
+    };
+    let _hosts = crate::config::session_hosts::force_config_for_test(&restart_hosts(&fx));
+    let _registry = fx.rig.registry_on_this_thread();
+    let _runtime = fx.rt.enter();
+    reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+    assert_eq!(reconnect_counts().withheld, 1);
+    assert_eq!(herdr_listing(fx.logical()), Some((nonce, false)));
+    assert!(!admitted_herdr_source_is_live(CHANNEL, fx.logical()));
 }
 
 /// The second turn's provider answers its prompt once paste and Enter arrived.
