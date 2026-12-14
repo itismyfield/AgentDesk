@@ -198,18 +198,18 @@ struct IntakeRouteFacts {
     is_dm: bool,
 }
 
-pub(in crate::services::discord) struct IntakeChannelObservation {
+pub struct IntakeChannelObservation {
     channel_id: ChannelId,
     parent: Option<ChannelId>,
     facts: Option<IntakeRouteFacts>,
 }
 
 impl IntakeChannelObservation {
-    pub(in crate::services::discord) fn effective_channel_id(&self) -> ChannelId {
+    pub fn effective_channel_id(&self) -> ChannelId {
         self.parent.unwrap_or(self.channel_id)
     }
 
-    pub(in crate::services::discord) async fn validate_or_read(
+    pub async fn validate_or_read(
         &self,
         http: &Arc<serenity::Http>,
         provider: &ProviderKind,
@@ -241,7 +241,7 @@ impl IntakeChannelObservation {
     }
 }
 
-pub(in crate::services::discord) async fn observe_intake_channel(
+pub async fn observe_intake_channel(
     http: &Arc<serenity::Http>,
     channel_id: ChannelId,
 ) -> IntakeChannelObservation {
@@ -346,7 +346,7 @@ pub async fn resolve_runtime_channel_binding_status(
     resolve_channel_binding_status(http, provider, channel_id, true, None).await
 }
 
-pub(in crate::services::discord) async fn resolve_intake_channel_binding_status(
+pub async fn resolve_intake_channel_binding_status(
     http: &Arc<serenity::Http>,
     provider: &ProviderKind,
     observed: &IntakeChannelObservation,
