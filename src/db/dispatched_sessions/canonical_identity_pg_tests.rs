@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::test_support::{
     TOKEN, expected, future_schema, location, owner, pending, record, wire,
 };
 use crate::db::dispatched_sessions::hosted_execution::*;
-use crate::db::dispatched_sessions::{HookSessionUpsert, clear_legacy_session_pg};
+use crate::db::dispatched_sessions::{HookSessionUpsert, clear_session_id_by_key_pg};
 use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_with_probe_pg;
 use crate::services::dispatched_sessions::hosted_cleanup::{
     cleanup_disconnected_sessions_pg, delete_session_by_key_pg,
@@ -646,7 +646,11 @@ async fn canonical_identity_ambiguous_mutations_fail_closed_without_row_change_p
         .await
         .expect("seed conflicting alias evidence");
 
-    assert!(clear_legacy_session_pg(&pool, locator, None).await.is_err());
+    assert!(
+        clear_session_id_by_key_pg(&pool, locator, None)
+            .await
+            .is_err()
+    );
     assert!(delete_session_by_key_pg(&pool, locator).await.is_err());
     let unchanged: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT session_key, claude_session_id, raw_provider_session_id

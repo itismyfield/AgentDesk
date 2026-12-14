@@ -24,12 +24,12 @@ pub(in crate::services::discord) async fn finish_provider_reset(
         clear_provider_session_id(key, shared.api_port).await;
         return Ok(());
     };
-    use crate::db::dispatched_sessions::clear_legacy_session_pg;
-    let mut n = clear_legacy_session_pg(pool, key, ended_nonce).await?;
+    use crate::db::dispatched_sessions::clear_session_id_by_key_pg;
+    let mut n = clear_session_id_by_key_pg(pool, key, ended_nonce).await?;
     if (ended_nonce.is_none() || n == 0)
         && let Some(legacy_key) = legacy_session_key_from_namespaced(key)
     {
-        n += clear_legacy_session_pg(pool, &legacy_key, ended_nonce).await?;
+        n += clear_session_id_by_key_pg(pool, &legacy_key, ended_nonce).await?;
     }
     (ended_nonce.is_none() || n == 1)
         .then_some(())

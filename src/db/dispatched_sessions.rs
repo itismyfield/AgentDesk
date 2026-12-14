@@ -395,7 +395,7 @@ pub mod selector_cleanup_tests {
     #[cfg(test)]
     mod session_authority_pg_tests {
         use super::super::{
-            clear_legacy_session_pg, clear_stale_session_id_pg, load_provider_session_ids_pg,
+            clear_session_id_by_key_pg, clear_stale_session_id_pg, load_provider_session_ids_pg,
             mark_raw_provider_transcript_growth_if_observed_pg,
             reconcile_orphaned_tmuxless_session_pg,
             update_raw_provider_transcript_len_watermark_pg,
@@ -806,7 +806,7 @@ pub mod selector_cleanup_tests {
             assert_eq!(ids.raw_provider_transcript_watermark_session_id, None);
             assert!(!ids.raw_provider_transcript_growth_proven);
 
-            clear_legacy_session_pg(&pool, "host:raw-selector-clear-by-key", None)
+            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key", None)
                 .await
                 .expect("clear by session key"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
             let ids = load_provider_session_ids_pg(
@@ -1380,7 +1380,7 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
     .map_err(|error| format!("{error}"))
 }
 
-pub async fn clear_legacy_session_pg(
+pub async fn clear_session_id_by_key_pg(
     pool: &PgPool,
     session_key: &str,
     ended_nonce: Option<&str>,
