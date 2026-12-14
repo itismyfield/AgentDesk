@@ -6,7 +6,7 @@ fn i8117_policy_and_exact_terminal_negative_matrix() {
         (ProviderKind::Claude, Some("routine"), true, true),
         (ProviderKind::Claude, Some("routine"), false, false),
         (ProviderKind::Claude, Some("api"), true, false),
-        (ProviderKind::Claude, Some("scheduled_message"), true, false),
+        (ProviderKind::Claude, Some("imessage"), true, false),
         (ProviderKind::Claude, None, true, false),
         (ProviderKind::Codex, Some("routine"), true, false),
         (ProviderKind::Antigravity, Some("routine"), true, false),

@@ -323,16 +323,7 @@ pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
     run_bot_spawn_orphan_delete_retry(shared, provider);
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) static ORPHAN_RETRY_CADENCE_FOR_TESTS: std::sync::Mutex<
-    Option<(std::time::Duration, std::time::Duration)>,
-> = std::sync::Mutex::new(None);
-
 fn orphan_retry_cadence() -> (std::time::Duration, std::time::Duration) {
-    #[cfg(test)]
-    if let Some(cadence) = *ORPHAN_RETRY_CADENCE_FOR_TESTS.lock().unwrap() {
-        return cadence;
-    }
     (
         std::time::Duration::from_secs(
             crate::services::discord::placeholder_sweeper::INITIAL_DELAY_SECS,
@@ -662,23 +653,6 @@ pub(super) fn run_bot_spawn_stale_session_gc(
     });
 }
 
-#[cfg(unix)]
-pub(super) fn run_bot_spawn_dead_tmux_reaper(
-    shared_clone: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
-    let shared_for_reaper = shared_clone.clone();
-    let name = format!("{}:discord_dead_tmux_reaper", provider.as_str());
-    crate::services::resident_loops::spawn_resident(name, async move {
-        // Initial delay: let startup recovery finish first
-        tokio::time::sleep(tokio::time::Duration::from_secs(90)).await;
-        loop {
-            reap_dead_tmux_sessions(&shared_for_reaper).await;
-            tokio::time::sleep(DEAD_SESSION_REAP_INTERVAL).await;
-        }
-    });
-}
-
 fn queue_exit_clear_retry_interval_from(raw: Option<&str>) -> Option<std::time::Duration> {
     match raw
         .and_then(|value| value.parse::<u64>().ok())
@@ -728,7 +702,7 @@ pub(super) fn run_bot_spawn_queue_exit_clear_retry(shared: &Arc<SharedData>) {
 #[path = "spawns_tests.rs"]
 mod tests;
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use tests::{carried_restart_marked, commit_restart_for_tests};
+pub(in crate::services::discord) use tests::commit_restart_for_tests;
 
 #[cfg(all(test, unix))]
 mod reachability_tests {

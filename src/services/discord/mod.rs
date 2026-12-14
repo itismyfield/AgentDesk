@@ -35,6 +35,7 @@ use adk_discord::services::discord::discord_io;
 pub(crate) use adk_discord::services::discord::turn_admission;
 pub(crate) mod e2e_control;
 use adk_discord::services::discord::footer_retirement;
+#[cfg(test)]
 use adk_discord::services::discord::footer_view_reconciler;
 pub(crate) use adk_discord::services::discord::formatting;
 use adk_discord::services::discord::gateway;
@@ -133,8 +134,6 @@ use adk_discord::services::discord::single_message_panel;
 mod stall_recovery;
 mod startup_reclaim;
 use adk_discord::services::discord::status_panel_orphan_store;
-#[cfg(test)]
-use adk_discord::services::discord::status_panel_singleton_store;
 pub(crate) use adk_runtime::services::discord::session_notice;
 pub(crate) mod session_notice_delivery;
 use adk_discord::services::discord::task_notification_delivery;
@@ -165,8 +164,6 @@ use adk_discord::services::discord::turn_completion_events;
 use adk_discord::services::discord::turn_end_summary;
 
 use adk_discord::services::discord::live_bridge;
-#[cfg(unix)]
-mod tmux_reaper;
 #[cfg(all(test, unix))]
 use adk_discord::services::discord::tmux_restart_handoff;
 use adk_discord::services::discord::tmux_watcher_registry;
@@ -257,10 +254,12 @@ pub(in crate::services::discord) use catch_up::catch_up_missed_messages;
 pub(in crate::services::discord) use mailbox_finish::mailbox_finish_cancelled_turn;
 #[cfg(test)]
 pub(in crate::services::discord) use mailbox_finish::mailbox_finish_turn_if_matches;
+#[cfg(test)]
+pub(in crate::services::discord) use mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before;
 pub(in crate::services::discord) use mailbox_finish::{
     MailboxLookup, mailbox_clear_channel, mailbox_clear_recovery_marker,
     mailbox_finish_cancelled_turn_on, mailbox_finish_judged_turn, mailbox_finish_turn,
-    mailbox_finish_turn_if_matches_episode_started_before, unavailable_finish_turn_result,
+    unavailable_finish_turn_result,
 };
 pub(in crate::services::discord) use mailbox_probe::{
     mailbox_has_active_turn, mailbox_has_blocking_active_turn,
@@ -344,7 +343,6 @@ use queue_dispatch::{mailbox_requeue_intervention_front, mailbox_restore_dequeue
 use recovery_engine::restore_inflight_turns;
 use restart_report::flush_restart_reports;
 use serenity::{ChannelId, MessageId, UserId};
-use session_idle_cleanup::maybe_cleanup_sessions;
 use session_status_hook::{
     post_canonical as post_adk_session_status_with_canonical_identity,
     post_channel_turn as post_adk_session_status_for_channel,
@@ -355,8 +353,6 @@ pub(super) use skills_scan::scan_skills;
 use skills_scan::skill_dir_fingerprint_with_projects;
 #[cfg(unix)]
 use tmux::restore_tmux_watchers;
-#[cfg(unix)]
-use tmux_reaper::{cleanup_orphan_tmux_sessions, reap_dead_tmux_sessions};
 use turn_bridge::spawn_turn_bridge;
 use turn_context::TurnBridgeContext;
 use turn_stop::tmux_runtime_paths;
@@ -392,15 +388,11 @@ pub(crate) use settings::resolve_role_binding as resolve_channel_role_binding;
 
 use adk_discord::services::discord::bot_runtime;
 pub(super) use bot_runtime::Context;
-#[cfg(unix)]
-use bot_runtime::DEAD_SESSION_REAP_INTERVAL;
 use bot_runtime::DEFERRED_RESTART_POLL_INTERVAL;
 pub(super) use bot_runtime::Data;
 pub(super) use bot_runtime::Error;
 pub(super) use bot_runtime::IdleQueueKickoffChannelOutcome;
 use bot_runtime::RESTART_REPORT_FLUSH_INTERVAL;
-#[cfg(test)]
-use bot_runtime::SESSION_MAX_IDLE;
 use bot_runtime::UPLOAD_CLEANUP_INTERVAL;
 use bot_runtime::UPLOAD_MAX_AGE;
 pub(in crate::services::discord) use bot_runtime::advance_last_message_checkpoint;
@@ -498,6 +490,7 @@ pub(in crate::services::discord) use queue_exit::drain_pending_queue_exit_placeh
 pub(in crate::services::discord) use queue_exit::drain_pending_queue_exit_placeholder_clears_with;
 #[cfg(test)]
 use queue_exit::queue_exit_drain_queued_placeholders;
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use queue_exit::queue_exit_feedback_emoji;
 
 #[cfg(test)]
