@@ -19,8 +19,7 @@ use crate::services::discord::{
         InflightTurnState, PersistedHostLocator, clear_store::NativeProjectionRetirement,
         parse_started_at_unix,
     },
-    receipt_settle,
-    turn_view_reconciler::{TurnViewIdentity, TurnViewOwner, TurnViewTarget},
+    receipt_settle, turn_view_reconciler,
 };
 use crate::services::tui_input::human_frame::history::v2::native::{
     Disposition as LegacyDisposition, proof::Evidence,
@@ -478,20 +477,13 @@ impl<'a> NativeEffectPorts<'a> {
         let channel = ChannelId::new(claim.channel());
         let ticket = claim.ticket();
         let message = MessageId::new(ticket.input);
-        let owner = TurnViewOwner::for_message(channel, message, ticket.generation);
-        self.shared
-            .turn_view_reconciler
-            .note_queue_marker_removed(
-                self.shared,
-                TurnViewTarget::intake_user_message(channel, message),
-                owner,
-                TurnViewIdentity::IntakeShared,
-                crate::services::discord::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
-                "native_classifier_refused",
-            )
-            .await
-            .then_some(())
-            .ok_or_else(|| "native classifier waiting view not settled".into())
+        let generation = claim.episode().map_or(ticket.generation, |episode| episode.generation);
+        turn_view_reconciler::note_intake_turn_cleared_via_shared(
+            self.shared, channel, message, generation, "native_classifier_refused",
+        )
+        .await
+        .then_some(())
+        .ok_or_else(|| "native classifier waiting view not settled".into())
     }
 
     async fn release(

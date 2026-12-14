@@ -19,6 +19,13 @@ mod settle_cases {
     use crate::services::discord::turn_view_reconciler::TurnViewTarget;
     use poise::serenity_prelude::MessageId;
 
+    fn view_path(fixture: &CompletionFixture, target: TurnViewTarget) -> PathBuf {
+        fixture.root.join(format!(
+            "discord_turn_view_reconciler/intake_user_message/{}-{}.json",
+            target.channel_id.get(), target.message_id.get()
+        ))
+    }
+
     pub(super) fn queued_view(
         fixture: &CompletionFixture,
         shared: &SharedData,
@@ -28,12 +35,8 @@ mod settle_cases {
             ChannelId::new(row.channel_id),
             MessageId::new(row.user_msg_id),
         );
-        let view = fixture.root.join(format!(
-            "discord_turn_view_reconciler/intake_user_message/{}-{}.json",
-            row.channel_id, row.user_msg_id
-        ));
         crate::services::discord::runtime_store::atomic_write(
-            &view,
+            &view_path(fixture, target),
             &json!({
                 "version": 2, "provider": "claude", "kind": "intake_user_message",
                 "channel_id": row.channel_id, "message_id": row.user_msg_id,
@@ -59,6 +62,9 @@ mod settle_cases {
         use crate::services::discord::turn_finalizer::native_effects::{
             NativeEffectPorts, capture_classifier_result, capture_result,
         };
+        use crate::services::discord::turn_view_reconciler::{
+            note_intake_queue_marker_added, note_intake_turn_started,
+        };
         use crate::services::tui_o::cutover::test_override::force_channels;
         use crate::services::turn_orchestrator::native_settlement::{self as owner, EffectReason};
 
@@ -82,12 +88,33 @@ mod settle_cases {
         } else {
             f
         };
-        let mut marker = row.clone();
-        marker.user_msg_id = f.ticket.key["identity"]["primary"].as_u64().unwrap();
-        marker.born_generation = f.ticket.key["identity"]["queued_generation"]
-            .as_u64()
-            .unwrap();
-        let target = queued_view(fixture, &shared, &marker);
+        let message = MessageId::new(f.ticket.key["identity"]["primary"].as_u64().unwrap());
+        let queued_generation = f.ticket.key["identity"]["queued_generation"].as_u64().unwrap();
+        let target = TurnViewTarget::intake_user_message(key.channel_id, message);
+        let view = view_path(fixture, target);
+        let persisted = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&view).unwrap()).unwrap();
+        let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
+        if case != "original" {
+            let queued = fixture.shared(queued_generation);
+            assert!(note_intake_queue_marker_added(
+                &queued, &http, key.channel_id, message, queued_generation, '📬', "refusal_fixture_queue",
+            ).await);
+            let saved = persisted();
+            assert_eq!((saved["version"].as_u64(), saved["applied"].as_str(), saved["owner_generation"].as_u64()),
+                (Some(4), Some("queued"), Some(queued_generation)));
+        }
+        if !observe {
+            if case == "replaced" {
+                assert_ne!(row.born_generation, queued_generation);
+            }
+            assert!(note_intake_turn_started(
+                &shared, &http, key.channel_id, message, row.born_generation, "refusal_fixture_start",
+            ).await);
+            let saved = persisted();
+            assert_eq!((saved["version"].as_u64(), saved["applied"].as_str(), saved["owner_generation"].as_u64()),
+                (Some(1), Some("pending"), Some(row.born_generation)));
+        }
+        let pending_mark = if observe { '📬' } else { '⏳' };
         let member = format!(
             "{}\n",
             json!({
@@ -125,7 +152,7 @@ mod settle_cases {
                 &f.history,
                 EFFECT_NAMESPACE,
                 f.ticket.clone(),
-                TurnKey::new(key.channel_id, marker.user_msg_id, marker.born_generation),
+                TurnKey::new(key.channel_id, message.get(), queued_generation),
                 None,
                 &shared,
             )
@@ -175,7 +202,7 @@ mod settle_cases {
                 owner::SettlementEvent::Plan {
                     attempt: waiting.clone(),
                     ticket: owner::Ticket {
-                        input: marker.user_msg_id + 1,
+                        input: message.get() + 1,
                         generation: 1,
                     },
                     frame: owner::Frame {
@@ -241,6 +268,7 @@ mod settle_cases {
                 Some("after-refusal")
             );
         }
+        assert!(!view.exists(), "refusal left a durable waiting view: {case}");
         let original = shared.turn_view_reconciler.ops();
         let ops = original.iter().filter(|op| op.target == target);
         assert!(matches!(
@@ -253,7 +281,7 @@ mod settle_cases {
             .unwrap();
         assert_eq!(posted, 0);
         (
-            ops.clone().filter(|op| op.emoji == '⏳' && !op.add).count(),
+            ops.clone().filter(|op| op.emoji == pending_mark && !op.add).count(),
             ops.filter(|op| op.emoji == '✅' && op.add).count(),
         )
     }

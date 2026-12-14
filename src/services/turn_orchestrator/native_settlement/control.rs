@@ -267,7 +267,7 @@ impl ChannelSettlement {
                             return Ok(false);
                         }
                         for id in &targets.reservations {
-                            self.transition(next, id, &Command::MarkAbandoned, Origin::Live)?;
+                            self.transition(next, id, &Command::MarkAbandoned, Origin::Effect)?;
                         }
                         next.controls.exact_queued_cancel.extend(targets.originals);
                         Ok(true)

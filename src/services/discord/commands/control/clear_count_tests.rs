@@ -328,3 +328,143 @@ async fn clear_reply_never_counts_the_running_turns_absorbed_source() {
         assert_eq!(count_line(&report), expected, "waiting={waiting}");
     }
 }
+
+#[test]
+fn clear_fence_rejects_live_no_key_transitions_on_reserved_inputs() {
+    use crate::services::turn_orchestrator::native_settlement::{
+        AttemptId, AttemptPhase, ChannelSettlement, ClearAck, ClearEvent, ClearFence, ClearTargets,
+        Command, Frame, FrameHash, Refusal, SelectorExpectation, SettlementEvent, SourceHandle,
+        SourceId, Ticket,
+    };
+
+    let mut owner = ChannelSettlement::new(71, 1, Default::default());
+    let apply = |owner: &mut ChannelSettlement, event| {
+        let revision = owner.apply(owner.epoch(), event).unwrap().unwrap();
+        assert!(owner.commit_ack(revision));
+    };
+    let attempt = |key: &str| AttemptId { namespace: "claude/test".into(), key: key.into() };
+    let command = |attempt, command| SettlementEvent::Attempt { attempt, command };
+    let planned = attempt("planned");
+    let bound = attempt("bound");
+    for (attempt, input) in [(planned.clone(), 2), (bound.clone(), 3)] {
+        apply(&mut owner, SettlementEvent::Plan {
+            attempt,
+            ticket: Ticket { input, generation: 1 },
+            frame: Frame { hash: FrameHash::Sha256([0; 32]), offset: 0 },
+            attribution: None,
+        });
+    }
+    apply(&mut owner, command(bound.clone(), Command::BindSource(SourceHandle {
+        owner: 71, source: SourceId { path: "fixture".into(), ino: 1 }, generation: 1,
+        range: [0, 2], ordinal: 1,
+    })));
+    let targets = ClearTargets {
+        originals: [2, 3].into(), reservations: [planned.clone(), bound.clone()].into(),
+        ..Default::default()
+    };
+    let fence = ClearFence {
+        request: uuid::Uuid::new_v4(), epoch: owner.epoch(), revision: owner.revision(),
+        episode: None, targets: targets.clone(), selector: SelectorExpectation::VerifiedAbsent,
+    };
+    apply(&mut owner, SettlementEvent::Clear(ClearEvent::Fence(Box::new(fence))));
+    for id in [&planned, &bound] {
+        for step in [Command::MarkNotSent, Command::MarkAbandoned] {
+            assert_eq!(owner.apply(1, command(id.clone(), step)), Err(Refusal::ControlMismatch));
+        }
+    }
+    let permit = owner.clear_permit().unwrap();
+    apply(&mut owner, SettlementEvent::Clear(ClearEvent::Ack(permit, ClearAck::Removed(targets))));
+    for id in [&planned, &bound] {
+        assert!(matches!(owner.attempt(id).unwrap().phase, AttemptPhase::Abandoned { .. }));
+    }
+}
+
+#[test]
+fn clear_holds_retired_owner_and_removed_reservation_until_confirmation() {
+    use crate::services::turn_orchestrator::native_settlement as settlement;
+    use settlement::{
+        AttemptId, AttemptPhase, Attribution, Budget, ChannelSettlement, ClearAck, ClearEpisode,
+        ClearEvent, ClearFence, ClearHostResult, ClearTargets, Command, Disposition, Frame,
+        FrameHash, Outcome, SelectorExpectation, SelectorResult, SettlementEvent, Ticket,
+    };
+
+    let mut owner = ChannelSettlement::new(71, 1, Budget { passive: 0, ..Default::default() });
+    let apply = |owner: &mut ChannelSettlement, event| {
+        let revision = owner.apply(owner.epoch(), event).unwrap().unwrap();
+        assert!(owner.commit_ack(revision));
+    };
+    let primary = AttemptId { namespace: "claude/test".into(), key: "primary".into() };
+    let reserved = AttemptId { namespace: "claude/test".into(), key: "reserved".into() };
+    let unrelated = AttemptId { namespace: "claude/test".into(), key: "unrelated".into() };
+    let attribution: Attribution = serde_json::from_value(serde_json::json!({
+        "key": {
+            "identity": {"primary": 1, "queued_generation": 1,
+                "sources": [{"message_id": 1, "queued_generation": 1}]},
+            "attempt": {"nonce": "primary", "provider": "claude",
+                "target": {"host": "herdr", "owner": "pane", "root": "/fixture", "execution_nonce": "run"},
+                "source": {"kind": "pre_source"}}
+        },
+        "owning_episode": {"user_message_id": 1, "turn_nonce": "turn", "generation": 1}
+    })).unwrap();
+    let episode = ClearEpisode {
+        attempt: primary.clone(),
+        episode: attribution.owning_episode.clone().unwrap(),
+        target: attribution.key.attempt.target.clone(),
+    };
+    let command = |attempt: &AttemptId, command| SettlementEvent::Attempt {
+        attempt: attempt.clone(),
+        command,
+    };
+    for (attempt, input, attribution) in [
+        (primary.clone(), 1, Some(Box::new(attribution))),
+        (reserved.clone(), 2, None),
+        (unrelated.clone(), 3, None),
+    ] {
+        apply(&mut owner, SettlementEvent::Plan {
+            attempt,
+            ticket: Ticket { input, generation: 1 },
+            frame: Frame { hash: FrameHash::Sha256([0; 32]), offset: 0 },
+            attribution,
+        });
+    }
+    apply(&mut owner, command(&primary, Command::MarkKeyed));
+    let targets = ClearTargets {
+        originals: [2].into(),
+        reservations: [reserved.clone()].into(),
+        ..Default::default()
+    };
+    let fence = ClearFence {
+        request: uuid::Uuid::new_v4(),
+        epoch: owner.epoch(),
+        revision: owner.revision(),
+        episode: Some(episode.clone()),
+        targets: targets.clone(),
+        selector: SelectorExpectation::VerifiedAbsent,
+    };
+    apply(&mut owner, SettlementEvent::Clear(ClearEvent::Fence(Box::new(fence))));
+    let permit = owner.clear_permit().unwrap();
+    let ack = |result| SettlementEvent::Clear(ClearEvent::Ack(permit, result));
+
+    for step in [
+        Command::CommitOutcome(Outcome { disposition: Disposition::Transferred, range: None }),
+        Command::AckCleanup,
+        Command::Retire,
+    ] {
+        apply(&mut owner, command(&primary, step));
+    }
+    assert!(matches!(owner.attempt(&primary).unwrap().phase, AttemptPhase::Retired { .. }));
+    assert!(owner.clear_removal_ready());
+    apply(&mut owner, command(&unrelated, Command::MarkNotSent));
+    assert!(owner.attempt(&unrelated).is_none());
+
+    apply(&mut owner, ack(ClearAck::Removed(targets.clone())));
+    assert!(matches!(owner.attempt(&reserved).unwrap().phase, AttemptPhase::Abandoned { .. }));
+    assert_eq!(owner.apply(1, ack(ClearAck::Removed(targets))), Ok(None));
+    apply(&mut owner, ack(ClearAck::Selector(SelectorResult::VerifiedAbsent)));
+    assert_eq!(owner.clear_fence().unwrap().selector_result(), Some(SelectorResult::VerifiedAbsent));
+    assert!(!owner.clear_fence().unwrap().confirmed());
+    apply(&mut owner, ack(ClearAck::Host(ClearHostResult::Ended(episode))));
+    assert!(owner.clear_fence().unwrap().confirmed());
+    assert!(owner.attempt(&primary).is_none());
+    assert!(owner.attempt(&reserved).is_none());
+}

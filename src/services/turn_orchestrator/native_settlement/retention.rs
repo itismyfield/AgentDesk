@@ -189,8 +189,11 @@ impl Budget {
         let mut compressible: Vec<(bool, u64, AttemptId, usize)> = state
             .attempts
             .iter()
-            .filter(|(_, attempt)| {
+            .filter(|(id, attempt)| {
                 obligation(&state.floor, &attempt.phase) == Obligation::Compressible
+                    && !state.clear.as_ref().is_some_and(|clear| {
+                        !clear.confirmed() && clear.covers(id)
+                    })
             })
             .map(|(id, attempt)| {
                 let no_key = matches!(
