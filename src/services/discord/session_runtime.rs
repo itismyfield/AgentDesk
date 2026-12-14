@@ -9,6 +9,7 @@ pub mod restore_cwd;
 #[path = "session_runtime/worktree.rs"]
 mod worktree;
 
+use self::channel_routing::choose_restore_channel_name;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::channel_routing::remember_thread_parent_for_tests;
 pub(in crate::services::discord) use self::channel_routing::resolve_rebind_thread_parent;
@@ -24,7 +25,6 @@ pub use self::channel_routing::{
     validate_live_channel_routing_with_dm_hint, validate_rest_channel_routing,
     validate_rest_channel_routing_with_parent,
 };
-use self::channel_routing::{choose_restore_channel_name, timed_channel_read};
 #[cfg(any(test, feature = "test-support"))]
 pub use self::restore_cwd::restore_thread_worktree_path_from_db;
 use self::restore_cwd::{

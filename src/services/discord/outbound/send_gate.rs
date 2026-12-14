@@ -412,7 +412,6 @@ mod send_source_tests {
         routine_hint_authorizes,
     };
     use crate::services::message_outbox::source_registry::SendCallerClass;
-    use crate::services::provider::ProviderKind;
 
     #[test]
     fn reserved_gate_requires_explicit_outbox_authority_and_preserves_other_delivery() {

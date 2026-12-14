@@ -76,7 +76,6 @@
 pub(crate) use adk_engine::ui;
 pub(crate) use adk_runtime::config;
 pub(crate) use adk_runtime::config_live_reload;
-pub(crate) use adk_runtime::credential;
 pub(crate) use adk_runtime::db;
 pub(crate) use adk_runtime::domain;
 pub(crate) use adk_runtime::logging;
@@ -92,7 +91,6 @@ pub use adk_runtime::config::test_env::panic_probe as test_env_panic_probe;
 mod enum_label_macros;
 
 pub mod services {
-    pub(crate) use adk_engine::services::agent_channels;
     pub(crate) use adk_engine::services::agents;
     pub(crate) use adk_engine::services::api_friction;
     #[cfg(any(test, feature = "test-support"))]

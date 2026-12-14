@@ -16,6 +16,7 @@
 # Vitest buildSetupBody / buildDuplicateBody > preserves department_id null when unset | removed | #8466: the duplicate request no longer carries department_id, and the server inherits it from the source agent.
 adk-base domain::dispatch_summary::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::a2ui::tests::a2ui_fence_recognizes_only_one_top_level_create | removed | i8603-s2d-mm-3 (landing train): test removed by the item, justification row restored at assembly
+adk-discord services::discord::agentdesk_config::memory_tests::memory_group_reaches_channel_and_dm_bindings | removed | #8813: The unbound DM target is retired; memory_group_reaches_channel_bindings preserves the configured channel memory contract.
 adk-discord services::discord::delivery_lease_cell::publication_coordinate_tests::only_positive_coordinate_exposes_frontier_range | removed | #8705: 양의 범위 전용 미사용 좌표 합 타입 삭제. 현역 exact lease 및 source epoch 시험 유지.
 adk-discord services::discord::delivery_lease_cell::publication_coordinate_tests::positive_byte_range_requires_strictly_positive_width | removed | #8705: 미사용 PositiveByteRange 삭제. 현역 exact lease 및 source epoch 시험 유지.
 adk-discord services::discord::dispatch_policy::dispatch_turn_gate_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
