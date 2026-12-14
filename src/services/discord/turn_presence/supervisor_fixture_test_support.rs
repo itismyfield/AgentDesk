@@ -278,6 +278,8 @@ type Reader = Arc<dyn Fn(u64) -> Reading + Send + Sync>;
 pub struct Fake {
     root: tempfile::TempDir,
     reader: Mutex<Option<Reader>>,
+    #[cfg(all(test, unix))]
+    pub(crate) safeguard_posts: Mutex<Vec<serde_json::Value>>,
     start: Instant,
     pub channels: Mutex<Vec<u64>>,
     readings: Mutex<HashMap<u64, Observed>>,
@@ -305,6 +307,8 @@ impl Fake {
         Arc::new(Self {
             root: tempfile::tempdir().unwrap(),
             reader: Mutex::new(None),
+            #[cfg(all(test, unix))]
+            safeguard_posts: Mutex::new(Vec::new()),
             start: Instant::now(),
             channels: Mutex::new(channels.to_vec()),
             readings: Mutex::new(channels.iter().map(|&c| (c, observed)).collect()),
@@ -325,6 +329,14 @@ impl Fake {
             gate_blocked: AtomicBool::new(false),
             live_mailbox: Mutex::new(None),
         })
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_safeguard_reader(
+        &self,
+        read: impl Fn(u64) -> Reading + Send + Sync + 'static,
+    ) {
+        *lock(&self.reader) = Some(Arc::new(read));
     }
 
     pub fn set(&self, channel: u64, observed: Observed) {
@@ -446,6 +458,21 @@ impl Effects for Fake {
         }
         lock(&self.notice_ok).push(self.since().as_secs());
         Ok(())
+    }
+
+    #[cfg(all(test, unix))]
+    async fn safeguard_notice(
+        &self,
+        channel: u64,
+        episode: super::super::safeguard::Episode,
+    ) -> Result<(), String> {
+        let path = self.root.path().join(format!("{channel}.safeguard.json"));
+        super::super::safeguard::post_once(path, episode, |message| async move {
+            let mut posts = lock(&self.safeguard_posts);
+            posts.push(serde_json::to_value(message).unwrap());
+            Ok(posts.len() as u64)
+        })
+        .await
     }
 
     async fn inject_target(&self, _: u64) -> Option<(String, String)> {

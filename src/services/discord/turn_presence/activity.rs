@@ -187,6 +187,8 @@ pub use closed_boundary::{ClosedBoundary, NoBoundary};
 /// One fresh judgment and the watch state it read.
 pub struct Reading {
     pub observed: Observed,
+    #[cfg(unix)]
+    pub(super) safeguard: Option<super::safeguard::Episode>,
     notice: NoticeObservation,
     pub stamp: Option<Stamp>,
     pub watch: Option<Arc<Mutex<Watch>>>,
@@ -215,6 +217,8 @@ impl Reading {
             .unwrap_or_else(|| NoticeObservation::bound(observed.reason, label));
         Self {
             observed,
+            #[cfg(unix)]
+            safeguard: None,
             notice,
             stamp,
             watch,
@@ -225,6 +229,11 @@ impl Reading {
             #[cfg(unix)]
             local_codex: None,
         }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn binding_seq(&self) -> Option<u64> {
+        self.stamp.as_ref().map(|stamp| stamp.key.seq)
     }
 
     pub fn session(&self) -> Option<&str> {
@@ -556,6 +565,7 @@ async fn read_now(
                     unbound::live::read(shared, provider, channel, watch.clone()).await;
                 return Reading {
                     observed,
+                    safeguard: None,
                     notice: stamp.notice.clone(),
                     stamp: None,
                     watch: Some(watch),

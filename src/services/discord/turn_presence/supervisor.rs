@@ -17,6 +17,8 @@ use super::activity::{Activity, Reading, reading_now};
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 
+pub(super) const SAFEGUARD_PAUSED: &str = "safeguard_paused";
+
 pub const TICK: Duration = Duration::from_secs(3);
 pub const TYPING_EVERY: Duration = Duration::from_secs(6);
 const TYPING_RETRY: Duration = Duration::from_secs(30);
@@ -323,6 +325,10 @@ pub trait Effects: Send + Sync + 'static {
         None
     }
     async fn notice(&self, channel: u64, text: String) -> Result<(), String>;
+    #[cfg(unix)]
+    async fn safeguard_notice(&self, _: u64, _: super::safeguard::Episode) -> Result<(), String> {
+        Ok(())
+    }
     /// The tmux session and transcript a busy inject would pick, by the same candidate order.
     async fn inject_target(&self, channel: u64) -> Option<(String, String)>;
 }
@@ -526,6 +532,12 @@ impl<E: Effects> Supervisor<E> {
             for action in actions {
                 self.act(channel, presence, action).await;
             }
+            #[cfg(unix)]
+            if let Some(episode) = reading.safeguard.clone()
+                && let Err(error) = self.effects.safeguard_notice(channel, episode).await
+            {
+                tracing::warn!(channel, %error, "Claude safeguard notice not confirmed");
+            }
             // An unchanged Idle or unbound hold reads PG again only at the refresh.
             #[cfg(unix)]
             if matches!(waiting, (false, None, _))
@@ -711,8 +723,9 @@ pub fn apply(
         }
     }
     if let Some(notice) = &presence.notice {
-        let unknown =
-            (observed.activity == Activity::Unknown).then(|| reading.notice_observation());
+        let unknown = (observed.activity == Activity::Unknown
+            && observed.reason != SAFEGUARD_PAUSED)
+            .then(|| reading.notice_observation());
         if notice.observe(unknown, token || head.is_some(), agent, now) {
             actions.push(Action::UnknownDrive);
         }
@@ -918,7 +931,26 @@ impl Effects for LiveEffects {
     }
 
     async fn read(&self, channel: u64) -> Reading {
-        reading_now(&self.shared, &self.provider, ChannelId::new(channel)).await
+        let channel = ChannelId::new(channel);
+        let reading = reading_now(&self.shared, &self.provider, channel).await;
+        #[cfg(unix)]
+        let reading = if self.provider == ProviderKind::Claude {
+            let mut reading = reading;
+            super::safeguard::annotate(&self.shared, channel, &mut reading).await;
+            reading
+        } else {
+            reading
+        };
+        reading
+    }
+
+    #[cfg(unix)]
+    async fn safeguard_notice(
+        &self,
+        channel: u64,
+        episode: super::safeguard::Episode,
+    ) -> Result<(), String> {
+        super::safeguard::post(&self.shared, ChannelId::new(channel), episode).await
     }
 
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool) {

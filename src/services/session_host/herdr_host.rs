@@ -190,6 +190,20 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         self.exchange(session, request, contract::capture_result)
     }
 
+    fn choose_claude_pause(
+        &self,
+        session: HostSessionRef<'_>,
+        menu: &crate::services::claude_tui::dialog::PauseMenu,
+        choice: crate::services::claude_tui::dialog::PauseChoice,
+    ) -> Result<HostMutation, HostError> {
+        if let Some(target) = &self.pinned_key_target
+            && session == HostSessionRef::herdr_pane(target.pane_id())
+        {
+            return target.choose_claude_pause(menu, choice);
+        }
+        gated()
+    }
+
     fn current_working_dir(
         &self,
         session: HostSessionRef<'_>,

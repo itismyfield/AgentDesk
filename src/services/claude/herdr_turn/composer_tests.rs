@@ -953,6 +953,103 @@ Sonnet 5.5's safeguards flagged this session.
     }
 }
 
+#[test]
+fn session_paused_choices_only_send_to_the_same_live_menu_and_execution() {
+    use crate::services::claude_tui::dialog::{PauseChoice, pause_menu};
+    use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
+    use crate::services::session_host::{HostMutation, HostSessionRef, InteractiveSessionHost};
+    use serde_json::json;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _admission = crate::services::herdr_admission::force_for_test(
+        crate::services::herdr_admission::Admission::new(true, Some(root.path().join("no-stop"))),
+    );
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    rig.run_provider(&rig.context(NONCE), false);
+    let logical = "i8888-safeguard-owner-choice";
+    std::fs::write(
+        session_host::session_temp_path(logical, "host_kind"),
+        "herdr",
+    )
+    .unwrap();
+    let (_, target) = bound_target(&rig, logical);
+    let host = target.pinned_key_host();
+    let pane_id = HostSessionRef::herdr_pane(PANE);
+    let paused = "Session paused
+Sonnet 5.5's safeguards flagged this session.
+❯ 1. Switch to Sonnet 4.6
+  2. Edit prompt and retry with Sonnet 5.5";
+    let menu = pause_menu(paused).unwrap();
+    assert_eq!(menu.switch, "Switch to Sonnet 4.6");
+    assert_eq!(menu.edit, "Edit prompt and retry with Sonnet 5.5");
+    let idle = pane("✻ Baked for 2s", "");
+    let permission = "Bash command
+Do you want to proceed?
+❯ 1. Yes
+  2. No
+
+Esc to cancel";
+    let visible = |text: &str| {
+        json!({"type":"pane_read","read":{"pane_id":PANE,"source":"visible","text":text,
+            "revision":1,"truncated":false}})
+    };
+
+    let recaptioned = paused.replace("Sonnet 4.6", "Sonnet 4.7");
+    for stale in [idle.as_str(), permission, recaptioned.as_str()] {
+        rig.answer("pane.read", visible(stale));
+        assert!(matches!(
+            host.choose_claude_pause(pane_id, &menu, PauseChoice::Switch),
+            Ok(HostMutation::Refused(_))
+        ));
+        assert!(rig.sends().is_empty());
+    }
+    rig.answer("pane.read", visible(paused));
+    assert!(matches!(
+        host.choose_claude_pause(
+            HostSessionRef::herdr_pane("other"),
+            &menu,
+            PauseChoice::Edit
+        ),
+        Ok(HostMutation::Refused(_))
+    ));
+    assert!(matches!(
+        host.send_keys(pane_id, &["1"]),
+        Ok(HostMutation::Refused(_))
+    ));
+    rig.foreground_then(&[PROVIDER], &[SHELL]);
+    assert!(matches!(
+        host.choose_claude_pause(pane_id, &menu, PauseChoice::Cancel),
+        Ok(HostMutation::Refused(_))
+    ));
+    assert!(rig.sends().is_empty());
+    rig.foreground(&[PROVIDER]);
+
+    for (choice, key) in [
+        (PauseChoice::Switch, "1"),
+        (PauseChoice::Edit, "2"),
+        (PauseChoice::Cancel, "esc"),
+    ] {
+        let before = rig.sends().len();
+        rig.answer("pane.read", visible(paused));
+        rig.answer_after_key(key, "pane.read", visible(&idle));
+        assert_eq!(
+            host.choose_claude_pause(pane_id, &menu, choice),
+            Ok(HostMutation::Confirmed)
+        );
+        assert_eq!(
+            &rig.sends()[before..],
+            &[json!({"pane_id":PANE,"keys":[key]})]
+        );
+        assert_eq!(host.capture_claude_dialog(pane_id).unwrap(), None);
+        assert!(matches!(
+            host.choose_claude_pause(pane_id, &menu, choice),
+            Ok(HostMutation::Refused(_))
+        ));
+        assert_eq!(rig.sends().len(), before + 1);
+    }
+}
+
 // A modal that hides the box after a settled stop is no unread composer the input may pass.
 #[test]
 fn a_modal_over_a_settled_stop_keeps_the_composer_held() {

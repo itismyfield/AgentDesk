@@ -40,6 +40,7 @@ use super::termination::CloseAuthority;
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedState, ProcessStamp,
 };
+use crate::services::claude_tui::dialog::{PauseChoice, PauseMenu, pause_menu};
 use crate::services::herdr_admission::{self, StopCause};
 use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 
@@ -486,12 +487,7 @@ impl HerdrTarget {
     pub fn pin(&self, mutation: Mutation) -> Result<(), HerdrGateRefusal> {
         let mut pinned = self.0.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         *pinned = None;
-        let judged = self.0.fence.acquire(mutation).and_then(|permit| {
-            self.0.judge(mutation).map(|mut judged| {
-                judged._permit = Some(permit);
-                judged
-            })
-        });
+        let judged = self.0.admit(mutation);
         // A refusal also drops an older judgment, so no later send can use it.
         match judged {
             Ok(judged) => {
@@ -677,23 +673,51 @@ impl HerdrTarget {
 
     /// Content passes the owner fence first; a refused write drops its judgment unsent.
     fn send_content(&self, request: HerdrRequest) -> Result<HostMutation, HostError> {
-        let mut sent = None;
-        let physical = format!(
-            "{}#{}",
-            self.0.endpoint.socket_path().display(),
-            self.0.pane
-        );
-        let fence = crate::services::tui_input::writer_lease::content("herdr", &physical, || {
-            sent = Some(self.send_pinned(request));
-            Ok(())
-        });
-        match (fence, sent) {
-            (Ok(()), Some(sent)) => sent,
-            _ => {
+        self.0
+            .content(|| self.send_pinned(request))
+            .unwrap_or_else(|_| {
                 self.discard_pin();
                 Ok(refused("owner_content_fence"))
-            }
+            })
+    }
+
+    pub(super) fn choose_claude_pause(
+        &self,
+        menu: &PauseMenu,
+        choice: PauseChoice,
+    ) -> Result<HostMutation, HostError> {
+        let gate = &self.0;
+        if gate
+            .expected
+            .as_ref()
+            .is_none_or(|record| record.binding_provider != "claude")
+        {
+            return Ok(refused("claude_pause_target_unverified"));
         }
+        let judged = match gate.admit(Mutation::Input) {
+            Ok(judged) => judged,
+            Err(why) => return Ok(refused(&format!("claude_pause_gate: {why:?}"))),
+        };
+        let call = gate.call(contract::capture_request(&gate.pane, 0));
+        let outcome = gate.transport.call_with_witness(&call, &judged.witness);
+        let screen = contract::capture_result(&call, outcome, &gate.pane)?;
+        if pause_menu(&screen).as_ref() != Some(menu) {
+            return Ok(refused("claude_pause_changed"));
+        }
+        if herdr_admission::check().is_err() || gate.verify_pane(&judged.witness).is_err() {
+            return Ok(refused("claude_pause_target_changed"));
+        }
+        let key = match choice {
+            PauseChoice::Switch => "1",
+            PauseChoice::Edit => "2",
+            PauseChoice::Cancel => herdr_key(HostKey::Escape),
+        };
+        let request = HerdrRequest::PaneSendKeys {
+            pane_id: gate.pane.clone(),
+            keys: vec![key.into()],
+        };
+        gate.content(|| gate.send(judged, request))
+            .unwrap_or_else(|_| Ok(refused("owner_content_fence")))
     }
 
     /// Sends `request` to the server the pinned judgment named, consuming it; without one
@@ -1028,6 +1052,21 @@ fn request_matches(mutation: Mutation, request: &HerdrRequest) -> bool {
 impl PaneGate {
     fn call(&self, request: HerdrRequest) -> HerdrCall {
         next_call(&self.next_id, request)
+    }
+
+    fn content(
+        &self,
+        write: impl FnOnce() -> Result<HostMutation, HostError>,
+    ) -> Result<Result<HostMutation, HostError>, String> {
+        let physical = format!("{}#{}", self.endpoint.socket_path().display(), self.pane);
+        crate::services::tui_input::writer_lease::content("herdr", &physical, || Ok(write()))
+    }
+
+    fn admit(&self, mutation: Mutation) -> Result<Judged, HerdrGateRefusal> {
+        let permit = self.fence.acquire(mutation)?;
+        let mut judged = self.judge(mutation)?;
+        judged._permit = Some(permit);
+        Ok(judged)
     }
 
     /// Admission first (no I/O), the `.host_kind` marker, then endpoint policy and the exact

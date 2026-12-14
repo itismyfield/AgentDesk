@@ -15,6 +15,17 @@ pub(super) async fn handle_component_if_applicable(
     data: &Data,
 ) -> Result<bool, Error> {
     #[cfg(unix)]
+    if crate::services::discord::turn_presence::safeguard_component(
+        ctx,
+        component,
+        &data.shared,
+        &data.provider,
+    )
+    .await?
+    {
+        return Ok(true);
+    }
+    #[cfg(unix)]
     if super::super::herdr_consent::component(ctx, component, data).await? {
         return Ok(true);
     }

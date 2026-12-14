@@ -69,6 +69,14 @@ pub trait InteractiveSessionHost: Send + Sync {
         self.capture_screen(session, 0)
             .map(|pane| crate::services::claude_tui::dialog::dialog_kind(&pane))
     }
+    fn choose_claude_pause(
+        &self,
+        _: HostSessionRef<'_>,
+        _: &crate::services::claude_tui::dialog::PauseMenu,
+        _: crate::services::claude_tui::dialog::PauseChoice,
+    ) -> Result<HostMutation, HostError> {
+        Err(HostError::Unsupported(self.kind(), "choose_claude_pause"))
+    }
     fn current_working_dir(
         &self,
         session: HostSessionRef<'_>,

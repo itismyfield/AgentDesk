@@ -1,10 +1,49 @@
 use crate::services::codex_tui::input::strip_ansi_escape_sequences;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DialogKind {
     SessionPaused,
     Numbered,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PauseMenu {
+    pub switch: String,
+    pub edit: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PauseChoice {
+    Switch,
+    Edit,
+    Cancel,
+}
+
+pub fn pause_menu(pane: &str) -> Option<PauseMenu> {
+    let plain = strip_ansi_escape_sequences(pane);
+    owned_menu(&plain)
+}
+
+pub fn observe_pause_capture(
+    session: &str,
+    transcript: &Path,
+    pane: &str,
+) -> (Option<PauseMenu>, Option<u128>) {
+    let plain = strip_ansi_escape_sequences(pane);
+    let menu = owned_menu(&plain);
+    let episode = keep_session_capture(session, transcript, &plain, menu.is_some());
+    (menu, episode)
+}
+
+fn owned_menu(plain: &str) -> Option<PauseMenu> {
+    let (switch, edit) = session_paused(plain)?;
+    Some(PauseMenu {
+        switch: switch.into(),
+        edit: edit.into(),
+    })
 }
 
 pub fn dialog_kind(pane: &str) -> Option<DialogKind> {
@@ -14,58 +53,113 @@ pub fn dialog_kind(pane: &str) -> Option<DialogKind> {
 pub fn session_dialog_kind(session: &str, transcript: &Path, pane: &str) -> Option<DialogKind> {
     let plain = strip_ansi_escape_sequences(pane);
     let kind = plain_dialog_kind(&plain);
-    let native = transcript.file_stem().unwrap_or_default().to_string_lossy();
-    let event = format!("{session}-{native}");
-    keep_paused_screen(&event, &plain, kind == Some(DialogKind::SessionPaused));
+    let _ = keep_session_capture(
+        session,
+        transcript,
+        &plain,
+        kind == Some(DialogKind::SessionPaused),
+    );
     kind
 }
 
+pub fn has_pause_capture(session: &str, transcript: &Path) -> bool {
+    pause_capture_path(session, transcript).is_some_and(|path| path.is_file())
+}
+
+fn pause_capture_path(session: &str, transcript: &Path) -> Option<PathBuf> {
+    let native = transcript.file_stem().unwrap_or_default().to_string_lossy();
+    let name = format!("{session}-{native}").replace(['/', '\\'], "_");
+    Some(
+        crate::config::runtime_root()?
+            .join("captures/session-paused")
+            .join(format!("{name}.txt")),
+    )
+}
+
 fn plain_dialog_kind(plain: &str) -> Option<DialogKind> {
-    if session_paused(plain) {
+    if session_paused(plain).is_some() {
         return Some(DialogKind::SessionPaused);
     }
     numbered_dialog(plain).then_some(DialogKind::Numbered)
 }
 
-fn keep_paused_screen(session: &str, plain: &str, paused: bool) {
-    let Some(root) = crate::config::runtime_root() else {
+fn keep_session_capture(
+    session: &str,
+    transcript: &Path,
+    plain: &str,
+    paused: bool,
+) -> Option<u128> {
+    static OPEN_CAPTURES: Mutex<()> = Mutex::new(());
+    let Some(open) = pause_capture_path(session, transcript) else {
         if paused {
             tracing::warn!(session, "session paused screen not kept: no runtime root");
         }
-        return;
+        return None;
     };
-    let dir = root.join("captures").join("session-paused");
-    let name = session.replace(['/', '\\'], "_");
-    let open = dir.join(format!("{name}.txt"));
+    let dir = open.parent()?;
+    let name = open.file_name()?.to_string_lossy();
+    let _guard = OPEN_CAPTURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let kept = if paused {
-        std::fs::create_dir_all(&dir)
+        std::fs::create_dir_all(dir)
             .and_then(|()| {
                 std::fs::OpenOptions::new()
                     .append(true)
                     .create(true)
                     .open(&open)
             })
-            .and_then(|mut file| match file.metadata()?.len() {
-                0 => std::io::Write::write_all(&mut file, plain.as_bytes()),
-                _ => Ok(()),
+            .and_then(|mut file| {
+                if file.metadata()?.len() == 0 {
+                    std::io::Write::write_all(&mut file, plain.as_bytes())?;
+                }
+                let meta = file.metadata()?;
+                Ok(capture_episode(&meta, meta.modified()?))
             })
     } else {
         std::fs::metadata(&open)
-            .and_then(|meta| meta.modified())
-            .and_then(|opened| {
+            .and_then(|meta| {
+                let opened = meta.modified()?;
                 let stamp = chrono::DateTime::<chrono::Utc>::from(opened);
                 let stamp = stamp.format("%Y%m%dT%H%M%S%.9fZ");
-                std::fs::rename(&open, dir.join(format!("{stamp}-{name}.txt")))
+                let archive = dir.join(format!("{stamp}-{name}"));
+                let archive = if archive.try_exists()? {
+                    let id = uuid::Uuid::new_v4().simple();
+                    dir.join(format!("{stamp}-{id}-{name}"))
+                } else {
+                    archive
+                };
+                std::fs::rename(&open, archive)
             })
+            .map(|()| None)
     };
     match kept {
-        Ok(()) => {}
-        Err(error) if !paused && error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => tracing::warn!(session, %error, "session paused screen not kept"),
+        Ok(episode) => episode,
+        Err(error) if !paused && error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(session, %error, "session paused screen not kept");
+            None
+        }
     }
 }
 
-fn session_paused(plain: &str) -> bool {
+fn capture_episode(meta: &std::fs::Metadata, modified: SystemTime) -> Option<u128> {
+    if meta.len() == 0 {
+        return None;
+    }
+    let nanos = modified.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    #[cfg(unix)]
+    let episode = {
+        use std::os::unix::fs::MetadataExt as _;
+        let nanos = u64::try_from(nanos).ok()?;
+        (u128::from(nanos) << 64) | u128::from(meta.ino())
+    };
+    #[cfg(not(unix))]
+    let episode = nanos;
+    Some(episode)
+}
+
+fn session_paused(plain: &str) -> Option<(&str, &str)> {
     let mut rows = plain
         .lines()
         .rev()
@@ -75,21 +169,24 @@ fn session_paused(plain: &str) -> bool {
     if rows.peek().is_some_and(|row| esc_to_cancel(row)) {
         rows.next();
     }
-    let (Some(edit), Some(switch)) = (rows.next(), rows.next()) else {
-        return false;
-    };
-    if edit.starts_with('❯') == switch.starts_with('❯')
-        || !edit
-            .trim_start_matches('❯')
-            .trim_start()
-            .strip_prefix("2. Edit prompt and retry")
-            .is_some_and(|label| label.is_empty() || label.starts_with(" with "))
-        || !switch
-            .trim_start_matches('❯')
-            .trim_start()
-            .starts_with("1. Switch to ")
+    let (edit, switch) = (rows.next()?, rows.next()?);
+    if edit.starts_with('❯') == switch.starts_with('❯') {
+        return None;
+    }
+    let edit = edit
+        .trim_start_matches('❯')
+        .trim_start()
+        .strip_prefix("2. ")?;
+    let switch = switch
+        .trim_start_matches('❯')
+        .trim_start()
+        .strip_prefix("1. ")?;
+    let edit_model = edit.strip_prefix("Edit prompt and retry")?;
+    let switch_model = switch.strip_prefix("Switch to ")?;
+    if switch_model.trim().is_empty()
+        || !(edit_model.is_empty() || edit_model.starts_with(" with "))
     {
-        return false;
+        return None;
     }
     let mut explanation = Vec::new();
     for row in rows.take(12) {
@@ -101,11 +198,12 @@ fn session_paused(plain: &str) -> bool {
             explanation.reverse();
             return explanation
                 .join(" ")
-                .contains("safeguards flagged this session");
+                .contains("safeguards flagged this session")
+                .then_some((switch, edit));
         }
         explanation.push(row);
     }
-    false
+    None
 }
 
 fn panel_text(row: &str) -> &str {
@@ -148,7 +246,9 @@ fn numbered_dialog(plain: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{DialogKind, session_dialog_kind};
+    use super::{
+        DialogKind, has_pause_capture, observe_pause_capture, pause_menu, session_dialog_kind,
+    };
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use std::path::Path;
 
@@ -169,6 +269,36 @@ mod tests {
             session_dialog_kind(SESSION, Path::new(transcript), PAUSED),
             Some(DialogKind::SessionPaused)
         );
+    }
+
+    #[test]
+    fn paused_capture_episode_is_stable_until_the_visible_menu_leaves() {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let path = Path::new("episode.jsonl");
+        let menu = pause_menu(PAUSED).unwrap();
+        assert_eq!(menu.switch, "Switch to Sonnet 4.6");
+        assert_eq!(menu.edit, "Edit prompt and retry");
+        let (seen, first) = observe_pause_capture(SESSION, path, PAUSED);
+        assert_eq!(seen.as_ref(), Some(&menu));
+        assert!(first.is_some() && has_pause_capture(SESSION, path));
+        let selected = PAUSED.replace("❯ 1.", "  1.").replace("  2.", "❯ 2.");
+        assert_eq!(
+            observe_pause_capture(SESSION, path, &selected),
+            (seen, first)
+        );
+        assert_captures(root.path(), 1);
+
+        let permission = "Bash command\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel";
+        assert_eq!(
+            observe_pause_capture(SESSION, path, permission),
+            (None, None)
+        );
+        assert!(!has_pause_capture(SESSION, path));
+        let (_, next) = observe_pause_capture(SESSION, path, PAUSED);
+        assert!(next.is_some());
+        #[cfg(unix)]
+        assert_ne!(first, next);
+        assert_captures(root.path(), 2);
     }
 
     #[tokio::test]
