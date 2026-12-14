@@ -16,7 +16,7 @@ PG 25432–25447이며 loopback만 사용한다. prepare/validate 시 점유를 
 예약하지 않으므로 launcher가 bind 직전 다시 확인해야 한다. PG data/socket/DB/role은
 인스턴스별 선언이며 `up --resources`의 keeper가 cluster 생성·전용 권한을 확인한다.
 상속 `DATABASE_URL`·`PG*`는 빈 값이어도 거부한다.
-prepare는 worktree의 `policies/default-pipeline.yaml`을 root `policies/`에 복사하고, 파일이 없으면 실패한다.
+prepare는 기본 파이프라인 정책 파일 없이 인스턴스를 생성한다.
 
 프로필은 JSON이며 아래 예시의 다섯 ID를 준비된 **시험 앱/채널 ID**로 바꾼다.
 운영 env 파일을 읽거나 복사하지 않는다. 아래 ID는 합성 예시이며 Discord identity

@@ -78,7 +78,7 @@ class PortablePathLintTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("scripts/deploy-dashboard.sh", result.stderr)
 
-    def test_default_scan_includes_release_helpers_and_policies(self) -> None:
+    def test_default_scan_includes_release_helpers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             scripts_dir = Path(tmp) / "scripts"
             scripts_dir.mkdir()
@@ -86,15 +86,10 @@ class PortablePathLintTests(unittest.TestCase):
                 scripts_dir / "_defaults.sh",
                 scripts_dir / "deploy.sh",
                 scripts_dir / "ensure-agentdesk-cli.sh",
-                scripts_dir / "queue-stability-batch.sh",
             ]
             for path in bad_script_paths:
                 path.write_text("echo /Users/itismyfield/.adk/release\n", encoding="utf-8")
 
-            policies_dir = Path(tmp) / "policies" / "lib"
-            policies_dir.mkdir(parents=True)
-            policy_path = policies_dir / "portable.js"
-            policy_path.write_text("const path = '/Users/itismyfield/.adk/release';\n", encoding="utf-8")
 
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), "--root", tmp],
@@ -108,8 +103,6 @@ class PortablePathLintTests(unittest.TestCase):
         self.assertIn("scripts/_defaults.sh", result.stderr)
         self.assertIn("scripts/deploy.sh", result.stderr)
         self.assertIn("scripts/ensure-agentdesk-cli.sh", result.stderr)
-        self.assertIn("scripts/queue-stability-batch.sh", result.stderr)
-        self.assertIn("policies/lib/portable.js", result.stderr)
 
     def test_placeholder_home_literals_are_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

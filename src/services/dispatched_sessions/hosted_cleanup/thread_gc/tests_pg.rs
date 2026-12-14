@@ -302,11 +302,6 @@ async fn gc_stale_fixed_working_sessions_db_pg_preserves_provider_selectors() {
         (&*live_key, "dispatch-gc-live"),
     ] {
         seed_session_with_selectors(&pool, key, "turn_active", Some(dispatch)).await;
-        sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
-            .bind(dispatch)
-            .execute(&pool)
-            .await
-            .expect("seed dispatch");
     }
     let t = HostSessionRef::tmux;
     let _o = Guard::set(t("selector-gc-stale"), HostLiveness::DeadOrAbsent);
@@ -315,17 +310,10 @@ async fn gc_stale_fixed_working_sessions_db_pg_preserves_provider_selectors() {
     assert_cleanup_preserved_selectors(&pool, &orphan_key).await;
     let remote = session_state(&pool, remote_key).await;
     let live = session_state(&pool, &live_key).await;
-    let dispatches: Vec<String> = sqlx::query_scalar(
-        "SELECT status FROM task_dispatches WHERE id LIKE 'dispatch-gc-%' ORDER BY id",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("load dispatches");
     pool.close().await;
     pg_db.drop().await;
     for (s, d) in [(remote, "dispatch-gc-remote"), (live, "dispatch-gc-live")] {
         assert_eq!((&*s.0, s.1.as_deref()), ("turn_active", Some(d)));
     }
-    assert_eq!(dispatches, ["dispatched", "failed", "dispatched"]);
     assert_eq!(cleared, 1);
 }

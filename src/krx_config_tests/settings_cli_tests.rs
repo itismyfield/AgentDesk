@@ -10,10 +10,10 @@ async fn cli_pg_put_get_set_round_trip_survives_startup_seed() {
     let database = TestDatabase::create().await;
     let pool = database.connect().await;
     let mut config = crate::config::Config::default();
-    config.runtime.max_entry_retries = Some(3);
+    config.runtime.rate_limit_danger_pct = Some(93);
     let service = SettingsService::new(Some(pool.clone()), Arc::new(config.clone()));
     let cli_put = crate::cli::client::runtime_config_payload(json!({
-        "maxEntryRetries": 7
+        "rateLimitDangerPct": 97
     }))
     .expect("normalize CLI PUT body");
 
@@ -42,8 +42,8 @@ async fn cli_pg_put_get_set_round_trip_survives_startup_seed() {
         .get_runtime_config()
         .await
         .expect("GET runtime config after startup seed");
-    assert_eq!(seeded.current.get("maxEntryRetries"), Some(&json!(7)));
-    assert_eq!(seeded.explicit_keys, vec!["maxEntryRetries"]);
+    assert_eq!(seeded.current.get("rateLimitDangerPct"), Some(&json!(97)));
+    assert_eq!(seeded.explicit_keys, vec!["rateLimitDangerPct"]);
 
     drop(service);
     pool.close().await;

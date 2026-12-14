@@ -11,6 +11,7 @@ use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePe
 use poise::serenity_prelude::{MessageId, UserId};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) fn pin_verified_execution(
@@ -375,44 +376,6 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .unwrap()
-}
-
-#[test]
-fn verified_reset_verdict_refuses_before_host_validation_and_preserves_queue() {
-    let fixture = Fixture::new();
-    runtime().block_on(async {
-        let (shared, registry, token) = fixture.runtime().await;
-        pin_verified_execution(&fixture.tmux, fixture.channel.get(), fixture.root.path());
-        let queue_bytes = fs::read(fixture.queue_path(&shared)).unwrap();
-        let dispatch_bytes = pending_dispatch_bytes(&shared, fixture.channel);
-        let verdict = managed_reset_verdict(&registry, "codex", fixture.channel, None)
-            .await
-            .unwrap();
-        assert!(
-            verdict
-                .refusal()
-                .is_some_and(|reason| reason.contains("검증된 Codex"))
-        );
-        assert!(matches!(verdict.apply().await, ManagedReset::Refused(_)));
-        fixture
-            .assert_unchanged(&shared, &token, &queue_bytes, &dispatch_bytes)
-            .await;
-    });
-}
-
-#[test]
-fn verified_reset_verdict_rechecks_late_pin_before_first_mailbox_clear() {
-    let fixture = Fixture::new();
-    runtime().block_on(async {
-        let (shared, registry, token) = fixture.runtime().await;
-        let verdict = managed_reset_verdict(&registry, "codex", fixture.channel, None).await.unwrap();
-        assert!(verdict.refusal().is_none(), "the legacy target was approved");
-        pin_verified_execution(&fixture.tmux, fixture.channel.get(), fixture.root.path());
-        let queue_bytes = fs::read(fixture.queue_path(&shared)).unwrap();
-        let dispatch_bytes = pending_dispatch_bytes(&shared, fixture.channel);
-        assert!(matches!(verdict.apply().await, ManagedReset::Refused(reason) if reason.contains("검증된 Codex")));
-        fixture.assert_unchanged(&shared, &token, &queue_bytes, &dispatch_bytes).await;
-    });
 }
 
 #[test]

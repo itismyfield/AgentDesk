@@ -45,8 +45,6 @@ fn preparation_follows_a_pane_rotation_its_settle_pass_has_not_retired() {
             reason: &mut reason,
             force_fresh: false,
             cleared: false,
-            reset: false,
-            recreate: false,
             session_key: None,
             tmux: Some(tmux),
         };

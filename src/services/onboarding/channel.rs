@@ -287,14 +287,10 @@ mod tests {
     #[tokio::test]
     async fn onboarding_complete_rejects_retired_config_default_before_persistence() {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let policies = tempfile::tempdir().unwrap();
         let mut config = config();
         config.onboarding.default_provider = Some("qwen".into());
-        config.policies.dir = policies.path().into();
-        config.policies.hot_reload = false;
         let state = AppState::<()> {
             pg_pool: None,
-            engine: crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap(),
             config: std::sync::Arc::new(config),
             broadcast_tx: crate::eventbus::new_broadcast(),
             batch_buffer: Default::default(),
@@ -327,8 +323,6 @@ mod tests {
             let root = dir.path();
             let mut config = config();
             config.discord.guild_id = existing.map(str::to_string);
-            config.policies.dir =
-                std::path::PathBuf::from(crate::runtime_layout::REPO_ROOT).join("policies");
             config.server.auth_token = Some("server-secret".to_string());
             std::fs::create_dir_all(crate::runtime_layout::config_dir(root)).unwrap();
             let path = onboarding::onboarding_config_path(root);

@@ -18,13 +18,13 @@ describe("normalizeDashboardSocketEvent", () => {
   it("preserves explicit payload field", () => {
     expect(
       normalizeDashboardSocketEvent({
-        type: "kanban_card_updated",
+        type: "agent_status",
         payload: { id: "card-1" },
         data: { id: "wrong" },
         ts: 123,
       }),
     ).toEqual({
-      type: "kanban_card_updated",
+      type: "agent_status",
       payload: { id: "card-1" },
       ts: 123,
     });

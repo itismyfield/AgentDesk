@@ -160,10 +160,9 @@ pub(super) fn should_suppress_relay_before_emit(
 #[inline]
 pub(super) fn is_terminal_finalize_stop_candidate(
     terminal_output_committed: bool,
-    dispatch_ok: bool,
     watcher_handled_mailbox_finish: bool,
 ) -> bool {
-    terminal_output_committed && dispatch_ok && watcher_handled_mailbox_finish
+    terminal_output_committed && watcher_handled_mailbox_finish
 }
 
 /// #2161/#4047 TUI completion observation — decide whether the terminal path
@@ -204,7 +203,6 @@ pub fn should_gate_completion_for_tui_quiescence(
 #[inline]
 pub(super) fn watcher_stop_decision_after_terminal_finalize(
     terminal_output_committed: bool,
-    dispatch_ok: bool,
     watcher_handled_mailbox_finish: bool,
     tmux_alive: bool,
     confirmed_end: u64,
@@ -213,7 +211,6 @@ pub(super) fn watcher_stop_decision_after_terminal_finalize(
 ) -> WatcherStopDecision {
     if !is_terminal_finalize_stop_candidate(
         terminal_output_committed,
-        dispatch_ok,
         watcher_handled_mailbox_finish,
     ) {
         return WatcherStopDecision::Continue;

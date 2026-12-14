@@ -61,7 +61,6 @@ mod tests {
     async fn colliding_group_paths_advertise_resolvable_category_details() {
         let router = docs_router();
         for (segment, category_path) in [
-            ("kanban", "/api/docs/kanban/kanban"),
             ("agents", "/api/docs/agents/agents"),
             ("integrations", "/api/docs/internal/integrations"),
             ("internal", "/api/docs/internal/internal"),

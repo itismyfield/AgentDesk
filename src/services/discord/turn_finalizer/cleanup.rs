@@ -1,6 +1,4 @@
 use std::sync::Arc;
-#[cfg(any(test, feature = "test-support"))]
-use std::time::Duration;
 
 use crate::services::provider::ProviderKind;
 
@@ -406,28 +404,6 @@ fn schedule_reaction_cleanup(shared: Arc<SharedData>, request: ReactionCleanupRe
             .await;
         }
     });
-}
-
-#[cfg(test)]
-async fn retry_once_after_backoff<F, Fut, E>(
-    mut operation: F,
-    backoff: Duration,
-) -> Result<(), (E, E)>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<(), E>>,
-{
-    match operation().await {
-        Ok(()) => Ok(()),
-        Err(first_error) => {
-            if !backoff.is_zero() {
-                tokio::time::sleep(backoff).await;
-            }
-            operation()
-                .await
-                .map_err(|second_error| (first_error, second_error))
-        }
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1241,7 +1217,7 @@ mod tests {
     #[test]
     fn allowed_bot_idle_claude_tui_completion_replaces_hourglass_once() {
         use crate::services::agent_protocol::RuntimeHandoffKind;
-        use crate::services::discord::{dispatch_policy, turn_view_reconciler};
+        use crate::services::discord::{turn_admission, turn_view_reconciler};
 
         with_isolated_runtime_root(|_root| {
             test_rt().block_on(async {
@@ -1251,7 +1227,7 @@ mod tests {
                 let announce = UserId::new(8510);
                 let prompt = "Check the latest turn report";
                 let provider = ProviderKind::Claude;
-                assert!(dispatch_policy::is_allowed_turn_sender(
+                assert!(turn_admission::is_allowed_turn_sender(
                     &[],
                     Some(announce.get()),
                     announce.get(),
@@ -1455,6 +1431,27 @@ mod tests {
                 );
             });
         });
+    }
+
+    async fn retry_once_after_backoff<F, Fut, E>(
+        mut operation: F,
+        backoff: Duration,
+    ) -> Result<(), (E, E)>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<(), E>>,
+    {
+        match operation().await {
+            Ok(()) => Ok(()),
+            Err(first_error) => {
+                if !backoff.is_zero() {
+                    tokio::time::sleep(backoff).await;
+                }
+                operation()
+                    .await
+                    .map_err(|second_error| (first_error, second_error))
+            }
+        }
     }
 
     #[test]

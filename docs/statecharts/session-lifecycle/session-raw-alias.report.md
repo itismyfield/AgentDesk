@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/engine/ops/timeouts_ops/host_repair.rs -->
 # raw 세션 키 입력 경계 모델 — #8119 S3
 
 `SessionNaming.tla`의 등록 transaction projection 위에 **등록이 끝난 row로 들어오는 세션 키 입력**을 얹은 유한 모델이다. 기존 `Init`의 record에 필드만 더했고 기존 행동·`Next`·cfg 12개는 그대로다. 기존 수명 모델 전체와 합성 탐색한 결과가 아니다.

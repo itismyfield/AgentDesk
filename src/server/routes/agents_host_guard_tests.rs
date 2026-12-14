@@ -13,12 +13,10 @@ use crate::services::discord::host_teardown_gate::test_support::Stored;
 
 fn state(pool: sqlx::PgPool) -> AppState {
     let config = crate::config::Config::default();
-    let engine = crate::ke_engine_test_host::policy_engine(&config).expect("policy engine");
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     AppState {
         pg_pool: Some(pool),
-        engine,
         config: Arc::new(config),
         broadcast_tx,
         batch_buffer,
@@ -105,8 +103,6 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
     assert_ne!(error.status(), StatusCode::CONFLICT, "{error:?}");
 }
 
-// A dispatch cancel and an agent stop of a runtime turn on another host answer a conflict and
-// change no turn, session row or dispatch; a legacy turn's stop marks its row as in main.
 #[tokio::test]
 async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
     use crate::services::discord::host_teardown_fixture_test_host::runtime;
@@ -128,20 +124,11 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
         let channel = 1_479_671_302_387_066_000 + n as u64;
         let legacy = Case::Stored(Stored::Legacy);
         let id = seed_turn(&pool, legacy, (&agent, &name), remote, channel).await;
-        let dispatch = format!("p6asb-dispatch-{n}");
-        sqlx::query("INSERT INTO task_dispatches (id, title, dispatch_type, status) VALUES ($1, 'p6asb', 'implementation', 'dispatched')")
-            .bind(&dispatch)
+        sqlx::query("UPDATE sessions SET provider = 'claude' WHERE id = $1")
+            .bind(id)
             .execute(&pool)
             .await
-            .expect("seed dispatch");
-        sqlx::query(
-            "UPDATE sessions SET provider = 'claude', active_dispatch_id = $2 WHERE id = $1",
-        )
-        .bind(id)
-        .bind(&dispatch)
-        .execute(&pool)
-        .await
-        .expect("bind the dispatch");
+            .expect("set provider");
         let channel_id = poise::serenity_prelude::ChannelId::new(channel);
         let token = nameless_turn(&shared, channel_id).await;
         if other_host {
@@ -169,25 +156,6 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
             assert_eq!(status, StatusCode::OK, "{what}: {stop}");
             assert_eq!(row_status(&pool, id).await, "disconnected", "{what}");
             assert!(cancelled(), "{what}");
-        }
-
-        let service = crate::services::queue::QueueService::new(Some(pool.clone()));
-        let cancel = service.cancel_dispatch(Some(&registry), &dispatch).await;
-        let dispatch_status: String =
-            sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $1")
-                .bind(&dispatch)
-                .fetch_one(&pool)
-                .await
-                .expect("dispatch status");
-        if other_host {
-            let error = cancel.expect_err("the dispatch cancel is refused");
-            assert_eq!(error.status(), StatusCode::CONFLICT, "{what}: {error:?}");
-            assert_eq!(dispatch_status, "dispatched", "{what}");
-            assert_eq!(row_status(&pool, id).await, "turn_active", "{what}");
-            assert!(!cancelled(), "{what}: the turn runs on");
-        } else {
-            assert!(cancel.is_ok(), "{what}: {cancel:?}");
-            assert_eq!(dispatch_status, "cancelled", "{what}");
         }
     }
     db.drop().await;

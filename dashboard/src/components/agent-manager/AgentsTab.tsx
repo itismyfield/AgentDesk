@@ -90,7 +90,7 @@ export default function AgentsTab({
   const listed = useMemo(() => counted.filter((entry) => !isStandIn(entry.agent)), [counted]);
   const listedAgents = useMemo(() => listed.map((entry) => entry.agent), [listed]);
   const testAgentCount = entries.filter((entry) => isTestAgent(entry.agent)).length;
-  const attention = useAgentsAttention(listedAgents, tr, isKo);
+  const attention = useAgentsAttention(listedAgents, tr);
   // Routes, accounts and skill calls are read once here and handed to every detail. A new, removed or re-routed agent
   // reads the routes again, so a fresh agent never shows "no route".
   const routesKey = useMemo(() => entries.filter((entry) => !isStandIn(entry.agent)).map(({ agent }) =>
@@ -247,8 +247,8 @@ export default function AgentsTab({
             testId="agents-roster"
           >
             <div className="@container flex min-w-0 flex-col gap-2 border-t border-(--line-soft) px-3 py-3 sm:px-4">
-              {attention.status === "empty" ? (
-                <Cap data-testid="agents-attention-empty">{tr("막히거나 실패한 에이전트가 없어요.", "No agent is stuck or failing.")}</Cap>
+              {!attention.entries.length ? (
+                <Cap data-testid="agents-attention-empty">{tr("막힌 에이전트가 없어요.", "No agent is stuck.")}</Cap>
               ) : null}
               <div className="grid min-w-0 grid-cols-1 items-center gap-2 @xl:grid-cols-[minmax(0,1fr)_8rem_auto]">
                 <TextField

@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed policies/auto-queue.js policies/timeouts.js src/engine/mod.rs src/engine/ops/db_ops.rs -->
 # Policy Tick Bottleneck Profiling for #735
 
 ## Summary

@@ -23,13 +23,13 @@ Every entry uses the common §8 schema: `feature`, `canonical_modules`,
 - legacy_modules: removed per-route shim functions historically named
   `legacy_db` (all gone; the files below no longer define them):
   - `src/server/routes/onboarding.rs`
-  - `src/server/routes/kanban.rs`
-  - `src/server/routes/review_verdict/verdict_route.rs`
-  - `src/services/review_decision/repo_card.rs` (the
+  - `src/server/routes/kanban.rs` (removed)
+  - `src/server/routes/review_verdict/verdict_route.rs` (removed)
+  - `src/services/review_decision/repo_card.rs` (removed) (the
     `review_state_db` stub — always `None` since #1384; relocated from the
-    former `decision_route.rs` monolith in the #3038 slice-1 split and S1
+    former `decision_route.rs` (removed) monolith in the #3038 slice-1 split and S1
     service relocation)
-  - Plus the engine-side definition in `src/engine/mod.rs`:
+  - Plus the engine-side definition in `src/engine/mod.rs` (removed):
     `pub(crate) fn legacy_db(&self) -> Option<&Db>`.
   - Server-side reads in `src/server/mod.rs`.
 - do_not_edit_without_migration_plan: do not add a new retired DB shim. New

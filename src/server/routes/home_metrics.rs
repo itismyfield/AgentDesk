@@ -1,14 +1,7 @@
-//! Home dashboard KPI trend endpoint: `tokens`, `cost`, `in_progress` and `rate_limit` series
-//! in one response, `days` long (default 14, [1, 30]); unknown rate-limit usage gets `[]`.
-//!
-//! No history is kept for card status or rate limits, so `in_progress` counts dispatches
-//! created per day as a proxy, and `rate_limit` repeats each provider's latest cached value.
-
 use axum::extract::{Query, State};
-use chrono::{Duration, Local, NaiveDate, TimeZone};
+use chrono::{Duration, Local, NaiveDate};
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::Row;
 use std::collections::BTreeMap;
 
 use super::AppState;
@@ -80,9 +73,6 @@ pub async fn home_kpi_trends(
             ),
         };
 
-    // ── In-progress (daily dispatch count from PG) ────────────────────────
-    let in_progress_values = collect_in_progress_trend_pg(pool, &date_keys).await;
-
     // ── Rate-limit current value + flat sparkline ─────────────────────────
     let rate_limits = crate::services::analytics::rate_limits_pg(pool, now.timestamp()).await;
     let rate_limit_payload = build_rate_limit_kpi(&rate_limits, date_keys.len());
@@ -100,11 +90,6 @@ pub async fn home_kpi_trends(
             "label": "API cost",
             "unit": "usd",
             "values": cost_values,
-        },
-        "in_progress": {
-            "label": "In progress",
-            "unit": "dispatches",
-            "values": in_progress_values,
         },
         "rate_limit": rate_limit_payload,
     });
@@ -134,82 +119,6 @@ fn day_window(today: NaiveDate, days: i64) -> Vec<String> {
         out.push(date.format("%Y-%m-%d").to_string());
     }
     out
-}
-
-/// Count `task_dispatches` rows per local date in `date_keys`. Bucketed in Rust because PG's
-/// `created_at::date` uses the session timezone, which can differ from `chrono::Local`.
-async fn collect_in_progress_trend_pg(
-    pool: &sqlx::PgPool,
-    date_keys: &[String],
-) -> Vec<serde_json::Value> {
-    if date_keys.is_empty() {
-        return Vec::new();
-    }
-    let Some(first_key) = date_keys.first() else {
-        return Vec::new();
-    };
-    let Ok(first_local_date) = chrono::NaiveDate::parse_from_str(first_key, "%Y-%m-%d") else {
-        tracing::warn!(
-            day = %first_key,
-            "home_kpi_trends in-progress: first date_key is not a valid YYYY-MM-DD"
-        );
-        return vec![json!(0); date_keys.len()];
-    };
-    let Some(local_start_naive) = first_local_date.and_hms_opt(0, 0, 0) else {
-        return vec![json!(0); date_keys.len()];
-    };
-    let Some(local_start) = Local.from_local_datetime(&local_start_naive).single() else {
-        // Ambiguous or skipped local midnight (DST): the lower bound only narrows the
-        // scan, so dropping it is still correct.
-        return collect_in_progress_trend_pg_with_lower_bound(pool, date_keys, None).await;
-    };
-    let utc_lower = local_start.with_timezone(&chrono::Utc);
-    collect_in_progress_trend_pg_with_lower_bound(pool, date_keys, Some(utc_lower)).await
-}
-
-async fn collect_in_progress_trend_pg_with_lower_bound(
-    pool: &sqlx::PgPool,
-    date_keys: &[String],
-    lower_bound_utc: Option<chrono::DateTime<chrono::Utc>>,
-) -> Vec<serde_json::Value> {
-    let rows_result = match lower_bound_utc {
-        Some(lower) => {
-            sqlx::query("SELECT created_at FROM task_dispatches WHERE created_at >= $1")
-                .bind(lower)
-                .fetch_all(pool)
-                .await
-        }
-        None => {
-            sqlx::query("SELECT created_at FROM task_dispatches")
-                .fetch_all(pool)
-                .await
-        }
-    };
-    let rows = match rows_result {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(error = %error, "home_kpi_trends in-progress query failed");
-            return vec![json!(0); date_keys.len()];
-        }
-    };
-
-    let mut by_day: BTreeMap<String, i64> = BTreeMap::new();
-    for row in rows {
-        let Ok(created_at) = row.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at") else {
-            continue;
-        };
-        let local_day = created_at
-            .with_timezone(&Local)
-            .date_naive()
-            .format("%Y-%m-%d")
-            .to_string();
-        *by_day.entry(local_day).or_insert(0) += 1;
-    }
-
-    date_keys
-        .iter()
-        .map(|d| json!(by_day.get(d).copied().unwrap_or(0)))
-        .collect()
 }
 
 /// Reshape `/api/rate-limits` providers into home-KPI entries: `current_pct` is the max
