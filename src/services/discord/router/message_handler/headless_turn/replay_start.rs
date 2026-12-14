@@ -62,6 +62,55 @@ impl Request<'_> {
             .is_some_and(|session| session.channel_name.as_deref() != Some(hint))
     }
 
+    #[cfg(unix)]
+    pub(super) async fn recorded_imessage(
+        &self,
+        http: &Arc<serenity::Http>,
+        state: &mut InflightTurnState,
+        input: super::super::agy_recorded::Input<'_>,
+        start: &crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart,
+        ordinary: bool,
+    ) -> Result<
+        Option<(
+            super::super::agy_recorded::Handoff,
+            crate::services::turn_host::TurnHost,
+        )>,
+        HeadlessTurnStartError,
+    > {
+        use super::super::agy_recorded;
+        if crate::services::imsg_reply::agy_input::claimed().is_none() {
+            return Ok(None);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::services::imsg_reply::agy_input::SELECTED_WRITER
+            .try_with(|_| ())
+            .is_ok()
+        {
+            return Ok(None);
+        }
+        super::super::provider_dispatch::AgyForeground::stamp_http(state);
+        let candidate = agy_recorded::candidate(
+            self.shared,
+            self.provider,
+            (self.channel, self.reservation.user_msg_id()),
+            (
+                None,
+                crate::services::discord::router::TurnKind::Foreground,
+                true,
+            ),
+        )
+        .filter(|_| ordinary && self.source == Some("imessage"))
+        .ok_or_else(|| {
+            HeadlessTurnStartError::Conflict("agy recorded iMessage writer held".into())
+        })?;
+        let (recorded, host) = candidate
+            .prepare(http, self.shared, state, input, start, ordinary)
+            .await
+            .map_err(HeadlessTurnStartError::Conflict)?;
+        recorded.stamp(state);
+        Ok(Some((recorded, host)))
+    }
+
     pub(super) async fn save_inflight_claim(
         &self,
         state: &mut InflightTurnState,

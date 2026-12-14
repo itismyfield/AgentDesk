@@ -256,7 +256,9 @@ pub async fn deliver_turn_input(
     };
     imsg_reply::audit_receipts::flush_originless(pool).await;
     let audit = audit::DeliveryAudit::new(pool, registry, &target, caller.auth_strength());
-    if let Some(selection) = imsg_reply::agy_input::selected(&target.provider, channel_id) {
+    if source == "imessage"
+        && let Some(selection) = imsg_reply::agy_input::selected(&target.provider, channel_id)
+    {
         return agy_input::deliver(
             &audit,
             selection,

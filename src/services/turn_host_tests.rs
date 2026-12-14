@@ -409,6 +409,7 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         herdr_session: "agentdesk".into(),
     };
     let relay = |endpoint| RecordedStdio {
+        logical_channel: CHANNEL,
         endpoint,
         owner: HostedOwner {
             provider: ProviderKind::Antigravity.as_str().into(),
@@ -471,6 +472,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     ));
     let agy = ProviderKind::Antigravity;
     let relay = RecordedStdio {
+        logical_channel: CHANNEL,
         endpoint: launch_endpoint(session_hosts::herdr_endpoint(CHANNEL).unwrap()),
         owner: HostedOwner {
             provider: agy.as_str().into(),
