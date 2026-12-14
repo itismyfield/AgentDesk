@@ -975,4 +975,20 @@ fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
         !unread_after_settled_stop(&path, Some(EFFORT_SELECTOR)),
         "the selector still holds"
     );
+    let active = root.path().join("active.jsonl");
+    let held = Some(InputRefusal::Waits(
+        crate::services::claude_tui::readiness::WaitCause::Modal,
+    ));
+    let refusal = |clear: &std::path::Path, capture: &str| {
+        screen_refusal("held-stop", &active, clear, Some(capture))
+    };
+    assert_eq!(refusal(&path, "Press Enter to confirm"), None);
+    assert_eq!(refusal(&active, "Press Enter to confirm"), held);
+    assert_eq!(refusal(&path, EFFORT_SELECTOR), held);
+    for draft in ["my unsent draft", "[User: x] pending"] {
+        assert_eq!(
+            refusal(&path, &pane("done", draft)),
+            Some(InputRefusal::Unknown)
+        );
+    }
 }

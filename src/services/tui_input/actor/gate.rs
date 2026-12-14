@@ -13,7 +13,6 @@ use crate::services::tmux_common::{
     tmux_capture_indicates_claude_tui_prompt_draft,
     tmux_capture_indicates_claude_tui_ready_for_input,
 };
-use crate::services::tui_input::submission::SubmitContext;
 use crate::services::tui_o::shadow::ShadowProvider;
 
 #[cfg(test)]
@@ -35,34 +34,11 @@ pub fn judge_pane(provider: ShadowProvider, capture: &str) -> PaneVerdict {
     }
 }
 
-pub(crate) fn submission_admits(
-    provider: ShadowProvider,
-    capture: &str,
-    context: SubmitContext,
-) -> bool {
-    if judge_pane(provider, capture) == PaneVerdict::Ready {
-        return true;
-    }
-    let plain = strip_ansi_escape_sequences(capture);
-    context.permits_busy(provider)
-        && judge_pane(provider, capture) != PaneVerdict::Modal
-        && tmux_capture_indicates_claude_tui_busy(&plain)
-        && tmux_capture_indicates_claude_tui_exact_empty_composer(&plain)
-        && claude_composer_empty_when_present(capture)
-        && !tmux_capture_indicates_claude_tui_prompt_draft(&plain)
-}
-
-pub(crate) fn own_steering_draft(capture: &str, frame: &str) -> bool {
-    let plain = strip_ansi_escape_sequences(capture);
-    claude_composer_not_known_empty(capture)
-        && claude_composer_rows(&plain).is_some_and(|rows| rows.join("\n") == frame)
-}
-
 fn judge_claude(capture: &str) -> PaneVerdict {
     let plain = strip_ansi_escape_sequences(capture);
     let pane = normalize_prompt_readiness_panel_in_capture(&plain);
     // An MCP auth banner is chrome, not a modal; the same submit's receipt decides it.
-    if detect_claude_startup_dialog(&pane).is_some() || claude_submission_modal(&pane) {
+    if claude_submission_modal(&pane) {
         return PaneVerdict::Modal;
     }
     let ready = !tmux_capture_indicates_claude_tui_prompt_draft(&pane)
@@ -121,7 +97,7 @@ pub(crate) fn own_draft(
                     == frame.split_whitespace().collect::<String>())
             && !submission_modal_in_pane(&plain);
     }
-    if !claude_composer_not_known_empty(capture) {
+    if busy_inject::composer_owner(capture) == busy_inject::ComposerOwner::Empty {
         return false;
     }
     let Some(rows) = claude_composer_rows(&plain) else {
@@ -154,11 +130,6 @@ fn claude_measured_composer_empty(capture: &str) -> bool {
     busy_inject::draft_sighting(capture) == DraftSighting::Settled
 }
 
-// An empty field cannot prove our payload even when its native hint matches the frame.
-fn claude_composer_not_known_empty(capture: &str) -> bool {
-    busy_inject::composer_owner(capture) != busy_inject::ComposerOwner::Empty
-}
-
 /// A visible composer must parse as exactly empty; a busy-only capture has no marker.
 pub(crate) fn claude_composer_empty_when_present(capture: &str) -> bool {
     let plain = strip_ansi_escape_sequences(capture);
@@ -168,27 +139,30 @@ pub(crate) fn claude_composer_empty_when_present(capture: &str) -> bool {
         })
 }
 
-// Submit modal controls belong to current adjacent chrome, outside the typed composer body.
+fn claude_box(lines: &[&str]) -> Option<(usize, usize)> {
+    let start = lines.iter().rposition(|line| claude_prompt_row(line))?;
+    let end = (start + 1..lines.len()).find(|&i| claude_border_row(lines[i]))?;
+    Some((start, end))
+}
+
+pub(crate) fn claude_chrome_modal(plain: &str, outside: Option<[&[&str]; 2]>) -> bool {
+    let chrome = outside.map(|parts| parts.concat().join("\n"));
+    tmux_capture_indicates_claude_tui_interactive_modal(chrome.as_deref().unwrap_or(plain))
+}
+
 fn claude_submission_modal(plain: &str) -> bool {
-    let lines: Vec<_> = plain.lines().collect();
-    let Some(start) = lines.iter().rposition(|line| claude_prompt_row(line)) else {
-        return tmux_capture_indicates_claude_tui_interactive_modal(plain);
-    };
-    let Some(end) = (start + 1..lines.len()).find(|&i| claude_border_row(lines[i])) else {
-        return tmux_capture_indicates_claude_tui_interactive_modal(plain);
-    };
-    let top = (0..start)
-        .rev()
-        .take_while(|&i| !lines[i].trim().is_empty())
-        .last()
-        .unwrap_or(start);
-    let chrome = lines[top..start]
-        .iter()
-        .chain(lines[end + 1..].iter())
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n");
-    tmux_capture_indicates_claude_tui_interactive_modal(&chrome)
+    if detect_claude_startup_dialog(plain).is_some() {
+        return true;
+    }
+    let lines = plain.lines().collect::<Vec<_>>();
+    let outside = claude_box(&lines).map(|(start, end)| {
+        let top = lines[..start]
+            .iter()
+            .rposition(|line| line.trim().is_empty())
+            .map_or(0, |index| index + 1);
+        [&lines[top..start], &lines[end + 1..]]
+    });
+    claude_chrome_modal(plain, outside)
 }
 
 // Clear a proven composer body while preserving its borders for footer evidence.
@@ -198,39 +172,26 @@ pub fn submission_busy(provider: ShadowProvider, plain: &str) -> bool {
     }
     let lines: Vec<_> = plain.lines().collect();
     let outside = claude_composer_rows(plain).and_then(|_| {
-        let start = lines.iter().rposition(|line| claude_prompt_row(line))?;
-        let end = (start + 1..lines.len()).find(|&i| claude_border_row(lines[i]))?;
-        Some(
-            lines[..start]
-                .iter()
-                .copied()
-                .chain(["❯"])
-                .chain(lines[end..].iter().copied())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
+        let (start, end) = claude_box(&lines)?;
+        Some([&lines[..start], &["❯"], &lines[end..]].concat().join("\n"))
     });
     tmux_capture_indicates_claude_tui_busy(outside.as_deref().unwrap_or(plain))
 }
 
 // The bottom Claude composer's rows, prompt and continuation indent removed; none under a modal.
 fn claude_composer_rows(plain: &str) -> Option<Vec<&str>> {
-    if detect_claude_startup_dialog(plain).is_some() || claude_submission_modal(plain) {
+    if claude_submission_modal(plain) {
         return None;
     }
     let lines: Vec<_> = plain.lines().collect();
-    let start = lines.iter().rposition(|line| claude_prompt_row(line))?;
-    let end = (start + 1..lines.len()).find(|&i| claude_border_row(lines[i]))?;
+    let (start, end) = claude_box(&lines)?;
     // An indented border-like row is pasted text, so the real border cannot be told apart.
     if lines[end].starts_with(char::is_whitespace) {
         return None;
     }
     // An indented marker may be a pasted continuation, so it proves no composer boundary.
     let first = lines[start].strip_prefix('❯')?;
-    let first = first
-        .strip_prefix(' ')
-        .or_else(|| first.strip_prefix('\u{00a0}'))
-        .unwrap_or(first);
+    let first = first.strip_prefix([' ', '\u{00a0}']).unwrap_or(first);
     // Claude draws each continuation row two columns in, keeping the line's own leading spaces;
     // a row indented any other way is not our paste.
     let mut rows = vec![first];
@@ -241,12 +202,12 @@ fn claude_composer_rows(plain: &str) -> Option<Vec<&str>> {
 }
 
 /// A row the Claude composer reader takes for the prompt.
-pub(crate) fn claude_prompt_row(line: &str) -> bool {
+fn claude_prompt_row(line: &str) -> bool {
     line.trim_start().starts_with('❯')
 }
 
 /// A row the Claude composer reader takes for a border.
-pub(crate) fn claude_border_row(line: &str) -> bool {
+fn claude_border_row(line: &str) -> bool {
     let line = line.trim();
     line.chars().all(|c| c == '─') && line.len() >= 3
 }
