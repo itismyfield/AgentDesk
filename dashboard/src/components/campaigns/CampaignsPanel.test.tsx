@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { getCampaign, getCampaignDetail, getCampaigns, setCampaignAutoQueue, updateCampaignNode, type Campaign } from "../../api/campaigns";
+import { getCampaignDetail, getCampaigns, updateCampaignNode, type Campaign } from "../../api/campaigns";
 import { ApiRequestError } from "../../api/httpClient";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
 import CampaignsPanel from "./CampaignsPanel";
@@ -10,8 +10,7 @@ import { makeCampaignNode, makeLargeCampaign } from "./campaignTestFixtures";
 
 vi.mock("../../api/campaigns", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/campaigns")>()),
-  getCampaigns: vi.fn(), getCampaign: vi.fn(), getCampaignDetail: vi.fn(), updateCampaignNode: vi.fn(), setCampaignAutoQueue: vi.fn(),
-  campaignReadMark: () => 1, // the mocked list reads are numbered 1
+  getCampaigns: vi.fn(), getCampaignDetail: vi.fn(), updateCampaignNode: vi.fn(),
 }));
 // Server campaigns have their own tests; here the panel shows legacy campaigns only.
 vi.mock("../../api/serverCampaigns", async (importOriginal) => ({
@@ -97,7 +96,7 @@ beforeEach(() => {
   root = createRoot(container);
   vi.mocked(getCampaigns).mockResolvedValue({
     campaigns: [campaign],
-    live: {}, read: 1,
+    live: {},
   });
 });
 afterEach(async () => {
@@ -139,7 +138,7 @@ it("restores the selected campaign and exposes the durable continuation checkpoi
   window.localStorage.setItem(STORAGE_KEYS.dashboardActiveCampaign, JSON.stringify(campaign.id));
   vi.mocked(getCampaigns).mockResolvedValue({
     campaigns: [other, campaign],
-    live: {}, read: 1,
+    live: {},
   });
   await render();
   expect(card("ongoing").getAttribute("aria-current")).toBe("true");
@@ -160,7 +159,7 @@ it("retains the prior checkpoint and explicitly marks a failed refresh", async (
 });
 
 it("shows an empty state and distinguishes initial fetch failure", async () => {
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [], live: {} });
   await render();
   expect(page()).toContain("No campaigns yet");
   vi.mocked(getCampaigns).mockRejectedValue(new Error("Forbidden"));
@@ -175,7 +174,7 @@ it("preserves the edit revision and the draft when another session changes the c
   await act(async () => button("Edit task").click());
   vi.mocked(getCampaigns).mockResolvedValue({
     campaigns: [{ ...campaign, revision: 6 }],
-    live: {}, read: 1,
+    live: {},
   });
   await act(async () => button("Refresh").click());
   vi.mocked(updateCampaignNode).mockRejectedValue(new ApiRequestError("conflict", { status: 409 }));
@@ -186,7 +185,7 @@ it("preserves the edit revision and the draft when another session changes the c
 });
 
 it("shows a 120-task campaign as running cards, attention rows and status lists without a full graph", async () => {
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [makeLargeCampaign()], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [makeLargeCampaign()], live: {} });
   await render();
   expect(container.querySelector("[data-graph-nodes]")).toBeNull();
   expect(container.querySelector(".campaign-detail-status")?.textContent).toBe("Running · 20 running, 20 blocked, 20 failed");
@@ -206,7 +205,7 @@ it("shows a 120-task campaign as running cards, attention rows and status lists 
 it("marks only post-merge held tasks with a hold badge in the task list", async () => {
   const large = makeLargeCampaign();
   large.nodes[0] = { ...large.nodes[0], post_merge_hold: "release deploy, then 24h relay observation" };
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [large], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [large], live: {} });
   await render();
   await act(async () => container.querySelector<HTMLButtonElement>(".campaign-status-chips button")!.click());
   const held = (id: string) => container.querySelector(`.campaign-task-row[data-node-id="${id}"]`)?.textContent ?? "";
@@ -218,7 +217,7 @@ it("preserves the selection and a task edit draft across polls, task changes and
   const large = makeLargeCampaign();
   vi.mocked(getCampaigns).mockResolvedValue({
     campaigns: [large, campaign],
-    live: {}, read: 1,
+    live: {},
   });
   await render();
   await selectTask("task-31");
@@ -234,7 +233,7 @@ it("preserves the selection and a task edit draft across polls, task changes and
   expect(Array.from(document.querySelectorAll("form input")).some((input) => (input as HTMLInputElement).value === "Gateway follow-up")).toBe(true);
   vi.mocked(getCampaigns).mockResolvedValue({
     campaigns: [{ ...large, revision: 6 }, campaign],
-    live: {}, read: 1,
+    live: {},
   });
   await act(async () => button("Refresh").click());
   expect(document.querySelector(".campaign-node-detail h3")?.textContent).toContain("Task 31");
@@ -250,7 +249,7 @@ it("preserves the selection and a task edit draft across polls, task changes and
 });
 
 it("opens a group's task graph from the connections graph and a task from it, and closing the task returns to its card", async () => {
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [makeLargeCampaign()], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [makeLargeCampaign()], live: {} });
   await render();
   await act(async () => button("Connections").click());
   expect(container.querySelector("[data-graph-nodes]")?.getAttribute("data-graph-nodes")).toBe("4");
@@ -266,24 +265,9 @@ it("opens a group's task graph from the connections graph and a task from it, an
   expect(document.activeElement?.getAttribute("data-task-id")).toBe("task-30");
 });
 
-it("keeps an auto-run save that could not be confirmed, or is still pending, across a switch to Connections and back", async () => {
-  vi.mocked(setCampaignAutoQueue).mockRejectedValueOnce(new Error("Offline")).mockReturnValueOnce(new Promise(() => {}));
-  vi.mocked(getCampaign).mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce(campaign);
-  await render();
-  const control = () => container.querySelector<HTMLElement>(".campaign-auto-queue [role=switch], button.campaign-auto-queue")!;
-  const roundTrip = async () => { await act(async () => button("Connections").click()); await act(async () => button("Overview").click()); };
-  await act(async () => control().click());
-  await roundTrip();
-  expect([control().dataset.state, control().textContent]).toEqual(["unknown", "Check auto-run"]);
-  await act(async () => control().click()); // the read-back answers, then a save that never answers
-  await act(async () => control().click());
-  await roundTrip();
-  expect(control().matches(":disabled")).toBe(true);
-});
-
 it("finds a task outside every preview by its session or node id and opens it", async () => {
   const nodes = Array.from({ length: 431 }, (_, index) => makeCampaignNode(`task-${index}`, { title: `Task ${index}`, status: index % 2 ? "completed" : "pending", session_id: `session-${index}` }));
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [{ ...campaign, nodes }], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [{ ...campaign, nodes }], live: {} });
   await render();
   const found = () => Array.from(container.querySelectorAll('[aria-label="Found tasks"] [data-task-id]'), (row) => row.getAttribute("data-task-id"));
   await typeValue(container.querySelector<HTMLInputElement>('input[aria-label="Find a task"]')!, "session-417");
@@ -300,7 +284,7 @@ it("does not discard a newer draft when an older save resolves after switching a
   };
   vi.mocked(getCampaigns).mockResolvedValue({
     campaigns: [twoTasks],
-    live: {}, read: 1,
+    live: {},
   });
   let resolveSave!: (value: Campaign) => void;
   vi.mocked(updateCampaignNode).mockImplementationOnce(
@@ -349,7 +333,7 @@ it("never regresses a newer polled revision when an older save response arrives"
     revision: 9,
     nodes: [{ ...campaign.nodes[0], next_action: "Newer authoritative checkpoint" }],
   };
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [latest], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [latest], live: {} });
   await act(async () => button("Refresh").click());
   await act(async () => resolveSave({ ...campaign, revision: 6 }));
   expect(document.querySelector("form")).toBeNull();
@@ -357,7 +341,7 @@ it("never regresses a newer polled revision when an older save response arrives"
   // A stale read response is fenced too, regardless of its request arrival order.
   vi.mocked(getCampaigns).mockResolvedValue({
     campaigns: [{ ...campaign, revision: 7 }],
-    live: {}, read: 1,
+    live: {},
   });
   await act(async () => button("Refresh").click());
   expect(document.querySelector(".campaign-next")?.textContent).toContain("Newer authoritative checkpoint");
@@ -398,7 +382,7 @@ it("shows what the issue card is doing next to the ledger status without sending
   };
   vi.mocked(getCampaigns).mockResolvedValue({
     campaigns: [linked],
-    live: { ongoing: { review: live } }, read: 1,
+    live: { ongoing: { review: live } },
   });
   await render();
   expect(page()).toContain("Running tasks 1");
@@ -438,7 +422,7 @@ it("does not call a dispatch running when no session is working on it", async ()
   };
   vi.mocked(getCampaigns).mockResolvedValue({
     campaigns: [linked],
-    live: { ongoing: { review: live } }, read: 1,
+    live: { ongoing: { review: live } },
   });
   await render();
   expect(page()).toContain("Running tasks 0");
@@ -471,7 +455,7 @@ it.each(["pending", "completed"])("shows the working implementation on a pending
   };
   vi.mocked(getCampaigns).mockResolvedValue({
     campaigns: [linked],
-    live: { ongoing: { review: live } }, read: 1,
+    live: { ongoing: { review: live } },
   });
   await render();
   expect(page()).toContain("Running tasks 1");
@@ -492,7 +476,7 @@ it.each(["pending", "completed"])("shows the working implementation on a pending
 it("reads the campaign list once and then polls only the shown campaign, and none while the page is hidden", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const polled = { ...campaign, revision: 6, nodes: [{ ...campaign.nodes[0], next_action: "Polled checkpoint" }] };
-  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: polled, live: {}, read: 2 });
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: polled, live: {} });
   try {
     await render();
     await act(async () => { vi.advanceTimersByTime(15_000); });
@@ -513,7 +497,7 @@ it("reads the campaign list once and then polls only the shown campaign, and non
 
 it("shows a task number once, and the stage as one line under the title", async () => {
   const numbered = { ...campaign, nodes: [{ ...campaign.nodes[0], status: "pending" as const, title: "#7 Review current head", issue_url: "https://github.com/o/r/issues/7", stage: "Absorbed into #7272 acceptance" }] };
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [numbered], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [numbered], live: {} });
   await render();
   await act(async () => container.querySelector<HTMLButtonElement>(".campaign-status-chips button")!.click());
   const row = container.querySelector(".campaign-task-row")!;
@@ -525,14 +509,14 @@ it("shows a task number once, and the stage as one line under the title", async 
 it("reads the shown campaign in full right after the summary list and notes the details still loading", async () => {
   const summary = { ...campaign, nodes_partial: true, nodes: campaign.nodes.map((node) => ({ ...node, details: "" })) };
   const full = { ...campaign, nodes: campaign.nodes.map((node) => ({ ...node, details: "Stored notes" })) };
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [summary], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [summary], live: {} });
   let finish: (value: Awaited<ReturnType<typeof getCampaignDetail>>) => void = () => {};
   vi.mocked(getCampaignDetail).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   await render();
   expect(getCampaignDetail).toHaveBeenCalledWith("ongoing");
   await selectTask();
   expect(page()).toContain("Loading details and verification records");
-  await act(async () => finish({ campaign: full, live: {}, read: 2 }));
+  await act(async () => finish({ campaign: full, live: {} }));
   expect(page()).toContain("Stored notes");
   expect(page()).not.toContain("Loading details and verification records");
   expect(getCampaignDetail).toHaveBeenCalledOnce();
@@ -556,7 +540,7 @@ it("opens a task in a pane docked beside the overview and gives focus back to it
 it("filters campaigns by title or ID from the list search box", async () => {
   const alpha = { ...campaign, id: "alpha-dag", title: "Alpha release" };
   const beta = { ...campaign, id: "beta-ops", title: "Beta rollout" };
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [alpha, beta], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [alpha, beta], live: {} });
   await render();
   const search = container.querySelector<HTMLInputElement>('input[aria-label="Search campaigns"]')!;
   await typeValue(search, "beta-ops");
@@ -586,7 +570,7 @@ it("switches Connections to HandoffSwimlanes and opens a selected task from a la
       makeCampaignNode("r1", { title: "Relay handoff", group: "Relay", status: "blocked", dependencies: ["g1"], blocker: "Waiting on schema" }),
     ],
   };
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [multi], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [multi], live: {} });
   await render();
   await act(async () => button("Connections").click());
   await act(async () => button("Swimlanes").click());
@@ -617,7 +601,7 @@ it("defaults large campaign swimlanes (>24 tasks) to active-only, hides finished
     ...Array.from({ length: 24 }, (_, i) => makeCampaignNode(`done-${i}`, { title: `Done ${i}`, group: "FinishedGroup", status: "completed" })),
     makeCampaignNode("run-1", { title: "Active relay", group: "ActiveGroup", status: "running", dependencies: ["done-0"] }),
   ];
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [{ ...campaign, nodes }], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [{ ...campaign, nodes }], live: {} });
   await render();
   await act(async () => button("Connections").click());
   await act(async () => button("Swimlanes").click());
@@ -657,7 +641,7 @@ it("falls back to a right-side slide-over Drawer when docking would leave < 520p
         makeCampaignNode("done-1", { title: "Completed item", status: "completed", stage: "done" }),
       ],
     };
-    vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [withDone], live: {}, read: 1 });
+    vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [withDone], live: {} });
     await render();
     await selectTask("review");
 
@@ -720,7 +704,7 @@ it("filters tasks by group from the Overview progress track and opens Wave Gantt
       makeCampaignNode("r2", { title: "Relay rollout", group: "Relay", status: "pending", dependencies: ["r1"] }),
     ],
   };
-  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [multi], live: {}, read: 1 });
+  vi.mocked(getCampaigns).mockResolvedValue({ campaigns: [multi], live: {} });
   await render();
 
   // Overview renders ProjectProgressCard with group radio cards

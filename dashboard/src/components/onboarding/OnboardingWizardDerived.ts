@@ -227,8 +227,8 @@ export function buildOnboardingWizardDerived({
       ok: completionReady,
       detail: completionReady
         ? tr(
-            "완료 시 Discord 채널, 설정 파일, 파이프라인 검증까지 서버에서 진행합니다.",
-            "Completion will apply Discord channels, settings, and pipeline verification on the server.",
+            "완료 시 Discord 채널과 설정 파일 검증까지 서버에서 진행합니다.",
+            "Completion will apply Discord channels and settings on the server.",
           )
         : tr("이전 단계의 실패 항목이 남아 있어 아직 완료를 실행할 수 없습니다.", "A previous step is still failing, so completion is blocked."),
     },
@@ -292,19 +292,11 @@ export function buildOnboardingWizardDerived({
       ),
     },
     {
-      key: "pipeline",
-      label: tr("기본 운영 파이프라인", "Default operating pipeline"),
-      detail: tr(
-        "기본 채널/카테고리와 함께 초기 파이프라인/설정 재생성을 같은 완료 작업에서 처리합니다.",
-        "Rebuilds the initial pipeline and baseline settings alongside the default channels and categories.",
-      ),
-    },
-    {
       key: "verification",
       label: tr("완료 후 검증", "Post-apply verification"),
       detail: tr(
-        "성공 응답은 설정 산출물과 기본 파이프라인 파일 검증이 끝난 뒤에만 내려옵니다. 현재 체크리스트는 read-back 비교가 아니라 생성/검증 결과 요약입니다.",
-        "A success response arrives only after settings artifacts and the default pipeline file are verified. The current checklist is a summary of creation/verification, not a read-back diff.",
+        "성공 응답은 설정 산출물 검증이 끝난 뒤에만 내려옵니다. 현재 체크리스트는 read-back 비교가 아니라 생성/검증 결과 요약입니다.",
+        "A success response arrives only after settings artifacts are verified. The current checklist is a summary of creation/verification, not a read-back diff.",
       ),
     },
   ];

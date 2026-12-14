@@ -152,24 +152,6 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             summary: format!("provider {provider} is recovering {count} channel(s)"),
             next_step: "wait for recovery or inspect stale recovery markers".to_string(),
         },
-        ["dispatch_outbox_oldest_pending_age", age] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "dispatch_outbox",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("dispatch outbox oldest pending age is {age}s"),
-            next_step: "inspect dispatch outbox retry worker and delivery failures".to_string(),
-        },
-        ["pipeline_override_warnings", count] => ClassifiedReason {
-            raw: raw.to_string(),
-            subsystem: "config_audit",
-            severity: Severity::Warning,
-            fix_safety: FixSafety::ReadOnly,
-            security_exposure: SecurityExposure::OperationalMetadata,
-            summary: format!("pipeline override warnings count is {count}"),
-            next_step: "run config audit and inspect override report".to_string(),
-        },
         [
             "global_active_counter_out_of_bounds",
             raw_val,
@@ -383,11 +365,11 @@ mod health_classification_tests {
     fn worker_recovery_reason_codes_classify() {
         // #4515 PR2: budget exhaustion is a fatal, restart-required error.
         let exhausted =
-            classify_degraded_reason("worker_local_restart_budget_exhausted:dispatch_outbox");
+            classify_degraded_reason("worker_local_restart_budget_exhausted:github_sync");
         assert_eq!(exhausted.subsystem, "worker_recovery");
         assert_eq!(exhausted.severity, Severity::Error);
         assert_eq!(exhausted.fix_safety, FixSafety::ExplicitRestartRequired);
-        assert!(exhausted.summary.contains("dispatch_outbox"));
+        assert!(exhausted.summary.contains("github_sync"));
         assert_ne!(exhausted.summary, exhausted.raw);
 
         // An un-migrated LoopOwned worker death is a warning needing a restart.

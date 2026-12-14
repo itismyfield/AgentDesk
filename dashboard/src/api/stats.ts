@@ -71,7 +71,6 @@ export interface HomeKpiTrendsResponse {
   dates: string[];
   tokens: HomeKpiSeries;
   cost: HomeKpiSeries;
-  in_progress: HomeKpiSeries;
   rate_limit: HomeKpiRateLimit;
 }
 
@@ -83,8 +82,3 @@ export async function getHomeKpiTrends(
     signal: opts?.signal,
   });
 }
-
-// ── Kanban & Dispatches ──
-
-// #2050 P2 finding 5 — surface server-side filters (status / repo_id /
-// assignee_agent_id) the API already supports, so callers no longer have to

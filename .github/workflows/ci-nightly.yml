@@ -762,13 +762,6 @@ jobs:
             FAIL=1
           fi
 
-          echo "=== Checking policies/ exist ==="
-          for f in policies/default-pipeline.yaml policies/kanban-rules.js policies/timeouts.js policies/auto-queue.js policies/review-automation.js; do
-            if [ ! -f "$f" ]; then
-              echo "ERROR: Required policy file missing: $f"
-              FAIL=1
-            fi
-          done
 
           exit $FAIL
 

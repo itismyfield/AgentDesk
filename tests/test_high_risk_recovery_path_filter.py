@@ -28,9 +28,8 @@ ALWAYS_ON = "### Always-on (필터 없음)"
 # One file per module imported by the three SUTs this lane runs:
 # `src/high_risk_recovery.rs`, `services::hang_forensics` and
 # `services::health_diagnostics`.
-ONE_HOP_IMPORTS = """defaults.json policies/default-pipeline.yaml src/config.rs
-    src/pipeline.rs src/services/dispatches/discord_delivery/mod.rs
-    src/services/dispatches/outbox_queue.rs src/services/observability/mod.rs
+ONE_HOP_IMPORTS = """defaults.json src/config.rs
+    src/services/observability/mod.rs
     src/services/git/commit_resolver.rs src/services/platform/mod.rs
     src/config_live_reload.rs src/services/dispatch_gate.rs
     src/services/session_activity.rs""".split()
@@ -228,8 +227,6 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
             "src/services/discord/placeholder_live_events/mod.rs",
             "Cargo.toml",
             "migrations/postgres/0101_canonical_discord_session_identity.sql",
-            "policies/ci-recovery.js",
-            "policies/default-pipeline.yaml",
         ):
             with self.subTest(path=path):
                 self.assertIn(LANE, select(self.filters, [path]))
