@@ -207,6 +207,7 @@ thread_local! {
 }
 
 pub const MAX_REQUESTED_KEYS: usize = 256;
+const MAX_REQUESTED_KEY_BYTES: usize = 64 * 1024;
 
 pub fn local(
     root: &Path,
@@ -214,17 +215,38 @@ pub fn local(
     requested: &[(UnitKey, u32)],
     deadline: Instant,
 ) -> Option<LocalEvidence> {
-    const LINE_CAP: usize = 1024 * 1024;
-    const PAYLOAD_CAP: usize = 2 * 1024 * 1024;
-    if requested.is_empty()
-        || requested.len() > MAX_REQUESTED_KEYS
-        || requested
-            .iter()
-            .map(|(key, _)| key.native_key.len())
-            .sum::<usize>()
-            > 64 * 1024
-        || Instant::now() >= deadline
-    {
+    let mut found = None;
+    if batch_end(requested, 0)? != requested.len() {
+        return None;
+    }
+    local_batches(root, channel, requested, deadline, |_, evidence| {
+        found = Some(evidence);
+        true
+    })?;
+    found
+}
+
+fn batch_end(requested: &[(UnitKey, u32)], start: usize) -> Option<usize> {
+    let mut bytes = 0usize;
+    let count = requested[start..]
+        .iter()
+        .take(MAX_REQUESTED_KEYS)
+        .take_while(|(key, _)| {
+            bytes = bytes.saturating_add(key.native_key.len());
+            bytes <= MAX_REQUESTED_KEY_BYTES
+        })
+        .count();
+    (count > 0).then_some(start + count)
+}
+
+pub fn local_batches(
+    root: &Path,
+    channel: u64,
+    requested: &[(UnitKey, u32)],
+    deadline: Instant,
+    mut visit: impl FnMut(std::ops::Range<usize>, LocalEvidence) -> bool,
+) -> Option<()> {
+    if requested.is_empty() || Instant::now() >= deadline {
         return None;
     }
     let store = OStore::existing(root)?;
@@ -234,14 +256,42 @@ pub fn local(
     let path = dir.join(LEDGER_FILE);
     let mut file = File::open(&path).ok()?;
     let before = file.metadata().ok()?;
-    let identity = crate::services::tui_o::shadow::capture::file_identity(&before);
     #[cfg(any(test, feature = "test-support"))]
     AFTER_SNAPSHOT.with(|hook| {
         if let Some(hook) = hook.take() {
             hook();
         }
     });
-    let resumed = resume_point(&mut file, &path, requested, &before);
+    let mut start = 0;
+    while start < requested.len() {
+        let end = batch_end(requested, start)?;
+        let range = start..end;
+        let evidence = scan_local(
+            &mut file,
+            &path,
+            &before,
+            &requested[range.clone()],
+            deadline,
+        )?;
+        if !visit(range, evidence) {
+            return None;
+        }
+        start = end;
+    }
+    Some(())
+}
+
+fn scan_local(
+    file: &mut File,
+    path: &Path,
+    before: &std::fs::Metadata,
+    requested: &[(UnitKey, u32)],
+    deadline: Instant,
+) -> Option<LocalEvidence> {
+    const LINE_CAP: usize = 1024 * 1024;
+    const PAYLOAD_CAP: usize = 2 * 1024 * 1024;
+    let identity = capture::file_identity(before);
+    let resumed = resume_point(file, path, requested, before);
     let (start, mut state, mut next_serial, mut payload_bytes, mut last) = match resumed {
         Some(kept) => (
             kept.end,
@@ -394,7 +444,7 @@ pub fn local(
             }
         }
     }
-    let after = std::fs::metadata(&path).ok()?;
+    let after = std::fs::metadata(path).ok()?;
     if crate::services::tui_o::shadow::capture::file_identity(&after) != identity
         || after.len() < before.len()
         || (after.len() == before.len() && after.modified().ok()? != before.modified().ok()?)
@@ -408,7 +458,7 @@ pub fn local(
     }
     if let (true, Ok(modified)) = (resumable && identity != (0, 0), before.modified()) {
         keep(Resume {
-            path,
+            path: path.to_owned(),
             requested: requested.to_vec(),
             identity,
             end: before.len(),

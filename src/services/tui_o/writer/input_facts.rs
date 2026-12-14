@@ -13,6 +13,7 @@ use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
 };
+use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd};
 use crate::services::tui_turn_state::TuiTurnState;
 
 pub mod native;
@@ -63,6 +64,26 @@ pub struct Resume {
     pub after: u64,
     pub carried: TurnState,
     pub open_after: Option<u64>,
+}
+
+pub struct PreparedPhysicalEnd {
+    end: RestartEnd,
+    snapshot: Fingerprint,
+    was_open: bool,
+}
+
+impl PreparedPhysicalEnd {
+    pub fn end(&self) -> &RestartEnd {
+        &self.end
+    }
+
+    pub fn verified(&self, previous: u64) -> Result<VerifiedEnd, String> {
+        super::restart_end::verified_observed(self.end.clone(), previous, &self.snapshot)
+    }
+
+    pub fn publish(self, root: &std::path::Path) -> Result<Appended, String> {
+        restart_end::append_observed(root, &self.end, Some(&self.snapshot))
+    }
 }
 
 pub struct InputFacts {
@@ -418,40 +439,54 @@ impl InputFacts {
     }
 
     pub fn record_physical_end(
-        mut self,
+        self,
         root: &std::path::Path,
         end_id: String,
         event: &super::binding::BindingEvent,
     ) -> Result<bool, String> {
-        use crate::services::tui_o::store::restart_end::{self, RestartEnd};
         let snapshot = Fingerprint::path(&self.binding.source).map_err(|(_, e)| e)?;
+        let Some(prepared) = self.prepare_physical_end(end_id, event, &snapshot)? else {
+            return Ok(false);
+        };
+        let was_open = prepared.was_open;
+        prepared.publish(root).map(|_| was_open)
+    }
+
+    pub fn prepare_physical_end(
+        mut self,
+        end_id: String,
+        event: &super::binding::BindingEvent,
+        snapshot: &Fingerprint,
+    ) -> Result<Option<PreparedPhysicalEnd>, String> {
         while self.observation_progress().0 < snapshot.len {
             let before = self.observation_progress().0;
-            self.poll(8 * 1024 * 1024)?;
+            self.poll((8 * 1024 * 1024).min(snapshot.len - before))?;
             if self.restart_stale || self.observation_progress().0 <= before {
                 return Err("physical end changed during capture".into());
             }
         }
         let mut opener = self.open_window();
-        if !self.caught_up()? {
-            let record = self.capture.take_tail(&snapshot)?;
-            self.fold(vec![record], Some(&snapshot))?;
+        if self.capture.captured_through() != snapshot.len {
+            let record = self.capture.take_tail(snapshot)?;
+            self.fold(vec![record], Some(snapshot))?;
             opener = self.open_window().or(opener);
         }
         let Capture::Full(capture) = &self.capture else {
             return Err("physical end requires full capture".into());
         };
         let prefix_hash = hex::encode(self.prefix.ok_or("incomplete physical prefix")?.finalize());
-        if self.prefix_through != snapshot.len
-            || capture
-                .verify_eof(snapshot.len, &prefix_hash)
-                .map_err(|e| e.to_string())?
-                != snapshot
-        {
-            return Err("transcript changed during physical end".into());
+        if self.prefix_through != snapshot.len {
+            return Err("incomplete physical prefix".into());
         }
         let Some((open_after, native_turn_id)) = opener else {
-            return Ok(false);
+            return match capture
+                .verify_eof(snapshot.len, &prefix_hash)
+                .map_err(|e| e.to_string())?
+                == *snapshot
+            {
+                true => Ok(None),
+                false => Err("transcript changed during physical end".into()),
+            };
         };
         let end = RestartEnd {
             end_id,
@@ -469,8 +504,11 @@ impl InputFacts {
         if !super::restart_end::scope_matches(&end, event, &self.binding) {
             return Err("restart binding changed".into());
         }
-        restart_end::append_observed(root, &end, Some(&snapshot))
-            .map(|_| matches!(self.state, TurnState::Open { .. }))
+        Ok(Some(PreparedPhysicalEnd {
+            end,
+            snapshot: snapshot.clone(),
+            was_open: matches!(self.state, TurnState::Open { .. }),
+        }))
     }
 
     fn poll_inner(

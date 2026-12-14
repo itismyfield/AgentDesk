@@ -20,6 +20,8 @@ pub mod late_adopt;
 pub mod local_retry;
 pub mod nightly_replay;
 pub mod owed;
+#[cfg(unix)]
+pub mod physical_body;
 pub mod pieces;
 pub mod progress;
 pub mod reply_anchor;

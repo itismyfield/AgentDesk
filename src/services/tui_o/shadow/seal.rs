@@ -1,11 +1,12 @@
 //! Seal and turn bookkeeping: a unit seals once and stays immutable, and Idle observations
 //! close the open native turn of one source.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
 use super::identity::RecordFact;
 use super::unit_plan::UnitPlan;
-use super::{PieceDigest, UnitKey};
+use super::{PieceDigest, SourceId, UnitKey};
 use crate::services::tui_o::size_estimate::map_bytes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,10 +18,17 @@ pub enum SealOutcome {
     Conflict,
 }
 
+#[derive(Debug)]
+pub(crate) struct AnnouncedBody {
+    pub(crate) range: Range<u64>,
+    pub(crate) version: u32,
+    pub(crate) text: String,
+}
+
 #[derive(Debug, Default)]
 pub struct SealRegistry {
     sealed: HashMap<UnitKey, UnitPlan>,
-    announced: BTreeSet<UnitKey>,
+    announced: BTreeMap<UnitKey, HashMap<SourceId, AnnouncedBody>>,
 }
 
 impl SealRegistry {
@@ -35,12 +43,31 @@ impl SealRegistry {
                 UnitPlan::Excluded(_) => 0,
             };
             key.native_key.len() + digest_bytes
+        }) + map_bytes(self.announced.iter(), |(key, pending)| {
+            key.native_key.len()
+                + map_bytes(pending.iter(), |(source, body)| {
+                    source.path.as_os_str().len() + source.session_id.len() + body.text.len()
+                })
         })
     }
 
-    pub fn announce(&mut self, key: UnitKey) {
-        if !self.sealed.contains_key(&key) {
-            self.announced.insert(key);
+    pub(crate) fn announce(
+        &mut self,
+        key: UnitKey,
+        body: Option<(&SourceId, Option<AnnouncedBody>)>,
+    ) {
+        if self.sealed.contains_key(&key) {
+            return;
+        }
+        let sources = self.announced.entry(key).or_default();
+        match body {
+            Some((source, Some(body))) => {
+                sources.insert(source.clone(), body);
+            }
+            Some((source, None)) => {
+                sources.remove(source);
+            }
+            None => {}
         }
     }
 
@@ -61,16 +88,28 @@ impl SealRegistry {
     }
 
     pub fn knows(&self, key: &UnitKey) -> bool {
-        self.sealed.contains_key(key) || self.announced.contains(key)
+        self.sealed.contains_key(key) || self.announced.contains_key(key)
     }
 
     /// Announced units whose sealing record has not been captured yet.
     pub fn unsealed(&self) -> Vec<UnitKey> {
-        self.announced.iter().cloned().collect()
+        self.announced.keys().cloned().collect()
     }
 
-    pub(crate) fn end_announced(&mut self, keys: &BTreeSet<UnitKey>) {
-        self.announced.retain(|key| !keys.contains(key));
+    pub(crate) fn end_announced(
+        &mut self,
+        source: &SourceId,
+        keys: &BTreeSet<UnitKey>,
+    ) -> Vec<(UnitKey, AnnouncedBody)> {
+        let mut bodies: Vec<_> = keys
+            .iter()
+            .filter_map(|key| {
+                let body = self.announced.remove(key)?.remove(source)?;
+                Some((key.clone(), body))
+            })
+            .collect();
+        bodies.sort_by_key(|(_, body)| body.range.start);
+        bodies
     }
 }
 

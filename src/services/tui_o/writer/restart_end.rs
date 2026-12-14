@@ -215,6 +215,28 @@ fn checked_snapshot(
         .ok()
 }
 
+pub(super) fn verified_observed(
+    end: RestartEnd,
+    previous: u64,
+    observed: &Fingerprint,
+) -> Result<VerifiedEnd, String> {
+    if end.open_after <= previous || end.open_after > end.cutoff || end.cutoff != observed.len {
+        return Err("restart end is outside the observed window".into());
+    }
+    let (snapshot, tail) =
+        restart_end::checked_snapshot(&end, previous).map_err(|error| error.to_string())?;
+    if snapshot != *observed {
+        return Err("restart end is outside the observed source".into());
+    }
+    Ok(VerifiedEnd {
+        end,
+        snapshot: Some(snapshot),
+        captured: false,
+        tail: tail.map(Arc::new),
+        previous,
+    })
+}
+
 /// Called on a worker before folding native records; the current resume nonce may be newer.
 pub fn validated(
     ends: Vec<RestartEnd>,
@@ -317,6 +339,26 @@ pub(super) struct Projection {
 }
 
 impl Projection {
+    #[cfg(unix)]
+    pub(super) fn install_verified(
+        &mut self,
+        mut ends: Vec<VerifiedEnd>,
+        source: &SourceId,
+        start: u64,
+    ) -> Option<()> {
+        for end in &mut ends {
+            if !same_source(&end.source, source) {
+                return None;
+            }
+            end.end.source.clone_from(source);
+            if end.cutoff <= start {
+                self.applied.insert(end.end_id.clone());
+            }
+        }
+        self.ends = ends;
+        Some(())
+    }
+
     pub(super) fn take(&mut self, source: &SourceId, key: &str, through: u64) -> Option<Ended> {
         if self.ends.is_empty() {
             return None;
