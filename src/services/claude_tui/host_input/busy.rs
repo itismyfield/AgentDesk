@@ -1,5 +1,5 @@
 //! Busy input's host boundary; the owner keeps framing, notices and settlement.
-pub mod herdr;
+mod herdr;
 mod tmux;
 pub use herdr::observe as observe_herdr;
 #[cfg(any(test, feature = "test-support"))]
@@ -237,6 +237,10 @@ impl BusyObservation {
     /// A stable diagnostic from the captured observation, for the intake disposition log.
     pub fn held_reason(&self) -> Option<&'static str> {
         self.held_reason.map(HeldReason::as_str)
+    }
+
+    pub fn source_authority_busy(&self) -> bool {
+        self.held_reason == Some(HeldReason::SourceAuthorityBusy)
     }
 
     pub fn output_not_ready(&self) -> bool {

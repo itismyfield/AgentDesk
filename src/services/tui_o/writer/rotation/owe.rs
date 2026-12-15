@@ -1,6 +1,8 @@
 //! Which spooled records are owed. Live capture and spool resume share this one decision; only
 //! the collector that receives the derived work differs.
 
+#[cfg(unix)]
+use super::super::binding::{NativeBindings, OfferLog};
 use std::collections::VecDeque;
 
 use super::{
@@ -16,27 +18,47 @@ use crate::services::tui_o::store::spool::source_key;
 #[cfg(unix)]
 mod observe_memo;
 #[cfg(unix)]
-use super::super::binding::OfferLog;
+mod terminal_capture;
 #[cfg(unix)]
 use super::super::input_facts::native::receipt_note::{held, held_pending, unbound};
 use super::super::input_notices::NoticeOrigin;
 #[cfg(unix)]
-use observe_memo::Lookup;
+struct OriginMemo {
+    tail: u64,
+    index: std::sync::Arc<NativeBindings>,
+}
 
-fn origin_record(
-    source: &SourceId,
-    record: &CapturedRecord,
-    (logical_session, execution_nonce, binding_seq): (String, String, u64),
-) -> NoticeOrigin {
+#[cfg(unix)]
+enum Lookup<'a> {
+    First,
+    Ticket(&'a serde_json::Value),
+    Latest,
+}
+
+#[cfg(unix)]
+impl Lookup<'_> {
+    fn event<'a>(self, index: &'a NativeBindings, source: &SourceId) -> Option<&'a BindingEvent> {
+        match self {
+            Self::First => index.for_source(source, None),
+            Self::Ticket(target) => index.for_source(source, Some(target)),
+            Self::Latest => {
+                let latest = index.latest_bound()?;
+                index.for_execution(source, &latest.tmux_session, &latest.execution_nonce)
+            }
+        }
+    }
+}
+
+fn origin_record(source: &SourceId, record: &CapturedRecord, event: &BindingEvent) -> NoticeOrigin {
     NoticeOrigin {
         record: SourceRange {
             source: source.clone(),
             start: record.start,
             end: record.end,
         },
-        logical_session,
-        binding_seq,
-        execution_nonce,
+        logical_session: event.tmux_session.clone(),
+        binding_seq: event.seq,
+        execution_nonce: event.execution_nonce.clone(),
     }
 }
 
@@ -208,15 +230,7 @@ impl<B: BindingEvents> Sources<B> {
         {
             return Err("input notice binding belongs to another owner".into());
         }
-        Ok(origin_record(
-            source,
-            record,
-            (
-                event.tmux_session.clone(),
-                event.execution_nonce.clone(),
-                event.seq,
-            ),
-        ))
+        Ok(origin_record(source, record, event))
     }
 
     /// Masks only identities consumed within the parent's publishing responsibility.
@@ -317,6 +331,7 @@ impl Reader {
 #[cfg(unix)]
 struct QuietOffer {
     binding_tail: u64,
+    binding_version: Option<u64>,
     capture: Fingerprint,
     devices: Vec<u64>,
     registry_revisions: Vec<u64>,
@@ -328,6 +343,10 @@ pub(super) struct NativeSources {
     seeds: std::collections::HashMap<SourceId, observe_memo::Seed>,
     #[cfg(unix)]
     revision: u64,
+    #[cfg(unix)]
+    in_progress: bool,
+    #[cfg(unix)]
+    source_revision: u64,
     anchors: super::super::reply_anchor::Anchors,
     gauge: crate::services::process_boot::Gauge<
         { crate::services::process_boot::cache::NATIVE_SOURCES },
@@ -356,6 +375,7 @@ pub(super) fn open_native(
         native
             .seeds
             .insert(cursor.source.clone(), observe_memo::Seed::new(seed));
+        native.source_revision = native.source_revision.wrapping_add(1);
         native.measure();
         return Ok(capture);
     }
@@ -383,7 +403,9 @@ impl NativeSources {
     /// Ends a source's seed, so nothing is observed from it until the source is opened again.
     pub(super) fn end(&mut self, source: &SourceId) {
         #[cfg(unix)]
-        self.seeds.remove(source);
+        if self.seeds.remove(source).is_some() {
+            self.source_revision = self.source_revision.wrapping_add(1);
+        }
         #[cfg(not(unix))]
         let _ = source;
         self.measure();
@@ -409,7 +431,10 @@ impl NativeSources {
         &self,
         (channel, devices): (u64, &[u64]),
         source: &SourceId,
-        (registrations, revisions): (Vec<super::super::input_facts::native::Registration>, &[u64]),
+        (registrations, revisions): (
+            impl AsRef<[super::super::input_facts::native::Registration]>,
+            &[u64],
+        ),
     ) -> bool {
         self.measure();
         let Some(seed) = self.seeds.get(source) else {
@@ -418,22 +443,17 @@ impl NativeSources {
         let Ok(projection) = seed.projection() else {
             return false;
         };
-        let prepared = std::cell::OnceCell::new();
-        let registrations = || {
-            prepared
-                .get_or_init(|| {
-                    registrations
-                        .iter()
-                        .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
-                        .cloned()
-                        .map(|r| super::super::input_facts::native::with_devices(r, devices))
-                        .collect::<Vec<_>>()
-                })
-                .as_slice()
-        };
         let generation = (revisions, channel, devices);
         let used = observe_memo::Use::Anchored;
-        let Ok(stamp) = seed.stamp(used, generation, registrations) else {
+        let Ok(stamp) = seed.stamp_prepared(used, generation, || {
+            registrations
+                .as_ref()
+                .iter()
+                .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
+                .cloned()
+                .map(|r| super::super::input_facts::native::with_devices(r, devices))
+                .collect()
+        }) else {
             return false;
         };
         let key = (
@@ -441,12 +461,13 @@ impl NativeSources {
             format!("{}:{devices:?}", stamp.fingerprint),
         );
         self.anchors
-            .settle(source, key, || projection.memberships(registrations()))
+            .settle(source, key, || projection.memberships(&stamp.registrations))
     }
 
     fn append(&mut self, source: &SourceId, record: &CapturedRecord) {
         if let Some(seed) = self.seeds.get_mut(source) {
             seed.append(record);
+            self.source_revision = self.source_revision.wrapping_add(1);
         }
     }
 
@@ -455,7 +476,7 @@ impl NativeSources {
         (channel, devices): (u64, &[u64]),
         source: &SourceId,
         origin: &NoticeOrigin,
-        snapshot: super::super::actor::native_input::Snapshot,
+        snapshot: impl std::borrow::Borrow<super::super::actor::native_input::Snapshot>,
         raw: Option<&super::super::input_facts::native::terminal::RawWitness>,
     ) -> Result<
         (
@@ -472,25 +493,21 @@ impl NativeSources {
             provider: crate::services::tui_o::shadow::ShadowProvider::Claude,
             source: source.clone(),
         };
-        unbound(&binding, &snapshot.registrations, devices);
-        let prepared = std::cell::OnceCell::new();
-        let registrations = || {
-            prepared
-                .get_or_init(|| {
-                    snapshot
-                        .registrations
-                        .iter()
-                        .filter(|r| r.ticket.channel_id == channel)
-                        .cloned()
-                        .map(|r| super::super::input_facts::native::with_devices(r, devices))
-                        .filter(|r| r.ticket.source.is_none() || r.matches(&binding))
-                        .collect::<Vec<_>>()
-                })
-                .as_slice()
-        };
+        let snapshot = snapshot.borrow();
         let generation = (snapshot.registry_revisions.as_slice(), channel, devices);
-        let stamp = seed.stamp(observe_memo::Use::Observed, generation, registrations)?;
-        let (evidence, barriers, receipts) = seed.analyzed(registrations, stamp.spelled, raw)?;
+        let stamp = seed.stamp_prepared(observe_memo::Use::Observed, generation, || {
+            unbound(&binding, &snapshot.registrations, devices);
+            snapshot
+                .registrations
+                .iter()
+                .filter(|r| r.ticket.channel_id == channel)
+                .cloned()
+                .map(|r| super::super::input_facts::native::with_devices(r, devices))
+                .filter(|r| r.ticket.source.is_none() || r.matches(&binding))
+                .collect()
+        })?;
+        let (evidence, barriers, receipts) =
+            seed.analyzed(|| &stamp.registrations, stamp.spelled, raw)?;
         Ok((
             Observation {
                 binding,
@@ -581,10 +598,28 @@ impl<B: BindingEvents> Sources<B> {
         lookup: Lookup<'_>,
     ) -> Result<NoticeOrigin, String> {
         let seed = self.native_seed(source).ok_or("native prefix absent")?;
-        let keys = (self.channel, self.provider);
-        let fold = |tail| log.origins(keys, source, tail, self.bindings.as_ref());
-        let attach = |identity| origin_record(source, record, identity);
-        seed.origin(lookup, || self.native_tail(), fold, attach)
+        let tail = self.native_tail();
+        let project = |index: &NativeBindings| {
+            lookup
+                .event(index, source)
+                .map(|event| origin_record(source, record, event))
+                .ok_or_else(|| "native ticket binding is missing".to_string())
+        };
+        let mut memo = seed.origins.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(kept) = &*memo
+            && kept.tail == tail
+        {
+            return project(&kept.index);
+        }
+        *memo = None;
+        drop(memo);
+        let index = log.origins(self.channel, tail, self.bindings.as_ref())?;
+        let origin = project(&index)?;
+        if index.version().is_none() && tail != u64::MAX && self.native_tail() == tail {
+            *seed.origins.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(OriginMemo { tail, index });
+        }
+        Ok(origin)
     }
 
     #[cfg(unix)]
@@ -595,100 +630,6 @@ impl<B: BindingEvents> Sources<B> {
             .filter(|seed| seed.idle())
             .and_then(|seed| self.complete_native_capture(source, seed.through()))
             .is_some()
-    }
-
-    /// The buffered unterminated tail, once the seed has every complete record before it.
-    #[cfg(unix)]
-    pub fn raw_tail(
-        &self,
-        source: &SourceId,
-    ) -> Option<super::super::input_facts::native::terminal::Tail> {
-        let reader = self.readers.iter().find(|r| &r.source == source)?;
-        let capture = reader
-            .capture
-            .as_ref()
-            .filter(|_| reader.pending.is_none())?;
-        let seed = self.native_seed(source)?.projection().ok()?;
-        let fingerprint = capture.fingerprint().ok()?;
-        let buffered = !capture.tail().is_empty() && fingerprint.len == capture.read_through();
-        (buffered && seed.through() == capture.captured_through()).then(|| {
-            super::super::input_facts::native::terminal::Tail {
-                through: seed.through(),
-                prefix_hash: capture.prefix_hash(),
-                digest: blake3::hash(capture.tail()).to_hex().to_string(),
-                fingerprint,
-            }
-        })
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn reuse_raw_witness<'a>(
-        &self,
-        source: &SourceId,
-        raw: &'a super::super::input_facts::native::terminal::RawWitness,
-    ) -> Option<&'a super::super::input_facts::native::terminal::RawWitness> {
-        (self.raw_tail(source).as_ref() == Some(&raw.tail)).then_some(raw)
-    }
-
-    /// Asks the port to prove a whole strict closer at EOF for one exact receipted ticket, then
-    /// re-reads the registrations with that closer applied as a terminal-only edge.
-    #[cfg(unix)]
-    async fn raw_closer(
-        &mut self,
-        log: &mut OfferLog,
-        port: &super::super::actor::native_input::NativePort,
-        source: &SourceId,
-        record: &CapturedRecord,
-        observed: &super::super::input_facts::native::Observation,
-    ) -> Option<(
-        super::super::input_facts::native::Observation,
-        super::super::input_facts::native::terminal::RawWitness,
-    )> {
-        use super::super::input_facts::native::terminal;
-        let tail = self.raw_tail(source)?;
-        let reader = self.readers.iter().find(|r| &r.source == source)?;
-        terminal::raw_closer(&observed.binding, reader.capture.as_ref()?.tail()).ok()?;
-        let native = self.native.as_ref()?;
-        let origin = self
-            .native_origin(log, source, record, Lookup::First)
-            .ok()?;
-        let snapshot = port.inner.snapshot(origin).await.ok()?;
-        for ticket in snapshot.registrations {
-            let ticket = super::super::input_facts::native::with_devices(ticket, &observed.devices);
-            let receipted = ticket.candidate && !ticket.receipts.is_empty();
-            let Some(held) = ticket.ticket.source.clone().filter(|_| receipted) else {
-                continue;
-            };
-            if !ticket.matches(&observed.binding) {
-                continue;
-            }
-            let Ok(origin) = self.native_origin(log, source, record, Lookup::Ticket(&held.target))
-            else {
-                continue;
-            };
-            let mut offered = observed.clone();
-            offered.binding_seq = origin.binding_seq;
-            let proof = port
-                .inner
-                .terminal(offered, ticket, tail.clone(), origin.clone());
-            let raw = match proof.await {
-                Ok(raw) => raw,
-                Err(error) => {
-                    tracing::debug!(channel=self.channel, %error, "native terminal proof held");
-                    continue;
-                }
-            };
-            let snapshot = port.inner.snapshot(origin.clone()).await.ok()?;
-            let closed = native.observe(
-                (self.channel, &observed.devices),
-                source,
-                &origin,
-                snapshot,
-                Some(&raw),
-            );
-            return closed.ok().map(|(closed, _)| (closed, raw));
-        }
-        None
     }
 
     /// An unread or partial tail can become terminal evidence without advancing the seed.
@@ -717,10 +658,18 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     #[cfg(unix)]
+    pub(in crate::services::tui_o::writer) fn native_state(&self) -> (u64, bool) {
+        self.native
+            .as_ref()
+            .map_or((0, false), |n| (n.source_revision, n.in_progress))
+    }
+
+    #[cfg(unix)]
     pub async fn offer_native(&mut self, port: &super::super::actor::native_input::NativePort) {
         let channel = self.channel;
         port.inner.retry().await;
         let mut log = OfferLog::default();
+        let mut in_progress = false;
         let sources: Vec<_> = self
             .readers
             .iter()
@@ -751,25 +700,30 @@ impl<B: BindingEvents> Sources<B> {
                 .native_origin(&mut log, &source, &record, Lookup::First)
                 .inspect_err(|e| held(channel, (None, 0), "origin", e))
             else {
+                in_progress |= log.current().is_none();
                 continue;
             };
+            let binding_version = log.current().and_then(NativeBindings::version);
             let capture = self.complete_native_capture(&source, through);
+            let incomplete_capture = capture.is_none();
             let known = self
                 .native_seed(&source)
                 .and_then(|seed| seed.quiet.as_ref())
                 .filter(|quiet| {
                     quiet.capture.len == through
                         && quiet.binding_tail == binding_tail
+                        && quiet.binding_version == binding_version
                         && capture.as_ref() == Some(&quiet.capture)
                         && quiet.devices == devices
                         && self.native_tail() == binding_tail
                 })
                 .map(|quiet| quiet.registry_revisions.as_slice());
-            let mut snapshot = match port.inner.snapshot_since(origin.clone(), known).await {
+            let mut kept = match port.inner.snapshot_since(origin.clone(), known).await {
                 Ok(Some(snapshot)) => snapshot,
                 // An unchanged snapshot does not advance the anchors' view, so its pieces can go stale.
                 Ok(None) => continue,
                 Err(error) => {
+                    in_progress = true;
                     held(channel, (None, origin.binding_seq), "snapshot", &error);
                     if let Some(seed) = self
                         .native
@@ -781,17 +735,16 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 }
             };
-            let receipt_decision = snapshot.receipt_decision.take();
-            let registry_revisions = snapshot.registry_revisions.clone();
-            let has_open_barrier = snapshot.has_open_barrier;
+            let receipt_decision = kept.receipt_decision.take();
+            let has_open_barrier = kept.has_open_barrier;
             let Some(native) = self.native.as_ref() else {
                 continue;
             };
-            let mut kept = (snapshot.registrations.clone(), registry_revisions.clone());
             let Ok((mut observed, mut barriers)) = native
-                .observe(scope, &source, &origin, snapshot, None)
-                .inspect_err(|e| held_pending(channel, &kept.0, "observe", e))
+                .observe(scope, &source, &origin, &kept, None)
+                .inspect_err(|e| held_pending(channel, &kept.registrations, "observe", e))
             else {
+                in_progress = true;
                 continue;
             };
             if !has_open_barrier
@@ -802,7 +755,11 @@ impl<B: BindingEvents> Sources<B> {
                 && binding_tail != u64::MAX
                 && self.native_tail() == binding_tail
             {
-                native.settle_anchors(scope, &source, (kept.0, &kept.1));
+                native.settle_anchors(
+                    scope,
+                    &source,
+                    (&kept.registrations, &kept.registry_revisions),
+                );
                 let Some(seed) = self
                     .native
                     .as_mut()
@@ -812,9 +769,10 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 seed.quiet = Some(QuietOffer {
                     binding_tail,
+                    binding_version,
                     capture,
                     devices,
-                    registry_revisions,
+                    registry_revisions: kept.registry_revisions,
                 });
                 continue;
             }
@@ -845,13 +803,14 @@ impl<B: BindingEvents> Sources<B> {
                 if receipt_decision.is_some_and(|decision| decision.holds(&observed, &origin)) {
                     continue;
                 }
+                in_progress = true;
                 let Ok((current, _)) = port
                     .inner
                     .snapshot(origin.clone())
                     .await
                     .inspect_err(note(seq, "receipt_snapshot"))
                     .and_then(|snapshot| {
-                        (native.observe(scope, &source, &origin, snapshot, None))
+                        (native.observe(scope, &source, &origin, &snapshot, None))
                             .inspect_err(note(seq, "receipt_observe"))
                     })
                 else {
@@ -866,11 +825,8 @@ impl<B: BindingEvents> Sources<B> {
                 let Ok(snapshot) = snapshot.inspect_err(note(seq, "recheck_snapshot")) else {
                     continue;
                 };
-                kept = (
-                    snapshot.registrations.clone(),
-                    snapshot.registry_revisions.clone(),
-                );
-                let fresh = native.observe(scope, &source, &origin, snapshot, None);
+                kept = snapshot;
+                let fresh = native.observe(scope, &source, &origin, &kept, None);
                 let Ok(fresh) = fresh.inspect_err(note(seq, "recheck_observe")) else {
                     continue;
                 };
@@ -882,7 +838,15 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 }
             }
-            native.settle_anchors(scope, &source, (kept.0, &kept.1));
+            native.settle_anchors(
+                scope,
+                &source,
+                (&kept.registrations, &kept.registry_revisions),
+            );
+            in_progress |= !observed.evidence.is_empty()
+                || !barriers.is_empty()
+                || (has_open_barrier && self.native_idle(&source))
+                || incomplete_capture;
             for proof in &barriers {
                 let Some(target) = proof.ticket.source.as_ref().map(|s| &s.target) else {
                     continue;
@@ -896,7 +860,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 };
                 let Ok((mut current, mut current_barriers)) =
-                    native.observe(scope, &source, &origin, snapshot, None)
+                    native.observe(scope, &source, &origin, &snapshot, None)
                 else {
                     continue;
                 };
@@ -952,7 +916,7 @@ impl<B: BindingEvents> Sources<B> {
                 let raw = raw
                     .as_ref()
                     .and_then(|(_, raw)| self.reuse_raw_witness(&source, raw));
-                let Ok((current, _)) = native.observe(scope, &source, &origin, snapshot, raw)
+                let Ok((current, _)) = native.observe(scope, &source, &origin, &snapshot, raw)
                 else {
                     break;
                 };
@@ -975,7 +939,7 @@ impl<B: BindingEvents> Sources<B> {
                 let Some(native) = &self.native else {
                     continue;
                 };
-                let Ok((mut current, _)) = native.observe(scope, &source, &origin, snapshot, None)
+                let Ok((mut current, _)) = native.observe(scope, &source, &origin, &snapshot, None)
                 else {
                     continue;
                 };
@@ -994,6 +958,9 @@ impl<B: BindingEvents> Sources<B> {
                     tracing::debug!(channel=self.channel, %error, "native Idle handoff held");
                 }
             }
+        }
+        if let Some(native) = &mut self.native {
+            native.in_progress = in_progress;
         }
     }
 }

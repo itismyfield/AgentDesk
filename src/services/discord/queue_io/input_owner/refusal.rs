@@ -9,6 +9,8 @@ pub enum Cause {
     Dialog,
     Modal,
     WriterBusy,
+    PhysicalWriterBusy,
+    SourceAuthorityBusy,
     FrontChanged,
     TurnChanged,
     TurnUnknown,
@@ -155,9 +157,10 @@ impl Failure {
             BeforeEffect::FrontChanged => {
                 Self::veto(NoKey::new(Cause::FrontChanged, "front_not_granted"))
             }
-            BeforeEffect::WriterBusy => {
-                Self::veto(NoKey::new(Cause::WriterBusy, "physical writer busy"))
-            }
+            BeforeEffect::WriterBusy => Self::veto(NoKey::new(
+                Cause::PhysicalWriterBusy,
+                "physical writer busy",
+            )),
             BeforeEffect::Other(detail) => Self::before_key(detail),
         }
     }
