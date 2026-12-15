@@ -41,6 +41,21 @@ fn path(provider: &ProviderKind, channel: u64) -> Option<PathBuf> {
     )
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) fn no_pending(provider: &ProviderKind, channel: u64) -> bool {
+    let Some(path) = path(provider, channel) else {
+        return false;
+    };
+    match fs::symlink_metadata(&path) {
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Ok(meta) => {
+            meta.is_file()
+                && delivery_evidence::json::<Vec<Pending>>(&path, PENDING_BYTES as u64)
+                    .is_some_and(|records| records.is_empty())
+        }
+    }
+}
+
 fn read(path: &Path) -> Option<Vec<Pending>> {
     if !path.exists() {
         return Some(Vec::new());

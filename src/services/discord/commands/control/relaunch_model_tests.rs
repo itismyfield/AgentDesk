@@ -423,21 +423,27 @@ async fn the_confirmation_reports_the_first_answer_after_the_old_process() {
 async fn a_switch_while_awaiting_the_answer_ends_with_its_notice() {
     let dir = tempfile::tempdir().unwrap();
     write_record(dir.path(), SESSION, 1_000.0);
+    let other = "77770000-0000-4000-8000-000000000002";
+    let expected =
+        "재기동 뒤 다른 세션 `77770000`으로 시작됐습니다(이전 세션 `64860000`의 맥락 소실).";
+    let immediate = confirm_notice(
+        &confirm(999.0),
+        dir.path(),
+        || async move { Some(other.to_string()) },
+        &WAITS,
+    )
+    .await;
+    assert_eq!(immediate, expected);
+
     let (path, offset) = transcript(dir.path(), "claude-haiku-5-5", None);
     let rounds = std::sync::atomic::AtomicUsize::new(0);
     let current = || {
         let round = rounds.fetch_add(1, Ordering::SeqCst);
-        async move {
-            let other = "77770000-0000-4000-8000-000000000002";
-            Some(if round < 20 { SESSION } else { other }.to_string())
-        }
+        async move { Some(if round < 20 { SESSION } else { other }.to_string()) }
     };
 
     let notice = confirm_notice(&model_confirm(path, offset), dir.path(), current, &WAITS).await;
-    assert_eq!(
-        notice,
-        "재기동 뒤 다른 세션 `77770000`으로 시작됐습니다(이전 세션 `64860000`의 맥락 소실)."
-    );
+    assert_eq!(notice, expected);
 }
 
 // A channel moved to Herdr after the save is not restarted: the change is dropped for its next
