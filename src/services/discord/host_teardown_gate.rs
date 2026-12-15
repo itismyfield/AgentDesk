@@ -131,7 +131,7 @@ async fn runtime_names(
 
 /// Whether everything `channel_id`'s runtime would stop is the session a verdict approved; with
 /// no name approved, the runtime must hold no session name at all.
-async fn runtime_target_holds(
+pub async fn runtime_target_holds(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,

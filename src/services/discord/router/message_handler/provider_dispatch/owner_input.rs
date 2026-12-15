@@ -843,11 +843,12 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
         }
         return Wait::Event(cause);
     }
-    match start_wait::observe(shared, channel, context, super::expiry_home).await {
+    let home = super::expiry_home;
+    match start_wait::observe(shared, channel, context, home).await {
         start_wait::Observed::Legacy => {}
         // The driver preserves a known host refusal as a typed, confirmed non-send.
         start_wait::Observed::Refused => return Wait::Go,
-        observed => return start_wait::wait(observed, shared, channel, context),
+        observed => return start_wait::wait(observed, shared, channel, context, home),
     }
     if crate::services::tui_o::turn_mode::transcript_turns(id) {
         match activity_now(shared, provider, channel).await.activity {

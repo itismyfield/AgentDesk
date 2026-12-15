@@ -3,6 +3,7 @@ use super::{
     ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
     Value, claude_handoff, owned_busy::dead_bound, start_target,
 };
+use crate::services::discord::previous_provider_session::{self, ExpiryHome};
 use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
 pub(super) async fn checked_context(
@@ -186,10 +187,9 @@ pub(super) async fn observe(
     shared: &Shared,
     channel: ChannelId,
     context: &Value,
-    home: crate::services::discord::previous_provider_session::ExpiryHome,
+    home: ExpiryHome,
 ) -> Observed {
     use crate::services::claude_tui::host_input::busy::BusyState;
-    use crate::services::discord::previous_provider_session;
     let origin = super::InputOrigin::from_context(Some(context));
     // A start apart from the channel's key keeps its native wait and existing typed refusal order.
     let provider = &shared.provider;
@@ -388,6 +388,7 @@ pub(super) fn wait(
     shared: &Shared,
     channel: ChannelId,
     context: &Value,
+    home: ExpiryHome,
 ) -> super::Wait {
     let mut said = None;
     let cause = match observed {
@@ -406,7 +407,7 @@ pub(super) fn wait(
     let (shared, context) = (shared.clone(), context.clone());
     let read = move || {
         tokio::runtime::Handle::current().block_on(async {
-            let observed = observe(&shared, channel, &context).await;
+            let observed = observe(&shared, channel, &context, home).await;
             if let Observed::Unrecovered {
                 reason,
                 held_reason,

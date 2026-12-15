@@ -53,7 +53,10 @@ pub enum Recovery {
 #[derive(Clone, Debug)]
 pub struct RootReplacedCandidate(HostedObservation);
 impl RootReplacedCandidate {
-    pub fn from_refusal(row: &HostedObservation, attach: &HerdrSourceAttach) -> Option<Self> {
+    pub(in crate::services::discord) fn from_refusal(
+        row: &HostedObservation,
+        attach: &HerdrSourceAttach,
+    ) -> Option<Self> {
         matches!((&row.record, attach),
             (HostedRecord::Known(record), HerdrSourceAttach::Refused(HostReconcile::Herdr(
                 HerdrExecutionMatch::Mismatch(HerdrMismatch::RootReplaced)))) if record.state == HostedState::Bound
@@ -111,7 +114,15 @@ fn cache<R>(use_it: impl FnOnce(&mut BTreeMap<i64, Cached>) -> R) -> R {
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     )
 }
+#[cfg(not(any(test, feature = "test-support")))]
 pub(in crate::services::discord) fn prune(rows: &[HostedObservation]) {
+    prune_cache(rows);
+}
+#[cfg(any(test, feature = "test-support"))]
+pub fn prune(rows: &[HostedObservation]) {
+    prune_cache(rows);
+}
+fn prune_cache(rows: &[HostedObservation]) {
     cache(|entries| {
         entries.retain(|_, entry| {
             entry

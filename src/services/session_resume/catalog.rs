@@ -756,6 +756,45 @@ pub mod test_support {
     use super::*;
     use filetime::{FileTime, set_file_mtime};
 
+    pub fn start_critical_section_watchdog(
+        channel_id: poise::serenity_prelude::ChannelId,
+        provider: &crate::services::provider::ProviderKind,
+    ) -> (Duration, impl Drop) {
+        let warn_after = super::super::RESUME_CRITICAL_SECTION_WARN_AFTER;
+        let watchdog =
+            super::super::start_resume_critical_section_watchdog(channel_id, provider, warn_after);
+        (warn_after, watchdog)
+    }
+
+    pub async fn discover_previous_claude_session_off_runtime(
+        current_cwd: Option<String>,
+        current_session_id: Option<String>,
+        live_bound: HashSet<String>,
+        claude_home: Option<PathBuf>,
+    ) -> Result<Option<PreviousSessionCandidate>, ResumeRebindError> {
+        super::discover_previous_claude_session_off_runtime(
+            current_cwd,
+            current_session_id,
+            live_bound,
+            claude_home,
+        )
+        .await
+    }
+
+    pub fn discover_previous_claude_session_scoped(
+        current_cwd: Option<&str>,
+        current_session_id: Option<&str>,
+        live_bound: &HashSet<String>,
+        claude_home: Option<&Path>,
+    ) -> Option<PreviousSessionCandidate> {
+        super::discover_previous_claude_session_scoped(
+            current_cwd,
+            current_session_id,
+            live_bound,
+            claude_home,
+        )
+    }
+
     pub struct Fixture {
         pub root: tempfile::TempDir,
         pub home: PathBuf,
