@@ -32,16 +32,18 @@ pub(in crate::services::discord) fn identity_for_session_key<'a>(
     })
 }
 
-pub(in crate::services::discord) fn thread_channel_id_for_watched_session(
+pub(super) fn thread_channel_id(channel_name: &str) -> Option<u64> {
+    let (_, id) = crate::services::provider::parse_thread_channel_name(channel_name)?;
+    id.parse().ok()
+}
+
+pub(super) fn thread_channel_id_for_watched_session(
     provider: &ProviderKind,
     tmux_session_name: &str,
 ) -> Option<u64> {
-    let (observed_provider, channel) =
-        parse_provider_and_channel_from_tmux_name(tmux_session_name)?;
-    if &observed_provider != provider {
-        return None;
-    }
-    crate::services::discord::adk_session::parse_thread_channel_id_from_name(&channel)
+    let (_, channel) = parse_provider_and_channel_from_tmux_name(tmux_session_name)
+        .filter(|(observed, _)| observed == provider)?;
+    thread_channel_id(&channel)
 }
 
 #[cfg(test)]

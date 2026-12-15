@@ -33,8 +33,7 @@ pub fn parse_dispatch_id(text: &str) -> Option<String> {
 }
 
 pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
-    let (_, id) = crate::services::provider::parse_thread_channel_name(channel_name)?;
-    id.parse().ok()
+    super::session_canonical_identity::thread_channel_id(channel_name)
 }
 
 pub async fn build_adk_session_key(
