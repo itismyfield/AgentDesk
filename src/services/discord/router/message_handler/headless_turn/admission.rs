@@ -141,7 +141,7 @@ pub(super) async fn owner_start(
     (source, metadata): (Option<&str>, Option<&serde_json::Value>),
     (channel_hint, label, dm): (Option<&str>, Option<&str>, Option<bool>),
 ) -> Option<Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>> {
-    use crate::services::discord::queue_io::input_ingress::Intake;
+    use crate::services::discord::queue_io::input_owner::ingress::Intake;
     use crate::services::discord::queue_io::input_owner::start::HeadlessProvenance;
     if metadata.is_some_and(|metadata| metadata.get("routine_id").is_some()) {
         return None;

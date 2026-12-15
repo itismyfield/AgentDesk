@@ -72,6 +72,7 @@ mod readers;
 mod replay_order;
 mod scoped;
 pub(crate) mod transition;
+pub(super) use super::binding::bound_source;
 use fork_lineage::Lineage;
 pub use owe::Owe;
 use owe::Reader;
@@ -203,17 +204,6 @@ fn proving_session(event: &BindingEvent) -> Option<&str> {
             payload_session_id, ..
         } => payload_session_id.as_str(),
     })
-}
-
-pub fn bound_source(event: &BindingEvent) -> Option<&SourceId> {
-    match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        }
-        | BindingRecord::Resolved { source, .. } => Some(source),
-        _ => None,
-    }
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -985,4 +975,4 @@ pub mod probe {
 }
 
 mod archive_eof;
-mod retained_capture;
+pub mod retained_capture;

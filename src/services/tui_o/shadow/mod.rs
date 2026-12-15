@@ -5,7 +5,7 @@ pub mod capture;
 
 pub mod identity;
 mod recap;
-pub mod seal;
+pub(super) mod seal;
 pub mod unit_plan;
 
 pub mod tap;
@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_READ_BYTES: u64 = 1024 * 1024;
+pub const THINKING_LABEL: &str = "-# 💭 생각\n";
 pub const THINKING_LABEL_VERSION: u32 = 9;
 pub const THINKING_FENCE_REPAIR_VERSION: u32 = 10;
 pub const SAFETY_CLASSIFIER_VERSION: u32 = 11;
@@ -51,6 +52,14 @@ pub struct UnitKey {
     pub provider: ShadowProvider,
     pub native_key: String,
     pub kind: UnitKind,
+}
+
+impl UnitKey {
+    pub(super) fn card_last_member(&self) -> Option<&str> {
+        self.native_key
+            .strip_suffix("#card")
+            .filter(|_| self.kind == UnitKind::Tool)
+    }
 }
 
 /// A borrowed unit identity with the same field order for hashing as `UnitKey`.

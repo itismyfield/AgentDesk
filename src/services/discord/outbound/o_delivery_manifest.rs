@@ -5,9 +5,9 @@ use crate::services::tui_o::writer::reply_anchor::ReplyRef;
 use crate::services::{
     provider::ProviderKind,
     tui_o::{
-        shadow::capture::FileMatch,
-        shadow::identity::{self, RecordFact, THINKING_LABEL},
+        shadow::identity::{self, RecordFact},
         shadow::{self, CapturedRecord, ShadowProvider, SourceId, UnitKey, UnitKind},
+        shadow::{THINKING_LABEL, capture::FileMatch},
         store::{delivery_evidence, spool},
         writer::pieces::{Derived, UnitDeriver},
     },

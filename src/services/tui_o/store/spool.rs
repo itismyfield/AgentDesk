@@ -12,7 +12,8 @@ use sha2::{Digest, Sha256};
 
 use super::ledger::{LedgerEntry, LedgerState};
 use super::{
-    CURSOR_DIR, ChannelStore, HaltReason, Initialized, SPOOL_DIR, StoreError, damage, durable,
+    CURSOR_DIR, ChannelStore, HaltReason, InitSource, Initialized, SPOOL_DIR, StoreError, damage,
+    durable,
 };
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match};
@@ -38,6 +39,18 @@ pub struct Cursor {
     /// Absent unless an operator's transition cleanup retired the source; never written as null.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_cleanup: Option<TransitionCleanup>,
+}
+
+impl From<&InitSource> for Cursor {
+    fn from(source: &InitSource) -> Self {
+        Self {
+            source: source.source_id.clone(),
+            captured_through: source.delivery_start,
+            prefix_hash: source.prefix_hash.clone(),
+            retired: false,
+            transition_cleanup: None,
+        }
+    }
 }
 
 mod retention;
@@ -422,16 +435,9 @@ pub(super) fn recover_sources(
 ) -> Result<BTreeMap<String, SourceSpool>, StoreError> {
     let mut cursors = BTreeMap::new();
     for source in &init.sources {
-        let cursor = Cursor {
-            source: source.source_id.clone(),
-            captured_through: source.delivery_start,
-            prefix_hash: source.prefix_hash.clone(),
-            retired: false,
-            transition_cleanup: None,
-        };
         cursors.insert(
             source_key(&source.source_id),
-            (cursor, source.delivery_start),
+            (Cursor::from(source), source.delivery_start),
         );
     }
     for (key, path) in listed(&dir.join(CURSOR_DIR), ".json")? {
@@ -729,7 +735,7 @@ mod tests {
     use chrono::Utc;
 
     use super::super::tests::{enabled, initialized};
-    use super::super::{Halt, InitSource, OEra, OStore, STORE_DIR_NAME};
+    use super::super::{Halt, OEra, OStore, STORE_DIR_NAME, delivery_evidence};
     use super::*;
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::shadow::capture::SourceCapture;
@@ -831,6 +837,46 @@ mod tests {
         let (batch, hash) = poll(&mut capture);
         channel.append_spool(&batch, &hash).unwrap();
         capture
+    }
+
+    #[test]
+    fn live_end_reads_the_initial_cursor_only_before_the_first_spool_batch() {
+        let start = 3;
+        let fixture = Fixture::new(b"L1\n", Some(start));
+        let mut channel = fixture.open().unwrap();
+        let expected = channel.cursor(&fixture.source).unwrap().clone();
+        let file = (fixture.source.dev, fixture.source.ino);
+        let cursor_path = fixture.cursor_path();
+        let read_end = |from| {
+            delivery_evidence::source_for_live_end(
+                fixture.runtime.path(),
+                7,
+                &fixture.path,
+                file,
+                (from, std::fs::metadata(&fixture.path).unwrap().len()),
+                Instant::now() + std::time::Duration::from_secs(1),
+            )
+        };
+        fixture.grow(b"{}");
+        assert!(!cursor_path.exists());
+        assert_eq!(read_end(start), Some((expected, IDENTITY_VERSION)));
+        assert!(!cursor_path.exists());
+        assert!(read_end(start - 1).is_none());
+
+        std::fs::write(&cursor_path, b"invalid cursor").unwrap();
+        assert!(read_end(start).is_none());
+        std::fs::remove_file(&cursor_path).unwrap();
+
+        let mut capture = SourceCapture::open(fixture.source.clone(), start).unwrap();
+        fixture.grow(b"\n");
+        let (batch, hash) = poll(&mut capture);
+        channel.append_spool(&batch, &hash).unwrap();
+        let spooled = channel.cursor(&fixture.source).unwrap().clone();
+        assert!(spooled.captured_through > start);
+        assert_eq!(read_end(start), Some((spooled, IDENTITY_VERSION)));
+        std::fs::remove_file(&cursor_path).unwrap();
+        assert!(read_end(start).is_none());
+        assert!(!cursor_path.exists());
     }
 
     #[test]

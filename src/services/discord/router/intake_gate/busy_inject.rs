@@ -14,6 +14,7 @@ use crate::services::discord::health::{
     HumanInputRequest, InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input,
 };
 use crate::services::discord::inject_disposition;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
 use crate::services::discord::{Data, SharedData};
 use crate::services::provider::ProviderKind;
@@ -126,10 +127,7 @@ fn confirmed_owner_adoption(result: Result<bool, String>) -> bool {
 }
 
 async fn next_owned_input(shared: &SharedData, channel: ChannelId) -> bool {
-    if !confirmed_owner_adoption(
-        crate::services::discord::queue_io::input_ingress::adopt(shared, &shared.provider, channel)
-            .await,
-    ) {
+    if !confirmed_owner_adoption(ingress::adopt(shared, &shared.provider, channel).await) {
         return false;
     }
     shared
@@ -309,9 +307,7 @@ pub(in crate::services::discord) async fn owner_takes(
     shared: &SharedData,
     channel: ChannelId,
 ) -> bool {
-    crate::services::discord::queue_io::input_ingress::adopt(shared, &shared.provider, channel)
-        .await
-        != Ok(false)
+    ingress::adopt(shared, &shared.provider, channel).await != Ok(false)
 }
 
 async fn attempt(

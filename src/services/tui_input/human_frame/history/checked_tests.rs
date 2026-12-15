@@ -203,9 +203,12 @@ fn checked_observation_materializes_only_matching_history_before_judging_rows() 
         )
         .is_err()
     );
-    let v1 = json!({"entries":[entry("legacy","owner","same","shared")]});
+    let v1 = json!({"entries":[
+        entry("unrelated","other","same","shared"),
+        entry("legacy","owner","same","shared")
+    ]});
     std::fs::write(&file, v1.to_string()).unwrap();
-    check("claude", "same", "shared", "legacy", 0);
+    check("claude", "same", "shared", "legacy", 1);
 }
 
 #[test]

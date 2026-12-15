@@ -109,6 +109,17 @@ impl BindingEvent {
     }
 }
 
+pub fn bound_source(event: &BindingEvent) -> Option<&SourceId> {
+    match &event.record {
+        BindingRecord::Bound {
+            new: BindingTarget::Source(source),
+            ..
+        }
+        | BindingRecord::Resolved { source, .. } => Some(source),
+        _ => None,
+    }
+}
+
 pub trait BindingEvents: Send + Sync + 'static {
     /// The channel's events with a seq above `after`, in seq order.
     fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String>;
