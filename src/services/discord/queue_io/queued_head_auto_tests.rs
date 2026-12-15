@@ -30,12 +30,7 @@ impl Fixture {
     /// One input through the real route while the session transition is held, so it is queued
     /// rather than typed on arrival; the transition is free again when this returns.
     async fn arrive_held(&self, text: &str) -> MessageId {
-        let transition = self
-            .shared
-            .session_transition_locks
-            .lock(self.channel)
-            .lock_owned()
-            .await;
+        let transition = self.hold_transition().await;
         self.enqueue(text).await;
         drop(transition);
         self.queue().await.last().unwrap().message_id
@@ -165,12 +160,7 @@ async fn s3_an_enqueue_alone_types_the_busy_channel_backlog_in_order_pg() {
     assert!(fixture.queue().await.is_empty());
     fixture.assert_still_busy().await;
 
-    let transition = fixture
-        .shared
-        .session_transition_locks
-        .lock(fixture.channel)
-        .lock_owned()
-        .await;
+    let transition = fixture.hold_transition().await;
     fixture.enqueue("B next").await;
     // C arrives while B is queued: it waits behind B rather than being typed ahead of it.
     fixture.enqueue("C behind B").await;
@@ -212,12 +202,7 @@ async fn s3_a_vetoed_first_attempt_is_retried_by_the_slow_backstop_h_then_b_pg()
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_502, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    let transition = fixture
-        .shared
-        .session_transition_locks
-        .lock(fixture.channel)
-        .lock_owned()
-        .await;
+    let transition = fixture.hold_transition().await;
     fixture.enqueue("H vetoed first").await;
     fixture.enqueue("B behind vetoed H").await;
     fixture
@@ -255,12 +240,7 @@ async fn s3_a_parked_input_is_kept_and_passed_by_the_ready_inputs_behind_it_pg()
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_505, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    let transition = fixture
-        .shared
-        .session_transition_locks
-        .lock(fixture.channel)
-        .lock_owned()
-        .await;
+    let transition = fixture.hold_transition().await;
     fixture.enqueue("P spent its retries").await;
     let p = fixture.queue().await[0].message_id;
     fixture.park(&[p]);
@@ -283,12 +263,7 @@ async fn s3_a_parked_input_is_kept_and_passed_by_the_ready_inputs_behind_it_pg()
     );
     assert_eq!(payloads(items(fixture.disk())), parked);
 
-    let transition = fixture
-        .shared
-        .session_transition_locks
-        .lock(fixture.channel)
-        .lock_owned()
-        .await;
+    let transition = fixture.hold_transition().await;
     fixture.enqueue("H behind parked P").await;
     fixture.enqueue("B behind H").await;
     let queue = fixture.queue().await;
@@ -331,12 +306,7 @@ async fn s3_a_slow_check_overlapping_a_reserved_owner_types_the_input_once_pg() 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::build(6_813_506, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    let transition = fixture
-        .shared
-        .session_transition_locks
-        .lock(fixture.channel)
-        .lock_owned()
-        .await;
+    let transition = fixture.hold_transition().await;
     fixture.enqueue("H raced by two workers").await;
     let h = fixture.queue().await[0].message_id;
     until("the slow backstop is armed", || {
@@ -500,12 +470,7 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
 
     let raced = Fixture::build(6_813_533, "all").await;
     let _raced_gate = router::busy_inject_support::open_gate(raced.channel.get());
-    let transition = raced
-        .shared
-        .session_transition_locks
-        .lock(raced.channel)
-        .lock_owned()
-        .await;
+    let transition = raced.hold_transition().await;
     queue_io::with_post_enqueue_idle_queue_kick_suppressed(raced.enqueue("H settled elsewhere"))
         .await;
     drop(transition);
@@ -583,12 +548,7 @@ async fn s3_an_unreadable_thread_parent_keeps_the_backlog_watched_until_it_reads
     until("H is settled", || fixture.terminal() == [h.get()]).await;
 
     // B is offered while the transition is held, so its veto leaves the backstop armed.
-    let transition = fixture
-        .shared
-        .session_transition_locks
-        .lock(fixture.channel)
-        .lock_owned()
-        .await;
+    let transition = fixture.hold_transition().await;
     fixture.enqueue("B in a gated thread").await;
     fixture.attempts(2, "B was offered and vetoed").await;
     until("the veto left the slow backstop armed", || {
