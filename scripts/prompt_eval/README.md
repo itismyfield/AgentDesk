@@ -17,7 +17,7 @@ after resolving symbolic links.
 
 A prompt argument can be a UTF-8 text file (used for all cases) or a directory.
 For directories, each case uses `<surface>.md` by default, or the optional
-portable relative `prompt_path` such as `skills/example/SKILL.md` in both
+portable relative `prompt_path` identifying the corresponding file in both
 versions. The resolved prompt must stay inside its selected directory.
 
 ```sh
