@@ -2008,8 +2008,9 @@ mod pending {
                     available(&pool, &owner, &endpoint, host.clone(), admission).await
                 };
                 if stale {
-                    assert_eq!(error, "Authority");
-                    assert_eq!(prepare(epoch).await.unwrap_err(), "Authority");
+                    let authority = "agy recorded custody held: Authority";
+                    assert_eq!(error, authority);
+                    assert_eq!(prepare(epoch).await.unwrap_err(), authority);
                     assert_eq!(host.reads.load(SeqCst), 0);
                     assert_eq!(placed.reads.load(SeqCst), prior_pane_reads);
                     assert_eq!(stored(&pool, &owner).await, previous);
