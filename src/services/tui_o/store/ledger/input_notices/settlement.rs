@@ -62,23 +62,21 @@ pub(crate) fn policy_proven(prompt: &str) -> bool {
 
 impl LedgerState {
     pub(crate) fn input_notice_settled(&self, key: &UnitKey) -> bool {
-        self.excluded(key).is_some()
-            || self.latest_piece(key, 0).is_some_and(|(_, piece)| {
-                use super::super::{LocalRetryMark, PieceOutcome};
-                match piece.outcome {
-                    Some(
-                        PieceOutcome::Posted(_)
-                        | PieceOutcome::NotSent
-                        | PieceOutcome::Ambiguous(_)
-                        | PieceOutcome::Unresolved(_),
-                    ) => true,
-                    Some(PieceOutcome::NotFound) => {
-                        piece.local_retry != Some(LocalRetryMark::Budget)
-                            || piece.outcome_at.is_none()
-                    }
-                    None | Some(PieceOutcome::Rejected(_)) => false,
+        self.latest_piece(key, 0).is_some_and(|(_, piece)| {
+            use super::super::{LocalRetryMark, PieceOutcome};
+            match piece.outcome {
+                Some(
+                    PieceOutcome::Posted(_)
+                    | PieceOutcome::NotSent
+                    | PieceOutcome::Ambiguous(_)
+                    | PieceOutcome::Unresolved(_),
+                ) => true,
+                Some(PieceOutcome::NotFound) => {
+                    piece.local_retry != Some(LocalRetryMark::Budget) || piece.outcome_at.is_none()
                 }
-            })
+                None | Some(PieceOutcome::Rejected(_)) => false,
+            }
+        }) || self.excluded(key).is_some()
     }
 }
 
@@ -110,11 +108,12 @@ impl NoticeState {
         id: &RecordId,
         evidence: &RetainedNoticeEvidence,
     ) -> bool {
-        self.settled.contains_key(id)
+        evidence.raw_record().is_none()
             || evidence
                 .unit_key
                 .as_ref()
                 .is_some_and(|key| ledger.input_notice_settled(key))
+            || (!self.settled.is_empty() && self.settled.contains_key(id))
     }
 
     pub(super) fn settle(
@@ -208,11 +207,7 @@ pub(crate) fn apply(
         INPUT_NOTICE_LEGACY_IMPORTED
     };
     match ledger.input_notices.apply(entry) {
-        Ok(Some(key)) => {
-            ledger
-                .excluded
-                .record(key, ExclusionReason::from_static(reason));
-        }
+        Ok(Some(key)) => ledger.record_exclusion(key, ExclusionReason::from_static(reason)),
         Ok(None) => {}
         Err(reason) => ledger.violate(reason),
     }
