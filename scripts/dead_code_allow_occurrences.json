@@ -31,8 +31,6 @@
   "src/services/codex.rs": 1,
   "src/services/codex_tui/input.rs": 1,
   "src/services/codex_tui/input/composer_lock.rs": 1,
-  "src/services/discord/execution_identity/herdr_agent_hint.rs": 1,
-  "src/services/discord/execution_identity/herdr_report_order.rs": 1,
   "src/services/discord/gateway.rs": 1,
   "src/services/discord/health/recovery.rs": 2,
   "src/services/discord/idle_relay_drift.rs": 1,

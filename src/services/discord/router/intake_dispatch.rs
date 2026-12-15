@@ -43,8 +43,6 @@ mod writer_hold;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use upload_take::after_upload_take;
 pub(crate) mod replay_admission;
-#[cfg(test)]
-mod replay_admission_tests;
 mod skill;
 #[cfg(test)]
 mod tests;
@@ -174,19 +172,12 @@ pub(crate) async fn dispatch_text_intake(
     finish_text_intake_admission(deps, admission, submission).await
 }
 
-/// Channel opt-in retains source projection; final execution still needs its supported scope.
-pub(crate) fn checkpoint_waits_for_admission(channel_id: serenity::ChannelId) -> bool {
-    replay_admission::dormant_start(&channel_id.get().to_string()).is_none()
-}
-
-/// A turn-selected Codex channel may queue a live input for turn mode, so its checkpoint waits too.
 pub(crate) fn live_checkpoint_waits(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
 ) -> bool {
-    checkpoint_waits_for_admission(channel_id)
-        || (*provider == ProviderKind::Codex
-            && crate::services::tui_o::cutover::turn_selected(channel_id.get()))
+    *provider == ProviderKind::Codex
+        && crate::services::tui_o::cutover::turn_selected(channel_id.get())
 }
 
 /// Advances the checkpoint before any effect, except that a deferred input advances it only once
