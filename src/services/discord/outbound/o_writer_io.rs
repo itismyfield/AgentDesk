@@ -65,6 +65,25 @@ impl GatewayPort {
         self
     }
 
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn for_agy_boot(
+        http: &Arc<serenity::Http>,
+        pool: &sqlx::PgPool,
+        provider: &str,
+    ) -> Option<Self> {
+        let Ok(Ok(bot)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), http.get_current_user()).await
+        else {
+            return None;
+        };
+        Some(Self::new(http.clone(), bot.id.get()).with_owner_scope(
+            crate::services::cluster::intake_router_hook::owner_record::output::Scope {
+                pool: pool.clone(),
+                provider: provider.to_owned(),
+            },
+        ))
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_repost_base(mut self, base: String) -> Self {
         self.repost_base = Some(base);
@@ -149,6 +168,14 @@ impl DiscordPort for GatewayPort {
 
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         self.owner.as_ref().map(|scope| &scope.pool)
+    }
+
+    fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
+        adk_runtime::services::provider_auth_profile::codex_profile_for_sessions
+    }
+
+    fn codex_subscription_check(&self) -> fn(&str) -> bool {
+        adk_runtime::services::provider_auth_profile::queries::codex_subscription_profile
     }
 
     fn bot_id(&self) -> u64 {

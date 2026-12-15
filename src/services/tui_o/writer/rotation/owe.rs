@@ -77,13 +77,24 @@ impl<B: BindingEvents> Sources<B> {
             native.append(source, record);
         }
         let key = self.owe_key(source);
-        self.owe_frame(
-            deriver,
-            owed,
-            (source, &key),
-            record,
-            (identity_version, None),
-        );
+        let context = (identity_version, None);
+        self.owe_frame(deriver, owed, (source, &key), record, context);
+    }
+
+    pub(super) fn owe_tail(
+        &mut self,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: (&SourceId, &str),
+        tail: &CapturedRecord,
+        (context, origin): ((u32, Option<&[BindingEvent]>), Option<NoticeOrigin>),
+    ) {
+        if deriver
+            .restart_projection()
+            .should_derive_tail(source.1, tail)
+        {
+            self.owe_with_binding_log(deriver, owed, source, tail, context, origin);
+        }
     }
 
     pub(super) fn owe_with_binding_log(

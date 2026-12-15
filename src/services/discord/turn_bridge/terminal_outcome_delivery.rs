@@ -454,6 +454,7 @@ pub async fn run_terminal_outcome_delivery(
         // O posts native answers; the bridge still shows its failure and empty-response notices.
         // These notices are chrome and send without an answer claim.
         let o_notice = (provider_failure || terminal_empty_response_notice.is_some())
+            && inflight_state.tui_terminal_error.is_none()
             && direct
             && o_body_cut == Ok(true);
         if o_notice && provider_failure {
