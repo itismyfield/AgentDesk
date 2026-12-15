@@ -188,10 +188,6 @@ fn cold_handed_pending_does_not_claim_external_completion_or_republish() {
 fn a_migrated_undecided_append_in_a_new_turn_hands_off_exactly_once() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let _serial = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    let ledger = crate::config::runtime_root()
-        .unwrap()
-        .join("runtime/injected_frames.json");
-    let _ = std::fs::remove_file(&ledger);
     let tmux = format!("migrated-handoff-{}", uuid::Uuid::new_v4());
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("native.jsonl");
@@ -199,17 +195,26 @@ fn a_migrated_undecided_append_in_a_new_turn_hands_off_exactly_once() {
     let prompt = frame("a migrated late input");
     register_append(&path, &tmux, "hhhh7504", "t0", &prompt, false, Some(764));
     bind(&path, &tmux, &prompt, "row-h", "t1", false);
+    let snapshot = history::v2::Registry::runtime().unwrap().json().unwrap();
+    let entry = &snapshot["passive"][0]["entry"];
+    let ledger = directory.path().join("legacy.json");
+    let legacy = serde_json::json!({"entries":[entry]}).to_string();
+    std::fs::write(&ledger, &legacy).unwrap();
+    let _ledger = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "ADK_TEST_FRAME_LEDGER_PATH",
+        &ledger,
+    );
     let empty = serde_json::json!({"namespace":"migration","head_injection":null,
         "retained_inputs":[],"terminal_identities":[]});
     history::v2::Registry::runtime()
         .unwrap()
         .project(&empty)
         .unwrap();
-    assert!(
-        std::fs::read_to_string(&ledger)
-            .unwrap()
-            .starts_with("{\"version\":2,")
-    );
+    assert_ne!(std::fs::read_to_string(&ledger).unwrap(), legacy);
+    let migrated = history::v2::Registry::at(ledger).json().unwrap();
+    assert_eq!(&migrated["passive"][0]["entry"], entry);
+    let before = append::projection("codex", &tmux, "hhhh7504").unwrap();
+    assert!(before.bound && before.decision.is_none());
     let mut rx = subscribe_observed_prompts();
     let mut published = || {
         std::iter::from_fn(|| rx.try_recv().ok())
