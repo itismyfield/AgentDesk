@@ -36,6 +36,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     load_hosted_execution_pg,
 };
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::agent_protocol::{
     NativeTerminalKind, RuntimeHandoff, RuntimeHandoffKind, StreamMessage,
 };
@@ -866,13 +867,11 @@ impl HerdrTurnLines {
 
     pub(crate) fn process(&mut self, line: &str, sender: &Sender<StreamMessage>) -> bool {
         let json = serde_json::from_str::<serde_json::Value>(line).ok();
-        if json
-            .as_ref()
-            .is_some_and(crate::services::tui_turn_state::claude_sidechain_record)
-        {
+        let row = json.as_ref().map(ClaudeRecord::new);
+        if row.is_some_and(|row| row.sidechain) {
             return false;
         }
-        if json.as_ref().is_some_and(is_root_prompt) {
+        if row.is_some_and(ClaudeRecord::root_prompt) {
             if self.prompt_seen {
                 self.mixed |= self.terminal().is_none();
             } else {
@@ -882,7 +881,7 @@ impl HerdrTurnLines {
                 self.stream.final_result = None;
             }
         } else if !self.prompt_seen {
-            self.mixed |= json.as_ref().is_some_and(is_root_output);
+            self.mixed |= row.is_some_and(ClaudeRecord::root_output);
         }
         process_claude_transcript_line(line, sender, &mut self.stream)
     }
@@ -923,43 +922,13 @@ pub fn herdr_terminal_frame(
 
 /// An assistant or result record: a turn's own output, never metadata.
 fn is_turn_output(line: &str) -> bool {
-    serde_json::from_str(line).is_ok_and(|json| is_root_output(&json))
-}
-
-fn is_root_output(json: &serde_json::Value) -> bool {
-    !crate::services::tui_turn_state::claude_sidechain_record(json)
-        && matches!(json["type"].as_str(), Some("assistant" | "result"))
+    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).root_output())
 }
 
 /// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
 /// interrupt marker.
 fn is_turn_prompt(line: &str) -> bool {
-    serde_json::from_str(line).is_ok_and(|json| is_root_prompt(&json))
-}
-
-fn is_root_prompt(json: &serde_json::Value) -> bool {
-    if crate::services::tui_turn_state::claude_sidechain_record(json)
-        || json.get("type").and_then(|kind| kind.as_str()) != Some("user")
-        || json.get("isMeta").and_then(|meta| meta.as_bool()) == Some(true)
-        || crate::services::tui_prompt_dedupe::is_claude_compact_summary(json)
-        || crate::services::tui_turn_state::envelope_is_turn_end_terminator(
-            &ProviderKind::Claude,
-            json,
-        )
-    {
-        return false;
-    }
-    match json.pointer("/message/content") {
-        Some(serde_json::Value::String(text)) => !text.trim().is_empty(),
-        Some(serde_json::Value::Array(blocks)) => {
-            let kind = |block: &serde_json::Value, named: &str| {
-                block.get("type").and_then(serde_json::Value::as_str) == Some(named)
-            };
-            blocks.iter().any(|block| kind(block, "text"))
-                && !blocks.iter().any(|block| kind(block, "tool_result"))
-        }
-        _ => false,
-    }
+    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).root_prompt())
 }
 
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this
