@@ -457,6 +457,12 @@ impl ExpiryTurn {
     }
 
     #[cfg(unix)]
+    fn expiry_pool(&self) -> Result<&sqlx::PgPool, &'static str> {
+        let pool = self.shared.pg_pool.as_ref();
+        pool.ok_or("expired_session_row_unavailable")
+    }
+
+    #[cfg(unix)]
     async fn vacate_tmux(&self) -> Result<(), &'static str> {
         use crate::services::session_host::HostPresence;
 
@@ -470,17 +476,10 @@ impl ExpiryTurn {
         if presence != HostPresence::Present {
             return Err("expired_tmux_identity_unverified");
         }
-        let pool = self
-            .shared
-            .pg_pool
-            .as_ref()
-            .ok_or("expired_session_row_unavailable")?;
+        let pool = self.expiry_pool()?;
+        let key = self.key.as_deref();
         let key = self
-            .key
-            .as_deref()
-            .ok_or("expired_session_key_unavailable")?;
-        let key = self
-            .legacy_selector_key(pool, key)
+            .legacy_selector_key(pool, key.ok_or("expired_session_key_unavailable")?)
             .await
             .ok_or("expired_tmux_identity_unverified")?;
         if !super::host_teardown_gate::expiry_legacy_clear(
@@ -615,11 +614,7 @@ impl ExpiryTurn {
         {
             return Err("expired_herdr_owner_changed");
         }
-        let pool = self
-            .shared
-            .pg_pool
-            .as_ref()
-            .ok_or("expired_session_row_unavailable")?;
+        let pool = self.expiry_pool()?;
         if root_replaced::current(pool, row).await.is_err()
             || !self.hosted_selector_matches(pool, row).await
         {
@@ -961,11 +956,8 @@ fn recorded_idle(
     let Some((context, pin)) = observe_source() else {
         return false;
     };
-    if !probe.names_source(&pin, evidence) {
-        return false;
-    }
-    if let ExpiryForeground::Herdr(observe) = &foreground
-        && observe() != Some(true)
+    if !probe.names_source(&pin, evidence)
+        || matches!(&foreground, ExpiryForeground::Herdr(observe) if observe() != Some(true))
     {
         return false;
     }

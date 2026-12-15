@@ -272,8 +272,20 @@ fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
         )
         .unwrap();
 
-        let probe =
-            Probe::for_channel(provider.clone(), cwd.clone(), native, channel, &logical).unwrap();
+        let home = crate::services::discord::org_schema::predicted_launch_home(
+            provider.clone(),
+            Some(channel),
+            &logical,
+        )
+        .unwrap();
+        let probe = Probe::in_home(
+            provider.as_str(),
+            cwd.clone(),
+            native,
+            home,
+            crate::services::codex_tui::session::prove_codex_rollout_by_session_id,
+        )
+        .unwrap();
         let pane = (logical.as_str(), channel, nonce.as_str());
         let check = |evidence: &Expired, foreground: ExpiryForeground<'_>| {
             recorded_idle(&provider, &probe, evidence, pane, foreground)
