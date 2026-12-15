@@ -9,7 +9,7 @@ use crate::services::discord::recovery_engine::{
     interrupted_recovery_message_for_test as interrupted_recovery_message, restore_inflight_turns,
 };
 use crate::services::discord::{SharedData, inflight};
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{ProviderKind, ProviderRuntimeExt};
 use crate::services::session_host;
 use poise::serenity_prelude::{self as serenity, ChannelId};
 use std::sync::{Arc, atomic::Ordering};
@@ -333,6 +333,9 @@ impl Run {
         let pool = db.connect_and_migrate().await;
         let mock = DiscordMockState::new();
         mock.allow_channel(channel);
+        let suffix = provider.registry_entry().unwrap().channel_suffix.unwrap();
+        let channel_name = format!("row-end{suffix}");
+        mock.name_channel(channel, &channel_name);
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         let mut shared =
@@ -347,7 +350,7 @@ impl Run {
             settings.allow_all_users = true;
         }
         shared.http.cached_serenity_ctx.set(ctx).unwrap();
-        let logical = provider.build_tmux_session_name("row-end");
+        let logical = provider.build_tmux_session_name(&channel_name);
         // This host's namespaced key, the one the intake derives for the channel's next input.
         let key = crate::services::discord::adk_session::build_namespaced_session_key(
             &shared.token_hash,
@@ -418,7 +421,7 @@ impl Run {
             let mut row = inflight::InflightTurnState::new(
                 provider.clone(),
                 channel,
-                Some("row-end".into()),
+                Some(channel_name),
                 7,
                 51,
                 52,
@@ -510,7 +513,7 @@ impl Run {
         crate::services::discord::host_defer_gate::tests::map_channel(
             &self.shared,
             self.channel,
-            "row-end",
+            self.row.channel_name.as_deref().unwrap(),
         )
         .await;
         if let Some(session) = self

@@ -4,13 +4,10 @@ use std::path::{Path, PathBuf};
 use poise::serenity_prelude::ChannelId;
 
 use super::DispatchProfile;
-use super::settings::{PeerAgentInfo, RoleBinding, resolve_agent_memory_settings};
+use super::settings::PeerAgentInfo;
 use crate::config::{AgentChannel, AgentChannelConfig, AgentChannels, AgentDef, Config};
 use crate::services::agent_identity::{identity_from_parts, identity_label};
-use crate::services::channel_roles::config_projection::default_prompt_path;
-use crate::services::channel_roles::config_projection::{
-    binding_provider, default_workspace, find_channel_binding, role_projection_from_channel,
-};
+use crate::services::channel_roles::config_projection::{default_workspace, find_channel_binding};
 use crate::services::provider::ProviderKind;
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
@@ -135,12 +132,6 @@ pub struct ResolvedDiscordBotConfig {
     pub owner_id: Option<u64>,
 }
 
-#[derive(Clone, Debug)]
-pub struct ResolvedDmDefaultAgent {
-    pub role_binding: RoleBinding,
-    pub workspace: String,
-}
-
 pub(super) fn shared_prompt_fallback_path() -> Option<String> {
     let root = crate::config::runtime_root()?;
     let canonical = crate::runtime_layout::shared_prompt_path(&root);
@@ -201,128 +192,6 @@ pub struct ChannelWorktreeIsolationPolicy {
 #[cfg(test)]
 #[path = "agentdesk_memory_tests.rs"]
 mod memory_tests;
-
-fn role_binding_from_channel(
-    agent: &crate::config::AgentDef,
-    provider_key: &str,
-    channel: &AgentChannel,
-) -> RoleBinding {
-    role_projection_from_channel(agent, provider_key, channel).into()
-}
-
-fn role_binding_from_agent(agent: &crate::config::AgentDef, provider: ProviderKind) -> RoleBinding {
-    RoleBinding {
-        role_id: agent.id.clone(),
-        prompt_file: default_prompt_path(&agent.id).unwrap_or_default(),
-        provider: Some(provider),
-        model: None,
-        reasoning_effort: None,
-        peer_agents_enabled: true,
-        memory: resolve_agent_memory_settings(Some(agent)),
-    }
-}
-
-fn find_agent_channel_for_provider<'a>(
-    agent: &'a crate::config::AgentDef,
-    provider: &ProviderKind,
-) -> Option<(&'a str, &'a AgentChannel)> {
-    agent.channels.iter().find_map(|(provider_key, channel)| {
-        let runs = crate::config::retired_providers::binding_runs(provider_key, channel);
-        (runs && binding_provider(agent, provider_key, channel).as_ref() == Some(provider))
-            .then_some((provider_key, channel))
-    })
-}
-
-#[cfg(unix)]
-pub fn agy_dm_parent(role: &RoleBinding) -> Option<u64> {
-    if role.provider.as_ref() != Some(&ProviderKind::Antigravity) {
-        return None;
-    }
-    let config = load_agentdesk_config()?;
-    let default = config.discord.dm_default_agent.as_deref()?.trim();
-    let agent = config.agents.iter().find(|agent| agent.id == default)?;
-    let (key, channel) = find_agent_channel_for_provider(agent, &ProviderKind::Antigravity)?;
-    (role_binding_from_channel(agent, key, channel).role_id == role.role_id)
-        .then(|| channel.channel_id()?.parse().ok())
-        .flatten()
-}
-
-pub fn resolve_dm_default_agent(provider: &ProviderKind) -> Option<ResolvedDmDefaultAgent> {
-    let config = load_agentdesk_config()?;
-    let agent_id = config
-        .discord
-        .dm_default_agent
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let agent = match config.agents.iter().find(|agent| agent.id == agent_id) {
-        Some(agent) => agent,
-        None => {
-            tracing::warn!("  [dm-default] configured agent '{}' not found", agent_id);
-            return None;
-        }
-    };
-
-    if let Some((provider_key, channel)) = find_agent_channel_for_provider(agent, provider) {
-        let role_binding = role_binding_from_channel(agent, provider_key, channel);
-        let workspace = channel
-            .workspace()
-            .map(|value| expand_tilde(&value))
-            .or_else(|| default_workspace(&agent.id))?;
-        return Some(ResolvedDmDefaultAgent {
-            role_binding,
-            workspace,
-        });
-    }
-
-    let agent_provider = match ProviderKind::from_str(&agent.provider) {
-        Some(agent_provider) => agent_provider,
-        None => {
-            tracing::warn!(
-                "  [dm-default] agent '{}' has unsupported provider '{}'",
-                agent.id,
-                agent.provider
-            );
-            return None;
-        }
-    };
-    if &agent_provider != provider {
-        tracing::info!(
-            "  [dm-default] skipping agent '{}' for provider {} (configured provider {})",
-            agent.id,
-            provider.as_str(),
-            agent_provider.as_str()
-        );
-        return None;
-    }
-
-    let workspace = match default_workspace(&agent.id) {
-        Some(workspace) => workspace,
-        None => {
-            tracing::warn!(
-                "  [dm-default] agent '{}' has no default workspace",
-                agent.id
-            );
-            return None;
-        }
-    };
-
-    Some(ResolvedDmDefaultAgent {
-        role_binding: role_binding_from_agent(agent, agent_provider),
-        workspace,
-    })
-}
-
-pub(super) fn dm_default_agent_allows_outbound_source(
-    provider: &ProviderKind,
-    source: &str,
-) -> bool {
-    let source = source.trim();
-    !source.is_empty()
-        && resolve_dm_default_agent(provider)
-            .map(|resolved| resolved.role_binding.role_id == source)
-            .unwrap_or(false)
-}
 
 pub fn resolve_worktree_isolation_policy(
     channel_id: ChannelId,

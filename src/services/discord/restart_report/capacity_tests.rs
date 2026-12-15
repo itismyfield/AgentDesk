@@ -130,6 +130,9 @@ mod tests {
                     if mock.second.load(Relaxed) == 1802 {
                         mock.second.store(1804, Relaxed);
                     }
+                    if channel_name == "retired-dm" {
+                        return Json(json!({"id":"42","type":1,"recipients":[{"id":"1","username":"fixture","discriminator":"0001"}]}));
+                    }
                     Json(json!({"id": "42", "type": 0, "guild_id": "1", "name": channel_name}))
                 }),
             )
@@ -276,6 +279,18 @@ mod tests {
         mock.second.store(tick, Relaxed);
         mock.post_finishes_at.store(tick, Relaxed);
         flush_restart_reports_with_clock(http, shared, &ProviderKind::Claude, || mock.now()).await;
+    }
+
+    #[tokio::test]
+    async fn flush_consumes_confirmed_retired_dm_report_without_posting() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let (path, _) = seed_terminal_report(root.path(), "adk-cc");
+        let (http, mock) = mock_discord("retired-dm").await;
+        let shared = make_shared_data_for_tests();
+        flush_at(&http, &shared, &mock, 0).await;
+        assert_eq!(mock.gets.load(Relaxed), 1);
+        assert!(mock.posts.lock().unwrap().is_empty());
+        assert!(!path.exists());
     }
 
     #[test]
@@ -773,15 +788,9 @@ discord:
         assert_eq!(mock.posts.lock().unwrap().len(), 1, "first bot sent a POST");
 
         mock.second.store(4, Relaxed);
-        let result = send_report(
-            &http,
-            &second_bot,
-            &path,
-            false,
-            "restart report",
-            &stale,
-            &|| mock.now(),
-        )
+        let result = send_report(&http, &second_bot, &path, "restart report", &stale, &|| {
+            mock.now()
+        })
         .await;
         assert_eq!(
             mock.posts.lock().unwrap().len(),

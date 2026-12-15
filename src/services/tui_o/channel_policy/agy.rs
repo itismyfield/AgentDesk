@@ -99,18 +99,6 @@ impl BootChannels {
         self.record_agy_parent(destination, parent)
     }
 
-    pub fn record_agy_dm(&self, destination: u64, parent: u64) -> bool {
-        if self.site() != &Site::Home
-            || self.configured_binding(destination)
-            || self.child(destination).is_some()
-            || destination == 0
-            || destination == parent
-        {
-            return false;
-        }
-        self.record_agy_parent(destination, self.agy_selected(parent).then_some(parent))
-    }
-
     fn record_agy_parent(&self, destination: u64, parent: Option<u64>) -> bool {
         let mut children = self
             .agy

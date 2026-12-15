@@ -38,8 +38,8 @@ pub(super) async fn scripted_start(
     let channel = channel.to_string();
     let planned = json!({"status":"started","turn_id":turn_id,"run_id":claimed.run_id,"routine_id":claimed.routine_id,
         "agent_id":start.agent_id,"attempt_kind":start.attempt_kind,"provider":"claude","execution_mode":start.execution_mode.as_str(),
-        "channel_id":channel,"parent_channel_id":channel,"discord_thread_id":claimed.discord_thread_id,"dm_user_id":start.dm_user_id,
-        "is_dm":start.dm_user_id.is_some(),"prompt":start.prompt,"checkpoint":start.checkpoint,
+        "channel_id":channel,"parent_channel_id":channel,"discord_thread_id":claimed.discord_thread_id,
+        "prompt":start.prompt,"checkpoint":start.checkpoint,
         "next_due_at":start.next_due_at,"script_ref":claimed.script_ref,"fresh_context_guaranteed":false});
     let owned = owner_input::custody::owned(executor, store, start, &planned).await;
     Some(owned.and_then(|started| started.ok_or_else(|| anyhow!("owner left the start"))))
