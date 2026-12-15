@@ -30,11 +30,6 @@ fn state_for_recovery(user_msg_id: u64) -> super::inflight::InflightTurnState {
 }
 
 #[test]
-fn emitted_lets_callers_proceed_with_dispatch_finalize() {
-    assert!(RecoveryCompletionOutcome::Emitted.should_proceed());
-}
-
-#[test]
 fn completion_skips_zero_persisted_status_then_uses_nonzero_snapshot() {
     let mut snapshot = state_for_recovery(9101);
     snapshot.status_message_id = Some(3003);
@@ -84,6 +79,7 @@ async fn recovery_status_panel_completion_producer_threads_sniffed_background_ag
         .await;
 
         assert_eq!(outcome, RecoveryCompletionOutcome::Emitted);
+        assert!(outcome.should_proceed());
         assert_eq!(
             observed_tmux_session
                 .lock()
