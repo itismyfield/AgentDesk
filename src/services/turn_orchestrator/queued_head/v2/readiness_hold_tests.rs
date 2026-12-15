@@ -363,8 +363,10 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_303;
     let _switch = force_pre_key_hold_for_test(channel);
+    type EditedNotice = (u64, u8, Option<u64>);
+    type ResumedEpisodeCase = (bool, u64, u64, &'static [EditedNotice]);
     // (answered before the end, ended at, restarted at, the claims after the restart)
-    let rows: [(bool, u64, u64, &[(u64, u8, Option<u64>)]); 2] = [
+    let rows: [ResumedEpisodeCase; 2] = [
         (true, 40_000, 150_000, &[(270_000, 2, Some(9_003))]),
         (false, 32_000, 36_000, &[(156_000, 2, Some(9_003))]),
     ];
@@ -409,7 +411,15 @@ fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_302;
     let _switch = force_pre_key_hold_for_test(channel);
-    let rows: [(bool, Option<Fault>, Option<u64>, &[u64], &[(u64, u8)]); 5] = [
+    type ClaimedNotice = (u64, u8);
+    type FirstInputCase = (
+        bool,
+        Option<Fault>,
+        Option<u64>,
+        &'static [u64],
+        &'static [ClaimedNotice],
+    );
+    let rows: [FirstInputCase; 5] = [
         (
             true,
             None,
