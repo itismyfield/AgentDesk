@@ -600,7 +600,12 @@ async fn configured_plan(
     let row = read.map_err(|detail| HerdrRefusal::HostedRowUnreadable { detail })?;
     let bootstrap = if execution {
         herdr_admission::check().map_err(|cause| HerdrRefusal::AdmissionStopped { cause })?;
-        if o_writer_ready(channel_id, kind) {
+        let ready = o_writer_ready(channel_id, kind);
+        #[cfg(unix)]
+        let ready = ready
+            || (kind == RuntimeHandoffKind::ClaudeTui
+                && claude_missing_eligible(channel_id, session_key, row.as_ref(), &endpoint));
+        if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
             && bootstrap_eligible(provider, channel_id, session_key, row.as_ref()).is_ok()
@@ -667,6 +672,32 @@ async fn recorded_turn(
         Ok(plan) => TurnHost::Herdr(Box::new(plan)),
         Err(refusal) => TurnHost::Refused(refusal),
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn claude_missing_eligible(
+    channel: u64,
+    session_key: Option<&str>,
+    row: Option<&HostedObservation>,
+    endpoint: &ChannelEndpoint,
+) -> bool {
+    use crate::services::claude::herdr_turn::handoff;
+    let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
+        return false;
+    };
+    let admits: fn(u64, &str, &str) -> bool = match &record.location {
+        Some(at) if at.host == "herdr" && thread_location_matches(at, endpoint) => {
+            handoff::missing_writer_admits
+        }
+        None if record.expected.is_none() => handoff::missing_writer_admits_unplaced,
+        _ => return false,
+    };
+    record.state == HostedState::Retired
+        && expected_owner(&ProviderKind::Claude, channel, session_key).as_ref()
+            == Some(&record.owner)
+        && hold_released(&record.execution_nonce)
+        && o_bootstrap_base(channel, RuntimeHandoffKind::ClaudeTui)
+        && admits(channel, &record.owner.logical_key, &record.execution_nonce)
 }
 
 /// Whether the pin-blocked canary can start a Herdr turn: this host owns the writer claim,
