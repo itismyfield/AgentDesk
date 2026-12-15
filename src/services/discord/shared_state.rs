@@ -542,6 +542,8 @@ pub fn clear_codex_goals_reset_pending_for_channel(
         .is_some()
 }
 
+type PendingStartResume = Box<dyn FnOnce(&Arc<SharedData>) + Send>;
+
 /// #3038 cluster E — restart-lifecycle state: per-channel recovery/reconcile
 /// bookkeeping for the current boot, restart/shutdown drain flags, and the
 /// process-global active/finalizing/shutdown counters.
@@ -552,6 +554,7 @@ pub fn clear_codex_goals_reset_pending_for_channel(
 /// plain atomic would silently fork the process-global counter per provider
 /// and break the deferred-restart / shutdown barrier arithmetic.
 pub struct RestartLifecycle {
+    pub pending_starts: std::sync::Mutex<Vec<PendingStartResume>>,
     pub channel_recovery: std::sync::OnceLock<dashmap::DashMap<ChannelId, Vec<RestartWork>>>,
     pub replay_restart:
         std::sync::OnceLock<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,

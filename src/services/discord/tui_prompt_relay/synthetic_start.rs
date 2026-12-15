@@ -4,9 +4,9 @@ pub(super) mod bridge_handoff;
 pub(in crate::services::discord) mod claim;
 mod ownership;
 mod pending_claim;
-pub(super) use pending_claim::{
-    defer_synthetic_turn_start, pending_start_claim_fn, pending_start_view_fn,
-};
+pub(super) use pending_claim::{defer_synthetic_turn_start, prepare_pending_start_restore};
+#[cfg(test)]
+pub(super) use pending_claim::{pending_start_claim_fn, pending_start_view_fn};
 mod stale_reclaim;
 #[cfg(test)]
 pub(in crate::services::discord) use claim::build_tui_direct_synthetic_inflight_state;
@@ -15,25 +15,60 @@ pub(super) use claim::claim_tui_direct_synthetic_turn;
 pub(super) use claim::claim_tui_direct_synthetic_turn_inner;
 pub(in crate::services::discord) use ownership::synthetic_start_offset_carry_forward;
 pub(super) use ownership::{
-    TuiDirectSyntheticTurnClaim, tui_direct_synthetic_inflight_active_for_prompt,
-    tui_direct_synthetic_inflight_matches, tui_direct_synthetic_relay_owner,
+    TuiDirectSyntheticTurnClaim, tui_direct_synthetic_relay_owner,
     tui_direct_watcher_can_own_output,
-};
-#[cfg(unix)]
-pub(super) use ownership::{
-    codex_ownerless_external_input_inflight_needs_rollout_recovery,
-    wait_for_tui_direct_synthetic_non_bridge_claim,
 };
 use stale_reclaim::release_reclaimable_stale_synthetic_mailbox_owner_if_current;
 pub(super) use stale_reclaim::release_stale_ownerless_tui_direct_mailbox_if_current;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::services::discord::inflight::{self, InflightTurnState, TurnSource};
     use crate::services::discord::mailbox_try_start_turn_kinded;
     use crate::services::turn_orchestrator::ActiveTurnKind;
     use ::serenity::model::id::{MessageId, UserId};
+
+    pub(in crate::services::discord::tui_prompt_relay) fn install_covering_watcher(
+        shared: &SharedData,
+        channel: ChannelId,
+        tmux: &str,
+        output: &str,
+    ) {
+        use crate::services::discord::{TmuxWatcherHandle, tmux_watcher_now_ms};
+        shared.tmux_watchers.insert(
+            channel,
+            TmuxWatcherHandle {
+                tmux_session_name: tmux.into(),
+                output_path: output.into(),
+                paused: Arc::default(),
+                resume_offset: Arc::default(),
+                cancel: Arc::default(),
+                pause_epoch: Arc::default(),
+                turn_delivered: Arc::default(),
+                last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
+                    tmux_watcher_now_ms(),
+                )),
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::discord::tui_prompt_relay) async fn restore_legacy_claim(
+        shared: &Arc<SharedData>,
+        mut row: InflightTurnState,
+    ) -> Arc<CancelToken> {
+        let token = seed_synthetic_mailbox_owner(
+            shared,
+            ChannelId::new(row.channel_id),
+            MessageId::new(row.user_msg_id),
+        )
+        .await;
+        row.turn_nonce = token.turn_nonce().map(str::to_owned);
+        inflight::save_inflight_state(&row).unwrap();
+        assert!(bridge_handoff::record(&row, Some(&token), None));
+        token
+    }
 
     pub(super) fn synthetic_owner() -> UserId {
         UserId::new(TUI_DIRECT_SYNTHETIC_OWNER_USER_ID)
@@ -318,6 +353,7 @@ mod tests {
         stale_id: MessageId,
         lease_turn_id: &str,
     ) -> Arc<CancelToken> {
+        install_covering_watcher(shared, channel_id, tmux, "");
         let record = crate::services::discord::tui_direct_pending_start::TuiDirectPendingStart {
             hosted_source: None,
             provider: provider.as_str().into(),
@@ -337,7 +373,10 @@ mod tests {
             captured_source: None,
             ..Default::default()
         };
-        assert!(pending_start_claim_fn()(shared, &record).await);
+        assert_eq!(
+            pending_start_claim_fn()(shared, &record).await,
+            crate::services::discord::tui_direct_pending_start::ClaimOutcome::Claimed
+        );
         let stale_token = crate::services::discord::mailbox_snapshot(shared, channel_id)
             .await
             .cancel_token
@@ -533,6 +572,7 @@ mod tests {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let channel_id = ChannelId::new(4_019_230);
         let tmux = "AgentDesk-claude-4019-adopt";
+        install_covering_watcher(&shared, channel_id, tmux, "");
         let anchor_id = MessageId::new(4_019_330);
         let mut lease = ExternalInputRelayLease::unassigned(Some(channel_id.get()));
         lease.session_key = Some("session-4019-adopt".to_string());
@@ -586,6 +626,7 @@ mod tests {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let channel_id = ChannelId::new(5_071_923);
         let tmux = "AgentDesk-5071-foreign-adoption";
+        install_covering_watcher(&shared, channel_id, tmux, "");
         let anchor_id = MessageId::new(5_071_924);
         let token = seed_synthetic_mailbox_owner(&shared, channel_id, anchor_id).await;
         let mut state = synthetic_state(channel_id, anchor_id, tmux, false);
@@ -613,77 +654,6 @@ mod tests {
             serde_json::to_value(persisted).unwrap(),
             serde_json::to_value(original).unwrap()
         );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn synthetic_finish_session_key_mismatch_preserves_newer_turn() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_019_231);
-        let tmux = "AgentDesk-claude-4019-newer";
-        let newer_id = MessageId::new(4_019_331);
-        let newer_token = seed_synthetic_mailbox_owner(&shared, channel_id, newer_id).await;
-        let mut state = synthetic_state(channel_id, newer_id, tmux, false);
-        state.session_key = Some("session-4019-newer".to_string());
-        inflight::save_inflight_state(&state).expect("save newer synthetic inflight");
-
-        finish_tui_direct_synthetic_turn_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            Some("session-4019-old"),
-            "test_stale_tail_cleanup",
-        )
-        .await;
-
-        let loaded = inflight::load_inflight_state(&provider, channel_id.get())
-            .expect("newer inflight must survive stale cleanup");
-        assert_eq!(loaded.user_msg_id, newer_id.get());
-        assert_eq!(loaded.session_key.as_deref(), Some("session-4019-newer"));
-        let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-        assert_eq!(snapshot.active_user_message_id, Some(newer_id));
-        assert!(!newer_token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn synthetic_finish_routes_release_through_finalizer() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_019_232);
-        let tmux = "AgentDesk-claude-4019-release";
-        let turn_id = MessageId::new(4_019_332);
-        let token = seed_synthetic_mailbox_owner(&shared, channel_id, turn_id).await;
-        let mut state = synthetic_state(channel_id, turn_id, tmux, false);
-        state.session_key = Some("session-4019-release".to_string());
-        state.turn_nonce = token.turn_nonce().map(str::to_owned);
-        inflight::save_inflight_state(&state).expect("save synthetic inflight");
-
-        finish_tui_direct_synthetic_turn_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            Some("session-4019-release"),
-            "test_finalizer_release",
-        )
-        .await;
-
-        assert!(
-            inflight::load_inflight_state(&provider, channel_id.get()).is_none(),
-            "identity-matched synthetic finish should clear its inflight row"
-        );
-        let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-        assert_eq!(snapshot.active_user_message_id, None);
-        assert!(token.cancelled.load(Ordering::Relaxed));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
     }
 
     // ===================================================================
@@ -1284,143 +1254,15 @@ pub(super) fn pending_start_abort_cleanup_fn()
     })
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(in crate::services::discord) static RESTORE_VIEW_FOR_TEST: std::cell::RefCell<Option<super::super::tui_direct_pending_start::ViewFn>> = const { std::cell::RefCell::new(None) };
-    pub(in crate::services::discord) static RESTORE_CLAIM_FOR_TEST: std::cell::RefCell<Option<super::super::tui_direct_pending_start::ClaimFn>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Restores this provider's durable pending starts and respawns their detached workers.
-pub(in crate::services::discord) fn restore_pending_starts(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
-    for record in super::super::tui_direct_pending_start::load_all() {
-        if !record.provider.eq_ignore_ascii_case(provider.as_str()) {
-            continue;
-        }
-        // Re-mark present (load_all does not touch the index) so the gates hold
-        // before the worker's first poll.
-        super::super::tui_direct_pending_start::mark_present_on_restore(
-            &record.provider,
-            record.channel_id,
-        );
-        tracing::info!(
-            provider = %record.provider,
-            channel_id = record.channel_id,
-            tmux_session_name = %record.tmux_session_name,
-            anchor_message_id = record.anchor_message_id,
-            "restored durable TUI-direct pending-start record on relay startup; respawning detached worker (prompt NOT resubmitted)"
-        );
-        super::super::tui_direct_pending_start::spawn_worker(
-            shared.clone(),
-            record,
-            pending_start_view_fn(),
-            pending_start_claim_fn(),
-            pending_start_abort_cleanup_fn(),
-            super::synthetic_orphan_reclaim::pending_start_reclaim_orphan_fn(),
-        );
+pub(in crate::services::discord) fn restore_pending_starts(shared: &Arc<SharedData>) {
+    let resumes = std::mem::take(
+        &mut *shared
+            .restart
+            .pending_starts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()),
+    );
+    for resume in resumes {
+        resume(shared);
     }
 }
-
-// #3016 phase-5b2: `publish_tui_direct_watcher_finalize_debt` was removed. It
-// stored the per-handle `mailbox_finalize_owed` flag (#1452) for TUI-direct
-// synthetic turns, but that flag has no remaining finalize-decision readers —
-// the watcher finalizes on the confirmed-completion / structural signal
-// (`normal_completion = true`) and the ledger's `register_start` is the
-// authority — so the producer was a dead write and is gone.
-
-#[cfg(unix)]
-pub(super) async fn finish_tui_direct_synthetic_turn_if_current(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    tmux_session_name: &str,
-    expected_session_key: Option<&str>,
-    reason: &'static str,
-) {
-    let Some(state) = super::super::inflight::load_inflight_state(provider, channel_id.get())
-    else {
-        return;
-    };
-    if !tui_direct_synthetic_inflight_matches(Some(&state), tmux_session_name) {
-        return;
-    }
-    if let Some(expected_session_key) = expected_session_key
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        && state.session_key.as_deref() != Some(expected_session_key)
-    {
-        tracing::info!(
-            provider = %provider.as_str(),
-            channel_id = channel_id.get(),
-            tmux_session_name = %tmux_session_name,
-            expected_session_key,
-            actual_session_key = state.session_key.as_deref().unwrap_or(""),
-            reason,
-            "skipping TUI-direct synthetic finalizer cleanup; inflight belongs to a newer session key"
-        );
-        return;
-    }
-    let snapshot = super::super::mailbox_snapshot(shared, channel_id).await;
-    // user_msg_id == 0 (a TUI-direct turn with no anchored Discord user
-    // message) maps to `None`, matching the mailbox's `active_user_message_id`
-    // for such turns; `MessageId::new(0)` would panic.
-    if snapshot.active_user_message_id
-        != super::super::inflight::optional_message_id(state.user_msg_id)
-    {
-        return;
-    }
-    let finalizer_turn_id = state.effective_finalizer_turn_id();
-    if finalizer_turn_id == 0 {
-        tracing::warn!(
-            provider = %provider.as_str(),
-            channel_id = channel_id.get(),
-            tmux_session_name = %tmux_session_name,
-            reason,
-            "skipping TUI-direct synthetic finalizer cleanup; finalizer turn id is zero"
-        );
-        return;
-    }
-
-    let identity = super::super::inflight::InflightTurnIdentity::from_state(&state);
-    match super::super::inflight::clear_inflight_state_if_matches_identity(
-        provider,
-        channel_id.get(),
-        &identity,
-    ) {
-        super::super::inflight::GuardedClearOutcome::Cleared => {}
-        outcome => {
-            tracing::info!(
-                provider = %provider.as_str(),
-                channel_id = channel_id.get(),
-                tmux_session_name = %tmux_session_name,
-                reason,
-                ?outcome,
-                "skipping TUI-direct synthetic finalizer cleanup; inflight identity changed before clear"
-            );
-            return;
-        }
-    }
-
-    let _ = shared
-        .turn_finalizer
-        .submit_terminal_with_claim_snapshot(
-            super::super::turn_finalizer::TurnKey::new(
-                channel_id,
-                finalizer_turn_id,
-                shared.restart.current_generation,
-            ),
-            provider.clone(),
-            super::super::turn_finalizer::TerminalEvent::Cancel,
-            super::super::turn_finalizer::FinalizeContext::monitor(),
-            Some(super::super::turn_finalizer::SyntheticClaimSnapshot::from_row(&state)),
-            shared.clone(),
-        )
-        .await;
-}
-
-// #3982 orphan-at-birth reclaim helpers + their unit tests live in the sibling
-// `synthetic_orphan_reclaim` module (keeps this file focused and under the
-// giant-file threshold); `defer_synthetic_turn_start` / `restore_pending_starts`
-// inject `synthetic_orphan_reclaim::pending_start_reclaim_orphan_fn()`.
