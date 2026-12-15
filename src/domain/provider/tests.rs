@@ -184,4 +184,20 @@ fn provider_tmux_name_preserves_sanitization_byte_budget_and_thread_suffix() {
         ProviderKind::Antigravity.build_tmux_session_name("dev-ag"),
         "AgentDesk-antigravity-dev-ag"
     );
+    let prefix = super::naming::tmux_session_prefix();
+    for basis in [
+        "dm-123456789012345678",
+        "routine-cleanup-worker",
+        "lane-t41",
+        "AgentDesk-ops",
+    ] {
+        assert_eq!(
+            ProviderKind::Claude.build_tmux_session_name(basis),
+            format!("{prefix}-claude-{basis}")
+        );
+        assert_eq!(
+            ProviderKind::Codex.build_tmux_session_name(basis),
+            format!("{prefix}-codex-{basis}")
+        );
+    }
 }

@@ -1,0 +1,130 @@
+use serde_json::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClaudeKind {
+    User,
+    Assistant,
+    Result,
+    Progress,
+    PermissionMode,
+    Mode,
+    Attachment,
+    TurnDuration,
+    StopSummary,
+    Init,
+    ScheduledFire,
+    CompactBoundary,
+    Informational,
+    Refusal,
+    ApiRequest,
+    FileHistory,
+    LastPrompt,
+    QueueOperation,
+    Metadata,
+    Other,
+    Missing,
+}
+
+impl ClaudeKind {
+    pub(crate) fn classify(kind: Option<&str>, subtype: Option<&str>) -> Self {
+        match kind {
+            Some("system") => match subtype {
+                Some("turn_duration") => Self::TurnDuration,
+                Some("stop_hook_summary") => Self::StopSummary,
+                Some("init") => Self::Init,
+                Some("scheduled_task_fire") => Self::ScheduledFire,
+                Some("compact_boundary") => Self::CompactBoundary,
+                Some("informational") => Self::Informational,
+                Some("model_refusal_no_fallback") => Self::Refusal,
+                Some("away_summary") => Self::Metadata,
+                _ => Self::Other,
+            },
+            Some("user") => Self::User,
+            Some("assistant") => Self::Assistant,
+            Some("result") => Self::Result,
+            Some("progress") => Self::Progress,
+            Some("permission-mode") => Self::PermissionMode,
+            Some("mode") => Self::Mode,
+            Some("attachment") => Self::Attachment,
+            Some("api-request" | "api-request-blob" | "api-request-shape") => Self::ApiRequest,
+            Some("file-history-snapshot") => Self::FileHistory,
+            Some("last-prompt") => Self::LastPrompt,
+            Some("queue-operation") => Self::QueueOperation,
+            Some(
+                "ai-title"
+                | "session-owner"
+                | "atis-latch"
+                | "cost-state"
+                | "tools-used"
+                | "pr-link"
+                | "frame-link"
+                | "repl-mode"
+                | "api-request-route"
+                | "data-flow-incomplete"
+                | "data-flow-records"
+                | "derived-from",
+            ) => Self::Metadata,
+            Some(_) => Self::Other,
+            None => Self::Missing,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ClaudeRecord<'a> {
+    pub(crate) raw: &'a Value,
+    pub(crate) kind: ClaudeKind,
+    pub(crate) message: &'a Value,
+    pub(crate) content: &'a Value,
+    pub(crate) meta: bool,
+    pub(crate) compact_summary: bool,
+    pub(crate) sidechain: bool,
+}
+
+impl<'a> ClaudeRecord<'a> {
+    pub(crate) fn new(raw: &'a Value) -> Self {
+        let message = &raw["message"];
+        Self {
+            raw,
+            kind: ClaudeKind::classify(raw["type"].as_str(), raw["subtype"].as_str()),
+            message,
+            content: &message["content"],
+            meta: raw["isMeta"] == true,
+            compact_summary: is_claude_compact_summary(raw),
+            sidechain: claude_sidechain_record(raw),
+        }
+    }
+
+    pub(crate) fn session_id(self) -> Option<&'a str> {
+        self.raw["sessionId"]
+            .as_str()
+            .or_else(|| self.raw["session_id"].as_str())
+    }
+
+    pub(crate) fn compatible_user_role(self) -> bool {
+        self.message["role"]
+            .as_str()
+            .is_none_or(|role| role == "user")
+    }
+
+    pub(crate) fn blocks(self) -> &'a [Value] {
+        self.content
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn blocks_of(self, kind: &'static str) -> impl Iterator<Item = &'a Value> {
+        self.blocks()
+            .iter()
+            .filter(move |block| block["type"] == kind)
+    }
+}
+
+pub fn is_claude_compact_summary(raw: &Value) -> bool {
+    raw["isCompactSummary"] == true
+}
+
+pub(crate) fn claude_sidechain_record(raw: &Value) -> bool {
+    raw["isSidechain"] == true
+}
