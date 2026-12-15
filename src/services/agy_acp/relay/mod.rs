@@ -71,6 +71,7 @@ struct State {
     progress: watch::Sender<Progress>,
     causes: HashSet<u64>,
     accepted: HashSet<String>,
+    stdout_closed: bool,
     input_failed: bool,
     prompts: cancel::Prompts,
     idle: idle::Activity,
@@ -109,6 +110,7 @@ impl State {
     ) -> io::Result<(Grant, watch::Receiver<u64>)> {
         let progress = *self.progress.borrow();
         if header != self.header
+            || self.stdout_closed
             || progress.exited
             || progress.retiring
             || progress.setup_at.is_some()
@@ -134,11 +136,17 @@ impl State {
         Ok((grant, self.seat.subscribe()))
     }
 
+    fn frontier(&self, epoch: u64) -> io::Result<u64> {
+        if *self.seat.borrow() != epoch {
+            return Err(invalid("relay controller fenced"));
+        }
+        Ok(self.log.end())
+    }
+
     fn check_epoch(&self, epoch: u64) -> io::Result<()> {
-        if *self.seat.borrow() != epoch
-            || self.progress.borrow().exited
-            || self.progress.borrow().retiring
-        {
+        self.frontier(epoch)?;
+        let progress = self.progress.borrow();
+        if self.stdout_closed || progress.exited || progress.retiring {
             return Err(invalid("relay controller fenced"));
         }
         Ok(())
@@ -319,6 +327,7 @@ impl Relay {
             progress: notify,
             causes: HashSet::new(),
             accepted: HashSet::new(),
+            stdout_closed: false,
             input_failed: false,
             prompts: cancel::Prompts::default(),
             idle: idle::Activity::new(std::time::Instant::now()),
@@ -369,9 +378,9 @@ impl Relay {
             result
         };
         let output = self.state.hold_on_error(async {
-            let result = capture(&mut stdout, &self.state, self.progress.clone()).await;
+            capture(&mut stdout, &self.state, self.progress.clone()).await?;
             let _ = stdout_closed.send(());
-            result
+            Ok(())
         });
         let lifetime = async {
             let (exit, output, input) = tokio::join!(
@@ -473,15 +482,19 @@ async fn reap(
     use tokio::signal::unix::{SignalKind, signal};
     let group = UnreapedChild::new(child.pid()?, matches!(child, RelayChild::Std(_)));
     let mut child_exit = signal(SignalKind::child())?;
-    let ended = tokio::select! {
+    let (ended, drain) = tokio::select! {
         biased;
-        result = await_exit(&group, &mut child_exit) => { result?; true }
-        result = wait_retirement(shared, progress) => { result?; false }
-        _ = stdout_eof => false,
+        result = await_exit(&group, &mut child_exit) => { result?; (true, false) }
+        result = wait_retirement(shared, progress) => { result?; (false, false) }
+        closed = stdout_eof => (false, closed.is_ok()),
     };
     shared
-        .with(|s| {
-            s.progress.send_modify(|p| p.retiring = true);
+        .with(move |s| {
+            if drain {
+                s.stdout_closed = true;
+            } else {
+                s.progress.send_modify(|p| p.retiring = true);
+            }
             Ok(())
         })
         .await?;
