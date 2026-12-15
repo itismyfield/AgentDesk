@@ -126,18 +126,18 @@ impl<B: BindingEvents> Sources<B> {
         let key = source_key(&batch.source);
         let store = writer.store();
         self.sync_live_parent(store, &key, deriver.restart_projection());
-        let reader = &mut self.readers[index];
         if !deriver
             .restart_projection()
-            .ready(&batch.source, reader.capture.as_ref())
+            .ready(&batch.source, self.readers[index].capture.as_ref())
             || !parent_ready(deriver, self.rotation.links.get(&key))
             || self.retired_lineage_pending(store, &key)
         {
             if !batch.records.is_empty() {
-                reader.pending = Some(batch);
+                self.readers[index].pending = Some(batch);
             }
             return Ok(());
         }
+        let reader = &mut self.readers[index];
         let first_capture = !reader.captured_any && !batch.records.is_empty();
         match store.append_spool(&batch, &prefix_hash) {
             Ok(()) => reader.captured_any |= !batch.records.is_empty(),

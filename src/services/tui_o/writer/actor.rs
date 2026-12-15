@@ -506,8 +506,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 ));
             };
             // Legacy retries in `owed` have no provenance, so they stay Unknown here.
-            let (deriver, sources) = (&self.deriver, &self.sources);
-            let scope = |source: &crate::services::tui_o::shadow::SourceId| {
+            let (deriver, sources) = (&mut self.deriver, &mut self.sources);
+            let scope = move |source: &crate::services::tui_o::shadow::SourceId| {
                 deriver
                     .ready_to_certify(source)
                     .then(|| sources.replay_scope(source, deriver.replay_projection()))
