@@ -187,8 +187,8 @@ equivalence check use the same `scripts/ci/windows_cross_check.py` entry point.
 It owns the GNU target and runs `cargo check --workspace --all-targets` for it.
 Checking only libraries and integration tests would omit other Windows targets.
 
-Hosted Linux CI provisions the MinGW-w64 C/C++ toolchain, libclang, NASM and the Rust standard library
-for that target. Other gate hosts need those prerequisites preinstalled. With
+Linux GitHub Actions runners install the Rust target if missing. GitHub-hosted runners
+also install MinGW-w64, libclang and NASM. Self-hosted runners need these native tools preinstalled. With
 MinGW-w64, libclang and NASM installed on a non-CI host, use the repository toolchain:
 
 ```bash

@@ -26,7 +26,6 @@ def prepare_hosted_runner():
         if subprocess.run(install).returncode:
             subprocess.run(["sudo", "apt-get", "update"], check=True)
             subprocess.run(install, check=True)
-    subprocess.run(["rustup", "target", "add", TARGET], check=True)
 
 
 def cross_environment(env):
@@ -61,9 +60,12 @@ def main(argv=None):
         print(TARGET)
         return 0
     try:
-        if (sys.platform.startswith("linux") and os.environ.get("GITHUB_ACTIONS") == "true"
-                and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"):
-            prepare_hosted_runner()
+        if sys.platform.startswith("linux") and os.environ.get("GITHUB_ACTIONS") == "true":
+            if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+                prepare_hosted_runner()
+            installed = subprocess.check_output(["rustup", "target", "list", "--installed"], text=True)
+            if TARGET not in installed.splitlines() and subprocess.run(["rustup", "target", "add", TARGET]).returncode:
+                raise OSError(f"Cannot install {TARGET}. Check network access and rustup write permissions.")
         return subprocess.run(command(), env=cross_environment(os.environ)).returncode
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"Windows GNU cross check: {error}", file=sys.stderr)

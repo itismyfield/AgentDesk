@@ -50,21 +50,32 @@ class WindowsCrossCheck(unittest.TestCase):
                 self.assertEqual(check.main([]), 1)
                 run.assert_not_called()
 
-    def test_compile_status_is_never_advisory_and_gate_hosts_are_not_provisioned(self):
+    @mock.patch.object(check.sys, "platform", "linux")
+    def test_self_hosted_installs_missing_target_before_cargo_and_preserves_status(self):
         with (mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}, clear=True),
               mock.patch.object(check, "prepare_hosted_runner") as setup,
               mock.patch.object(check, "cross_environment", return_value={"CROSS_COMPILER": "ready"}),
               mock.patch.object(check.subprocess, "run") as run):
-            for status in (101, 0):
-                run.return_value = subprocess.CompletedProcess(check.command(), status)
-                self.assertEqual(check.main([]), status)
+            with mock.patch.object(check.subprocess, "check_output", side_effect=["", check.TARGET + "\n"]):
+                run.side_effect = [subprocess.CompletedProcess([], status) for status in (0, 101, 0)]
+                self.assertEqual(check.main([]), 101)
+                self.assertEqual(check.main([]), 0)
             setup.assert_not_called()
-            run.assert_called_with(check.command(), env={"CROSS_COMPILER": "ready"})
+            compile_call = mock.call(check.command(), env={"CROSS_COMPILER": "ready"})
+            self.assertEqual(run.call_args_list, [
+                mock.call(["rustup", "target", "add", check.TARGET]),
+                compile_call, compile_call,
+            ])
 
+    @mock.patch.object(check.sys, "platform", "linux")
     def test_hosted_setup_installs_the_same_target_as_the_check(self):
-        with mock.patch.object(check.subprocess, "run", side_effect=[
-            subprocess.CompletedProcess([], 0, stdout="install ok installed\n" * len(check.PACKAGES)),
-            subprocess.CompletedProcess([], 0),
-        ]) as run:
-            check.prepare_hosted_runner()
-            run.assert_called_with(["rustup", "target", "add", check.command()[-1]], check=True)
+        with (mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}),
+              mock.patch.object(check, "cross_environment", return_value={}),
+              mock.patch.object(check.subprocess, "check_output", return_value=""),
+              mock.patch.object(check.subprocess, "run", side_effect=[
+                  subprocess.CompletedProcess([], 0, stdout="install ok installed\n" * len(check.PACKAGES)),
+                  subprocess.CompletedProcess([], 0),
+                  subprocess.CompletedProcess([], 0),
+              ]) as run):
+            self.assertEqual(check.main([]), 0)
+            run.assert_any_call(["rustup", "target", "add", check.command()[-1]])
