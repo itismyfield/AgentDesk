@@ -467,7 +467,9 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             return (StatusCode::NOT_FOUND, Json(unknown)).into_response();
         }
     }
-    if method == Method::GET && let Some(threads) = empty_active_threads(&path) {
+    if method == Method::GET
+        && let Some(threads) = empty_active_threads(&path)
+    {
         return Json(threads).into_response();
     }
     let message_channel = path

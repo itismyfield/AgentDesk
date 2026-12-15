@@ -15,12 +15,8 @@ async fn prepare_gateway(f: &Fixture) {
         settings.allow_all_users = true;
         settings.allowed_channel_ids = vec![f.channel];
     }
-    crate::services::discord::host_defer_gate::tests::map_channel(
-        &f.shared,
-        channel,
-        BOOT_GATEWAY,
-    )
-    .await;
+    crate::services::discord::host_defer_gate::tests::map_channel(&f.shared, channel, BOOT_GATEWAY)
+        .await;
     let ctx = f
         .shared
         .http
@@ -791,8 +787,11 @@ async fn history_response(
             .into_response();
         }
         if path == format!("/api/v10/channels/{}", state.channel) {
-            return axum::Json(discord_mock::guild_channel_json(state.channel, BOOT_GATEWAY))
-                .into_response();
+            return axum::Json(discord_mock::guild_channel_json(
+                state.channel,
+                BOOT_GATEWAY,
+            ))
+            .into_response();
         }
         if let Some(threads) = discord_mock::empty_active_threads(&path) {
             return axum::Json(threads).into_response();

@@ -450,11 +450,14 @@ async fn discord_clear_audits_verified_actor_once_pg() {
             let text_channel = ChannelId::new(slash_channel.get() + 1_000);
             let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
             let provider = rig.data.provider.as_str();
-            crate::config_live_reload::install(serde_json::from_value(serde_json::json!({
-                "server": {},
-                "agents": [{"id": "clear-entry", "name": "Clear", "provider": provider,
-                    "channels": {(provider): {"id": text_channel.to_string()}}}]
-            })).unwrap());
+            crate::config_live_reload::install(
+                serde_json::from_value(serde_json::json!({
+                    "server": {},
+                    "agents": [{"id": "clear-entry", "name": "Clear", "provider": provider,
+                        "channels": {(provider): {"id": text_channel.to_string()}}}]
+                }))
+                .unwrap(),
+            );
             for (offset, author) in [(1, UserId::new(43)), (2, text_author)] {
                 let mut message =
                     discord_mock::user_message(text_channel.get() + offset, "  !clear  ");
