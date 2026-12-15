@@ -83,12 +83,7 @@ pub(super) fn validate_migrated_launchd(
                 "migrated routine {script_ref} is invalid: routine script not loaded"
             ))
         })?;
-    crate::services::routines::validate_migrated_launchd_activation(
-        script_ref,
-        checkpoint,
-        Some(&script.metadata),
-        script.root(),
-    )
+    crate::services::routines::validate_migrated_launchd_activation(&script, checkpoint)
 }
 
 fn routine_pool(state: &AppState) -> AppResult<Arc<sqlx::PgPool>> {

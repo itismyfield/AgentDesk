@@ -487,23 +487,26 @@ Write-Error "unexpected gh args: $Rest"; exit 2
 
     #[test]
     fn only_configured_issue_aliases_resolve_to_a_repository() {
-        let mut settings = crate::config::GitHubConfig::default();
+        let settings = crate::config::GitHubConfig::default();
         assert!(settings.issue_repo("reports").is_err());
         assert_eq!(settings.issue_repo("ADK").unwrap(), "itismyfield/AgentDesk");
         assert_eq!(
             settings.issue_repo("sample/.github").unwrap(),
             "sample/.github"
         );
-        settings
-            .repo_aliases
-            .insert("Reports".into(), "example/reports".into());
+        let mut settings = serde_json::from_value::<crate::config::GitHubConfig>(json!({
+            "repo_aliases": {"Reports": "example/reports"}
+        }))
+        .unwrap();
         assert!(settings.issue_repo("reports").is_err());
         settings.repos.push("example/reports".into());
         assert_eq!(settings.issue_repo("reports").unwrap(), "example/reports");
-        settings
-            .repo_aliases
-            .insert("REPORTS".into(), "example/other".into());
-        assert!(settings.issue_repo("reports").is_err());
+        let ambiguous = serde_json::from_value::<crate::config::GitHubConfig>(json!({
+            "repos": settings.repos,
+            "repo_aliases": {"Reports": "example/reports", "REPORTS": "example/other"}
+        }))
+        .unwrap();
+        assert!(ambiguous.issue_repo("reports").is_err());
     }
 
     #[tokio::test]

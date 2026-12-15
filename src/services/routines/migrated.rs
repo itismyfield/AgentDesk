@@ -11,15 +11,15 @@ pub fn is_migrated_launchd_script_ref(script_ref: &str) -> bool {
 }
 
 pub fn validate_migrated_launchd_activation(
-    script_ref: &str,
+    script: &super::loader::LoadedRoutineScript,
     checkpoint: Option<&Value>,
-    metadata: Option<&Value>,
-    routine_root: &std::path::Path,
 ) -> AppResult<()> {
+    let script_ref = script.script_ref.as_str();
     if !is_migrated_launchd_script_ref(script_ref) {
         return Ok(());
     }
-    validate_migrated_launchd_entrypoint(script_ref, metadata, routine_root)?;
+    let metadata = Some(&script.metadata);
+    validate_migrated_launchd_entrypoint(script_ref, metadata, &script.root)?;
     validate_migrated_launchd_required_paths(script_ref, metadata, checkpoint)?;
     validate_migrated_launchd_required_connectors(script_ref, metadata, checkpoint)
 }

@@ -6,9 +6,9 @@ pub struct GitHubConfig {
     #[serde(default)]
     pub repos: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub repo_dirs: BTreeMap<String, String>,
+    pub(crate) repo_dirs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub repo_aliases: BTreeMap<String, String>,
+    repo_aliases: BTreeMap<String, String>,
     #[serde(default = "default_sync_interval")]
     pub sync_interval_minutes: u64,
 }

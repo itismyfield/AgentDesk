@@ -603,9 +603,8 @@ fn isolated_relay_addresses_resolve_to_the_same_owned_endpoint() {
     use super::journal::instance_socket_address;
     use std::path::Path;
 
-    let root =
-        Path::new("/Users/example-user/.adk/dev/instances/5931fc56-9d2a-4ccf-b230-b1fde9d939a6");
-    let relative = Path::new("ar/498d6398f5c9423495e9fb7594d58547/relay");
+    let root = Path::new("/fixture/agentdesk/dev/instances/00000000-0000-4000-8000-000000000001");
+    let relative = Path::new("ar/00000000000040008000000000000001/relay");
     let dir = root.join(relative);
     assert!(dir.join("control.sock").as_os_str().len() > 108);
     assert_eq!(
