@@ -3,14 +3,24 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use super::{Adoption, BootChannels, Candidate};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::{Relation, VerifiedSurface};
+use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::store::{Initialized, OStore};
 
 mod lifecycle;
 pub(crate) use lifecycle::RetirementTicket;
+
+const RECORD_RECHECK: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug)]
+struct RecordStamp {
+    fingerprint: Fingerprint,
+    checked: Instant,
+}
 
 #[derive(Clone, Debug, Default)]
 struct ChildEntry {
@@ -22,6 +32,7 @@ struct ChildEntry {
     lookup_failed: bool,
     checked_non_thread: bool,
     record_unreadable: bool,
+    record_stamp: Option<RecordStamp>,
     boot_discovered: bool,
     /// The checked relationship a placement resolved; only a child holding it can first init.
     surface: Option<VerifiedSurface>,
@@ -110,7 +121,13 @@ pub(super) struct ChildEntries {
 }
 
 impl ChildEntries {
-    fn record(&self, boot: &BootChannels, init: &Initialized, adoption: Adoption) {
+    fn record(
+        &self,
+        boot: &BootChannels,
+        init: &Initialized,
+        adoption: Adoption,
+        stamp: Option<RecordStamp>,
+    ) {
         let parent = init.policy_parent;
         let kind = parent.and_then(|parent| boot.kinds.get(&parent).copied());
         let held = parent.is_none_or(|parent| {
@@ -130,6 +147,7 @@ impl ChildEntries {
                     *candidate.lock() = adoption;
                 }
                 existing.record_unreadable = false;
+                existing.record_stamp = stamp;
                 if existing.held
                     && let Some(candidate) = &existing.candidate
                 {
@@ -146,6 +164,7 @@ impl ChildEntries {
                     lookup_failed: false,
                     checked_non_thread: false,
                     record_unreadable: false,
+                    record_stamp: stamp,
                     boot_discovered: true,
                     surface: None,
                     life: lifecycle::Lifecycle::default(),
@@ -280,9 +299,29 @@ impl ChildEntries {
             return;
         };
         for channel in channels {
+            let fingerprint = store.init_fingerprint(channel);
+            if fingerprint.as_ref().is_some_and(|observed| {
+                let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+                entries.get(&channel).is_some_and(|entry| {
+                    !entry.held
+                        && !entry.conflict
+                        && entry.record_stamp.as_ref().is_some_and(|prior| {
+                            prior.fingerprint == *observed
+                                && prior.checked.elapsed() < RECORD_RECHECK
+                        })
+                })
+            }) {
+                continue;
+            }
             match store.read_init(channel) {
                 Ok(Some(init)) if init.policy_parent.is_some() => {
-                    self.record(boot, &init, Adoption::Committed)
+                    let stamp = fingerprint
+                        .filter(|before| store.init_fingerprint(channel).as_ref() == Some(before))
+                        .map(|fingerprint| RecordStamp {
+                            fingerprint,
+                            checked: Instant::now(),
+                        });
+                    self.record(boot, &init, Adoption::Committed, stamp);
                 }
                 _ => {
                     if let Some(entry) = self
@@ -293,6 +332,7 @@ impl ChildEntries {
                     {
                         entry.held = true;
                         entry.record_unreadable = true;
+                        entry.record_stamp = None;
                         if let Some(candidate) = &entry.candidate {
                             *candidate.lock() = Adoption::Held;
                         }
@@ -322,7 +362,7 @@ pub(super) fn seeded_from_store(
                 if let Ok(Some(init)) = store.read_init(channel)
                     && init.policy_parent.is_some()
                 {
-                    boot.children.record(&boot, &init, state);
+                    boot.children.record(&boot, &init, state, None);
                     boot.children.rehydrate(channel, &store);
                     children.push(channel);
                 }
@@ -365,7 +405,7 @@ impl BootChannels {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn record_child_fixture(&self, init: &Initialized) {
-        self.children.record(self, init, Adoption::Committed);
+        self.children.record(self, init, Adoption::Committed, None);
     }
 
     #[cfg(all(any(test, feature = "test-support"), unix))]
