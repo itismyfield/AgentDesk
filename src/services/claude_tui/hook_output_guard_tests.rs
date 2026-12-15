@@ -75,26 +75,15 @@ fn invariant_4371_hook_rejects_traversal_outside_projects_root() {
         inspect_claude_transcript(&outside, &root),
         Err(HookOutputGuardError::OutsideProjectsRoot)
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn invariant_4371_hook_rejects_symlink_escape() {
-    use std::os::unix::fs::symlink;
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path().join("projects");
-    let project = root.join("project");
-    std::fs::create_dir_all(&project).expect("project dir");
-    let outside = temp.path().join("outside.jsonl");
-    std::fs::write(&outside, assistant("clean").to_string()).expect("outside transcript");
-    let escape = project.join("escape.jsonl");
-    symlink(&outside, &escape).expect("symlink");
-
-    assert_eq!(
-        inspect_claude_transcript(&escape, &root),
-        Err(HookOutputGuardError::OutsideProjectsRoot)
-    );
+    #[cfg(unix)]
+    {
+        let escape = root.join("escape.jsonl");
+        std::os::unix::fs::symlink(&outside, &escape).expect("symlink");
+        assert_eq!(
+            inspect_claude_transcript(&escape, &root),
+            Err(HookOutputGuardError::OutsideProjectsRoot)
+        );
+    }
 }
 
 #[test]

@@ -315,6 +315,16 @@ impl RelayE2eHarness {
         let pool = storage.await;
         let unbound = pool.is_some() && !bind_with_pool;
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
+        if unbound {
+            use crate::services::discord::runtime_store;
+            let generation = runtime_store::generation_path().unwrap();
+            std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+            std::fs::write(generation, "1").unwrap();
+            Arc::get_mut(&mut shared)
+                .unwrap()
+                .restart
+                .current_generation = runtime_store::process_generation();
+        }
         let health_registry = with_health_registry.then(|| {
             let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
             Arc::get_mut(&mut shared)
