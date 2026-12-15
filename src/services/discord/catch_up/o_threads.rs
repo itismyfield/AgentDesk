@@ -201,6 +201,6 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         api.enqueue_intervention(shared, provider, channel_id, intervention, observed)
             .await
     };
-    let enqueue = queue_io::input_ingress::notice_claimed(already_noticed, enqueue);
+    let enqueue = queue_io::input_owner::ingress::notice_claimed(already_noticed, enqueue);
     consumed.guard(enqueue, msg.id, intervention_text).await
 }

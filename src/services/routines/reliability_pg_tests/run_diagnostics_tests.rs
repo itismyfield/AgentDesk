@@ -184,9 +184,10 @@ async fn i8117_loggerless_actions_keep_run_api_diagnostics_pg() {
         let mut routine = new_routine(name, None, None);
         routine.script_ref = Some(loader.load_script(root.path(), &path).unwrap());
         let routine = store.attach_routine(routine).await.unwrap();
-        let outcomes = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
-            .await
-            .unwrap();
+        let (_, outcomes) =
+            run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
+                .await
+                .unwrap();
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].status, expected);
         let runs = store.list_runs(&routine.id, 10).await.unwrap();
@@ -347,6 +348,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
                 )
                 .await
                 .unwrap()
+                .1
                 .len(),
                 1
             );
@@ -392,7 +394,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
         Some(Arc::new(HealthRegistry::new())),
         60,
     );
-    let deferred = run_due_tick(
+    let (_, deferred) = run_due_tick(
         &store,
         &loader,
         &[root.path().into()],
@@ -455,7 +457,7 @@ async fn i8117_diagnostic_storage_failure_is_sticky_in_run_api_pg() {
     let routine = store.attach_routine(definition).await.unwrap();
     sqlx::raw_sql("CREATE FUNCTION reject_diagnostics() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.discord_log_sections IS DISTINCT FROM OLD.discord_log_sections THEN RAISE EXCEPTION 'fixture diagnostics unavailable'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_diagnostics BEFORE UPDATE ON routine_runs FOR EACH ROW EXECUTE FUNCTION reject_diagnostics();")
         .execute(&pool).await.unwrap();
-    let outcomes = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
+    let (_, outcomes) = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
         .await
         .unwrap();
     assert_eq!(outcomes.len(), 1);
