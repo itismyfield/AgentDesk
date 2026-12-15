@@ -5,7 +5,9 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
 use super::super::herdr_terminate::root_replaced::ChannelTransition;
-use super::super::{ClosedEpisodeRelease, SharedData, herdr_terminate::root_replaced, inflight, turn_finalizer};
+use super::super::{
+    ClosedEpisodeRelease, SharedData, herdr_terminate::root_replaced, inflight, turn_finalizer,
+};
 use super::o_delivery_progress::{self, Proof};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedObservation, HostedRecord, HostedState,

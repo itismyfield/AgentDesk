@@ -455,27 +455,35 @@ pub mod services {
 
         #[cfg(unix)]
         impl SharedData {
-            async fn closed_episode_release(self: &Arc<Self>, release: ClosedEpisodeRelease) -> bool {
+            async fn closed_episode_release(
+                self: &Arc<Self>,
+                release: ClosedEpisodeRelease,
+            ) -> bool {
                 let runtime = self.clone();
                 let actor = release.actor.clone();
-                let persistence = queue_persistence_context(self, &ProviderKind::Claude, release.channel);
-                let commit = crate::services::turn_orchestrator::ReleaseCommit::VerifiedClosedEpisode {
-                    input: release.input,
-                    front: release.front,
-                    apply: release.apply,
-                    released: Box::new(move || {
-                        actor.mark_completion_cleanup();
-                        saturating_decrement_global_active(&runtime);
-                    }),
-                };
-                let result = release.mailbox.release_turn_lease_if_matches(
-                    release.actor,
-                    serenity::MessageId::new(release.message),
-                    release.nonce,
-                    release.before,
-                    persistence,
-                    Some(commit),
-                ).await;
+                let persistence =
+                    queue_persistence_context(self, &ProviderKind::Claude, release.channel);
+                let commit =
+                    crate::services::turn_orchestrator::ReleaseCommit::VerifiedClosedEpisode {
+                        input: release.input,
+                        front: release.front,
+                        apply: release.apply,
+                        released: Box::new(move || {
+                            actor.mark_completion_cleanup();
+                            saturating_decrement_global_active(&runtime);
+                        }),
+                    };
+                let result = release
+                    .mailbox
+                    .release_turn_lease_if_matches(
+                        release.actor,
+                        serenity::MessageId::new(release.message),
+                        release.nonce,
+                        release.before,
+                        persistence,
+                        Some(commit),
+                    )
+                    .await;
                 if result.removed_token.is_none() {
                     return false;
                 }
