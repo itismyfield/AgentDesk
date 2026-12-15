@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::effect::Completion;
@@ -38,6 +39,7 @@ async fn native_owner(
 }
 
 fn row_for_test(
+    shared: &Shared,
     key: TurnKey,
     turn_nonce: Option<&str>,
     logical: &str,
@@ -59,6 +61,11 @@ fn row_for_test(
         None,
         0,
     );
+    row.session_key = Some(build_namespaced_session_key(
+        &shared.token_hash,
+        &ProviderKind::Claude,
+        logical,
+    ));
     row.turn_nonce = turn_nonce.map(str::to_owned);
     row.born_generation = key.generation;
     row.hosted_execution_nonce = Some(execution.into());
@@ -374,6 +381,7 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
         });
         if primary {
             let row = row_for_test(
+                &shared,
                 key,
                 token.turn_nonce(),
                 attempt["target"]["owner"].as_str().unwrap(),
@@ -543,6 +551,7 @@ async fn no_key_round(channel: u64) -> Completion {
     let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
     let (attempt, transcript, _) = cold_attempt(&root, channel.get());
     let row = row_for_test(
+        &shared,
         key,
         token.turn_nonce(),
         attempt["target"]["owner"].as_str().unwrap(),
@@ -611,7 +620,12 @@ mod pre_key_row {
 
     const HELD: &str = "NotSent(\"held: PreparationHold { phase: BeforePayload }\")";
 
-    fn row(channel: ChannelId, id: u64, token: &CancelToken) -> InflightTurnState {
+    fn row(
+        channel: ChannelId,
+        id: u64,
+        token: &CancelToken,
+        owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    ) -> InflightTurnState {
         let mut row = InflightTurnState::new(
             ProviderKind::Claude,
             channel.get(),
@@ -626,6 +640,11 @@ mod pre_key_row {
             None,
             0,
         );
+        row.session_key = Some(build_namespaced_session_key(
+            &owner.discord_token_hash,
+            &ProviderKind::Claude,
+            &owner.logical_key,
+        ));
         row.turn_nonce = token.turn_nonce().map(str::to_string);
         row
     }
@@ -684,7 +703,7 @@ mod pre_key_row {
             let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
             let attempt = cold_attempt(&root, channel.get()).0;
             // A Herdr turn's row names the execution its first input goes to.
-            let mut first = row(channel, id, &token);
+            let mut first = row(channel, id, &token, &owner);
             first.hosted_execution_nonce = attempt["target"]["execution_nonce"]
                 .as_str()
                 .map(Into::into);
@@ -767,7 +786,7 @@ mod pre_key_row {
             assert_eq!(failure.as_str(), HELD);
 
             let retry = std::sync::Arc::new(CancelToken::new());
-            let mut next = row(channel, id, &retry);
+            let mut next = row(channel, id, &retry, &owner);
             next.set_followup_requeue_context(None, false, false, Vec::new(), true);
             let create =
                 |state: &mut InflightTurnState| inflight::save_inflight_state_create_new(state);
