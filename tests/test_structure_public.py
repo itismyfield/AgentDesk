@@ -45,6 +45,18 @@ class PublicSurface(unittest.TestCase):
                 self.assertEqual(head["public"]["src/lib.rs::crate"]["count"], 2)
                 self.assertEqual([row["code"] for row in compare(base, head)], ["public-surface-growth"])
 
+    def test_inherent_impl_through_parent_and_transitive_globs(self):
+        for declaration in ("pub struct Api;", "mod child { pub struct Api; } pub use child::*;"):
+            with self.subTest(declaration=declaration):
+                code = ("pub mod api { " + declaration +
+                        " mod hidden { use super::*; impl Api { MEMBER fn method(&self) {} } } }")
+                base = self.measure(code.replace("MEMBER", ""))
+                head = self.measure(code.replace("MEMBER", "pub"))
+                boundary = "src/lib.rs::crate::api"
+                self.assertEqual(base["public"][boundary]["count"], 1)
+                self.assertEqual(head["public"][boundary]["count"], 2)
+                self.assertEqual([row["code"] for row in compare(base, head)], ["public-surface-growth"])
+
     def test_tuple_struct_counts_fields_after_function_arrow(self):
         for output, final_field in (("IdleFuture", "pub extra: u32"),
                                     ("(IdleFuture, Arc<IdleFuture>)", "pub u32")):
