@@ -508,11 +508,9 @@ pub struct LaunchGuard;
 #[cfg(unix)]
 impl LaunchGuard {
     /// A driver that ended well without handing its first prompt over wrote nothing owned.
-    pub fn finish(self, driven: Result<(), String>) -> Result<(), String> {
+    pub fn finish<E>(self, driven: Result<(), E>, not_owned: impl FnOnce() -> E) -> Result<(), E> {
         match driven {
-            Ok(()) if LAUNCH.with(|hook| hook.borrow().is_some()) => {
-                Err("NotSent(\"launch_not_owned\")".into())
-            }
+            Ok(()) if LAUNCH.with(|hook| hook.borrow().is_some()) => Err(not_owned()),
             other => other,
         }
     }

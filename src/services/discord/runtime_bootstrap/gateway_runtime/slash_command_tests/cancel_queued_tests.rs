@@ -776,11 +776,15 @@ fn cancel_queued_t11_follower_cancel_revokes_claim_so_drive_progresses() {
         );
         assert!(
             handle
-                .v2_request(move |s| s.as_mut().unwrap().reserve_claimed(
-                    (&front, number),
-                    serde_json::from_value(attempt(A)).unwrap(),
-                    serde_json::from_value(payload(followers)).unwrap()
-                ))
+                .v2_request(move |s| s
+                    .as_mut()
+                    .unwrap()
+                    .reserve_claimed(
+                        (&front, number),
+                        serde_json::from_value(attempt(A)).unwrap(),
+                        serde_json::from_value(payload(followers)).unwrap()
+                    )
+                    .map_err(String::from))
                 .await
                 .is_err()
         );

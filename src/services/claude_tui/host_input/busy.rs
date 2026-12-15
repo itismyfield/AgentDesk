@@ -26,8 +26,7 @@ pub enum BusyWait {
 
 pub enum BusyOutcome {
     NotSent {
-        reason: String,
-        veto: Option<Veto>,
+        refusal: BusyRefusal,
         wait: BusyWait,
         probe: Option<BusyProbe>,
     },
@@ -35,6 +34,24 @@ pub enum BusyOutcome {
     Failed(&'static str),
     Uncertain(&'static str),
     Stopped,
+}
+
+pub enum BusyRefusal {
+    Veto(Veto),
+    Target(InputRefusal),
+    Owner,
+    Other(String),
+}
+
+impl BusyRefusal {
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Veto(veto) => format!("{veto:?}"),
+            Self::Target(refusal) => format!("input_target_refused: {refusal:?}"),
+            Self::Owner => "owner_refused".into(),
+            Self::Other(reason) => reason.clone(),
+        }
+    }
 }
 
 pub struct BusyReport {
@@ -52,8 +69,7 @@ impl BusyReport {
 
     fn not_sent(veto: Veto, probe: Option<BusyProbe>) -> Self {
         Self::outcome(BusyOutcome::NotSent {
-            reason: format!("{veto:?}"),
-            veto: Some(veto),
+            refusal: BusyRefusal::Veto(veto),
             wait: match veto {
                 Veto::Modal | Veto::CopyMode => BusyWait::Turn,
                 Veto::InvalidInput => BusyWait::Never,
@@ -67,10 +83,9 @@ impl BusyReport {
         })
     }
 
-    fn refused(reason: String) -> Self {
+    fn refused(refusal: BusyRefusal) -> Self {
         Self::outcome(BusyOutcome::NotSent {
-            reason,
-            veto: None,
+            refusal,
             wait: BusyWait::Never,
             probe: None,
         })
@@ -223,6 +238,10 @@ impl BusyObservation {
         self.held_reason.map(HeldReason::as_str)
     }
 
+    pub fn output_not_ready(&self) -> bool {
+        self.held_reason == Some(HeldReason::OutputNotReady)
+    }
+
     pub fn transcript(&self) -> Option<&Path> {
         self.source.as_ref().map(|source| source.id.path.as_path())
     }
@@ -314,8 +333,7 @@ impl BusyObservation {
 
     fn target_changed(&self) -> BusyReport {
         BusyReport::outcome(BusyOutcome::NotSent {
-            reason: TARGET_CHANGED.into(),
-            veto: None,
+            refusal: BusyRefusal::Other(TARGET_CHANGED.into()),
             wait: BusyWait::Unproven,
             probe: Some(self.probe()),
         })
@@ -326,7 +344,7 @@ struct Refused(InputRefusal);
 
 impl Refused {
     fn submit(&self, _request: &Request<'_>) -> BusyReport {
-        BusyReport::refused(format!("input_target_refused: {:?}", self.0))
+        BusyReport::refused(BusyRefusal::Target(self.0))
     }
 }
 

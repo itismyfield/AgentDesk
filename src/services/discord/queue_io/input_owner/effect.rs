@@ -83,7 +83,7 @@ pub async fn run(
     let (identity, outcome) = observe(mailbox, clock(), clock.clone(), leaf)
         .await
         .map_err(|failure| match failure {
-            ColdFailure::BeforeLeaf(detail) => Failure::before_key(detail),
+            ColdFailure::BeforeLeaf(refusal) => Failure::before_effect(refusal),
             ColdFailure::Worker(detail) => Failure::from(detail),
         })?;
     let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
@@ -295,7 +295,7 @@ pub fn created(submit: owner_input::CreatedSubmit, writer: Option<String>) -> Le
     Box::new(move |frame| {
         if let Some(Err(refused)) = writer.as_deref().map(owner_input::bind_writer) {
             owner_input::vetoed(&refused);
-            return Ok(Completion::NotSent(refused.into()));
+            return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
         }
         Ok(match submit(frame) {
             Ok(()) => Completion::Submitted,

@@ -14,8 +14,14 @@ use crate::services::claude_tui::busy_inject::Screen;
 /// One read of the cause a retry wait holds on.
 pub type CauseRead = Box<dyn FnMut() -> Screen + Send>;
 
+pub struct RetryObservation {
+    pub wire: String,
+    pub cause: Cause,
+    pub read: CauseRead,
+}
+
 thread_local! {
-    static LEFT: RefCell<Option<CauseRead>> = const { RefCell::new(None) };
+    static LEFT: RefCell<Option<RetryObservation>> = const { RefCell::new(None) };
 }
 
 /// The typed refusal of `cause` with `detail`, leaving the read of that cause on this thread.
@@ -25,27 +31,25 @@ pub(super) fn refused(
     cause: Cause,
     detail: &str,
 ) -> String {
-    armed(turn, session_id, cause.refusal(detail))
-}
-
-/// Leaves the read of the cause `error` names, if it names one, for the owner's wait.
-pub(super) fn armed(turn: &HerdrTurn<'_>, session_id: &str, error: String) -> String {
-    if let Some(cause) = Cause::from_refusal(&error) {
-        let session = session_id.to_owned();
-        let read = read(
-            turn.pool.clone(),
-            turn.owner.clone(),
-            turn.channel_id,
-            session,
+    let wire = cause.refusal(detail);
+    let read = read(
+        turn.pool.clone(),
+        turn.owner.clone(),
+        turn.channel_id,
+        session_id.to_owned(),
+        cause.clone(),
+    );
+    LEFT.with(|left| {
+        *left.borrow_mut() = Some(RetryObservation {
+            wire: wire.clone(),
             cause,
-        );
-        LEFT.with(|left| *left.borrow_mut() = Some(read));
-    }
-    error
+            read,
+        })
+    });
+    wire
 }
 
-/// The read the last typed refusal on this thread left; taken once.
-pub fn take() -> Option<CauseRead> {
+pub fn take() -> Option<RetryObservation> {
     LEFT.with(|left| left.borrow_mut().take())
 }
 

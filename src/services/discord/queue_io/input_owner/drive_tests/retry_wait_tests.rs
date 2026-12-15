@@ -3,7 +3,6 @@
 use super::*;
 use crate::services::discord::queue_io::input_owner::delay_notice::{DelayNotice, Request, Sender};
 use crate::services::discord::queue_io::input_owner::held_watch;
-use crate::services::discord::queue_io::input_owner::refusal::Failure;
 use crate::services::turn_orchestrator::RetryWaitCause;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use poise::serenity_prelude::MessageId;
@@ -52,15 +51,15 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
 
     use crate::services::claude_tui::busy_inject::Screen;
     let holds = [
-        (0, "Modal: /tmp/pane-a nonce 1"),
-        (0, "Modal: /tmp/pane-b nonce 2"),
-        (0, "Modal: /tmp/pane-c nonce 3"),
-        (0, "Modal: /tmp/pane-d nonce 4"),
-        (0, "Modal: /tmp/pane-e nonce 5"),
-        (0, "Modal: /tmp/pane-f nonce 6"),
-        (0, "CopyMode"),
-        (0, MODAL),
-        (1, MODAL),
+        (0, Cause::Modal, "Modal: /tmp/pane-a nonce 1"),
+        (0, Cause::Modal, "Modal: /tmp/pane-b nonce 2"),
+        (0, Cause::Modal, "Modal: /tmp/pane-c nonce 3"),
+        (0, Cause::Modal, "Modal: /tmp/pane-d nonce 4"),
+        (0, Cause::Modal, "Modal: /tmp/pane-e nonce 5"),
+        (0, Cause::Modal, "Modal: /tmp/pane-f nonce 6"),
+        (0, Cause::CopyMode, "CopyMode"),
+        (0, Cause::Modal, MODAL),
+        (1, Cause::Modal, MODAL),
     ];
     let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
     let held_mailbox = mailbox.clone();
@@ -69,7 +68,7 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
     let last_armed = AtomicUsize::new(usize::MAX);
     let handoff: Handoff = Arc::new(move |front| {
         let probe = scripted.load(Ordering::Relaxed);
-        let (index, reason) = holds[probe];
+        let (index, cause, reason) = holds[probe];
         let (mailbox, read) = (held_mailbox.clone(), read.clone());
         // Every refusal leaves its pane's probe, as the real handoff does; each read ends its watch.
         if last_armed.swap(probe, Ordering::Relaxed) != probe {
@@ -85,7 +84,7 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
             assert_eq!(front.1.message_id, original(channel, index).message_id);
             let held = mailbox.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
             await_within(held, WAIT_CAP).await.unwrap();
-            Err(Failure::before_key(reason))
+            Err(Failure::veto(NoKey::new(cause, reason)))
         })
     });
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
@@ -249,7 +248,10 @@ async fn held_front_rechecks_without_wake_or_arm() {
             actor
                 .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
                 .await?;
-            Err(Failure::legacy("NotSent(\"writer_boot_held\")".into()))
+            Err(Failure::veto(NoKey::new(
+                Cause::WriterBoot,
+                "writer_boot_held",
+            )))
         })
     });
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
@@ -315,7 +317,10 @@ async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
             if message == original(channel, 0).message_id {
                 let claim = claim_turn(&mailbox, message, &front);
                 assert!(await_within(claim, WAIT_CAP).await?.is_some());
-                return Err(Failure::legacy("NotSent(\"idle_unobserved\")".into()));
+                return Err(Failure::veto(NoKey::new(
+                    Cause::IdleUnobserved,
+                    "idle_unobserved",
+                )));
             }
             Ok(())
         })
@@ -367,9 +372,9 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
         };
         held_watch::arm(channel, Box::new(probe));
         if unavailable {
-            Completion::ReadinessHeld("ScreenUnread".into())
+            Completion::ReadinessHeld(NoKey::new(Cause::ComposerUnread, "ScreenUnread"))
         } else {
-            Completion::Held(MODAL.into())
+            Completion::Held(NoKey::new(Cause::Modal, MODAL))
         }
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;

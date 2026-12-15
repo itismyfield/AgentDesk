@@ -109,6 +109,7 @@ mod unwind {
             owner
                 .reserve_claimed((&front, number), attempt, payload)
                 .map(drop)
+                .map_err(String::from)
         });
         reserved.await.unwrap();
         let mut first = row(channel, &token);
@@ -160,12 +161,14 @@ mod unwind {
         });
         let failure = Failure::claimed(&mailbox, &claim);
         let inside = failure.guard_reply(reply.clone(), token.clone());
-        tokio::task::spawn_blocking(move || inside(&Err(EffectFailure::legacy(HELD.to_string()))))
+        tokio::task::spawn_blocking(move || inside(&Err(EffectFailure::before_key(HELD))))
             .await
             .unwrap();
-        let exit = failure.finish(&turn, watch, Err(HELD.into()));
-        assert_eq!(exit, Err(HELD.to_string()), "the owner keeps its front");
-        reply(&exit.map_err(EffectFailure::legacy));
+        let exit = failure.finish_attempt(&turn, watch, Err(EffectFailure::before_key(HELD)));
+        let refusal = exit.as_ref().unwrap_err();
+        assert!(refusal.proof().surely_unsent());
+        assert_eq!(refusal.as_str(), HELD, "the owner keeps its front");
+        reply(&exit);
         let seen = seen.lock().unwrap().clone();
 
         let retry = Arc::new(CancelToken::new());

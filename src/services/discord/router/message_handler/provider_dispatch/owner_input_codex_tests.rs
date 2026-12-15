@@ -4,7 +4,7 @@ use super::tests::{AUTHOR, NAME, PROMPT, Rig, owned};
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::claude_tui::input::submission::tests::wait;
-use crate::services::discord::queue_io::input_owner::refusal::Failure;
+
 use crate::services::provider::ProviderKind;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
 use std::fs;
@@ -212,7 +212,7 @@ fn owner_drive_codex_delivers_draft_busy_and_unknown_turn_once() {
             .recv_timeout(Duration::from_secs(5))
             .expect("owner drive handoff");
         let result = rig.handoff(front, ProviderKind::Codex, phase, &rig.transcript());
-        reply.send(result.clone().map_err(Failure::legacy)).unwrap();
+        reply.send(result.clone()).unwrap();
         assert_eq!(result, Ok(()), "case {n}");
         assert_eq!(rig.events(), ["paste", "Enter"], "case {n}");
         let expected = if phase == target::Phase::Busy {
@@ -328,16 +328,10 @@ fn holds_capacity_to_the_turn_end() {
         );
         // The store's refusal after the Enter, never read as a write that surely did not land.
         assert!(
-            first.as_ref().is_err_and(|e| {
-                !crate::services::discord::queue_io::input_owner::refusal::Refusal::decode_wire(e)
-                    .surely_unsent()
-            }),
+            first.as_ref().is_err_and(|e| !e.proof().surely_unsent()),
             "{first:?}"
         );
-        assert_eq!(
-            answered.map(|answer| answer.ok().map(|result| result.map_err(String::from))),
-            Ok(Some(first))
-        );
+        assert_eq!(answered.map(|answer| answer.ok()), Ok(Some(first)));
         assert_eq!(held, 1, "the lease stays while the AI turn runs");
         assert!(
             refused.is_some_and(|e| e.contains("exhausted")),

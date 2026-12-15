@@ -89,9 +89,6 @@ async fn placement_case(late: bool) {
                         shared, channel, front,
                     )
                     .await
-                    .map_err(
-                        crate::services::discord::queue_io::input_owner::refusal::Failure::legacy,
-                    )
                 })
             });
             let mut owner = crate::services::discord::router::message_handler::owner_drive_for_test(

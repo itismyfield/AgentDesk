@@ -4,7 +4,7 @@ use crate::services::discord::commands::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests, restart_channel_for_tests,
 };
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
-use crate::services::discord::queue_io::input_owner::refusal::Failure;
+
 use crate::services::discord::queue_io::input_owner::restart_gate;
 use crate::services::discord::queue_io::input_owner::restart_seed::{
     Admitted, Seed, SeedStatus, Target,
@@ -774,11 +774,7 @@ async fn owner_pass(node: &Node) {
     let shared = node.shared.clone();
     let idle: Handoff = Arc::new(move |front| {
         let shared = shared.clone();
-        Box::pin(async move {
-            start_idle_for_test(shared, channel(), front)
-                .await
-                .map_err(Failure::legacy)
-        })
+        Box::pin(async move { start_idle_for_test(shared, channel(), front).await })
     });
     let mut drive = owner_drive_for_test(
         (node.shared.mailbox(channel()), Some(node.pool.clone())),

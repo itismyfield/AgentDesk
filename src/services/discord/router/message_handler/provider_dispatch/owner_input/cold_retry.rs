@@ -44,7 +44,10 @@ fn resume(
         ..
     } = &held.attempt.source
     else {
-        return Err(Failure::before_key("cold pane source unavailable"));
+        return Err(Failure::veto(NoKey::new(
+            Cause::PaneUnavailable,
+            "cold pane source unavailable",
+        )));
     };
     let execution_mismatch = owner.attempt["target"] != json!(held.attempt.target);
     if execution_mismatch || owner.phase != target::Phase::Idle {
@@ -57,7 +60,10 @@ fn resume(
                 owner.hold_front(&front)
             }
         }))?;
-        return Err(Failure::before_key("cold pane execution unavailable"));
+        return Err(Failure::veto(NoKey::new(
+            Cause::PaneUnavailable,
+            "cold pane execution unavailable",
+        )));
     }
     let cancel = turn.cancel.clone();
     let _capacity = crate::services::cluster::execution_capacity::acquire(

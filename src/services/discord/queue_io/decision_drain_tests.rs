@@ -8,7 +8,7 @@ use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::{
     drive::{Front, Handoff},
-    refusal::Failure,
+    refusal::{Cause, Failure, NoKey},
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use sqlx::PgPool;
@@ -21,6 +21,9 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+
+#[cfg(unix)]
+const CLOSED: &str = "NotSent(\"decision_closed\")";
 
 /// The service entry refuses before it reads the agent, so a caller that skips the HTTP route
 /// reaches no backend either: the lazy pool below would fail any query.
@@ -250,7 +253,7 @@ fn context(row: &Unsettled) -> serde_json::Value {
 fn idle(
     pool: &PgPool,
     row: &Unsettled,
-    result: Result<(), String>,
+    result: Attempt,
 ) -> (
     Handoff,
     Arc<AtomicUsize>,
@@ -271,7 +274,7 @@ fn idle(
             counted.fetch_add(1, Ordering::SeqCst);
             let state = pg_row(&pool, event).await.0;
             journal.lock().unwrap().push(state);
-            result.map_err(Failure::legacy)
+            result
         })
     });
     (handoff, calls, seen)
@@ -302,9 +305,13 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     let rig = Rig::new().await;
     let row = rig.event("normal_wait", true).await;
     let front = rig.front().await;
-    for error in ["NotSent(\"Modal\")", "Failed(\"stash_failed\")"] {
-        let held = Err(error.to_string());
-        let (busy, calls, journal) = idle(&rig.pool, &row, held.clone());
+    for refusal in [
+        Failure::veto(NoKey::new(Cause::Modal, "Modal")),
+        Failure::failed("stash_failed".into()),
+    ] {
+        let error = refusal.as_str().to_owned();
+        let held = Err(error.clone());
+        let (busy, calls, journal) = idle(&rig.pool, &row, Err(refusal));
         let waited = select(&rig, &row, &front, &busy).await;
         assert_eq!(waited, held);
         assert_eq!(calls.load(Ordering::SeqCst), 1);

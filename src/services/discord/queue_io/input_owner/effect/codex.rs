@@ -32,7 +32,10 @@ impl CodexInput {
             return None;
         }
         owner_input::vetoed("frame_mismatch");
-        Some(Completion::NotSent("frame_mismatch".into()))
+        Some(Completion::NotSent(NoKey::new(
+            Cause::Other,
+            "frame_mismatch",
+        )))
     }
 
     /// `inject` on main's request and ledger, its outcome or panic mapped as `run_codex` maps it;
@@ -139,7 +142,7 @@ impl BusyCodexHerdr {
             // The owner's first ready pins this pane, so it is bound before the adapter runs.
             if let Err(refused) = owner_input::bind_writer(&self.writer) {
                 owner_input::vetoed(&refused);
-                return Ok(Completion::NotSent(refused.into()));
+                return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
             }
             let busy = crate::services::codex::herdr_turn::busy::inject;
             let target = self.target.clone();
@@ -230,7 +233,7 @@ pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Lea
                 Key::Applied => {}
                 Key::Held => {
                     owner_input::first_key_held("pane_moved");
-                    return Completion::NotSent("pane_moved".into());
+                    return Completion::NotSent(NoKey::new(Cause::PaneMoved, "pane_moved"));
                 }
                 Key::Failed => return Completion::WriteUncertain("paste_failed".into()),
             }

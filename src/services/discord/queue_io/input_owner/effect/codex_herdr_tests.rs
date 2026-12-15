@@ -315,7 +315,13 @@ fn owner_ready_refusal_pins_the_physical_pane_and_sends_nothing() {
         Arc::new(|_| Ok(())),
         || leaf(pane.frame()),
     );
-    assert_eq!(completion, Ok(Completion::Held("LockContended".into())));
+    assert_eq!(
+        completion,
+        Ok(Completion::Held(NoKey::new(
+            Cause::WriterBusy,
+            "LockContended"
+        )))
+    );
     assert_eq!(
         *pinned.lock().unwrap(),
         [format!("herdr:{}", pane.physical())]
@@ -461,7 +467,10 @@ fn a_pre_write_herdr_gate_refusal_has_no_unknown_attempt() {
         let result = runtime
             .block_on(pump::submit(&mailbox, prepared, clock, pane.leaf(T)))
             .unwrap();
-        assert_eq!(result, Completion::NotSent("PaneUnavailable".into()));
+        assert_eq!(
+            result,
+            Completion::NotSent(NoKey::new(Cause::PaneUnavailable, "PaneUnavailable"))
+        );
         assert!(calls.load(Ordering::SeqCst) >= 2);
         assert!(pane.rig.sends().is_empty());
         let snapshot = runtime

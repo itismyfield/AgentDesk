@@ -309,44 +309,56 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
     for (channel, moved) in [(8_459_221, false), (8_459_222, true)] {
         warm_pre_key_hold(&runtime, channel, moved);
     }
-    for (offset, reason, leaf, proven, permanent) in [
+    for (offset, reason, cause, leaf, proven, permanent) in [
         (
             1,
             "preparation window ended",
-            (|r| Ok(Completion::Refused(r.into()))) as fn(String) -> Result<Completion, String>,
+            Cause::Other,
+            (|r| Ok(Completion::Refused(r))) as fn(NoKey) -> Result<Completion, String>,
             true,
             false,
         ),
         (
             2,
             "writer_unbound",
-            |r| Ok(Completion::NotSent(r.into())),
+            Cause::Other,
+            |r| Ok(Completion::NotSent(r)),
             true,
             false,
         ),
         (
             3,
             "owner_refused",
-            |r| Ok(Completion::NotSent(r.into())),
+            Cause::OwnerRefused,
+            |r| Ok(Completion::NotSent(r)),
             true,
             false,
         ),
         (
             4,
             "InvalidInput",
-            |r| Ok(Completion::NotSent(r.into())),
+            Cause::Other,
+            |r| Ok(Completion::NotSent(r)),
             true,
             true,
         ),
         (
             5,
             "no proof",
-            |r| Ok(Completion::NotSent(r.into())),
+            Cause::Other,
+            |r| Ok(Completion::NotSent(r)),
             false,
             false,
         ),
         // A vetoed leaf that also returns Err (cold source execution changed) still holds.
-        (6, "cold source execution changed", Err, true, false),
+        (
+            6,
+            "cold source execution changed",
+            Cause::Other,
+            |reason| Err(reason.to_string()),
+            true,
+            false,
+        ),
     ] {
         let channel = 8_459_200 + offset;
         let _switch = owner_input::force_pre_key_hold_for_test(channel);
@@ -372,7 +384,7 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
                     if proven {
                         owner_input::vetoed(reason);
                     }
-                    leaf(reason.into())
+                    leaf(NoKey::new(cause, reason))
                 }),
             )
             .await
@@ -673,11 +685,11 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
                          "expected_transcript":null,"binding_watermark":null}})
     };
     const WINDOW: &str = "preparation window ended";
-    let rows: [(u64, &str, fn(NoKey) -> Completion, usize); 4] = [
-        (1_000, WINDOW, Completion::Refused, 1),
-        (700_000, WINDOW, Completion::Refused, 1),
-        (700_001, MODAL, Completion::Held, 0),
-        (700_002, WINDOW, Completion::Refused, 1),
+    let rows: [(u64, &str, Cause, fn(NoKey) -> Completion, usize); 4] = [
+        (1_000, WINDOW, Cause::Other, Completion::Refused, 1),
+        (700_000, WINDOW, Cause::Other, Completion::Refused, 1),
+        (700_001, MODAL, Cause::Modal, Completion::Held, 0),
+        (700_002, WINDOW, Cause::Other, Completion::Refused, 1),
     ];
     runtime.block_on(async {
         let path = root.path().join(format!("effect-{channel}.json"));
@@ -685,7 +697,7 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
         v2_cold_fixture(&mailbox, path, first, "fixture original".into(), channel)
             .await
             .unwrap();
-        for (row, (now, reason, leaf, holds)) in rows.into_iter().enumerate() {
+        for (row, (now, reason, cause, leaf, holds)) in rows.into_iter().enumerate() {
             if row == 3 {
                 let granted =
                     super::super::drive::grant_stalled_for_tests(mailbox.clone(), channel);
@@ -705,7 +717,7 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
             }
             let leaf: Leaf = Box::new(move |_| {
                 owner_input::vetoed(reason);
-                Ok(leaf(reason.into()))
+                Ok(leaf(NoKey::new(cause, reason)))
             });
             run(&mailbox, Arc::new(move || now), leaf).await.unwrap();
             let state = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
@@ -774,41 +786,58 @@ fn send_proof_and_hold_are_independent_of_display_text() {
 }
 
 #[test]
-fn legacy_refusal_requires_a_tagged_outcome_and_a_known_hold_code() {
+fn claude_busy_waiting_for_the_modal_uses_the_dialog_hold() {
+    use super::super::ingress::Hold;
+    use crate::services::claude_tui::host_input::{BusyOperation, InputRefusal, InputTarget};
+    use crate::services::claude_tui::readiness::WaitCause;
+
+    let operation = BusyOperation::new_for_test(
+        InputTarget::Refused(InputRefusal::Waits(WaitCause::Modal)),
+        std::path::PathBuf::new(),
+        &busy_inject::TIMING,
+        false,
+        Arc::new(crate::services::provider::CancelToken::new()),
+        None,
+    )
+    .unwrap();
+    let leaf = BusyClaude {
+        operation,
+        probe_guard: None,
+        session: "busy-dialog".into(),
+        transcript: std::path::PathBuf::new(),
+        channel: 8_459_232,
+        source: "discord".into(),
+        author: "7".into(),
+        name: "tester".into(),
+        nonce: "busy-dialog".into(),
+        text: "input".into(),
+        draft_notice: None,
+    }
+    .leaf();
+    let frame = busy_inject::frame("discord", "7", "tester", "busy-dialog", "input");
+    let refusal = leaf(frame).unwrap().for_handoff().unwrap_err();
+    assert_eq!(Hold::from_refusal(refusal.proof()), Some(Hold::Dialog));
+    assert_eq!(
+        refusal.as_str(),
+        "NotSent(\"input_target_refused: Waits(Modal)\")"
+    );
+}
+
+#[test]
+fn an_error_description_cannot_grant_or_change_send_proof() {
     use super::super::ingress::Hold;
     use super::super::refusal::Refusal;
 
-    for response in [
-        "network error mentioning NotSent(\"Modal\")",
-        "NotSent(user message mentions Modal)",
-        "NotSent(\"Modal\") with missing receipt",
-        "Failed(\"stash failure",
-    ] {
-        assert_eq!(
-            Refusal::decode_wire(response),
-            Refusal::Unknown,
-            "{response}"
-        );
+    for detail in ["owner_start_failed", "a detail with a nul: \0"] {
+        let wire = format!("NotSent({detail:?})");
+        let proved = Failure::before_key(wire.clone());
+        assert!(proved.proof().surely_unsent());
+        assert_eq!(proved.as_str(), wire);
+        assert_eq!(Failure::from(wire).proof(), Refusal::Unknown);
     }
-    for (response, hold) in [
-        (
-            "NotSent(\"input_target_refused: Waits(Modal)\")",
-            Some(Hold::Dialog),
-        ),
-        (
-            "NotSent(\"busy_target_identity_unavailable: message references TurnChanged and Modal\")",
-            Some(Hold::ScreenMissing),
-        ),
-        (
-            "NotSent(\"diagnostic mentions modal, lockcontended, turnchanged\")",
-            None,
-        ),
-        ("Failed(\"Modal\")", None),
-    ] {
-        assert_eq!(
-            Hold::from_refusal(Refusal::decode_wire(response)),
-            hold,
-            "{response}"
-        );
-    }
+
+    let dialog = Failure::veto(NoKey::new(Cause::Dialog, "unrelated display text"));
+    assert_eq!(Hold::from_refusal(dialog.proof()), Some(Hold::Dialog));
+    let opaque = Failure::before_key("input_target_refused: Waits(Modal)");
+    assert_eq!(Hold::from_refusal(opaque.proof()), None);
 }

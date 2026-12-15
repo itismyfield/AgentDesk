@@ -9,6 +9,7 @@ use super::effect::{self, Clock, Completion, Leaf, PreparedPayload, parse};
 use super::refusal::Failure;
 use super::target::TargetKey;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
+use crate::services::turn_orchestrator::queued_head::v2::BeforeEffect;
 
 type Lane = tokio::sync::Mutex<()>;
 
@@ -92,19 +93,22 @@ async fn reserve(
                 Some(claim) => {
                     owner.reserve_claimed((claim.front(), claim.number()), attempt, payload)
                 }
-                None => owner.reserve(attempt, payload),
+                None => owner.reserve(attempt, payload).map_err(BeforeEffect::from),
             };
-            reserved?;
+            if let Err(refusal) = reserved {
+                return Ok(Err(refusal));
+            }
             if owner.json()?["head_injection"]["payload"]["attribution"]
                 .get("native_intent")
                 .is_some()
             {
                 owner.native_intent()?;
             }
-            Ok(())
+            Ok(Ok(()))
         })
         .await
-        .map_err(Failure::before_key)
+        .map_err(Failure::before_key)?
+        .map_err(Failure::before_effect)
 }
 
 pub async fn submit_native_front(

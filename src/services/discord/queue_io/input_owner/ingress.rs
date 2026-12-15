@@ -151,6 +151,7 @@ impl Hold {
             Cause::Modal => Some(Self::Modal),
             Cause::WriterBusy => Some(Self::ScreenContention),
             Cause::FrontChanged
+            | Cause::TurnMode
             | Cause::TurnChanged
             | Cause::TurnUnknown
             | Cause::PaneMoved
@@ -169,6 +170,9 @@ impl Hold {
             Cause::CustodyRetry
             | Cause::StartWaiting
             | Cause::BootstrapWaiting
+            | Cause::WriterBoot
+            | Cause::RemotePlacement
+            | Cause::ProviderUnsupported
             | Cause::InvalidPrompt
             | Cause::Other => None,
         }

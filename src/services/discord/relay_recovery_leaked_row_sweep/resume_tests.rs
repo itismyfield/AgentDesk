@@ -15,7 +15,7 @@ use crate::services::discord::queue_io::input_owner::drive::{
 };
 use crate::services::discord::queue_io::input_owner::effect::{Completion, Leaf, PreparedPayload};
 use crate::services::discord::queue_io::input_owner::pump;
-use crate::services::discord::queue_io::input_owner::refusal::Failure;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
 use crate::services::discord::turn_finalizer::{
     FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
 };
@@ -67,10 +67,15 @@ fn start_behind_row(
         Box::pin(async move {
             if inflight::inflight_state_file_exists(&ProviderKind::Claude, channel) {
                 let _ = looked.send(false);
-                return Err(Failure::before_key("synthetic_waits_idle"));
+                return Err(Failure::veto(NoKey::new(
+                    Cause::StartWaiting,
+                    "synthetic_waits_idle",
+                )));
             }
             let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
-            let claim = claim.ok_or_else(|| Failure::before_key("front_not_granted"))?;
+            let claim = claim.ok_or_else(|| {
+                Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted"))
+            })?;
             let nonce = uuid::Uuid::new_v4().simple().to_string();
             let prepared = PreparedPayload {
                 frame: front.1.text.clone(),

@@ -51,13 +51,10 @@ mod tests;
 #[cfg(any(test, feature = "test-support"))]
 mod upload_take;
 
-pub(in crate::services::discord) use crate::services::discord::queue_io::input_owner::ingress::TRANSIENT_HELD;
 pub(in crate::services::discord::router) use attachment::prepare_admitted_live_attachments;
 pub(in crate::services::discord) use attachment::prepare_catch_up_uploads;
 pub(crate) use attachment::resolve_attachment_admission;
-pub(in crate::services::discord) use boot_custody::{
-    WRITER_HELD, watch_notice_sources, writer_boot_held,
-};
+pub(in crate::services::discord) use boot_custody::{watch_notice_sources, writer_boot_held};
 use notice::notify_blocked_intake;
 #[cfg(unix)]
 pub(in crate::services::discord) use queued::fail_writer_front;
@@ -550,10 +547,6 @@ async fn confirm_awaited_codex_turn(provider: &ProviderKind, channel: u64) {
         Ok(codex::Confirmation::Unselected) | Err(_) => {}
     }
 }
-
-/// An owner front refused only because Codex turn mode is still awaited.
-pub(crate) const TURN_MODE_AWAITED: &str =
-    "NotSent(\"owner_front_not_admitted: turn_mode_awaited\")";
 
 /// The held-front read for an awaited turn mode: the confirmation check boot and completion run,
 /// so the first look after Legacy's turn is gone confirms and wakes the owner once.

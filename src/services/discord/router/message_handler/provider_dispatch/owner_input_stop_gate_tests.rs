@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::discord::queue_io::input_owner::refusal::Failure;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
@@ -135,7 +135,7 @@ exec "$d/fixture-tmux" "$@"
                             if !first_submit && front.1.message_id == message {
                                 let result = execute_cold_retry_for_test(mailbox, claim, channel, name.into()).await;
                                 if replaced {
-                                    assert_eq!(result, Err(Failure::before_key("cold pane execution unavailable")));
+                                    assert_eq!(result, Err(Failure::veto(NoKey::new(Cause::PaneUnavailable, "cold pane execution unavailable"))));
                                 }
                                 if pane_replaced {
                                     assert!(result.as_ref().is_err_and(|e| e.proof().surely_unsent()), "{result:?}");

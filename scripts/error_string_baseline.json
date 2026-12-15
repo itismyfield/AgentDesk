@@ -67,12 +67,6 @@
     "==": 1,
     "starts_with": 1
   },
-  "src/services/discord/router/message_handler/provider_dispatch/owner_input.rs": {
-    "==": 3
-  },
-  "src/services/discord/router/message_handler/provider_dispatch/owner_input/preclaim_wait.rs": {
-    "==": 1
-  },
   "src/services/discord/turn_bridge/recovery_text.rs": {
     "contains": 2
   },

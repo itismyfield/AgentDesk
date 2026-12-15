@@ -74,10 +74,6 @@ pub fn note_open() {
 }
 
 pub const INTERRUPTED: &str = "interrupted_before_delivery";
-#[cfg(unix)]
-pub const CLOSED: &str = "NotSent(\"decision_closed\")";
-#[cfg(unix)]
-const UNAPPROVED: &str = "NotSent(\"decision_not_approved\")";
 
 /// How a queued original's kept context relates to the Decision source.
 #[cfg(unix)]
@@ -118,7 +114,7 @@ async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Att
     if let Err(error) = removed.await {
         tracing::warn!(message_id = message, %error, "unapproved decision front left queued");
     }
-    Err(Failure::legacy(UNAPPROVED.into()))
+    Err(Failure::before_key("decision_not_approved"))
 }
 
 /// The message id the event's original is admitted under on its channel.
@@ -374,7 +370,7 @@ pub async fn hand_idle(
                 }
                 _ => {}
             }
-            return Err(Failure::legacy(CLOSED.into()));
+            return Err(Failure::before_key("decision_closed"));
         }
         Err(_) => return Err(unavailable()),
     }
@@ -486,13 +482,7 @@ pub async fn settle_for_test(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
     row: &Unsettled,
-    written: Option<&Result<(), String>>,
+    written: Option<&Attempt>,
 ) -> Result<(), String> {
-    #[cfg(unix)]
-    let typed = written
-        .cloned()
-        .map(|result| result.map_err(Failure::legacy));
-    #[cfg(unix)]
-    let written = typed.as_ref();
     settle(pool, mailbox, row, written).await
 }
