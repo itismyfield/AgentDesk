@@ -98,7 +98,7 @@ use tokio::sync::Notify;
 // about a visible, still-stranded composer draft without ever double-submitting.
 const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 
-pub(super) mod composer_content;
+pub(crate) mod composer_content;
 mod composer_lock;
 pub mod submission;
 pub use submission::owned_preserved_plan;
@@ -1067,8 +1067,11 @@ pub fn admit_owned_codex_prompt(
     plan_prompt_submit(prompt).map_err(Err)?;
     let command = crate::services::platform::binary_resolver::runtime_command("tmux")
         .map_err(|_| Ok(Veto::PaneUnavailable))?;
-    let pane = super::busy_inject::Pane::with_program(session_name, command.get_program().into())
-        .map_err(|_| Ok(Veto::PaneUnavailable))?;
+    let pane = crate::services::session_host::BusyTarget::with_program(
+        session_name,
+        command.get_program().into(),
+    )
+    .map_err(|_| Ok(Veto::PaneUnavailable))?;
     let capture = super::busy_inject::owned_composer_capture(&pane).map_err(Ok)?;
     Ok((owned_prompt_plan(prompt).map_err(Err)?, capture))
 }
@@ -1432,14 +1435,13 @@ mod tests {
     #[test]
     fn run_actions_stops_between_literal_chunks_when_token_flips() {
         let token = Arc::new(CancelToken::new());
-        let state = std::rc::Rc::new(std::cell::RefCell::new(host_input::spy::SpyState {
+        let guard = host_input::spy::SpyGuard::install(host_input::spy::SpyState {
             cancel_after_send: Some((0, token.clone())),
             ..host_input::spy::SpyState::default()
-        }));
+        });
         let run = host_input::run_plan(
             &host_input::InputTarget::legacy_tmux("agentdesk-codex-tui-input-test"),
             &host_input::LegacyTmuxGate,
-            &mut host_input::spy::Spy(state.clone()),
             &[
                 TuiInputAction::Literal("first".to_string()),
                 TuiInputAction::Literal("second".to_string()),
@@ -1453,7 +1455,7 @@ mod tests {
         let error = host_input::legacy_result(run.run)
             .expect_err("cancelled token must stop before next literal chunk");
         assert_eq!(error, PROMPT_READY_CANCELLED_ERROR);
-        assert_eq!(state.borrow().calls, ["literal:first"]);
+        assert_eq!(guard.calls(), ["literal:first"]);
     }
 
     #[test]

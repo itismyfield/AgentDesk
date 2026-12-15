@@ -6,7 +6,7 @@ use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::{busy_inject, owner_input};
 use crate::services::codex_tui::busy_inject as codex_inject;
 use crate::services::discord::queue_io::human_input::CodexLedger;
-use crate::services::session_host::HerdrTarget;
+use crate::services::session_host::{HerdrTarget, TmuxHost};
 
 /// One input as main's Codex busy transaction takes it, whichever host the pane runs on.
 pub struct CodexInput {
@@ -103,7 +103,7 @@ impl codex_inject::Ledger for OwnedLedger<'_> {
 }
 
 pub struct BusyCodex {
-    pub pane: busy_inject::Pane,
+    pub pane: busy_inject::BusyTarget,
     pub timing: &'static codex_inject::Timing,
     pub input: CodexInput,
 }
@@ -161,17 +161,17 @@ impl BusyCodexHerdr {
 }
 
 /// The owner's own read of a Codex composer: ready once a capture admits a paste.
-fn composer(pane: busy_inject::Pane) -> impl FnMut() -> Screen + Send + 'static {
+fn composer(pane: busy_inject::BusyTarget) -> impl FnMut() -> Screen + Send + 'static {
     move || match codex_inject::owned_composer_capture(&pane) {
         Ok(_) => Screen::Ready,
-        Err(codex_inject::Veto::PaneUnavailable) => pane.lost(),
+        Err(codex_inject::Veto::PaneUnavailable) => busy_inject::lost(&pane),
         Err(_) => Screen::Blocked,
     }
 }
 
 /// An idle Codex tmux pane: one pre-key read of the composer, then the owner's pinned paste, settle
 /// and Enter; nothing is read after a key, and a paste of unknown effect is never resent.
-pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Leaf {
+pub fn idle_codex(pane: busy_inject::BusyTarget, session: String, channel: u64) -> Leaf {
     use crate::services::claude_tui::busy_inject::stash::Key;
     use crate::services::codex_tui::input::{
         admit_owned_codex_prompt, try_with_composer_mutation_lock,
@@ -203,22 +203,12 @@ pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Lea
                 }
             };
             let buffer = format!("agentdesk-owner-idle-{session}");
-            let loaded = tempfile::NamedTempFile::new().ok().filter(|file| {
-                let path = file.path().to_string_lossy().into_owned();
-                std::fs::write(&path, &frame).is_ok()
-                    && pane
-                        .input_ok(crate::services::session_host::SubmitPayload::LoadFile {
-                            buffer: &buffer,
-                            path: &path,
-                        })
-                        .is_some()
-            });
-            if loaded.is_none() {
+            if !TmuxHost.load_busy_text(&pane, &buffer, &frame) {
                 super::arm_cause(channel, pane.clone(), super::loads(pane.clone()));
                 return vetoed(Veto::LoadFailed);
             }
             if owner_input::ready_payload().is_err() || owner_input::start_payload().is_err() {
-                let _ = pane.ok(&["delete-buffer", "-b", &buffer]);
+                TmuxHost.discard_busy_buffer(&pane, &buffer);
                 return refused(
                     NoKey::new(Cause::OwnerRefused, "owner_refused"),
                     Wait::Never,

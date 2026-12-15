@@ -6,7 +6,7 @@ use super::{
 };
 use crate::services::claude_tui::{
     composer_lock::{self, ComposerAdmission},
-    host_input::{HerdrInput, InputRefusal, InputRun, InputTarget, MutationGate, run_plan},
+    host_input::{InputRefusal, InputRun, InputTarget, MutationGate, run_plan},
     readiness,
 };
 use crate::services::session_host::HerdrTarget;
@@ -142,7 +142,6 @@ fn send_herdr(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> 
                     Some(outcome(run_plan(
                         &InputTarget::Herdr(pane.clone()),
                         &gate,
-                        &mut HerdrInput::new(pane),
                         &actions,
                         None,
                     )))

@@ -621,6 +621,21 @@ class ControlProtocolTests(unittest.TestCase):
         self.assertEqual([item['action'] for item in self.requests], ['stop'])
         self.assertEqual(str(uuid.UUID(self.requests[0]['challenge'])), self.requests[0]['challenge'])
 
+    def test_only_an_authenticated_and_reaped_restart_consumes_the_stop_ack(self):
+        stop = self.api("cooperative_stop")
+        self.start()
+        wait = self.child.wait
+
+        def inspect_before_wait(*args, **kwargs):
+            self.assertTrue(self.ack.is_file())
+            return wait(*args, **kwargs)
+
+        with mock.patch.object(self.child, "wait", side_effect=inspect_before_wait):
+            stop(self.manifest, self.nonce, self.child, self.digest, self.observed, time.monotonic()+15,
+                 prepare_restart=True)
+        self.assertEqual(self.child.returncode, 0)
+        self.assertFalse(self.ack.exists())
+
     def test_public_nonce_does_not_authenticate_a_forged_control_reply(self):
         stop = self.api('cooperative_stop'); self.start(); self.mode = 'forged'
         with self.assertRaises(self.identity.ControlRefused):

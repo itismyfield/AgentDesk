@@ -8,7 +8,7 @@ import time
 import uuid
 
 from . import host, keeper, lifecycle
-from .files import InstanceError, _open_dir, credential_alias, instance_root, read_regular_text
+from .files import InstanceError, _open_dir, credential_alias, instance_root, read_regular_text, recorded_relay_socket
 from .lease import LeaseBusy, acquire
 from .manifest import validate
 
@@ -32,20 +32,21 @@ def _scan(descriptor, sockets=None, prefix=(), root=None):
             raise InstanceError("cleanup entry has a foreign owner")
         token = (metadata.st_dev, metadata.st_ino)
         if credential_alias(root, relative, descriptor, metadata):
-            result[relative] = (token, True)
+            result[relative] = (token, "alias")
         elif stat.S_ISDIR(metadata.st_mode):
             child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
             try:
                 if token != _inode(os.fstat(child)):
                     raise InstanceError("cleanup directory changed")
-                result[relative] = (token, False)
+                result[relative] = (token, "dir")
                 result.update(_scan(child, sockets, relative, root))
             finally:
                 os.close(child)
         elif stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
-            result[relative] = (token, False)
-        elif stat.S_ISSOCK(metadata.st_mode) and (sockets or {}).get(relative) == token:
-            result[relative] = (token, False)
+            result[relative] = (token, "regular")
+        elif stat.S_ISSOCK(metadata.st_mode) and ((sockets or {}).get(relative) == token
+                or recorded_relay_socket(root, relative, descriptor, metadata)):
+            result[relative] = (token, "socket")
         else:
             raise InstanceError("cleanup refuses links and unowned special entries")
     return result
@@ -59,16 +60,16 @@ def _erase(descriptor, entries, prefix=(), root=None):
     for name in os.listdir(descriptor):
         relative = prefix + (name,)
         metadata = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-        identity, approved_alias = entries.get(relative, (None, False))
+        identity, kind = entries.get(relative, (None, None))
         if _inode(metadata) != identity:
             raise InstanceError("cleanup tree changed before deletion")
-        if approved_alias:
+        if kind == "alias":
             # Scan approves the target; erasure only rechecks the witnessed link itself.
             if (relative != ('config', 'credential') or not stat.S_ISLNK(metadata.st_mode)
                     or metadata.st_uid != os.geteuid() or metadata.st_nlink != 1):
                 raise InstanceError("approved cleanup alias changed")
             os.unlink(name, dir_fd=descriptor)
-        elif stat.S_ISDIR(metadata.st_mode):
+        elif kind == "dir" and stat.S_ISDIR(metadata.st_mode):
             child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
             try:
                 if _inode(os.fstat(child)) != identity:
@@ -77,7 +78,11 @@ def _erase(descriptor, entries, prefix=(), root=None):
             finally:
                 os.close(child)
             os.rmdir(name, dir_fd=descriptor)
-        elif stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+        elif kind == "regular" and stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+            os.unlink(name, dir_fd=descriptor)
+        elif (kind == "socket" and stat.S_ISSOCK(metadata.st_mode)
+                and metadata.st_uid == os.geteuid()
+                and stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_nlink == 1):
             os.unlink(name, dir_fd=descriptor)
         else:
             raise InstanceError("cleanup entry changed before deletion")
