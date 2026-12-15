@@ -6,7 +6,6 @@ pub(super) static STANDBY_PROMOTION_IN_PROGRESS: std::sync::atomic::AtomicBool =
 
 pub(super) const GATEWAY_STANDBY_RETRY_MIN_SECS: u64 = 30;
 pub(super) const GATEWAY_STANDBY_RETRY_JITTER_SECS: u64 = 30;
-pub(super) const GATEWAY_ORPHAN_MIN_AGE_SECS: i64 = 30 * 60;
 pub(super) const GATEWAY_LEASE_APPLICATION_PREFIX: &str = "agentdesk:gateway:";
 
 fn gateway_instance_tag(instance_id: &str) -> String {
@@ -35,12 +34,18 @@ pub(super) fn gateway_lease_application_name_for(
     dcserver_pid: u32,
     provider: &str,
 ) -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest, Sha256};
+
     let name = format!(
         "{GATEWAY_LEASE_APPLICATION_PREFIX}{}:{dcserver_pid}:{provider}",
         gateway_instance_tag(instance_id)
     );
-    debug_assert!(name.len() <= 63);
-    name
+    if name.len() <= 63 && name.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+        return name;
+    }
+    let digest = URL_SAFE_NO_PAD.encode(Sha256::digest(name.as_bytes()));
+    format!("{GATEWAY_LEASE_APPLICATION_PREFIX}~{digest}")
 }
 
 /// The waiter advertisement survives acquisition. Match the actual lock to the registered
@@ -75,146 +80,6 @@ pub(super) async fn preferred_gateway_holds_lease(
         .and_then(|pid| u32::try_from(pid).ok())
         .ok_or_else(|| format!("no registered process ID for {instance_id}"))?;
     Ok(name == gateway_lease_application_name_for(instance_id, pid, provider.as_str()))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
-pub(super) struct GatewayLeaseHolder {
-    pub(super) pid: i32,
-    pub(super) application_name: String,
-    pub(super) instance_id: Option<String>,
-    pub(super) node_status: Option<String>,
-    pub(super) heartbeat_recent: Option<bool>,
-    pub(super) process_matches: Option<bool>,
-    pub(super) dcserver_pid: Option<i32>,
-}
-
-pub(super) fn gateway_holder_is_reapable(holder: &GatewayLeaseHolder) -> bool {
-    holder
-        .application_name
-        .starts_with(GATEWAY_LEASE_APPLICATION_PREFIX)
-        && holder.instance_id.is_some()
-        && holder.node_status.as_deref() != Some("online")
-        && holder.heartbeat_recent == Some(false)
-        && holder.process_matches == Some(true)
-        && holder.dcserver_pid.is_some()
-}
-
-pub(super) async fn reap_orphaned_gateway_lease_once(
-    pool: &sqlx::PgPool,
-    lock_id: i64,
-    provider: &ProviderKind,
-) -> Result<bool, String> {
-    reap_orphaned_gateway_lease_with_min_age(pool, lock_id, provider, GATEWAY_ORPHAN_MIN_AGE_SECS)
-        .await
-}
-
-pub(super) async fn reap_orphaned_gateway_lease_with_min_age(
-    pool: &sqlx::PgPool,
-    lock_id: i64,
-    provider: &ProviderKind,
-    min_age_secs: i64,
-) -> Result<bool, String> {
-    let config = crate::config::snapshot().unwrap_or_default();
-    let instance_id = config
-        .cluster
-        .instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config()
-        });
-    reap_orphaned_gateway_lease_for_instance_with_min_age(
-        pool,
-        lock_id,
-        provider,
-        min_age_secs,
-        &instance_id,
-    )
-    .await
-}
-
-pub(super) async fn reap_orphaned_gateway_lease_for_instance_with_min_age(
-    pool: &sqlx::PgPool,
-    lock_id: i64,
-    provider: &ProviderKind,
-    min_age_secs: i64,
-    instance_id: &str,
-) -> Result<bool, String> {
-    let instance_tag = gateway_instance_tag(instance_id);
-    let holder = sqlx::query_as::<_, GatewayLeaseHolder>(
-        r#"
-        SELECT a.pid,
-               a.application_name,
-               n.instance_id,
-               n.status AS node_status,
-               (n.last_heartbeat_at >= NOW() - ($2::BIGINT * INTERVAL '1 second')) AS heartbeat_recent,
-               (n.process_id IS NOT NULL) AS process_matches,
-               parsed[2]::INTEGER AS dcserver_pid
-          FROM pg_locks l
-          JOIN pg_stat_activity a ON a.pid = l.pid
-          LEFT JOIN LATERAL regexp_match(
-              a.application_name,
-              '^agentdesk:gateway:([0-9a-f]{16}):([0-9]+):([^:]+)$'
-          ) parsed ON TRUE
-          LEFT JOIN worker_nodes n
-            ON n.instance_id = $5
-           AND n.process_id = parsed[2]::INTEGER
-           AND parsed[1] = $6
-           AND parsed[3] = $4
-         WHERE l.locktype = 'advisory'
-           AND l.granted
-           AND l.classid = (($1::BIGINT >> 32) & 4294967295)::OID
-           AND l.objid = ($1::BIGINT & 4294967295)::OID
-           AND l.objsubid = 1
-           AND a.pid <> pg_backend_pid()
-           AND a.application_name LIKE $3 || '%'
-           AND a.state = 'idle'
-           AND a.state_change < NOW() - ($2::BIGINT * INTERVAL '1 second')
-           AND a.backend_start < NOW() - ($2::BIGINT * INTERVAL '1 second')
-        "#,
-    )
-    .bind(lock_id)
-    .bind(min_age_secs)
-    .bind(GATEWAY_LEASE_APPLICATION_PREFIX)
-    .bind(provider.as_str())
-    .bind(instance_id)
-    .bind(&instance_tag)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("inspect discord gateway lease holder: {error}"))?;
-
-    let Some(holder) = holder else {
-        return Ok(false);
-    };
-    if !gateway_holder_is_reapable(&holder) {
-        tracing::warn!(
-            pid = holder.pid,
-            application_name = %holder.application_name,
-            instance_id = ?holder.instance_id,
-            node_status = ?holder.node_status,
-            heartbeat_recent = ?holder.heartbeat_recent,
-            process_matches = ?holder.process_matches,
-            "GATEWAY-LEASE: stale-looking holder failed orphan safety checks; leaving it untouched"
-        );
-        return Ok(false);
-    }
-
-    let terminated = sqlx::query_scalar::<_, bool>("SELECT pg_terminate_backend($1)")
-        .bind(holder.pid)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| format!("terminate orphaned discord gateway lease holder: {error}"))?;
-    if terminated {
-        tracing::warn!(
-            pid = holder.pid,
-            instance_id = holder.instance_id.as_deref().unwrap_or("unknown"),
-            provider = provider.as_str(),
-            "GATEWAY-LEASE: terminated orphaned stale lease backend"
-        );
-    }
-    Ok(terminated)
 }
 
 pub(super) fn standby_retry_delay() -> Duration {

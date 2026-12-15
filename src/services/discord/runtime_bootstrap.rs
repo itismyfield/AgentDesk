@@ -84,6 +84,12 @@ use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler}
 #[allow(unused_imports)]
 use self::{orphan_recovery::*, restored_state::*, session_gc::*, startup_doctor::*};
 
+struct GatewayLeaseTask {
+    join: tokio::task::JoinHandle<()>,
+    gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
+    run: u64,
+}
+
 pub(crate) struct RunBotContext {
     pub(crate) replay_restart:
         Option<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,

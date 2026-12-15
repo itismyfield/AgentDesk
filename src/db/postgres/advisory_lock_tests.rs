@@ -140,6 +140,30 @@ async fn expiry_is_in_force_before_the_lock_is_granted_pg() {
 }
 
 #[tokio::test]
+async fn expired_grant_is_rejected_and_releases_its_session_pg() {
+    let db = Db::new().await;
+    let lock_id = 5_631_006;
+    let rejected =
+        AdvisoryLockLease::try_acquire_expiring(&db.pool, lock_id, LABEL, Duration::from_nanos(1))
+            .await
+            .err();
+    tokio::time::timeout(
+        EXPIRY,
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(lock_id)
+            .execute(&db.pool),
+    )
+    .await
+    .expect("rejected acquisition must free the dedicated session's lock")
+    .unwrap();
+    db.close().await;
+    assert_eq!(
+        rejected,
+        Some(format!("{LABEL} advisory lock grant expired before use"))
+    );
+}
+
+#[tokio::test]
 async fn idle_expiry_ends_only_the_expiring_lease_session_pg() {
     let db = Db::new().await;
     let mut pooled = db.pool.acquire().await.unwrap();
