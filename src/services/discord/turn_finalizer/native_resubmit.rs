@@ -60,7 +60,6 @@ fn row_stamp(channel: u64) -> Result<Option<Fingerprint>, String> {
 struct WorkStamp {
     retry_epoch: u64,
     registry: u64,
-    generation: u64,
     files: [Option<Fingerprint>; 2],
     pg_ready: Option<bool>,
 }
@@ -122,7 +121,6 @@ impl Port {
         Some(WorkStamp {
             retry_epoch: retry_epoch(self.channel),
             registry,
-            generation: self.shared.restart.current_generation,
             files,
             pg_ready: pool.map(|pool| {
                 pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections()

@@ -511,8 +511,7 @@ impl Registry {
         self.inspect_cache(|cache| cache.evidence(true, None))
     }
 
-    #[cfg(unix)]
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     #[track_caller]
     pub fn native_classification_revision(&self) -> Result<u64, String> {
         self.inspect_cache(|cache| cache.revision())

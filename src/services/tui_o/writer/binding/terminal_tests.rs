@@ -276,7 +276,7 @@ fn native_index_keeps_the_first_original_for_each_execution_and_first_resolution
     assert!(index.for_source(&source, Some(&target("other"))).is_none());
     assert!(index.for_source(&unrelated, None).is_none());
     assert_eq!(index.first_resolution(1), Some(&unrelated));
-    assert_eq!(index.latest().unwrap().seq, 5);
+    assert_eq!(index.latest_seq, Some(5));
     assert_eq!(index.refreshed_after("owner", &source, 2), Some(&refreshed));
     assert_eq!(index.refreshed_after("owner", &source, 5), None);
 }

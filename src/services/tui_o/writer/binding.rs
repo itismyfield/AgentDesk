@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
+#[cfg(unix)]
+use crate::services::tui_o::store::ledger::input_notices::NoticeOrigin;
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,39 +102,31 @@ pub trait BindingEvents: Send + Sync + 'static {
         )))
     }
     #[cfg(unix)]
-    fn verify_native_origin(
-        &self,
-        channel: u64,
-        seq: u64,
-        session: &str,
-        nonce: &str,
-        source: &SourceId,
-    ) -> Result<(), String> {
+    fn verify_native_origin(&self, channel: u64, origin: &NoticeOrigin) -> Result<(), String> {
         let index = self.native_bindings(channel)?;
-        let event = index.at(seq).ok_or("native binding missing")?;
+        let source = &origin.record.source;
+        let event = index
+            .at(origin.binding_seq)
+            .ok_or("native binding missing")?;
         let bound = match &event.record {
-            BindingRecord::Bound {
-                new: BindingTarget::Source(source),
-                ..
-            } => Some(source),
-            BindingRecord::Bound {
-                new: BindingTarget::Pending { .. },
-                ..
-            } => index.first_resolution(event.seq),
+            BindingRecord::Bound { new, .. } => match new {
+                BindingTarget::Source(source) => Some(source),
+                BindingTarget::Pending { .. } => index.first_resolution(event.seq),
+            },
             _ => None,
         };
         if event.channel_id != channel
             || event.provider != ShadowProvider::Claude
-            || event.tmux_session != session
-            || event.execution_nonce != nonce
-            || seq == 0
-            || nonce.is_empty()
+            || event.tmux_session != origin.logical_session
+            || event.execution_nonce != origin.execution_nonce
+            || origin.binding_seq == 0
+            || origin.execution_nonce.is_empty()
             || bound != Some(source)
         {
             return Err("native source binding superseded".into());
         }
         if index
-            .refreshed_after(session, source, seq)
+            .refreshed_after(&origin.logical_session, source, origin.binding_seq)
             .is_some_and(|new| new != source)
         {
             return Err("native source refresh superseded the proof".into());
@@ -141,10 +135,7 @@ pub trait BindingEvents: Send + Sync + 'static {
     }
     #[cfg(unix)]
     fn latest_native_binding_seq(&self, channel: u64) -> Result<Option<u64>, String> {
-        Ok(self
-            .native_bindings(channel)?
-            .latest()
-            .map(|event| event.seq))
+        Ok(self.native_bindings(channel)?.latest_seq)
     }
     /// The channel's latest committed seq, updated after each append.
     fn subscribe(&self, channel: u64) -> watch::Receiver<u64>;
@@ -424,7 +415,7 @@ pub struct NativeBindings {
     resolved: HashMap<u64, usize>,
     sources: HashMap<SourceId, SourceOrigins>,
     refreshes: HashMap<String, HashMap<FileKey, Refreshes>>,
-    latest: Option<usize>,
+    latest_seq: Option<u64>,
     version: Option<u64>,
     foreign: Option<(u64, u64, ShadowProvider)>,
 }
@@ -440,7 +431,7 @@ impl NativeBindings {
             HashMap::new(),
             HashMap::<u64, Vec<&SourceId>>::new(),
         );
-        let (mut refreshes, mut latest) =
+        let (mut refreshes, mut latest_seq) =
             (HashMap::<String, HashMap<FileKey, Refreshes>>::new(), None);
         for (index, event) in events.iter().enumerate() {
             at.entry(event.seq).or_insert(index);
@@ -455,7 +446,7 @@ impl NativeBindings {
                 }
             }
             if own(event) && matches!(event.record, BindingRecord::Bound { .. }) {
-                latest = Some(index);
+                latest_seq = Some(event.seq);
             }
             if let Some((_, source)) = event.source_refresh() {
                 let entries = refreshes
@@ -508,7 +499,7 @@ impl NativeBindings {
             resolved,
             sources,
             refreshes,
-            latest,
+            latest_seq,
             version,
             foreign: None,
         }
@@ -524,10 +515,6 @@ impl NativeBindings {
             BindingRecord::Resolved { source, .. } => Some(source),
             _ => None,
         }
-    }
-
-    fn latest(&self) -> Option<&BindingEvent> {
-        self.latest.map(|index| &self.events[index])
     }
 
     pub(super) fn version(&self) -> Option<u64> {
