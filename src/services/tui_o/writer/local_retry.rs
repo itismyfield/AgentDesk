@@ -6,9 +6,10 @@ use chrono::{DateTime, Utc};
 
 use super::deliver::{ChannelWriter, Step};
 use super::pieces::PieceWork;
+use super::reply_anchor::ReplyRef;
 use super::{AlarmSink, DeliveryLease, DiscordPort};
 use crate::services::tui_o::store::ChannelStore;
-use crate::services::tui_o::store::ledger::{LedgerState, LocalRetryMark, PieceOutcome};
+use crate::services::tui_o::store::ledger::{LedgerState, LocalRetryMark};
 
 mod notice_selection;
 
@@ -21,33 +22,25 @@ pub struct Pending {
 }
 
 pub fn pending(ledger: &LedgerState) -> Option<Pending> {
-    ledger.budget_roots(0).find_map(|serial| {
-        let root = ledger.piece(serial)?;
-        if ledger.excluded(&root.unit_key).is_some()
-            || root.local_retry != Some(LocalRetryMark::Budget)
-            || root.outcome != Some(PieceOutcome::NotFound)
-            || ledger.latest_piece(&root.unit_key, root.piece_index)?.0 != serial
-        {
-            return None;
-        }
-        let due = root
-            .outcome_at?
-            .checked_add_signed(chrono::Duration::from_std(LOCAL_RETRY_DELAY).ok()?)?;
-        Some(Pending {
-            root_serial: serial,
-            piece: PieceWork {
-                tool_card_members: root.tool_card_members.clone(),
-                output_origin: ledger.output_origin(serial).cloned(),
-                unit_key: root.unit_key.clone(),
-                index: root.piece_index,
-                payload: root.payload.clone(),
-                notice_origin: root.notice_origin.clone(),
-                reply: ledger
-                    .reply_to(serial)
-                    .map(super::reply_anchor::ReplyRef::Fixed),
-            },
-            due,
-        })
+    ledger
+        .budget_roots(0)
+        .find_map(|serial| pending_at(ledger, serial))
+}
+
+fn pending_at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
+    let (root, due) = ledger.retry_root(serial, LOCAL_RETRY_DELAY)?;
+    Some(Pending {
+        root_serial: serial,
+        piece: PieceWork {
+            tool_card_members: root.tool_card_members.clone(),
+            output_origin: ledger.output_origin(serial).cloned(),
+            unit_key: root.unit_key.clone(),
+            index: root.piece_index,
+            payload: root.payload.clone(),
+            notice_origin: root.notice_origin.clone(),
+            reply: ledger.reply_to(serial).map(ReplyRef::Fixed),
+        },
+        due,
     })
 }
 
@@ -143,6 +136,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         })
     }
 
+    pub(super) fn has_local_tool_card_retry(&mut self) -> bool {
+        let ledger = self.store().ledger();
+        ledger
+            .budget_roots(0)
+            .filter_map(|serial| ledger.retry_root(serial, LOCAL_RETRY_DELAY))
+            .any(|(root, _)| root.unit_key.card_last_member().is_some())
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn retry_local_for_test(&mut self, now: DateTime<Utc>) -> Step {
         self.retry_local(now).await
@@ -171,7 +172,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 .collect()
         });
         for serial in candidates {
-            let Some(root) = notice_selection::at(self.store().ledger(), serial) else {
+            let Some(root) = pending_at(self.store().ledger(), serial) else {
                 continue;
             };
             let notice = notice_selection::is_notice(&root.piece);

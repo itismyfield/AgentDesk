@@ -414,7 +414,7 @@ impl DeliveryPorts for LivePorts {
 
     async fn owner_takes(&self) -> bool {
         let (provider, channel) = (&self.request.provider, self.request.channel_id);
-        super::super::queue_io::input_ingress::adopt(&self.shared, provider, channel).await
+        super::super::queue_io::input_owner::ingress::adopt(&self.shared, provider, channel).await
             != Ok(false)
     }
 
