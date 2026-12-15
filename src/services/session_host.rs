@@ -58,8 +58,7 @@ mod resolve;
 mod session_record;
 mod source_fence;
 mod submit;
-#[cfg(test)]
-pub(crate) use submit::SubmitSpy;
+pub(crate) use submit::HERDR_UNSENT;
 #[cfg(unix)]
 pub use submit::WrapperFrame;
 mod termination;
@@ -138,7 +137,7 @@ pub use source_fence::{SOURCE_AUTHORITY_CONTENDED, source_authority_contention_k
 pub use submit::{
     AuthorizedHostTarget, InputSource, KeyOutcome, PinnedInput, SubmitOutcome, SubmitPayload,
 };
-pub use tmux_host::{TmuxHost, tmux_key_name};
+pub use tmux_host::{TmuxHost, input::BusyTarget, tmux_key_name};
 pub use traits::InteractiveSessionHost;
 // Only the keyed teardown gate consumes the resolver and guard so far.
 #[cfg_attr(not(test), allow(unused_imports))]

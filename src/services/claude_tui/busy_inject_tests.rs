@@ -142,7 +142,7 @@ impl Fake {
 
     fn run_text(&self, text: &str, timing: &Timing) -> Outcome {
         let session = self.session();
-        let pane = Pane::with_program(
+        let pane = BusyTarget::with_program(
             &session,
             crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
                 self.dir.path().join("tmux"),
@@ -158,7 +158,7 @@ impl Fake {
             nonce: NONCE,
             text,
         };
-        inject(&pane, &request, timing)
+        inject_report(&pane, &request, None, timing).outcome
     }
 
     fn calls(&self, subcommand: &str) -> Vec<String> {

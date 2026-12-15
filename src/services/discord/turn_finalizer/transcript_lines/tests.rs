@@ -620,142 +620,79 @@ fn process_watcher_lines_omits_bulk_success_and_keeps_following_assistant_text()
 
 #[test]
 fn process_watcher_lines_strips_leading_tui_no_response_before_result() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\\n\\nreal answer\"}]},\"sessionId\":\"sess-tui\"}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\",\"session_id\":\"sess-tui\"}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(outcome.assistant_text_seen);
-    assert_eq!(full_response, "real answer");
-}
-
-#[test]
-fn process_watcher_lines_suppresses_pure_tui_no_response() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\"}]},\"sessionId\":\"sess-tui\"}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\",\"session_id\":\"sess-tui\"}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(!outcome.assistant_text_seen);
-    assert!(full_response.is_empty());
-}
-
-#[test]
-fn process_watcher_lines_suppresses_codex_legacy_early_per_call_usage() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"codex reply\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"codex reply\",\"session_id\":\"sess-cdx\",\"duration_ms\":12,\"input_tokens\":30000,\"output_tokens\":50,\"usage\":{\"input_tokens\":400,\"cache_read_input_tokens\":600,\"output_tokens\":50}}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(!state.saw_per_message_usage);
-    assert_eq!(state.accum_input_tokens, 0);
-    assert_eq!(state.accum_cache_read_tokens, 0);
-    assert_eq!(state.accum_cache_create_tokens, 0);
-    assert_eq!(state.accum_output_tokens, 0);
-    let usage = crate::db::turns::TurnTokenUsage {
-        input_tokens: state.accum_input_tokens,
-        cache_create_tokens: state.accum_cache_create_tokens,
-        cache_read_tokens: state.accum_cache_read_tokens,
-        output_tokens: state.accum_output_tokens,
-    };
-    assert_eq!(usage.context_occupancy_input_tokens(), 0);
-}
-
-#[test]
-fn process_watcher_lines_suppresses_codex_legacy_blind_window_usage() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"codex reply\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"codex reply\",\"session_id\":\"sess-cdx\",\"duration_ms\":12,\"input_tokens\":500000,\"output_tokens\":400,\"usage\":{\"input_tokens\":100000,\"cache_read_input_tokens\":400000,\"output_tokens\":400}}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(!state.saw_per_message_usage);
-    assert_eq!(state.accum_input_tokens, 0);
-    assert_eq!(state.accum_cache_read_tokens, 0);
-    assert_eq!(state.accum_cache_create_tokens, 0);
-    assert_eq!(state.accum_output_tokens, 0);
+    for (text, expected) in [
+        ("No response requested.\n\nreal answer", "real answer"),
+        ("No response requested.", ""),
+    ] {
+        let assistant = serde_json::json!({
+            "type": "assistant", "message": {"content": [{"type": "text", "text": text}]},
+            "sessionId": "sess-tui",
+        });
+        let result =
+            r#"{"type":"result","subtype":"success","result":"done","session_id":"sess-tui"}"#;
+        let (outcome, response, _, _) = parse_lines(&format!("{assistant}\n{result}\n"));
+        assert!(outcome.found_result);
+        assert_eq!(outcome.assistant_text_seen, !expected.is_empty());
+        assert_eq!(response, expected);
+    }
 }
 
 #[test]
 fn process_watcher_lines_suppresses_cumulative_codex_wrapper_result_usage() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"codex reply\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"codex reply\",\"session_id\":\"sess-cdx\",\"duration_ms\":12,\"input_tokens\":4367152,\"output_tokens\":1280,\"usage\":{\"input_tokens\":344752,\"cache_read_input_tokens\":4022400,\"output_tokens\":1280}}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(!state.saw_per_message_usage);
-    assert_eq!(state.accum_input_tokens, 0);
-    assert_eq!(state.accum_cache_read_tokens, 0);
-    assert_eq!(state.accum_cache_create_tokens, 0);
-    assert_eq!(state.accum_output_tokens, 0);
-    let usage = crate::db::turns::TurnTokenUsage {
-        input_tokens: state.accum_input_tokens,
-        cache_create_tokens: state.accum_cache_create_tokens,
-        cache_read_tokens: state.accum_cache_read_tokens,
-        output_tokens: state.accum_output_tokens,
-    };
-    assert_eq!(usage.context_occupancy_input_tokens(), 0);
-}
-
-#[test]
-fn process_watcher_lines_backstop_rejects_other_provider_millions_usage() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"reply\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"reply\",\"session_id\":\"sess-x\",\"duration_ms\":12,\"usage\":{\"input_tokens\":3000000,\"cache_read_input_tokens\":1000000,\"output_tokens\":120}}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(!state.saw_per_message_usage);
-    assert_eq!(state.accum_input_tokens, 0);
-    assert_eq!(state.accum_cache_read_tokens, 0);
-    assert_eq!(state.accum_cache_create_tokens, 0);
-    assert_eq!(state.accum_output_tokens, 0);
+    for (label, session, wrapper_input, model_input, cache_read, output) in [
+        ("early Codex", "sess-cdx", Some(30_000), 400, 600, 50),
+        (
+            "blind-window Codex",
+            "sess-cdx",
+            Some(500_000),
+            100_000,
+            400_000,
+            400,
+        ),
+        (
+            "cumulative Codex",
+            "sess-cdx",
+            Some(4_367_152),
+            344_752,
+            4_022_400,
+            1_280,
+        ),
+        ("non-Codex cap", "sess-x", None, 3_000_000, 1_000_000, 120),
+    ] {
+        let text = if wrapper_input.is_some() {
+            "codex reply"
+        } else {
+            "reply"
+        };
+        let assistant = serde_json::json!({
+            "type": "assistant", "message": {"content": [{"type": "text", "text": text}]},
+        });
+        let mut result = serde_json::json!({
+            "type": "result", "subtype": "success", "result": text, "session_id": session,
+            "duration_ms": 12, "usage": {
+                "input_tokens": model_input, "cache_read_input_tokens": cache_read, "output_tokens": output,
+            },
+        });
+        if let Some(input) = wrapper_input {
+            result["input_tokens"] = serde_json::json!(input);
+            result["output_tokens"] = serde_json::json!(output);
+        }
+        let (outcome, _, _, state) = parse_lines(&format!("{assistant}\n{result}\n"));
+        assert!(outcome.found_result, "{label}");
+        assert!(!state.saw_per_message_usage, "{label}");
+        let usage = crate::db::turns::TurnTokenUsage {
+            input_tokens: state.accum_input_tokens,
+            cache_create_tokens: state.accum_cache_create_tokens,
+            cache_read_tokens: state.accum_cache_read_tokens,
+            output_tokens: state.accum_output_tokens,
+        };
+        assert_eq!(
+            usage,
+            crate::db::turns::TurnTokenUsage::default(),
+            "{label}"
+        );
+        assert_eq!(usage.context_occupancy_input_tokens(), 0, "{label}");
+    }
 }
 
 #[test]
@@ -855,75 +792,44 @@ fn process_watcher_lines_inserts_boundary_between_tool_split_assistant_segments(
 
 #[test]
 fn process_watcher_lines_keeps_decimal_across_split_segments() {
-    let full = watcher_full_response_for_two_segments("버전은 1.", "2로 올렸습니다.");
-    assert!(
-        !full.contains("\n\n"),
-        "decimal fraction must not gain a boundary, got: {full:?}"
-    );
-    assert!(
-        full.contains("1.2"),
-        "decimal must stay glued, got: {full:?}"
-    );
-}
-
-#[test]
-fn process_watcher_lines_keeps_file_extension_across_split_segments() {
-    let full = watcher_full_response_for_two_segments("설정은 config.", "yaml에 있습니다.");
-    assert!(
-        !full.contains("\n\n"),
-        "file extension must not gain a boundary, got: {full:?}"
-    );
-    assert!(
-        full.contains("config.yaml"),
-        "extension must stay glued, got: {full:?}"
-    );
-}
-
-#[test]
-fn process_watcher_lines_keeps_markdown_continuation_across_split_segments() {
-    let full = watcher_full_response_for_two_segments("- 첫 항목.", "- 다음 항목");
-    assert!(
-        !full.contains("\n\n"),
-        "markdown list continuation must not gain a boundary, got: {full:?}"
-    );
-}
-
-#[test]
-fn process_watcher_lines_keeps_open_code_fence_interior_across_split_segments() {
-    let full = watcher_full_response_for_two_segments("```bash\necho complete.", "echo two\n```");
-    assert!(
-        !full.contains("complete.\n\n"),
-        "open-fence interior must not gain a boundary, got: {full:?}"
-    );
-    assert!(
-        full.contains("complete.echo two"),
-        "fenced content must stay glued, got: {full:?}"
-    );
-}
-
-#[test]
-fn process_watcher_lines_inserts_boundary_after_closed_code_fence_segment() {
-    let full = watcher_full_response_for_two_segments(
-        "```bash\necho hi\n```\n실행을 완료했습니다.",
-        "다음 단계로 넘어갑니다.",
-    );
-    assert!(
-        full.contains("완료했습니다.\n\n다음"),
-        "closed fence must not suppress a genuine boundary, got: {full:?}"
-    );
-}
-
-#[test]
-fn process_watcher_lines_keeps_unterminated_run_on_across_split_segments() {
-    let full = watcher_full_response_for_two_segments("이 작업은 계속", "진행됩니다.");
-    assert!(
-        !full.contains("\n\n"),
-        "unterminated continuation must not gain a boundary, got: {full:?}"
-    );
-    assert!(
-        full.contains("계속진행됩니다"),
-        "continuation must stay glued, got: {full:?}"
-    );
+    for (first, second, join, separated) in [
+        ("버전은 1.", "2로 올렸습니다.", Some("1.2"), false),
+        (
+            "설정은 config.",
+            "yaml에 있습니다.",
+            Some("config.yaml"),
+            false,
+        ),
+        ("- 첫 항목.", "- 다음 항목", None, false),
+        (
+            "```bash\necho complete.",
+            "echo two\n```",
+            Some("complete.echo two"),
+            false,
+        ),
+        (
+            "```bash\necho hi\n```\n실행을 완료했습니다.",
+            "다음 단계로 넘어갑니다.",
+            Some("완료했습니다.\n\n다음"),
+            true,
+        ),
+        (
+            "이 작업은 계속",
+            "진행됩니다.",
+            Some("계속진행됩니다"),
+            false,
+        ),
+    ] {
+        let full = watcher_full_response_for_two_segments(first, second);
+        assert_eq!(
+            full.contains("\n\n"),
+            separated,
+            "{first:?} + {second:?}: {full:?}"
+        );
+        if let Some(join) = join {
+            assert!(full.contains(join), "{join:?}: {full:?}");
+        }
+    }
 }
 
 #[test]

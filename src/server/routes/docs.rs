@@ -345,9 +345,16 @@ mod tests {
 
         let (status, flat) = request_docs_json(&router, "/api/docs?format=flat").await;
         assert_eq!(status, StatusCode::OK, "{flat}");
-        assert!(flat["endpoints"].as_array().unwrap().iter().any(|item| {
-            item["method"] == "PATCH" && item["path"] == "/api/campaigns/{id}/nodes/{node_id}"
-        }));
+        let endpoints = flat["endpoints"].as_array().unwrap();
+        for method in ["GET", "PATCH"] {
+            assert!(
+                endpoints.iter().any(|endpoint| {
+                    endpoint["method"] == method
+                        && endpoint["path"] == "/api/campaigns/{id}/nodes/{node_id}"
+                }),
+                "GET /api/docs must advertise node {method}"
+            );
+        }
     }
 
     #[tokio::test]

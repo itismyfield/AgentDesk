@@ -93,17 +93,41 @@ async fn postgres_campaign_node_patch_preserves_full_document_and_history_pg() {
     let (status, single) = request(&app, Method::GET, path, None, true).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(single, json!({"node": expected["nodes"][1]}));
+    let (status, other) = request(
+        &app,
+        Method::POST,
+        "/campaigns",
+        Some(json!({"id": "other", "title": "Other", "status": "active", "round": 1})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{other}");
+
+    for path in [
+        "/campaigns/patch/nodes/missing",
+        "/campaigns/other/nodes/second",
+    ] {
+        assert_eq!(
+            request(&app, Method::GET, path, None, true).await,
+            (
+                StatusCode::NOT_FOUND,
+                json!({"code": "not_found", "context": {}, "error": "campaign node not found"}),
+            ),
+            "{path}"
+        );
+    }
+    let missing = request(&app, Method::GET, "/campaigns/missing", None, true).await;
+    assert_eq!(missing.0, StatusCode::NOT_FOUND);
     assert_eq!(
         request(
             &app,
             Method::GET,
-            "/campaigns/patch/nodes/missing",
+            "/campaigns/missing/nodes/second",
             None,
             true
         )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
+        .await,
+        missing
     );
     let (_, history) = request(&app, Method::GET, "/campaigns/patch/history", None, true).await;
     assert_eq!(history["revisions"], json!([expected, created["campaign"]]));

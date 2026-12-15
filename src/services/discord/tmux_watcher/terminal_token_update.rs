@@ -69,7 +69,9 @@ pub(super) async fn run_watcher_terminal_token_update(ctx: WatcherTerminalTokenU
         // Without cooldown, the compact turn's own result could re-trigger compact.
         let cooldown_key = format!("auto_compact_cooldown:{}", channel_id.get());
         let cooldown_value =
-            match crate::services::discord::internal_api::get_kv_value(&cooldown_key) {
+            match crate::services::discord::internal_api::get_kv_value_async(None, &cooldown_key)
+                .await
+            {
                 Ok(value) => value,
                 Err(_) => {
                     if let Some(pg_pool) = shared.pg_pool.as_ref() {
@@ -132,6 +134,7 @@ pub(super) async fn run_watcher_terminal_token_update(ctx: WatcherTerminalTokenU
                 .as_secs();
             let now_text = now.to_string();
             if crate::services::discord::internal_api::set_kv_value(&cooldown_key, &now_text)
+                .await
                 .is_err()
             {
                 if let Some(pg_pool) = shared.pg_pool.as_ref() {

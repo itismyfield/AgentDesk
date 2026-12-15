@@ -70,3 +70,32 @@ The retired-native launch refinement carries the existing verified native bindin
 `Reject -> FirstNoticeFails -> RestRecovers -> OutboxPost` separates input settlement from notification custody. `NoticeOnce` permits an outstanding durable obligation while `ReasonDelivered` and `InputResolves` require eventual visible delivery. Event retries retain the same identity. Database handoff availability and eventual REST recovery are assumptions; settlement/handoff crash atomicity is outside this model.
 
 The official runner checked 27 configs: the old 19 and eight new controls/counterexamples. BeforeEffectIdle breaks InputResolves and WatchResolves; BeforeNoticeRetry breaks InputResolves, NoticeOnce and ReasonDelivered. The five new fixed configs and BeforeEffectActive preserve all selected rules. Production-path tests are a separate requirement.
+
+## #8280 exact live reattach after gateway restart
+
+`BootIncarnationSpec` is opt-in. It freezes the historical model variables and uses the existing restore-event rule: loading a selector or attaching a live execution does not publish a restore event. Confirming a successor's actual resume is a separate action after exact end proof and successor creation.
+
+| Model boundary | Runtime boundary |
+|---|---|
+| `BootObserve`, `BootMutation` | `src/services/discord/recovery_engine/herdr_reader.rs` and `src/services/session_host/herdr_gate.rs`: one exact row/pane observation; an unreadable endpoint is not end proof. |
+| `BootPublish` | `src/services/discord/tui_prompt_relay/herdr_source.rs`, `src/services/tui_prompt_dedupe/runtime_binding/adopt_skip.rs` and `src/services/session_host/thread_host.rs`: current source, admission and reconstructed thread judgment. |
+| `BootOpen`, `BootQueueReady`, `BootOriginal` | `src/services/discord/runtime_bootstrap/recovery_flush.rs`, `src/services/discord/runtime_bootstrap/queued_recovery.rs` and `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`: intake and the channel front can be ready in either order relative to attachment or retirement. |
+| `BootEndProof`, `BootCreateSuccessor`, `BootConfirmResume` | `src/services/discord/recovery_engine/herdr_reader.rs` wakes a retired channel. `src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs` and `src/services/discord/router/message_handler/intake_turn/owned_busy.rs` reach their existing dead-bound proof before normal successor launch. Restart refusal alone is not that proof. |
+| `BootClaim`, `BootSubmit`, `BootReceipt` | Existing queue and owner admission in `src/services/discord/queue_dispatch.rs` and `src/services/discord/queue_io/input_owner/closed.rs`; the current producer still owns the actual write and receipt. |
+
+The identity tuple includes daemon generation, peer, pane number, execution nonce and source revision. The boot incarnation can be invalidated once per trace, including a clear that leaves the nonce unchanged. The replacement in the ended case is stable. The retained, reserved and submitted input IDs are checked independently against the original front. Publication and claim safety are checked at the transition, not against arbitrarily later versions of the same row. An eligible independent channel B is not held behind A. An unsteerable Busy turn keeps A's original queued; no fairness forces that turn to finish. Speculative or unconfirmed submission cannot be retried by reconnect.
+
+`EligibleFrontSettles` now also requires an ended execution with an available receipt to settle the original once. Exact retirement wakes an already queued front; if intake, the queue or the front arrives later, its own transition sees retirement. Creation consumes that wake, advances the execution and source revision, and requires a confirmed resume before the successor follows observation, publication, claim, submit and receipt. See entrypoints 74–80.
+
+Weak fairness covers enabled proof, successor creation, resume confirmation and the existing intake, observation, publication, claim and effect steps. Progress assumes an obtainable end proof, a successful stable successor and an available receipt. An unreadable endpoint, a permanently held lease, failed launch and missing receipt have no such guarantee. No gateway restart, PG operation, Herdr RPC or Rust test was performed.
+
+TLC 1.7.4 and the repository fairness precheck matched all 74 HerdrMissingBound configurations, including all 11 boot configurations. The corrected boot model generated 80,648 states (23,608 distinct). Adding just the ended obligation to the previous model gave a temporal counterexample (23,496 distinct); omitting the retirement wake in the corrected model also violated liveness (23,832 distinct).
+
+| New negative control | Violation |
+|---|---|
+| Open intake treated as a current binding | `NoInputBeforeExactReady` |
+| Logical/pane-only admission | `NeverAttachStaleIncarnation` |
+| Missing the wake after queue-first attachment | `EligibleFrontSettles` |
+| Reusing evidence after daemon, peer, nonce, source or clear change | `NeverAttachStaleIncarnation` in each of five separate configs |
+| Treating unsteerable Busy as ready | `NoUnsteerableBusyInput` |
+| Redriving an unconfirmed original | `OwnerExactlyOnce` |

@@ -262,6 +262,18 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertEqual(len(runners), 1)
                 self.assertEqual(runners[0][1]["env"]["SCRIPT_CHECK_SELF_TESTS_ONLY"], "1")
 
+    def test_nightly_runs_source_only_shell_and_path_checks_through_the_registry(self) -> None:
+        nightly = yaml.safe_load((ROOT / ".github/workflows/ci-nightly.yml").read_text())
+        job = nightly["jobs"]["scripts"]
+        for title, prerequisite in (("shellcheck scripts", "command -v shellcheck >/dev/null && "),
+                                    ("Path integrity check", "")):
+            steps = [step for step in job["steps"] if step.get("name") == title]
+            self.assertEqual(steps, [{
+                "name": title, "shell": "bash", "env": {"BASH_ENV": "/dev/null", "PYTHON": "python3"},
+                "run": f'{prerequisite}./scripts/ci-script-checks.sh --check "{title}"',
+            }])
+            self.assertNotIn(title, selector.SELF_TEST_INPUTS)
+
     def test_nightly_credential_bundle_has_the_pr_cargo_shards_rust_setup(self) -> None:
         pr = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())
         nightly = yaml.safe_load((ROOT / ".github/workflows/ci-nightly.yml").read_text())

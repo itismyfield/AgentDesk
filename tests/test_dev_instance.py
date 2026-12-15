@@ -196,6 +196,8 @@ class InstanceDeclarationTests(unittest.TestCase):
             self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"], [900042] if enabled else [])
             self.assertEqual(config["discord"].get("owner_id"), 900042 if enabled else None)
             self.assertEqual(config.get("agy_acp", {}).get("enabled", False), enabled)
+            expected_host = {declared: manifest["hosts"]["herdr"]["endpoint_key"]} if enabled else {}
+            self.assertEqual(config["session_hosts"]["herdr"]["channels"], expected_host)
             self.assertEqual(config["tui_o"]["writer"]["channels"], [int(declared)] if enabled else [])
             self.assertFalse(config["tui_o"]["writer"]["all_tui"])
             self.assertEqual((config["server"]["host"], config["server"]["port"]),
@@ -219,6 +221,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         declared = read_json(path)
         legacy = copy.deepcopy(declared)
         del legacy["discord"]["owner_id"]
+        legacy["session_hosts"]["herdr"]["channels"] = {}
         tampered = copy.deepcopy(legacy)
         tampered["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"] = [900042, 900099]
         path.write_text(json.dumps(tampered))

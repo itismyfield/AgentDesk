@@ -7,9 +7,10 @@ use crate::services::claude_tui::busy_inject::{
 };
 use crate::services::claude_tui::{guarded_outcome, owner_input};
 use crate::services::provider::CancelToken;
+use crate::services::session_host::TmuxHost;
 
 pub(super) struct Adapter {
-    pub(super) pane: busy_inject::Pane,
+    pub(super) pane: busy_inject::BusyTarget,
     pub(super) timing: &'static busy_inject::Timing,
     pub(super) declared: bool,
     pub(super) cancel: Arc<CancelToken>,
@@ -66,30 +67,21 @@ impl Adapter {
 }
 
 pub fn cause(
-    pane: busy_inject::Pane,
+    pane: busy_inject::BusyTarget,
     mut clear: impl FnMut() -> bool + Send + 'static,
 ) -> BusyProbe {
     Box::new(move || match clear() {
         true => Screen::Ready,
-        false => pane.lost(),
+        false => busy_inject::lost(&pane),
     })
 }
 
-pub fn loads(pane: busy_inject::Pane) -> impl FnMut() -> bool + Send + 'static {
+pub fn loads(pane: busy_inject::BusyTarget) -> impl FnMut() -> bool + Send + 'static {
     move || {
-        let Ok(file) = tempfile::NamedTempFile::new() else {
-            return false;
-        };
-        let (path, buffer) = (file.path().to_string_lossy(), "agentdesk-owner-load-probe");
-        let loaded = std::fs::write(file.path(), "probe").is_ok()
-            && pane
-                .input_ok(crate::services::session_host::SubmitPayload::LoadFile {
-                    buffer,
-                    path: &path,
-                })
-                .is_some();
+        let buffer = "agentdesk-owner-load-probe";
+        let loaded = TmuxHost.load_busy_text(&pane, buffer, "probe");
         if loaded {
-            let _ = pane.ok(&["delete-buffer", "-b", buffer]);
+            TmuxHost.discard_busy_buffer(&pane, buffer);
         }
         loaded
     }
