@@ -37,7 +37,10 @@ fn fixture_with_debt(
     let at = Utc::now();
     for index in 0..=settled + usize::from(open.is_some()) {
         let is_open = open.is_some() && index == settled;
-        let text = if index < settled {
+        let partial = early_debt && index == 0;
+        let text = if partial {
+            "a".repeat(2500)
+        } else if index < settled {
             format!("settled body {index}")
         } else if is_open {
             "open already posted".to_owned()
@@ -53,11 +56,13 @@ fn fixture_with_debt(
             line: line[..line.len() - 1].to_vec(),
         };
         let derived = deriver.derive(&record);
-        let [Derived::Piece(piece)] = derived.as_slice() else {
-            panic!("fixture must derive one body piece: {derived:?}");
+        let piece = match derived.as_slice() {
+            [Derived::Piece(first), Derived::Piece(_)] if partial => first,
+            [Derived::Piece(piece)] if !partial => piece,
+            _ => panic!("unexpected fixture pieces: {derived:?}"),
         };
-        if index < settled && !(early_debt && index == 0) {
-            let serial = index as u64 - u64::from(early_debt);
+        if index < settled {
+            let serial = index as u64;
             entries.push(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
                 reply_to: None,
@@ -77,7 +82,7 @@ fn fixture_with_debt(
                 confirmation: None,
                 settled_coord: None,
             });
-            harness.port.say(BOT, &text);
+            harness.port.say(BOT, &piece.payload);
         } else if is_open {
             entries.push(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
@@ -155,7 +160,7 @@ fn fixture_with_debt(
     let channel = harness.channel();
     assert_eq!(
         channel.ledger().next_serial(),
-        settled as u64 + u64::from(open.is_some()) - u64::from(early_debt)
+        settled as u64 + u64::from(open.is_some())
     );
     assert_eq!(channel.ledger().violation(), None);
     drop(channel);
@@ -392,8 +397,9 @@ fn retired_legacy_backfill_replays_only_debt_without_reading_more_history() {
         harness.channel().set_retired(&source, true).unwrap();
         let (cold, _, cold_event) = replay_linked(&harness);
         assert_eq!(cold_event.details.records, history as u64 + 1);
-        assert!(cold.iter().any(|work| matches!(work,
-            Derived::Piece(piece) if piece.unit_key == item.unit_key)));
+        assert_eq!(cold.len(), 2);
+        assert!(matches!(&cold[0], Derived::Piece(piece) if piece.index == 1));
+        assert!(matches!(&cold[1], Derived::Piece(piece) if piece.unit_key == item.unit_key));
         let (warm, _, warm_event) = replay_linked(&harness);
         assert_eq!(warm, cold);
         let costs = warm_event.details.resume_replay.unwrap();
