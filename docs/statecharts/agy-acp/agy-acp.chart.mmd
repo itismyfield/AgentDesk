@@ -70,3 +70,10 @@ stateDiagram-v2
   class s9 blue
   class s8 mayBreak
   class s8 bugPath
+  state "Recorded relay launch" as RecordedLaunch {
+    [*] --> Pending
+    Pending --> Bound: evidence verified
+    Pending --> Pending: setup failed and Same or Unknown
+    Pending --> Retired: setup failed and absence proven
+    Retired --> Successor: unsent delivery staged
+  }
