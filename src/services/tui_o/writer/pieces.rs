@@ -13,7 +13,7 @@ use super::tool_images::{self, ImageBody};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
 use crate::services::tui_o::shadow::identity::{
-    RecordFact, UnitContent, classify_with_version, codex_announced_body,
+    RecordFact, UnitContent, classify_with_version, claude_turn_end, codex_announced_body,
 };
 use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
@@ -544,9 +544,6 @@ impl UnitDeriver {
     }
 
     fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
-        use crate::services::provider::ProviderKind;
-        use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
-
         if self.provider != ShadowProvider::Claude {
             return Vec::new();
         }
@@ -559,7 +556,7 @@ impl UnitDeriver {
         {
             return Vec::new();
         }
-        if envelope_is_turn_end_terminator(&ProviderKind::Claude, row) {
+        if claude_turn_end(row) {
             self.classifier_prompts.remove(source);
         } else if let Some(prompt) = TuiTurnState::claude_prompt_id(row) {
             self.classifier_prompts

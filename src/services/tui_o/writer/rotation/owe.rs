@@ -77,13 +77,8 @@ impl<B: BindingEvents> Sources<B> {
             native.append(source, record);
         }
         let key = self.owe_key(source);
-        self.owe_frame(
-            deriver,
-            owed,
-            (source, &key),
-            record,
-            (identity_version, None),
-        );
+        let context = (identity_version, None);
+        self.owe_frame(deriver, owed, (source, &key), record, context);
     }
 
     pub(super) fn owe_tail(
@@ -94,15 +89,10 @@ impl<B: BindingEvents> Sources<B> {
         tail: &CapturedRecord,
         (context, origin): ((u32, Option<&[BindingEvent]>), Option<NoticeOrigin>),
     ) {
-        let projection = deriver.restart_projection();
-        if projection.consumed(source.1, tail.end) {
-            return;
-        }
-        if serde_json::from_slice::<serde_json::Value>(&tail.line)
-            .is_err_and(|error| error.is_eof())
+        if deriver
+            .restart_projection()
+            .should_derive_tail(source.1, tail)
         {
-            projection.advance_bytes(source.1, tail);
-        } else {
             self.owe_with_binding_log(deriver, owed, source, tail, context, origin);
         }
     }

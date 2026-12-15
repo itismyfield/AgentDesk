@@ -544,19 +544,26 @@ impl Projection {
         Some((end.tail.clone()?, origin))
     }
 
-    pub(super) fn advance_bytes(&mut self, key: &str, tail: &CapturedRecord) {
-        if let Some(window) = self.windows.get_mut(key)
+    pub(super) fn should_derive_tail(&mut self, key: &str, tail: &CapturedRecord) -> bool {
+        let window = self.windows.get_mut(key);
+        if window
+            .as_ref()
+            .is_some_and(|window| window.through >= tail.end)
+        {
+            return false;
+        }
+        if !serde_json::from_slice::<serde_json::Value>(&tail.line)
+            .is_err_and(|error| error.is_eof())
+        {
+            return true;
+        }
+        if let Some(window) = window
             && window.through == tail.start
         {
             tail.hash_into(&mut window.prefix, &mut window.through);
             window.last = Some(tail.clone());
         }
-    }
-
-    pub(super) fn consumed(&self, key: &str, end: u64) -> bool {
-        self.windows
-            .get(key)
-            .is_some_and(|window| window.through >= end)
+        false
     }
 
     fn current(&self, version: (u64, u64)) -> bool {

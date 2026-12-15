@@ -1,4 +1,4 @@
-use super::super::o_delivery_progress::{self, Body, Proof};
+use super::super::o_delivery_progress::{Body, Proof};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::http_force::disconnect_retired_pg;
 use crate::services::discord::herdr_terminate::{TerminationResult, capture_turn, settle_captured};
@@ -72,7 +72,7 @@ pub(super) async fn end_live(
         .execution
         .clone()?;
     let pool = shared.pg_pool.as_ref()?;
-    let root = crate::config::runtime_root()?;
+    let root = runtime_root().ok()?;
     let (observation, record, fresh_end, event) =
         execution_gone(pool, &shared.token_hash, provider, &row, &nonce).await?;
     if record.owner != state.owner {
@@ -92,7 +92,7 @@ pub(super) async fn end_live(
     let writer = o_owns_output(&row)?;
     let end_id = format!("live-{nonce}-{}", row.turn_nonce.as_deref()?);
     let read = tokio::task::spawn_blocking(move || {
-        o_delivery_progress::read(
+        super::super::herdr_stale_turn::read_ended_turn(
             &reader_root,
             &kind,
             channel.get(),

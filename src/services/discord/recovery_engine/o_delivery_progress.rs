@@ -73,9 +73,6 @@ fn same_source(left: &Path, right: &Path) -> bool {
 
 #[cfg(unix)]
 use crate::services::{
-    claude::herdr_turn::{EndedTurn, TurnRead, ended_turn_read},
-    codex_tui::rollout_tail::RolloutRecordDecoder,
-    provider::{CancelToken, ProviderKind, cancel_token_claude_interrupt::HerdrTurnStart},
     tui_o::shadow::{
         ShadowProvider, SourceBinding,
         capture::{Fingerprint, same_file},
@@ -90,8 +87,6 @@ use crate::services::{
         rotation::retained_capture::replay_ended_body,
     },
 };
-#[cfg(unix)]
-use std::{fs::File, sync::Arc};
 #[cfg(unix)]
 use tokio::time::Instant;
 
@@ -151,12 +146,13 @@ fn delivery_status(
     if pieces.is_empty() {
         return Body::Notice;
     }
-    let requested: Vec<_> = pieces
-        .iter()
-        .map(|p| (p.unit_key.clone(), p.index))
-        .collect();
-    let posted =
-        delivery_evidence::local_batches(root, channel, &requested, deadline, |range, ledger| {
+    let keys = pieces.iter().map(|p| (p.unit_key.clone(), p.index));
+    let posted = delivery_evidence::local_batches(
+        root,
+        channel,
+        &keys.collect::<Vec<_>>(),
+        deadline,
+        |range, ledger| {
             pieces[range].iter().all(|piece| {
                 ledger
                     .latest_piece(&piece.unit_key, piece.index)
@@ -167,63 +163,25 @@ fn delivery_status(
                         )
                     })
             })
-        });
-    match (posted.is_some(), draining) {
-        (false, _) => Body::Pending,
-        (true, true) => Body::Drained,
-        (true, false) => Body::Notice,
+        },
+    );
+    match posted {
+        None => Body::Pending,
+        Some(_) if draining => Body::Drained,
+        Some(_) => Body::Notice,
     }
 }
 
 #[cfg(unix)]
 pub(super) fn read(
     root: &Path,
-    provider: &ProviderKind,
     channel: u64,
     logical: Option<&str>,
-    start: &HerdrTurnStart,
-    actor: &Arc<CancelToken>,
-    end_id: String,
+    (shadow, nonce): (ShadowProvider, &str),
+    (path, offset): (&Path, u64),
+    stamp: Fingerprint,
+    (end_id, assistant_only_from): (String, Option<u64>),
 ) -> Option<Proof> {
-    let mut file = File::open(&start.source).ok()?;
-    let stamp = Fingerprint::of(&file.metadata().ok()?).ok()?;
-    if start.file != Some((stamp.dev, stamp.ino)) || stamp.len < start.offset {
-        return None;
-    }
-    let (shadow, native) = match provider {
-        ProviderKind::Claude => (
-            ShadowProvider::Claude,
-            match ended_turn_read(&mut file, start.submitted_at?, stamp.len).ok()? {
-                TurnRead::Terminal(_) => Err(Proof::Terminal),
-                TurnRead::Mixed { after_prompt } if after_prompt || logical.is_none() => {
-                    Err(Proof::Mixed)
-                }
-                TurnRead::Mixed { .. } => Ok(Some(start.offset)),
-                TurnRead::NoTerminal => Ok(None),
-            },
-        ),
-        ProviderKind::Codex => (
-            ShadowProvider::Codex,
-            match RolloutRecordDecoder::replay_ended_herdr_turn(
-                &mut file,
-                start.offset,
-                stamp.len,
-                actor,
-            )? {
-                EndedTurn::Terminal => Err(Proof::Terminal),
-                EndedTurn::Mixed => Err(Proof::Mixed),
-                EndedTurn::NoTerminal => Ok(None),
-            },
-        ),
-        _ => return None,
-    };
-    if Fingerprint::of(&file.metadata().ok()?).ok()? != stamp {
-        return None;
-    }
-    let assistant_only_from = match native {
-        Ok(offset) => offset,
-        Err(proof) => return Some(proof),
-    };
     let mut delivery = Box::new(Delivery {
         stamp,
         binding: None,
@@ -236,12 +194,12 @@ pub(super) fn read(
         if event.channel_id != channel
             || event.provider != shadow
             || event.tmux_session != logical
-            || event.execution_nonce != start.execution_nonce
+            || event.execution_nonce != nonce
         {
             return None;
         }
         let source = bound_source(event)?;
-        if source.path != start.source || source.ino != delivery.stamp.ino {
+        if source.path != path || source.ino != delivery.stamp.ino {
             return None;
         }
         let binding = SourceBinding {
@@ -250,10 +208,10 @@ pub(super) fn read(
             source: source.clone(),
         };
         let mut ends = durable_for_binding(root, &history, &binding, event.seq).ok()?;
-        let draining = if let Some(end) = ends.iter().find(|end| end.cutoff > start.offset) {
+        let draining = if let Some(end) = ends.iter().find(|end| end.cutoff > offset) {
             if end.cutoff != delivery.stamp.len
                 || end.binding_seq != event.seq
-                || end.open_after <= start.offset
+                || end.open_after <= offset
             {
                 return None;
             }
@@ -271,7 +229,7 @@ pub(super) fn read(
                 return Some(Proof::Mixed);
             }
             if let Some(candidate) = &delivery.candidate {
-                if candidate.end().open_after <= start.offset {
+                if candidate.end().open_after <= offset {
                     return None;
                 }
                 ends.push(
@@ -286,9 +244,9 @@ pub(super) fn read(
         let (cursor, version) = delivery_evidence::source_for_live_end(
             root,
             channel,
-            &start.source,
-            start.file?,
-            (start.offset, delivery.stamp.len),
+            path,
+            (delivery.stamp.dev, delivery.stamp.ino),
+            (offset, delivery.stamp.len),
             deadline,
         )?;
         if !same_file(&cursor.source, source) {
@@ -298,7 +256,7 @@ pub(super) fn read(
             event,
             &history,
             &cursor,
-            (start.offset, &delivery.stamp),
+            (offset, &delivery.stamp),
             version,
             ends,
             deadline,
@@ -307,6 +265,6 @@ pub(super) fn read(
         delivery.binding = Some(event.clone());
     }
     delivery
-        .is_current(&start.source)
+        .is_current(path)
         .then_some(Proof::Delivery(delivery))
 }

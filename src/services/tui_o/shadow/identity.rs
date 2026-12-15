@@ -72,9 +72,13 @@ pub fn row_key(record: &Value) -> Option<String> {
     str_at(record, "uuid").map(str::to_owned)
 }
 
+pub(in crate::services::tui_o) fn claude_turn_end(record: &Value) -> bool {
+    envelope_is_turn_end_terminator(&ClaudeKind, record)
+}
+
 fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     // Strict E wins over any other reading of the row, e.g. an interrupt marker user row.
-    if envelope_is_turn_end_terminator(&ClaudeKind, record) {
+    if claude_turn_end(record) {
         return vec![RecordFact::Idle(None)];
     }
     match str_at(record, "type") {
