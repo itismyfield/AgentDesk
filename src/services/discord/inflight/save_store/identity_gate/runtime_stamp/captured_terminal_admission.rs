@@ -8,23 +8,18 @@ pub(super) async fn admit_uncaptured_terminal(
     can_deliver_directly: bool,
     message: StreamMessage,
 ) -> Result<(StreamMessage, Option<TuiTerminalRange>, bool), GuardedSaveOutcome> {
-    if !matches!(
-        &message,
-        StreamMessage::CodexTuiTerminalDone {
-            captured_source: None,
-            ..
-        }
-    ) {
+    let StreamMessage::CodexTuiTerminalDone {
+        captured_source: None,
+        kind,
+        result,
+        error,
+        ..
+    } = &message
+    else {
         return Ok((message, None, false));
-    }
-    let requires_admission = matches!(
-        &message,
-        StreamMessage::CodexTuiTerminalDone {
-            kind: crate::services::agent_protocol::NativeTerminalKind::Aborted,
-            ..
-        }
-    ) || (can_deliver_directly
-        && matches!(&message, StreamMessage::CodexTuiTerminalDone { result, .. } if result.is_empty()));
+    };
+    let requires_admission = *kind == NativeTerminalKind::Aborted
+        || (can_deliver_directly && (result.is_empty() || error.is_some()));
     let mut owned_local = local.clone();
     let mut owned_baseline = baseline.clone();
     let expected = expected.clone();

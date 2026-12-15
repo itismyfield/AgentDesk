@@ -12,9 +12,11 @@ use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_prompt_dedupe::{
-    binding_context::execution_context, binding_events as p5,
+    binding_context::verified_codex_execution_root, binding_events as p5,
 };
-use crate::services::turn_summary_line::{Footer, Model, Outcome, quota, render};
+use crate::services::turn_summary_line::{
+    Footer, Model, Outcome, codex_terminal_notice, quota, render,
+};
 
 pub const TURN_SUMMARY_OPEN: &str = "turn_summary_open";
 pub(super) const TURN_SUMMARY_SUFFIX: &str = "#turn_end";
@@ -27,6 +29,9 @@ pub struct SummaryInputs {
 
 pub(super) struct TurnSummaryRun {
     inputs: SummaryInputs,
+    pub(super) codex_profile_for_sessions: fn(&Path) -> Option<String>,
+    pub(super) codex_subscription_check: fn(&str) -> bool,
+    channel: u64,
     provider: ShadowProvider,
     open: Option<Turn>,
     /// Claude turns are per transcript, so another transcript's unclosed turn cannot absorb this one.
@@ -50,12 +55,12 @@ struct Turn {
     failed: bool,
 }
 
-fn codex_footer_profile(
+fn codex_footer_root(
     channel: u64,
     source: &SourceId,
     started: DateTime<Utc>,
     origin: &NoticeOrigin,
-) -> Option<String> {
+) -> Option<PathBuf> {
     if &origin.record.source != source || origin.binding_seq == 0 {
         return None;
     }
@@ -84,24 +89,24 @@ fn codex_footer_profile(
         exact |=
             bound == Some(source) && (event.seq == origin.binding_seq || seq == origin.binding_seq);
     }
-    let context = execution_context("codex", &origin.execution_nonce).ok()?;
-    let root = context.provider_root.as_deref()?;
-    if !exact
-        || context.channel_id != Some(channel)
-        || context.tmux_session != origin.logical_session
-        || context.owner_runtime_root != crate::services::session_host::current_tmux_owner_marker()
-        || context.created_at > started
-        || !source.path.starts_with(root)
-    {
+    if !exact {
         return None;
     }
-    crate::services::provider_auth_profile::codex_profile_for_sessions(root)
+    verified_codex_execution_root(
+        channel,
+        &source.path,
+        (&origin.logical_session, &origin.execution_nonce),
+        started,
+    )
 }
 
 impl TurnSummaryRun {
-    pub(super) fn new(provider: ShadowProvider, inputs: SummaryInputs) -> Self {
+    pub(super) fn new(channel: u64, provider: ShadowProvider, inputs: SummaryInputs) -> Self {
         Self {
             inputs,
+            codex_profile_for_sessions: |_| None,
+            codex_subscription_check: |_| false,
+            channel,
             provider,
             open: None,
             source: None,
@@ -321,18 +326,27 @@ impl TurnSummaryRun {
         &mut self,
         value: &Value,
         id: Option<&str>,
-        source: Option<&SourceId>,
+        (source, version): (Option<&SourceId>, u32),
         (logical_session, binding_origin): (
             impl Fn() -> Option<String>,
             impl Fn() -> Option<NoticeOrigin>,
         ),
     ) -> Vec<Derived> {
+        let error = (self.provider == ShadowProvider::Codex)
+            .then(|| {
+                let started = self.open.as_ref().and_then(|turn| turn.id.as_deref());
+                summary_context::terminal_error(value, started, id)
+            })
+            .flatten();
         if self.provider == ShadowProvider::Codex
             && self.open.as_ref().is_some_and(|turn| {
                 turn.id
                     .as_deref()
                     .zip(id)
                     .is_some_and(|(ours, closing)| ours != closing)
+                    || error.as_ref().is_some_and(|(_, own)| {
+                        !own || source.is_none() || turn.codex_source.as_ref() != source
+                    })
             })
         {
             return Vec::new();
@@ -340,6 +354,31 @@ impl TurnSummaryRun {
         let Some(turn) = self.open.take() else {
             return Vec::new();
         };
+        if version >= crate::services::tui_o::shadow::CODEX_TERMINAL_ERROR_VERSION
+            && let Some(((error, _), id)) = error.as_ref().zip(id)
+        {
+            let observed = timestamp(value);
+            let payload = codex_terminal_notice(&error.message, &error.code, observed, || {
+                let (source, started) = source.zip(turn.started)?;
+                let root = codex_footer_root(self.channel, source, started, &binding_origin()?)?;
+                let profile = (self.codex_profile_for_sessions)(&root)?;
+                quota::codex_exhausted_reset(&profile, observed?, self.codex_subscription_check)
+            });
+            return vec![Derived::Piece(PieceWork {
+                tool_card_members: Vec::new(),
+                unit_key: UnitKey {
+                    channel_id: self.channel,
+                    provider: self.provider,
+                    native_key: format!("{id}#terminal_error"),
+                    kind: UnitKind::Body,
+                },
+                index: 0,
+                payload,
+                output_origin: None,
+                notice_origin: None,
+                reply: None,
+            })];
+        }
         let Some(mut key) = turn.first.filter(|_| turn.eligible) else {
             return Vec::new();
         };
@@ -351,6 +390,7 @@ impl TurnSummaryRun {
             ShadowProvider::Antigravity => return Vec::new(),
         };
         let failed = turn.failed
+            || error.is_some()
             || value.get("is_error") == Some(&Value::Bool(true))
             || value
                 .pointer("/payload/error")
@@ -402,7 +442,8 @@ impl TurnSummaryRun {
             && let Some((source, started)) = source.zip(turn.started)
         {
             binding_origin()
-                .and_then(|origin| codex_footer_profile(key.channel_id, source, started, &origin))
+                .and_then(|origin| codex_footer_root(key.channel_id, source, started, &origin))
+                .and_then(|root| (self.codex_profile_for_sessions)(&root))
                 .as_deref()
                 .and_then(quota::verified_codex_quota)
         } else {

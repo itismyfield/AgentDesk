@@ -56,35 +56,24 @@ fn wait(owner: &Owner) -> RetryWait {
 }
 
 #[test]
-fn stale_callback_double_fire_does_not_bump_attempts() {
+fn restored_wait_keeps_attempts_and_consumes_overdue_once() {
     let _root = TestRuntimeRootGuard::new();
     let dir = queue_dir();
     let mut owner = adopt(&dir);
-    admit(&mut owner, 4);
+    admit(&mut owner, 10);
     let first = refuse(&mut owner, unstarted("n"), 0);
     for at in [30_000, 30_000, 900_000] {
         owner.tick(at).unwrap();
     }
     assert_eq!(wait(&owner).attempts, 1, "one due, consumed once");
     assert!(
-        !owner.release_retry_wait(4, first).unwrap(),
+        !owner.release_retry_wait(10, first).unwrap(),
         "already disarmed"
     );
     let second = refuse(&mut owner, unstarted("n"), 1_000_000);
     assert!(second > first);
-    assert!(!owner.release_retry_wait(4, first).unwrap());
+    assert!(!owner.release_retry_wait(10, first).unwrap());
     assert_eq!((wait(&owner).attempts, wait(&owner).armed), (1, true));
-}
-
-#[test]
-fn restored_wait_keeps_attempts_and_consumes_overdue_once() {
-    let _root = TestRuntimeRootGuard::new();
-    let dir = queue_dir();
-    let mut owner = adopt(&dir);
-    admit(&mut owner, 10);
-    refuse(&mut owner, unstarted("n"), 0);
-    owner.tick(30_000).unwrap();
-    refuse(&mut owner, unstarted("n"), 40_000);
     drop(owner);
     let mut owner = adopt(&dir);
     assert_eq!(wait(&owner).attempts, 1);

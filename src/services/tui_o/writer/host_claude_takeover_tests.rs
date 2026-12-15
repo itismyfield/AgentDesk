@@ -384,7 +384,7 @@ async fn exercise_protected_thread_restart(
 ) {
     use crate::services::tui_o::cutover::{
         BodyClaim,
-        intake_route::{IntakeRoute, route_for_placement},
+        intake_route::{IntakeRoute, test_probe::route_for_placement},
     };
 
     const NEXT_SESSION: &str = "c1a0de00-0000-4000-8000-000000007620";
@@ -564,7 +564,7 @@ async fn protected_pending_replaced_by_a_verified_launch_releases_only_an_absent
 async fn exercise_replaced_pending(pool: &sqlx::PgPool, channel: u64, parent: u64, old_body: bool) {
     use crate::services::tui_o::cutover::{
         BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
-        intake_route::{IntakeRoute, route_for_placement},
+        intake_route::{IntakeRoute, test_probe::route_for_placement},
     };
     use crate::services::tui_o::writer::{
         binding::BindingEvents, late_adopt::thread_plan_for_test,

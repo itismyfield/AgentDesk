@@ -1,11 +1,13 @@
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, time::Duration};
+
+use tokio::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Action, Direction, Header, Progress, Record, State};
-use crate::services::agy_acp::wire;
+use crate::services::agy_acp::{rpc, wire};
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct CancelExecution {
@@ -30,9 +32,9 @@ struct Prompt {
     session: String,
 }
 
-struct CancelWrite {
-    start: u64,
-    finished: bool,
+enum CancelWrite {
+    Pending(u64),
+    Finished,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -55,12 +57,10 @@ pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
         Record::Accepted { action, .. } => (true, &action.raw),
         Record::Inbound { raw } => (false, raw),
         Record::WriteResult { accepted_start, .. } => {
-            if let Some(write) = prompts
-                .stopping
-                .as_mut()
-                .filter(|write| write.start == *accepted_start)
+            if let Some(CancelWrite::Pending(start)) = &prompts.stopping
+                && start == accepted_start
             {
-                write.finished = true;
+                prompts.stopping = Some(CancelWrite::Finished);
             }
             return;
         }
@@ -93,13 +93,22 @@ pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
                     });
                 }
             }
-        } else if !sent && message.get("method").is_none() {
+        } else if rpc::exact_prompt_terminal(&message) {
             prompts.active.remove(&id);
         }
     }
 }
 
 impl Prompts {
+    pub(super) fn owns_cancel(&self, id: u64) -> bool {
+        self.stopping.is_some()
+            && !self.active.is_empty()
+            && self
+                .foreground
+                .as_ref()
+                .is_some_and(|prompt| prompt.id == id)
+    }
+
     pub(super) fn steering(&self, key: &str) -> Option<(u64, String)> {
         let front = self
             .foreground
@@ -176,7 +185,7 @@ impl State {
             return Ok(Rejected);
         }
         let session = self.prompts.active.values().next().cloned();
-        if session.is_none() || self.input_failed {
+        if session.is_none() || (self.input_failed && stop.force) {
             return Ok(if stop.force {
                 self.progress
                     .send_modify(|progress| progress.retiring = true);
@@ -184,6 +193,13 @@ impl State {
             } else {
                 Rejected
             });
+        }
+        if self.input_failed {
+            self.prompts.stopping.get_or_insert(CancelWrite::Finished);
+            if self.progress.borrow().cancel_at.is_none() {
+                self.arm_soft_cancel(stop.id);
+            }
+            return Ok(Accepted);
         }
         if let Some(session) = session
             && self.prompts.stopping.is_none()
@@ -207,10 +223,10 @@ impl State {
                     raw,
                 },
             )?;
-            self.prompts.stopping = Some(CancelWrite {
-                start: span.start,
-                finished: false,
-            });
+            self.prompts.stopping = Some(CancelWrite::Pending(span.start));
+            if !stop.force {
+                self.arm_soft_cancel(stop.id);
+            }
         }
         Ok(if !stop.force {
             Accepted
@@ -221,15 +237,17 @@ impl State {
         })
     }
 
+    fn arm_soft_cancel(&self, id: u64) {
+        self.progress.send_modify(|progress| {
+            progress.cancel_at = Some((id, Instant::now() + Duration::from_secs(15)));
+        });
+    }
+
     pub(super) fn finish_prompt_stop(&mut self, stop: &PromptStop, expired: bool) -> Option<bool> {
         if !stop.force || !self.matches_stop(stop) {
             return Some(false);
         }
-        let complete = self
-            .prompts
-            .stopping
-            .as_ref()
-            .is_some_and(|write| write.finished);
+        let complete = matches!(self.prompts.stopping, Some(CancelWrite::Finished));
         if expired || complete || self.prompts.active.is_empty() {
             self.progress
                 .send_modify(|progress| progress.retiring = true);
