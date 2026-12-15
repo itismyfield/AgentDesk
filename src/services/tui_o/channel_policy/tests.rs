@@ -89,7 +89,7 @@ fn a_deferred_adoption_survives_legacy_bodies_and_placements_until_its_host_rele
         "Legacy sends its body"
     );
     assert_eq!(
-        intake_route::route_for_placement("claude", 41),
+        intake_route::test_probe::route_for_placement("claude", 41),
         IntakeRoute::Unselected
     );
     assert_eq!(candidate.peek(), Adoption::Deferred);
@@ -120,7 +120,7 @@ fn a_placement_ends_or_leaves_an_adoption_without_counting_a_legacy_send() {
     assert!(deferred.defer(42));
     for _ in 0..3 {
         for channel in [41, 42] {
-            let placed = intake_route::route_for_placement("claude", channel);
+            let placed = intake_route::test_probe::route_for_placement("claude", channel);
             assert_eq!(placed, IntakeRoute::Unselected);
         }
     }
@@ -199,7 +199,10 @@ fn an_unbound_member_holds_claimed_placed_and_discovered_intake() {
     for provider in ["claude", "codex", "other"] {
         let expected = IntakeRoute::Hold("O channel 43 has no binding".into());
         assert_eq!(intake_route::route(provider, 43), expected);
-        assert_eq!(intake_route::route_for_placement(provider, 43), expected);
+        assert_eq!(
+            intake_route::test_probe::route_for_placement(provider, 43),
+            expected
+        );
         assert_eq!(intake_route::route_text(provider, "43"), expected);
         assert_eq!(
             intake_route::route_text_for_placement(provider, "43"),
