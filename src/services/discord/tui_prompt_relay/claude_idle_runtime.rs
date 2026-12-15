@@ -419,6 +419,16 @@ mod tests {
     }
 
     #[test]
+    fn plain_tmux_names_cannot_claim_a_rehydrated_claude_channel() {
+        assert_eq!(
+            ["adk-cc", "adk-cc-2"].map(|name| {
+                rehydrated_channel_id_for_segment(&ProviderKind::Claude, name, "adk-cc", 42)
+            }),
+            [None, None]
+        );
+    }
+
+    #[test]
     fn rehydration_compares_the_parent_segment_of_prefixed_sessions() {
         let provider = ProviderKind::Claude;
         let parent = "adk-cc";

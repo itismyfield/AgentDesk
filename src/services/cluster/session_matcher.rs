@@ -457,6 +457,23 @@ mod tests {
     }
 
     #[test]
+    fn plain_tmux_names_require_an_exact_channel_binding() {
+        let mut directory = ChannelDirectory::new();
+        directory
+            .insert_name(
+                "스마트홈-cc".into(),
+                binding("42", "agent", ProviderKind::Claude),
+            )
+            .unwrap();
+        let channel = |name: &str| match_session(name, "claude", &directory).map(|m| m.channel_id);
+        assert_eq!(channel("스마트홈-cc").as_deref(), Some("42"));
+        assert_eq!(
+            ["스마트홈-cc-2", "스마트홈-cc-1504455726595051591"].map(channel),
+            [None, None]
+        );
+    }
+
+    #[test]
     fn match_session_thread_suffix_uses_parent_binding_and_thread_channel() {
         let parent = "adk-cc";
         let parent_id = "100000000000000053";
