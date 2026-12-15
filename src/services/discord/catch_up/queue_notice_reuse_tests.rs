@@ -1,7 +1,7 @@
 //! A recovered message that already has this bot's queue-hold notice reply in the channel, which a
 //! node on the same bot account may have posted, gets no second notice; any other recovery does.
 use super::*;
-use crate::services::discord::queue_io::input_ingress::Hold;
+use crate::services::discord::queue_io::input_owner::ingress::Hold;
 
 fn notice(channel_id: ChannelId, message_id: MessageId, to: MessageId) -> serenity::Message {
     let text = Hold::RestartRecovery.notice();

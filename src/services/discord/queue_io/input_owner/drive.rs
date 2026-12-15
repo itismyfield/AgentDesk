@@ -11,6 +11,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
 use super::hold_once;
+use super::refusal::{Attempt, Cause, Refusal};
 use crate::logging::observation::Change;
 use crate::services::turn_orchestrator::queued_head::v2::DriveBlock;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
@@ -55,7 +56,7 @@ pub async fn claim_turn(
 
 /// Runs one granted front to its local settlement; the AI's completion is not awaited.
 pub type Handoff =
-    Arc<dyn Fn(Front) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
+    Arc<dyn Fn(Front) -> Pin<Box<dyn Future<Output = Attempt> + Send>> + Send + Sync>;
 
 /// Runs once a pass found no front left to hand; the notices the owner owes post here.
 pub type Settled = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
@@ -512,9 +513,9 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
         let mut is_held = result.is_err() && held(&drive, message).await;
         if !is_held
             && let Err(error) = &result
-            && error.starts_with("NotSent(")
+            && let Refusal::BeforeKey(cause) = error.proof()
         {
-            let retry = error == crate::domain::retry_wait::IDLE_UNOBSERVED;
+            let retry = cause == Cause::IdleUnobserved;
             if timed || retry {
                 let now = wall_ms(drive.channel);
                 let front = judged.clone();
@@ -573,7 +574,10 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
                     .await;
             break;
         }
-        crate::logging::intake_timing::finish_message(message, &result);
+        crate::logging::intake_timing::finish_message(
+            message,
+            &result.clone().map_err(String::from),
+        );
         stalled = result.is_err();
     }
     if settle && let Some(settled) = &drive.settled {

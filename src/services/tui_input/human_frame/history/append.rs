@@ -49,7 +49,7 @@ fn incarnation(session: &str, transcript: &Path) -> Incarnation {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Bound {
     row: String,
     start: u64,
@@ -57,7 +57,7 @@ struct Bound {
     turn: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct State {
     frame_bytes: usize,
     separator: bool,
