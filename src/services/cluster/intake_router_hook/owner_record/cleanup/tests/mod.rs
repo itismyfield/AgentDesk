@@ -128,9 +128,11 @@ async fn advance_pending_admits_first_held_after_empty_pass_pg() {
     const PROVIDER: &str = "claude";
     const TARGET: &str = "mac-b";
     let f = snapshot::tests::Fixture::new(CHANNEL).await;
-    let (result, statements) = count_statements(advance_pending(&f.pool, PROVIDER)).await;
-    result.unwrap();
-    assert_eq!(statements, 1, "the empty pass checks for held rows once");
+    for _ in 0..2 {
+        let (result, statements) = count_statements(advance_pending(&f.pool, PROVIDER)).await;
+        assert!(!result.unwrap());
+        assert_eq!(statements, 1, "the empty pass checks for held rows once");
+    }
 
     sqlx::query("UPDATE worker_nodes SET last_heartbeat_at=NOW()-INTERVAL '10 minutes' WHERE instance_id='mac-a'")
         .execute(&f.pool).await.unwrap();
@@ -170,7 +172,7 @@ async fn advance_pending_admits_first_held_after_empty_pass_pg() {
         .execute(&f.pool)
         .await
         .unwrap();
-    advance_pending(&f.pool, PROVIDER).await.unwrap();
+    assert!(advance_pending(&f.pool, PROVIDER).await.unwrap());
 
     let row: (String, String, String) = sqlx::query_as(
         "SELECT routing_state,status,target_instance_id FROM intake_outbox WHERE id=$1",
