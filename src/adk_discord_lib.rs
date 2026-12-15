@@ -131,7 +131,6 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use adk_runtime::services::herdr_admission;
     pub(crate) use adk_runtime::services::herdr_launch;
-    pub(crate) use adk_runtime::services::legacy_body_census;
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
     pub(crate) use adk_runtime::services::monitoring_store;
@@ -139,8 +138,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::pane_readiness;
     pub(crate) use adk_runtime::services::platform;
     pub(crate) use adk_runtime::services::process;
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) use adk_runtime::services::process_boot;
     pub(crate) use adk_runtime::services::provider;
     pub(crate) mod provider_stream;
     #[cfg(any(test, feature = "test-support"))]

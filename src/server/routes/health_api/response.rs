@@ -256,11 +256,6 @@ async fn assemble(
         json["release_source"] = release_source;
         crate::services::running_binary::attach(&mut json, detailed);
         json["boot_incarnation"] = serde_json::json!(boot_incarnation());
-        json["legacy_body_census"] = if detailed {
-            crate::services::legacy_body_census::detail_json()
-        } else {
-            crate::services::legacy_body_census::health_json()
-        };
         attach_runtime_profile(&mut json, &state.config);
         super::writer_readiness::attach(&mut json, detailed);
         json["intake_routing"] =
@@ -324,7 +319,6 @@ async fn assemble(
             "recovery_duration": 0.0,
             "degraded_reasons": serde_json::Value::Array(degraded_reasons),
             "boot_incarnation": boot_incarnation(),
-            "legacy_body_census": if detailed { crate::services::legacy_body_census::detail_json() } else { crate::services::legacy_body_census::health_json() },
         });
         if !worker_restart_flapping.is_empty() {
             json["worker_restart_flapping"] = serde_json::Value::Array(worker_restart_flapping);
