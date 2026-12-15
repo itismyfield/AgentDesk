@@ -91,7 +91,11 @@ fn focus_keeps_permission_controls_beyond_the_adjacent_submit_chrome() {
         check(&format!("{panel}\n{empty}"), false, true);
     }
     for field in [&empty, &draft] {
-        check(&format!("{permission}\n✻ Baked for 2s\n{field}"), false, false);
+        check(
+            &format!("{permission}\n✻ Baked for 2s\n{field}"),
+            false,
+            false,
+        );
     }
     check(&boxed("❯ [Image #1] Esc to cancel", ""), false, true);
     check("❯ Enter to confirm", true, true);

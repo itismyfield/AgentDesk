@@ -396,18 +396,18 @@ pub(crate) fn measured_controls(capture: &str, plain: &str) -> Controls {
         return controls(plain);
     };
     let lines = rows.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
-    let above = &lines[..prompt - 1];
-    let body = &rows[prompt..bottom];
-    let draft = has_text(body);
-    let start = match above {
-        _ if draft && composer(body) == Composer::Unknown => return controls(plain),
-        _ if draft => 0,
-        [.., choice, _, gap] if gap.trim().is_empty() && choice.trim_start().starts_with('❯') => {
-            above.len() - 3
-        }
-        _ => adjacent(above),
+    static TURN_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^✻ \S+ for [0-9]+[hms](?: [0-9]+[hms])*$").unwrap()
+    });
+    let start = lines[..prompt]
+        .iter()
+        .rposition(|line| TURN_END.is_match(line.trim()))
+        .map_or(0, |i| i + 1);
+    let below = match composer(&rows[prompt..bottom]) {
+        Composer::Unknown => prompt,
+        _ => bottom,
     };
-    chrome_controls(&lines[start..prompt], &lines[bottom..])
+    chrome_controls(&lines[start..prompt], &lines[below..])
 }
 
 /// A status-line or task-list row, drawn two columns in like the footer; never a box edge, a
