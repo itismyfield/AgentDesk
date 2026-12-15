@@ -183,6 +183,7 @@ async fn native_8148_control_not_sent_restores_original_without_native_boot_debt
 async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
     use crate::services::claude_tui::owner_input::{force_pre_key_hold_for_test, vetoed};
     use crate::services::discord::queue_io::input_owner::effect::{Completion, run};
+    use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
     use crate::services::tui_input::human_frame::history::v2::native::{Episode, Ticket};
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, QueuePersistenceContext, v2_queue,
@@ -251,11 +252,11 @@ async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
             Arc::new(|| 1_000),
             Box::new(|_| {
                 vetoed("Modal");
-                Ok(Completion::Held("Modal".into()))
+                Ok(Completion::Held(NoKey::new(Cause::Modal, "Modal")))
             })
         )
         .await,
-        Ok(Completion::NotSent("Modal".into()))
+        Ok(Completion::NotSent(NoKey::new(Cause::Modal, "Modal")))
     );
     // The native record is still the pre-settlement copy when boot loads it.
     assert!(

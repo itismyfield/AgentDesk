@@ -302,7 +302,7 @@ pub(super) fn execute(
     }
     #[cfg(not(unix))]
     {
-        execute_inner(turn, start, sender, owner)
+        execute_inner(turn, start, sender, owner).map_err(String::from)
     }
 }
 
@@ -311,7 +311,7 @@ fn execute_inner(
     start: ReplayStart,
     sender: Sender<StreamMessage>,
     owner: Option<OwnerTurn>,
-) -> Result<(), String> {
+) -> crate::services::discord::queue_io::input_owner::refusal::Attempt {
     if turn
         .agy_foreground
         .as_ref()
@@ -356,10 +356,12 @@ fn execute_inner(
     #[cfg(all(any(test, feature = "test-support"), unix))]
     match owner_input::take(&turn) {
         Some(owner_input::Taken::Done(result)) => return result,
-        Some(owner_input::Taken::Launch(guard)) => return guard.finish(drive(turn, sender)),
+        Some(owner_input::Taken::Launch(launch)) => {
+            return launch.finish(|| drive(turn, sender)).0;
+        }
         None => {}
     }
-    drive(turn, sender)
+    drive(turn, sender).map_err(Into::into)
 }
 
 /// The turn's driver, Herdr or tmux, after its start was spent.
