@@ -936,21 +936,6 @@ async fn restored_receipt(
 }
 
 #[tokio::test]
-async fn unchanged_restored_receipt_is_submitted_once() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let (f, mut capture, port) = restored_receipt(&runtime.path().join("runtime"), 8926001).await;
-    for _ in 0..4 {
-        poll(&mut capture, &port).await;
-    }
-    assert_eq!(
-        RECEIPT_SUBMISSIONS.take(),
-        [Err("native receipt identity/hash/key mismatch".into())]
-    );
-    let registrations = f.history.native_classification_registrations().unwrap();
-    assert!(registrations[0].receipts.is_empty());
-}
-
-#[tokio::test]
 async fn receipt_evidence_reopens_after_a_non_native_rival_is_abandoned() {
     let ns = "native-fixture";
     let blocked: [Result<(), String>; 1] = [Err("native receipt ownership unresolved".into())];
@@ -1047,7 +1032,11 @@ async fn receipt_evidence_ignores_sidechain_growth_after_the_exact_row() {
         .append(true)
         .open(&f.ticket.source.as_ref().unwrap().transcript)
         .unwrap();
-    poll(&mut capture, &port).await;
+    for _ in 0..4 {
+        poll(&mut capture, &port).await;
+    }
+    let registrations = f.history.native_classification_registrations().unwrap();
+    assert!(registrations[0].receipts.is_empty());
     for i in 0..3 {
         let before = capture.sources.native_reductions();
         let child = serde_json::json!({"type":"user", "uuid":format!("child-{i}"),

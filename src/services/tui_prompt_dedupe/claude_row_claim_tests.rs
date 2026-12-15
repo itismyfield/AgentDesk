@@ -1,7 +1,7 @@
 //! Who answers a Claude input pasted through a real entry, read from the row it produced: every
 //! cell pastes once into a scripted pane, writes Claude's rows and runs the relay's observers.
 use super::*;
-use crate::services::claude_tui::busy_inject::{self, FAKE_STASH_TUI, Pane, Request, Timing};
+use crate::services::claude_tui::busy_inject::{self, BusyTarget, FAKE_STASH_TUI, Request, Timing};
 use std::os::unix::fs::PermissionsExt;
 
 const TIMING: Timing = Timing {
@@ -81,7 +81,7 @@ fn owned_entry_sends_no_key_on_a_screen_it_cannot_prove_submits() {
             nonce: &nonce,
             text: "held until the screen submits",
         };
-        let pane = Pane::with_program(
+        let pane = BusyTarget::with_program(
             &session,
             crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
                 dir.path().join("tmux"),
@@ -213,7 +213,7 @@ fn identical_inputs_each_answer_for_their_own_row() {
         let transcript = path("transcript.jsonl");
         let session = format!("row-repeat-{at}");
         register_tmux_channel(&session, 7_676_300 + at as u64);
-        let pane = Pane::with_program(
+        let pane = BusyTarget::with_program(
             &session,
             crate::services::platform::tmux::session_identity_tests::managed_fixture_program(path(
                 "tmux",

@@ -287,20 +287,6 @@ fn advance_offset_rejects_mismatched_path_when_relay_override_differs() {
     assert_eq!(after_wrong.relay_last_offset, Some(900));
 }
 
-#[test]
-fn suppresses_exact_pending_prompt() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    record_discord_originated_prompt("claude", "tmux-a", "hello");
-
-    assert_eq!(
-        observe_prompt_by_tmux("claude", "tmux-a", "hello"),
-        PromptObservation::SuppressedDiscordDuplicate
-    );
-}
-
 // #3105 (codex P1 sub-case B): evicting a dead/orphaned mirror must drop BOTH
 // the runtime binding (which the idle relay loop iterates) AND the channel
 // mirror (which the drift-alert resolver reads), so a subsequent relay pass
@@ -405,81 +391,27 @@ fn deferred_anchor_completion_reconciles_when_anchor_recorded_after_completion()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     reset_state();
+    let (pane, channel, message, own, newer) = ("tmux-anchor", 42, 9001, 100, 101);
+    assert_eq!(prompt_anchor_for_response("claude", pane, channel), None);
+    record_deferred_anchor_completion("Claude", pane, channel, own);
+    assert!(!take_deferred_anchor_completion("claude", pane, newer));
+    assert!(!deferred_anchor_completion_present_for_turn(
+        "claude", pane, newer
+    ));
+    assert!(deferred_anchor_completion_present_for_turn(
+        "claude", pane, own
+    ));
 
-    // 1) Watcher's lease-gated completion runs; the anchor for THIS turn is
-    //    not recorded yet (notify-post + ⏳-add still in flight), so the
-    //    anchor lookup the completion does returns None.
+    record_prompt_anchor("Claude", pane, channel, message);
+    assert!(take_deferred_anchor_completion("claude", pane, own));
     assert_eq!(
-        prompt_anchor_for_response("claude", "tmux-anchor", 42),
-        None,
-        "anchor must not exist yet at completion time (the race window)"
-    );
-    // The anchor-less completion records a deferred marker (stamped with
-    // THIS turn's lease generation) instead of dropping the ⏳.
-    let turn_gen = 7_u64;
-    record_deferred_anchor_completion("Claude", "tmux-anchor", 42, turn_gen);
-
-    // 2) The late `record_prompt_anchor` lands for the SAME turn. Its site
-    //    drains the deferred marker → the relay finishes the ⏳ → ✅ swap.
-    record_prompt_anchor("Claude", "tmux-anchor", 42, 9001);
-    assert!(
-        take_deferred_anchor_completion("claude", "tmux-anchor", turn_gen),
-        "late anchor record must drain the deferred completion marker"
-    );
-    // The anchor is present so the relay's completion can act on it.
-    assert_eq!(
-        prompt_anchor_for_response("claude", "tmux-anchor", 42),
+        prompt_anchor_for_response("claude", pane, channel),
         Some(TuiPromptAnchor {
-            channel_id: 42,
-            message_id: 9001,
+            channel_id: channel,
+            message_id: message
         }),
     );
-    // The marker is single-shot: a second drain is a no-op.
-    assert!(
-        !take_deferred_anchor_completion("claude", "tmux-anchor", turn_gen),
-        "deferred marker must be consumed exactly once"
-    );
-}
-
-// #3174 codex P1 (turn-identity isolation): a deferred marker stamped with
-// one turn's lease generation must NOT be drained by a DIFFERENT turn on the
-// SAME provider/tmux. Without the generation stamp the `(provider, tmux)` key
-// alone would let a newer turn within the marker TTL cross-consume the
-// previous turn's marker and complete the wrong turn's ⏳ → ✅.
-#[test]
-fn deferred_anchor_completion_is_not_cross_consumed_by_a_different_turn_same_key() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    // Turn A's anchor-less completion records a marker stamped gen=100.
-    let turn_a_gen = 100_u64;
-    record_deferred_anchor_completion("claude", "tmux-shared", 42, turn_a_gen);
-
-    // A NEWER turn B on the SAME provider/tmux records its own lease (a
-    // different, higher generation) and lands its anchor first. Its drain
-    // must NOT consume turn A's marker — generations differ.
-    let turn_b_gen = 101_u64;
-    assert!(
-        !take_deferred_anchor_completion("claude", "tmux-shared", turn_b_gen),
-        "a newer turn must not cross-consume the previous turn's deferred marker"
-    );
-    // peek also reports it as not-present for turn B's identity.
-    assert!(
-        !deferred_anchor_completion_present_for_turn("claude", "tmux-shared", turn_b_gen),
-        "peek must not match a different turn's generation"
-    );
-
-    // Turn A's own late anchor record (its matching generation) DOES drain it.
-    assert!(
-        deferred_anchor_completion_present_for_turn("claude", "tmux-shared", turn_a_gen),
-        "peek must match the owning turn's generation"
-    );
-    assert!(
-        take_deferred_anchor_completion("claude", "tmux-shared", turn_a_gen),
-        "the owning turn's anchor record must drain its own marker"
-    );
+    assert!(!take_deferred_anchor_completion("claude", pane, own));
 }
 
 #[test]
@@ -713,31 +645,42 @@ fn merged_draft_does_not_suppress_pending_discord_prompt() {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     reset_state();
-    record_discord_originated_prompt("codex", "tmux-b", "[TUI-REL-OLD] respond with marker");
-
-    assert_eq!(
-        observe_prompt_by_tmux(
+    for (provider, pane, recorded, observed, remove, expected) in [
+        (
+            "claude",
+            "tmux-a",
+            "hello",
+            "hello",
+            false,
+            PromptObservation::SuppressedDiscordDuplicate,
+        ),
+        (
             "codex",
             "tmux-b",
+            "[TUI-REL-OLD] respond with marker",
             "[TUI-REL-OLD] respond with marker [TUI-REL-NEW] respond with marker",
+            false,
+            PromptObservation::PublishedSshDirect,
         ),
-        PromptObservation::PublishedSshDirect
-    );
-}
-
-#[test]
-fn removed_prompt_after_submit_failure_publishes_as_direct_input() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    record_discord_originated_prompt("codex", "tmux-b", "failed submit");
-    remove_discord_originated_prompt("codex", "tmux-b", "failed submit");
-
-    assert_eq!(
-        observe_prompt_by_tmux("codex", "tmux-b", "failed submit"),
-        PromptObservation::PublishedSshDirect
-    );
+        (
+            "codex",
+            "tmux-b-failed",
+            "failed submit",
+            "failed submit",
+            true,
+            PromptObservation::PublishedSshDirect,
+        ),
+    ] {
+        record_discord_originated_prompt(provider, pane, recorded);
+        if remove {
+            remove_discord_originated_prompt(provider, pane, recorded);
+        }
+        assert_eq!(
+            observe_prompt_by_tmux(provider, pane, observed),
+            expected,
+            "{pane}"
+        );
+    }
 }
 
 #[test]
@@ -1104,134 +1047,44 @@ fn replayed_entry_id_is_suppressed_on_second_observe() {
         .unwrap_or_else(|poison| poison.into_inner());
     reset_state();
     let now = Utc::now();
-
-    assert_eq!(
-        observe_prompt_by_tmux_with_entry_id_at(
-            "claude",
+    for (pane, prompt, id, expected) in [
+        (
             "tmux-3540",
             "deploy to make=live",
-            Some("uuid-A"),
-            now,
+            "uuid-A",
+            PromptObservation::PublishedSshDirect,
         ),
-        PromptObservation::PublishedSshDirect,
-        "first sighting of a fresh entry relays normally"
-    );
-    assert_eq!(
-        observe_prompt_by_tmux_with_entry_id_at(
-            "claude",
+        (
             "tmux-3540",
             "deploy to make=live",
-            Some("uuid-A"),
-            now,
+            "uuid-A",
+            PromptObservation::SuppressedReplayedEntry,
         ),
-        PromptObservation::SuppressedReplayedEntry,
-        "the SAME entry uuid re-encountered (watermark reset / head rotation) \
-         is suppressed by identity — no phantom synthetic inflight (#3540)"
-    );
-}
-
-/// #3540 regression guard (#3459/#3303): a genuinely NEW prompt carries a NEW
-/// uuid (Claude Code issues one at type time), so it is NEVER suppressed by
-/// the entry-id ledger — missed-prompt regression cannot recur.
-#[test]
-fn new_entry_id_is_never_suppressed() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    let now = Utc::now();
-
-    assert_eq!(
-        observe_prompt_by_tmux_with_entry_id_at(
-            "claude",
-            "tmux-3540",
+        (
+            "tmux-3540-new",
             "first prompt",
-            Some("uuid-1"),
-            now,
+            "uuid-1",
+            PromptObservation::PublishedSshDirect,
         ),
-        PromptObservation::PublishedSshDirect
-    );
-    assert_eq!(
-        observe_prompt_by_tmux_with_entry_id_at(
-            "claude",
-            "tmux-3540",
+        (
+            "tmux-3540-new",
             "second prompt",
-            Some("uuid-2"),
-            now,
+            "uuid-2",
+            PromptObservation::PublishedSshDirect,
         ),
-        PromptObservation::PublishedSshDirect,
-        "a distinct entry uuid carrying distinct content is a distinct \
-         submission — always relayed (#3459/#3303 missed-prompt regression \
-         guard). The entry-id ledger only suppresses a RE-ENCOUNTER of the \
-         EXACT same uuid; a new uuid never collides."
-    );
-    // A THIRD distinct prompt under a THIRD uuid also relays — the ledger
-    // does not accumulate false suppressions across genuinely new prompts.
-    assert_eq!(
-        observe_prompt_by_tmux_with_entry_id_at(
-            "claude",
-            "tmux-3540",
+        (
+            "tmux-3540-new",
             "third prompt",
-            Some("uuid-3"),
-            now,
+            "uuid-3",
+            PromptObservation::PublishedSshDirect,
         ),
-        PromptObservation::PublishedSshDirect,
-        "each genuinely new prompt (new uuid + new content) keeps relaying"
-    );
-}
-
-/// #3885 follow-up: a long streaming turn's prompt anchor must survive past
-/// the legacy 30min purge so the bridge same-input correlation peek still
-/// resolves mid-stream (and the #3885 no-response requeue does NOT re-fire a
-/// duplicate). An anchor aged beyond the new 4h ceiling is still purged so the
-/// idle-pane bound stays bounded. Decoupled from the relayed-entry ledger,
-/// which keeps the 30min `PROMPT_ANCHOR_TTL`.
-#[test]
-fn prompt_anchor_survives_long_streaming_turn_past_legacy_30min_ttl() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    let tmux = "tmux-3885-longstream";
-    let channel = 7777_u64;
-    let streaming_msg = 8_888_u64;
-
-    // An anchor stamped at submit for a turn that has now been streaming 31min
-    // (> the legacy 30min purge, < the new 4h ceiling) must STILL resolve.
-    record_prompt_anchor_aged_for_tests(
-        "claude",
-        tmux,
-        channel,
-        streaming_msg,
-        Duration::from_secs(31 * 60),
-    );
-    assert_eq!(
-        prompt_anchor_for_response("claude", tmux, channel),
-        Some(TuiPromptAnchor {
-            channel_id: channel,
-            message_id: streaming_msg,
-        }),
-        "anchor for a 31min-streaming turn must survive the legacy 30min purge"
-    );
-    // Sanity: that age is past the OLD 30min TTL (so the win is real) but
-    // within the NEW 4h ceiling.
-    assert!(Duration::from_secs(31 * 60) > PROMPT_ANCHOR_TTL);
-    assert!(Duration::from_secs(31 * 60) < PROMPT_ANCHOR_SUBMIT_TTL);
-
-    // Beyond the 4h ceiling the anchor is purged (bounded idle-pane lifetime).
-    record_prompt_anchor_aged_for_tests(
-        "claude",
-        tmux,
-        channel,
-        streaming_msg,
-        PROMPT_ANCHOR_SUBMIT_TTL + Duration::from_secs(1),
-    );
-    assert_eq!(
-        prompt_anchor_for_response("claude", tmux, channel),
-        None,
-        "anchor older than PROMPT_ANCHOR_SUBMIT_TTL is purged"
-    );
+    ] {
+        assert_eq!(
+            observe_prompt_by_tmux_with_entry_id_at("claude", pane, prompt, Some(id), now),
+            expected,
+            "{pane} {id}"
+        );
+    }
 }
 
 /// #3956: re-stamp-on-activity. A turn that streams continuously LONGER than
@@ -1251,6 +1104,18 @@ fn streaming_activity_restamps_anchor_so_long_turn_never_loses_it() {
     let tmux = "tmux-3956-restamp";
     let channel = 4444_u64;
     let msg = 5_555_u64;
+
+    let legacy_gap = Duration::from_secs(31 * 60);
+    assert!(legacy_gap > PROMPT_ANCHOR_TTL);
+    assert!(legacy_gap < PROMPT_ANCHOR_SUBMIT_TTL);
+    record_prompt_anchor_aged_for_tests(provider, tmux, channel, msg, legacy_gap);
+    assert_eq!(
+        prompt_anchor_for_response(provider, tmux, channel),
+        Some(TuiPromptAnchor {
+            channel_id: channel,
+            message_id: msg
+        })
+    );
 
     // The turn has streamed for nearly the whole 4h ceiling.
     record_prompt_anchor_aged_for_tests(
