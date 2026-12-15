@@ -2,10 +2,12 @@
 EXTENDS Naturals, TLC
 CONSTANTS RetryUnknown, DualPublish
 
-VARIABLES hosted, resident, enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop
+VARIABLES hosted, resident, enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop,
+          setup, relay, deadline, contextLost
 turn == <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
 
-vars == <<turn, hosted, resident>>
+lifetime == <<setup, relay, deadline, contextLost>>
+vars == <<turn, hosted, resident, lifetime>>
 
 Init == /\ hosted = "None" /\ resident = "Unknown"
         /\ enabled = FALSE /\ permit = FALSE /\ source = "none"
@@ -13,6 +15,7 @@ Init == /\ hosted = "None" /\ resident = "Unknown"
         /\ holder = "A" /\ staged = FALSE /\ scan = FALSE /\ quiet = FALSE /\ retired = FALSE
         /\ legacy = FALSE /\ crossed = FALSE /\ controller = FALSE
         /\ permission = "none" /\ stop = "none"
+        /\ setup = "none" /\ relay = "open" /\ deadline = "none" /\ contextLost = FALSE
 
 LegacyPost == /\ ~legacy /\ (source = "none" \/ DualPublish)
               /\ legacy' = TRUE
@@ -44,7 +47,7 @@ Closed == source \in {"closed", "failed_setup", "failed_exit"}
 ControllerLost == /\ Running /\ controller /\ controller' = FALSE
                   /\ UNCHANGED <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, permission, stop>>
 
-Reattach == /\ source = "written" /\ permit /\ ~controller /\ ~retired
+Reattach == /\ source = "written" /\ permit /\ ~controller /\ ~retired /\ relay = "open"
             /\ controller' = TRUE
             /\ UNCHANGED <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, permission, stop>>
 
@@ -55,8 +58,10 @@ ReplyPermission == /\ source = "written" /\ permit /\ controller /\ permission =
                    /\ permission' = IF stop = "none" THEN "policy_reply" ELSE "denied"
                    /\ UNCHANGED <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, stop>>
 
-StopPrompt == /\ Running /\ permit /\ controller /\ stop = "none" /\ stop' = "cancel"
+StopPrompt == /\ Running /\ permit /\ controller /\ relay = "open"
+              /\ stop = "none" /\ stop' = "cancel" /\ deadline' = "armed"
               /\ UNCHANGED <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission>>
+              /\ UNCHANGED <<hosted, resident, setup, relay, contextLost>>
 
 ForcePrompt == /\ (Running \/ (source = "closed" /\ ~staged))
                /\ permit /\ controller /\ stop # "force" /\ stop' = "force"
@@ -73,12 +78,11 @@ ConfirmCard == /\ permit /\ card = "unknown" /\ card' = "confirmed"
 UnjustifiedRetry == /\ RetryUnknown /\ permit /\ card = "unknown" /\ card' = "prepared"
                     /\ UNCHANGED <<enabled, permit, source, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
 
-ExactTerminal == /\ source = "written" /\ ~retired
-                 /\ source' = "closed"
+ExactTerminal == /\ source = "written" /\ ~retired /\ relay \in {"open", "retiring"}
+                 /\ source' = "closed" /\ deadline' = IF relay = "open" THEN "none" ELSE deadline
                  /\ UNCHANGED <<enabled, permit, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
-ExactExit == /\ Running /\ ~retired
-             /\ source' = "failed_exit" /\ controller' = FALSE
-             /\ UNCHANGED <<enabled, permit, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, permission, stop>>
+                 /\ UNCHANGED <<hosted, resident, setup, relay, contextLost>>
+
 Seal == /\ Closed /\ ~plan /\ permit /\ ~retired
         /\ plan' = TRUE
         /\ UNCHANGED <<enabled, permit, source, card, posts, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
@@ -100,28 +104,83 @@ Retire == /\ scan /\ quiet /\ staged /\ card \in {"none", "confirmed"}
           /\ ~retired /\ retired' = TRUE /\ permit' = FALSE
           /\ UNCHANGED <<enabled, source, card, posts, plan, holder, staged, scan, quiet, legacy, crossed, controller, permission, stop>>
 
-Launch == /\ Reserve /\ hosted' = "Pending" /\ UNCHANGED resident
-Bind == /\ hosted = "Pending" /\ PromptHandoff /\ hosted' = "Bound" /\ UNCHANGED resident
-Fail == /\ hosted = "Pending" /\ SetupFailed /\ UNCHANGED hosted
+Launch == /\ Reserve /\ hosted' = "Pending" /\ UNCHANGED <<resident, lifetime>>
+Bind == /\ hosted = "Pending" /\ source = "admitted" /\ resident # "Ended"
+        /\ hosted' = "Bound" /\ resident' = "Same" /\ setup' = "waiting"
+        /\ UNCHANGED <<turn, relay, deadline, contextLost>>
+StartupReady == /\ hosted = "Bound" /\ setup = "waiting" /\ relay = "open"
+                /\ setup' = "ready"
+                /\ UNCHANGED <<turn, hosted, resident, relay, deadline, contextLost>>
+ResumeRejected == /\ hosted = "Bound" /\ setup = "waiting" /\ relay = "open" /\ ~crossed
+                  /\ setup' = "resume_refused"
+                  /\ UNCHANGED <<turn, hosted, resident, relay, deadline, contextLost>>
+FreshSession == /\ setup = "resume_refused" /\ relay = "open" /\ ~crossed
+                /\ setup' = "ready" /\ contextLost' = TRUE
+                /\ UNCHANGED <<turn, hosted, resident, relay, deadline>>
+StartupFailed == /\ hosted = "Bound" /\ source = "admitted" /\ ~crossed
+                 /\ setup \in {"waiting", "resume_refused", "ready"} /\ relay = "open"
+                 /\ setup' = "failed" /\ relay' = "retiring" /\ contextLost' = FALSE
+                 /\ UNCHANGED <<turn, hosted, resident, deadline>>
+Handoff == /\ hosted = "Bound" /\ setup = "ready" /\ relay = "open" /\ PromptHandoff
+           /\ UNCHANGED <<hosted, resident, lifetime>>
+
+SpawnRejected == /\ hosted = "Pending" /\ SetupFailed /\ resident' = "Ended"
+                 /\ relay' = "sealed" /\ UNCHANGED <<hosted, setup, deadline, contextLost>>
+Fail == /\ hosted = "Pending" /\ resident # "Ended" /\ SetupFailed /\ UNCHANGED <<hosted, lifetime>>
         /\ resident' \in {"Same", "Unknown", "Ended"}
 Observe == /\ hosted = "Pending" /\ source = "failed_setup" /\ resident # "Ended"
-           /\ resident' \in {"Same", "Unknown", "Ended"} /\ UNCHANGED <<turn, hosted>>
+           /\ resident' \in {"Same", "Unknown", "Ended"} /\ UNCHANGED <<turn, hosted, lifetime>>
 RetirePending == /\ hosted = "Pending" /\ source = "failed_setup" /\ resident = "Ended"
-                 /\ hosted' = "Retired" /\ UNCHANGED <<turn, resident>>
+                 /\ hosted' = "Retired" /\ UNCHANGED <<turn, resident, lifetime>>
+
+BootObservedUnsent == /\ holder = "B" /\ scan /\ permit
+                      /\ hosted = "Pending" /\ source = "admitted" /\ ~crossed /\ resident # "Ended"
+                      /\ resident' = "Ended" /\ UNCHANGED <<turn, hosted, lifetime>>
+BootPendingInherit == /\ holder = "B" /\ scan /\ permit
+                      /\ hosted = "Pending" /\ resident = "Ended" /\ SetupFailed
+                      /\ hosted' = "Retired" /\ UNCHANGED <<resident, lifetime>>
+
+EofOrExit == /\ hosted = "Bound" /\ resident = "Same" /\ relay = "open"
+             /\ (Running \/ source = "admitted" \/ (source = "closed" /\ stop = "force"))
+             /\ relay' = "retiring" /\ UNCHANGED <<turn, hosted, resident, setup, deadline, contextLost>>
+ExpireCancel == /\ Running /\ stop = "cancel" /\ deadline = "armed" /\ relay = "open"
+                /\ deadline' = "expired" /\ relay' = "retiring"
+                /\ UNCHANGED <<turn, hosted, resident, setup, contextLost>>
+ForceRetirement == /\ stop = "force" /\ relay = "open" /\ (Running \/ source = "closed")
+                   /\ relay' = "retiring" /\ UNCHANGED <<turn, hosted, resident, setup, deadline, contextLost>>
+ReapAndSeal == /\ relay = "retiring" /\ resident = "Same"
+               /\ relay' = "sealed" /\ resident' = "Ended" /\ controller' = FALSE
+               /\ source' = IF Running THEN "failed_exit" ELSE IF ~crossed THEN "failed_setup" ELSE source
+               /\ UNCHANGED <<enabled, permit, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, permission, stop>>
+               /\ UNCHANGED <<hosted, setup, deadline, contextLost>>
+RetireFailedBound == /\ hosted = "Bound" /\ relay = "sealed" /\ resident = "Ended" /\ staged
+                     /\ hosted' = "Retired" /\ UNCHANGED <<turn, resident, lifetime>>
 NextLaunch == /\ hosted = "Retired" /\ staged /\ hosted' = "Successor"
-              /\ UNCHANGED <<turn, resident>>
+              /\ UNCHANGED <<turn, resident, lifetime>>
 
 TurnStep == LegacyPost \/ Prepare \/ ProviderWrote
         \/ PrepareCard \/ SendCard \/ ConfirmCard \/ UnjustifiedRetry
-        \/ ControllerLost \/ Reattach \/ AskPermission \/ ReplyPermission \/ StopPrompt \/ ForcePrompt
-        \/ ExactTerminal \/ ExactExit \/ Seal \/ Complete \/ Boot \/ CustodyChecked \/ SixHoursQuiet \/ Retire
-Next == Launch \/ Bind \/ Fail \/ Observe \/ RetirePending \/ NextLaunch
-        \/ (TurnStep /\ UNCHANGED <<hosted, resident>>)
+        \/ ControllerLost \/ Reattach \/ AskPermission \/ ReplyPermission \/ ForcePrompt
+        \/ Seal \/ Complete \/ Boot \/ CustodyChecked \/ SixHoursQuiet \/ Retire
+Next == Launch \/ Bind \/ StartupReady \/ ResumeRejected \/ FreshSession \/ StartupFailed \/ Handoff
+        \/ SpawnRejected \/ Fail \/ Observe \/ RetirePending \/ BootObservedUnsent \/ BootPendingInherit
+        \/ StopPrompt \/ ExactTerminal \/ EofOrExit \/ ExpireCancel \/ ForceRetirement \/ ReapAndSeal
+        \/ RetireFailedBound \/ NextLaunch \/ (TurnStep /\ UNCHANGED <<hosted, resident, lifetime>>)
 Spec == Init /\ [][Next]_vars /\ WF_vars(RetirePending) /\ WF_vars(NextLaunch)
+        /\ WF_vars(StartupFailed) /\ WF_vars(ExpireCancel) /\ WF_vars(ForceRetirement)
+        /\ WF_vars(ReapAndSeal) /\ WF_vars(BootPendingInherit)
 
 NoDuplicateLaunch == source = "failed_setup" /\ resident \in {"Same", "Unknown"} => hosted = "Pending"
-PendingReleased == (source = "failed_setup" /\ resident = "Ended") ~> (hosted \in {"Retired", "Successor"})
+PendingReleased == (source = "failed_setup" /\ resident = "Ended" /\ hosted = "Pending")
+                   ~> (hosted \in {"Retired", "Successor"})
 NextTurnAllowed == (hosted = "Retired" /\ staged) ~> (hosted = "Successor")
+StartupBeforePrompt == crossed => setup = "ready"
+VerifiedExitBeforeSettlement == source = "failed_exit" => relay = "sealed" /\ resident = "Ended"
+ContextLossAfterFresh == contextLost => setup = "ready"
+NoEarlyCancelClosure == deadline = "expired" => crossed /\ relay # "open"
+CancelEndsOnce == (deadline = "armed" /\ Running) ~> Closed
+ObservedBootRetires == (holder = "B" /\ scan /\ hosted = "Pending" /\ resident = "Ended")
+                        ~> (hosted \in {"Retired", "Successor"})
 
 DisabledDoesNotStart == ~enabled => source = "none" /\ posts = 0
 ExclusivePublisher == source # "none" => ~legacy
