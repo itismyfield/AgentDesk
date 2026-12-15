@@ -312,23 +312,28 @@ impl ChannelStore {
     }
 
     #[cfg(unix)]
-    pub async fn confirm_no_first_key(
-        &mut self,
+    pub fn confirm_no_first_key<'a>(
+        &'a mut self,
         attempt: &AttemptId,
         proof: &crate::services::claude_tui::owner_input::NotSentProof,
-    ) -> Result<(), StoreError> {
-        let ticket = self
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send + use<'a> {
+        let refusal = self
             .native_ticket(attempt)
-            .ok_or(StoreError::Refused(Refusal::UnknownAttempt))?;
-        if proof.channel() != ticket.channel_id || !proof.matches_attempt(&ticket.key) {
-            return Err(StoreError::Refused(Refusal::ForeignSource));
+            .ok_or(StoreError::Refused(Refusal::UnknownAttempt))
+            .and_then(|ticket| {
+                if proof.channel() != ticket.channel_id || !proof.matches_attempt(&ticket.key) {
+                    return Err(StoreError::Refused(Refusal::ForeignSource));
+                }
+                Ok(NativeRefusal {
+                    attempt: attempt.clone(),
+                    reason: proof.reason().to_owned(),
+                })
+            });
+        async move {
+            self.commit_event(SettlementEvent::ConfirmNativeRefusal(refusal?))
+                .await
+                .map(|_| ())
         }
-        self.commit_event(SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
-            attempt: attempt.clone(),
-            reason: proof.reason().to_owned(),
-        }))
-        .await
-        .map(|_| ())
     }
 
     #[cfg(unix)]
@@ -555,7 +560,7 @@ impl ChannelStore {
             attempt: attempt.clone(),
             handle,
             source,
-            authority,
+            authority: authority.map(Box::new),
         })
         .await
         .map(|_| ())

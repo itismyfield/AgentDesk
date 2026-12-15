@@ -87,10 +87,6 @@ impl RemintFence {
     }
 }
 
-/// A fence reading: raised, and the latest started episode.
-#[cfg(any(test, feature = "test-support"))]
-pub(super) type FenceSnapshot = (bool, Option<(Option<MessageId>, Option<String>)>);
-
 /// The channel's fence, shared by every actor incarnation the registry spawns
 /// for it, so a purge that recreates the actor does not forget a release. Only
 /// the live actor writes: a purged actor holds no token and refuses starts.
@@ -164,12 +160,6 @@ impl FenceCell {
 
     pub(super) fn trusts_marker(&self, namespace: &Namespace) -> bool {
         self.with(|fence| fence.clear.trusts(&fence.clear.marker, namespace))
-    }
-
-    /// Whether the fence is raised and which episode it last saw start.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn snapshot(&self) -> FenceSnapshot {
-        self.with(|fence| (fence.raised, fence.latest_started.clone()))
     }
 }
 

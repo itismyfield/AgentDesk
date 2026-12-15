@@ -11,11 +11,11 @@ use super::terminal_handler::native_supply::native_completion::{CompletionPayloa
 use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData};
 use crate::db::turns::TerminalOutcome;
+use crate::services::discord::shared_state::PortFuture;
 use crate::services::discord::{
-    inflight::InflightTurnState,
-    receipt_settle,
-    turn_view_reconciler::{TurnViewIdentity, TurnViewOwner, TurnViewTarget},
+    inflight::InflightTurnState, receipt_settle, turn_view_reconciler::TurnViewTarget,
 };
+use crate::services::provider::ProviderKind;
 use crate::services::tui_input::human_frame::history::v2::native::{
     Disposition as LegacyDisposition, proof::Evidence,
 };
@@ -24,7 +24,7 @@ use crate::services::tui_o::{
     writer::pieces::{Derived, UnitDeriver},
 };
 use crate::services::turn_orchestrator::native_settlement::{
-    Attempt, AttemptId, ChannelSettlement, ChannelStore, Command, Disposition, EffectCapture,
+    Attempt, AttemptId, ChannelStore, ClearHostResult, Command, Disposition, EffectCapture,
     EffectClaim, EffectConfirmation, EffectReason, EffectStep, Outcome, ReceiptKind, SourceBinding,
     SourceGrant, SourceId, SourceRelease, SourceSeal,
 };
@@ -54,10 +54,24 @@ type OriginalGroup = (
     Vec<crate::services::turn_orchestrator::queued_head::QueueIdentity>,
 );
 
+type CommitClearHost = for<'a> fn(
+    &'a Arc<SharedData>,
+    ChannelId,
+    &'a ChannelOwner,
+    uuid::Uuid,
+    ClearHostResult,
+) -> PortFuture<'a, Result<(), String>>;
+
+pub struct NativeClearPorts {
+    pub resume: for<'a> fn(&'a Arc<SharedData>, ChannelId) -> PortFuture<'a, ()>,
+    pub commit_host: CommitClearHost,
+}
+
 pub struct ChannelOwners {
     root: crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot,
     channels: dashmap::DashMap<u64, Arc<tokio::sync::OnceCell<Channel>>>,
     recovered: std::collections::BTreeSet<u64>,
+    clear_ports: Option<NativeClearPorts>,
 }
 
 impl ChannelOwners {
@@ -69,7 +83,17 @@ impl ChannelOwners {
             root,
             channels: Default::default(),
             recovered,
+            clear_ports: None,
         })
+    }
+
+    pub fn with_clear_ports(mut self, ports: NativeClearPorts) -> Self {
+        self.clear_ports = Some(ports);
+        self
+    }
+
+    pub(in crate::services::discord) fn clear_ports(&self) -> Option<&NativeClearPorts> {
+        self.clear_ports.as_ref()
     }
 
     pub async fn existing(&self, channel: u64) -> Result<Option<Channel>, String> {

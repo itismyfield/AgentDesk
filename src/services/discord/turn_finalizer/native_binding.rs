@@ -5,6 +5,7 @@ use crate::services::claude_tui::source_verify::{
     observe_transcript,
 };
 use crate::services::discord::SharedData;
+use crate::services::provider::ProviderKind;
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{BindingEvent, ChannelBindingLog};

@@ -171,7 +171,7 @@ pub(super) async fn recover_terminated(
     Ok(())
 }
 
-pub(in crate::services::discord) async fn cancel_owned(
+pub async fn cancel_owned(
     store: &super::native_effects::ChannelOwner,
     id: &AttemptId,
     row: &crate::services::discord::inflight::InflightTurnState,

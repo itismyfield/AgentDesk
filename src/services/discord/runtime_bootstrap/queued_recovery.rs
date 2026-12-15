@@ -3,8 +3,6 @@ use super::super::session_runtime::resolve_queued_channel_binding_status;
 use super::*;
 #[path = "native_input.rs"]
 mod native_input;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use native_input::legacy_quiescent;
 pub(super) use native_input::prepare_native_boot;
 
 mod agy_shadow;

@@ -447,14 +447,6 @@ pub(super) fn on(nonce: &str, command: Command) -> SettlementEvent {
     }
 }
 
-fn legacy_cancel(range: [u64; 2]) -> native::Outcome {
-    native::Outcome {
-        disposition: native::Disposition::Cancelled,
-        range: Some(range),
-        extra: Default::default(),
-    }
-}
-
 fn cancelled(range: [u64; 2]) -> Option<Outcome> {
     Some(Outcome {
         disposition: Disposition::Cancelled,

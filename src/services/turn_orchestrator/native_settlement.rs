@@ -84,7 +84,7 @@ pub enum SettlementEvent {
         attempt: AttemptId,
         handle: SourceHandle,
         source: crate::domain::human_input::native_source::Source,
-        authority: Option<(SourceBinding, Option<SourceRelease>)>,
+        authority: Option<Box<(SourceBinding, Option<SourceRelease>)>>,
     },
     #[cfg(unix)]
     SealSource {
@@ -534,7 +534,8 @@ impl ChannelSettlement {
                         current.phase,
                         AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. }
                     );
-                let authority_changed = if let Some((binding, from)) = authority {
+                let authority_changed = if let Some(authority) = authority {
+                    let (binding, from) = *authority;
                     if !binding.names(&attempt, &source, &handle)
                         || live.source_grant.as_ref().is_some_and(|grant| {
                             grant.source != source || Some(&grant.release) != from.as_ref()

@@ -139,7 +139,7 @@ pub use self::rebind_reap::{
 pub mod removal;
 pub use removal::fence_custody_notice;
 #[cfg(all(test, unix))]
-use removal::persist_native_boot_record;
+pub(in crate::services::discord) use removal::persist_native_boot_record;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/removal/stale_read_test_support.rs"]
 pub mod stale_read_test_support;

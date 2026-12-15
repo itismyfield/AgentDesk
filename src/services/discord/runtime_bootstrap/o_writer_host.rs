@@ -293,7 +293,7 @@ impl HostIo for GatewayHost {
             && self.shared.restart.native_channel_owners.get().is_some()
         {
             return Some(
-                crate::services::discord::turn_finalizer::active_supply::port(
+                crate::services::discord::turn_finalizer::native_writer_port(
                     channel,
                     self.shared.clone(),
                     self.bindings(channel, provider),

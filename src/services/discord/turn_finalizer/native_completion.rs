@@ -13,7 +13,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_input::human_frame::history::v2::Source;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Settlement};
-use crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use crate::services::turn_orchestrator::native_settlement::AttemptId;
 use poise::serenity_prelude::MessageId;

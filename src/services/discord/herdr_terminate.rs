@@ -841,7 +841,10 @@ async fn settle_owned_termination(
             })
     };
     if let Some((request, host, id)) = target {
-        crate::services::discord::commands::control::native::commit_verified_clear_host(
+        let ports = owners
+            .clear_ports()
+            .ok_or_else(|| failure("native clear port unavailable".into()))?;
+        (ports.commit_host)(
             shared,
             channel,
             &owner,

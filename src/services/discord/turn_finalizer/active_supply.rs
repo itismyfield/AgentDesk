@@ -22,19 +22,14 @@ use crate::services::tui_o::writer::{
     input_notices::NoticeOrigin,
 };
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason, Receipt,
-    ReceiptKind,
+    AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason, Receipt, ReceiptKind,
 };
 use std::{future::Future, pin::Pin};
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type Owner = Arc<ChannelOwner>;
 
-pub(in crate::services::discord) fn port(
-    channel: u64,
-    shared: Arc<SharedData>,
-    bindings: Arc<dyn BindingEvents>,
-) -> NativePort {
+pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> NativePort {
     NativePort {
         inner: Arc::new(Port {
             channel,
@@ -423,13 +418,15 @@ impl Port {
         if let Err(detail) = super::native_control::recover_terminated(&owner, self.channel).await {
             tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
         }
-        let _ = crate::services::discord::commands::control::native::native_clear(
-            &self.shared,
-            &ProviderKind::Claude,
-            ChannelId::new(self.channel),
-            true,
-        )
-        .await;
+        if let Some(ports) = self
+            .shared
+            .restart
+            .native_channel_owners
+            .get()
+            .and_then(|owners| owners.clear_ports())
+        {
+            (ports.resume)(&self.shared, ChannelId::new(self.channel)).await;
+        }
         let (unbound, effects) = {
             let handle = owner.lock().await;
             let state = handle.settlement();

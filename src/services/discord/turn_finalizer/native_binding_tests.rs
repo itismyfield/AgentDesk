@@ -577,7 +577,7 @@ async fn native_8148_coldsource_pending_successor_is_untouched() {
         row_before
     );
     assert!(f.saved().await.source.is_none());
-    assert!(f.intent().await.selected.is_none());
+    assert!(f.intent().await.unwrap().selected.is_none());
 }
 
 #[tokio::test]
@@ -737,7 +737,7 @@ async fn native_8148_coldsource_cap_preserves_debt_and_reclaims_only_after_ack()
 
 #[tokio::test]
 async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg() {
-    use crate::services::discord::runtime_bootstrap::legacy_quiescent;
+    use crate::services::discord::turn_finalizer::native_prepare::legacy_quiescent;
     use crate::services::turn_orchestrator::{native_settlement::StoreError, v2_queue};
 
     let runtime = crate::config::TestRuntimeRootGuard::new();

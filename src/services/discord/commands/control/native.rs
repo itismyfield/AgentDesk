@@ -51,8 +51,8 @@ mod settlement {
     use crate::services::discord::{
         herdr_terminate::{OperatorTerminate, TerminationResult, terminate_explicit_herdr},
         turn_finalizer::{
-            native_control::cancel_owned,
-            native_effects::{ChannelOwner, NativeEffectPorts},
+            cancel_owned,
+            native_effects::{ChannelOwner, NativeClearPorts, NativeEffectPorts},
         },
     };
     use crate::services::provider::ProviderKind;
@@ -62,13 +62,24 @@ mod settlement {
     };
     use serenity::{ChannelId, MessageId};
 
-    pub(in crate::services::discord) async fn clear(
+    pub(in crate::services::discord) fn clear_ports() -> NativeClearPorts {
+        NativeClearPorts {
+            resume,
+            commit_host: |shared, channel, owner, request, result| {
+                Box::pin(commit_verified_clear_host(
+                    shared, channel, owner, request, result,
+                ))
+            },
+        }
+    }
+
+    fn resume(
         shared: &Arc<SharedData>,
-        provider: &ProviderKind,
         channel: ChannelId,
-        existing_only: bool,
-    ) -> Option<super::super::ClearReport> {
-        route_clear(shared, provider, channel, existing_only, (None, None)).await
+    ) -> crate::services::discord::shared_state::PortFuture<'_, ()> {
+        Box::pin(async move {
+            let _ = route_clear(shared, &ProviderKind::Claude, channel, true, (None, None)).await;
+        })
     }
 
     pub(in crate::services::discord::commands::control) async fn clear_command(
@@ -127,7 +138,7 @@ mod settlement {
         )
     }
 
-    pub(in crate::services::discord) async fn commit_verified_clear_host(
+    async fn commit_verified_clear_host(
         shared: &Arc<SharedData>,
         channel: ChannelId,
         owner: &ChannelOwner,
@@ -582,9 +593,7 @@ mod settlement {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) use settlement::{
-    clear as native_clear, commit_verified_clear_host,
-};
+pub(in crate::services::discord) use settlement::clear_ports;
 
 #[cfg(unix)]
 pub(super) use settlement::clear_command as native_clear_command;

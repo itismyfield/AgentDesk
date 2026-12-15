@@ -273,6 +273,136 @@ pub async fn holds_row(
     !matches!(episode(shared, key).await, Ok(None))
 }
 
+pub fn legacy_quiescent(
+    owned: &crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
+    base: &std::path::Path,
+    namespace: &str,
+) -> Result<(), String> {
+    use crate::services::discord::inflight::native_activation_custody;
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_input::human_frame::history::v2::native::{
+        Disposition, Settlement, legacy_activation_records,
+    };
+    use crate::services::tui_o::writer::host::process_readiness;
+    use crate::services::turn_orchestrator::native_settlement::boot::{
+        confirm_legacy_file, legacy_queue_quiescent,
+    };
+
+    let base = base.canonicalize().map_err(|error| error.to_string())?;
+    if !owned.covers(&base) || !namespace.starts_with("claude/") {
+        return Err("legacy native settlement scope mismatch".into());
+    }
+    let history_path = base.join("runtime/injected_frames.json");
+    let history = match std::fs::symlink_metadata(&history_path) {
+        Ok(metadata) if metadata.is_file() => {
+            if history_path
+                .canonicalize()
+                .map_err(|error| error.to_string())?
+                != history_path
+            {
+                return Err("legacy native history not owned".into());
+            }
+            let history = legacy_activation_records(&history_path, "claude")?;
+            confirm_legacy_file(&base, &history_path)?;
+            history
+        }
+        Ok(_) => return Err("legacy native history not a file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let custody = native_activation_custody(owned, &base, &ProviderKind::Claude)?;
+    let writer = process_readiness();
+    let complete = |saved: &Settlement| {
+        if saved.not_sent() {
+            return saved.outcome.is_none()
+                && !saved.cleanup_complete
+                && saved.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
+                && !saved.extra.contains_key("control_intent");
+        }
+        saved.cleanup_complete
+            && saved
+                .outcome
+                .as_ref()
+                .is_some_and(|outcome| match &outcome.disposition {
+                    Disposition::WithdrawnNotExecuted => saved.withdrawal_notice,
+                    Disposition::TransferredUnverified => false,
+                    _ => true,
+                })
+    };
+    let outstanding =
+        |channel| format!("legacy native settlement still owes work in channel {channel}");
+    let same_identity = |current: &Settlement, captured: &Settlement| {
+        let (exact, old) = (&current.ticket, &captured.ticket);
+        exact.channel_id == old.channel_id
+            && exact.key == old.key
+            && exact.owning_episode == old.owning_episode
+            && exact.extra == old.extra
+            && old
+                .source
+                .as_ref()
+                .is_none_or(|source| exact.source.as_ref() == Some(source))
+            && captured
+                .outcome
+                .as_ref()
+                .is_none_or(|outcome| current.outcome.as_ref() == Some(outcome))
+            && (!captured.not_sent() || current.not_sent())
+            && (captured.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
+                || !current.not_sent())
+    };
+    let mut exact = std::collections::BTreeMap::new();
+    let key = |scope: &str, saved: &Settlement| {
+        serde_json::to_string(&saved.ticket.key)
+            .map(|attempt| (scope.to_owned(), saved.ticket.channel_id, attempt))
+            .map_err(|error| error.to_string())
+    };
+    for record in &history {
+        let saved = &record.settlement;
+        let channel = saved.ticket.channel_id;
+        if writer.is_hosted(channel)
+            || !complete(saved)
+            || exact
+                .insert(key(&record.namespace, saved)?, saved)
+                .is_some()
+        {
+            return Err(outstanding(channel));
+        }
+    }
+    for record in custody.iter().filter(|row| complete(&row.settlement)) {
+        let saved = &record.settlement;
+        match exact.entry(key(&record.namespace, saved)?) {
+            std::collections::btree_map::Entry::Occupied(mut current) => {
+                if !same_identity(current.get(), saved) {
+                    if !same_identity(saved, current.get()) {
+                        return Err(outstanding(saved.ticket.channel_id));
+                    }
+                    current.insert(saved);
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(saved);
+            }
+        }
+    }
+    for record in &custody {
+        let saved = &record.settlement;
+        let channel = saved.ticket.channel_id;
+        let captured = exact.get(&key(&record.namespace, saved)?);
+        if writer.is_hosted(channel)
+            || !captured.is_some_and(|current| same_identity(current, saved))
+        {
+            return Err(outstanding(channel));
+        }
+    }
+    let settled = exact
+        .into_iter()
+        .filter(|((scope, _, _), _)| scope == namespace)
+        .map(|(_, saved)| (saved.ticket.channel_id, saved.ticket.key.clone()))
+        .collect::<Vec<_>>();
+    legacy_queue_quiescent(owned, &base, namespace, &settled, |channel| {
+        writer.is_hosted(channel)
+    })
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod fixtures {
     use super::*;
@@ -284,7 +414,7 @@ pub(in crate::services::discord) mod fixtures {
 
     pub fn activate(shared: &SharedData, base: &Path) {
         use super::super::native_effects::ChannelOwners;
-        let root = crate::services::dcserver_singleton::acquire_for_tests(base).unwrap();
+        let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(base).unwrap();
         let namespace = format!("claude/{}", shared.token_hash);
         let active = ActivationRoot::activate(&root, base, &namespace, || Ok(())).unwrap();
         assert!(

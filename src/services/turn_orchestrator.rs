@@ -6541,8 +6541,6 @@ mod finish_cancelled_turn_tests {
         QueuePersistenceContext, save_channel_queue,
     };
 
-    const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
-
     fn make_intervention(message_id: u64, text: &str) -> Intervention {
         Intervention {
             author_id: UserId::new(1),
