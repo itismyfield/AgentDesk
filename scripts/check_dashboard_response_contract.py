@@ -141,6 +141,13 @@ class Source:
     contents: str
 
 
+def serialized_rename_all(source: Source) -> str | None:
+    attrs, _ = attributes(source.prefix)
+    if not any(re.search(r"\bSerialize\b", attr) for attr in attrs if attr.startswith("derive(")):
+        raise ContractError(f"{source.path}:{source.name} does not derive Serialize")
+    return serde_attributes(attrs, {"rename_all", "rename"}).get("rename_all")
+
+
 def read_sources(root: Path) -> dict[str, Source]:
     declarations = {}
     for path in SOURCES:
@@ -282,11 +289,7 @@ class Contract:
         if source is None:
             raise ContractError(f"missing response declaration {name}")
         self.visiting.add(name)
-        attrs, _ = attributes(source.prefix)
-        if not any(re.search(r"\bSerialize\b", attr) for attr in attrs if attr.startswith("derive(")):
-            raise ContractError(f"{source.path}:{name} does not derive Serialize")
-        modifiers = serde_attributes(attrs, {"rename_all", "rename"})
-        rename_all = modifiers.get("rename_all")
+        rename_all = serialized_rename_all(source)
         try:
             if source.kind == "enum":
                 value = self.enum(source, rename_all)
@@ -310,7 +313,7 @@ def summary_projection(root: Path, contract: Contract) -> str:
         raise ContractError("missing Rust campaign summary projection")
     fields = [json.loads(part) for part in delimited(match[2])]
     node_input = contract.sources["NodeInput"]
-    defined = {field.name for field in contract.fields(node_input, None)}
+    defined = {field.name for field in contract.fields(node_input, serialized_rename_all(node_input))}
     if len(fields) != int(match[1]) or len(set(fields)) != len(fields) or not set(fields) <= defined:
         raise ContractError(f"unrecognized Rust campaign summary projection: {fields}")
     mask = ", ".join(f"{json.dumps(field)}: true" for field in fields)
@@ -326,40 +329,42 @@ export const campaignSummaryListResponseSchema = campaignListResponseSchema.exte
 
 
 def detail_projection(contract: Contract) -> str:
-    def selected(name: str, keys: tuple[str, ...], optional: tuple[str, ...] = ()) -> list[str]:
+    def selected(name: str, keys: tuple[str, ...]) -> list[Field]:
         source = contract.sources.get(name)
-        if source is None or not re.search(r"#\[derive\([^]]*\bSerialize\b", source.prefix):
-            raise ContractError(f"missing serializable health projection {name}")
-        fields = {field.name: field for field in contract.fields(source, None)}
+        if source is None:
+            raise ContractError(f"missing health projection {name}")
+        fields = {field.name: field for field in contract.fields(source, serialized_rename_all(source))}
         missed = set(keys) - fields.keys()
         if missed:
             raise ContractError(f"{source.path}:{name} no longer has dashboard fields: {sorted(missed)}")
-        return [
-            contract.field_source(fields[key]) + (".optional()" if key in optional else "")
-            for key in keys
-        ]
+        return [fields[key] for key in keys]
 
     provider = selected(
         "ProviderHealthSnapshot",
         ("name", "connected", "active_turns", "queue_depth", "sessions", "restart_pending", "last_turn_at"),
     )
     standalone_omits = ("uptime_secs", "global_active", "global_finalizing")
-    detail = selected(
+    *detail, providers = selected(
         "DiscordHealthSnapshot",
         ("status", "version", "deferred_hooks", "queue_depth", "watcher_count",
-         "recovery_duration", "degraded_reasons", *standalone_omits),
-        standalone_omits,
+         "recovery_duration", "degraded_reasons", *standalone_omits, "providers"),
     )
+    if (re.sub(r"\s+", "", providers.rust) != "Vec<ProviderHealthSnapshot>"
+            or providers.modifiers.keys() - {"rename"}):
+        raise ContractError("DiscordHealthSnapshot.providers must serialize a Vec<ProviderHealthSnapshot> without skipping or flattening")
     detail += selected("PublicHealthSummary", ("db", "dashboard"))
     detail += selected("PublicHealthResponse", ("startup_degraded_reasons",))
-    detail += ["providers: z.array(dashboardHealthProviderSchema).optional()"]
-    provider_fields = "".join(f"  {field},\n" for field in provider)
-    detail_fields = "".join(f"  {field},\n" for field in detail)
+    provider_fields = "".join(f"  {contract.field_source(field)},\n" for field in provider)
+    detail_fields = "".join(
+        f"  {contract.field_source(field)}{'.optional()' if field.name in standalone_omits else ''},\n"
+        for field in detail
+    )
+    providers_field = f"{json.dumps(providers.name)}: z.array(dashboardHealthProviderSchema).optional()"
     return (
         "export const dashboardHealthProviderSchema = z.looseObject({\n"
         f"{provider_fields}}});\n"
         "export const dashboardHealthDetailSchema = z.looseObject({\n"
-        f"{detail_fields}}});\n"
+        f"{detail_fields}  {providers_field},\n}});\n"
     )
 
 

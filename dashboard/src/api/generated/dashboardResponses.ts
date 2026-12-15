@@ -537,5 +537,5 @@ export const dashboardHealthDetailSchema = z.looseObject({
   "db": z.boolean(),
   "dashboard": z.boolean(),
   "startup_degraded_reasons": z.array(z.json()),
-  providers: z.array(dashboardHealthProviderSchema).optional(),
+  "providers": z.array(dashboardHealthProviderSchema).optional(),
 });
