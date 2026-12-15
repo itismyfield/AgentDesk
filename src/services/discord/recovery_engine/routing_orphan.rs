@@ -187,8 +187,7 @@ pub async fn cleanup_routing_orphaned_inflight(
         return;
     };
     let retired_dm = reason == BotChannelRoutingGuardFailure::ChannelNotAllowed;
-    if retired_dm && (tmux_alive || state.is_current_generation(shared.restart.current_generation))
-    {
+    if retired_dm && (tmux_alive || state.born_in_generation(shared.restart.current_generation)) {
         return;
     }
     let ts = chrono::Local::now().format("%H:%M:%S");
