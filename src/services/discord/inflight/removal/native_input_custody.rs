@@ -72,9 +72,8 @@ fn read_native_custody(
         if !episode.file_type().map_err(|e| e.to_string())?.is_dir() {
             return Err("native custody episode is not a directory".into());
         }
-        let mut revisions = fs::read_dir(episode.path())
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
+        let mut revisions: Vec<_> = fs::read_dir(episode.path())
+            .and_then(Iterator::collect)
             .map_err(|e| e.to_string())?;
         revisions.sort_by_key(|entry| entry.file_name());
         for revision in revisions {
@@ -88,9 +87,8 @@ fn read_native_custody(
             if fs::symlink_metadata(&manifest)
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
             {
-                let files = fs::read_dir(revision.path())
-                    .map_err(|e| e.to_string())?
-                    .collect::<Result<Vec<_>, _>>()
+                let files: Vec<_> = fs::read_dir(revision.path())
+                    .and_then(Iterator::collect)
                     .map_err(|e| e.to_string())?;
                 if files.iter().any(|e| {
                     e.file_name()

@@ -409,6 +409,7 @@ pub fn make_shared_data_for_tests_with_ports(
         // preserved — the three members hoisted above the spawn calls are
         // side-effect-free constructors; see run_bot_build_shared_data).
         restart: RestartLifecycle {
+            channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
             #[cfg(unix)]
             native_channel_owners: std::sync::OnceLock::new(),

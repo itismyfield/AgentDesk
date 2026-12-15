@@ -104,18 +104,19 @@ pub(crate) use overflow::SoftInterventionProbe;
 use overflow::drain_head_overflow;
 #[cfg(any(test, feature = "test-support"))]
 use pending_queue_persistence::load_channel_pending_queue;
+pub use pending_queue_persistence::queued_recovery::{queue_holds_source, v2_held_sources};
 #[cfg(any(test, feature = "test-support"))]
 pub use pending_queue_persistence::save_channel_queue;
 #[cfg(unix)]
 pub use pending_queue_persistence::v2_channels;
 pub use pending_queue_persistence::{
-    PendingQueueItem, channel_queue_files_present,
+    PendingQueueItem, boot_queue_channels, channel_queue_files_present,
     cleanup_stale_pending_queue_tmp_files_all_tokens, joined_intervention,
     load_channel_pending_dispatch_marker, load_channel_pending_dispatch_marker_checked,
     load_channel_pending_queue_checked, load_pending_dispatch_markers, load_pending_queues,
     pending_queue_file_path, pending_queue_item_to_intervention, persisted_holds_input,
-    queue_holds_source, remove_channel_pending_queue_files_all_tokens,
-    save_channel_pending_dispatch_marker, v2_held_sources, warn_legacy_pending_queue_files,
+    remove_channel_pending_queue_files_all_tokens, save_channel_pending_dispatch_marker,
+    warn_legacy_pending_queue_files,
 };
 #[cfg(test)]
 use pending_queue_persistence::{
@@ -1117,6 +1118,7 @@ enum ChannelMailboxMsg {
         intervention: Intervention,
         persistence: QueuePersistenceContext,
         observed: Option<ClaimObservation>,
+        history: bool,
         reply: oneshot::Sender<EnqueueInterventionResult>,
     },
     HasPendingSoftQueue {
@@ -1802,6 +1804,7 @@ fn input_mailbox_step(
             mut intervention,
             persistence,
             observed,
+            history,
             reply,
         } => {
             state.last_persistence = Some(persistence.clone());
@@ -1838,6 +1841,7 @@ fn input_mailbox_step(
                 state.active_user_message_id,
                 Some((&persistence.provider, channel_id)),
                 reserved_front,
+                history,
             );
             if enqueue_result.enqueued
                 && let Err(error) = persist_queue_or_restore(

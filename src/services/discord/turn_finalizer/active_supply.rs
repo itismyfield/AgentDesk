@@ -468,6 +468,36 @@ impl Port {
 }
 
 impl EvidencePort for Port {
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        use std::task::Poll;
+        let Some(owner) = self
+            .shared
+            .restart
+            .native_channel_owners
+            .get()
+            .and_then(|owners| owners.opened(self.channel))
+        else {
+            return Poll::Ready(None);
+        };
+        match owner.try_lock() {
+            Ok(store) => Poll::Ready(Some(store.settlement().revision())),
+            Err(_) => Poll::Pending,
+        }
+    }
+
+    fn retry_pending(&self) -> bool {
+        self.shared
+            .restart
+            .native_channel_owners
+            .get()
+            .and_then(|owners| owners.opened(self.channel))
+            .is_none_or(|owner| {
+                owner
+                    .try_lock()
+                    .map_or(true, |store| store.settlement().native_retry_pending())
+            })
+    }
+
     fn notice_registrations(
         &self,
         origin: &NoticeOrigin,

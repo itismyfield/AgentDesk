@@ -53,6 +53,12 @@ pub trait EvidencePort: Send + Sync {
         Ok(NoticeOwner::Other)
     }
 
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        std::task::Poll::Ready(None)
+    }
+    fn retry_pending(&self) -> bool {
+        false
+    }
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,

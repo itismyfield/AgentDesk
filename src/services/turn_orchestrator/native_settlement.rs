@@ -218,6 +218,14 @@ impl ChannelSettlement {
         self.committed.revision
     }
 
+    pub fn native_retry_pending(&self) -> bool {
+        self.pending.is_some()
+            || self.clear_fence().is_some_and(|clear| !clear.confirmed())
+            || self
+                .attempts()
+                .any(|(_, attempt)| !matches!(attempt.phase, AttemptPhase::Retired { .. }))
+    }
+
     pub fn attempt(&self, id: &AttemptId) -> Option<&Attempt> {
         self.committed.attempts.get(id)
     }

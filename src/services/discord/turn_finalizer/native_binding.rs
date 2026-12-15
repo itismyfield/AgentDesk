@@ -9,7 +9,9 @@ use crate::services::discord::SharedData;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-use crate::services::tui_o::writer::binding::{BindingEvent, ChannelBindingLog};
+use crate::services::tui_o::writer::binding::{
+    BindingEvent, BindingRecord, BindingTarget, ChannelBindingLog,
+};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
 use crate::services::turn_orchestrator::PreKeyPin;
 use crate::services::turn_orchestrator::native_settlement::{

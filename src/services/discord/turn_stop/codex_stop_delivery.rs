@@ -806,22 +806,19 @@ fn deliver(
                         });
                         unobserved()
                     })?;
-                    let phase = foreground.as_ref().ok_or(Unobserved)?.phase(Some(&screen));
+                    let evidence = foreground.as_ref().ok_or(Unobserved)?;
+                    let phase = evidence.phase(Some(&screen));
                     if phase != ClaudeTuiInterruptPhase::ActiveGeneration {
                         if identity.is_none() {
                             return Err(unobserved());
                         }
-                        let structured =
-                            crate::services::tui_turn_state::runtime_binding_turn_state(
-                                provider, &current,
-                            );
                         let (ready, active, draft) = claude_tui_stop_pane_evidence(&screen);
                         idle.set(Some(idle_evidence::IdleEvidence::new(
                             token,
                             provider,
                             (channel, logical.as_str(), nonce),
                             (&binding, &current),
-                            (structured, ready, active, draft),
+                            (evidence.foreground(), ready, active, draft),
                             phase,
                             &screen,
                         )));

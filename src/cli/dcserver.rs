@@ -480,8 +480,23 @@ pub fn rollback_to_previous_release(label: &str, timeout: Duration) -> Result<Pa
     Ok(previous_target)
 }
 
+thread_local! {
+    static FRESH_RUNNER_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn with_fresh_runner_start(start: impl FnOnce()) {
+    FRESH_RUNNER_START.with(|fresh| {
+        let prior = fresh.replace(true);
+        start();
+        fresh.set(prior);
+    });
+}
+
 /// Kill all existing dcserver processes (prevents duplicates from different paths).
 pub fn kill_existing_dcserver_processes() {
+    if FRESH_RUNNER_START.get() {
+        return;
+    }
     let my_pid = std::process::id();
     let mut killed = 0;
     for pid in dcserver_instance_pids() {

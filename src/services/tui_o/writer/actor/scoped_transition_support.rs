@@ -26,11 +26,8 @@ where
 {
     let channel = writer.channel();
     let suspension = writer.suspension.clone();
-    let deriver = super::super::fresh_resume::configured_deriver(
-        channel,
-        ShadowProvider::Codex,
-        writer.store().ledger(),
-    );
+    let deriver =
+        super::super::fresh_resume::configured_writer_deriver(&mut writer, ShadowProvider::Codex);
     let (_stop, stopped) = watch::channel(false);
     let gate = Arc::new(OwnershipGate::default());
     gate.acquired();
@@ -260,11 +257,8 @@ where
     use crate::services::tui_o::writer::transition_cleanup::{Owed, Refusal, Verdict};
     use crate::services::tui_o::writer::transition_port::Idle;
     let channel = writer.channel();
-    let deriver = super::super::fresh_resume::configured_deriver(
-        channel,
-        ShadowProvider::Codex,
-        writer.store().ledger(),
-    );
+    let deriver =
+        super::super::fresh_resume::configured_writer_deriver(&mut writer, ShadowProvider::Codex);
     let (_stop, stopped) = watch::channel(false);
     let gate = Arc::new(OwnershipGate::default());
     gate.acquired();

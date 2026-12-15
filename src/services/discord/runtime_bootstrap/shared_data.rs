@@ -165,6 +165,7 @@ pub(super) fn run_bot_build_shared_data(
         // `Instant::now` ↔ `TurnFinalizer::spawn` ↔ `broadcast::channel`) is
         // preserved.
         restart: RestartLifecycle {
+            channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
             #[cfg(unix)]
             native_channel_owners: std::sync::OnceLock::new(),

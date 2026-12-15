@@ -28,8 +28,7 @@ where
     B: BindingEvents,
 {
     let mut writer = writer.with_repost_stop(stop.clone());
-    let mut deriver =
-        fresh_resume::configured_deriver(writer.channel(), provider, writer.store().ledger());
+    let mut deriver = fresh_resume::configured_writer_deriver(&mut writer, provider);
     #[cfg(unix)]
     let native_notices = native.as_ref().map(native_input::NativePort::notice_lookup);
     #[cfg(not(unix))]
@@ -130,6 +129,7 @@ where
         actor.writer.retry_cycle = Some(writer::local_retry::RetryCycle::default());
         match actor.rescope() {
             fresh_resume::Rescope::Changed => {
+                tick.native_changed();
                 actor.writer.wake_repost();
                 quiescent = false;
                 sources_resumed = false;
@@ -160,7 +160,15 @@ where
             && !owing.demand.wanted()
             && !actor.transitions.pending()
             && !actor.sources.reader_maintenance_due();
-        if !tick.needs_work(actor.writer.store(), provider, can_skip) {
+        #[cfg(unix)]
+        let before_sources = actor.sources.native_state();
+        #[cfg(unix)]
+        let native_work = native.as_ref().map(|port| (port, before_sources));
+        #[cfg(not(unix))]
+        let native_work = None;
+        let (needs_work, _offer) =
+            tick.needs_work(actor.writer.store(), provider, can_skip, native_work);
+        if !needs_work {
             let serial = actor.writer.store().ledger().next_serial();
             actor.repost_if_ready().await;
             if actor.writer.store().ledger().next_serial() != serial {
@@ -170,11 +178,6 @@ where
             // Retention health advances on the observation even when output waits for input.
             if !actor.writer.is_stopped() && actor.sources_allowed() {
                 actor.sources.publish_reader_count(&mut actor.writer);
-            }
-            #[cfg(unix)]
-            if let Some(port) = &native {
-                // Native registry revisions and reply anchors can change without a transcript write.
-                actor.sources.offer_native(port).await;
             }
             actor.publish_unsettled(&unsettled);
             continue;
@@ -296,8 +299,15 @@ where
             next = Some(Duration::ZERO);
         }
         #[cfg(unix)]
-        if let Some(port) = &native {
-            actor.sources.offer_native(port).await;
+        {
+            let (source_revision, _) = actor.sources.native_state();
+            if _offer.permits(source_revision != before_sources.0)
+                && !actor.writer.is_stopped()
+                && let Some(port) = &native
+            {
+                actor.sources.offer_native(port).await;
+                tick.native_observed(source_revision);
+            }
         }
         actor.prepare_notices(&fresh, native.as_ref()).await;
         if !card_staged {

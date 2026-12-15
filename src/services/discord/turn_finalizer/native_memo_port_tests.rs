@@ -327,6 +327,9 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     assert_eq!(initial.registrations.len(), 1);
     assert_eq!(initial.registry_revisions.len(), 1);
     let known = Some(initial.registry_revisions.as_slice());
+    let work_stamp = || rig.port.inner.work_stamp();
+    let first = std::task::Poll::Ready(Some(initial.registry_revisions[0]));
+    assert_eq!(work_stamp(), first);
     for _ in 0..3 {
         assert!(
             rig.port
@@ -340,6 +343,7 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
 
     let other = Rig::new(&root, &shared, channel + 1, false).await;
     r3_keyed(&shared, channel + 1, &other.id, &other.key).await;
+    assert_eq!(work_stamp(), first);
     assert!(
         rig.port
             .inner
@@ -350,6 +354,16 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     );
 
     r3_keyed(&shared, channel, &rig.id, &rig.key).await;
+    let owner = shared
+        .restart
+        .native_channel_owners
+        .get()
+        .unwrap()
+        .opened(channel)
+        .unwrap();
+    let lock = owner.lock().await;
+    assert!(work_stamp().is_pending());
+    drop(lock);
     let next = rig
         .port
         .inner
@@ -358,6 +372,10 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
         .unwrap()
         .expect("this channel has new committed evidence");
     assert_ne!(next.registry_revisions, initial.registry_revisions);
+    assert_eq!(
+        work_stamp(),
+        std::task::Poll::Ready(Some(next.registry_revisions[0]))
+    );
     assert_eq!(next.registrations.len(), 1);
     assert_eq!(next.registrations[0].ticket, rig.fixture.ticket);
 }
