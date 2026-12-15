@@ -574,6 +574,60 @@ async fn only_a_recovered_body_ends_a_pending_adoption() {
     .await;
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn o_owned_live_herdr_end_notice_does_not_capture_or_commit_pg() {
+    use crate::services::discord::outbound::completed_turn_ledger::o_pending;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
+    let provider = ProviderKind::Claude;
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 41;
+    let cases = [(9_425_034, false), (9_425_035, true)];
+    let kind = RuntimeHandoffKind::ClaudeTui;
+    let _owned = force_channels(&cases.map(|(id, _)| (id, kind)));
+    let mut observed = Vec::new();
+
+    for (id, silent) in cases {
+        let recorder = start(id).await;
+        let mut state = recovery_state(id, 0, kind);
+        state.hosted_execution_nonce = Some("live-herdr-execution".into());
+        state.silent_turn = silent;
+        state.input_origin_ids = vec![format!("live-end-origin-{id}")];
+        assert!(state.output_path.is_none() && state.owes_origin_receipt());
+        assert_eq!(o_pending::requires_delivery_context(&state), !silent);
+        let outcome = relay_recovery_body_to_placeholder(
+            &recorder.http,
+            &shared,
+            &state,
+            ChannelId::new(id),
+            None,
+            state_extractors::RecoveryPayload::LiveExecutionEnded,
+            None,
+        )
+        .await;
+        assert_eq!(outcome, RecoveryRelayOutcome::Delivered);
+        assert_eq!(recorder.contents().len(), 1);
+        let committed = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM turns WHERE turn_id = $1 AND terminal_outcome IS NOT NULL)",
+        )
+        .bind(crate::db::turns::discord_turn_id(id, state.user_msg_id))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        observed.push((o_pending::no_pending(&provider, id), committed));
+    }
+
+    assert_eq!(observed, [(true, false), (true, false)]);
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
     with_isolated_runtime_root(|| async move {
@@ -633,6 +687,21 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
         .await;
         assert_eq!(outcome, RecoveryRelayOutcome::NoticeOnly);
         assert!(recorder.calls().is_empty());
+        assert!(no_delivery_record(&ProviderKind::Claude, channel));
+
+        let interrupted = state_extractors::RecoveryPayload::Interrupted(BODY);
+        let outcome = relay_recovery_body_to_placeholder(
+            &recorder.http,
+            &shared,
+            &state,
+            ChannelId::new(channel),
+            None,
+            interrupted,
+            None,
+        )
+        .await;
+        assert_eq!(outcome, RecoveryRelayOutcome::NoticeOnly);
+        assert_eq!(recorder.contents(), [stale_inflight_message("")]);
         assert!(no_delivery_record(&ProviderKind::Claude, channel));
 
         let channel = 9_425_012;

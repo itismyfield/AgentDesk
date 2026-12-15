@@ -338,18 +338,18 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
     let Ok(owned) = o_owns_recovery_body(state, channel_id.get()) else {
         return RecoveryRelayOutcome::TransientFailure;
     };
-    if owned {
-        if matches!(payload, state_extractors::RecoveryPayload::Text(_)) {
-            let handoff = delegate_captured_recovery_body(shared, state).await;
-            return if handoff.outcome.delivered() {
-                RecoveryRelayOutcome::NoticeOnly
-            } else {
-                handoff.outcome
-            };
-        }
-        if !capture_or_record(shared, state, TerminalOutcome::Failed).await {
-            return RecoveryRelayOutcome::SettlementPending;
-        }
+    if owned && matches!(payload, state_extractors::RecoveryPayload::Text(_)) {
+        let handoff = delegate_captured_recovery_body(shared, state).await;
+        return if handoff.outcome.delivered() {
+            RecoveryRelayOutcome::NoticeOnly
+        } else {
+            handoff.outcome
+        };
+    }
+    let interrupted_notice =
+        owned && matches!(payload, state_extractors::RecoveryPayload::Interrupted(_));
+    if interrupted_notice && !capture_or_record(shared, state, TerminalOutcome::Failed).await {
+        return RecoveryRelayOutcome::SettlementPending;
     }
     let marker = payload.marker(state, owned);
     let claim =
@@ -368,6 +368,9 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
         claim,
     ));
     match relay.await {
+        Ok(BodySend::Sent(RecoveryRelayOutcome::Delivered)) if interrupted_notice => {
+            RecoveryRelayOutcome::NoticeOnly
+        }
         Ok(BodySend::Sent(outcome)) => outcome,
         Ok(BodySend::OwnedByO) | Err(_) => RecoveryRelayOutcome::TransientFailure,
     }
