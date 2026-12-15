@@ -237,7 +237,7 @@ fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
     (!live.text.trim().is_empty() || !live.uploads.is_empty())
         && !crate::services::discord::catch_up::handled_command::is_text_command(live.text)
         && !NOT_TYPED.iter().any(|prefix| live.text.starts_with(prefix))
-        && restart.reconcile_done.load(Relaxed)
+        && !shared.channel_restart_recovery_pending(live.channel_id)
         && !restart.restart_pending.load(Relaxed)
         && !restart.shutting_down.load(Relaxed)
 }

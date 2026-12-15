@@ -5,8 +5,4 @@ tokio::task_local! {
         tokio::sync::oneshot::Sender<()>,
         tokio::sync::oneshot::Receiver<()>,
     )>>;
-    pub static BEFORE_INGRESS_HOLD: std::cell::RefCell<Option<(
-        tokio::sync::oneshot::Sender<()>,
-        tokio::sync::oneshot::Receiver<()>,
-    )>>;
 }
