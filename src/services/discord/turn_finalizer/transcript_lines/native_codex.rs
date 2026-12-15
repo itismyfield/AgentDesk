@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::agent_protocol::StreamMessage;
+use crate::services::provider_stream::codex_error_result;
 
 pub(super) fn process_native_codex_messages(
     record: &serde_json::Value,

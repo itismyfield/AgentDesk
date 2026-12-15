@@ -28,7 +28,7 @@ fn admitted_rollout_reset(
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(logical) else {
         return None;
     };
-    if generation != crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(logical) {
+    if generation != tmux_generation_file_mtime_ns(logical) {
         return None;
     }
     let started = crate::services::discord::inflight::parse_started_at_unix(&row.started_at)?;

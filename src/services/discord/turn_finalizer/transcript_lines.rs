@@ -1,6 +1,6 @@
 use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
 use crate::services::agent_protocol::{StatusEvent, TaskNotificationKind};
-use crate::services::discord::formatting::{codex_error_result, format_tool_input, truncate_str};
+use crate::services::discord::formatting::{format_tool_input, truncate_str};
 use crate::services::discord::placeholder_live_events::{
     RecentPlaceholderEvent, events_from_json, status_events_from_json,
 };
