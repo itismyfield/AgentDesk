@@ -224,6 +224,7 @@ pub(super) fn verified_observed(
     Ok(VerifiedEnd {
         end,
         snapshot: Some(snapshot),
+        deferred_retired: false,
         captured: false,
         tail: tail.map(Arc::new),
         previous,
