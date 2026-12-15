@@ -546,102 +546,75 @@ mod tests {
         assert_eq!(event.channel_id, channel_id);
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn thread_finalize_removes_parent_mapping_and_schedules_parent_kickoff() {
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = EnvGuard::set_root(root.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let parent = ChannelId::new(4_024_190);
-        let thread = ChannelId::new(4_024_191);
-        let user_msg_id = 4_024_192;
-        shared.dispatch.thread_parents.insert(parent, thread);
-        assert!(
-            crate::services::discord::mailbox_try_start_turn(
-                &shared,
-                thread,
-                Arc::new(CancelToken::new()),
-                UserId::new(9),
-                MessageId::new(user_msg_id),
-            )
-            .await
-        );
-        shared.restart.global_active.store(1, Ordering::Relaxed);
+    #[test]
+    fn thread_finalize_removes_parent_mapping_and_schedules_parent_kickoff() {
+        for (parent, thread, submitted, active) in [
+            (4_024_190, 4_024_191, 4_024_192, 4_024_192),
+            (4_024_193, 4_024_194, 4_024_195, 4_024_196),
+        ] {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+                let root = tempfile::tempdir().expect("runtime root");
+                let env = EnvGuard::set_root(root.path());
+                let shared = crate::services::discord::make_shared_data_for_tests();
+                let parent = ChannelId::new(parent);
+                let thread = ChannelId::new(thread);
+                shared.dispatch.thread_parents.insert(parent, thread);
+                assert!(
+                    crate::services::discord::mailbox_try_start_turn(
+                        &shared,
+                        thread,
+                        Arc::new(CancelToken::new()),
+                        UserId::new(9),
+                        MessageId::new(active),
+                    )
+                    .await
+                );
+                shared.restart.global_active.store(1, Ordering::Relaxed);
 
-        let outcome = do_finalize(
-            TurnKey::new(thread, user_msg_id, 0),
-            ProviderKind::Claude,
-            &TerminalEvent::Complete,
-            FinalizeContext::bridge(),
-            None,
-            &shared,
-        )
-        .await;
+                let outcome = do_finalize(
+                    TurnKey::new(thread, submitted, 0),
+                    ProviderKind::Claude,
+                    &TerminalEvent::Complete,
+                    FinalizeContext::bridge(),
+                    None,
+                    &shared,
+                )
+                .await;
 
-        assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
-        assert!(
-            !shared.dispatch.thread_parents.contains_key(&parent),
-            "finalizing the thread turn must drop its parent mapping"
-        );
-        assert_eq!(
-            shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-            1,
-            "dropping the parent mapping must schedule the parent queue kick"
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn guarded_miss_preserves_parent_mapping_and_skips_parent_kickoff() {
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = EnvGuard::set_root(root.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let parent = ChannelId::new(4_024_193);
-        let thread = ChannelId::new(4_024_194);
-        let stale_user_msg_id = 4_024_195;
-        let active_user_msg_id = 4_024_196;
-        shared.dispatch.thread_parents.insert(parent, thread);
-        assert!(
-            crate::services::discord::mailbox_try_start_turn(
-                &shared,
-                thread,
-                Arc::new(CancelToken::new()),
-                UserId::new(9),
-                MessageId::new(active_user_msg_id),
-            )
-            .await
-        );
-        shared.restart.global_active.store(1, Ordering::Relaxed);
-
-        let outcome = do_finalize(
-            TurnKey::new(thread, stale_user_msg_id, 0),
-            ProviderKind::Claude,
-            &TerminalEvent::Complete,
-            FinalizeContext::bridge(),
-            None,
-            &shared,
-        )
-        .await;
-
-        assert!(matches!(
-            outcome,
-            FinalizeOutcome::Finalized {
-                removed_token: None,
-                ..
-            }
-        ));
-        assert!(
-            shared
-                .dispatch
-                .thread_parents
-                .get(&parent)
-                .is_some_and(|thread_id| *thread_id == thread),
-            "guarded-miss finalize must leave thread-parent mappings untouched"
-        );
-        assert_eq!(
-            shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-            0,
-            "guarded-miss finalize must not schedule a parent kick"
-        );
+                if submitted == active {
+                    assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
+                    assert!(!shared.dispatch.thread_parents.contains_key(&parent));
+                } else {
+                    assert!(matches!(
+                        outcome,
+                        FinalizeOutcome::Finalized {
+                            removed_token: None,
+                            ..
+                        }
+                    ));
+                    assert!(
+                        shared
+                            .dispatch
+                            .thread_parents
+                            .get(&parent)
+                            .is_some_and(|id| *id == thread)
+                    );
+                }
+                assert_eq!(
+                    shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
+                    if submitted == active { 1 } else { 0 },
+                    "parent kickoff for submit {submitted} and active {active}",
+                );
+                drop(shared);
+                drop(env);
+                drop(root);
+                drop(lock);
+            });
+        }
     }
 }

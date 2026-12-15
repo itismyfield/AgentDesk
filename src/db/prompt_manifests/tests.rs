@@ -263,6 +263,97 @@ async fn manifest_storage_stats_counts_utf8_bytes_not_chars_pg() {
     test_db.drop().await;
 }
 
+#[tokio::test]
+async fn prompt_manifest_original_bytes_migration_is_idempotent_pg() {
+    let test_db = PromptManifestPgDatabase::create().await;
+    let pool = test_db.migrate().await;
+    sqlx::query("ALTER TABLE prompt_manifest_layers ALTER COLUMN original_bytes DROP NOT NULL")
+        .execute(&pool)
+        .await
+        .expect("restore legacy schema for fixture");
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO prompt_manifests (turn_id, channel_id) VALUES ('legacy-bytes', '42') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seed legacy manifest");
+    sqlx::query(
+        "INSERT INTO prompt_manifest_layers
+             (manifest_id, layer_name, enabled, chars, content_sha256, content_visibility,
+              full_content, redacted_preview, original_bytes)
+         VALUES
+             ($1, 'body', TRUE, 3, 'hash', 'adk_provided', '한글🙂', 'preview', NULL),
+             ($1, 'preview', TRUE, 100, 'hash', 'user_derived', NULL, '요청', NULL),
+             ($1, 'bodyless', TRUE, 31, 'hash', 'user_derived', NULL, NULL, NULL),
+             ($1, 'empty', TRUE, 17, 'hash', 'adk_provided', '', NULL, NULL),
+             ($1, 'canonical', TRUE, 120, 'hash', 'adk_provided', 'short', NULL, 900)",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .expect("seed legacy and already canonical layers");
+
+    const MIGRATION: &str =
+        include_str!("../../../migrations/postgres/0235_prompt_manifest_original_bytes.sql");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(MIGRATION))
+        .execute(&pool)
+        .await
+        .expect("backfill legacy layer sizes");
+    sqlx::query(
+        "UPDATE prompt_manifest_layers SET chars=1, full_content=NULL, redacted_preview=NULL",
+    )
+    .execute(&pool)
+    .await
+    .expect("trim the old metadata sources after backfill");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(MIGRATION))
+        .execute(&pool)
+        .await
+        .expect("reapply the same migration after the source values changed");
+
+    let manifest = fetch_prompt_manifest(Some(&pool), "legacy-bytes")
+        .await
+        .expect("read canonical layer sizes")
+        .expect("legacy manifest remains present");
+    let sizes = manifest
+        .layers
+        .iter()
+        .map(|layer| (layer.layer_name.as_str(), layer.original_bytes))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        sizes,
+        std::collections::BTreeMap::from([
+            ("body", 10),
+            ("preview", 6),
+            ("bodyless", 31),
+            ("empty", 0),
+            ("canonical", 900),
+        ])
+    );
+    let cfg = crate::config::PromptManifestRetentionConfig::default();
+    let stats = super::manifest_storage_stats(&pool, &cfg)
+        .await
+        .expect("aggregate canonical byte sizes");
+    assert_eq!(
+        (stats.total_original_bytes, stats.total_stored_bytes),
+        (947, 0)
+    );
+    let err = sqlx::query(
+        "UPDATE prompt_manifest_layers SET original_bytes=NULL WHERE layer_name='body'",
+    )
+    .execute(&pool)
+    .await
+    .expect_err("legacy nulls cannot return after migration");
+    assert_eq!(
+        err.as_database_error().and_then(|db| db.code()).as_deref(),
+        Some("23502")
+    );
+
+    crate::db::postgres::close_test_pool(pool, "prompt manifest pg")
+        .await
+        .expect("close test pool");
+    test_db.drop().await;
+}
+
 #[test]
 fn prompt_manifest_layer_truncates_adk_provided_at_byte_cap() {
     let cfg = crate::config::PromptManifestRetentionConfig {
@@ -286,7 +377,7 @@ fn prompt_manifest_layer_truncates_adk_provided_at_byte_cap() {
     assert!(layer.is_truncated, "layer should be flagged truncated");
     assert_eq!(
         layer.original_bytes,
-        Some(body.len() as i64),
+        body.len() as i64,
         "original_bytes must reflect the pre-truncation size"
     );
     let stored = layer.full_content.as_deref().unwrap();
@@ -408,7 +499,7 @@ async fn prompt_manifest_save_applies_write_time_cap_via_global_pg() {
     let stored: Option<String> = row.try_get("full_content").unwrap_or(None);
     let is_truncated: bool = row.try_get("is_truncated").unwrap_or(false);
     let content_sha256: String = row.try_get("content_sha256").unwrap_or_default();
-    let original_bytes: Option<i64> = row.try_get("original_bytes").ok().flatten();
+    let original_bytes: i64 = row.try_get("original_bytes").expect("saved byte count");
 
     let stored = stored.expect("body stored");
     assert!(stored.len() <= 64, "saved body must fit byte cap");
@@ -416,7 +507,7 @@ async fn prompt_manifest_save_applies_write_time_cap_via_global_pg() {
     assert_eq!(content_sha256, super::sha256_hex(&big_body));
     assert_eq!(
         original_bytes,
-        Some(big_body.len() as i64),
+        big_body.len() as i64,
         "original_bytes must reflect the pre-truncation length"
     );
 

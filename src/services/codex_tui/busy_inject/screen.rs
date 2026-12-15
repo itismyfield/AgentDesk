@@ -47,8 +47,7 @@ pub fn read(capture: &str) -> Screen {
 /// Owned delivery ignores editor contents, but Enter must still mean prompt submission.
 pub fn delivery_veto(capture: &str) -> Option<super::Veto> {
     let plain = strip_ansi_escape_sequences(capture);
-    composer_status::owned_modal(&plain, composer_content::submission_composer_start(&plain))
-        .then_some(super::Veto::Modal)
+    composer_content::owned_modal(&plain).then_some(super::Veto::Modal)
 }
 
 pub fn draft_may_be_present(capture: &str) -> bool {
@@ -107,7 +106,7 @@ pub(crate) fn append_veto(capture: &str, shown: &Screen) -> Option<super::Veto> 
     use super::Veto;
     let plain = strip_ansi_escape_sequences(capture);
     let rows: Vec<_> = plain.lines().collect();
-    let top = rows.iter().rposition(|row| row.starts_with('›'));
+    let top = composer_status::last_prompt(&rows);
     let draft = top.map(|top| rows[top..].join("\n")).unwrap_or_default();
     if draft.trim_start_matches('›').trim_start().starts_with('/') {
         return Some(Veto::DraftCommandUnproven);

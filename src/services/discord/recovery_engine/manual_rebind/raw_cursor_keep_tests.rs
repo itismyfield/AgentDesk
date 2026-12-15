@@ -270,12 +270,9 @@ fn rebind_case(cursor: Cursor, cancelled: bool, entry: Entry) {
 
 #[test]
 fn rebind_keeps_matching_raw_incumbent_and_delivers_new_tail() {
-    rebind_case(Cursor::Raw, false, Entry::Override);
-}
-
-#[test]
-fn cancelled_raw_successor_does_not_skip_gap_to_a_later_floor() {
-    rebind_case(Cursor::Raw, true, Entry::Floor);
+    for (cancelled, entry) in [(false, Entry::Override), (true, Entry::Floor)] {
+        rebind_case(Cursor::Raw, cancelled, entry);
+    }
 }
 
 /// The stall watchdog's pinned rebind of a normalized row whose rollout moved to

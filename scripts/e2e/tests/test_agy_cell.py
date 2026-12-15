@@ -247,7 +247,8 @@ class DeployRequests(CellFixture):
     def test_instance_env_prioritizes_its_python_and_keeps_an_environment_allowlist(self):
         python_bin = Path("/usr/local/bin")
         homebrew_bins = (Path("/opt/homebrew/bin"), Path("/opt/homebrew/opt/postgresql@17/bin"))
-        existing_dirs = (*homebrew_bins, python_bin)
+        operator_bin = self.root / "bin"
+        existing_dirs = (*homebrew_bins, python_bin, operator_bin)
         debug_bin = self.root / "worktree/target/debug"
         with (
             mock.patch.object(sys, "executable", str(python_bin / "python3")),
@@ -256,8 +257,18 @@ class DeployRequests(CellFixture):
                                          "GEMINI_API_KEY": "fixture-value", "UNRELATED": "fixture-value"}, clear=True),
         ):
             env = instance.instance_env({"worktree": self.root / "worktree"})
-        expected_path = os.pathsep.join(map(str, (debug_bin, python_bin, *homebrew_bins, "/usr/bin", "/bin")))
+        expected_path = os.pathsep.join(map(str, (debug_bin, python_bin, *homebrew_bins, operator_bin, "/usr/bin", "/bin")))
         self.assertEqual(env, {"PATH": expected_path, "HOME": str(self.root), "LC_ALL": "C"})
+
+    def test_pipe_finds_agent_op_in_home_bin_without_inheriting_credentials(self):
+        agent_op = self.root / "bin/agent-op"
+        agent_op.parent.mkdir()
+        agent_op.write_text('#!/bin/sh\ntest -z "$GEMINI_API_KEY" && echo fixture\n')
+        agent_op.chmod(0o700)
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "HOME": str(self.root),
+                                          "GEMINI_API_KEY": "fixture-value"}, clear=True):
+            instance._pipe(["agent-op", "read", "fixture"], ["/bin/sh", "-c", 'read value && test "$value" = fixture'],
+                           instance.instance_env({"worktree": self.root}))
 
     def hook(self, agy_config, *, launchctl_print_rc=0):
         tools = self.root / "tools"
@@ -634,9 +645,9 @@ class AgyRotation(CellFixture):
         self.assertIn('"status": "SUBMITTED"', done.stdout)
         plist = (self.root / "Library/LaunchAgents/com.agentdesk.e2e-continuous-agy.plist").read_text()
         self.assertIn(f"<string>{self.config}</string>", plist)
-        # `ensure` builds with cargo from this PATH, and launchd gives no login shell to find it.
-        self.assertEqual(plistlib.loads(plist.encode())["EnvironmentVariables"]["PATH"].split(":")[0],
-                         f"{self.root}/.cargo/bin")
+        paths = plistlib.loads(plist.encode())["EnvironmentVariables"]["PATH"].split(":")
+        self.assertEqual(paths[0], f"{self.root}/.cargo/bin")
+        self.assertIn(str(self.root / "bin"), paths)
         self.assertIn("bootstrap", (self.root / "launchctl.log").read_text())
         ticked = driver.tick(self.config, 100, run_request=self.deploys, clock=lambda: 100)
         self.assertEqual((ticked["deploy"]["status"], ticked["scheduled"]["status"]), ("PASS", "UNEVALUABLE"))
