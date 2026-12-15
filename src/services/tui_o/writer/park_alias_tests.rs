@@ -270,11 +270,7 @@ async fn missing_active_source_without_successor_alarms_then_keeps_claim_quarant
         probes: AtomicUsize::new(0),
         boots: AtomicUsize::new(0),
     });
-    let ready = Arc::new(Readiness::default());
-    let host = hosted(&h, &io, &ready);
-    until(&h, || ready.accepts(CHANNEL)).await;
-    assert!(ready.accepts(CHANNEL));
-    let (path, fresh) = transcript(&empty.path, "active.jsonl", "B", &row("initial", REPLY));
+    let (path, fresh) = transcript(&empty.path, "active.jsonl", "B", b"");
     bindings.commit(bound(
         3,
         Some(&filled),
@@ -282,6 +278,11 @@ async fn missing_active_source_without_successor_alarms_then_keeps_claim_quarant
         BindingCause::Clear,
         None,
     ));
+    let ready = Arc::new(Readiness::default());
+    let host = hosted(&h, &io, &ready);
+    until(&h, || ready.accepts(CHANNEL)).await;
+    assert!(ready.accepts(CHANNEL));
+    append(&path, &row("initial", REPLY));
     until(&h, || h.port.posts().len() == 1).await;
     assert_eq!(h.port.posts(), [REPLY]);
     let saved = path.with_extension("saved");
