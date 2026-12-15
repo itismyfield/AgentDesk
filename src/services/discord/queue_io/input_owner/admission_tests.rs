@@ -1367,7 +1367,13 @@ async fn hold_bound_remaining_lease_alarms_and_stops_retrying_without_ownership_
     crate::logging::test_capture::pin_callsite_interest();
     let _root = TestRuntimeRootGuard::with_isolated_config();
     let rig = Rig::open(84_343, ProviderKind::Claude, None, true).await;
-    let capture = Capture::new(rig.channel.get(), WitnessSample::at("herdr", CLAUDE_DRAFT));
+    let capture = Capture::new(
+        rig.channel.get(),
+        WitnessSample {
+            transcript: Transcript::Unknown,
+            ..WitnessSample::at("herdr", CLAUDE_DRAFT)
+        },
+    );
     let logs = Logs::default();
     let _dispatch = tracing::dispatcher::set_default(&logs.dispatch());
     rig.lease(Some(OLD_MESSAGE)).await;
