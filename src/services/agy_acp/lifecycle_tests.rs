@@ -938,10 +938,12 @@ mod recorded_relay {
         use std::collections::BTreeMap;
 
         const CHILD: &str = "ADK_AGY_RECORDED_TMP_CHILD";
-        const AMBIENT: [&str; 4] = [
+        const AMBIENT: [&str; 6] = [
             "SYNTHETIC_AMBIENT",
+            "HERDR_ENV",
             "HERDR_PANE_ID",
             "HERDR_SESSION",
+            "HERDR_PANE_RUNTIME_ID",
             RELAY_ENV,
         ];
         let name = concat!(
@@ -1008,9 +1010,10 @@ mod recorded_relay {
             .enable_all()
             .build()
             .unwrap();
-        let entry = std::env::current_exe().unwrap();
+        let mut relay_keys = Vec::new();
         for reject in [true, false] {
             let mut launch = provider.clone();
+            launch.env.push(("HERDR_FUTURE_KEY".into(), "1".into()));
             if reject {
                 launch
                     .env
@@ -1039,24 +1042,32 @@ mod recorded_relay {
                 plan,
                 &launch,
                 instance.herdr.endpoint_key.clone(),
-                &entry,
+                std::path::Path::new("/usr/bin/env"),
             )
             .unwrap();
             let spec = relay.dir().parent().unwrap().join("spec.json");
             let document = read_json_for_test(&spec).unwrap();
             let unset_env = document["unset_env"].as_array().unwrap();
             assert!(unset_env.contains(&json!("NVIDIA_API_KEY")));
-            let pane_unset = relay.command().split("unset ").nth(2).unwrap();
-            let keys = pane_unset.split_once(" &&").unwrap().0;
-            assert_eq!(
-                (
-                    crate::services::herdr_launch::HERDR_PANE_ENV.contains(&"HERDR_SESSION"),
-                    keys.split_whitespace().any(|key| key == "HERDR_SESSION"),
-                    unset_env.contains(&json!("HERDR_SESSION")),
-                ),
-                (true, true, true),
-                "HERDR_SESSION in pane keys, relay unset and spec.unset_env"
-            );
+            assert!(unset_env.contains(&json!("HERDR_SESSION")));
+            if !reject {
+                let output = std::process::Command::new("/bin/sh")
+                    .args(["-c", relay.command()])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                let env = String::from_utf8(output.stdout).unwrap();
+                assert!(
+                    env.lines()
+                        .any(|line| line.starts_with(&format!("{RELAY_ENV}=")))
+                );
+                relay_keys = env
+                    .lines()
+                    .filter_map(|line| line.split_once('='))
+                    .filter(|(key, _)| key.starts_with("HERDR_"))
+                    .map(|(key, _)| key.to_owned())
+                    .collect();
+            }
             let result = runtime.block_on(await_within(serve(&spec), WAIT_CAP));
             if reject {
                 assert_eq!(result.unwrap_err().to_string(), rejection);
@@ -1113,6 +1124,14 @@ mod recorded_relay {
         assert_eq!(values.get("PATH").copied(), Some(expected_path.as_str()));
         assert_eq!(values.get("AGENTDESK_TEST_AGY_LOGIN"), Some(&"1"));
         assert_eq!(values.get("AGY_CLI_DISABLE_AUTO_UPDATE"), Some(&"1"));
+        let child_keys: Vec<_> = values
+            .keys()
+            .filter(|key| key.starts_with("HERDR_"))
+            .collect();
+        assert!(
+            relay_keys.is_empty() && child_keys.is_empty(),
+            "relay {relay_keys:?}, agy {child_keys:?}"
+        );
         for key in AMBIENT
             .into_iter()
             .chain(["NVIDIA_API_KEY", "GEMINI_API_KEY"])
