@@ -309,6 +309,7 @@ impl RelayE2eHarness {
             &root.path().join("config").join("agentdesk.yaml"),
         );
         let mock = discord_mock::DiscordMockState::new();
+        mock.name_channel(CHANNEL_ID, "relay-e2e-cc");
         let (proxy, gateway_url, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy.clone(), gateway_url).await;
         // Storage opens after the shared test-env lock, the canonical lock order.

@@ -704,11 +704,11 @@ pub(in crate::services::discord) async fn start(
     )
 }
 
-/// An inbound user message on the fixture's private channel.
 pub(in crate::services::discord) fn user_message(id: u64, text: &str) -> serenity::Message {
     let mut message = serenity::Message::default();
     message.id = MessageId::new(id);
     message.channel_id = ChannelId::new(CHANNEL_ID);
+    message.guild_id = Some(serenity::GuildId::new(940_487_400_000_009));
     message.author.id = UserId::new(USER_ID);
     message.author.name = "queue-user".to_string();
     message.content = text.to_string();

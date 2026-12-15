@@ -468,7 +468,6 @@ fn settle_failed_send<C>(
     expected: &RestartCompletionReport,
     failure: ClassifiedOutboundPostError,
     token_hash: &str,
-    is_dm: bool,
     now: &C,
 ) -> Result<(), RestartReportError>
 where
@@ -484,7 +483,7 @@ where
         report
             .permanently_rejected_bot_hashes
             .insert(token_hash.to_owned());
-        match delivery_candidates(&report, is_dm) {
+        match delivery_candidates(&report) {
             DeliveryCandidates::AllRejected => return reject_report_delivery(path, &report),
             DeliveryCandidates::Remaining => {
                 // Starts the expiry window without a backoff that would also hold back siblings.
@@ -501,7 +500,6 @@ async fn send_report<C>(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     path: &Path,
-    is_dm: bool,
     text: &str,
     report: &RestartCompletionReport,
     now: &C,
@@ -520,7 +518,7 @@ where
             .permanently_rejected_bot_hashes
             .contains(&shared.token_hash)
         {
-            match delivery_candidates(&current, is_dm) {
+            match delivery_candidates(&current) {
                 DeliveryCandidates::AllRejected => {
                     let _ = reject_report_delivery(path, &current);
                 }
@@ -561,11 +559,7 @@ enum DeliveryCandidates {
     Unconfirmed,
 }
 
-fn delivery_candidates(report: &RestartCompletionReport, is_dm: bool) -> DeliveryCandidates {
-    // Only the current bot can deliver to its DM channel.
-    if is_dm {
-        return DeliveryCandidates::AllRejected;
-    }
+fn delivery_candidates(report: &RestartCompletionReport) -> DeliveryCandidates {
     let Some(candidates) = report.provider_kind().and_then(|provider| {
         confirmed_restart_report_candidates(
             &provider,
@@ -588,8 +582,9 @@ fn consume_report_for_routing_failure(
     path: &Path,
     report: &RestartCompletionReport,
     reason: BotChannelRoutingGuardFailure,
+    is_dm: bool,
 ) {
-    if !reason.is_expected_cross_bot_skip()
+    if (is_dm || !reason.is_expected_cross_bot_skip())
         && matches!(
             compare_delete(path, &report.attempt),
             Ok(SettleOutcome::Settled)
@@ -599,7 +594,9 @@ fn consume_report_for_routing_failure(
             provider = %report.provider,
             channel_id = report.channel_id,
             attempt = %report.attempt.as_str(),
-            "restart report provider mismatch"
+            %reason,
+            "{}",
+            if is_dm { "restart report target retired" } else { "restart report provider mismatch" }
         );
     }
 }
@@ -678,7 +675,7 @@ async fn flush_restart_reports_with_clock<C>(
         let settings_snapshot = shared.settings.read().await.clone();
         let is_dm = matches!(
             channel_id.to_channel(http.as_ref()).await,
-            Ok(serenity::model::channel::Channel::Private(_))
+            Ok(serenity::Channel::Private(channel)) if channel.id == channel_id
         );
         if let Err(reason) = validate_bot_channel_routing(
             &settings_snapshot,
@@ -687,7 +684,7 @@ async fn flush_restart_reports_with_clock<C>(
             report.channel_name.as_deref(),
             is_dm,
         ) {
-            consume_report_for_routing_failure(&path, &report, reason);
+            consume_report_for_routing_failure(&path, &report, reason, is_dm);
             continue;
         }
         let text = match report.state {
@@ -711,7 +708,7 @@ async fn flush_restart_reports_with_clock<C>(
             RestartReportState::Failed(RestartFailure::Cancelled) => continue,
             RestartReportState::Awaiting => continue,
         };
-        match send_report(http, shared, &path, is_dm, &text, &report, &now).await {
+        match send_report(http, shared, &path, &text, &report, &now).await {
             Some(Ok(())) => {
                 if let Some(user_msg_id) = report.user_msg_id {
                     super::turn_view_reconciler::note_intake_turn_completed(
@@ -727,8 +724,7 @@ async fn flush_restart_reports_with_clock<C>(
                 consume_after_send_acceptance(&path, &report.attempt, true);
             }
             Some(Err(failure)) => {
-                let _ =
-                    settle_failed_send(&path, &report, failure, &shared.token_hash, is_dm, &now);
+                let _ = settle_failed_send(&path, &report, failure, &shared.token_hash, &now);
             }
             None => {}
         }
@@ -799,6 +795,6 @@ mod tests {
         fs::write(&path, r#"{"version":1,"provider":"claude","channel_id":42,"status":"pending","completed_at":"2026-08-01 00:00:00"}"#).unwrap(); let mut migrated = load_report(&path).unwrap().unwrap(); assert!(matches!(migrated.state, RestartReportState::Awaiting));
         let now = chrono::NaiveDateTime::parse_from_str("2026-08-01 00:06:00", "%Y-%m-%d %H:%M:%S").unwrap(); assert!(settle_awaiting_for_flush(&path, &mut migrated, Some(root.path()), now)); assert!(matches!(report(root.path(), &migrated.attempt).state, RestartReportState::Failed(RestartFailure::Unverified)));
         fs::write(&path, "{").unwrap(); assert!(load_restart_reports_in_root(root.path(), &ctx.provider).is_empty()); assert!(path.with_extension("json.invalid").exists());
-        let fresh = announce_restart_in_root(root.path(), &ctx).unwrap(); consume_report_for_routing_failure(&path, &report(root.path(), &fresh), BotChannelRoutingGuardFailure::ChannelNotAllowed); assert_eq!(report(root.path(), &fresh).attempt, fresh); settle_restart_in_root(root.path(), &ctx, &fresh, RestartReportState::Succeeded).unwrap(); consume_report_for_routing_failure(&path, &report(root.path(), &fresh), BotChannelRoutingGuardFailure::ProviderMismatch); assert!(!path.exists());
+        let fresh = announce_restart_in_root(root.path(), &ctx).unwrap(); consume_report_for_routing_failure(&path, &report(root.path(), &fresh), BotChannelRoutingGuardFailure::ChannelNotAllowed, false); assert_eq!(report(root.path(), &fresh).attempt, fresh); settle_restart_in_root(root.path(), &ctx, &fresh, RestartReportState::Succeeded).unwrap(); consume_report_for_routing_failure(&path, &report(root.path(), &fresh), BotChannelRoutingGuardFailure::ProviderMismatch, false); assert!(!path.exists());
     }
 }

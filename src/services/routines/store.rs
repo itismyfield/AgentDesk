@@ -138,6 +138,7 @@ pub struct ClaimedRoutineRun {
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct RunningAgentRoutineRun {
+    pub run_spec: Option<Value>,
     pub run_id: String,
     pub routine_id: String,
     pub agent_id: Option<String>,

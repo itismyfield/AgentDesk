@@ -105,16 +105,7 @@ async fn admitted_context(strategy: &str) -> Value {
     let (result, wakes) = WAKES
         .scope(Cell::new(0), async {
             let result = executor
-                .start_agent_run(
-                    &store,
-                    claimed,
-                    "work".into(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    false,
-                )
+                .start_agent_run(&store, claimed, "work".into(), None, None, None, false)
                 .await
                 .unwrap();
             (result, WAKES.with(Cell::get))
