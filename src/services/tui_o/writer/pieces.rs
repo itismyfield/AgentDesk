@@ -749,7 +749,11 @@ impl UnitDeriver {
 
     pub(super) fn ready_to_certify(&self, source: &SourceId) -> bool {
         !self.has_unsealed()
-            && !self.has_pending_parked_projection(&source.path)
+            && self.tool_card_debt() == 0
+            && self
+                .summary
+                .as_ref()
+                .is_none_or(|run| !run.has_open_source(&source.path))
             && self.upload_input_source().is_none()
             && !self.classifier_prompts.contains_key(&Some(source.clone()))
             && !self.restart.needs_source_history(source)

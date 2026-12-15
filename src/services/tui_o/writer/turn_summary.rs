@@ -140,12 +140,21 @@ impl TurnSummaryRun {
             .is_some_and(|turn| turn.first.is_some() && turn.eligible)
     }
 
-    pub(super) fn has_pending_source(&self, path: &Path) -> bool {
-        let pending = |turn: &Turn| turn.first.is_some() && turn.eligible;
+    fn open_for(&self, path: &Path) -> Option<&Turn> {
         self.open
             .as_ref()
-            .is_some_and(|turn| turn.source.as_deref() == Some(path) && pending(turn))
-            || self.parked.get(path).is_some_and(pending)
+            .filter(|turn| turn.source.as_deref() == Some(path))
+    }
+
+    pub(super) fn has_open_source(&self, path: &Path) -> bool {
+        self.open_for(path).is_some()
+            || self.parked.contains_key(path)
+            || (self.current_source.as_deref() == Some(path) && self.pending_codex_model.is_some())
+    }
+
+    pub(super) fn has_pending_source(&self, path: &Path) -> bool {
+        let pending = |turn: &Turn| turn.first.is_some() && turn.eligible;
+        self.open_for(path).is_some_and(pending) || self.parked.get(path).is_some_and(pending)
     }
 
     fn open(&mut self, value: &Value, id: Option<String>, codex_source: Option<&SourceId>) {
@@ -175,11 +184,7 @@ impl TurnSummaryRun {
     }
 
     pub(super) fn physical_end(&mut self, path: &Path) {
-        if self
-            .open
-            .as_ref()
-            .is_some_and(|turn| turn.source.as_deref() == Some(path))
-        {
+        if self.open_for(path).is_some() {
             self.open = None;
         }
         self.parked.remove(path);

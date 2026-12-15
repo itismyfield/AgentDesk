@@ -350,6 +350,13 @@ impl SourceSpool {
         if holes.len() > MAX_HOLES || holes.windows(2).any(|pair| pair[0].end > pair[1].start) {
             return Ok(None);
         }
+        if let Some(proof) = selected(&self.cursor, self.settled_replay.as_ref(), previous)
+            && proof.scope() == (bind_seq, owed_from, projection)
+            && proof.captured_through == self.cursor.captured_through
+            && proof.open_holes.iter().map(|h| &h.source_range).eq(&holes)
+        {
+            return Ok(None);
+        }
         let mut open_holes = Vec::new();
         for range in holes {
             let Some(seg) = self.segment_for(&range) else {
@@ -474,27 +481,9 @@ impl ChannelStore {
                 && store.ledger.input_notices().unresolved.is_empty()
                 && let Some(spool) = store.sources.get(&source_key(&coord.source))
                 && spool.segment_for(&coord.range).is_some()
-                && spool.replay_proof(&store.ledger).is_none_or(|proof| {
-                    proof.scope() != scope
-                        || proof.captured_through < spool.cursor.captured_through
-                        || proof
-                            .open_holes
-                            .iter()
-                            .any(|hole| hole.source_range == coord.range)
-                })
             {
-                let mut holes = holes.to_vec();
-                if let Some(previous) = spool.replay_proof(&store.ledger) {
-                    holes.extend(
-                        previous
-                            .open_holes
-                            .iter()
-                            .filter(|hole| hole.source_range != coord.range)
-                            .map(|hole| hole.source_range.clone()),
-                    );
-                }
                 let logged = store.ledger.settled_replay(&coord.source);
-                coord.replay = spool.certify(scope, &holes, true, logged)?.map(Box::new);
+                coord.replay = spool.certify(scope, holes, true, logged)?.map(Box::new);
             }
             Ok(())
         })
