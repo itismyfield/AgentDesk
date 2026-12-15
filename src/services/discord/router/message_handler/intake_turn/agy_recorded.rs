@@ -713,6 +713,57 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         }
         assert_eq!(sink.0.lock().unwrap().len(), 1 + usize::from(reserved));
     }
+    let execution = Uuid::new_v4();
+    let nonce = execution.simple().to_string();
+    let incoming = TurnKey {
+        destination: turn.destination,
+        id: NonZeroU64::new(original.get() + 22).unwrap(),
+        nonce: Uuid::new_v4(),
+    };
+    let provider_launch =
+        crate::services::agy_acp::lifecycle_tests::fake_launch(root.path(), "pending");
+    let launch = crate::services::agy_acp::relay::launch::RelayLaunch::prepare(
+        &root.path().join("ar"),
+        crate::services::agy_acp::plan::RecordedStdio {
+            logical_channel: channel.get(),
+            endpoint: recorded_endpoint(channel.get(), channel.get()).unwrap(),
+            owner: owner.clone(),
+            identity: crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
+            execution_nonce: execution,
+            witness: crate::services::session_host::ServerWitness::for_test(1),
+        },
+        &provider_launch,
+        "fixture".into(),
+        std::path::Path::new("/bin/false"),
+    ).unwrap();
+    assert!(!launch.dir().exists());
+    let mut pending = test_support::record(&owner, &nonce, HostedState::Pending);
+    pending.source_ref.initial_source = launch.cancel_source();
+    sqlx::query(
+        "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
+    ).bind(sqlx::types::Json(&pending)).execute(&pool).await.unwrap();
+
+    row.user_msg_id = incoming.id.get();
+    row.turn_nonce = Some(incoming.nonce.to_string());
+    row.hosted_execution_nonce = Some(nonce);
+    inflight::save_inflight_state_create_new(&row).unwrap();
+    let path = delivery_dir.join(format!("{}.json", incoming.id));
+    let mut state = journal.clone();
+    state["key"] = json!(incoming);
+    state["live"]["execution_nonce"] = json!(execution);
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let before = sink.0.lock().unwrap().len();
+    recover().await;
+    recover().await;
+    assert!(inflight::load_inflight_state_read_only_result(&provider, channel.get()).unwrap().is_none());
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(state["last_seq"], 0);
+    assert_eq!(state["ended"], "Complete");
+    assert_eq!(sink.0.lock().unwrap().len(), before + 1);
+    let state: String = sqlx::query_scalar(
+        "SELECT hosted_execution->>'state' FROM sessions WHERE session_key='agy-recorded-fixture'",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(state, "retired");
     assert!(
         shared
             .mailbox(channel)
