@@ -1392,9 +1392,7 @@ mod tests {
         ] {
             let channel = ChannelId::new(channel);
             let lease = Arc::new(RecordingLease::new(channel));
-            let gateway =
-                ObservingGateway::new(lease.clone(), true)
-                    .with_deferred_edit_failure();
+            let gateway = ObservingGateway::new(lease.clone(), true).with_deferred_edit_failure();
             let controller = PlaceholderController::default();
             let placeholder_msg = MessageId::new(channel.get());
             let revalidation_calls = AtomicUsize::new(0);
@@ -1921,10 +1919,7 @@ mod tests {
         ] {
             let channel = ChannelId::new(channel);
             let lease = Arc::new(RecordingLease::new(channel));
-            let gateway = ObservingGateway::new(
-                lease.clone(),
-                transport_ok,
-            );
+            let gateway = ObservingGateway::new(lease.clone(), transport_ok);
             let controller = PlaceholderController::default();
             let placeholder = anchor.map_or(PlaceholderSlot::None, |id| {
                 let message_id = MessageId::new(id);
@@ -2018,8 +2013,7 @@ mod tests {
         ] {
             let channel = ChannelId::new(channel);
             let lease = Arc::new(RecordingLease::new(channel));
-            let gateway =
-                ObservingGateway::new(lease.clone(), true);
+            let gateway = ObservingGateway::new(lease.clone(), true);
             let controller = PlaceholderController::default();
             let placeholder_msg = MessageId::new(placeholder);
             let key = placeholder_key(channel, placeholder_msg);
