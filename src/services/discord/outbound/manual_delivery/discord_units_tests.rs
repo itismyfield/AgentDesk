@@ -135,36 +135,35 @@ fn supplementary_over_limit() -> String {
 #[tokio::test]
 async fn send_routes_supplementary_body_over_2000_units_to_attachment_or_chunks() {
     let body = supplementary_over_limit();
-
-    let client = MockManualOutboundClient::default();
-    assert_eq!(send(&client, &body, ANNOUNCE).await, attachment_outcome());
-    assert!(client.posts.lock().unwrap().is_empty());
-
-    let client = MockManualOutboundClient::default();
-    let outcome = send(&client, &body, UtilityBotRole::Notify.alias()).await;
-    assert_chunked(&client, outcome, &body);
-}
-
-#[tokio::test]
-async fn dm_routes_supplementary_body_over_2000_units_to_attachment_or_chunks() {
-    let body = supplementary_over_limit();
-
-    let client = MockManualOutboundClient::default();
-    assert_eq!(dm(&client, &body, ANNOUNCE).await, attachment_outcome());
-    assert!(client.posts.lock().unwrap().is_empty());
-    assert_eq!(*client.dm_resolutions.lock().unwrap(), vec!["42"]);
-
-    let client = MockManualOutboundClient::default();
-    let outcome = dm(&client, &body, UtilityBotRole::Notify.alias()).await;
-    assert!(
-        client
-            .post_targets
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|t| t == "9876")
-    );
-    assert_chunked(&client, outcome, &body);
+    for private in [false, true] {
+        for bot in [ANNOUNCE, UtilityBotRole::Notify.alias()] {
+            let client = MockManualOutboundClient::default();
+            let outcome = if private {
+                dm(&client, &body, bot).await
+            } else {
+                send(&client, &body, bot).await
+            };
+            if bot == ANNOUNCE {
+                assert_eq!(outcome, attachment_outcome());
+                assert!(client.posts.lock().unwrap().is_empty());
+                if private {
+                    assert_eq!(*client.dm_resolutions.lock().unwrap(), ["42"]);
+                }
+            } else {
+                if private {
+                    assert!(
+                        client
+                            .post_targets
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .all(|t| t == "9876")
+                    );
+                }
+                assert_chunked(&client, outcome, &body);
+            }
+        }
+    }
 }
 
 /// 1000 supplementary scalars are exactly 2000 units: one inline post with
