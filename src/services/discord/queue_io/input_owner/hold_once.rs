@@ -13,10 +13,10 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, RecoveryDoneSigna
 
 /// Why a front is held, without the paths, nonces, times or wording an error string carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reason(Refusal);
+pub(super) struct Reason(Refusal);
 
 impl Reason {
-    pub fn of(failure: &Failure) -> Self {
+    pub(super) fn of(failure: &Failure) -> Self {
         Self(failure.proof())
     }
 
@@ -91,7 +91,7 @@ pub fn effects_repeated(channel: u64, episode: Episode) -> bool {
 }
 
 /// Records how the channel's pass ended: a hold, or `None` for anything else, which ends it.
-pub fn record(channel: u64, episode: Option<Episode>) -> Change {
+pub(super) fn record(channel: u64, episode: Option<Episode>) -> Change {
     let mut recent = recent();
     let Some(episode) = episode else {
         recent.remove(&channel);
