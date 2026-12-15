@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use adk_base::domain::failure_policy::{Failure, resolve};
+use adk_failure_policy::{Failure, resolve};
 use poise::serenity_prelude::ChannelId;
 
 use super::super::analytics_transcript::recovered_transcript_turn_id;

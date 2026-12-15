@@ -146,7 +146,7 @@ async fn a_restarted_writer_recovers_the_newest_post_from_its_ledger() {
 #[tokio::test(start_paused = true)]
 async fn source_proof_budget_carries_across_retries_but_excludes_lease_wait() {
     use super::resume::ProofBudget;
-    use adk_base::domain::failure_policy::Alarm;
+    use adk_failure_policy::Alarm;
     use std::time::Duration;
     use tokio::time::Instant;
 

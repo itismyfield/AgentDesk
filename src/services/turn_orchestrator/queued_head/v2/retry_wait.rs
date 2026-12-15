@@ -2,7 +2,7 @@
 //! its due or for a read of that cause; until then the drive grants it nothing.
 use super::*;
 #[cfg(unix)]
-use adk_base::domain::failure_policy::{Disposition, Failure, RetryBudget, resolve};
+use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
 /// The first wait; each due the front consumes doubles it, up to `MAX_WAIT_MS`.
 #[cfg(unix)]

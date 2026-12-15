@@ -311,7 +311,7 @@ async fn startup_store_recovery_exhausts_five_retries_without_opening_the_writer
 
 #[tokio::test(start_paused = true)]
 async fn source_proof_wait_exhausts_without_synthesizing_a_proof() {
-    use adk_base::domain::failure_policy::Alarm;
+    use adk_failure_policy::Alarm;
     let mut observed = Vec::new();
     let since = Instant::now();
     let result = crate::services::tui_o::writer::resume::with_proof_budget(

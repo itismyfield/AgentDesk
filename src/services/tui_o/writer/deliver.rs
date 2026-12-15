@@ -411,7 +411,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 io,
                 unsent,
             });
-            use adk_base::domain::failure_policy::{Failure, resolve};
+            use adk_failure_policy::{Failure, resolve};
             let _ = resolve(Failure::IntegrityUnproved, |_| {
                 self.alarms.raise(self.channel, alarm)
             });
@@ -468,7 +468,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         }
         match item {
             Derived::SkipResumeChrome { at } => {
-                use adk_base::domain::failure_policy::{Disposition, Failure, resolve};
+                use adk_failure_policy::{Disposition, Failure, resolve};
                 let disposition = resolve(Failure::IsolatedItem, |alarm| {
                     tracing::warn!(
                         channel = self.channel,

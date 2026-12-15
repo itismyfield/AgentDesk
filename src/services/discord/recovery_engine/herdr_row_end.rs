@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use adk_base::domain::failure_policy::{Failure, RetryBudget, resolve};
+use adk_failure_policy::{Failure, RetryBudget, resolve};
 
 use chrono::{DateTime, Utc};
 

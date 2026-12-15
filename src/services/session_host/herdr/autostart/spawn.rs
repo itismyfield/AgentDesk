@@ -97,7 +97,7 @@ pub(crate) async fn ensure_at(socket: &Path, context: &Context) -> Ensured {
     };
     let gate = socket_gate(socket);
     let Ok(_in_process) = tokio::time::timeout(context.lock_wait, gate.lock()).await else {
-        use adk_base::domain::failure_policy::{Failure, RetryBudget, resolve};
+        use adk_failure_policy::{Failure, RetryBudget, resolve};
         resolve(
             Failure::Transient(RetryBudget::Time {
                 elapsed: context.lock_wait,

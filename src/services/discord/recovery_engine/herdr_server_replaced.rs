@@ -22,7 +22,7 @@ use crate::services::herdr_launch::unplaced::{
 };
 use crate::services::session_host::autostart::spawn::{self as autostart, Ensured};
 use crate::services::session_host::{GrantedServer, PaneProvider, PaneReading, herdr_endpoints};
-use adk_base::domain::failure_policy::{Disposition, Failure, RetryBudget, resolve};
+use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
 /// The channel's user_default endpoint, only when this node executes it.
 pub fn local_endpoint(shared: &SharedData, channel: u64) -> Option<HerdrLaunchEndpoint> {

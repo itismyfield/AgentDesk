@@ -170,19 +170,6 @@ impl ReadinessClaim {
         locked(&self.readiness.startup_failures).insert(self.channel, detail.to_owned());
     }
 
-    async fn quarantine_boot(
-        &self,
-        io: &impl HostIo,
-        stopping: &watch::Receiver<bool>,
-        detail: &str,
-    ) {
-        self.record_startup_failure(detail);
-        if !*stopping.borrow() {
-            io.writer_unavailable(self.channel);
-        }
-        stopped(stopping.clone()).await;
-    }
-
     fn clear(&self, release: bool) {
         let readiness = &self.readiness;
         let mut hosted = locked(&readiness.hosted);

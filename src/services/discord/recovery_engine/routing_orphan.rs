@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use adk_base::domain::failure_policy::{Failure, resolve};
+use adk_failure_policy::{Failure, resolve};
 
 // Mirror the discord module's `serenity` alias (the crate-wide convention) so
 // `serenity::Http` resolves to the poise re-export, matching the call sites.

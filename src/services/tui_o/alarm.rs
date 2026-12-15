@@ -405,7 +405,7 @@ async fn enqueue_with_retry<F, Fut, E>(
     Fut: Future<Output = Result<bool, E>>,
     E: std::fmt::Display,
 {
-    use adk_base::domain::failure_policy::{Disposition, Failure, RetryBudget, resolve};
+    use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
     let mut delay = Duration::from_secs(1);
     let mut used = 0;
     loop {

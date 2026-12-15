@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::cluster::intake_worker_capabilities::GatewayCandidate;
 use crate::services::discord::shared_state::gateway_lease_diagnostics::{Diagnostics, LeaseResult};
-use adk_base::domain::failure_policy::{Failure, RetryBudget, resolve};
+use adk_failure_policy::{Failure, RetryBudget, resolve};
 use std::sync::LazyLock;
 use tokio::sync::watch;
 

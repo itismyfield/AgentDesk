@@ -14,7 +14,7 @@ use super::hold_once;
 use crate::logging::observation::Change;
 use crate::services::turn_orchestrator::queued_head::v2::DriveBlock;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
-use adk_base::domain::failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
+use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
 
 /// The owner's granted front: its slot's ticket and the original.
 pub type Front = (Option<String>, PendingQueueItem);

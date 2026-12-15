@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use adk_base::domain::failure_policy::{Disposition, Failure, RetryBudget, resolve};
+use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 use tokio::time::Instant;
 
 use super::queue_io::input_owner::{

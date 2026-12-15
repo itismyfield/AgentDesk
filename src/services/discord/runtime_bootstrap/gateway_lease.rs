@@ -17,7 +17,6 @@ use crate::services::tui_o::ownership::release_gateway;
 use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
 
 mod admission;
-mod reacquire;
 mod self_fence_marker;
 pub(super) use admission::try_acquire_standby_gateway;
 use admission::{
@@ -832,11 +831,11 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
         let preference = gateway_preference().await;
         let mut interval = tokio::time::interval(DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL);
         interval.tick().await;
-        let mut recovery_window: Option<reacquire::Window> = None;
+        let mut recovery_window: Option<expiry::ReacquireWindow> = None;
         loop {
             let mut operator_release = tokio::select! {
                 _ = interval.tick() => None,
-                _ = reacquire::Window::expired(recovery_window) => None,
+                _ = expiry::ReacquireWindow::expired(recovery_window) => None,
                 Some(reply) = release_requests.recv() => Some(reply),
             };
 
@@ -935,21 +934,14 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                             .gateway_lease_diagnostics
                             .lease_lost();
                         current_lease = None;
-                        recovery_window = Some(reacquire::Window::begin());
+                        recovery_window = Some(expiry::ReacquireWindow::begin());
                     }
                 }
             }
 
             // We hold no lease — try to re-acquire on a fresh connection.
             let Some(pool) = shared_for_lease.pg_pool.as_ref() else {
-                use adk_base::domain::failure_policy::{Failure, resolve};
-                resolve(Failure::IntegrityUnproved, |alarm| {
-                    tracing::error!(
-                        provider = provider_for_lease.as_str(),
-                        ?alarm,
-                        "gateway lease recovery has no PG pool; fencing unproved transport"
-                    )
-                });
+                self_fence_marker::missing_pool(&provider_for_lease);
                 gate.lost();
                 self_fence_gateway(
                     &shared_for_lease,
@@ -966,7 +958,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                 provider_for_lease.as_str(),
                 lock_id,
             );
-            let window = *recovery_window.get_or_insert_with(reacquire::Window::begin);
+            let window = *recovery_window.get_or_insert_with(expiry::ReacquireWindow::begin);
             let proof = window
                 .proof(async {
                     let lease = try_acquire_observing_handback(
@@ -986,9 +978,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                 })
                 .await;
             let Some((lease, holder)) = proof else {
-                use adk_base::domain::failure_policy::Disposition;
-                let decision = window.alarm(provider_for_lease.as_str(), lock_id);
-                debug_assert_eq!(decision, Disposition::Halt);
+                window.alarm(provider_for_lease.as_str(), lock_id);
                 gate.lost();
                 self_fence_gateway(
                     &shared_for_lease,
@@ -1051,15 +1041,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                         }
                         Ok(Some(_)) => {}
                     }
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    use adk_base::domain::failure_policy::{Failure, resolve};
-                    resolve(Failure::IntegrityUnproved, |alarm| {
-                        tracing::error!(
-                            ?alarm,
-                            "  [{ts}] ⛔ GATEWAY-LEASE: {} singleton lease taken by another instance — self-fencing",
-                            provider_for_lease.display_name()
-                        )
-                    });
+                    self_fence_marker::held_by_peer(&provider_for_lease);
                     crate::services::observability::record_cluster_event(
                         "self_fence",
                         "gateway_lease",

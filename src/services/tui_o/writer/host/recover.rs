@@ -3,13 +3,26 @@
 use std::path::Path;
 use tokio::sync::watch;
 
-use super::{hold, unless_stopped};
+use super::{AlarmSink, HostIo, ReadinessClaim, hold, stopped, unless_stopped};
 use crate::services::tui_o::channel_policy;
 use crate::services::tui_o::store::ledger::Unsent;
 use crate::services::tui_o::store::{ChannelStore, OStore, StoreConfig, StoreError, transient_io};
-use crate::services::tui_o::writer::{
-    AlarmSink, actor::native_input::hold_after_policy, resume::Backoff,
-};
+use crate::services::tui_o::writer::{actor::native_input::hold_after_policy, resume::Backoff};
+
+impl ReadinessClaim {
+    pub(super) async fn quarantine_boot(
+        &self,
+        io: &impl HostIo,
+        stopping: &watch::Receiver<bool>,
+        detail: &str,
+    ) {
+        self.record_startup_failure(detail);
+        if !*stopping.borrow() {
+            io.writer_unavailable(self.channel);
+        }
+        stopped(stopping.clone()).await;
+    }
+}
 
 pub(super) enum Recovered {
     Store(Box<ChannelStore>),

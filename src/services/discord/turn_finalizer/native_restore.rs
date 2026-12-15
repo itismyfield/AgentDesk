@@ -7,7 +7,7 @@ use crate::services::tui_input::human_frame::history::v2::{
     native::{Disposition, RestoredRecord},
 };
 use crate::services::tui_o::writer::input_facts::native::Evidence;
-use adk_base::domain::failure_policy::{Failure, resolve};
+use adk_failure_policy::{Failure, resolve};
 use serde::Deserialize;
 
 pub struct BootInputs {

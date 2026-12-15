@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::services::session_host::with_tmux_source_authority;
-use adk_base::domain::failure_policy::{Failure, resolve};
+use adk_failure_policy::{Failure, resolve};
 
 pub(super) enum RestorePersistOutcome {
     UseOutputPath(String),

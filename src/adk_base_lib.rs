@@ -12,7 +12,6 @@ pub mod domain {
     pub mod automation_contract;
     pub mod bot_role;
     pub mod conversation;
-    pub mod failure_policy;
     pub mod fix_safety;
     pub mod host_observation;
     pub mod intake_consent;

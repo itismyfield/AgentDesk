@@ -2,14 +2,14 @@
 
 use std::time::Duration;
 
-use adk_base::domain::failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
+use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
 
 use super::WriterAlarm;
 use super::deliver::StopCause;
 use crate::services::tui_o::store::transient_io;
 
 pub const FIRST_WAIT: Duration = Duration::from_secs(30);
-pub const MAX_WAIT: Duration = Duration::from_secs(300);
+const MAX_WAIT: Duration = Duration::from_secs(300);
 const MAX_ATTEMPTS: u32 = 5;
 const PROOF_WAIT_CAP: Duration = Duration::from_secs(900);
 

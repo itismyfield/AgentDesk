@@ -170,7 +170,7 @@ pub(in crate::services::tui_o::writer) fn hold(
     channel: u64,
     detail: &str,
 ) {
-    use adk_base::domain::failure_policy::{Failure, resolve};
+    use adk_failure_policy::{Failure, resolve};
     let _ = resolve(Failure::IntegrityUnproved, |policy_alarm| {
         hold_after_policy(alarms, channel, detail, policy_alarm);
     });
@@ -180,7 +180,7 @@ pub(in crate::services::tui_o::writer) fn hold_after_policy(
     alarms: &impl AlarmSink,
     channel: u64,
     detail: &str,
-    policy_alarm: adk_base::domain::failure_policy::Alarm,
+    policy_alarm: adk_failure_policy::Alarm,
 ) {
     tracing::error!(
         channel,

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::*;
-use adk_base::domain::failure_policy::{Failure, resolve};
+use adk_failure_policy::{Failure, resolve};
 
 /// A change this soon after the channel's last line is counted into its next one.
 const CHANGE_EVERY: Duration = Duration::from_secs(5);

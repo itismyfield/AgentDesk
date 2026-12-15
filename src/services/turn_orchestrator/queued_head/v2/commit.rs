@@ -147,7 +147,7 @@ impl Owner {
 
     /// Correlates adoptions and conflicts without exposing queue contents or namespace/path text.
     fn alarm_unproved_snapshot(&self, reason: &'static str) {
-        use adk_base::domain::failure_policy::{Failure, resolve};
+        use adk_failure_policy::{Failure, resolve};
         resolve(Failure::IntegrityUnproved, |alarm| {
             tracing::error!(
                 owner_incarnation = %self.incarnation,

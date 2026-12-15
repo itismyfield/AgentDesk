@@ -128,7 +128,7 @@ where
 {
     use super::super::boot_sigterm;
     use crate::services::discord::health::boot_hold;
-    use adk_base::domain::failure_policy::{Disposition, Failure, RetryBudget, resolve};
+    use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
     let stop_requested = |sigterm: &tokio::sync::watch::Receiver<bool>| {
         *sigterm.borrow() || shared.restart.shutting_down.load(Ordering::SeqCst)
     };

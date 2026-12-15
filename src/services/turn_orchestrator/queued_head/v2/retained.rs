@@ -286,7 +286,7 @@ impl Owner {
         input.phase = HeadPhase::Reserved;
         // No later look submits a permanent refusal, so its origin's execution has failed.
         let permanent = permanent_no_key(&reason) && {
-            use adk_base::domain::failure_policy::{Disposition, Failure, resolve};
+            use adk_failure_policy::{Disposition, Failure, resolve};
             resolve(Failure::IsolatedItem, |alarm| {
                 tracing::warn!(
                     channel_id = ?input.original.channel_id,
