@@ -119,18 +119,18 @@ impl Producer {
         prepared: PreparedPayload,
         clock: Clock,
         leaf: effect::Leaf,
-    ) -> Result<Completion, String> {
+    ) -> Result<effect::Completion, Failure> {
         let producer = Arc::new(self);
         let owners = producer
             .shared
             .restart
             .native_channel_owners
             .get()
-            .ok_or_else(|| effect::unsent("native channel owner not active".into()))?;
+            .ok_or_else(|| Failure::before_key("native channel owner not active"))?;
         let owner = owners
             .channel(producer.key.channel_id.get())
             .await
-            .map_err(effect::unsent)?;
+            .map_err(Failure::before_key)?;
         let completion = pump::submit_channel_front(
             mailbox,
             front,
@@ -141,7 +141,7 @@ impl Producer {
             owner,
         )
         .await?;
-        if matches!(completion, Completion::NotSent(_)) {
+        if matches!(completion, effect::Completion::NotSent(_)) {
             producer.unwind().await;
         }
         Ok(completion)
@@ -177,17 +177,14 @@ pub(super) fn submit(
     prepared: PreparedPayload,
     leaf: effect::Leaf,
     native: Option<Producer>,
-) -> Result<(), String> {
+) -> Attempt {
     let completion = match native {
         Some(native) => tokio::runtime::Handle::current()
             .block_on(native.submit_front(mailbox, front, prepared, clock, leaf))?,
         None => tokio::runtime::Handle::current()
             .block_on(pump::submit_front(mailbox, front, prepared, clock, leaf))?,
     };
-    match completion {
-        Completion::Submitted => Ok(()),
-        other => Err(format!("{other:?}")),
-    }
+    completion.for_handoff()
 }
 
 #[cfg(test)]

@@ -115,14 +115,16 @@ impl ChannelStore {
                 if owner.native_reservation(&key, &original, &namespace)? != expected {
                     return Err("native reservation replaced".into());
                 }
-                owner.arm_bootstrap(&key, now)
+                Ok(owner.arm_bootstrap(&key, now))
             })
-            .await;
+            .await
+            .map_err(StoreError::Reservation)
+            .and_then(|result| result.map_err(StoreError::BeforeEffect));
         match armed {
             Ok(permit) => Ok((attempt, permit)),
             Err(error) => {
                 self.abandon_unarmed(&attempt).await?;
-                Err(StoreError::Reservation(error))
+                Err(error)
             }
         }
     }

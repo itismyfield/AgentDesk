@@ -28,20 +28,6 @@ fn stat(path: &Path) -> Fingerprint {
     Fingerprint::of(&std::fs::metadata(path).unwrap()).unwrap()
 }
 
-/// A fixture history, the cache that keeps its stamp under a later clock, and its bytes.
-fn kept(dir: &Path, channel: u64) -> (PathBuf, Cache, String) {
-    let path = dir.join(format!("{channel}.json"));
-    Fixture::at(path.clone(), channel, true);
-    let mut cache = Cache::default();
-    for _ in 0..2 {
-        cache.refresh(&path, later(), fstat).unwrap();
-    }
-    assert_eq!(cache.reads, 1, "a settled stamp is kept");
-    let raw = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(cache.digest(), Some(blake3::hash(raw.as_bytes())));
-    (path, cache, raw)
-}
-
 /// Returns once a write gets a later change time than `path` has, whatever the clock tick.
 fn tick_past(path: &Path) {
     let (probe, deadline) = (path.with_extension("tick"), SystemTime::now() + SETTLED);
@@ -78,22 +64,8 @@ fn swapped(path: &Path, new: &str) {
     file.set_modified(old.modified).unwrap();
     std::fs::rename(&next, path).unwrap();
     let now = stat(path);
-    assert_eq!((now.len, now.modified), (old.len, old.modified));
+    assert_eq!((now.len, now.modified), (new.len() as u64, old.modified));
     assert_ne!(now.ino, old.ino);
-}
-
-fn fixture_settlement(history: &Registry, f: &Fixture, edit: impl FnOnce(&mut native::Settlement)) {
-    history
-        .transaction(|state| {
-            let at = state.live.find(NS, &f.ticket.key).unwrap();
-            let mut bound = state.live.item_mut(at);
-            let value = bound.registration.native_settlement.get_or_insert_with(|| {
-                serde_json::from_value(json!({"ticket": f.ticket})).unwrap()
-            });
-            edit(value);
-            Ok(())
-        })
-        .unwrap();
 }
 
 fn notice(history: &Registry, channel: u64) -> Result<Vec<native::Shared>, String> {
@@ -112,11 +84,8 @@ fn bar(f: &Fixture) -> Barrier {
         "foreign_hashes":["foreign"],"through":8,
         "registrations_fingerprint":native::registrations_fingerprint(&seen).unwrap()}))
     .unwrap();
-    fixture_settlement(&f.history, f, |s| {
-        s.extra.insert("any_key".into(), json!(true));
-        s.extra
-            .insert("foreign_prompt_barrier".into(), json!(barrier));
-    });
+    f.history.note_native_any_key(NS, &f.ticket).unwrap();
+    assert!(f.history.record_native_barrier(&barrier).unwrap());
     barrier
 }
 
@@ -151,8 +120,12 @@ fn a_change_during_the_read_is_not_kept_under_the_new_stamp() {
     ];
     let (_runtime, dir) = scratch();
     for (at, (case, change)) in cases.into_iter().enumerate() {
-        let (path, _, raw) = kept(dir.path(), 83850030 + at as u64);
+        let path = dir.path().join(format!("{at}.json"));
+        let fixture = Fixture::at(path.clone(), 83850030 + at as u64, true);
+        let raw = fixture.history.json().unwrap().to_string();
+        std::fs::write(&path, &raw).unwrap();
         let new = raw.replace(NS, "native-fixturX");
+        assert_eq!(new.len(), raw.len());
         let (mut cache, mut stamps) = (Cache::default(), 0);
         let changing = |file: &std::fs::File| {
             stamps += 1;
@@ -180,10 +153,17 @@ fn warm_views_follow_receipt_and_barrier_writes() {
     assert_eq!(barred.receipts, ["own"]);
     assert!(!barred.candidate && barred.barrier == Some(barrier));
 
-    fixture_settlement(&f.history, &f, |s| {
-        s.outcome = Some(Fixture::outcome(Disposition::Cancelled));
-        s.cleanup_complete = true;
-    });
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert!(
+        f.history
+            .record_native_outcome(NS, &f.ticket, &outcome)
+            .unwrap()
+    );
+    assert!(
+        f.history
+            .ack_native_cleanup(NS, &f.ticket, &outcome)
+            .unwrap()
+    );
     let settled = view();
     assert_eq!(settled.receipts, ["own"]);
     assert!(!settled.candidate && settled.barrier.is_none());
@@ -210,9 +190,13 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
     std::fs::rename(&aside, &transcript).unwrap();
     assert!(view().unwrap()[0].barrier.is_some());
 
-    fixture_settlement(&barred.history, &barred, |s| {
-        s.outcome = Some(Fixture::outcome(Disposition::Cancelled));
-    });
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert!(
+        barred
+            .history
+            .record_native_outcome(NS, &barred.ticket, &outcome)
+            .unwrap()
+    );
     assert!(view().unwrap()[0].barrier.is_none());
 }
 
@@ -225,7 +209,7 @@ fn a_renumbered_barrier_leaves_another_channels_classification_readable() {
     let history = &barred.history;
     let other = Fixture::at(dir.path().join("other.json"), 85360004, true);
     history.prepare(NS, &other.input).unwrap();
-    fixture_settlement(history, &other, |_| {});
+    history.prepare_native(NS, &other.ticket).unwrap();
 
     let transcript = &barred.ticket.source.as_ref().unwrap().transcript;
     let original = transcript.with_extension("original");
@@ -257,10 +241,17 @@ fn deleted_settled_barrier_does_not_block_native_classification_after_restart() 
     let channel = 84710001;
     let old = Fixture::at(path.clone(), channel, true);
     bar(&old);
-    fixture_settlement(&old.history, &old, |s| {
-        s.outcome = Some(Fixture::outcome(Disposition::Cancelled));
-        s.cleanup_complete = true;
-    });
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert!(
+        old.history
+            .record_native_outcome(NS, &old.ticket, &outcome)
+            .unwrap()
+    );
+    assert!(
+        old.history
+            .ack_native_cleanup(NS, &old.ticket, &outcome)
+            .unwrap()
+    );
     old.history
         .project(
             &json!({"namespace":NS,"head_injection":null,"retained_inputs":[],
@@ -282,13 +273,19 @@ fn deleted_settled_barrier_does_not_block_native_classification_after_restart() 
         json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-2"}),
     );
     restarted.prepare(NS, &next.input).unwrap();
-    fixture_settlement(&restarted, &next, |_| {});
+    restarted.prepare_native(NS, &next.ticket).unwrap();
     let seen = restarted
-        .native_notice_registrations(channel, |ticket| ticket.source == next.ticket.source)
+        .native_notice_registrations(channel, |_| true)
         .unwrap();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].0.ticket, next.ticket);
-    assert!(seen[0].0.candidate);
+    assert_eq!(seen.len(), 2);
+    assert!(
+        seen.iter()
+            .any(|(r, _)| r.ticket == old.ticket && !r.candidate && r.barrier.is_none())
+    );
+    assert!(
+        seen.iter()
+            .any(|(r, _)| r.ticket == next.ticket && r.candidate)
+    );
 }
 
 #[test]
@@ -296,9 +293,7 @@ fn not_sent_is_classified_without_opening_a_native_candidate() {
     let (_runtime, dir) = scratch();
     let path = dir.path().join("frames.json");
     let f = Fixture::at(path.clone(), 83850050, true);
-    fixture_settlement(&f.history, &f, |s| {
-        s.extra.insert("not_sent".into(), json!(true));
-    });
+    f.history.native_not_sent_blocking(NS, &f.ticket).unwrap();
     let restarted = Registry::at(path);
     let seen = notice(&restarted, f.ticket.channel_id).unwrap();
     assert_eq!(seen.len(), 1);
@@ -365,9 +360,7 @@ fn a_write_and_the_next_channel_view_do_not_reencode_a_large_passive_history() {
     notice(&history, channel).unwrap();
 
     DIGESTED.with(|digested| digested.set(0));
-    fixture_settlement(&history, &f, |s| {
-        s.extra.insert("not_sent".into(), json!(true));
-    });
+    history.native_not_sent_blocking(NS, &f.ticket).unwrap();
     let view = notice(&history, channel).unwrap();
     assert!(!view[0].candidate);
     let digested = DIGESTED.with(std::cell::Cell::get);
@@ -508,7 +501,7 @@ fn indexed_lookups_answer_what_a_linear_scan_answers_through_every_mutation() {
 #[test]
 fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
     let (_runtime, dir) = scratch();
-    let first = Fixture::at(dir.path().join("frames.json"), 83850101, true);
+    let first = Fixture::at(path().unwrap(), 83850101, true);
     let history = &first.history;
     let next = Fixture::at_target(
         dir.path().join("next.json"),
@@ -516,15 +509,22 @@ fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
         true,
         json!({"host":"tmux","owner":"history-pane","root":"/tmp","execution_nonce":"spawn"}),
     );
-    fixture_settlement(history, &first, |s| {
-        s.outcome = Some(Fixture::outcome(Disposition::Cancelled));
-        s.cleanup_complete = true;
-    });
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert!(
+        history
+            .record_native_outcome(NS, &first.ticket, &outcome)
+            .unwrap()
+    );
+    assert!(
+        history
+            .ack_native_cleanup(NS, &first.ticket, &outcome)
+            .unwrap()
+    );
     let view = |channel| notice(history, channel).unwrap();
     let channel = next.ticket.channel_id;
     assert!(view(channel).is_empty());
     history.prepare(NS, &next.input).unwrap();
-    fixture_settlement(history, &next, |_| {});
+    history.prepare_native(NS, &next.ticket).unwrap();
     assert_eq!(view(channel)[0].ticket, next.ticket);
     history
         .project(&json!({"namespace": NS,
@@ -532,10 +532,15 @@ fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
         .unwrap();
     assert_eq!(view(channel)[0].ticket, next.ticket);
     assert_eq!(view(first.ticket.channel_id)[0].ticket, first.ticket);
-    std::fs::remove_file(&first.ticket.source.as_ref().unwrap().transcript).unwrap();
-    fixture_settlement(history, &next, |s| {
-        s.extra.insert("not_sent".into(), json!(true));
-    });
+    std::fs::File::options()
+        .write(true)
+        .open(&first.ticket.source.as_ref().unwrap().transcript)
+        .unwrap()
+        .set_modified(SystemTime::now() - 2 * retention::RETENTION)
+        .unwrap();
+    Registry::prune_idle().unwrap();
+    assert!(view(first.ticket.channel_id).is_empty());
+    history.native_not_sent_blocking(NS, &next.ticket).unwrap();
     assert!(view(first.ticket.channel_id).is_empty());
     let remaining = view(channel);
     assert_eq!(remaining.len(), 1);

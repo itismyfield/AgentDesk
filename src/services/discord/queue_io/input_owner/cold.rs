@@ -1,7 +1,10 @@
 //! Runs a reserved cold attempt under the owner's writer and input scope.
 use crate::services::tui_input::human_frame::history::v2 as history;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, native_settlement::AttemptId, queued_head::v2_types::AttemptSource,
+    ChannelMailboxHandle,
+    native_settlement::{AttemptId, StoreError},
+    queued_head::v2::BeforeEffect,
+    queued_head::v2_types::AttemptSource,
 };
 use std::sync::Arc;
 
@@ -26,16 +29,26 @@ pub async fn v2_cold_observed<O: Send + 'static>(
     clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
     effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
 ) -> Result<(serde_json::Value, ColdOutcome<O>), String> {
-    cold_observed(mailbox, now, clock, effect, None).await
+    observe(mailbox, now, clock, effect, None)
+        .await
+        .map_err(|failure| match failure {
+            ColdFailure::BeforeLeaf(refusal) => refusal.into(),
+            ColdFailure::Worker(detail) => detail,
+        })
 }
 
-pub(super) async fn cold_observed<O: Send + 'static>(
+pub(super) enum ColdFailure {
+    BeforeLeaf(BeforeEffect),
+    Worker(String),
+}
+
+pub(super) async fn observe<O: Send + 'static>(
     mailbox: &ChannelMailboxHandle,
     now: u64,
     clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
     effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
     native_owner: Option<NativeOwner>,
-) -> Result<(serde_json::Value, ColdOutcome<O>), String> {
+) -> Result<(serde_json::Value, ColdOutcome<O>), ColdFailure> {
     use crate::services::claude_tui::owner_input;
     use std::sync::Mutex;
     let channel_owner = native_owner.is_some();
@@ -65,21 +78,31 @@ pub(super) async fn cold_observed<O: Send + 'static>(
                     .namespace
                     .clone()
                     .ok_or("missing namespace")?;
-                Some((registry, namespace, owner.arm_bootstrap(&key, now)?))
+                Some((registry, namespace, owner.arm_bootstrap(&key, now)))
             };
             Ok((key, original, frame, ledger, channel, retry_due))
         })
-        .await?;
+        .await
+        .map_err(|detail| ColdFailure::BeforeLeaf(BeforeEffect::Other(detail)))?;
     let (permit, ledger, native) = match (native_owner, ledger) {
         (Some(owner), None) => {
             let mut store = owner.lock().await;
             let (id, permit) = store
                 .prepare_first_key(mailbox, &key, &original, now)
                 .await
-                .map_err(|error| format!("native first key reservation held: {error:?}"))?;
-            let mut ticket = store
-                .native_ticket(&id)
-                .ok_or("native attempt ticket unavailable")?;
+                .map_err(|error| {
+                    ColdFailure::BeforeLeaf(match error {
+                        StoreError::BeforeEffect(refusal) => refusal,
+                        error => BeforeEffect::Other(format!(
+                            "native first key reservation held: {error:?}"
+                        )),
+                    })
+                })?;
+            let mut ticket = store.native_ticket(&id).ok_or_else(|| {
+                ColdFailure::BeforeLeaf(BeforeEffect::Other(
+                    "native attempt ticket unavailable".into(),
+                ))
+            })?;
             if let AttemptSource::Existing {
                 session_id,
                 transcript,
@@ -107,10 +130,19 @@ pub(super) async fn cold_observed<O: Send + 'static>(
                 }),
             )
         }
-        (None, Some((history, namespace, permit))) => (permit, Some((history, namespace)), None),
-        _ => return Err("native effect backend mismatch".into()),
+        (None, Some((history, namespace, permit))) => (
+            permit.map_err(ColdFailure::BeforeLeaf)?,
+            Some((history, namespace)),
+            None,
+        ),
+        _ => {
+            return Err(ColdFailure::BeforeLeaf(BeforeEffect::Other(
+                "native effect backend mismatch".into(),
+            )));
+        }
     };
-    let identity = serde_json::to_value(&key).map_err(|e| e.to_string())?;
+    let identity = serde_json::to_value(&key)
+        .map_err(|e| ColdFailure::BeforeLeaf(BeforeEffect::Other(e.to_string())))?;
     let fallback = identity.clone();
     let mailbox = mailbox.clone();
     let timing = crate::logging::intake_timing::carry();
@@ -251,5 +283,5 @@ pub(super) async fn cold_observed<O: Send + 'static>(
         )
     })
     .await
-    .map_err(|e| format!("cold effect {fallback}: {e}"))
+    .map_err(|failure| ColdFailure::Worker(format!("cold effect {fallback}: {failure}")))
 }

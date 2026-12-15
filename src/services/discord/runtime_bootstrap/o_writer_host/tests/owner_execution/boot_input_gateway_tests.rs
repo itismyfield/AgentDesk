@@ -655,13 +655,13 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 }
                 let event = gateway_message(f);
                 let channel = serenity::ChannelId::new(f.channel);
-                use crate::services::discord::{queue_io::input_ingress, runtime_store};
+                use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
                 let _generation = v2.then(|| {
                     runtime_store::allocate_and_publish_process_generation_for_tests(true)
                 });
-                input_ingress::ADOPTS.scope(v2, async {
+                ingress::ADOPTS.scope(v2, async {
                     assert_eq!(
-                        input_ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
+                        ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
                         Ok(v2),
                     );
                     deliver_gateway(f, &event).await;
@@ -1070,7 +1070,7 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
         Some("100ms"),
         |f| {
             Box::pin(async move {
-                use crate::services::discord::{queue_io::input_ingress, runtime_store};
+                use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
                 use crate::test_support::wait::poll_within;
 
                 prepare_gateway(f).await;
@@ -1104,10 +1104,10 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 };
                 let channel = serenity::ChannelId::new(f.channel);
                 let (_probe, handoffs) = install_root_recovery_drive_probe(channel, false);
-                input_ingress::ADOPTS
+                ingress::ADOPTS
                     .scope(true, async {
                         assert_eq!(
-                            input_ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
+                            ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
                             Ok(true)
                         );
                         crate::test_support::wait::await_within(
@@ -1387,10 +1387,10 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     .unwrap();
                 let channel = serenity::ChannelId::new(f.channel);
                 let message = serenity::MessageId::new(f.message);
-                queue_io::input_ingress::ADOPTS
+                queue_io::input_owner::ingress::ADOPTS
                     .scope(true, async {
                         assert_eq!(
-                            queue_io::input_ingress::adopt(
+                            queue_io::input_owner::ingress::adopt(
                                 &f.shared,
                                 &ProviderKind::Claude,
                                 channel

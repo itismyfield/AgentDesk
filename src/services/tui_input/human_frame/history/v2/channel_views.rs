@@ -33,7 +33,7 @@ fn evidence_open(settlement: &native::Settlement) -> bool {
 pub(super) fn evidence_item(
     (registration, entry, settlement): Item<'_>,
 ) -> Result<native::Shared, String> {
-    settlement.validate(registration)?;
+    settlement.validate_for_other_channel(registration)?;
     let open = evidence_open(settlement);
     Ok(Arc::new(native::EvidenceRegistration {
         devices: Vec::new(),

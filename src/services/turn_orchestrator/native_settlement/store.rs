@@ -25,6 +25,7 @@ static OPEN: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default)
 pub enum StoreError {
     InvalidNamespace,
     Reservation(String),
+    BeforeEffect(crate::services::turn_orchestrator::queued_head::v2::BeforeEffect),
     ForeignRoot,
     PredecessorLive,
     Unreadable(String),

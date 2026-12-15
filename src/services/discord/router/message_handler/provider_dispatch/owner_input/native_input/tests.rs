@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
+use crate::services::discord::queue_io::input_owner::effect::Completion;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
 use crate::services::session_host;
 use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
 use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -165,7 +167,7 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
         registration,
         prompt.into(),
         (scope::Lineage::Created, Some(name.into())),
-        (None, reply_once(None)),
+        (None, reply_once(None), LaunchAttempt::default()),
     );
     frame_renderer(
         &fixture,
@@ -487,7 +489,10 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_b2b2_no_key_keeps_original_and_disarms_native_custody() {
     let result = no_key_round(8148963).await;
-    assert_eq!(result, Completion::NotSent("fixture refusal".into()));
+    assert_eq!(
+        result,
+        Completion::NotSent(NoKey::new(Cause::Other, "fixture refusal"))
+    );
 }
 
 async fn no_key_round(channel: u64) -> Completion {
@@ -554,7 +559,10 @@ async fn no_key_round(channel: u64) -> Completion {
     let leaf: effect::Leaf = Box::new(move |_| {
         assert_eq!(scope::key_attempted(), Some(false));
         scope::vetoed("fixture refusal");
-        Ok(Completion::Held("fixture refusal".into()))
+        Ok(Completion::Held(NoKey::new(
+            Cause::Other,
+            "fixture refusal",
+        )))
     });
     let result = await_within(
         producer.submit_front(&mailbox, None, prepared, Arc::new(|| 10_000), leaf),
@@ -693,7 +701,10 @@ mod pre_key_row {
                 assert!(state.prepare_input(&mut input));
                 state.finish_input(&mut input, HerdrSubmission::Unsubmitted, true);
                 scope::vetoed("composer running");
-                Ok(Completion::Held("composer running".into()))
+                Ok(Completion::Held(NoKey::new(
+                    Cause::Other,
+                    "composer running",
+                )))
             });
             // The owner's claim goes to the pump as the launch hook hands it on.
             let granted = mailbox.v2_request(|slot| {
@@ -708,7 +719,10 @@ mod pre_key_row {
             let clock = std::sync::Arc::new(|| 10_000);
             let submitted = producer.submit_front(&mailbox, Some(claim), prepared, clock, leaf);
             let submitted = await_within(submitted, WAIT_CAP).await.unwrap();
-            assert_eq!(submitted, Completion::NotSent("composer running".into()));
+            assert_eq!(
+                submitted,
+                Completion::NotSent(NoKey::new(Cause::Other, "composer running"))
+            );
             assert!(
                 token.is_completion_cleanup()
                     && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
@@ -746,10 +760,11 @@ mod pre_key_row {
                 force_fresh: false,
                 submission: None,
             };
-            assert_eq!(
-                failure.finish(&turn, watch, Err(HELD.into())),
-                Err(HELD.into())
-            );
+            let failure = failure
+                .finish_attempt(&turn, watch, Err(Failure::before_key(HELD)), None)
+                .unwrap_err();
+            assert!(failure.proof().surely_unsent());
+            assert_eq!(failure.as_str(), HELD);
 
             let retry = std::sync::Arc::new(CancelToken::new());
             let mut next = row(channel, id, &retry);
