@@ -226,10 +226,10 @@ async fn slot_missed_during_startup_grace_runs_exactly_once_after_it_pg() {
     };
 
     assert!(tick(30).await.unwrap().is_none(), "grace must hold claims");
-    let first = tick(120).await.unwrap().expect("grace over");
+    let (_, first) = tick(120).await.unwrap().expect("grace over");
     assert_eq!(first.len(), 1, "{first:?}");
     assert_eq!(first[0].status, "succeeded");
-    assert!(tick(150).await.unwrap().expect("grace over").is_empty());
+    assert!(tick(150).await.unwrap().expect("grace over").1.is_empty());
     let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM routine_runs WHERE routine_id = $1")
         .bind(&routine.id)
         .fetch_one(&pool)
@@ -265,7 +265,7 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
         let mut routine = new_routine(name, None, None);
         routine.script_ref = Some(loader.load_script(temp.path(), &script_path).unwrap());
         let routine = store.attach_routine(routine).await.unwrap();
-        let outcomes = run_due_tick(&store, &loader, &dirs, None, Some(&logger), 1, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, &dirs, None, Some(&logger), 1, false)
             .await
             .unwrap();
         assert_eq!(outcomes.len(), 1);
@@ -564,7 +564,7 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
     fail_once().await;
     make_due().await;
     let dirs = [temp.path().to_path_buf()];
-    let outcomes = run_due_tick(&store, &loader, &dirs, None, None, 10, false)
+    let (_, outcomes) = run_due_tick(&store, &loader, &dirs, None, None, 10, false)
         .await
         .unwrap();
     assert_eq!(outcomes.len(), 1, "{outcomes:?}");
