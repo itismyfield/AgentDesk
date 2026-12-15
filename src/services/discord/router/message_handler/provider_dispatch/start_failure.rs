@@ -421,8 +421,8 @@ impl Failure {
             crate::services::claude_tui::owner_input::pre_key_hold_enabled(turn.channel_id);
         let pending = crate::services::claude::herdr_turn::take_retry_probe();
         let Err(error) = result else { return Ok(()) };
-        let pending = pending.filter(|pending| {
-            RetryWaitCause::from_refusal(error.as_str()).as_ref() == Some(&pending.cause)
+        let pending = pending.filter(|(cause, _)| {
+            RetryWaitCause::from_refusal(error.as_str()).as_ref() == Some(cause)
         });
         let error = if pending.is_some() && error.proof() == Refusal::Unknown {
             EffectFailure::before_key(String::from(error))
@@ -456,9 +456,9 @@ impl Failure {
         // A refusal typed by a cause a later look may clear waits; it counts no failed start.
         if unsent
             && !stopped
-            && let Some(pending) = pending
+            && let Some((cause, read)) = pending
         {
-            self.wait_for_retry(turn.channel_id, pending.cause, Some(pending.read));
+            self.wait_for_retry(turn.channel_id, cause, Some(read));
         }
         if stopped || unsent {
             // A cleanup cancel (the producer's own pre-key unwind) publishes no cause; a stop does,

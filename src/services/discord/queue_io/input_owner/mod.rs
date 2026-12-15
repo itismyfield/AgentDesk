@@ -22,7 +22,7 @@ pub mod origin;
 pub mod pending_recovery;
 pub mod pump;
 pub mod recovery;
-pub mod refusal;
+pub(in crate::services::discord) mod refusal;
 pub mod restart_gate;
 pub mod restart_seed;
 pub mod routine;

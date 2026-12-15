@@ -1,7 +1,7 @@
 //! The existing bound Herdr transaction, with no fallback to another host.
 mod observation;
 
-use super::{BusyObservation, BusyOutcome, BusyRefusal, BusyReport, BusyState, HeldReason};
+use super::{BusyObservation, BusyOutcome, BusyReport, BusyState, HeldReason};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::busy_inject::{self, Request, Screen, Veto};
 use crate::services::claude_tui::composer_lock::DraftSighting;
@@ -34,7 +34,7 @@ struct Prepared {
 
 fn withdrawn(request: &Request<'_>) -> BusyReport {
     history::withdraw(request.nonce, request.transcript);
-    BusyReport::refused(BusyRefusal::Owner)
+    BusyReport::outcome(BusyOutcome::OwnerRefused)
 }
 
 impl Adapter {
@@ -47,12 +47,12 @@ impl Adapter {
 
     fn prepare(&self, request: &Request<'_>) -> Result<Prepared, BusyReport> {
         let Some(writer) = self.writer.as_deref() else {
-            return Err(BusyReport::refused(BusyRefusal::Other(
+            return Err(BusyReport::refused(
                 "owner Herdr input without a writer".into(),
-            )));
+            ));
         };
         if let Err(reason) = owner_input::bind_writer(writer) {
-            return Err(BusyReport::refused(BusyRefusal::Other(reason)));
+            return Err(BusyReport::refused(reason));
         }
         if !self.target.present() || !self.target.execution_alive() {
             return Err(BusyReport::not_sent(

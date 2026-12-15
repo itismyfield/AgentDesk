@@ -115,11 +115,9 @@ pub(in crate::services::discord) async fn busy_body(
     channel: u64,
     item: &crate::services::turn_orchestrator::PendingQueueItem,
     pool: Option<&sqlx::PgPool>,
-) -> Result<String, crate::services::discord::queue_io::input_owner::refusal::Failure> {
-    use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
-    let uploads = prepare_busy_uploads(ChannelId::new(channel), &item.pending_uploads, pool).await;
-    let uploads = uploads
-        .map_err(|_| Failure::veto(NoKey::new(Cause::Uploads, "upload_materialization_failed")))?;
+) -> Result<String, String> {
+    let uploads =
+        prepare_busy_uploads(ChannelId::new(channel), &item.pending_uploads, pool).await?;
     Ok(member_body(item, &uploads))
 }
 

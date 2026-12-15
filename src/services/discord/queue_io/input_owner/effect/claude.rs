@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use super::{Cause, Completion, DraftNotice, Leaf, NoKey, refused};
 use crate::services::claude_tui::busy_inject;
-use crate::services::claude_tui::host_input::busy::BusyRefusal;
+use crate::services::claude_tui::host_input::busy::{BusyProbe, BusyWait};
 use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome, InputRefusal};
 use crate::services::claude_tui::owner_input;
 use crate::services::claude_tui::readiness::WaitCause;
@@ -95,37 +95,54 @@ impl BusyClaude {
                 tracing::info!(channel_id = channel, %nonce, "owned paste met an unparked draft");
                 notice();
             }
+            let no_key = |cause, detail: String, wait, probe: Option<BusyProbe>| {
+                if let Some(probe) = probe {
+                    let probe = match probe_guard {
+                        Some(guard) => guard(probe),
+                        None => probe,
+                    };
+                    super::super::held_watch::arm(channel, probe);
+                }
+                refused(NoKey::new(cause, detail), wait, pre_key_hold)
+            };
             Ok(match report.outcome {
-                BusyOutcome::NotSent {
-                    refusal,
+                BusyOutcome::NotSent { veto, wait, probe } => {
+                    use busy_inject::Veto;
+                    let cause = match veto {
+                        Veto::InvalidInput => Cause::Other,
+                        Veto::LockContended => Cause::WriterBusy,
+                        Veto::PaneUnavailable => Cause::PaneUnavailable,
+                        Veto::Modal => Cause::Modal,
+                        Veto::NotBusy => Cause::NotBusy,
+                        Veto::TranscriptUnavailable => Cause::TranscriptUnavailable,
+                        Veto::LoadFailed => Cause::BufferUnavailable,
+                        Veto::CopyMode => Cause::CopyMode,
+                    };
+                    no_key(cause, format!("{veto:?}"), wait, probe)
+                }
+                BusyOutcome::TargetRefused(refusal) => {
+                    let cause = match refusal {
+                        InputRefusal::Waits(WaitCause::Modal) => Cause::Dialog,
+                        _ => Cause::Other,
+                    };
+                    no_key(
+                        cause,
+                        format!("input_target_refused: {refusal:?}"),
+                        BusyWait::Never,
+                        None,
+                    )
+                }
+                BusyOutcome::OwnerRefused => no_key(
+                    Cause::OwnerRefused,
+                    "owner_refused".into(),
+                    BusyWait::Never,
+                    None,
+                ),
+                BusyOutcome::Refused {
+                    detail,
                     wait,
                     probe,
-                } => {
-                    if let Some(probe) = probe {
-                        let probe = match probe_guard {
-                            Some(guard) => guard(probe),
-                            None => probe,
-                        };
-                        super::super::held_watch::arm(channel, probe);
-                    }
-                    use busy_inject::Veto;
-                    let cause = match &refusal {
-                        BusyRefusal::Veto(veto) => match veto {
-                            Veto::InvalidInput => Cause::Other,
-                            Veto::LockContended => Cause::WriterBusy,
-                            Veto::PaneUnavailable => Cause::PaneUnavailable,
-                            Veto::Modal => Cause::Modal,
-                            Veto::NotBusy => Cause::NotBusy,
-                            Veto::TranscriptUnavailable => Cause::TranscriptUnavailable,
-                            Veto::LoadFailed => Cause::BufferUnavailable,
-                            Veto::CopyMode => Cause::CopyMode,
-                        },
-                        BusyRefusal::Target(InputRefusal::Waits(WaitCause::Modal)) => Cause::Dialog,
-                        BusyRefusal::Owner => Cause::OwnerRefused,
-                        BusyRefusal::Target(_) | BusyRefusal::Other(_) => Cause::Other,
-                    };
-                    refused(NoKey::new(cause, refusal.detail()), wait, pre_key_hold)
-                }
+                } => no_key(Cause::Other, detail, wait, probe),
                 BusyOutcome::Submitted => Completion::Submitted,
                 BusyOutcome::Failed(detail) => Completion::Failed(alert(detail)),
                 BusyOutcome::Uncertain(detail) => Completion::WriteUncertain(alert(detail)),

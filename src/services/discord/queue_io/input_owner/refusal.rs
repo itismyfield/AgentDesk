@@ -99,10 +99,8 @@ impl Failure {
         Self::veto(NoKey::new(Cause::Other, detail))
     }
 
-    pub fn before_effect(
-        refusal: crate::services::turn_orchestrator::queued_head::v2::BeforeEffect,
-    ) -> Self {
-        use crate::services::turn_orchestrator::queued_head::v2::BeforeEffect;
+    pub fn before_effect(refusal: crate::domain::retry_wait::BeforeEffect) -> Self {
+        use crate::domain::retry_wait::BeforeEffect;
         match refusal {
             BeforeEffect::FrontChanged => {
                 Self::veto(NoKey::new(Cause::FrontChanged, "front_not_granted"))

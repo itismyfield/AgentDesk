@@ -26,13 +26,11 @@ fn source_hold(observation: &BusyObservation) -> HoldKind {
 }
 
 fn held_source(observation: &BusyObservation) -> Failure {
-    if observation.output_not_ready() {
-        return Failure::before_key("output_not_ready");
-    }
-    let detail = observation.held_reason().map_or_else(
-        || SOURCE_HELD.to_owned(),
-        |reason| format!("{SOURCE_HELD}: {reason}"),
-    );
+    let detail = match observation.held_reason() {
+        Some((true, reason)) => return Failure::before_key(reason),
+        Some((false, reason)) => format!("{SOURCE_HELD}: {reason}"),
+        None => SOURCE_HELD.to_owned(),
+    };
     Failure::veto(NoKey::new(Cause::PaneUnavailable, detail))
 }
 
@@ -176,7 +174,7 @@ impl OwnerTurn {
         let registered = match registered {
             Ok(registered) => registered,
             Err(error) => {
-                if !observation.output_not_ready()
+                if !matches!(observation.held_reason(), Some((true, _)))
                     && owner.mailbox.has_active_turn().await == Ok(false)
                 {
                     return owner
@@ -432,8 +430,8 @@ fn prepare(
     observation: BusyObservation,
 ) -> Result<Registration, Failure> {
     let unavailable = || Failure::veto(NoKey::new(Cause::PaneUnavailable, SOURCE_HELD));
-    if observation.output_not_ready() {
-        return Err(Failure::before_key("output_not_ready"));
+    if let Some((true, reason)) = observation.held_reason() {
+        return Err(Failure::before_key(reason));
     }
     let transcript = observation
         .transcript()
@@ -550,7 +548,7 @@ fn decided(channel: ChannelId, decision: &str, reason: &str, observation: &BusyO
         decision,
         reason,
         screen = ?observation.state(),
-        held_reason = observation.held_reason(),
+        held_reason = observation.held_reason().map(|(_, reason)| reason),
         "herdr busy entry decision"
     );
 }

@@ -259,7 +259,11 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
             BusyState::Busy => Screen::ActiveTurn,
             BusyState::Held | BusyState::Legacy => Screen::Unknown,
         };
-        (screen, logical, observation.held_reason())
+        (
+            screen,
+            logical,
+            observation.held_reason().map(|(_, reason)| reason),
+        )
     };
     // Ready or Busy is a live execution's read here (Claude's reader checks it first); anything
     // else on a Bound row may be a dead one.
