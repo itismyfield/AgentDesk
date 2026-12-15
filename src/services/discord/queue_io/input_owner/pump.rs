@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use super::drive::FrontClaim;
 use super::effect::{self, Clock, Completion, Leaf, PreparedPayload, parse};
+use super::refusal::Failure;
 use super::target::TargetKey;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
+use crate::services::turn_orchestrator::queued_head::v2::BeforeEffect;
 
 type Lane = tokio::sync::Mutex<()>;
 
@@ -34,7 +36,7 @@ pub async fn submit(
     prepared: PreparedPayload,
     clock: Clock,
     leaf: Leaf,
-) -> Result<Completion, String> {
+) -> Result<Completion, Failure> {
     submit_front(mailbox, None, prepared, clock, leaf).await
 }
 
@@ -46,7 +48,7 @@ pub async fn submit_front(
     prepared: PreparedPayload,
     clock: Clock,
     leaf: Leaf,
-) -> Result<Completion, String> {
+) -> Result<Completion, Failure> {
     let attribution = serde_json::json!({"sources": prepared.sources});
     submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf).await
 }
@@ -58,7 +60,7 @@ async fn submit_with_attribution(
     attribution: serde_json::Value,
     clock: Clock,
     leaf: Leaf,
-) -> Result<Completion, String> {
+) -> Result<Completion, Failure> {
     let lane = lane(TargetKey::of(&prepared.attempt)?);
     let _writer = lane.lock().await;
     reserve(mailbox, claim, prepared, attribution).await?;
@@ -70,7 +72,7 @@ async fn reserve(
     claim: Option<FrontClaim>,
     prepared: PreparedPayload,
     attribution: serde_json::Value,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let PreparedPayload {
         frame,
         sources: _,
@@ -91,19 +93,22 @@ async fn reserve(
                 Some(claim) => {
                     owner.reserve_claimed((claim.front(), claim.number()), attempt, payload)
                 }
-                None => owner.reserve(attempt, payload),
+                None => owner.reserve(attempt, payload).map_err(BeforeEffect::from),
             };
-            reserved?;
+            if let Err(refusal) = reserved {
+                return Ok(Err(refusal));
+            }
             if owner.json()?["head_injection"]["payload"]["attribution"]
                 .get("native_intent")
                 .is_some()
             {
                 owner.native_intent()?;
             }
-            Ok(())
+            Ok(Ok(()))
         })
         .await
-        .map_err(effect::unsent)
+        .map_err(Failure::before_key)?
+        .map_err(Failure::before_effect)
 }
 
 pub async fn submit_native_front(
@@ -113,7 +118,7 @@ pub async fn submit_native_front(
     intent: crate::services::tui_input::human_frame::history::v2::native::Intent,
     clock: Clock,
     leaf: Leaf,
-) -> Result<Completion, String> {
+) -> Result<Completion, Failure> {
     let attribution = intent.attribution(&prepared.sources);
     submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf).await
 }

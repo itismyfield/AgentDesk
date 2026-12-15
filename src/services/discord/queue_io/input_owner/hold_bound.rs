@@ -108,7 +108,7 @@ async fn record(
     channel: u64,
     mailbox: ChannelMailboxHandle,
     front: Front,
-    error: &str,
+    error: &crate::services::discord::queue_io::input_owner::refusal::Failure,
 ) {
     let since = Instant::now();
     let notice = ingress::owed_notice(shared, ChannelId::new(channel), error)

@@ -86,6 +86,7 @@ struct ApplyCase {
 }
 
 async fn run_apply_case(channel: u64, case: ApplyCase) {
+    let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let root = tempfile::tempdir().expect("runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_ROOT_DIR",
@@ -144,6 +145,7 @@ async fn run_apply_case(channel: u64, case: ApplyCase) {
         remaining, queued_ids,
         "queue is neither dropped nor superseded"
     );
+    drop(legacy);
 }
 
 #[tokio::test(flavor = "current_thread")]

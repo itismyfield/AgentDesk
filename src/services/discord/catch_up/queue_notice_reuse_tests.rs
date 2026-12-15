@@ -2,9 +2,7 @@
 //! node on the same bot account may have posted, gets no second notice; any other recovery does.
 use super::*;
 use crate::services::discord::queue_io::input_admission::AdmissionTicket;
-use crate::services::discord::queue_io::input_owner::ingress::{
-    self as input_ingress, Hold, Original,
-};
+use crate::services::discord::queue_io::input_owner::ingress::{self, Hold, Original};
 
 fn notice(channel_id: ChannelId, message_id: MessageId, to: MessageId) -> serenity::Message {
     let text = Hold::RestartRecovery.notice();
@@ -60,7 +58,7 @@ async fn sweep(
     assert_eq!(item.notice_claimed_for_test(), Some(claimed));
     let original = Original::with_ticket(item, AdmissionTicket::stored(&ticket.unwrap()));
     let held = || {
-        input_ingress::held(
+        ingress::held(
             &fx.shared,
             &handle,
             channel_id,
@@ -141,22 +139,22 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
         );
     *api.before_scan.lock().unwrap() = Some(Box::pin(async move {
         assert!(!shared.catch_up_scan_in_progress.contains_key(&channel));
-        assert!(input_ingress::restart_held(&shared, channel));
-        assert!(!input_ingress::restart_held(
+        assert!(ingress::restart_held(&shared, channel));
+        assert!(!ingress::restart_held(
             &shared,
             ChannelId::new(channel.get() + 1)
         ));
         let request = live_request(channel, live, None);
-        let held = input_ingress::intake(
+        let held = ingress::intake(
             &shared,
             &ProviderKind::Claude,
             &request,
             Vec::new(),
-            input_ingress::IntakeSource::Live,
+            ingress::IntakeSource::Live,
         )
         .await;
         assert_eq!(held, Some(Intake::Accepted));
-        assert!(input_ingress::restart_held(&shared, legacy));
+        assert!(ingress::restart_held(&shared, legacy));
         queue(&shared, &ProviderKind::Claude, legacy, new).await;
     }));
     let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider);
