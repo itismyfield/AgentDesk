@@ -395,7 +395,7 @@ fn recorded_handoff_does_not_report_held_delivery_as_complete() {
 #[tokio::test(flavor = "current_thread")]
 async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedCasOutcome, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
+        HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
         install_pending_pg, load_hosted_execution_pg, test_support,
     };
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
@@ -517,7 +517,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         }
     }
 
-    let absent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let witnessed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -677,7 +677,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
                     transition,
                     (
                         crate::services::discord::HERDR_OWNER_PORT,
-                        Arc::new(AbsentHost(Arc::clone(&absent))),
+                        Arc::new(AbsentHost(Arc::clone(&witnessed))),
                     ),
                 )))
             },
@@ -793,11 +793,25 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         }
         assert_eq!(sink.0.lock().unwrap().len(), 1 + usize::from(reserved));
     }
-    for (offset, spawn_failed, expected) in [
-        (22, false, HostedState::Pending),
-        (23, true, HostedState::Pending),
-        (24, true, HostedState::Retired),
-        (25, true, HostedState::Pending),
+    let store_fixture = async |pending: &HostedExecution| {
+        sqlx::query(
+            "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
+        )
+        .bind(sqlx::types::Json(pending))
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    let stored_state = async || {
+        sqlx::query_scalar::<_, String>(
+        "SELECT hosted_execution->>'state' FROM sessions WHERE session_key='agy-recorded-fixture'",
+    ).fetch_one(&pool).await.unwrap()
+    };
+    for (offset, spawn_failed, placed, expected) in [
+        (22, false, false, HostedState::Pending),
+        (23, true, false, HostedState::Pending),
+        (24, true, false, HostedState::Retired),
+        (25, true, true, HostedState::Pending),
     ] {
         use crate::services::herdr_launch::unplaced::QUIET;
         use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
@@ -852,7 +866,6 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
             pending.expected = None;
             pending.source_ref.initial_source = Some("unrelated-source".into());
         }
-        let placed = offset == 25;
         if placed {
             let endpoint = &launch.plan().endpoint;
             let mut location = test_support::location("pane-1");
@@ -880,15 +893,9 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
                 HostedCasOutcome::Written
             );
         } else {
-            sqlx::query(
-                "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
-            )
-            .bind(sqlx::types::Json(&pending))
-            .execute(&pool)
-            .await
-            .unwrap();
+            store_fixture(&pending).await;
         }
-        absent.store(true, Ordering::Relaxed);
+        witnessed.store(true, Ordering::Relaxed);
 
         row.user_msg_id = incoming.id.get();
         row.turn_nonce = Some(incoming.nonce.to_string());
@@ -909,32 +916,19 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         assert_eq!(sink.0.lock().unwrap().len(), before);
         if expected == HostedState::Retired {
             pending.source_ref.initial_source = launch.cancel_source();
-            sqlx::query(
-                "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
-            )
-            .bind(sqlx::types::Json(&pending))
-            .execute(&pool)
-            .await
-            .unwrap();
+            store_fixture(&pending).await;
         }
         if placed {
-            let state: String = sqlx::query_scalar(
-                "SELECT hosted_execution->>'state' FROM sessions WHERE session_key='agy-recorded-fixture'",
-            ).fetch_one(&pool).await.unwrap();
-            assert_eq!(state, "pending");
+            assert_eq!(stored_state().await, "pending");
             continue;
         }
         let prior = QUIET.replace(Some(std::time::Duration::ZERO));
         if expected == HostedState::Pending {
-            absent.store(false, Ordering::Relaxed);
+            witnessed.store(false, Ordering::Relaxed);
             recover().await;
-            assert!(
-                inflight::load_inflight_state_read_only_result(&provider, channel.get())
-                    .unwrap()
-                    .is_some()
-            );
+            assert_eq!(stored_state().await, "pending");
         }
-        absent.store(true, Ordering::Relaxed);
+        witnessed.store(true, Ordering::Relaxed);
         recover().await;
         QUIET.set(prior);
         recover().await;
@@ -948,10 +942,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         assert_eq!(state["last_seq"], 0);
         assert_eq!(state["ended"], "Complete");
         assert_eq!(sink.0.lock().unwrap().len(), before + 1);
-        let state: String = sqlx::query_scalar(
-            "SELECT hosted_execution->>'state' FROM sessions WHERE session_key='agy-recorded-fixture'",
-        ).fetch_one(&pool).await.unwrap();
-        assert_eq!(state, "retired");
+        assert_eq!(stored_state().await, "retired");
     }
     assert!(
         shared
