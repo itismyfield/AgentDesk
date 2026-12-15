@@ -49,12 +49,29 @@ type Posts = Arc<Mutex<Vec<Value>>>;
 
 /// Discord REST on this thread; keeps every request body the code sends.
 async fn rest() -> (Posts, test_rest::Guard) {
+    rest_with_revocation(None).await
+}
+
+async fn rest_with_revocation(
+    revoke: Option<super::ChannelMailboxHandle>,
+) -> (Posts, test_rest::Guard) {
     use axum::{Json, Router, body::Bytes};
     let posts = Posts::default();
     let kept = posts.clone();
     let app = Router::new().fallback(move |body: Bytes| {
         let kept = kept.clone();
+        let revoke = revoke.clone();
         async move {
+            if let Some(mailbox) = revoke {
+                mailbox
+                    .v2_request(|slot| {
+                        let owner = slot.as_mut().ok_or("no owner")?;
+                        let front = owner.front().ok_or("no front")?;
+                        owner.hold_front(&front)
+                    })
+                    .await
+                    .unwrap();
+            }
             kept.lock()
                 .unwrap()
                 .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
@@ -358,4 +375,88 @@ async fn a_front_with_merged_followers_starts_as_before_pg() {
     set_owner_wake_for_tests(channel, previous);
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
+    use super::{Cause, Failure, InputOrigin, OwnerTurn, Refusal};
+    use crate::services::discord::router::intake_dispatch::fail_writer_front;
+    use crate::services::tui_o::{cutover::test_override, writer::host};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::i9101_revoked_local_and_writer_claims_stay_unsent"
+    )) {
+        return;
+    }
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    let mailbox = shared.mailbox(ChannelId::new(CHANNEL));
+    mailbox
+        .v2_adopt(root.path().join("queue.json"), "input-owner".into())
+        .await
+        .unwrap();
+    let item = serde_json::from_value(json!({"author_id":7,"message_id":MESSAGE,
+        "channel_id":CHANNEL,"source_message_ids":[MESSAGE],"queued_generation":1,"text":"input"}))
+    .unwrap();
+    super::admit(&mailbox, &item, super::AdmissionTicket::new()).await;
+    let grant = || {
+        mailbox.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            assert!(owner.grant_front(&front)?);
+            Ok(front)
+        })
+    };
+    let front = grant().await.unwrap();
+    let claim = super::claim_turn(&mailbox, MESSAGE, &front)
+        .await
+        .unwrap()
+        .unwrap();
+    let (settled, answer) = tokio::sync::oneshot::channel();
+    let local = OwnerTurn {
+        mailbox: mailbox.clone(),
+        runtime: None,
+        claim,
+        settled,
+        origin: InputOrigin::Discord,
+        late: Default::default(),
+        recovery: Default::default(),
+        refusal: Default::default(),
+    };
+    let _site = test_override::force_channels(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)]);
+    let (posts, _rest) = rest_with_revocation(Some(mailbox.clone())).await;
+    let writer = || async {
+        fail_writer_front(
+            Some(&shared),
+            &mailbox,
+            &ProviderKind::Claude,
+            CHANNEL,
+            &front,
+        )
+        .await
+        .unwrap()
+        .map_err(Failure::from)
+        .unwrap_err()
+    };
+    let (_, (spent, revoked)) = host::after_actor_abort_for_test(CHANNEL, async {}, async {
+        let spent = writer().await;
+        grant().await.unwrap();
+        let revoked = writer().await;
+        (spent, revoked)
+    })
+    .await;
+    assert_eq!(posts.lock().unwrap().len(), 1);
+    local.complete_locally().await;
+    let failures = [answer.await.unwrap().unwrap_err(), spent, revoked];
+    assert_eq!(
+        failures.each_ref().map(Failure::proof),
+        [Refusal::BeforeKey(Cause::FrontChanged); 3]
+    );
+    assert!(
+        failures
+            .iter()
+            .all(|failure| failure.proof().surely_unsent())
+    );
+    assert_eq!(items(&shared).await, [MESSAGE]);
 }
