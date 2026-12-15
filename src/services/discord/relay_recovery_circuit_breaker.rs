@@ -16,12 +16,15 @@ use serde::{Deserialize, Serialize};
 use super::{RelayRecoveryActionKind, RelayRecoveryApplySource, RelayRecoveryDecision, SharedData};
 use crate::services::provider::ProviderKind;
 
+#[path = "relay_recovery/circuit_alert.rs"]
+mod circuit_alert;
+pub(super) use circuit_alert::{CircuitAlertEnqueue, CircuitAlertRequest, PgCircuitAlertEnqueue};
+
 #[cfg(test)]
 #[path = "relay_recovery_circuit_evidence_tests.rs"]
 mod circuit_evidence_tests;
 
 const CIRCUIT_VERSION: u32 = 1;
-const CIRCUIT_ALERT_DEDUPE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct RelayReattachEpisode {
@@ -471,63 +474,6 @@ fn owner_mention(owner_user_id: u64) -> String {
     }
 }
 
-pub(super) struct CircuitAlertRequest {
-    pub(super) target: String,
-    pub(super) content: String,
-    pub(super) reason_code: String,
-    pub(super) provider: String,
-    pub(super) channel_id: u64,
-    pub(super) episode_key: String,
-    pub(super) baseline_relay_offset: u64,
-    pub(super) open_generation: u64,
-}
-
-#[async_trait::async_trait]
-pub(super) trait CircuitAlertEnqueue: Sync {
-    async fn enqueue(
-        &self,
-        pool: Option<&sqlx::PgPool>,
-        request: &CircuitAlertRequest,
-    ) -> Result<i64, String>;
-
-    /// Returns true when the row was activated or had already reached a
-    /// non-held terminal/deliverable state. False means the staged id vanished
-    /// and the local obligation must be reopened.
-    async fn activate(&self, pool: Option<&sqlx::PgPool>, id: i64) -> Result<bool, String>;
-
-    async fn cancel(&self, pool: Option<&sqlx::PgPool>, id: i64) -> Result<(), String>;
-}
-
-pub(super) struct PgCircuitAlertEnqueue;
-
-#[async_trait::async_trait]
-impl CircuitAlertEnqueue for PgCircuitAlertEnqueue {
-    async fn enqueue(
-        &self,
-        pool: Option<&sqlx::PgPool>,
-        request: &CircuitAlertRequest,
-    ) -> Result<i64, String> {
-        super::relay_recovery_circuit_alert_producer::enqueue(
-            pool,
-            request,
-            CIRCUIT_ALERT_DEDUPE_TTL_SECS,
-        )
-        .await
-    }
-
-    async fn activate(&self, pool: Option<&sqlx::PgPool>, id: i64) -> Result<bool, String> {
-        super::relay_recovery_circuit_alert_producer::activate(pool, id).await
-    }
-
-    async fn cancel(&self, pool: Option<&sqlx::PgPool>, id: i64) -> Result<(), String> {
-        let pool = pool.ok_or_else(|| "pg_pool unavailable".to_string())?;
-        crate::services::message_outbox::cancel_staged_outbox_pg(pool, id)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn queue_or_resume_open_alert_with_enqueue(
     shared: &SharedData,
@@ -544,20 +490,14 @@ pub(super) async fn queue_or_resume_open_alert_with_enqueue(
     else {
         return;
     };
-    let target = format!("channel:{}", channel_id.get());
     let reason_code = format!("relay_reattach_circuit_open:{}", open.dedupe_suffix());
     let mention = owner_mention(episode.owner_user_id);
     let request = CircuitAlertRequest {
-        target,
         reason_code,
         content: format!(
             "⚠️ 릴레이 자동 복구 중단{mention}: 같은 세션 backlog가 {max_attempts}회 reattach 뒤에도 전달 frontier를 전진시키지 못했습니다. 세션과 inflight는 보존했으며 자동 redrive만 차단했습니다. 채널 {channel_id} 상태를 확인해 수동 복구 여부를 결정해 주세요."
         ),
-        provider: provider.as_str().to_string(),
         channel_id: channel_id.get(),
-        episode_key: episode.key().to_string(),
-        baseline_relay_offset: open.baseline_relay_offset,
-        open_generation: open.generation,
     };
     // Stage first without any filesystem authority. `held` rows are invisible
     // to the outbox worker, so progress while this network await is in flight
@@ -758,7 +698,7 @@ mod tests {
         ) -> Result<i64, String> {
             assert_eq!(request.channel_id, self.expected_channel_id);
             assert_eq!(
-                request.target,
+                request.target(),
                 format!("channel:{}", self.expected_channel_id)
             );
             assert!(

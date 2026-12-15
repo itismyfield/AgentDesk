@@ -23,25 +23,16 @@ pub(in crate::services::discord) use intake_dispatch::IntakeAdmission;
 pub(in crate::services::discord) use intake_dispatch::abort_transient_watch_for_test;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use intake_dispatch::boot_probe;
-pub(crate) use intake_dispatch::replay_admission::deferred_execution;
-#[cfg(unix)]
-pub(in crate::services::discord) use intake_dispatch::writer_boot_held;
-pub(in crate::services::discord) use ports::ROUTER_PORTS;
-pub(in crate::services::discord) use transition_wake::SessionTransitionCompletion;
-#[cfg(unix)]
-pub(in crate::services::discord) use transition_wake::wake_installed_owner;
-pub(in crate::services::discord) fn replay_producers_dormant(channel: &str) -> bool {
-    intake_dispatch::replay_admission::dormant_start(channel).is_some()
-}
-
 use intake_dispatch::prepare_admitted_live_attachments;
 pub(super) use intake_dispatch::prepare_catch_up_uploads;
+#[cfg(unix)]
+pub(in crate::services::discord) use intake_dispatch::writer_boot_held;
 pub(crate) use intake_dispatch::{
     IntakeOrigin, IntakeSubmission, QueuedAdmissionDisposition, admit_queued_intake,
-    admit_text_intake, checkpoint_waits_for_admission, dispatch_live_text_intake,
-    dispatch_skill_intake, dispatch_text_intake, finish_admitted_queued_intake,
-    finish_admitted_text_intake, finish_nonlocal_attachment_admission, live_checkpoint_waits,
-    resolve_attachment_admission, start_owner_front,
+    admit_text_intake, dispatch_live_text_intake, dispatch_skill_intake, dispatch_text_intake,
+    finish_admitted_queued_intake, finish_admitted_text_intake,
+    finish_nonlocal_attachment_admission, live_checkpoint_waits, resolve_attachment_admission,
+    start_owner_front,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use intake_gate::busy_inject::test_support as busy_inject_support;
@@ -57,6 +48,10 @@ pub(super) use message_handler::{
     start_headless_turn, start_reserved_headless_turn, start_reserved_headless_turn_with_owner,
 };
 pub(crate) use message_handler::{IntakeRequest, execute_intake_turn_core, start_exact_retry};
+pub(in crate::services::discord) use ports::ROUTER_PORTS;
+pub(in crate::services::discord) use transition_wake::SessionTransitionCompletion;
+#[cfg(unix)]
+pub(in crate::services::discord) use transition_wake::wake_installed_owner;
 #[cfg(test)]
 pub(super) use turn_start::claim_reserved_headless_turn;
 pub(super) use turn_start::reserve_headless_turn;

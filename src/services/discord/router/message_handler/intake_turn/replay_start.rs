@@ -41,8 +41,6 @@ pub(super) fn check<'a>(
     })
 }
 
-/// A dormant build keeps the legacy start without IO; an active one begins the request or its exact
-/// continuation once no other turn owns the channel. `true` means the stale resume was dropped.
 async fn admit(
     shared: &Arc<SharedData>,
     request: StartRequest<'_>,
