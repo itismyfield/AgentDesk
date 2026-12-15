@@ -8,8 +8,9 @@ use super::queue_io::input_owner::{
     drive::{self, Drive, Front},
     origin::InputOrigin,
 };
+use crate::services::discord::queue_io::{input_owner::ingress, retained_notice};
+use crate::services::discord::turn_lease;
 use crate::services::discord::{ChannelId, SharedData, session_transition::SessionTransitionLease};
-use crate::services::discord::{queue_io::retained_notice, turn_lease};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
@@ -37,12 +38,28 @@ fn same_front(expected: &Front, current: &Front) -> bool {
         && expected.1.queued_generation == current.1.queued_generation
 }
 
+enum Notice {
+    Unarmed,
+    Pending(ingress::Hold, Instant),
+    Sent,
+}
+
 struct Clock {
     hold: Arc<Hold>,
+    notice: Notice,
     // None while the deadline task owns the observation window.
     due: Option<Instant>,
     declined: HashSet<&'static str>,
     waiting: bool,
+}
+
+impl Clock {
+    fn next_due(&self) -> Option<Instant> {
+        match self.notice {
+            Notice::Pending(_, at) => Some(self.due.map_or(at, |due| due.min(at))),
+            Notice::Unarmed | Notice::Sent => self.due,
+        }
+    }
 }
 
 fn clocks() -> MutexGuard<'static, HashMap<u64, Clock>> {
@@ -75,8 +92,8 @@ pub(in crate::services::discord) fn attach(
             );
             Box::pin(async move {
                 let result = handoff(front.clone()).await;
-                if result.is_err() {
-                    record(&shared, provider, channel, mailbox, front).await;
+                if let Err(error) = &result {
+                    record(&shared, provider, channel, mailbox, front, error).await;
                 }
                 result
             })
@@ -91,12 +108,23 @@ async fn record(
     channel: u64,
     mailbox: ChannelMailboxHandle,
     front: Front,
+    error: &crate::services::discord::queue_io::input_owner::refusal::Failure,
 ) {
     let since = Instant::now();
-    if clocks().get(&channel).is_some_and(|clock| {
-        clock.hold.mailbox.same_actor(&mailbox) && same_front(&clock.hold.front, &front)
-    }) {
-        return;
+    let notice = ingress::owed_notice(shared, ChannelId::new(channel), error)
+        .filter(|hold| !hold.waits_for_person());
+    {
+        let mut all = clocks();
+        if let Some(clock) = all.get_mut(&channel).filter(|clock| {
+            clock.hold.mailbox.same_actor(&mailbox) && same_front(&clock.hold.front, &front)
+        }) {
+            if matches!(clock.notice, Notice::Unarmed)
+                && let Some(hold) = notice
+            {
+                clock.notice = Notice::Pending(hold, since + ingress::NOTICE_GRACE);
+            }
+            return;
+        }
     }
     let expected = front.clone();
     let leads = mailbox
@@ -124,6 +152,9 @@ async fn record(
     clocks().insert(
         channel,
         Clock {
+            notice: notice.map_or(Notice::Unarmed, |hold| {
+                Notice::Pending(hold, since + ingress::NOTICE_GRACE)
+            }),
             hold: Arc::new(Hold {
                 mailbox,
                 front,
@@ -154,7 +185,7 @@ pub(super) fn due(drive: &Drive) -> Option<Instant> {
     if !clock.hold.mailbox.same_actor(&drive.mailbox) {
         return None;
     }
-    clock.due
+    clock.next_due()
 }
 
 fn current_actor(shared: &SharedData, channel: u64, mailbox: &ChannelMailboxHandle) -> bool {
@@ -173,23 +204,38 @@ use Decline::{NoLease, Reset, Retry};
 
 pub(super) async fn check(drive: &Drive) {
     let channel = drive.channel;
-    let hold = {
+    let (hold, notice) = {
         let mut all = clocks();
         let Some(clock) = all.get_mut(&channel) else {
             return;
         };
+        let now = Instant::now();
         if !clock.hold.mailbox.same_actor(&drive.mailbox)
-            || !clock.due.is_some_and(|due| due <= Instant::now())
+            || !clock.next_due().is_some_and(|due| due <= now)
         {
             return;
         }
-        clock.due = None;
-        clock.hold.clone()
+        let notice = match clock.notice {
+            Notice::Pending(hold, at) if at <= now => {
+                clock.notice = Notice::Sent;
+                Some(hold)
+            }
+            _ => {
+                clock.due = None;
+                None
+            }
+        };
+        (clock.hold.clone(), notice)
     };
     let Some(shared) = hold.runtime.upgrade() else {
         finish(channel, &hold);
         return;
     };
+    if let Some(notice) = notice {
+        let (provider, id) = (&hold.provider, ChannelId::new(channel));
+        ingress::handoff_held(&shared, provider, id, &hold.front, notice).await;
+        return;
+    }
     match release(&shared, channel, &hold).await {
         Ok((expected, witness)) => {
             finish(channel, &hold);
@@ -432,12 +478,13 @@ async fn gate(shared: &SharedData, channel: u64, hold: &Arc<Hold>) -> Result<Opt
         hold.provider.as_str(),
         &shared.token_hash,
         channel,
-    ) || super::queue_io::input_owner::ingress::ingress_hold(shared, false).is_some()
+    ) || ingress::restart_held(shared, ChannelId::new(channel))
         || crate::services::discord::router::writer_boot_held(
             None,
             &hold.provider,
             channel,
             poise::serenity_prelude::MessageId::new(hold.front.1.message_id),
+            || std::future::ready(false),
         )
         .await
     {

@@ -329,6 +329,12 @@ pub(super) fn on_endpoint(location: &HostedLocation, endpoint: &HerdrEndpoint) -
         && location.named_session == endpoint.herdr_session()
 }
 
+enum PinnedClose<'a> {
+    Checked(&'a CloseAuthority),
+    #[cfg(unix)]
+    PlacedRecovery(&'a WriteAdmission),
+}
+
 impl HerdrTarget {
     #[cfg(any(test, feature = "test-support"))]
     pub fn new_for_test(
@@ -561,14 +567,14 @@ impl HerdrTarget {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn send_close_pinned_for_test(&self) -> CloseEffect {
-        self.send_close_pinned(CloseAuthority::Operator, None)
+        self.send_close_pinned(CloseAuthority::Operator)
     }
 
-    pub(crate) fn send_close_pinned(
-        &self,
-        authority: CloseAuthority,
-        admission: Option<&WriteAdmission>,
-    ) -> CloseEffect {
+    pub(crate) fn send_close_pinned(&self, authority: CloseAuthority) -> CloseEffect {
+        self.write_pinned_close(PinnedClose::Checked(&authority))
+    }
+
+    fn write_pinned_close(&self, authority: PinnedClose<'_>) -> CloseEffect {
         let judged = self
             .0
             .pinned
@@ -582,9 +588,14 @@ impl HerdrTarget {
         if !request_matches(judged.mutation, &call.request) {
             return CloseEffect::NotSent("herdr_close_without_terminate_judgment".into());
         }
-        if !authority.permits(self) {
-            return CloseEffect::NotSent("herdr_terminate_disabled".into());
-        }
+        let admission = match authority {
+            PinnedClose::Checked(authority) if !authority.permits(self) => {
+                return CloseEffect::NotSent("herdr_terminate_disabled".into());
+            }
+            PinnedClose::Checked(_) => None,
+            #[cfg(unix)]
+            PinnedClose::PlacedRecovery(admission) => Some(admission),
+        };
         #[cfg(any(test, feature = "test-support"))]
         if self.0.endpoint.mode() == crate::config::session_hosts::EndpointMode::UserDefault {
             super::herdr::policy::permit::EVENTS.with(|events| events.borrow_mut().push("Close"));
