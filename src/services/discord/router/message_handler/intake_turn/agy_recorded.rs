@@ -5,12 +5,12 @@ use super::{
     serenity,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
-use crate::services::discord::inflight;
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort, agy::AgyProjection,
 };
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart;
+use crate::services::discord::{HERDR_OWNER_PORT, inflight, session_transition::UnplacedLease};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
 use crate::services::tui_o::writer::host::agy_host::AgyShadowHost;
@@ -282,6 +282,9 @@ impl Candidate {
             .session_key
             .as_deref()
             .ok_or("agy recorded session key is unavailable")?;
+        let transition = UnplacedLease::try_acquire(shared.as_ref(), self.destination)
+            .map_err(|_| "agy recorded channel transition busy")?;
+        let gateway = (&self.gate, self.epoch.get());
         let (placement, host) = prepare_recorded(
             &self.root,
             pool,
@@ -289,6 +292,7 @@ impl Candidate {
             (session, &shared.token_hash),
             &request,
             launch_context,
+            (&transition, gateway, HERDR_OWNER_PORT),
         )
         .await?;
         Ok((
