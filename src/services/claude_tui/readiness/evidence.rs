@@ -1,8 +1,6 @@
 //! Bounded transcript evidence, including the terminal and activity before a completed compact.
-use crate::services::tui_turn_state::{
-    CompactionStep, IdleCompaction, claude_completed_reply, claude_confirmed_terminal,
-    claude_idle_metadata, claude_sidechain_record,
-};
+use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
+use crate::services::tui_turn_state::{CompactionStep, IdleCompaction, claude_interrupt_text};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
@@ -64,7 +62,7 @@ pub(super) struct Tail {
     continues: bool,
 }
 impl Tail {
-    fn unlisted(&mut self, record: &Value) {
+    fn unlisted(&mut self, record: ClaudeRecord<'_>) {
         self.empty = false;
         if !IdleCompaction::bookkeeping(record) {
             self.end = End::None;
@@ -127,25 +125,23 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             return None;
         }
         let record: Value = serde_json::from_slice(&line).ok()?;
-        if claude_sidechain_record(&record) {
+        let row = ClaudeRecord::new(&record);
+        if row.sidechain {
             line.clear();
             continue;
         }
-        if let Some(native) = record["sessionId"]
-            .as_str()
-            .or_else(|| record["session_id"].as_str())
-        {
+        if let Some(native) = row.session_id() {
             if tail.native.as_deref().is_some_and(|seen| seen != native) {
                 return None;
             }
             tail.native = Some(native.into());
         }
-        let step = compaction.step(&record);
+        let step = compaction.step(row);
         if start > 0
             && bytes == 256 * 1024
             && tail.terminal == 0
             && (step == CompactionStep::Open
-                || (step == CompactionStep::Outside && IdleCompaction::fragment(&record)))
+                || (step == CompactionStep::Outside && IdleCompaction::fragment(row)))
         {
             let wider = read_window(path, 1024 * 1024)?;
             return (wider.stamp == tail.stamp).then_some(wider);
@@ -160,8 +156,8 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 line.clear();
                 continue;
             }
-            CompactionStep::Quiet if record["type"] != "permission-mode" => {
-                after_mode = record["type"] == "mode";
+            CompactionStep::Quiet if row.kind != Kind::PermissionMode => {
+                after_mode = row.kind == Kind::Mode;
                 line.clear();
                 continue;
             }
@@ -169,43 +165,33 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             _ => {}
         }
         let ended = tail.end != End::None;
-        let completed_reply = claude_completed_reply(&record);
-        tail.completed_reply = completed_reply
-            || (tail.completed_reply
-                && (claude_idle_metadata(&record) || claude_confirmed_terminal(&record)));
-        match record["type"].as_str()? {
-            "result" => {
+        let completed_reply = row.completed_reply();
+        let idle_meta = row.idle_metadata();
+        tail.completed_reply =
+            completed_reply || (tail.completed_reply && (idle_meta || row.confirmed_terminal()));
+        match row.kind {
+            Kind::Result | Kind::TurnDuration => {
                 tail.end = End::Hard;
                 tail.terminal = offset;
                 tail.empty = false;
             }
-            "system" => match record["subtype"].as_str() {
-                Some("turn_duration") => {
-                    tail.end = End::Hard;
-                    tail.terminal = offset;
-                    tail.empty = false;
-                }
-                Some("stop_hook_summary") => {
-                    tail.continues = record["preventedContinuation"] == false
-                        && (record["hookAdditionalContext"].as_array())
-                            .is_some_and(|context| !context.is_empty());
-                    tail.end = End::Summary;
-                    tail.terminal = offset;
-                    tail.empty = false;
-                }
-                Some("init") => {
-                    tail.end = End::None;
-                }
-                _ if claude_idle_metadata(&record) => {}
-                _ => tail.unlisted(&record),
-            },
-            kind if kind != "permission-mode" && claude_idle_metadata(&record) => {}
-            "user" | "assistant" => {
+            Kind::StopSummary => {
+                tail.continues = record["preventedContinuation"] == false
+                    && record["hookAdditionalContext"]
+                        .as_array()
+                        .is_some_and(|context| !context.is_empty());
+                tail.end = End::Summary;
+                tail.terminal = offset;
+                tail.empty = false;
+            }
+            Kind::Init => tail.end = End::None,
+            kind if kind != Kind::PermissionMode && idle_meta => {}
+            Kind::User | Kind::Assistant => {
                 tail.empty = false;
                 tail.activity = offset;
                 tail.activity_start = record_start;
                 tail.activity_at = timestamp(&record);
-                let content = &record["message"]["content"];
+                let content = row.content;
                 let text = content.as_str().map(str::to_owned).or_else(|| {
                     let blocks = content.as_array()?;
                     let mut text = String::new();
@@ -220,27 +206,21 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 tail.end = if completed_reply {
                     tail.terminal = offset;
                     End::Reply
-                } else if record["type"] == "user"
-                    && text.as_deref().is_some_and(|text| {
-                        matches!(
-                            text,
-                            "[Request interrupted by user]"
-                                | "[Request interrupted by user for tool use]"
-                        )
-                    })
+                } else if row.kind == Kind::User
+                    && text.as_deref().is_some_and(claude_interrupt_text)
                 {
                     tail.terminal = offset;
                     End::Hard
                 } else {
                     End::None
                 };
-                if record["type"] == "assistant" {
+                if row.kind == Kind::Assistant {
                     tail.assistant = text;
                 }
             }
             // Claude writes it right after `mode` in its session-state block; only a resume start
             // reads that as a turn starting. Alone it is unread and ends what came before.
-            "permission-mode" => {
+            Kind::PermissionMode => {
                 let completed =
                     tail.end == End::Reply || (tail.end == End::Hard && tail.completed_reply);
                 if !after_mode && !completed {
@@ -250,20 +230,21 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 tail.empty = false;
                 tail.barrier = offset;
             }
-            "progress" => {
+            Kind::Progress => {
                 tail.empty = false;
                 tail.activity = offset;
                 tail.activity_start = record_start;
                 tail.activity_at = timestamp(&record);
                 tail.end = End::None;
             }
-            _ => tail.unlisted(&record),
+            Kind::Missing => return None,
+            _ => tail.unlisted(row),
         }
         if ended && tail.end == End::None {
             let kind = |key: &str| record[key].as_str().unwrap_or("-").to_owned();
             tail.cleared_by = Some(format!("{}/{}", kind("type"), kind("subtype")));
         }
-        after_mode = record["type"] == "mode";
+        after_mode = row.kind == Kind::Mode;
         line.clear();
     }
     if Stamp::read(path).as_ref() != Some(&tail.stamp) {
@@ -304,21 +285,16 @@ pub(super) fn activity_after(
             return None;
         }
         let record: Value = serde_json::from_slice(&line).ok()?;
-        if claude_sidechain_record(&record) {
+        let row = ClaudeRecord::new(&record);
+        if row.sidechain {
             line.clear();
             continue;
         }
-        if record["sessionId"]
-            .as_str()
-            .or_else(|| record["session_id"].as_str())
-            .is_some_and(|seen| seen != native)
-        {
+        if row.session_id().is_some_and(|seen| seen != native) {
             return None;
         }
-        if matches!(
-            record["type"].as_str(),
-            Some("user" | "assistant" | "progress")
-        ) && after.is_none_or(|at| timestamp(&record).is_some_and(|seen| seen > at))
+        if matches!(row.kind, Kind::User | Kind::Assistant | Kind::Progress)
+            && after.is_none_or(|at| timestamp(&record).is_some_and(|seen| seen > at))
         {
             return Some((record_start, offset, timestamp(&record)));
         }
