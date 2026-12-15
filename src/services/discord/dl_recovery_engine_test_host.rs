@@ -1198,7 +1198,7 @@ mod custody_notice_drain_tests {
             let path = runtime.join(format!("follower-{channel}.json"));
             let target =
                 serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":path});
-            let f = Fixture::at_message(path.clone(), channel, channel + 1, false, target);
+            let f = Fixture::at_message(path, channel, channel + 1, false, target);
             let outcome = Fixture::outcome(Disposition::Executed);
             let (h, ns) = (&f.history, "native-fixture");
             assert!(h.record_native_outcome(ns, &f.ticket, &outcome).unwrap());
@@ -1207,8 +1207,7 @@ mod custody_notice_drain_tests {
             h.project(&serde_json::json!({"namespace":ns,"head_injection":null,
                 "retained_inputs":[],"terminal_identities":[{"identity":identity}]}))
                 .unwrap();
-            let value: serde_json::Value =
-                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let value = h.json().unwrap();
             passive.extend(value["passive"].as_array().unwrap().clone());
         }
         let frames = serde_json::json!({"version":3,"live":[],"planned":[],"passive":passive});

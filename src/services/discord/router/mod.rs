@@ -13,12 +13,12 @@ mod response_format;
 mod transition_wake;
 mod turn_start;
 
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use super::queue_io::input_owner::ingress::TRANSIENT_HELD;
 pub(crate) use crate::services::cluster::intake_turn::IntakeExecution;
 pub(crate) use crate::services::cluster::intake_turn::TurnKind;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use intake_dispatch::IntakeAdmission;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use intake_dispatch::TRANSIENT_HELD;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use intake_dispatch::abort_transient_watch_for_test;
 #[cfg(all(any(test, feature = "test-support"), unix))]

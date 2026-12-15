@@ -449,7 +449,7 @@ impl Fixture {
                 let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
                 let result = crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute(turn, ports, sender));
                 let result = match owner_hook {
-                    Some(guard) => guard.finish(result),
+                    Some(guard) => guard.finish(result, || "NotSent(\"launch_not_owned\")".into()),
                     None => result,
                 };
                 if let Some(pin) = strict_pin {

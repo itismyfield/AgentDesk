@@ -677,24 +677,9 @@ mod retry_pending_tests {
         RETRY_PENDING.insert(channel.get());
         assert!(retry_pending_contains(channel));
 
-        release_retry_pending(channel);
-
-        assert!(!retry_pending_contains(channel));
-    }
-
-    /// #2452 H6: releasing a not-pending channel must be a safe no-op.
-    /// Re-running the release path after the 120s safety net would
-    /// otherwise double-remove on the dashmap.
-    #[test]
-    fn release_retry_pending_is_idempotent() {
-        let channel = ChannelId::new(900_000_000_000_002_453);
-        // Ensure not present.
-        RETRY_PENDING.remove(&channel.get());
-        assert!(!retry_pending_contains(channel));
-
-        release_retry_pending(channel);
-        release_retry_pending(channel);
-
-        assert!(!retry_pending_contains(channel));
+        for _ in 0..3 {
+            release_retry_pending(channel);
+            assert!(!retry_pending_contains(channel));
+        }
     }
 }

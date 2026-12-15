@@ -2,6 +2,7 @@
 //! verified execution and the target's observed phase, never from a request label.
 #![cfg(unix)]
 use super::origin::{Execution, InputOrigin};
+use super::refusal::{Cause, NoKey};
 
 /// One logical writer (host, root, history's session), nonce left out; a Herdr pane itself is
 /// held by the owner's physical writer lease, so two sessions never write one pane at once.
@@ -56,7 +57,7 @@ pub enum Route {
     /// An idle Herdr pane's next prompt, written by its driver on the bound execution.
     HerdrIdle,
     /// The owner keeps the original and sends nothing; no other path takes it either.
-    Held(&'static str),
+    Held(Cause),
 }
 
 /// `None` when the owner does not take the input at all; every owned input gets a route.
@@ -71,11 +72,11 @@ pub fn route(
         return None;
     }
     if execution == Execution::RemoteTui {
-        return Some(Route::Held("remote_placement"));
+        return Some(Route::Held(Cause::RemotePlacement));
     }
     // Machine starts and Decisions complete on their own turn; people join the one running.
     if !origin.joins_running_turn() && phase == Phase::Busy {
-        return Some(Route::Held("synthetic_waits_idle"));
+        return Some(Route::Held(Cause::StartWaiting));
     }
     Some(match (provider, host, phase) {
         ("claude" | "codex", "tmux" | "herdr", Phase::Absent) => Route::Cold,
@@ -85,8 +86,20 @@ pub fn route(
         ("codex", "tmux", Phase::Idle) => Route::CodexIdle,
         ("codex", "herdr", Phase::Busy) => Route::CodexHerdrBusy,
         ("claude" | "codex", "herdr", Phase::Idle) => Route::HerdrIdle,
-        _ => Route::Held("provider_unsupported"),
+        _ => Route::Held(Cause::ProviderUnsupported),
     })
+}
+
+pub fn held(cause: Cause) -> NoKey {
+    NoKey::new(
+        cause,
+        match cause {
+            Cause::RemotePlacement => "remote_placement",
+            Cause::StartWaiting => "synthetic_waits_idle",
+            Cause::ProviderUnsupported => "provider_unsupported",
+            _ => "owner_route_held",
+        },
+    )
 }
 
 #[cfg(test)]
@@ -104,11 +117,7 @@ mod tests {
                 ("codex", "herdr"),
             ] {
                 let held = route(Execution::LocalTui, origin, provider, host, Phase::Busy);
-                assert_eq!(
-                    held,
-                    Some(Route::Held("synthetic_waits_idle")),
-                    "{origin:?}"
-                );
+                assert_eq!(held, Some(Route::Held(Cause::StartWaiting)), "{origin:?}");
                 let idle = route(Execution::LocalTui, origin, provider, host, Phase::Idle);
                 assert!(!matches!(idle, Some(Route::Held(_))), "{origin:?} {idle:?}");
             }
@@ -124,7 +133,7 @@ mod tests {
                 let route_at = |phase| route(Execution::LocalTui, origin, provider, host, phase);
                 assert_eq!(
                     route_at(Phase::Busy),
-                    Some(Route::Held("synthetic_waits_idle"))
+                    Some(Route::Held(Cause::StartWaiting))
                 );
                 for phase in [Phase::Idle, Phase::Absent] {
                     assert_eq!(

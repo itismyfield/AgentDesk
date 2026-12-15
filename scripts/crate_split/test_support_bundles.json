@@ -65,11 +65,6 @@
    {"file": "src/services/platform/shell.rs", "item": "fn with_hostname_for_test", "cfg": "test"},
    {"file": "src/services/platform/shell.rs", "item": "thread_local!{TEST_HOSTNAME}", "cfg": "test"}
   ]},
-  {"name": "TEST_PROJECTION", "class": "A", "why": "step-e errors: src/services/legacy_body_census/mod.rs:279 E0425", "items": [
-   {"file": "src/services/legacy_body_census/mod.rs", "item": "fn detail_json > stmt if let Ok(value) = TEST_PROJECTION.try_with(|(cache, now)| cache.snapshot(*now)) {", "cfg": "test"},
-   {"file": "src/services/legacy_body_census/mod.rs", "item": "fn with_projection_for_test", "cfg": "test"},
-   {"file": "src/services/legacy_body_census/mod.rs", "item": "stmt tokio::task_local! { static TEST_PROJECTION: (Arc<ProjectionCache>, i64); }", "cfg": "test"}
-  ]},
   {"name": "BOUNDARY_STOPS", "class": "A", "why": "step-e errors: src/services/provider/herdr_before_start.rs:308 E0425", "items": [
    {"file": "src/services/provider/herdr_before_start.rs", "item": "fn stop_at_input_boundary", "cfg": "test"},
    {"file": "src/services/provider/herdr_before_start.rs", "item": "static BOUNDARY_STOPS", "cfg": "test"}

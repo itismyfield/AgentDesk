@@ -188,11 +188,7 @@ fn repeated_reads_of_an_unchanged_log_neither_parse_nor_copy_it() {
     let mut writer = Writer::default();
     (1..=3).for_each(|seq| append(&mut writer, &path, seq));
     let judged = binding_events_judged_since(7572, 0).unwrap();
-    let before = fs::metadata(&path).unwrap();
-    let bytes = fs::read_to_string(&path).unwrap();
-    fs::write(&path, bytes.replace("session-2", "session-9")).unwrap();
-    let mtime = filetime::FileTime::from_last_modification_time(&before);
-    filetime::set_file_mtime(&path, mtime).unwrap();
+    let cached = read_log::<Logged>(&path).unwrap();
     LOGGED_CLONES.with(|count| count.set(0));
     for _ in 0..20 {
         assert_eq!(
@@ -202,6 +198,8 @@ fn repeated_reads_of_an_unchanged_log_neither_parse_nor_copy_it() {
         );
     }
     assert_eq!(LOGGED_CLONES.with(Cell::get), 0, "no log row copied");
+    let again = read_log::<Logged>(&path).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&cached, &again));
     append(&mut writer, &path, 4);
     let grown = binding_events_judged_since(7572, 0).unwrap();
     assert_eq!(
@@ -209,6 +207,84 @@ fn repeated_reads_of_an_unchanged_log_neither_parse_nor_copy_it() {
         [1, 2, 3, 4]
     );
     set_test_root(None);
+}
+
+#[test]
+fn judgments_fold_once_per_log_and_replay_the_prefix_before_filtering() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("7572.log");
+    let mut writer = Writer::default();
+    let source = source_id(Some("session-1"), "one.jsonl", (1, 1));
+    let claude = |seq| BindingEvent {
+        provider: "claude".into(),
+        execution_nonce: Some("execution".into()),
+        ..event(seq)
+    };
+    let mut pin = claude(1);
+    pin.new = BindingTarget::Source(source.clone());
+    let mut prompt = claude(3);
+    prompt.old = Some(source.clone());
+    prompt.new = BindingTarget::Source(source);
+    prompt.evidence.hook_event = Some("user_prompt_submit".into());
+    for row in [&pin, &claude(2), &prompt] {
+        let published = DateTime::from_timestamp(row.seq as i64, 0);
+        writer.append(&path, row, true, published, None).unwrap();
+    }
+    let calls = Cell::new(0);
+    let judge = |after| claude_fold::judged_since_at(&path, after, || calls.set(calls.get() + 1));
+    let suffix = [(prompt, true)];
+    for _ in 0..20 {
+        assert_eq!(judge(2).unwrap(), suffix);
+    }
+    assert_eq!(calls.replace(0), 3);
+    assert_eq!(judge(0).unwrap().len(), 3);
+    assert_eq!(calls.get(), 0);
+    let next = claude(4);
+    writer.append(&path, &next, false, None, None).unwrap();
+    assert_eq!(judge(3).unwrap(), [(next, false)]);
+    assert_eq!(calls.replace(0), 4);
+
+    let before = fs::metadata(&path).unwrap();
+    let replacement = path.with_extension("replacement");
+    let rewritten = fs::read_to_string(&path)
+        .unwrap()
+        .replace("session-2", "session-1")
+        .replace("\"seq\":1", "\"seq\":9");
+    fs::write(&replacement, rewritten).unwrap();
+    assert_eq!(fs::metadata(&replacement).unwrap().len(), before.len());
+    let mtime = if cfg!(unix) {
+        filetime::FileTime::from_last_modification_time(&before)
+    } else {
+        filetime::FileTime::from_unix_time(1, 0)
+    };
+    filetime::set_file_mtime(&replacement, mtime).unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    let changed = judge(2).unwrap();
+    assert_eq!(
+        changed
+            .iter()
+            .map(|(e, flag)| (e.seq, *flag))
+            .collect::<Vec<_>>(),
+        [(9, false), (3, false), (4, false)]
+    );
+    assert_eq!(calls.replace(0), 4);
+
+    APPEND_FAULT.set(Some("sync"));
+    let result = writer.append(&path, &event(5), false, None, None);
+    APPEND_FAULT.set(None);
+    assert!(result.is_err());
+    filetime::set_file_mtime(&path, mtime).unwrap();
+    assert_eq!(judge(2).unwrap(), changed);
+    assert_eq!(calls.replace(0), 4);
+
+    fs::write(&path, b"{invalid}\n").unwrap();
+    let error = judge(u64::MAX).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("1 unreadable binding event line")
+    );
+    assert_eq!(calls.get(), 0);
 }
 
 #[test]

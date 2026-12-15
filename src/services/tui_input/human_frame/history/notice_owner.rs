@@ -45,11 +45,13 @@ struct Scope {
     origin: NoticeOrigin,
     executions: Contexts,
     history_stamp: Option<Stamp>,
+    history_rows: Option<blake3::Hash>,
     binding_stamp: Option<Fingerprint>,
     observed_native: Option<Fingerprint>,
     prefix: String,
     owners: HashMap<String, String>,
     retry_at: Option<tokio::time::Instant>,
+    retry_rearmed: bool,
     /// Retries already spent on these same inputs; each doubles the next wait up to a minute.
     repeats: u32,
     through: u64,
@@ -67,27 +69,31 @@ impl Scope {
             })
     }
 
-    fn current(
-        &self,
-        store: &ChannelStore,
-        history: &Option<Stamp>,
-        (observations, shared): (&mut context_observation::Observations, &mut Shared),
-    ) -> bool {
-        self.same_inputs(store, history, (observations, shared))
-            && self
-                .retry_at
-                .is_none_or(|at| tokio::time::Instant::now() < at)
+    fn retry_due(&self) -> bool {
+        self.retry_at
+            .is_some_and(|at| tokio::time::Instant::now() >= at)
+    }
+
+    fn reuse_for_history_change(&mut self, history: &Option<Stamp>) -> bool {
+        if self.retry_due() {
+            if self.retry_rearmed {
+                return false;
+            }
+            self.retry_at =
+                Some(tokio::time::Instant::now() + generation::retry_delay(self.repeats));
+            self.retry_rearmed = true;
+        }
+        self.history_stamp.clone_from(history);
+        true
     }
 
     fn same_inputs(
         &self,
         store: &ChannelStore,
-        history: &Option<Stamp>,
         (observations, shared): (&mut context_observation::Observations, &mut Shared),
     ) -> bool {
         let cursor = store.cursor(&self.origin.record.source);
-        self.history_stamp == *history
-            && self.binding_stamp == shared.binding(store)
+        self.binding_stamp == shared.binding(store)
             && self.observed_native == shared.native(&self.origin.record.source.path)
             && self.through == cursor.map_or(0, |c| c.captured_through)
             && self.prefix == cursor.map_or("", |c| c.prefix_hash.as_str())
@@ -172,30 +178,20 @@ impl Batch {
     }
 
     pub(crate) fn refresh(&mut self, store: &ChannelStore, lookup: Option<&AbsorptionLookup<'_>>) {
-        let before = stamp();
+        let history = path();
+        let before = history.as_ref().ok().and_then(|path| file_stamp(path));
         self.stamp = before.clone();
         let mut previous = std::mem::take(&mut self.scopes);
-        let mut snapshot = None;
+        let mut sessions = HashMap::new();
         let mut native = HashMap::new();
         let mut observations = context_observation::Observations::default();
         let mut shared = Shared::default();
         let notices = store.ledger().input_notices();
-        // Evidence is keyed by its own record, so the settled lookup needs no copied source.
         for (id, evidence) in &notices.evidence {
-            if notices.settled.contains_key(id) {
-                continue;
-            }
-            if evidence.unit_key.as_ref().is_some_and(|key| {
-                store.ledger().excluded(key).is_some()
-                    || store.ledger().latest_piece(key, 0).is_some_and(|(_, p)| {
-                        matches!(
-                            p.outcome,
-                            Some(crate::services::tui_o::store::ledger::PieceOutcome::Posted(
-                                _
-                            ))
-                        )
-                    })
-            }) {
+            if evidence.raw_record().is_none()
+                || notices.terminal(store.ledger(), id, evidence)
+                || notices.unresolved.contains_key(id)
+            {
                 continue;
             }
             let Some(origin) = evidence.origin.as_deref() else {
@@ -204,20 +200,39 @@ impl Batch {
             if self.scopes.iter().any(|s| same_scope(&s.origin, origin)) {
                 continue;
             }
-            if let Some(at) = previous.iter().position(|s| {
+            let prior = previous.iter().position(|s| {
                 same_scope(&s.origin, origin)
-                    && s.current(store, &before, (&mut observations, &mut shared))
-            }) {
+                    && s.same_inputs(store, (&mut observations, &mut shared))
+            });
+            if let Some(at) = prior
+                && previous[at].history_stamp == before
+                && !previous[at].retry_due()
+            {
                 self.scopes.push(previous.swap_remove(at));
                 continue;
             }
-            // Only a retry that comes due on unchanged inputs counts toward the longer wait.
-            let repeats = previous
-                .iter()
-                .find(|s| same_scope(&s.origin, origin) && s.retry_at.is_some())
-                .filter(|s| s.same_inputs(store, &before, (&mut observations, &mut shared)))
-                .map_or(0, |s| s.repeats.saturating_add(1));
-            let snapshot = snapshot.get_or_insert_with(path);
+            let session = origin.logical_session.as_str();
+            let (session_rows, rows_digest) = sessions.entry(session).or_insert_with(|| {
+                let rows = history
+                    .as_ref()
+                    .ok()
+                    .and_then(|path| HistoryRows::read(path, session).ok());
+                let digest = rows.as_ref().and_then(HistoryRows::fingerprint);
+                (rows, digest)
+            });
+            let mut repeats = 0;
+            if let Some(at) = prior {
+                let kept = &mut previous[at];
+                let same_history = kept.history_stamp == before;
+                let same_rows = rows_digest.is_some() && kept.history_rows == *rows_digest;
+                if !same_history && same_rows && kept.reuse_for_history_change(&before) {
+                    self.scopes.push(previous.swap_remove(at));
+                    continue;
+                }
+                if (same_history || same_rows) && kept.retry_due() {
+                    repeats = kept.repeats.saturating_add(1);
+                }
+            }
             let (through, native_stamp, rows) = native
                 .entry(origin.record.source.clone())
                 .or_insert_with(|| {
@@ -228,12 +243,11 @@ impl Batch {
                     (through, stamp, rows)
                 });
             let mut executions = HashMap::new();
-            let attributed = snapshot
+            let attributed = session_rows
                 .as_ref()
-                .ok()
-                .and_then(|v| {
+                .and_then(|rows| {
                     candidates(
-                        v,
+                        rows,
                         origin,
                         store.init().channel,
                         &mut executions,
@@ -276,6 +290,7 @@ impl Batch {
                 origin: origin.clone(),
                 executions,
                 history_stamp: before.clone(),
+                history_rows: *rows_digest,
                 binding_stamp: binding_stamp(store),
                 observed_native,
                 prefix: store
@@ -290,6 +305,7 @@ impl Batch {
                             generation::retry_delay(repeats)
                         }
                 }),
+                retry_rearmed: transient,
                 repeats: if unstable && !transient { repeats } else { 0 },
                 through: *through,
                 native_stamp: stable_stamp,
@@ -373,6 +389,7 @@ impl Batch {
             .filter(|s| &s.origin.record.source == source)
         {
             scope.retry_at = Some(tokio::time::Instant::now());
+            scope.retry_rearmed = true;
         }
     }
 
@@ -440,7 +457,53 @@ impl Batch {
 }
 
 type Blocked = Vec<(String, &'static str)>;
-type Registration<'a> = v2::reader::NoticeRegistration<'a>;
+#[derive(Serialize)]
+struct Registration {
+    namespace: String,
+    key: serde_json::Value,
+    frame_hash: String,
+    class_hash: String,
+    source: Option<v2::Source>,
+}
+
+#[derive(Serialize)]
+enum HistoryRows {
+    Legacy(Vec<Entry>),
+    Scoped(Vec<(Option<Entry>, Option<Registration>)>),
+}
+
+impl HistoryRows {
+    fn read(path: &Path, session: &str) -> Result<Self, String> {
+        let rows = v2::reader::select_notice_rows(path, session, |entry, registration| {
+            (
+                entry.cloned(),
+                registration.map(|r| Registration {
+                    namespace: r.namespace.into(),
+                    key: r.key.clone(),
+                    frame_hash: r.frame_hash.into(),
+                    class_hash: r.class_hash.into(),
+                    source: r.source.cloned(),
+                }),
+            )
+        })?;
+        match rows {
+            Some(rows) => Ok(Self::Scoped(rows)),
+            None => Ok(Self::Legacy(
+                read(path)?
+                    .entries
+                    .into_iter()
+                    .filter(|entry| entry.provider == "claude" && entry.session == session)
+                    .collect(),
+            )),
+        }
+    }
+
+    fn fingerprint(&self) -> Option<blake3::Hash> {
+        let mut hash = blake3::Hasher::new();
+        serde_json::to_writer(&mut hash, self).ok()?;
+        Some(hash.finalize())
+    }
+}
 
 struct Execution {
     nonce: Option<String>,
@@ -475,7 +538,7 @@ enum Candidate {
 }
 
 fn candidates(
-    history: &Path,
+    history: &HistoryRows,
     origin: &NoticeOrigin,
     channel: u64,
     executions: &mut Contexts,
@@ -484,12 +547,27 @@ fn candidates(
 ) -> Result<(Vec<Entry>, Blocked), String> {
     let source = &origin.record.source;
     let same = |e: &Entry| e.path == source.path && e.file == [source.dev, source.ino];
-    let rows = v2::reader::select_notice_rows(history, &origin.logical_session, |entry, r| {
-        if let Some(entry) = entry.filter(|entry| !same(entry)) {
+    let rows = match history {
+        HistoryRows::Scoped(rows) => rows,
+        HistoryRows::Legacy(rows) => {
+            let mut entries = Vec::new();
+            let mut blocked = Vec::new();
+            for entry in rows {
+                if same(entry) {
+                    entries.push(entry.clone());
+                } else {
+                    blocked.push((entry.class_hash.clone(), "registration_source_mismatch"));
+                }
+            }
+            return Ok((entries, blocked));
+        }
+    };
+    let rows = rows.iter().filter_map(|(entry, r)| {
+        if let Some(entry) = entry.as_ref().filter(|entry| !same(entry)) {
             return Some(Candidate::Mismatch(entry.class_hash.clone()));
         }
-        let Some(r) = r else {
-            return entry.map(|entry| {
+        let Some(r) = r.as_ref() else {
+            return entry.as_ref().map(|entry| {
                 let mut entry = entry.clone();
                 entry.id = format!("legacy:{}", entry.id);
                 Candidate::Keyless(entry)
@@ -497,7 +575,9 @@ fn candidates(
         };
         let attempt = &r.key["attempt"];
         if attempt["provider"] != "claude" || attempt["target"]["owner"] != origin.logical_session {
-            return entry.map(|e| Candidate::Mismatch(e.class_hash.clone()));
+            return entry
+                .as_ref()
+                .map(|e| Candidate::Mismatch(e.class_hash.clone()));
         }
         let target = &attempt["target"];
         let execution = Execution {
@@ -506,9 +586,9 @@ fn candidates(
             tmux: target["host"] == "tmux",
             frame: r.class_hash.to_owned(),
         };
-        let bound = entry.map(|entry| Bound {
+        let bound = entry.as_ref().map(|entry| Bound {
             class_hash: entry.class_hash.clone(),
-            original: historical_match(&r, entry, origin).map(|matches| {
+            original: historical_match(r, entry, origin).map(|matches| {
                 matches.then(|| Original {
                     entry: entry.clone(),
                     namespace: r.namespace.to_owned(),
@@ -517,26 +597,11 @@ fn candidates(
             }),
         });
         Some(Candidate::Scoped(execution, bound))
-    })?;
-    let Some(rows) = rows else {
-        let store = read(history)?;
-        let mut entries = Vec::new();
-        let mut blocked = Vec::new();
-        for entry in store.entries {
-            if entry.provider == "claude" && entry.session == origin.logical_session {
-                if same(&entry) {
-                    entries.push(entry);
-                } else {
-                    blocked.push((entry.class_hash, "registration_source_mismatch"));
-                }
-            }
-        }
-        return Ok((entries, blocked));
-    };
+    });
 
     let mut entries = Vec::new();
     let mut blocked = Vec::new();
-    for candidate in rows.into_iter().flatten() {
+    for candidate in rows {
         let (execution, bound) = match candidate {
             Candidate::Keyless(entry) => {
                 entries.push(entry);
@@ -621,13 +686,16 @@ fn resumed_execution(
 }
 
 fn historical_match(
-    registration: &Registration<'_>,
+    registration: &Registration,
     entry: &Entry,
     origin: &NoticeOrigin,
 ) -> Result<bool, &'static str> {
     let source = &origin.record.source;
-    let bound = registration.source.ok_or("registration source missing")?;
-    let key = registration.key;
+    let bound = registration
+        .source
+        .as_ref()
+        .ok_or("registration source missing")?;
+    let key = &registration.key;
     let expected = &key["attempt"]["source"];
     let path_matches = |path: &serde_json::Value| {
         bound
@@ -815,8 +883,9 @@ mod tests {
             execution_nonce: nonce.into(),
         };
         let mut materialized = 0;
+        let rows = HistoryRows::read(&path().unwrap(), session).unwrap();
         let (entries, blocked) = candidates(
-            &path().unwrap(),
+            &rows,
             &origin,
             7,
             &mut Contexts::new(),

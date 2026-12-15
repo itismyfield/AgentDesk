@@ -29,7 +29,7 @@ pub(super) fn streaming_source(
     ctx: &StreamingStatusTickContext<'_>,
     pin: Option<&crate::services::discord::inflight::InflightTurnIdentity>,
     suppress_tui_body: &mut bool,
-) -> (bool, BodySource) {
+) -> bool {
     let state = crate::services::discord::inflight::load_inflight_state(
         ctx.watcher_provider,
         ctx.channel_id.get(),
@@ -41,7 +41,7 @@ pub(super) fn streaming_source(
     });
     *suppress_tui_body =
         *suppress_tui_body || tui_streaming_source(ctx.tmux_session_name, ctx.output_path, owner);
-    (silent, watcher_body_source(owner, ctx.source_authority))
+    silent
 }
 
 pub(super) fn inflight_missing_for_streaming(ctx: &StreamingStatusTickContext<'_>) -> bool {
