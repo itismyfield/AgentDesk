@@ -229,7 +229,7 @@ async fn reclaim_unowned(
     pass: ReclaimPass,
 ) -> Option<serenity::Result<()>> {
     use super::delete_ownership::{DeleteTarget, Extent, delete_permitted};
-    use super::outbound::raw_output::{Operation, request};
+    use super::outbound::raw_output::request;
 
     let source = match pass {
         ReclaimPass::FrozenPanels => "startup_reclaim_footer",
@@ -246,7 +246,7 @@ async fn reclaim_unowned(
     }
     let delete = channel.delete_message(http, message);
     Some(match pass {
-        ReclaimPass::FrozenPanels => request(channel, Operation::Delete, delete).await,
+        ReclaimPass::FrozenPanels => request(channel, delete).await,
         ReclaimPass::OrphanPlaceholders => delete.await,
     })
 }
