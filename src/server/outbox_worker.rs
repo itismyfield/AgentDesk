@@ -4,46 +4,59 @@ pub(super) mod claim;
 
 use super::{drain_message_outbox_batch_once, outbox_actionable_delivery};
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::pg_wakeup::{self, Topic};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
+
+const BUSY_RETRY: Duration = Duration::from_millis(500);
+const WORK_RETRY: Duration = Duration::from_secs(5);
 
 pub(super) async fn message_outbox_loop(
     pg_pool: Arc<PgPool>,
     health_registry: Option<Arc<HealthRegistry>>,
 ) {
-    use std::time::Duration;
-
     let Some(health_registry) = health_registry else {
         tracing::error!("[outbox] Health registry unavailable; message outbox worker stopped");
         return;
     };
 
-    // Give Discord runtime bootstrap a brief head start before polling.
+    let mut wakeup = pg_wakeup::subscribe(&pg_pool, Topic::Outbox);
     tokio::time::sleep(Duration::from_secs(3)).await;
-    tracing::info!("[outbox] Message outbox worker started (adaptive backoff 500ms-5s)");
+    tracing::info!("[outbox] Message outbox worker started (Postgres wakeups, 60s fallback)");
     let claim_owner = format!(
         "message-outbox:{}:{}",
         std::env::var("HOSTNAME").unwrap_or_else(|_| "local".to_string()),
         std::process::id()
     );
 
-    let mut poll_interval = Duration::from_millis(500);
-    let max_interval = Duration::from_secs(5);
-    // Periodic stale-row GC: prune old terminal rows so config rejections do not accumulate.
-    let mut next_gc_at = std::time::Instant::now() + Duration::from_secs(60);
+    let mut next_queue = Instant::now();
+    let mut next_custody = next_queue;
+    let mut next_gc_at = next_queue + Duration::from_secs(60);
     loop {
-        tokio::time::sleep(poll_interval).await;
+        let (custody_added, drain_custody) =
+            crate::services::discord::terminal_delivery_custody::drain(health_registry.as_ref());
+        tokio::select! {
+            () = wait_for_outbox_batch(wakeup.changed(), next_queue) => {
+                next_queue = Instant::now();
+            }
+            () = custody_added => {
+                next_custody = Instant::now();
+            }
+            () = tokio::time::sleep_until(next_custody.min(next_gc_at)) => {}
+        }
+        if next_custody <= Instant::now() {
+            let remaining = drain_custody.await;
+            next_custody = Instant::now()
+                + if remaining {
+                    WORK_RETRY
+                } else {
+                    pg_wakeup::FALLBACK
+                };
+        }
 
-        crate::services::discord::terminal_delivery_custody::drain(health_registry.as_ref()).await;
-
-        // #3651: the message outbox drain delivers headless terminal responses
-        // — foreground turns enqueue here and synchronously block on the row
-        // becoming `sent` — so this loop is NOT backpressured. Yielding it under
-        // pool pressure would delay (and risk later duplicate-recovery of)
-        // user-visible delivery. Only genuinely low-priority chore loops gate on
-        // `background_should_yield`.
-
-        if std::time::Instant::now() >= next_gc_at {
+        if Instant::now() >= next_gc_at {
             match crate::services::message_outbox::gc_stale_outbox_rows(pg_pool.as_ref()).await {
                 Ok((held, failed, sent)) if held + failed + sent > 0 => {
                     tracing::info!(
@@ -66,15 +79,31 @@ pub(super) async fn message_outbox_loop(
             {
                 tracing::warn!("[outbox] abandoned incident posting sweep failed: {error}");
             }
-            next_gc_at = std::time::Instant::now() + Duration::from_secs(3600);
+            next_gc_at = Instant::now() + Duration::from_secs(3600);
         }
-        if drain_message_outbox_once(&pg_pool, &health_registry, &claim_owner).await == 0 {
-            // No work: increase interval (up to max)
-            poll_interval = (poll_interval.mul_f64(1.5)).min(max_interval);
-            continue;
+        if next_queue <= Instant::now() {
+            let delay = if drain_message_outbox_once(&pg_pool, &health_registry, &claim_owner).await
+                != 0
+            {
+                BUSY_RETRY
+            } else {
+                match claim::next_wakeup_delay(&pg_pool, pg_wakeup::FALLBACK, BUSY_RETRY).await {
+                    Ok(delay) => delay,
+                    Err(error) => {
+                        tracing::warn!(%error, "[outbox] could not read next delivery deadline");
+                        WORK_RETRY
+                    }
+                }
+            };
+            next_queue = Instant::now() + delay;
         }
-        // Work found: reset to fast polling
-        poll_interval = Duration::from_millis(500);
+    }
+}
+
+async fn wait_for_outbox_batch(wake: impl std::future::Future<Output = ()>, deadline: Instant) {
+    tokio::select! {
+        () = wake => {},
+        () = tokio::time::sleep_until(deadline) => {},
     }
 }
 

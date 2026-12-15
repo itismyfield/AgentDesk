@@ -235,6 +235,7 @@ mod worker_status;
 pub(crate) use worker_status::claim_pending_for_worker;
 #[cfg(test)]
 use worker_status::confirm_claim;
+pub(crate) use worker_status::has_pending_worker_candidate;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker_status::{
     claim_pending_for_target, claim_pending_for_target_except, sweep_stale_pre_accept_claims,

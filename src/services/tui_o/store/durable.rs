@@ -56,7 +56,7 @@ pub(super) fn sweep_tmp(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> {
+pub(crate) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> {
     if let Err(error) = fs::remove_file(path)
         && !(allow_missing && error.kind() == io::ErrorKind::NotFound)
     {

@@ -190,16 +190,12 @@ impl OwedLog {
     }
 }
 
-fn card_key(derived: &Derived) -> Option<&UnitKey> {
-    match derived {
-        Derived::Piece(piece)
-            if piece.unit_key.kind == UnitKind::Tool
-                && piece.unit_key.native_key.ends_with("#card") =>
-        {
-            Some(&piece.unit_key)
-        }
-        _ => None,
-    }
+pub(super) fn card_key(derived: &Derived) -> Option<&UnitKey> {
+    let Derived::Piece(piece) = derived else {
+        return None;
+    };
+    piece.unit_key.card_last_member()?;
+    Some(&piece.unit_key)
 }
 
 /// What one re-evaluation read: no origin is kept unless the whole read succeeded.
