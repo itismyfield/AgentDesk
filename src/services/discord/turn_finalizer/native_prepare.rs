@@ -334,7 +334,7 @@ pub fn legacy_quiescent(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) mod fixtures {
+pub mod fixtures {
     use super::*;
     use crate::services::turn_orchestrator::native_settlement::{AttemptId, boot::ActivationRoot};
     use crate::services::turn_orchestrator::{

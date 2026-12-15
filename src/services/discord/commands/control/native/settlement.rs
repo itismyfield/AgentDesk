@@ -12,8 +12,8 @@ use crate::services::turn_orchestrator::native_settlement::{
     ClearProgress, ClearTargets, Control, SelectorExpectation, SelectorResult,
 };
 use adk_discord::services::discord::{
-    SharedData,
     herdr_terminate::{OperatorTerminate, TerminationResult, terminate_explicit_herdr},
+    shared_data::SharedData,
     turn_finalizer::{native_control::cancel_owned, native_effects::NativeEffectPorts},
 };
 use adk_discord::services::discord::{

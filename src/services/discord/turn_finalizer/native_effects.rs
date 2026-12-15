@@ -209,6 +209,14 @@ pub fn capture_evidence(
     ))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub async fn pin_classifier_view_for_tests(
+    shared: &SharedData,
+    capture: &mut EffectCapture,
+) -> Result<(), String> {
+    pin_classifier_view(shared, capture).await
+}
+
 pub(super) async fn pin_classifier_view(
     shared: &SharedData,
     capture: &mut EffectCapture,
@@ -877,7 +885,16 @@ fn flush(base: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
-pub(super) fn stage_projection(
+#[cfg(any(test, feature = "test-support"))]
+pub fn stage_projection_for_tests(
+    base: &Path,
+    expected: &InflightTurnState,
+    effect: blake3::Hash,
+) -> Result<EffectConfirmation, String> {
+    stage_projection(base, expected, effect)
+}
+
+fn stage_projection(
     base: &Path,
     expected: &InflightTurnState,
     effect: blake3::Hash,

@@ -40,7 +40,7 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
     }
 }
 
-pub(in crate::services::discord) fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
+pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
     use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
     let port = Port {
         channel,

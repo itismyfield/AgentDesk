@@ -228,7 +228,7 @@ mod work_dispatch {
             std::fs::write(path, exact).unwrap();
         }
         let (command, mut capture) = capture(Some([opening, end])).unwrap();
-        crate::services::discord::turn_finalizer::native_effects::pin_classifier_view(
+        crate::services::discord::turn_finalizer::native_effects::pin_classifier_view_for_tests(
             &shared,
             &mut capture,
         )

@@ -290,7 +290,12 @@ fn sigterm_child(dir: std::path::PathBuf, mode: Child) {
             std::fs::create_dir_all(root.join("runtime")).unwrap();
             let seal = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
             claude.restart.replay_restart.set(seal).unwrap();
-            let ready = super::prepare_native_boot(&claude, &ProviderKind::Claude).await;
+            let ready = super::prepare_native_boot(
+                &claude,
+                &ProviderKind::Claude,
+                #[cfg(unix)]
+                crate::services::discord::commands::control::native::clear_ports,
+            ).await;
             println!("GATE ready={ready}");
             ready
         } else {

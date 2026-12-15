@@ -10,10 +10,7 @@ pub struct SnapshotClearDetail {
 }
 
 impl GuardedClearOutcome {
-    pub(in crate::services::discord) fn for_completed_delivery(
-        provider: &ProviderKind,
-        snapshot: &InflightTurnState,
-    ) -> Self {
+    pub fn for_completed_delivery(provider: &ProviderKind, snapshot: &InflightTurnState) -> Self {
         let Some(nonce) = snapshot.hosted_execution_nonce.as_deref() else {
             return Self::for_snapshot_with_detail(provider, snapshot).0;
         };

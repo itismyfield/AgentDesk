@@ -680,7 +680,7 @@ impl crate::services::discord::shared_state::ChannelOwners {
         .map_err(|error| error.to_string())?
     }
 
-    pub(in crate::services::discord) async fn recover_source_grants(
+    pub async fn recover_source_grants(
         &self,
         channel: u64,
         owner: &ChannelOwner,
@@ -702,14 +702,5 @@ impl crate::services::discord::shared_state::ChannelOwners {
         ordinal: u64,
     ) -> Result<(), String> {
         self.bind_source(channel, attempt, source, ordinal).await
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn recover_source_grants_for_tests(
-        &self,
-        channel: u64,
-        owner: &ChannelOwner,
-    ) -> Result<(), String> {
-        self.recover_source_grants(channel, owner).await
     }
 }
