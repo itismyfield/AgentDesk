@@ -1,7 +1,7 @@
 use tokio::sync::watch;
 
 use super::adoption::{self, Hold};
-use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
+use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget, bound_source};
 use super::deferred::{self, Waiting};
 use super::host::{BootRetry, HostIo, release, until_owned};
 use crate::services::tui_o::channel_policy::{Adoption, Candidate, LateBoundary};
@@ -49,14 +49,9 @@ impl Wake {
 }
 
 pub fn first_bound(events: &[BindingEvent]) -> Option<(SourceId, u64)> {
-    events.iter().find_map(|event| match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        }
-        | BindingRecord::Resolved { source, .. } => Some((source.clone(), event.seq)),
-        _ => None,
-    })
+    events
+        .iter()
+        .find_map(|event| Some((bound_source(event)?.clone(), event.seq)))
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
