@@ -105,7 +105,11 @@ fn agy_child_gets_only_declared_env_and_the_mcp_free_login_home() {
             root.join("fixture-worktree/target/debug").display()
         );
         for (kind, env) in &runs {
-            assert_eq!(env.get("HOME").map(String::as_str), login.to_str(), "{kind}");
+            assert_eq!(
+                env.get("HOME").map(String::as_str),
+                login.to_str(),
+                "{kind}"
+            );
             assert_eq!(env.get("PATH"), Some(&path), "{kind}");
             let turn_key = key.as_ref().filter(|_| kind != "--version");
             assert_eq!(env.get("GEMINI_API_KEY"), turn_key, "{case} {kind}");
