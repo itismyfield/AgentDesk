@@ -770,7 +770,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
     };
     use crate::services::turn_host::HerdrTurnPlan;
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
@@ -801,13 +801,10 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
         }))
         .unwrap();
         let (front, claim) = runtime.block_on(async {
-            mailbox
-                .v2_adopt(
-                    root.path().join(format!("cold-{channel}.json")),
-                    "cold-hold".into(),
-                )
-                .await
-                .unwrap();
+            let context = crate::services::discord::queue_dispatch::persistence_context(
+                &shared, &provider, id,
+            );
+            mailbox.v2_ensure_channel(&context, id).await.unwrap();
             mailbox
                 .v2_admit_ticket(original, name.clone())
                 .await
