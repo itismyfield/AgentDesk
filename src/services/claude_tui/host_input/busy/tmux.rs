@@ -19,9 +19,7 @@ pub(super) struct Adapter {
 impl Adapter {
     pub(super) fn submit(&self, request: &Request<'_>) -> BusyReport {
         let report = guarded_outcome::with_receipt_sink(Some(&self.cancel), || {
-            let report = busy_inject::inject_owned(&self.pane, request, self.timing, self.declared);
-            busy_inject::collect_receipt(request, &report, self.timing);
-            report
+            busy_inject::inject_owned(&self.pane, request, self.timing, self.declared)
         });
         if matches!(report.outcome, Outcome::NotSent(_))
             && self.cancel.native_stop.receipt_sink().stopped_before_key()
@@ -35,7 +33,10 @@ impl Adapter {
                 stopped.draft_unproven = report.draft_unproven;
                 return stopped;
             }
-            Outcome::Injected => BusyOutcome::Submitted,
+            Outcome::Injected => match busy_inject::confirm(request, &report, self.timing) {
+                Ok(()) => BusyOutcome::Submitted,
+                Err(error) => BusyOutcome::Uncertain(error.reason()),
+            },
             Outcome::Failed(WriteFailure::Stash) => BusyOutcome::Failed("stash_failed"),
             Outcome::Failed(WriteFailure::Paste) => BusyOutcome::Uncertain("paste_failed"),
             Outcome::Failed(WriteFailure::Enter) => BusyOutcome::Uncertain("enter_failed"),

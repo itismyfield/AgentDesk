@@ -567,14 +567,14 @@ async fn mixed_human_input_is_submitted_without_an_alert_or_later_hold_pg() {
     for payload in ["first status?", "later status?"] {
         assert_eq!(
             deliver_text(&registry, channel, payload).await,
-            "Ok(Injected { turn_id: None })"
+            r#"Ok(Unconfirmed { turn_id: None, detail: "contaminated_submit" })"#
         );
         assert!(!crate::services::claude_tui::composer_lock::draft_guarded(
             &pane.session()
         ));
     }
     assert_eq!(pane.applied(), ["paste", "Enter", "paste", "Enter"]);
-    assert_eq!(pane.alarm_count("busy_inject_unconfirmed"), 0);
+    assert_eq!(pane.alarm_count("busy_inject_unconfirmed"), 2);
     assert_eq!(pane.alarm_count("busy_inject_draft_unrecovered"), 0);
     assert!(queue_texts(&shared, channel).await.is_empty());
     let notices: i64 = sqlx::query_scalar(
@@ -639,6 +639,7 @@ async fn ignored_enter_case(
     let disposition = crate::services::discord::inject_disposition::terminal;
     pane.set("drop.Enter", ignored);
     let before = submissions(pane).len();
+    let alarms_before = pane.alarm_count("busy_inject_unconfirmed");
     let result = discord_attempt(shared, pane.channel, message, text, timing).await;
     let buffer = pane.read("buffer").unwrap();
     // Only rows written during this attempt count, so an earlier equal body cannot pass for it.
@@ -648,7 +649,7 @@ async fn ignored_enter_case(
         pane.applied().join("+"),
         received,
         disposition(Some(&provider), message, std::time::Instant::now()),
-        pane.alarm_count("busy_inject_unconfirmed"),
+        pane.alarm_count("busy_inject_unconfirmed") - alarms_before,
         queue_texts(shared, pane.channel).await.len(),
     )
 }
@@ -757,11 +758,15 @@ async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
             pane.set("fold", "");
             let first =
                 discord_attempt(&shared, ch, MessageId::new(ch * 10), earlier, &TIMING).await;
-            assert_eq!(
-                first,
-                inject::InjectAttempt::Injected { turn_id: None },
-                "{case}"
-            );
+            let expected_first = if draft.is_empty() {
+                inject::InjectAttempt::Injected { turn_id: None }
+            } else {
+                inject::InjectAttempt::Unconfirmed {
+                    turn_id: None,
+                    detail: "contaminated_submit",
+                }
+            };
+            assert_eq!(first, expected_first, "{case}");
             if drains {
                 // A's drain carries what A's Enter actually submitted, draft included.
                 let submitted = submissions(&pane).pop().unwrap();
