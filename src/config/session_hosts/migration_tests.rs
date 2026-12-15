@@ -645,6 +645,7 @@ fn migration_file_store_old_schema_decodes_same_hosts_and_new_schema_is_not_corr
     let path = temp.path().join("current.json");
     let mut old: serde_json::Value = serde_json::from_slice(&snapshot(0, &candidate)).unwrap();
     old["projection"]["local_node"] = serde_json::json!(" test-node ");
+    old["projection"]["hosts"]["claude_guard_channels"] = serde_json::json!([41]);
     std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
     let (decoded, warning) = known(store.load());
     assert_eq!(Projection::of(&decoded), Projection::of(&candidate));
