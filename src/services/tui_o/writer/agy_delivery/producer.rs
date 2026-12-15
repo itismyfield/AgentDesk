@@ -153,6 +153,25 @@ pub(super) async fn available(
     host: Arc<dyn HerdrLaunchHost>,
     (transition, (gate, epoch), owner_port): PendingAdmission<'_>,
 ) -> Result<HostedObservation, String> {
+    available_for(
+        pool,
+        owner,
+        endpoint,
+        host,
+        (transition, (gate, epoch), owner_port),
+        None,
+    )
+    .await
+}
+
+pub(super) async fn available_for(
+    pool: &PgPool,
+    owner: &HostedOwner,
+    endpoint: &HerdrLaunchEndpoint,
+    host: Arc<dyn HerdrLaunchHost>,
+    (transition, (gate, epoch), owner_port): PendingAdmission<'_>,
+    expected: Option<&HostedExecution>,
+) -> Result<HostedObservation, String> {
     let resolve = async {
         let HostedLookup::Found(current) =
             load_hosted_execution_pg(pool, lookup(owner, SessionIdentityKind::DiscordChannel))
@@ -163,6 +182,9 @@ pub(super) async fn available(
         let HostedRecord::Known(record) = &current.record else {
             return Ok(current);
         };
+        if expected.is_some_and(|expected| expected != record) {
+            return Err("agy boot Pending execution changed".into());
+        }
         if record.owner != *owner || !transition.covers(owner) {
             return Err("agy recorded execution still holds its channel".into());
         }
@@ -186,7 +208,8 @@ pub(super) async fn available(
                 quiet: unplaced::quiet(),
                 close_unrecorded: owner_port.close_unrecorded,
             };
-            return match unplaced::resolve_leased(transition, &target, Some(close)).await {
+            return match unplaced::resolve_leased(transition, &target, Some(close), expected).await
+            {
                 Resolution::Retired => retired_row(pool, record).await,
                 Resolution::Adopted => Err("agy adopted execution still holds its channel".into()),
                 Resolution::Held(reason) => Err(reason),
@@ -210,6 +233,39 @@ pub(super) async fn available(
     super::guarded(gate, epoch, resolve, || Ok(()))
         .await
         .map_err(problem)?
+}
+
+pub(super) type BootHost = (unplaced::OwnedLease, (OwnerPort, Arc<dyn HerdrLaunchHost>));
+
+pub(super) async fn retire_unadmitted_pending(
+    pool: &PgPool,
+    record: HostedExecution,
+    (gate, epoch): (&Arc<OwnershipGate>, u64),
+    (transition, (port, host)): BootHost,
+) -> Result<bool, String> {
+    let channel = record
+        .owner
+        .channel_id
+        .parse()
+        .map_err(|_| "agy Pending destination is invalid")?;
+    let target = crate::services::tui_o::cutover::boot_snapshot()
+        .and_then(|boot| boot.agy_target(channel))
+        .ok_or("agy Pending destination is not authorized")?;
+    let endpoint = turn_host::recorded_endpoint(channel, target.logical_channel())
+        .ok_or("agy Pending endpoint is not local")?;
+    let resolved = available_for(
+        pool,
+        &record.owner,
+        &endpoint,
+        host,
+        (&transition, (gate, epoch), port),
+        Some(&record),
+    )
+    .await?;
+    Ok(matches!(resolved.record, HostedRecord::Known(next)
+        if next.state == HostedState::Retired
+            && next.execution_nonce == record.execution_nonce
+            && next.owner == record.owner))
 }
 
 async fn retire(
