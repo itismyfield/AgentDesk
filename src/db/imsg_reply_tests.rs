@@ -246,33 +246,6 @@ async fn pg_s0_c3_wrong_origin_ack_and_deferred_composite_fk_reject() {
 }
 
 #[tokio::test]
-async fn pg_s0_c4_mirror_unknown_excluded_from_external_index() {
-    let f = Fixture::create().await;
-    seed(&f.pool, "c4", "admitted", false).await;
-    raw_action(&f.pool, "c4", Uuid::new_v4(), "mirror", "m", "unknown")
-        .await
-        .unwrap();
-    let claimed = claim_action(&f.peer, &action("c4", Purpose::Final, "f"))
-        .await
-        .unwrap();
-    assert!(claimed.is_some(), "mirror unknown must not block final");
-    let id = claimed.unwrap();
-    let sender = FakeSender::default();
-    sender.start();
-    sender.finish();
-    sender.assert(1);
-    snapshot(
-        &f.pool,
-        "c4",
-        "open",
-        Some(id),
-        &[("final", "claimed"), ("mirror", "unknown")],
-    )
-    .await;
-    f.close().await;
-}
-
-#[tokio::test]
 async fn pg_r9_mirror_unknown_does_not_occupy_external_slot() {
     let f = Fixture::create().await;
     seed(&f.pool, "c4", "admitted", false).await;
@@ -287,6 +260,14 @@ async fn pg_r9_mirror_unknown_does_not_occupy_external_slot() {
         .unwrap();
     assert!(claimed.is_some(), "mirror failure must not block final");
     let final_id = claimed.unwrap();
+    snapshot(
+        &f.pool,
+        "c4",
+        "open",
+        Some(final_id),
+        &[("final", "claimed"), ("mirror", "unknown")],
+    )
+    .await;
     let sender = FakeSender::default();
     sender.start();
     assert!(ack(&f.peer, "c4", final_id, AckOutcome::Sent).await);
@@ -384,48 +365,43 @@ async fn pg_s0_c6_lifetime_one_shots_survive_not_sent() {
 #[tokio::test]
 async fn pg_r1_final_claim_blocks_fallback_before_ack() {
     let f = Fixture::create().await;
-    seed(&f.pool, "r1", "admitted", false).await;
-    let id = claim_action(&f.pool, &action("r1", Purpose::Final, "f"))
-        .await
-        .unwrap()
-        .unwrap();
-    let sender = FakeSender::default();
-    sender.start();
-    if claim_action(&f.peer, &action("r1", Purpose::Fallback, "b"))
-        .await
-        .unwrap()
-        .is_some()
-    {
+    for (origin, first, first_key, first_name, second, second_key) in [
+        ("r1", Purpose::Final, "f", "final", Purpose::Fallback, "b"),
+        (
+            "r2",
+            Purpose::Fallback,
+            "b",
+            "fallback",
+            Purpose::Final,
+            "f",
+        ),
+    ] {
+        seed(&f.pool, origin, "admitted", false).await;
+        let id = claim_action(&f.pool, &action(origin, first, first_key))
+            .await
+            .unwrap()
+            .unwrap();
+        let sender = FakeSender::default();
         sender.start();
+        if claim_action(&f.peer, &action(origin, second, second_key))
+            .await
+            .unwrap()
+            .is_some()
+        {
+            sender.start();
+            sender.finish();
+        }
         sender.finish();
+        sender.assert(1);
+        snapshot(
+            &f.pool,
+            origin,
+            "open",
+            Some(id),
+            &[(first_name, "claimed")],
+        )
+        .await;
     }
-    sender.finish();
-    sender.assert(1);
-    snapshot(&f.pool, "r1", "open", Some(id), &[("final", "claimed")]).await;
-    f.close().await;
-}
-
-#[tokio::test]
-async fn pg_r2_fallback_claim_blocks_final_before_ack() {
-    let f = Fixture::create().await;
-    seed(&f.pool, "r2", "admitted", false).await;
-    let id = claim_action(&f.pool, &action("r2", Purpose::Fallback, "b"))
-        .await
-        .unwrap()
-        .unwrap();
-    let sender = FakeSender::default();
-    sender.start();
-    if claim_action(&f.peer, &action("r2", Purpose::Final, "f"))
-        .await
-        .unwrap()
-        .is_some()
-    {
-        sender.start();
-        sender.finish();
-    }
-    sender.finish();
-    sender.assert(1);
-    snapshot(&f.pool, "r2", "open", Some(id), &[("fallback", "claimed")]).await;
     f.close().await;
 }
 
