@@ -565,7 +565,7 @@ fn execution_gone(transcript: ExitTranscript) {
         ExpectedPin::Verified,
         gate.clone(),
         (true, None),
-        None,
+        Default::default(),
     );
     let _release = OutputGateRelease(gate.clone());
     let (path, session) = (started.path.clone(), started.session.clone());
