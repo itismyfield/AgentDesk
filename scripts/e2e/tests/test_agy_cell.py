@@ -247,7 +247,8 @@ class DeployRequests(CellFixture):
     def test_instance_env_prioritizes_its_python_and_keeps_an_environment_allowlist(self):
         python_bin = Path("/usr/local/bin")
         homebrew_bins = (Path("/opt/homebrew/bin"), Path("/opt/homebrew/opt/postgresql@17/bin"))
-        existing_dirs = (*homebrew_bins, python_bin)
+        operator_bin = self.root / "bin"
+        existing_dirs = (*homebrew_bins, python_bin, operator_bin)
         debug_bin = self.root / "worktree/target/debug"
         with (
             mock.patch.object(sys, "executable", str(python_bin / "python3")),
@@ -256,7 +257,7 @@ class DeployRequests(CellFixture):
                                          "GEMINI_API_KEY": "fixture-value", "UNRELATED": "fixture-value"}, clear=True),
         ):
             env = instance.instance_env({"worktree": self.root / "worktree"})
-        expected_path = os.pathsep.join(map(str, (debug_bin, python_bin, *homebrew_bins, "/usr/bin", "/bin")))
+        expected_path = os.pathsep.join(map(str, (debug_bin, python_bin, *homebrew_bins, operator_bin, "/usr/bin", "/bin")))
         self.assertEqual(env, {"PATH": expected_path, "HOME": str(self.root), "LC_ALL": "C"})
 
     def hook(self, agy_config, *, launchctl_print_rc=0):

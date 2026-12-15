@@ -176,7 +176,7 @@ def instance_env(config):
     home = Path.home()
     paths = [Path(config["worktree"]) / "target/debug", Path(sys.executable).parent]
     tool_dirs = (Path("/opt/homebrew/bin"), Path("/opt/homebrew/opt/postgresql@17/bin"),
-                 home / ".local/bin", Path("/usr/local/bin"))
+                 home / ".local/bin", home / "bin", Path("/usr/local/bin"))
     paths.extend(path for path in tool_dirs if path.is_dir())
     paths.extend((Path("/usr/bin"), Path("/bin")))
     return {"PATH": os.pathsep.join(map(str, dict.fromkeys(paths))), "HOME": str(home), "LC_ALL": "C"}
