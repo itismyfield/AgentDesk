@@ -883,7 +883,7 @@ fn a_native_write_keeps_other_writers_history_indexed() {
 #[test]
 fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
     let (_runtime, dir) = scratch();
-    let first = Fixture::at(dir.path().join("frames.json"), 83850101, true);
+    let first = Fixture::at(path().unwrap(), 83850101, true);
     let history = &first.history;
     let next = Fixture::at_target(
         dir.path().join("next.json"),
@@ -919,7 +919,14 @@ fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
         .unwrap();
     assert_eq!(view(channel)[0].ticket, next.ticket);
     assert_eq!(view(first.ticket.channel_id)[0].ticket, first.ticket);
-    std::fs::remove_file(&first.ticket.source.as_ref().unwrap().transcript).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&first.ticket.source.as_ref().unwrap().transcript)
+        .unwrap()
+        .set_modified(SystemTime::now() - 2 * retention::RETENTION)
+        .unwrap();
+    Registry::prune_idle().unwrap();
+    assert!(view(first.ticket.channel_id).is_empty());
     history.try_native_not_sent(NS, &next.ticket).unwrap();
     assert!(view(first.ticket.channel_id).is_empty());
     let remaining = view(channel);
