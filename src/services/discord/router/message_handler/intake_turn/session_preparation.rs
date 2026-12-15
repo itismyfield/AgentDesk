@@ -533,7 +533,7 @@ impl ExpiryTurn {
             return Err("expired_herdr_evidence_changed");
         }
         if let Some(result) =
-            herdr_terminate::recover_expiry(&self.shared, row, Some(lease), self.current.is_some())
+            crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry(&self.shared, row, Some(lease), self.current.is_some())
                 .await
         {
             result?;
@@ -615,11 +615,11 @@ impl ExpiryTurn {
                 && self.quiet().await
                 && (self.expired.path().is_some() || self.still_expired().await)
         };
-        herdr_terminate::close_expired_bound(&self.shared, self.channel, row, lease, holds).await
+        herdr_terminate::root_replaced::close_expired_bound(&self.shared, self.channel, row, lease, holds).await
     }
 }
 
-use adk_engine::services::session_resume::catalog::expiry::{Expired, Probe};
+use adk_engine::services::session_resume::catalog::{Expired, Probe};
 
 fn selector_id(ids: &crate::db::dispatched_sessions::ProviderSessionIds) -> Option<&str> {
     let mut known = [
@@ -709,7 +709,7 @@ impl StoredExpiry {
                 &self.0,
                 &self.1,
                 (&logical, channel.get(), &nonce),
-                ExpiryForeground::Herdr(&|| target.expiry_foreground_idle()),
+                ExpiryForeground::Herdr(&|| target.hold_bound_foreground_idle(true)),
             )
         })
         .await

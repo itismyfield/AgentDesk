@@ -28,10 +28,10 @@ mod errors;
 
 use catalog::discover_previous_claude_session_off_runtime;
 
-pub const RESUME_CRITICAL_SECTION_WARN_AFTER: std::time::Duration =
+const RESUME_CRITICAL_SECTION_WARN_AFTER: std::time::Duration =
     std::time::Duration::from_secs(5);
 
-pub struct ResumeCriticalSectionWatchdog(tokio::task::JoinHandle<()>);
+struct ResumeCriticalSectionWatchdog(tokio::task::JoinHandle<()>);
 
 impl Drop for ResumeCriticalSectionWatchdog {
     fn drop(&mut self) {
@@ -39,7 +39,7 @@ impl Drop for ResumeCriticalSectionWatchdog {
     }
 }
 
-pub fn start_resume_critical_section_watchdog(
+fn start_resume_critical_section_watchdog(
     channel_id: ChannelId,
     provider: &ProviderKind,
     warn_after: std::time::Duration,
@@ -689,7 +689,7 @@ impl From<crate::services::discord::health::health_port::HostedResumeError> for 
     }
 }
 
-pub fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingClearOutcome {
+fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingClearOutcome {
     let tmux_session = tmux_session.trim().to_string();
     if crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_session) {
         ResumeRuntimeBindingClearOutcome::Cleared { tmux_session }
@@ -701,7 +701,7 @@ pub fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingC
 /// An auto-selected previous-session candidate: the worktree and provider
 /// session id to resume.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreviousSessionCandidate {
-    pub cwd: String,
-    pub session_id: String,
+struct PreviousSessionCandidate {
+    cwd: String,
+    session_id: String,
 }

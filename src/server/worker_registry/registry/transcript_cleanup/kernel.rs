@@ -17,17 +17,17 @@ const MAX_ENTRIES: usize = 32_768;
 const MAX_DEPTH: usize = 32;
 
 #[derive(Default)]
-pub struct TranscriptCleanupReport {
-    pub codex_deleted_files: usize,
-    pub codex_freed_bytes: u64,
-    pub agy_deleted_dirs: usize,
-    pub agy_freed_bytes: u64,
+pub(super) struct TranscriptCleanupReport {
+    pub(super) codex_deleted_files: usize,
+    pub(super) codex_freed_bytes: u64,
+    pub(super) agy_deleted_dirs: usize,
+    pub(super) agy_freed_bytes: u64,
 }
 
 #[derive(Clone, Default)]
-pub struct TranscriptProtection {
-    pub paths: HashSet<PathBuf>,
-    pub ids: HashSet<Uuid>,
+pub(super) struct TranscriptProtection {
+    pub(super) paths: HashSet<PathBuf>,
+    pub(super) ids: HashSet<Uuid>,
 }
 
 fn invalid() -> io::Error {
@@ -423,12 +423,12 @@ fn codex_rollout(file: &File, expected: Uuid, held: &TranscriptProtection) -> bo
 }
 
 #[derive(Clone, Copy)]
-pub enum TranscriptProvider {
+enum TranscriptProvider {
     Codex,
     Agy,
 }
 
-pub fn cleanup(
+pub(super) fn cleanup(
     home: &Path,
     now: SystemTime,
     stopping: impl Fn() -> bool,

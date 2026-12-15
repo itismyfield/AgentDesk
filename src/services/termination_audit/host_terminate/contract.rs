@@ -7,8 +7,6 @@ use super::herdr_terminate::{HerdrCloseProof, HerdrTerminateResult, OperatorTerm
 #[cfg(unix)]
 use crate::services::codex::herdr_turn::ChangedOptions;
 #[cfg(unix)]
-use crate::services::provider::ProviderKind;
-#[cfg(unix)]
 use crate::services::session_host::{HerdrTarget, TerminationFence};
 use crate::services::session_host::{HostKind, HostRefusal, HostedRuntimeLocator};
 
@@ -31,7 +29,7 @@ pub enum CloseAuthority {
 
 #[cfg(unix)]
 pub struct ExpiredBound {
-    pub(super) provider: ProviderKind,
+    pub(super) codex: bool,
     pub(super) target: HerdrTarget,
 }
 

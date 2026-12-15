@@ -627,9 +627,7 @@ pub(super) async fn handle_text_message(
                     #[cfg(unix)]
                     if let Some(owner) = owner {
                         pending_uploads.truncate(taken_upload_count);
-                        let _ = super::super::super::admin_host_guard::return_intake_input(
-                            shared, original_channel_id, (pending_uploads, None),
-                        ).await;
+                        host_refusal::restore_expiry_uploads(shared, original_channel_id, pending_uploads).await;
                         drop(intake_runtime_transition);
                         owner.defer_before_submit(reason);
                         return Ok(crate::services::discord::router::deferred_execution(channel_id));

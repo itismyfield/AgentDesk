@@ -57,27 +57,27 @@ impl CloseAuthority {
     }
 
     pub(crate) fn permits(&self, target: &crate::services::session_host::HerdrTarget) -> bool {
-        #[cfg(unix)]
-        if let Some(recorded) = self.recorded_target() {
-            return recorded == target && self.enabled();
+        #[cfg(not(unix))]
+        let _ = target;
+        match self {
+            #[cfg(unix)]
+            Self::Replacement(proof) => proof.target() == target && self.enabled(),
+            #[cfg(unix)]
+            Self::Expired(proof) => &proof.target == target && self.enabled(),
+            _ => self.enabled(),
         }
-        self.enabled()
     }
 
     #[cfg(unix)]
     pub fn for_expired_bound(
         record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-    ) -> Option<Self> {
+    ) -> Option<(Self, crate::services::session_host::HerdrTarget)> {
         use crate::db::dispatched_sessions::hosted_execution::HostedState;
-        use crate::services::provider::ProviderKind;
 
         let owner = &record.owner;
         let source = &record.source_ref;
         let expected = record.expected.as_ref()?;
         if record.state != HostedState::Bound
-            || crate::config::session_hosts::local_node().as_deref()
-                != Some(owner.owner_node.as_str())
-            || crate::config::runtime_root()?.as_path() != std::path::Path::new(&owner.runtime_root)
             || source.runtime_root != owner.runtime_root
             || source.channel != owner.channel_id
             || source.logical_key != owner.logical_key
@@ -88,22 +88,14 @@ impl CloseAuthority {
         {
             return None;
         }
-        let provider = match owner.provider.as_str() {
-            "claude" => ProviderKind::Claude,
-            "codex" => ProviderKind::Codex,
+        let codex = match owner.provider.as_str() {
+            "claude" => false,
+            "codex" => true,
             _ => return None,
         };
-        let target = crate::services::session_host::herdr_endpoints().target(record)?;
-        Some(Self::Expired(contract::ExpiredBound { provider, target }))
-    }
-
-    #[cfg(unix)]
-    pub fn recorded_target(&self) -> Option<&crate::services::session_host::HerdrTarget> {
-        match self {
-            Self::Operator => None,
-            Self::Replacement(proof) => Some(proof.target()),
-            Self::Expired(proof) => Some(&proof.target),
-        }
+        let target = crate::services::session_host::herdr_endpoints().local_target(record)?;
+        let proof = contract::ExpiredBound { codex, target: target.clone() };
+        Some((Self::Expired(proof), target))
     }
 
     pub fn enabled(&self) -> bool {
@@ -118,10 +110,12 @@ impl CloseAuthority {
             }
             #[cfg(unix)]
             Self::Expired(proof) => {
+                use crate::services::provider::ProviderKind;
+                let provider = if proof.codex { ProviderKind::Codex } else { ProviderKind::Claude };
                 expiry_switch_permits(
                     crate::config_live_reload::current()
                         .and_then(|config| config.runtime.herdr_terminate_enabled),
-                ) && crate::services::turn_host::herdr_turn_switched_on_for(&proof.provider)
+                ) && crate::services::turn_host::herdr_turn_switched_on_for(&provider)
                     && crate::services::herdr_admission::check().is_ok()
             }
         }

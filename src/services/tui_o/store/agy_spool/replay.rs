@@ -202,6 +202,7 @@ pub(crate) fn protect_conversations(
     root: &Path,
     destination: u64,
     ids: &mut HashSet<Uuid>,
+    settled: impl Fn(&Path, &AgyReplay) -> bool,
 ) -> io::Result<()> {
     let version = match version_dir(root, destination) {
         Ok(version) => version,
@@ -254,7 +255,7 @@ pub(crate) fn protect_conversations(
             continue;
         }
         if matches!(source, Source::Discord { .. })
-            && delivery_complete(&version, destination, &replay)
+            && settled(&version, &replay)
         {
             continue;
         }
@@ -267,46 +268,6 @@ pub(crate) fn protect_conversations(
         }
     }
     Ok(())
-}
-
-fn delivery_complete(version: &Path, destination: u64, replay: &AgyReplay) -> bool {
-    use crate::services::tui_o::store::agy_delivery::{Stage, State, Terminal};
-
-    let AgyOutcome::Sealed(spool) = &replay.outcome else {
-        return false;
-    };
-    let journal = || -> Option<State> {
-        let dir = checked_dir(version.parent()?.parent()?.join("agy-delivery")).ok()?;
-        let path = dir.join(format!("{}.json", replay.key.id));
-        let file = open_regular(&path).ok()?;
-        let before = file.metadata().ok()?;
-        if before.len() > 64 * 1024 * 1024 {
-            return None;
-        }
-        let state = serde_json::from_reader(file.take(before.len().checked_add(1)?)).ok()?;
-        let after = fs::symlink_metadata(&path).ok()?;
-        (after.is_file()
-            && file_identity(&before) == file_identity(&after)
-            && before.modified().ok()? == after.modified().ok()?
-            && before.len() == after.len())
-        .then_some(state)
-    };
-    let Some(state) = journal() else {
-        return false;
-    };
-    if state.ended != Some(Stage::Complete) || state.restore_plan().is_err() {
-        return false;
-    }
-    let Ok((seal, _)) = state.recorded_source() else {
-        return false;
-    };
-    seal.key.destination.get() == destination
-        && seal.key.id.get() == replay.key.id
-        && seal.key.nonce == replay.key.nonce
-        && seal.last_seq == replay.frontier.last_seq
-        && matches!(seal.terminal, Terminal::Done { conversation, body, split_version, .. }
-            if conversation == spool.conversation_id && split_version == spool.split_version
-                && body == spool.body)
 }
 
 fn replay_prefix(
@@ -448,7 +409,7 @@ pub(crate) fn checked_dir(path: PathBuf) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn open_regular(path: &Path) -> io::Result<File> {
+pub(in crate::services::tui_o::store) fn open_regular(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

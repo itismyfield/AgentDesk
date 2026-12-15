@@ -299,7 +299,7 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
     let expiry = session_preparation::stored_bound_expiry(shared, row).await;
     if expiry.is_some()
         && let Some(result) =
-            crate::services::discord::herdr_terminate::recover_expiry(shared, row, None, false)
+            crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry(shared, row, None, false)
                 .await
     {
         return match result {

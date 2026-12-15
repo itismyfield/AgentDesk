@@ -3,15 +3,7 @@ use super::{ForegroundProcesses, HerdrTarget, Reads, contract, pane_probe};
 
 impl HerdrTarget {
     /// A listed foreground tool keeps the execution busy.
-    pub fn hold_bound_foreground_idle(&self) -> Option<bool> {
-        self.recorded_foreground_idle(true)
-    }
-
-    pub fn expiry_foreground_idle(&self) -> Option<bool> {
-        self.recorded_foreground_idle(false)
-    }
-
-    fn recorded_foreground_idle(&self, unreported_permits: bool) -> Option<bool> {
+    pub fn hold_bound_foreground_idle(&self, require_report: bool) -> Option<bool> {
         let pane = &self.0;
         let expected = pane.expected.as_ref()?;
         let witness = pane.transport.server_witness().ok()?;
@@ -38,7 +30,7 @@ impl HerdrTarget {
             foreground,
             expected.root.pid,
             expected.provider_process.pid,
-            unreported_permits,
+            !require_report,
         )
     }
 
@@ -89,7 +81,7 @@ impl HerdrTarget {
                 .signed_duration_since(chrono::DateTime::from_timestamp_nanos(last))
                 .num_minutes()
                 < i64::try_from(minimum_idle_minutes).unwrap_or(i64::MAX)
-            || self.expiry_foreground_idle() != Some(true)
+            || self.hold_bound_foreground_idle(true) != Some(true)
         {
             return false;
         }

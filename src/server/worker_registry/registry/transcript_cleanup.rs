@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::services::maintenance::transcript_cleanup::{self, TranscriptProtection};
+mod kernel;
+
+use kernel::TranscriptProtection;
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
 
 const EVERY: Duration = Duration::from_secs(24 * 3_600);
@@ -20,18 +22,18 @@ fn cadence() -> tokio::time::Interval {
     timer
 }
 
-pub(super) async fn run(pool: Arc<PgPool>, shutdown: Arc<AtomicBool>) {
+pub(super) async fn run(
+    pool: Arc<PgPool>,
+    shutdown: Arc<AtomicBool>,
+    local: impl Fn() -> Option<(PathBuf, PathBuf, Option<String>)> + Copy + Send + 'static,
+) {
     let mut timer = cadence();
     loop {
         timer.tick().await;
         if shutdown.load(Ordering::Acquire) {
             return;
         }
-        if crate::config::test_instance::requested() {
-            continue;
-        }
-        let (Some(home), Some(runtime_root)) = (dirs::home_dir(), crate::config::runtime_root())
-        else {
+        let Some((home, runtime_root, local_node)) = local() else {
             continue;
         };
         let shutdown = shutdown.clone();
@@ -39,16 +41,18 @@ pub(super) async fn run(pool: Arc<PgPool>, shutdown: Arc<AtomicBool>) {
         let runtime = tokio::runtime::Handle::current();
         let worker = tokio::task::spawn_blocking(move || {
             let lookup = || {
-                if shutdown.load(Ordering::Acquire) {
+                if shutdown.load(Ordering::Acquire)
+                    || local().as_ref() != Some(&(home.clone(), runtime_root.clone(), local_node.clone()))
+                {
                     return (None, None);
                 }
                 runtime.block_on(protection(
                     &pool,
                     &runtime_root,
-                    crate::config::session_hosts::local_node().as_deref(),
+                    local_node.as_deref(),
                 ))
             };
-            let report = transcript_cleanup::cleanup(
+            let report = kernel::cleanup(
                 &home,
                 SystemTime::now(),
                 || shutdown.load(Ordering::Acquire),
@@ -110,11 +114,19 @@ async fn protection(
         let mut evidence = local_path_protection(ids.clone(), paths.iter().cloned())?;
         evidence
             .ids
-            .extend(crate::services::agy_acp::protected_conversation_ids(runtime_root).ok()?);
+            .extend(local_agy_conversation_ids(runtime_root).ok()?);
         Some(evidence)
     };
     let codex = tokio::time::timeout(DB_WAIT, codex).await.ok().flatten();
     (codex, agy())
+}
+
+fn local_agy_conversation_ids(
+    root: &std::path::Path,
+) -> std::io::Result<std::collections::HashSet<Uuid>> {
+    let mut ids = adk_runtime::services::agy_acp::live_conversation_ids(root)?;
+    ids.extend(adk_runtime::services::tui_o::store::agy_delivery::unsettled_conversation_ids(root)?);
+    Ok(ids)
 }
 
 fn local_path_protection(
@@ -190,7 +202,7 @@ mod tests {
         std::fs::create_dir_all(&actor).unwrap();
         let path = actor.join("child.json");
         std::fs::write(&path, b"not a process record").unwrap();
-        let protected = || crate::services::agy_acp::protected_conversation_ids(runtime.path());
+        let protected = || local_agy_conversation_ids(runtime.path());
         assert!(protected().is_err());
         let pid = std::process::id();
         std::fs::write(
@@ -207,6 +219,9 @@ mod tests {
         )
         .unwrap();
         assert!(protected().unwrap().contains(&id));
+        let spool = runtime.path().join("o_store/1/agy/v1/2");
+        std::fs::create_dir_all(spool).unwrap();
+        assert!(protected().is_err());
     }
 
     #[test]
@@ -285,7 +300,7 @@ mod tests {
         let snapshot = protection(&pool, runtime.path(), Some("unix-fixture")).await;
         assert!(snapshot.0.is_some());
         assert!(snapshot.1.as_ref().unwrap().ids.contains(&active));
-        let report = transcript_cleanup::cleanup(&home_path, now, || false, || snapshot);
+        let report = kernel::cleanup(&home_path, now, || false, || snapshot);
         assert_eq!(
             (report.codex_deleted_files, report.agy_deleted_dirs),
             (1, 1)

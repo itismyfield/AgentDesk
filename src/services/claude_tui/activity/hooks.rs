@@ -8,6 +8,14 @@ use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+#[cfg(unix)]
+pub fn recorded_idle(
+    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
+    pin: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
+) -> bool {
+    super::recorded_idle_from(|| Source::recorded(context, pin))
+}
+
 pub fn note_hook(
     accepted: bool,
     headers: &HeaderMap,

@@ -258,9 +258,10 @@ async fn t7638_a_pane_reads_as_ended_across_a_reboot_only_on_a_replacing_server(
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
 async fn expired_thirty_day_bound_row_restarts_without_a_cached_candidate_pg() {
-    use crate::services::discord::herdr_terminate::{recover_expiry, root_replaced};
+    use crate::services::discord::herdr_terminate::root_replaced;
+    use crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry;
     use crate::services::discord::session_transition::SessionTransitionLease;
-    use adk_engine::services::session_resume::catalog::expiry::Probe;
+    use adk_engine::services::session_resume::catalog::Probe;
 
     let mut real = Real::new().await;
     let claude_home = real.home.home.join("fixture-claude");

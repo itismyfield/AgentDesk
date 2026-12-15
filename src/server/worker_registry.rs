@@ -29,6 +29,18 @@ use self::status::{
 };
 pub(crate) use self::status::{leader_only_worker_status_json, rate_limit_sync_active};
 
+#[cfg(unix)]
+fn transcript_maintenance_context() -> Option<(std::path::PathBuf, std::path::PathBuf, Option<String>)> {
+    if crate::config::test_instance::requested() {
+        return None;
+    }
+    Some((
+        dirs::home_dir()?,
+        crate::config::runtime_root()?,
+        crate::config::session_hosts::local_node(),
+    ))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BootStepId {
     RefreshMemoryHealth,

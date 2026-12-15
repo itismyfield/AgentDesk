@@ -13,6 +13,8 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
 pub use hooks::note_hook;
+#[cfg(unix)]
+pub use hooks::recorded_idle;
 #[cfg(any(test, feature = "test-support"))]
 pub use hooks::{bind_source_for_tests, deliver_hook_for_tests};
 use source::{Source, Stamp};
@@ -380,11 +382,8 @@ pub fn observe(session: &str) -> Snapshot {
 }
 
 #[cfg(unix)]
-pub fn recorded_idle(
-    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    pin: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
-) -> bool {
-    let Some(source) = Source::recorded(context, pin) else {
+fn recorded_idle_from(observe: impl Fn() -> Option<Source>) -> bool {
+    let Some(source) = observe() else {
         return false;
     };
     let Some(stamp) = source.stamp() else {
@@ -424,7 +423,7 @@ pub fn recorded_idle(
     let snapshot = make_snapshot(source.clone(), &entry, clock(&source.session), false);
     snapshot.foreground == Foreground::Idle
         && snapshot.background == Background::Clear
-        && Source::recorded(context, pin).as_ref() == Some(&source)
+        && observe().as_ref() == Some(&source)
         && source.stamp().as_ref() == Some(&frame.stamp)
 }
 

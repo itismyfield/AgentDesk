@@ -16,7 +16,6 @@ pub mod plan;
 pub mod protocol;
 #[cfg(unix)]
 pub mod relay;
-mod retention_protection;
 mod rpc;
 pub mod session_files;
 pub mod steering;
@@ -28,21 +27,57 @@ mod wire;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod lifecycle_tests;
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::{fs, io};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
-
-pub use retention_protection::protected_conversation_ids;
+use uuid::Uuid;
 
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::platform::BinaryResolution;
 use crate::services::stream_json_cli::ProviderTurnRequest;
 use crate::services::stream_json_cli::policy::ToolPolicy;
 use crate::services::tui_o::store::agy_spool::{AgySpool, Failure as SpoolFailure};
+
+fn optional_directory(path: &Path) -> io::Result<Option<fs::ReadDir>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => fs::read_dir(path).map(Some),
+        Ok(_) => Err(io::Error::from(io::ErrorKind::InvalidData)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn live_conversation_ids(runtime_root: &Path) -> io::Result<HashSet<Uuid>> {
+    if optional_directory(runtime_root)?.is_none() {
+        return Err(io::Error::from(io::ErrorKind::NotFound));
+    }
+    let mut ids = HashSet::new();
+    for entry in optional_directory(&runtime_root.join("agy_acp"))?.into_iter().flatten() {
+        let entry = entry?;
+        if !entry.file_name().to_str().is_some_and(|name| name.parse::<u64>().is_ok()) {
+            continue;
+        }
+        if !entry.file_type()?.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        let path = entry.path().join(child::RECORD);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
+                ids.extend(child::recorded_conversation(&path)?);
+                Ok(())
+            }
+            Ok(_) => Err(io::Error::from(io::ErrorKind::InvalidData)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }?;
+    }
+    Ok(ids)
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgyAcpConfig {

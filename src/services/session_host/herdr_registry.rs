@@ -264,7 +264,7 @@ impl HerdrRegistry {
         }
     }
 
-    pub fn idle_cleanup_support(
+    pub(super) fn idle_cleanup_support(
         &self,
         stored: Option<&HostedExecution>,
     ) -> Result<(), &'static str> {
@@ -420,6 +420,17 @@ impl HerdrRegistry {
     /// The gated input target of a stored execution located on a registered endpoint.
     pub fn target(&self, stored: &HostedExecution) -> Option<HerdrTarget> {
         self.target_with_evidence_result(stored, self.existing_mutation_evidence(stored))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn local_target(&self, stored: &HostedExecution) -> Option<HerdrTarget> {
+        let owner = &stored.owner;
+        if crate::config::session_hosts::local_node().as_deref() != Some(owner.owner_node.as_str())
+            || crate::config::runtime_root()?.as_path() != std::path::Path::new(&owner.runtime_root)
+        {
+            return None;
+        }
+        self.target(stored)
     }
 
     fn existing_mutation_evidence(

@@ -16,6 +16,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::discord::herdr_terminate::root_replaced::{
     self, Recovery, RootReplacedCandidate,
 };
+use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::herdr_launch::unplaced::{
     Resolution, UNPLACED_QUIET, Unplaced, resolve_unplaced,
@@ -24,7 +25,7 @@ use crate::services::session_host::autostart::spawn::{self as autostart, Ensured
 use crate::services::session_host::{GrantedServer, PaneProvider, PaneReading, herdr_endpoints};
 
 /// The channel's user_default endpoint, only when this node executes it.
-pub fn local_endpoint(shared: &SharedData, channel: u64) -> Option<HerdrLaunchEndpoint> {
+pub(in crate::services::discord) fn local_endpoint(shared: &SharedData, channel: u64) -> Option<HerdrLaunchEndpoint> {
     let launch = (shared.runtime_ports.consent_endpoint)(channel)?;
     let local = crate::config::session_hosts::local_node();
     (local.as_deref() == Some(launch.execution_node.as_str())).then_some(launch)
@@ -242,7 +243,32 @@ async fn prepare_server(launch: &HerdrLaunchEndpoint) -> Result<(), String> {
     Ok(())
 }
 
-pub(in crate::services::discord) async fn expiry_candidate(
+pub async fn recover_expiry(
+    shared: &Arc<SharedData>,
+    row: &HostedObservation,
+    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    claimed: bool,
+) -> Option<Result<(), &'static str>> {
+    let pool = shared.pg_pool.as_ref()?;
+    let candidate = expiry_candidate(shared, row).await?;
+    if claimed {
+        let HostedRecord::Known(record) = &row.record else {
+            return None;
+        };
+        let (provider, channel) = root_replaced::local(shared, record).ok()?;
+        root_replaced::remember_candidate(&candidate);
+        request(shared, &provider, channel);
+        return Some(Err("expired_herdr_recovery_held"));
+    }
+    let recovery = root_replaced::recover(shared, pool, &candidate, transition).await;
+    Some(
+        (recovery == root_replaced::Recovery::Retired)
+            .then_some(())
+            .ok_or("expired_herdr_recovery_held"),
+    )
+}
+
+async fn expiry_candidate(
     shared: &SharedData,
     row: &HostedObservation,
 ) -> Option<RootReplacedCandidate> {
