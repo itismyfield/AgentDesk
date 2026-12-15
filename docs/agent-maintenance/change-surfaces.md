@@ -2463,7 +2463,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/codex_tui/input.rs`
 - `src/services/discord/commands/control.rs`
 - `src/services/discord/commands/restart/herdr.rs`
-- `src/services/discord/health/relay_state/lease.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/herdr_terminate.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
@@ -2476,7 +2475,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
 - `src/services/discord/turn_bridge/completion_postlude.rs`
-- `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_presence/supervisor.rs`
