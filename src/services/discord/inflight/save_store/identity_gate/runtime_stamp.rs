@@ -28,6 +28,9 @@ pub struct TuiTerminalRange {
 }
 pub type CodexRange = TuiTerminalRange;
 
+#[derive(Debug)]
+pub struct TerminalRowUnverified;
+
 fn nonempty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
@@ -443,7 +446,7 @@ impl TuiTerminalRange {
         &self,
         local: &InflightTurnState,
         validate: impl FnOnce(&InflightTurnState) -> T,
-    ) -> Result<T, ()> {
+    ) -> Result<T, TerminalRowUnverified> {
         let source = &self.source;
         let (start, _) = source.range;
         if source.delivery_channel_id != local.channel_id
@@ -453,19 +456,19 @@ impl TuiTerminalRange {
             || local.rebind_origin
             || local.terminal_delivery_committed
         {
-            return Err(());
+            return Err(TerminalRowUnverified);
         }
-        let root = inflight_runtime_root().ok_or(())?;
+        let root = inflight_runtime_root().ok_or(TerminalRowUnverified)?;
         let provider = ProviderKind::from_str_or_unsupported(&source.provider);
         let runtime = if provider == ProviderKind::Claude {
             RuntimeHandoffKind::ClaudeTui
         } else if provider == ProviderKind::Codex {
             RuntimeHandoffKind::CodexTui
         } else {
-            return Err(());
+            return Err(TerminalRowUnverified);
         };
         let path = inflight_state_path(&root, &provider, local.channel_id);
-        let _lock = lock_inflight_state_path(&path).map_err(|_| ())?;
+        let _lock = lock_inflight_state_path(&path).map_err(|_| TerminalRowUnverified)?;
         let fresh = read_inflight_state_for_guarded_write(
             &path,
             &provider,
@@ -473,7 +476,7 @@ impl TuiTerminalRange {
             &self.identity,
             "terminal_delivery::codex_terminal_range",
         )
-        .map_err(|_| ())?;
+        .map_err(|_| TerminalRowUnverified)?;
         if !self.identity.matches_state(&fresh)
             || fresh.provider_kind() != Some(provider.clone())
             || fresh.runtime_kind != Some(runtime)
@@ -488,7 +491,7 @@ impl TuiTerminalRange {
             || tmux_generation_file_mtime_ns(&source.tmux_session_name)
                 != source.generation_mtime_ns
         {
-            return Err(());
+            return Err(TerminalRowUnverified);
         }
         Ok(validate(&fresh))
     }
@@ -503,7 +506,10 @@ impl TuiTerminalRange {
                         == Some(self.source.generation_mtime_ns)))
     }
 
-    pub fn revalidated_source(&self, local: &InflightTurnState) -> Result<Option<CodexRange>, ()> {
+    pub fn revalidated_source(
+        &self,
+        local: &InflightTurnState,
+    ) -> Result<Option<CodexRange>, TerminalRowUnverified> {
         self.with_revalidated_row(local, |fresh| {
             let source = &self.source;
             let (start, end) = source.range;
@@ -826,7 +832,10 @@ mod tests {
             assert_eq!(source.source.delivery_channel_id, local.channel_id);
             persisted.set_relay_owner_kind(RelayOwnerKind::Watcher);
             save_inflight_state_in_root(&root, &persisted).unwrap();
-            assert!(matches!(latch.revalidated_source(&local), Err(())));
+            assert!(matches!(
+                latch.revalidated_source(&local),
+                Err(TerminalRowUnverified)
+            ));
         }
     }
 

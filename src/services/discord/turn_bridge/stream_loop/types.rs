@@ -286,8 +286,8 @@ pub(in crate::services::discord::turn_bridge) fn prepare_bridge_lease(
     match admitted.revalidated_source(inflight) {
         // #5264: Codex I/O failure keeps the real acquire result; inventing a
         // Skip here would claim another holder owns a lease we just released.
-        Err(()) if !requires_source => PreparedBridgeLease::Legacy(acquire),
-        Err(()) | Ok(None) => unavailable(),
+        Err(_) if !requires_source => PreparedBridgeLease::Legacy(acquire),
+        Err(_) | Ok(None) => unavailable(),
         Ok(Some(source)) => match acquire {
             // Pin consumes the lease, including on failure. Only uncaptured Codex retains
             // legacy retry permission after that release.

@@ -43,7 +43,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
             }
         });
         match read {
-            Ok(raw) => RuntimeHandoffKind::from_str(&raw)
+            Ok(raw) => RuntimeHandoffKind::from_label(&raw)
                 .map(Some)
                 .ok_or_else(|| "unrecognized runtime marker".into()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

@@ -49,7 +49,7 @@ enum_labels!(
 );
 
 impl TaskNotificationKind {
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub fn from_label(value: &str) -> Option<Self> {
         match value {
             "subagent" => Some(Self::Subagent),
             "background" => Some(Self::Background),
@@ -72,7 +72,7 @@ enum_labels!(
 );
 
 impl RuntimeHandoffKind {
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub fn from_label(value: &str) -> Option<Self> {
         match value.trim() {
             "legacy_tmux_wrapper" => Some(Self::LegacyTmuxWrapper),
             "claude_tui" => Some(Self::ClaudeTui),
