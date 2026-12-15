@@ -242,7 +242,6 @@ pub struct LedgerState {
     next_serial: u64,
     open_serial: Option<u64>,
     pieces: BTreeMap<u64, PieceRecord>,
-    /// Serials whose piece carries a local-retry budget, the only possible retry roots.
     budget_roots: BTreeSet<u64>,
     output_origins:
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
@@ -313,7 +312,6 @@ impl LedgerState {
         self.pieces.get(&serial)
     }
 
-    /// Serials from `from` whose piece carries a local-retry budget, in serial order.
     pub(crate) fn budget_roots(&self, from: u64) -> impl Iterator<Item = u64> + '_ {
         self.budget_roots.range(from..).copied()
     }
@@ -579,9 +577,7 @@ impl LedgerState {
                         approval.consumed_serial = Some(serial);
                     }
                 }
-                self.latest_probe
-                    .insert(latest_fingerprint(&unit_key, piece_index), serial);
-                self.latest.insert((unit_key.clone(), piece_index), serial);
+                self.index_prepared(serial, &unit_key, piece_index);
                 let piece = PieceRecord {
                     tool_card_members,
                     unit_key,
@@ -596,11 +592,6 @@ impl LedgerState {
                     notice_origin,
                     outcome_at: None,
                 };
-                if piece.local_retry == Some(LocalRetryMark::Budget) {
-                    self.budget_roots.insert(serial);
-                } else {
-                    self.budget_roots.remove(&serial);
-                }
                 self.pieces.insert(serial, piece);
             }
             LedgerEntry::Posted { serial, msg_id, .. } => {
@@ -634,7 +625,7 @@ impl LedgerState {
                 {
                     self.tool_cards.observe_member(&unit_key);
                 }
-                self.excluded.record(
+                self.record_exclusion(
                     unit_key,
                     exclusion_reason::ExclusionReason::from_owned(reason),
                 );
@@ -676,6 +667,7 @@ impl LedgerState {
         }
         piece.outcome = Some(outcome);
         piece.outcome_at = Some(at);
+        self.index_resolved(serial);
         if self.open_serial == Some(serial) {
             self.open_serial = None;
         }
