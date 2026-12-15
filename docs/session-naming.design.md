@@ -229,8 +229,8 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/relay_recovery/decision.rs:252` | prefix로 관리 tmux 여부/복구 분류 | M + S/I/B; probe 실패를 unmanaged로 해석하지 않음 |
 | `src/services/maintenance/jobs/worktree_orphan_sweep.rs:634` | prefix 세션의 pane cwd만 읽어 worktree 삭제 보호 | M이 관리 세션인 것을 입증; 표식 조회 실패 시 보호 집합 불완전으로 삭제 보류 |
 | `src/services/message_outbox/session_notice.rs:62` | 동적 AgentDesk-provider- prefix로 channel locator 유효성 확인 | S.provider + identity_kind + B/M의 owner 일치 |
-| `src/services/cluster/session_matcher.rs:365` | prefix 있음/없음으로 UnknownProvider/NotAgentDeskNamed 구분 | M의 schema/provider 오류로 구분, legacy는 현행 decoder 유지 |
-| `src/services/cluster/session_matcher.rs:519` | prefix와 env suffix로 관리 이름 추정(현재 dead_code) | M 기반 조회; 문자열 helper는 legacy 전용 |
+| `src/services/cluster/session_matcher.rs:244-256` | `match_session_detailed`는 binding 조회 실패 후 legacy provider와 prefix를 확인해 거절 사유를 구분 | M의 schema/provider 오류로 구분, legacy는 현행 decoder 유지 |
+| `src/services/cluster/session_matcher.rs` | prefix와 env suffix를 검사하던 `looks_like_agentdesk_session`은 `63f742b2f9`에서 삭제 | M 기반 조회; 위의 거절 사유만으로 관리 세션을 확정하지 않음 |
 | `src/services/discord/recovery_engine/state_extractors.rs:139` | 저장 tmux_session_name 또는 channel_name을 prefix로 구분하여 이름 재생성 여부 결정 | 필드 자체를 구분: tmux_session_name 있으면 무조건 실제 locator 사용, channel_name만 있으면 S/B/M legacy/new lookup |
 | `src/services/discord/tmux_reaper/host_guard.rs` (removed; former lines 155) | prefix + -t<thread> 정확한 suffix로 kill 신호 대상 검색 | T+S+M으로 대상 identity 조회 후 기존 teardown guard 유지 |
 | `src/services/discord/turn_presence/activity/unbound.rs:463` | namespace 안의 unresolved owner가 있으면 absence 판단 Hold | M의 unresolved managed identity를 Hold; 조회 실패도 Hold |
@@ -279,9 +279,9 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/tmux_watcher/entry.rs:69` | provider/channel로 inflight 복원하여 watcher nonce/offset 기준 선택 | I/B/M |
 | `src/services/discord/tmux_watcher/host_gate.rs:126` | watcher host guard provider 결정; 현재 실패 시 Claude 기본값 | I/B/M |
 | `src/services/discord/tmux_watcher/provider_session_persistence.rs:91` | provider selector 저장 후 heartbeat 대상 thread ID 생성 | T/I/S/M |
-| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:468` | unbound Claude channel 복원; parent/session segment 비교로 thread route 복원 | I/B/T/M |
-| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:551` | unbound Claude channel 복원; parent/session segment 비교로 thread route 복원 | I/B/T/M |
-| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:556` | unbound Claude channel 복원; parent/session segment 비교로 thread route 복원 | I/B/T/M |
+| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:436-449` | `resolve_known_tmux_channel_id`는 durable·watcher 조회가 빗나가면 이름에서 provider를 읽어 채널 복원 시도 | I/B/T/M |
+| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:510-515` | `rehydrated_channel_id_for_segment`는 관측 이름의 provider 불일치를 거절하고, 접두어가 없으면 이름 그대로 비교 | I/B/T/M |
+| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:509-518` | 기준 이름을 다시 디코딩하지 않고 `build_tmux_session_name` 결과를 원문 및 채널 이름과 대조 | I/B/T/M |
 | `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:113` | scheduled-smsg 세션만 완료된 routine 소유 증거 후보로 수집 | S/R/M |
 | `src/services/discord/turn_presence/activity/unbound/routine_owner.rs:72` | 이름의 provider로 routine owner receipt 대조 대상 선택 | S/R/M |
 | `src/services/discord/watchers/lifecycle/restore.rs:45` | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
@@ -305,13 +305,13 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 
 | file:line | 현재 결정 | 대체 원천 |
 |---|---|---|
-| `src/db/session_agent_resolution.rs:8` | 마지막 -t 뒤 15자리 이상 숫자면 parent/thread | T; legacy decoder 존치 |
+| `src/db/session_agent_resolution.rs:4` | `src/domain/provider/naming.rs:46-49`의 `parse_thread_channel_name`을 공유해 dm을 제외하고 15자리 이상 ID만 인정 | T; legacy decoder 존치 |
 | `src/domain/provider/naming.rs:28` | -t숫자를 절단 후에도 보존 | 새 생성기에 thread ID 별도 인자; legacy write는 더 만들지 않음 |
 | `src/services/cluster/session_matcher.rs:213` | -t 뒤 숫자 u64면 thread binding을 parent binding에서 도출 | T/D/M |
-| `src/services/discord/adk_session.rs:51` | -t 뒤 15자리 이상 u64로 thread 판정 | T; 호출부는 explicit thread 먼저 |
+| `src/services/discord/adk_session.rs:35-38` | DB와 동일한 `parse_thread_channel_name`으로 판정해 ID를 u64로 반환 | T; 호출부는 explicit thread 먼저 |
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 504) | thread면 row 삭제, 일반 채널이면 idle update 분기 | T/S; **수명 전이 영향** |
 | `src/services/discord/tmux_reaper/host_guard.rs` (removed; former lines 153) | 정확한 -t<id><env> suffix로 kill 대상 찾음 | T/S/M |
-| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:559` | parent name segment 뒤 -t 숫자가 thread channel인지 확인 | T/I/B/M |
+| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:520-521` | `split_thread_name`으로 `-<id>` 또는 `-t<id>`를 분리하고 parent가 기준 이름과 일치할 때만 thread ID 반환 | T/I/B/M |
 | `src/services/discord/watchers/lifecycle/restore.rs:129` | binding 없는 생존 세션 -t ID를 watcher channel로 사용 | T/S/B/M |
 | `src/services/routines/session_control.rs:564` | SQL session_key ~ '-t<id>(-dev)?$' fallback 조회 | sessions.thread_channel_id 우선 유지; legacy row fallback만 존치 |
 | `src/db/dispatched_sessions/thread_gc.rs:28` | thread_channel_id NULL인 옛 row backfill | T/S/I/B, 옛 이름만 legacy fallback |

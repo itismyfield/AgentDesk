@@ -1,13 +1,9 @@
 use sqlx::{PgPool, Row as SqlxRow};
 
 use crate::db::agents::AgentChannelBindings;
+pub use crate::domain::provider::naming::parse_thread_channel_name;
 use crate::domain::session_identity::SessionIdentity;
 use crate::services::provider::parse_provider_and_channel_from_tmux_name;
-
-pub fn parse_thread_channel_name(channel_name: &str) -> Option<(&str, &str)> {
-    let (parent, id) = crate::domain::provider::naming::split_thread_name(channel_name)?;
-    (parent != "dm" && id.len() >= 15).then_some((parent, id))
-}
 
 pub(crate) fn parse_channel_name_from_session_key(session_key: &str) -> Option<String> {
     let identity = SessionIdentity::parse(session_key)?;

@@ -5,7 +5,7 @@ use crate::utils::format::safe_prefix;
 use std::sync::OnceLock;
 
 static TEST_PREFIX: OnceLock<String> = OnceLock::new();
-pub const TMUX_SESSION_PREFIX: &str = "AgentDesk";
+const TMUX_SESSION_PREFIX: &str = "AgentDesk";
 
 pub fn install_test_prefix(prefix: &str) -> Result<(), String> {
     let id = prefix
@@ -27,11 +27,6 @@ pub fn tmux_session_prefix() -> &'static str {
         .map_or(TMUX_SESSION_PREFIX, String::as_str)
 }
 
-/// Tmux session name suffix (reserved for future isolation use; currently empty).
-pub fn tmux_env_suffix() -> &'static str {
-    ""
-}
-
 fn thread_parts<'a>(parent: &'a str, id: &'a str) -> Option<(&'a str, &'a str)> {
     if parent.is_empty()
         || id.len() > 20
@@ -46,6 +41,11 @@ fn thread_parts<'a>(parent: &'a str, id: &'a str) -> Option<(&'a str, &'a str)> 
 pub fn split_thread_name(name: &str) -> Option<(&str, &str)> {
     let (parent, suffix) = name.rsplit_once('-')?;
     thread_parts(parent, suffix.strip_prefix('t').unwrap_or(suffix))
+}
+
+pub fn parse_thread_channel_name(channel_name: &str) -> Option<(&str, &str)> {
+    let (parent, id) = split_thread_name(channel_name)?;
+    (parent != "dm" && id.len() >= 15).then_some((parent, id))
 }
 
 impl ProviderKind {

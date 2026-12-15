@@ -33,7 +33,7 @@ pub fn parse_dispatch_id(text: &str) -> Option<String> {
 }
 
 pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
-    let (_, id) = crate::db::session_agent_resolution::parse_thread_channel_name(channel_name)?;
+    let (_, id) = crate::services::provider::parse_thread_channel_name(channel_name)?;
     id.parse().ok()
 }
 

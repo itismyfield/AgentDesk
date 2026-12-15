@@ -19,7 +19,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
     let output = match tokio::time::timeout(
         std::time::Duration::from_secs(10),
         tokio::task::spawn_blocking(move || {
-            let mut names = crate::services::platform::tmux::list_session_names()?;
+            let mut names = session_host::TmuxHost.list_session_names()?;
             names.retain(|name| {
                 crate::services::provider::session_source::tmux_session_provider(name).as_ref()
                     == Some(&owner)
