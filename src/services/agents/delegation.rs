@@ -330,7 +330,7 @@ impl CardOrigin {
             Self::Minted(origin) => Ok(origin),
             Self::Reference(reference) => {
                 let pool = pool.ok_or("delegation route unavailable")?;
-                caller_route(pool, reference)
+                caller_route(pool, &reference)
                     .await
                     .map_err(|_| "delegation route unavailable")?
                     .map(|route| route.origin())
