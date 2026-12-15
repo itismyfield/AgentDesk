@@ -213,7 +213,7 @@ pub(in crate::services::discord) async fn publish_retained_terminal_recovery(
                 trace: (row.dispatch_id.as_deref(), row.session_key.as_deref(), None),
                 claim,
             }
-            .deliver(pinned, long),
+            .deliver(*pinned, long),
         )
         .await;
     committed
@@ -250,7 +250,7 @@ pub(in crate::services::discord::turn_bridge) enum PreparedBridgeLease {
     Legacy(BridgeLeaseAcquire),
     Unresolved,
     #[cfg(unix)]
-    Pinned(super::super::terminal_delivery::PinnedBridgeDeliveryLease),
+    Pinned(Box<super::super::terminal_delivery::PinnedBridgeDeliveryLease>),
 }
 
 pub(in crate::services::discord::turn_bridge) fn prepare_bridge_lease(
@@ -300,7 +300,9 @@ pub(in crate::services::discord::turn_bridge) fn prepare_bridge_lease(
                 }
                 lease
                     .pin_exact_source(shared, provider, delivery_channel, source)
-                    .map_or_else(unavailable, PreparedBridgeLease::Pinned)
+                    .map_or_else(unavailable, |pinned| {
+                        PreparedBridgeLease::Pinned(Box::new(pinned))
+                    })
             }
             NoRange => unavailable(),
             Skip => unreachable!(),
@@ -358,7 +360,7 @@ macro_rules! dispatch_pinned_terminal {
                         ),
                         claim: $claim,
                     };
-                    let (mut did_commit, fallback, anchor) = transport.deliver(pinned, $long).await;
+                    let (mut did_commit, fallback, anchor) = transport.deliver(*pinned, $long).await;
                     if $long && did_commit {
                         did_commit = $crate::services::discord::turn_bridge::stream_loop::types::persist_pinned_terminal_anchor(&mut $inflight, anchor);
                     }
