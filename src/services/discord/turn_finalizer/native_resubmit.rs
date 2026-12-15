@@ -284,6 +284,13 @@ impl Port {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let custody = self.custody().await;
+        if pending.is_empty()
+            && custody
+                .as_ref()
+                .is_ok_and(|(live, boot)| live.is_empty() && boot.is_empty())
+        {
+            return;
+        }
         let stamp = match &custody {
             Ok(custody) => self.stamp(custody, None).await.ok(),
             Err(_) => None,
@@ -312,7 +319,9 @@ impl Port {
                     Err(_) => {}
                 }
             }
-            if let Ok(history) = Registry::runtime() {
+            if !boot.is_empty()
+                && let Ok(history) = Registry::runtime()
+            {
                 for input in boot {
                     let (ns, t) = input.identity();
                     let Ok(id) = input_id(ns, t) else {
