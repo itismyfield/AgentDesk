@@ -52,6 +52,7 @@ async fn kickoff_queue_channel_inner(
     channel_id: ChannelId,
     lane: KickoffLane,
 ) -> IdleQueueKickoffChannelOutcome {
+    use crate::services::tui_o::cutover::intake_route;
     let shared = deps.shared;
     if shared.channel_restart_recovery_pending(channel_id) {
         return IdleQueueKickoffChannelOutcome::default();
@@ -106,10 +107,8 @@ async fn kickoff_queue_channel_inner(
     // The queued-only lane ends here whatever the paste answered: it never owns an idle start.
     if held
         || lane != KickoffLane::Idle
-        || crate::services::tui_o::cutover::intake_route::local_writer_starting(
-            provider.as_str(),
-            channel_id.get(),
-        )
+        || (intake_route::local_writer_starting(provider.as_str(), channel_id.get())
+            && !intake_route::accepts_queued_input(provider.as_str(), channel_id.get()).await)
     {
         return IdleQueueKickoffChannelOutcome::default();
     }

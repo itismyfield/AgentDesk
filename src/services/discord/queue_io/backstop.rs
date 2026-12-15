@@ -253,7 +253,9 @@ pub(in crate::services::discord) fn schedule_recovered_queue_kick(
     provider: ProviderKind,
     channel: ChannelId,
 ) {
-    use crate::services::tui_o::cutover::intake_route::local_writer_starting;
+    use crate::services::tui_o::cutover::intake_route::{
+        accepts_queued_input, local_writer_starting,
+    };
     let reason = "channel_restart_recovered";
     if !local_writer_starting(provider.as_str(), channel.get()) {
         schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
@@ -265,7 +267,12 @@ pub(in crate::services::discord) fn schedule_recovered_queue_kick(
             (shared.router_ports.owner_wake)(&shared, channel);
             return;
         }
-        arm_slow_idle_queue_backstop_if_queue_nonempty(&shared, &provider, channel, reason).await;
+        if accepts_queued_input(provider.as_str(), channel.get()).await {
+            schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
+        } else {
+            arm_slow_idle_queue_backstop_if_queue_nonempty(&shared, &provider, channel, reason)
+                .await;
+        }
     });
 }
 
