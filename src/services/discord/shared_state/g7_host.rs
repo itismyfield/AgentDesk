@@ -28,8 +28,9 @@ impl SharedData {
         &self,
         channel: u64,
     ) -> Result<AgyBootHost, String> {
-        let transition = UnplacedLease::try_acquire(self, poise::serenity_prelude::ChannelId::new(channel))
-            .map_err(|_| "agy Pending channel transition busy")?;
+        let transition =
+            UnplacedLease::try_acquire(self, poise::serenity_prelude::ChannelId::new(channel))
+                .map_err(|_| "agy Pending channel transition busy")?;
         let owner = super::super::herdr_owner_port::agy_boot_host()?;
         Ok((transition, owner))
     }
