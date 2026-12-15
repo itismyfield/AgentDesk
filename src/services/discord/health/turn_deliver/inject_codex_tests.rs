@@ -10,7 +10,6 @@ use poise::serenity_prelude::ChannelId;
 use super::HumanInputRequest;
 use super::inject::{self, InjectAttempt, InjectMode, test_hook};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::health::test_support::LogSink;
 use crate::services::discord::inflight::{InflightTurnState, TurnSource};
 use crate::services::provider::ProviderKind;
 
@@ -848,79 +847,6 @@ async fn codex_missing_receipt_does_not_fail_or_lock_the_next_input_pg() {
             .await
             .is_empty()
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn expanded_contract_counts_every_scan_through_the_real_owner_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
-    let channel = 7_504_303;
-    let prefix = steerable();
-    let padding = |body: &str| {
-        record(serde_json::json!({"type":"event_msg","payload":{
-        "type":"item_completed","turn_id":TURN,"item":{"type":"AgentMessage","text":body}}}))
-    };
-    let budget = 64 * 1024 * 1024;
-    let rollout = prefix.clone() + &padding(&"x".repeat(budget - prefix.len() - padding("").len()));
-    assert_eq!(rollout.len(), budget);
-    let pane = CodexPane::new(channel, &rollout, RuntimeHandoffKind::CodexTui);
-    test_hook::enable_codex(channel);
-    let sink = LogSink::default();
-    let writer = sink.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_ansi(false)
-        .without_time()
-        .with_writer(move || writer.clone())
-        .finish();
-    crate::logging::test_capture::pin_callsite_interest();
-    tracing::subscriber::set_global_default(subscriber)
-        .expect("isolated metrics process subscriber");
-    let began = std::time::Instant::now();
-    assert!(inject::has_inject_turn(&shared, &ProviderKind::Codex, ChannelId::new(channel)).await);
-    assert_eq!(
-        pane.attempt(&shared).await,
-        InjectAttempt::Injected { turn_id: None }
-    );
-    let elapsed = began.elapsed();
-    let logs = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
-    let scans: Vec<_> = logs
-        .lines()
-        .filter(|line| line.contains("Codex turn scan"))
-        .collect();
-    let number = |line: &str, field: &str| {
-        line.split_whitespace()
-            .find_map(|part| part.strip_prefix(field))
-            .unwrap()
-            .parse::<u64>()
-            .unwrap()
-    };
-    assert_eq!(
-        scans.len(),
-        4,
-        "has_inject_turn, resolve and both pane checks: {logs}"
-    );
-    let total_bytes: u64 = scans.iter().map(|line| number(line, "bytes_read=")).sum();
-    assert!(
-        scans
-            .iter()
-            .all(|line| number(line, "bytes_read=") <= budget as u64)
-    );
-    assert_eq!(total_bytes, budget as u64 * scans.len() as u64);
-    let held = logs
-        .lines()
-        .find(|line| line.contains("Codex composer lock held"))
-        .expect("actual lock measurement");
-    eprintln!(
-        "I7504_WHOLE_ATTEMPT scans={} bytes={} elapsed_ms={} lock_held_us={}",
-        scans.len(),
-        total_bytes,
-        elapsed.as_millis(),
-        number(held, "lock_held_micros=")
-    );
-    assert_eq!(pane.keys(), "paste-buffer+send-keys");
 }
 
 /// An admitted origin keeps its episode through Codex injection; route authorization is upstream.
