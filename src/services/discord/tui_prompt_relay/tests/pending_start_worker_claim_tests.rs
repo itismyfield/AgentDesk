@@ -114,10 +114,11 @@ async fn pending_start_without_consumer_releases_records_and_anchors_before_retr
     shared
         .turn_view_reconciler
         .record_test_reactions(Arc::new(serenity::Http::new("fixture")));
-    let channel = ChannelId::new(6_325_970);
+    let channel = ChannelId::new(940_000_000_006_325_970);
+    let anchors = [940_000_000_006_325_971, 940_000_000_006_325_972];
     for (id, captured_source) in [
-        (6_325_971, None),
-        (6_325_972, Some(("original.jsonl".to_owned(), 42))),
+        (anchors[0], None),
+        (anchors[1], Some(("original.jsonl".to_owned(), 42))),
     ] {
         let tmux = format!("missing-watcher-{id}");
         let anchor = MessageId::new(id);
@@ -169,7 +170,7 @@ async fn pending_start_without_consumer_releases_records_and_anchors_before_retr
     assert!(
         inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).is_none()
     );
-    for id in [6_325_971, 6_325_972] {
+    for id in anchors {
         assert!(
             dedupe::prompt_anchor_for_response(
                 "claude",
