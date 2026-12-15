@@ -201,27 +201,22 @@ fn unbound_registration_cache_shares_immutable_bindings_but_revalidates_profile_
     });
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding_custody_pg() {
+async fn pristine_thread(
+    parent: u64,
+    child: u64,
+) -> (
+    fixture_tests::Rig,
+    Config,
+    crate::services::tui_o::store::Initialized,
+    serde_json::Value,
+) {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
-    use crate::services::discord::turn_presence::supervisor::{
-        tests::LiveSupervisor, unknown_snapshots,
-    };
-    use crate::services::session_host::surface_policy::{self, Relation, VerifiedSurface};
+    use crate::services::session_host::surface_policy::VerifiedSurface;
     use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
-    use crate::services::tui_o::cutover::test_override::force_boot;
-    use crate::services::tui_o::store::{
-        InitOrigin, Initialized, LEDGER_FILE, OStore, STORE_DIR_NAME, StoreConfig,
-    };
-    use crate::services::tui_o::turn_mode::TestConfirmation;
+    use crate::services::tui_o::store::{InitOrigin, Initialized, OStore, StoreConfig};
     use serde_json::json;
 
-    let (parent, child) = (69_185_423, 69_185_424);
     let rig = fixture_tests::Rig::new(parent, true, false).await;
-    let channel = ChannelId::new(child);
-    let provider = ProviderKind::Claude;
-    remember_thread_parent_for_tests(channel, rig.channel);
     let config = serde_json::from_value(json!({
         "server": {},
         "agents": [{"id":"fixture","name":"Fixture","channels":{
@@ -259,11 +254,6 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
             Some(&surface),
         )
         .unwrap();
-    let dir = rig.root.path().join(STORE_DIR_NAME).join(child.to_string());
-    let original = std::fs::read(dir.join("init")).unwrap();
-    let init_json: serde_json::Value = serde_json::from_slice(&original).unwrap();
-    assert!(init_json.get("origin").is_none());
-    let ledger = dir.join(LEDGER_FILE);
     let migration = json!({
         "at": init.at,
         "entry": {"type": "input_notice", "entry": {
@@ -275,6 +265,84 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
             }
         }}
     });
+    (rig, config, init, migration)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg() {
+    use crate::services::discord::session_runtime::{
+        known_thread_parent, remember_thread_parent_for_tests,
+    };
+    use crate::services::session_host::surface_policy::{self, Relation};
+    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+    use crate::services::tui_o::cutover::test_override::force_boot;
+    use crate::services::tui_o::store::{LEDGER_FILE, OStore, STORE_DIR_NAME};
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+
+    let (parent, child) = (69_185_425, 69_185_426);
+    let (rig, config, _, migration) = pristine_thread(parent, child).await;
+    let channel = ChannelId::new(child);
+    let provider = ProviderKind::Claude;
+    let store = OStore::existing(rig.root.path()).unwrap();
+    let era = store.read_era().unwrap().unwrap();
+    store
+        .open_channel(&era, child)
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(0)
+        .unwrap();
+    let dir = rig.root.path().join(STORE_DIR_NAME).join(child.to_string());
+    std::fs::write(dir.join(LEDGER_FILE), format!("{migration}\n")).unwrap();
+    let boot = BootChannels::validate(&config)
+        .unwrap()
+        .adopted(Adoption::Committed);
+    boot.record_child_fixture(&store.read_init(child).unwrap().unwrap());
+    let _boot = force_boot(boot);
+    let _confirmation = TestConfirmation::new(child);
+    assert_eq!(surface_policy::relation(child), Relation::Child { parent });
+    assert_eq!(known_thread_parent(channel), None);
+    let watch = rig.watch();
+    let (answer, stamp) = read(&rig.shared, &provider, channel, watch.clone()).await;
+    assert_eq!(answer, observed(Activity::Idle, "no_session"));
+    assert!(stamp.publish(&watch, || ()).await.is_some());
+    assert_eq!(known_thread_parent(channel), None);
+    remember_thread_parent_for_tests(channel, ChannelId::new(parent + 8));
+    let (answer, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
+    assert_eq!(
+        answer,
+        observed(Activity::Unknown, "session_identity_unresolved")
+    );
+    assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding_custody_pg() {
+    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use crate::services::discord::turn_presence::supervisor::{
+        tests::LiveSupervisor, unknown_snapshots,
+    };
+    use crate::services::session_host::surface_policy::{self, Relation};
+    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+    use crate::services::tui_o::cutover::test_override::force_boot;
+    use crate::services::tui_o::store::{InitOrigin, LEDGER_FILE, OStore, STORE_DIR_NAME};
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+    use serde_json::json;
+
+    let (parent, child) = (69_185_423, 69_185_424);
+    let (rig, config, init, migration) = pristine_thread(parent, child).await;
+    let channel = ChannelId::new(child);
+    let provider = ProviderKind::Claude;
+    remember_thread_parent_for_tests(channel, rig.channel);
+    let new_boot = || {
+        BootChannels::validate(&config)
+            .unwrap()
+            .adopted(Adoption::Committed)
+    };
+    let dir = rig.root.path().join(STORE_DIR_NAME).join(child.to_string());
+    let original = std::fs::read(dir.join("init")).unwrap();
+    let init_json: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    assert!(init_json.get("origin").is_none());
+    let ledger = dir.join(LEDGER_FILE);
     let migration_line = format!("{migration}\n");
     let reopened = || {
         let stored = OStore::existing(rig.root.path())
