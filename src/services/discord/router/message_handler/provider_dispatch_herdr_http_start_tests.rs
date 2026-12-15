@@ -1,6 +1,7 @@
 //! External HTTP admission over the existing bound Herdr execution and real O writer.
 use super::*;
 use crate::services::discord::health::HealthRegistry;
+use crate::services::tui_o::writer::WriterAlarm;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -339,11 +340,13 @@ fn idle_endpoint(endpoint: &str) {
     });
     // Connections opened by the first intake cannot outlive its I/O runtime.
     intake.runtime.block_on(fx.pool.close());
+    let posts = Arc::clone(&intake.posts);
     drop(intake);
+    let posted_before = posts.to(CHANNEL).len();
     fx.pool = fx
         .rt
         .block_on(fx.db.as_ref().unwrap().connect_and_migrate());
-    let restarted = Intake::new(&fx, &started);
+    let restarted = Intake::with_posts(&fx, &started, Arc::clone(&posts));
     restarted.runtime.block_on(async {
         let app = app(&fx, &restarted).await;
         let replay = call(&app, endpoint, "external-http-bound-origin").await;
@@ -352,15 +355,26 @@ fn idle_endpoint(endpoint: &str) {
             "a rebuilt runtime replays the persisted GUID"
         );
         assert_eq!(fx.rig.sends().len(), before + 4);
-        assert!(
-            restarted.posts.to(CHANNEL).is_empty(),
-            "adopted output is not reposted"
-        );
         assert_eq!(restarted.mailbox.has_active_turn().await, Ok(false));
         assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none());
         fallback.assert_none();
     });
+    let alarms = restarted.alarms.clone();
     drop(restarted);
+    assert_eq!(
+        posts.to(CHANNEL).len(),
+        posted_before,
+        "adopted output is not reposted"
+    );
+    assert!(
+        !alarms
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, alarm)| matches!(alarm, WriterAlarm::LedgerViolation { .. })),
+        "the restarted writer never violates the persisted ledger"
+    );
     drop(admission_guard);
     drop(registry_guard);
 }

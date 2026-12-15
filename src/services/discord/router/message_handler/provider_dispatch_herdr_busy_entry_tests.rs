@@ -257,21 +257,19 @@ impl Intake {
             ExpectedPin::Verified,
             Arc::default(),
             (false, Some((parent, cache_name))),
-            None,
+            Default::default(),
         )
     }
 
     fn with_expected_pin(fx: &Fixture, started: &Started, expected: ExpectedPin) -> Self {
-        Self::with_output_gate(fx, started, expected, Arc::default())
-    }
-
-    fn with_output_gate(
-        fx: &Fixture,
-        started: &Started,
-        expected: ExpectedPin,
-        output_gate: Arc<http_start::OutputGate>,
-    ) -> Self {
-        Self::with_launch(fx, started, expected, output_gate, (false, None), None)
+        Self::with_launch(
+            fx,
+            started,
+            expected,
+            Arc::default(),
+            (false, None),
+            Default::default(),
+        )
     }
 
     fn with_launch(
@@ -280,7 +278,7 @@ impl Intake {
         expected: ExpectedPin,
         output_gate: Arc<http_start::OutputGate>,
         (launch, thread): (bool, Option<(u64, bool)>),
-        writer_runtime: Option<tokio::runtime::Runtime>,
+        (writer_runtime, posts): (Option<tokio::runtime::Runtime>, Arc<Posts>),
     ) -> Self {
         let generation = discord::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
@@ -458,7 +456,7 @@ impl Intake {
                 session_key(&fx.owner)
             };
             let source = source_id_for(&started.session, &started.path).unwrap();
-            let io = TestHost::new([(CHANNEL, source)]);
+            let io = TestHost::with_posts([(CHANNEL, source)], posts);
             io.sessions
                 .lock()
                 .unwrap()
