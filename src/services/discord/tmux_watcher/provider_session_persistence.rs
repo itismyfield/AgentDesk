@@ -11,7 +11,8 @@ pub(super) fn thread_channel_id_for_watched_session(
     provider: &ProviderKind,
     tmux_session_name: &str,
 ) -> Option<u64> {
-    let (observed_provider, channel) = parse_provider_and_channel_from_tmux_name(tmux_session_name)?;
+    let (observed_provider, channel) =
+        parse_provider_and_channel_from_tmux_name(tmux_session_name)?;
     if &observed_provider != provider {
         return None;
     }
@@ -139,9 +140,15 @@ mod tests {
             ("lane-t100000000000000081", Some(100000000000000081)),
         ] {
             let session = codex.build_tmux_session_name(name);
-            assert_eq!(super::thread_channel_id_for_watched_session(&codex, &session), expected);
             assert_eq!(
-                super::thread_channel_id_for_watched_session(&super::ProviderKind::Claude, &session),
+                super::thread_channel_id_for_watched_session(&codex, &session),
+                expected
+            );
+            assert_eq!(
+                super::thread_channel_id_for_watched_session(
+                    &super::ProviderKind::Claude,
+                    &session
+                ),
                 None
             );
         }

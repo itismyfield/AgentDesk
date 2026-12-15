@@ -58,12 +58,17 @@ fn locator_hint(session_key: Option<&str>) -> Option<ProviderKind> {
     let named = identity.provider_from_key.as_deref();
     let (provider, channel) = match identity.provider_and_channel() {
         Some((provider, channel))
-            if identity.tmux_name.starts_with(&format!("AgentDesk-{}-", provider.as_str())) =>
+            if identity
+                .tmux_name
+                .starts_with(&format!("AgentDesk-{}-", provider.as_str())) =>
         {
             (provider, channel)
         }
         Some(_) => return None,
-        None => (ProviderKind::from_str_or_retired(named?)?, identity.tmux_name),
+        None => (
+            ProviderKind::from_str_or_retired(named?)?,
+            identity.tmux_name,
+        ),
     };
     (!channel.is_empty()
         && !channel.starts_with("scheduled-")

@@ -115,7 +115,10 @@ fn dm_session_routes_outbox_delivery_through_provider_bot() {
     assert_eq!(raw_tmux_bot.as_ref(), "claude");
     for (key, expected) in [
         ("codex/tok/host:dm-100000000000000081", "codex"),
-        ("codex/tok/host:AgentDesk-claude-dm-100000000000000081", "announce"),
+        (
+            "codex/tok/host:AgentDesk-claude-dm-100000000000000081",
+            "announce",
+        ),
         ("host:dm-100000000000000081", "announce"),
     ] {
         assert_eq!(

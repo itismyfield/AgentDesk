@@ -111,7 +111,10 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             if let Some(id) =
                 crate::services::discord::adk_session::parse_thread_channel_id_from_name(channel)
             {
-                name_to_channel.insert(session_name.to_string(), (ChannelId::new(id), channel.clone()));
+                name_to_channel.insert(
+                    session_name.to_string(),
+                    (ChannelId::new(id), channel.clone()),
+                );
             }
         }
 

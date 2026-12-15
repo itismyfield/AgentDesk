@@ -428,7 +428,10 @@ mod tests {
             Some(1504455726595051591)
         );
         let source = provider.build_tmux_session_name("adk-cc-1504455726595051591");
-        assert_eq!(rehydrated_channel_id_for_segment(&provider, &source, parent, 42), None);
+        assert_eq!(
+            rehydrated_channel_id_for_segment(&provider, &source, parent, 42),
+            None
+        );
     }
 }
 
@@ -455,8 +458,9 @@ pub(in crate::services::discord) fn resolve_known_tmux_channel_id(
                 .map(|channel| channel.get())
         })
         .or_else(|| {
-            let provider =
-                crate::services::provider::session_source::tmux_session_provider(tmux_session_name)?;
+            let provider = crate::services::provider::session_source::tmux_session_provider(
+                tmux_session_name,
+            )?;
             resolve_rehydrated_tmux_channel_id(&provider, tmux_session_name)
         })
         .or_else(|| {
