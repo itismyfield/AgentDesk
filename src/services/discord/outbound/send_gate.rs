@@ -61,7 +61,6 @@ pub(super) fn production_manual_outbound_client(
 pub struct ManualOutboundOptions {
     /// Set by agent announce entry points after establishing caller identity.
     pub announce_audit_actor: Option<crate::services::discord::announce_audit::AnnounceActor>,
-    pub body_census: Option<serde_json::Value>,
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub allow_unbound_internal_channel: bool,

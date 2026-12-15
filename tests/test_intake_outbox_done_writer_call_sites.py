@@ -455,8 +455,35 @@ class TransportLegacyInventoryTests(unittest.TestCase):
         self.assertIn("let reader = self.restart.shutdown_reader();", probe)
         self.assertIn("Box::new(move || reader.load(Ordering::Acquire))", probe)
         self.assertNotIn("shutting_down", host)
-        self.assertEqual(loop_body.count("if cancelled() {"), 2)
-        self.assertIn("&cancelled,", loop_body)
+        code = guard.strip_source(loop_body)
+        self.assertRegex(
+            code,
+            r"\bloop\s*\{\s*if cancelled\(\)\s*\{[^{}]*\breturn;\s*\}\s*"
+            r"let tick = run_intake_worker_tick\(\s*&pool,\s*&shared,\s*&target_instance_id,"
+            r"\s*&provider,\s*&claim_owner,\s*&cancelled,",
+        )
+        self.assertRegex(code, r"Ok\(TickOutcome::Cancelled\) => \{[^{}]*\breturn;\s*\}")
+        self.assertRegex(
+            code,
+            r"if accept_wake\s*\{\s*wait_for_intake_work\(\s*wakeup\.changed\(\),\s*"
+            r"&cancelled,\s*config\.busy_poll_interval,\s*sleep_for,\s*\)\s*\.await;\s*\}"
+            r"\s*else\s*\{\s*wait_for_retry\(&cancelled, config\.busy_poll_interval, sleep_for\)"
+            r"\.await;\s*\}\s*\}\s*$",
+            "both waits must return to the loop's pre-tick cancellation check",
+        )
+        wake_wait = self.item(worker, "async fn wait_for_intake_work(")
+        self.assertRegex(
+            guard.strip_source(wake_wait),
+            r"tokio::select!\s*\{\s*\(\) = wakeup => \{\},\s*"
+            r"\(\) = wait_for_retry\(cancelled, cancel_interval, sleep_for\) => \{\},\s*\}\s*$",
+        )
+        retry_wait = self.item(worker, "async fn wait_for_retry(")
+        self.assertIn("cancel_interval.max(MIN_SLICE).min(sleep_for)", retry_wait)
+        self.assertRegex(
+            guard.strip_source(retry_wait),
+            r"while !cancelled\(\)\s*\{[\s\S]*?"
+            r"tokio::time::sleep_until\(\(now \+ slice\)\.min\(deadline\)\)\.await;\s*\}\s*$",
+        )
 
         with tempfile.TemporaryDirectory() as directory, patch.object(
             self, "RAW_WRITER_CLONE", wraps=self.RAW_WRITER_CLONE

@@ -108,6 +108,7 @@ use adk_discord::services::discord::receipt_settle;
 #[cfg(test)]
 pub(crate) use receipt_settle::settle_v2_drops;
 // #1074: session identity parsing SSoT (legacy + namespaced session_key forms).
+pub(crate) mod pg_wakeup;
 pub(crate) mod restart_report;
 mod router;
 mod runtime_bootstrap;
@@ -271,9 +272,9 @@ pub(in crate::services::discord) use recovery_engine as recovery;
 // path (surface freeze, #3294/#3295 pattern).
 pub(crate) use crate::services::turn_orchestrator::HeadlessTurnStartError;
 pub(crate) use queue_io::decision_drain;
-pub(crate) use queue_io::input_ingress::takes_start as owner_takes_start;
+pub(crate) use queue_io::input_owner::ingress::takes_start as owner_takes_start;
 #[cfg(all(test, unix))]
-pub(crate) use queue_io::input_ingress::{
+pub(crate) use queue_io::input_owner::ingress::{
     ADOPTS as OWNER_ADOPTS_FOR_TEST, execution as owner_execution_for_test,
     installed as input_owner_installed_for_test,
 };

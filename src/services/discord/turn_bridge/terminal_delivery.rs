@@ -161,14 +161,9 @@ async fn send_ordered_long_terminal_chunks(
     placeholder_msg_id: MessageId,
     response: &str,
 ) -> Result<(MessageId, Option<MessageId>, Result<(), String>), String> {
-    let message_ids = crate::services::discord::outbound::body_census::BodySource::inherited()
-        .reason(crate::services::tui_o::channel_policy::ClaimReason::NoClaim)
-        .observe(
-            crate::services::tui_o::cutover::BodySite::BridgeLongChunks,
-            crate::services::discord::outbound::body_census::BodyOffer::Body,
-            gateway.send_long_message_with_rollback(channel_id, placeholder_msg_id, response),
-        )
-        .await?;
+    let message_ids =
+        Box::pin(gateway.send_long_message_with_rollback(channel_id, placeholder_msg_id, response))
+            .await?;
     let first_msg_id = message_ids
         .first()
         .copied()

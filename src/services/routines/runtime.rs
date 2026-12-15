@@ -54,10 +54,11 @@ pub async fn run_due_tick<'a>(
     discord_logger: Option<&RoutineDiscordLogger>,
     options: impl Into<DueTickOptions<'a>>,
     pause_on_terminal_failure: bool,
-) -> Result<Vec<RoutineRunOutcome>> {
+) -> Result<(usize, Vec<RoutineRunOutcome>)> {
     let options = options.into();
     let claimed = store.claim_due_runs(options.max_due_per_tick).await?;
-    let mut outcomes = Vec::with_capacity(claimed.len());
+    let claimed_count = claimed.len();
+    let mut outcomes = Vec::with_capacity(claimed_count);
     for run in claimed {
         run_diagnostics::started(store, &run, RunEntryPath::Scheduled, options.instance_id).await;
         let run = match claimed::detach_command_run(store, run).await {
@@ -94,7 +95,7 @@ pub async fn run_due_tick<'a>(
             }
         }
     }
-    Ok(outcomes)
+    Ok((claimed_count, outcomes))
 }
 
 /// Runs `due_tick` only once `startup_grace_secs` have passed since boot; `None` means nothing

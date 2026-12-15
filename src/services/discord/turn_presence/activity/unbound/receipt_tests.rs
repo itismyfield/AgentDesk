@@ -526,12 +526,47 @@ async fn routine_receipt_survives_reset_and_starts_one_provider_turn_pg() {
         .unwrap();
     let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
     let consumed_run = claimed.run_id.clone();
+    sqlx::raw_sql(
+        r#"
+        CREATE FUNCTION protect_reserved_routine_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE
+            channel_key TEXT := NEW.result_json->>'channel_id';
+            provider_id TEXT := NEW.result_json->>'provider';
+            message_id TEXT := split_part(NEW.turn_id, ':', 3);
+            prompt TEXT := NEW.result_json->>'prompt';
+        BEGIN
+            INSERT INTO intake_outbox (
+                target_instance_id, forwarded_by_instance_id, channel_id, user_msg_id,
+                request_owner_id, user_text, attachment_refs, turn_kind, agent_id, provider,
+                status, replay_only, replay_disposition, replay_source_message_ids,
+                replay_episode_nonce, replay_request_hash, replay_request_key
+            ) VALUES (
+                'receipt-fixture', 'receipt-fixture', channel_key, message_id, '', prompt, '[]',
+                'foreground', '', provider_id, 'unknown', TRUE, 'classified_normal',
+                ARRAY[message_id], gen_random_uuid()::text,
+                encode(sha256(convert_to(prompt, 'UTF8')), 'hex'),
+                format('headless:%s:%s:%s', provider_id, channel_key, NEW.turn_id)
+            );
+            RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER protect_reserved_routine_receipt AFTER UPDATE OF turn_id ON routine_runs
+        FOR EACH ROW WHEN (OLD.turn_id IS NULL AND NEW.turn_id IS NOT NULL
+                           AND (NEW.result_json->>'prompt') = 'already processed routine receipt')
+        EXECUTE FUNCTION protect_reserved_routine_receipt();
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let _unexpected_provider = ProviderTurn::arm(thread, parent);
     let consumed = executor
+        .clone()
+        .with_headless_fresh_agents(true)
         .start_agent_run(
             &store,
             claimed,
-            "/goal pause".into(),
+            "already processed routine receipt".into(),
             None,
             None,
             None,
@@ -544,7 +579,7 @@ async fn routine_receipt_survives_reset_and_starts_one_provider_turn_pg() {
     assert_eq!(owned(&pool, &consumed_run).await, None);
     assert!(
         INPUT_EFFECT_PROBE.lock().unwrap().is_some(),
-        "a consumed command must not enter its provider"
+        "a consumed replay must not enter its provider"
     );
     drop(_unexpected_provider);
     assert!(

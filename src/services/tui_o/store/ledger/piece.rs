@@ -32,3 +32,24 @@ impl PieceRecord {
         self.payload = String::new();
     }
 }
+
+impl super::LedgerState {
+    pub(in crate::services::tui_o) fn retry_root(
+        &self,
+        serial: u64,
+        delay: std::time::Duration,
+    ) -> Option<(&PieceRecord, DateTime<Utc>)> {
+        let root = self.piece(serial)?;
+        if self.excluded(&root.unit_key).is_some()
+            || root.local_retry != Some(LocalRetryMark::Budget)
+            || root.outcome != Some(PieceOutcome::NotFound)
+            || self.latest_piece(&root.unit_key, root.piece_index)?.0 != serial
+        {
+            return None;
+        }
+        let due = root
+            .outcome_at?
+            .checked_add_signed(chrono::Duration::from_std(delay).ok()?)?;
+        Some((root, due))
+    }
+}
