@@ -112,16 +112,8 @@ impl RelayLaunch {
         let quote = |path: &Path| crate::services::process::shell_escape(&path.to_string_lossy());
         // Herdr can inspect the child shell before it execs. Publish the binding
         // only in the relay's exec environment, after removing the pane variables.
-        let homes = crate::config::test_instance::current()
-            .map_err(io::Error::other)?
-            .map(|instance| {
-                format!(
-                    "HOME={} XDG_CONFIG_HOME={} ",
-                    quote(&instance.root.join("home")),
-                    quote(&instance.root.join("xdg"))
-                )
-            })
-            .unwrap_or_default();
+        let homes = crate::config::test_instance::environment::relay_home_exports()
+            .map_err(io::Error::other)?;
         let child = format!(
             "unset {} && export {homes}{CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
             HERDR_PANE_ENV.join(" ")
@@ -143,32 +135,25 @@ impl RelayLaunch {
     }
 
     pub(crate) fn inactive(
-        record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+        root: &Path,
+        execution_nonce: &str,
+        channel: &str,
+        owner_node: &str,
+        source: Option<&str>,
     ) -> io::Result<bool> {
-        let nonce = uuid::Uuid::parse_str(&record.execution_nonce)
-            .map_err(|_| invalid("invalid relay nonce"))?;
-        let base = Path::new(&record.owner.runtime_root)
-            .join("ar")
-            .join(nonce.simple().to_string());
+        let nonce =
+            uuid::Uuid::parse_str(execution_nonce).map_err(|_| invalid("invalid relay nonce"))?;
+        let base = root.join("ar").join(nonce.simple().to_string());
         let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
         if spec.dir != base.join(RELAY)
             || spec.header.execution_nonce != nonce
-            || spec.header.destination.to_string() != record.owner.channel_id
-            || spec.header.owner_node.as_deref() != Some(record.owner.owner_node.as_str())
-            || record.source_ref.initial_source
-                != Some(format!("{}:{}", spec.header.log_id, spec.dir.display()))
+            || spec.header.destination.to_string() != channel
+            || spec.header.owner_node.as_deref() != Some(owner_node)
+            || source != Some(format!("{}:{}", spec.header.log_id, spec.dir.display()).as_str())
         {
             return Ok(false);
         }
-        match fs::symlink_metadata(&spec.dir) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(error),
-            Ok(_) => {
-                let mut prefix = super::Prefix::open(&spec.dir, &spec.header)?;
-                let end = prefix.durable_end()?;
-                super::sealed_quiet(prefix, end)
-            }
-        }
+        Relay::inactive(&spec.dir, &spec.header)
     }
 
     pub fn reopen(

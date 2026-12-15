@@ -47,7 +47,7 @@ impl Placement {
     }
 }
 
-fn lookup(owner: &HostedOwner, kind: SessionIdentityKind) -> HostedLookupKey<'_> {
+pub(super) fn lookup(owner: &HostedOwner, kind: SessionIdentityKind) -> HostedLookupKey<'_> {
     HostedLookupKey::Canonical {
         provider: &owner.provider,
         identity: CanonicalSessionIdentity {
@@ -116,12 +116,22 @@ fn pending_resident(record: &HostedExecution, reading: Option<PaneReading>) -> R
                 provider: PaneProvider::Exited,
                 ..
             },
-        ) if RelayLaunch::inactive(record).unwrap_or(false) => Resident::Ended,
+        ) if RelayLaunch::inactive(
+            Path::new(&record.owner.runtime_root),
+            &record.execution_nonce,
+            &record.owner.channel_id,
+            &record.owner.owner_node,
+            record.source_ref.initial_source.as_deref(),
+        )
+        .unwrap_or(false) =>
+        {
+            Resident::Ended
+        }
         _ => Resident::Unknown,
     }
 }
 
-async fn available(
+pub(super) async fn available(
     pool: &PgPool,
     owner: &HostedOwner,
     endpoint: &HerdrLaunchEndpoint,
@@ -377,7 +387,7 @@ pub async fn produce_recorded(
     }
 }
 
-async fn launch_bound(
+pub(super) async fn launch_bound(
     pool: &PgPool,
     channel: u64,
     relay: &Arc<RelayLaunch>,
@@ -616,7 +626,3 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "pending_tests.rs"]
-mod pending_tests;

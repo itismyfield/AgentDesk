@@ -282,6 +282,17 @@ fn scope() -> Result<Option<&'static Environment>, String> {
     Ok(Some(&instance.environment))
 }
 
+pub(crate) fn relay_home_exports() -> Result<String, String> {
+    let Some(env) = scope()? else {
+        return Ok(String::new());
+    };
+    Ok(format!(
+        "HOME={} XDG_CONFIG_HOME={} ",
+        crate::services::process::shell_escape(&env.required["HOME"]),
+        crate::services::process::shell_escape(&env.required["XDG_CONFIG_HOME"])
+    ))
+}
+
 pub(crate) fn runtime_path() -> Result<Option<&'static str>, String> {
     Ok(scope()?.map(|snapshot| snapshot.required["PATH"].as_str()))
 }
