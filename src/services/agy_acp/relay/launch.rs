@@ -112,8 +112,10 @@ impl RelayLaunch {
         let quote = |path: &Path| crate::services::process::shell_escape(&path.to_string_lossy());
         // Herdr can inspect the child shell before it execs. Publish the binding
         // only in the relay's exec environment, after removing the pane variables.
+        let environment = crate::config::test_instance::environment::relay_shell_environment()
+            .map_err(io::Error::other)?;
         let child = format!(
-            "unset {} && export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
+            "unset {} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
             HERDR_PANE_ENV.join(" ")
         );
         let command = format!(
@@ -130,6 +132,28 @@ impl RelayLaunch {
             cwd: provider.cwd.clone(),
             command,
         })
+    }
+
+    pub(crate) fn inactive(
+        root: &str,
+        execution_nonce: &str,
+        channel_id: &str,
+        owner_node: &str,
+        source: Option<&str>,
+    ) -> io::Result<bool> {
+        let nonce =
+            uuid::Uuid::parse_str(execution_nonce).map_err(|_| invalid("invalid relay nonce"))?;
+        let base = Path::new(root).join("ar").join(nonce.simple().to_string());
+        let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
+        if spec.dir != base.join(RELAY)
+            || spec.header.execution_nonce != nonce
+            || spec.header.destination.to_string() != channel_id
+            || spec.header.owner_node.as_deref() != Some(owner_node)
+            || source != Some(format!("{}:{}", spec.header.log_id, spec.dir.display()).as_str())
+        {
+            return Ok(false);
+        }
+        Relay::inactive(&spec.dir, &spec.header)
     }
 
     pub fn reopen(

@@ -38,13 +38,15 @@ fn close_herdr(proof: HerdrCloseProof<'_>, authority: CloseAuthority) -> HerdrTe
     }
     let judged = match proof {
         HerdrCloseProof::Recorded(target, Some(fence)) => {
-            target.pin_terminate_fenced(fence).map(|()| target)
+            target.pin_terminate_fenced(fence).map(|()| (target, None))
         }
-        HerdrCloseProof::Recorded(target, None) => target.pin_terminate().map(|()| target),
+        HerdrCloseProof::Recorded(target, None) => target.pin_terminate().map(|()| (target, None)),
         HerdrCloseProof::Placed(placed, fence) => placed.pin(fence),
     };
     match judged {
-        Ok(target) => target.send_close_pinned(authority).into(),
+        Ok((target, admission)) => target
+            .send_close_pinned(authority, admission.as_deref())
+            .into(),
         Err(why) => HerdrTerminateResult::Refused(TerminateRefusal::Gate(why)),
     }
 }
