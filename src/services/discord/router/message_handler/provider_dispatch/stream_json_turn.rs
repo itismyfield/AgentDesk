@@ -202,7 +202,10 @@ fn execute_request(
     if execution_plan(dialect, turn).driver == Driver::Acp
         && let Some(input) = &turn.agy_foreground
     {
-        // ACP never resumes the `-p` conversation; the shared session value passes through untouched.
+        if cfg!(unix) && input.acp_launch.is_none() {
+            return Err("agy recorded admission did not reach its writer".into());
+        }
+
         let request = ProviderTurnRequest {
             session: None,
             ..request
@@ -242,13 +245,15 @@ fn execution_plan(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> Exe
 
 fn acp_eligible(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> bool {
     matches!(dialect, StreamJsonDialectId::Agy)
-        && *turn.provider == ProviderKind::Antigravity
         && turn.registration_origin == Some(false)
-        && turn.dispatch_type.is_none()
-        && turn
-            .agy_foreground
-            .as_ref()
-            .is_some_and(|input| input.human)
+        && crate::services::agy_acp::plan::allows_input(
+            true,
+            turn.provider,
+            turn.agy_foreground
+                .as_ref()
+                .is_some_and(|input| input.human),
+            turn.dispatch_type.is_some(),
+        )
 }
 
 pub(super) fn request(turn: &StreamingTurn<'_>) -> Result<ProviderTurnRequest, String> {
