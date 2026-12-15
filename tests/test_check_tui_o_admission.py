@@ -84,7 +84,7 @@ class AdmissionTest(unittest.TestCase):
     def test_periodic_claude_tail_only_resumes_retained_body(self):
         source = (ROOT / CLAUDE_IDLE_RUNTIME).read_text(encoding="utf-8")
         self.assertEqual(self.errors(CLAUDE_IDLE_RUNTIME, source), [])
-        fresh = source.replace("clear_external_input_bridge_lease_if_current(", "spawn_claude_idle_response_tail_once(", 1)
+        fresh = source.replace("scan_claude_idle_transcript_for_prompt(", "spawn_claude_idle_response_tail_once(", 1)
         self.assertNotEqual(fresh, source)
         self.assertIn("retired idle producer", "\n".join(self.errors(CLAUDE_IDLE_RUNTIME, fresh)))
         missing = source.replace("recover_idle_partial_response(", "unused_recovery(", 1)

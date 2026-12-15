@@ -11,9 +11,9 @@ CUTOVER = "src/services/tui_o/cutover.rs"
 CODEX_IDLE_ROLLOUT = "src/services/discord/tui_prompt_relay/codex_idle_rollout.rs"
 CLAUDE_IDLE_RUNTIME = "src/services/discord/tui_prompt_relay/claude_idle_runtime.rs"
 IDLE_RECOVERY = {
-    CODEX_IDLE_ROLLOUT: ("replay_and_recover_codex_sources", r"codex_replay_restored_handoff_inputs\s*\("),
+    CODEX_IDLE_ROLLOUT: ("replay_and_recover_codex_sources", r"\bcodex_replay_restored_handoff_inputs\s*\("),
     CLAUDE_IDLE_RUNTIME: (
-        "relay_claude_inputs_and_recovery", r"let\s+Some\s*\(\s*transcript_path\s*\)\s*=\s*transcript_path",
+        "relay_claude_inputs_and_recovery", r"\blet\s+Some\s*\(\s*transcript_path\s*\)\s*=\s*transcript_path\b",
     ),
 }
 IDLE_RELAY_SOURCES = IDLE_RECOVERY.keys() | {
@@ -21,10 +21,10 @@ IDLE_RELAY_SOURCES = IDLE_RECOVERY.keys() | {
     "src/services/discord/tui_prompt_relay/synthetic_start/pending_claim.rs",
 }
 RETIRED_IDLE_PRODUCER = re.compile(
-    r"(?:run_codex_idle_response_tail|spawn_claude_idle_response_tail_once"
-    r"|maybe_spawn_claude_idle_response_tail|resume_unpublished|idle_tail_tool_opens)"
+    r"\b(?:run_codex_idle_response_tail|spawn_claude_idle_response_tail_once"
+    r"|maybe_spawn_claude_idle_response_tail|resume_unpublished|idle_tail_tool_opens)\b"
 )
-RETAINED_RECOVERY_CALL = re.compile(r"recover_idle_partial_response\s*\(")
+RETAINED_RECOVERY_CALL = re.compile(r"\brecover_idle_partial_response\s*\(")
 CLAIMS = "src/services/tui_o/cutover/channel_gate.rs"
 ADOPTION = "src/services/tui_o/channel_policy/adoption.rs"
 MARK_OWNERS = {
