@@ -1,5 +1,5 @@
-use crate::services::agent_identity::AgentIdentityResponse;
 use crate::services::cluster::session_routing::SessionOwnerResponse;
+use adk_runtime::services::agent_identity::AgentIdentityResponse;
 use serde::Serialize;
 
 #[derive(Serialize)]
