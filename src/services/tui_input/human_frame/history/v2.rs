@@ -279,15 +279,7 @@ impl Registry {
             self.commit_journal(&mut cached, &mut pending, keyless)?;
             #[cfg(unix)]
             if pruned {
-                use crate::services::discord::runtime_store::{
-                    AtomicWriteContext,
-                    durable_publish::{FlushStatus, retry_published_status},
-                };
-                if retry_published_status(&self.path, AtomicWriteContext::new("injected_frames_v2"))
-                    == FlushStatus::Flushed
-                {
-                    cached.reap_orphans(&self.path);
-                }
+                cached.reap_orphans(&self.path);
             }
             Ok(result)
         });

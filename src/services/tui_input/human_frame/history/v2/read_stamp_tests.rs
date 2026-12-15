@@ -55,7 +55,6 @@ fn rewritten(path: &Path, new: &str) {
     assert_ne!(now.change, old.change);
 }
 
-/// Replaces the file with another inode that has the old length and mtime.
 fn swapped(path: &Path, new: &str) {
     let old = stat(path);
     let next = path.with_extension("next");

@@ -87,6 +87,10 @@ impl Cache {
     }
 
     pub(super) fn reap_orphans(&self, path: &Path) {
+        #[cfg(unix)]
+        if !publication_flushed(path) {
+            return;
+        }
         if let Some(head) = self.kept.as_ref().and_then(|kept| kept.head.as_ref()) {
             head.reap_orphans(path);
         }
@@ -192,6 +196,15 @@ impl Cache {
     }
 }
 
+fn publication_flushed(path: &Path) -> bool {
+    use crate::services::discord::runtime_store::{
+        AtomicWriteContext,
+        durable_publish::{FlushStatus, retry_published_status},
+    };
+    retry_published_status(path, AtomicWriteContext::new("injected_frames_v2"))
+        == FlushStatus::Flushed
+}
+
 impl Registry {
     pub(super) fn commit_journal(
         &self,
@@ -283,15 +296,10 @@ impl Registry {
         pending: &mut PendingPublication,
         unconfirmed: &str,
     ) -> Result<bool, String> {
-        use crate::services::discord::runtime_store::{
-            AtomicWriteContext,
-            durable_publish::{FlushStatus, retry_published_status},
-        };
         cache.load(&self.path, SystemTime::now(), fstat, true, |digest| {
             if let Some((old, candidate)) = pending.as_ref() {
                 if digest == candidate {
-                    let context = AtomicWriteContext::new("injected_frames_v2");
-                    if retry_published_status(&self.path, context) != FlushStatus::Flushed {
+                    if !publication_flushed(&self.path) {
                         return Err(unconfirmed.into());
                     }
                 } else if digest != old {

@@ -160,9 +160,7 @@ impl<T: Keyed> Slots<T> {
         for (id, (shard, before)) in dirty {
             match (before, self.by_id(id)) {
                 (Before::New, None) => continue,
-                (Before::Existing(Some(old)), Some(item))
-                    if journal::digest_value(item)? == old =>
-                {
+                (Before::Existing(Some(old)), Some(item)) if digest_value(item)? == old => {
                     continue;
                 }
                 _ => edits.push(Edit { id, shard }),
@@ -220,12 +218,9 @@ impl<T: Keyed> Slots<T> {
     fn mark_edit(&mut self, at: usize) {
         let edit = self.ids[at];
         let item = &self.items[at];
-        self.edits.entry(edit.id).or_insert_with(|| {
-            (
-                edit.shard,
-                Before::Existing(journal::digest_value(item).ok()),
-            )
-        });
+        self.edits
+            .entry(edit.id)
+            .or_insert_with(|| (edit.shard, Before::Existing(digest_value(item).ok())));
     }
 
     fn mark_removed(&mut self, edit: Edit) {
@@ -375,8 +370,15 @@ impl<T: Keyed> Drop for ItemMut<'_, T> {
 }
 
 pub(super) fn same_key(registration: &Registration, namespace: &str, key: &Value) -> bool {
-    key_observation::count();
+    observation::count();
     registration.namespace == namespace && registration.key == *key
+}
+
+fn digest_value(value: &impl Serialize) -> Result<blake3::Hash, String> {
+    let mut hasher = blake3::Hasher::new();
+    serde_json::to_writer(&mut hasher, value).map_err(|error| error.to_string())?;
+    observation::record_digest(&hasher);
+    Ok(hasher.finalize())
 }
 
 fn item_hash(item: &impl Keyed) -> Option<u64> {
@@ -384,7 +386,7 @@ fn item_hash(item: &impl Keyed) -> Option<u64> {
 }
 
 fn key_hash(namespace: &str, key: &Value) -> u64 {
-    key_observation::count();
+    observation::count();
     let mut hasher = DefaultHasher::new();
     namespace.hash(&mut hasher);
     value_hash(key, &mut hasher);
@@ -418,14 +420,16 @@ fn value_hash(value: &Value, hasher: &mut DefaultHasher) {
 }
 
 #[cfg(all(test, unix))]
-mod key_observation {
+mod observation {
+    pub(super) use super::super::read_stamp::tests::record_digest;
     pub(super) use super::tests::count;
 }
 
 #[cfg(not(all(test, unix)))]
-mod key_observation {
+mod observation {
     #[inline(always)]
     pub(super) fn count() {}
+    pub(super) fn record_digest(_: &blake3::Hasher) {}
 }
 
 #[cfg(all(test, unix))]

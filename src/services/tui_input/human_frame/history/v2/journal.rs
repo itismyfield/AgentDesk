@@ -36,14 +36,6 @@ pub(super) fn entry_shard(entry: &Entry) -> u8 {
     shard(&entry.provider, &entry.session)
 }
 
-pub(super) fn digest_value(value: &impl Serialize) -> Result<blake3::Hash, String> {
-    let mut hasher = blake3::Hasher::new();
-    serde_json::to_writer(&mut hasher, value).map_err(|error| error.to_string())?;
-    #[cfg(all(test, unix))]
-    super::read_stamp::tests::record_digest(&hasher);
-    Ok(hasher.finalize())
-}
-
 fn directory(path: &Path, follow_link: bool) -> io::Result<PathBuf> {
     let resolved;
     let path = match fs::symlink_metadata(path) {
