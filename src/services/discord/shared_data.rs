@@ -242,25 +242,6 @@ impl SharedData {
             .clone()
     }
 
-    /// #3041 P1-1 (B3): reclaim any delivery lease whose acquire deadline has
-    /// elapsed, force-returning a dead holder's cell to `Unleased` so a later
-    /// legitimate acquire can win. Identity-agnostic (deadline-only) by design —
-    /// a `Committed` lease is never reclaimed here (it awaits an explicit holder
-    /// release). Driven from the finalizer's reconcile tick. Returns the number
-    /// of cells reclaimed (for observability/tests).
-    pub(in crate::services::discord) fn reclaim_expired_delivery_leases(
-        &self,
-        now_ms: u64,
-    ) -> usize {
-        let mut reclaimed = 0usize;
-        for coord in self.tmux_relay_coords.iter() {
-            if coord.value().delivery_lease.reclaim_if_expired(now_ms) {
-                reclaimed += 1;
-            }
-        }
-        reclaimed
-    }
-
     /// #3017 single output-offset authority for the relay-dedup paths — a
     /// read-only snapshot of the authoritative committed relayed offset.
     ///
@@ -409,6 +390,7 @@ pub fn make_shared_data_for_tests_with_ports(
         // preserved — the three members hoisted above the spawn calls are
         // side-effect-free constructors; see run_bot_build_shared_data).
         restart: RestartLifecycle {
+            pending_starts: Default::default(),
             channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
             #[cfg(unix)]

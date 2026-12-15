@@ -109,7 +109,7 @@ intake and posting boundary.
 | `PAcquire` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:281` checks and takes the lock while polling. |
 | `NTryLock`, `NStart` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:471` starts lease selection and uses the lock attempt at `src/services/discord/runtime_bootstrap/gateway_lease.rs:379`. |
 | `NYieldEnd`, `NAfterGrace` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:183` checks the holder and grace during the yield loop and `src/services/discord/runtime_bootstrap/gateway_lease.rs:522` attempts acquisition after that path. |
-| `NStandbyTake` | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:634` starts the standby acquisition loop. |
+| `NStandbyTake` | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs` `spawn_standby_gateway_retry` starts the standby acquisition loop. |
 | `NKeepaliveYield` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:804` decides to hand back and `src/services/discord/runtime_bootstrap/gateway_lease.rs:822` releases. |
 | `Arrive` | `src/services/discord/router/intake_gate.rs:585` checks for a remote writer before attachments and busy queue effects. `src/services/discord/router/intake_dispatch/writer_hold.rs:4` checks direct admission and its asynchronous placement recheck is at `src/services/discord/router/intake_dispatch/writer_hold.rs:18`. |
 | `Deliver` | `src/services/discord/catch_up.rs:552` runs both sweeps. `src/services/discord/catch_up/phase1_sweep.rs:703` and `src/services/discord/catch_up/phase2_sweep.rs:468` enqueue under the current owner observation and claim token. |
@@ -204,6 +204,12 @@ TLC 1.7.4 checked the 18 `GatewayTenureQueue` configurations on WSL (`java -work
 | Other expected violations | `DesignKnownGaps` `NoReverseDuplicate`; `DesignKnownGapsFrontGuard` `NoLiveLeftDuplicate`; `R1Refused` `NewInputServed`; `R3Handback`, `R3HandbackNoExec` `NoLeaselessRetryBlock` |
 
 After the reacquire attempt is refused, the holder lookup opens its own connection from the pool's options (`gateway_lease_diagnostics::read_holder`). Because of that, a saturated `PgPool` cannot hide a peer holder, and the keepalive still self-fences.
+
+### Heartbeat and grant-epoch fence
+
+`GatewayLease.tla` acquire/yield and `GatewayTenureQueue.tla` `NLose`, `NBackendEnd`, `NReacquire` and `NTaken` keep the same transitions. `AdvisoryLockLease::try_acquire_with_application_name` assigns the PostgreSQL grant epoch only when the advisory session wins. `AdvisoryLockLease::ping` renews that session's idle timeout; client-side EOF or projected expiry does not release another session's lock. `OwnershipGate::{begin_gateway,refresh_gateway,suspend_gateway,resume_gateway,close_gateway}` projects that authority for writer admission. A late heartbeat or old gateway task cannot reopen a newer or closed runtime.
+
+Gateway heartbeat remains 15 seconds with a default 300-second PostgreSQL idle expiry. The cluster leader uses the same session grant/heartbeat mechanism with idle expiry no shorter than three heartbeat intervals. The separate delivery cell uses a 15-second lease and 5-second heartbeat: a fresh claimant can replace an expired grant, but cannot displace a live grant or change its predecessor's settled delivery evidence. These correspondences were traced in code; TLC was not rerun for the grant-epoch fences.
 
 ### Post-deploy observation
 

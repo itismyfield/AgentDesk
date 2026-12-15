@@ -179,6 +179,7 @@ pub mod services {
     pub mod discord {
         pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
         pub(crate) use adk_engine::services::discord::health;
+        use adk_engine::services::discord::health::relay_state::lease::LeaseToken;
         pub(crate) use adk_engine::services::discord::inject_disposition;
         pub(crate) use adk_engine::services::discord::internal_api;
         use adk_engine::services::discord::recovery_known_ids;
@@ -384,8 +385,8 @@ pub mod services {
         pub(in crate::services) use compact_turn_authority::ManagedCompactTurnIdentity;
         use compact_turn_authority::compact_eligible_turn_source;
         pub(in crate::services::discord) use delivery_lease_cell::{
-            DELIVERY_LEASE_DEADLINE_MS, DELIVERY_LEASE_HEARTBEAT_MS, DeliveryLeaseCell,
-            DeliveryLeaseHeartbeat, LeaseHolder, LeaseOutcome, LeaseSnapshot, lease_now_ms,
+            DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder,
+            LeaseOutcome, LeaseSnapshot, lease_now_ms,
         };
         use discord_io::rate_limit_wait;
         pub use discord_io::{
@@ -446,7 +447,6 @@ pub mod services {
             AutomaticQueueProgression, MailboxTakeNextSoftOutcome,
             automatic_progression as automatic_queue_progression,
             mailbox_abandon_unclaimed_dispatch_after_success, mailbox_restore_dequeued_head,
-            mailbox_take_next_automatic_intervention,
         };
         use queue_exit::QueueExitPendingPlaceholderDeleter;
         use queue_exit::QueueExitVisibleCard;

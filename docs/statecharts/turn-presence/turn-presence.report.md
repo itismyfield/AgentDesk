@@ -104,3 +104,12 @@ Base `0589d7d34c`. The model covers one captured open transcript and one change 
 | `TurnPresenceOperatorReleaseFixed.cfg` | All three invariants hold. TLC explored 456 generated states and 338 distinct states with an empty queue. |
 
 The repository TLC checker matched both configurations' expected results in 3.8 seconds. Category ⑥ covers the model. Category ① regression `operator_release_retires_only_the_observed_open_transcript` observes a verified `Stop` through the hook receiver, then a successor, with screen readiness set to false.
+
+## TPR① idle tail retirement
+
+The removed periodic submodel was not selected by a TurnPresence configuration.
+No reachable watchdog, restart-presence or release action changed. Idle input
+observation and lease settlement remain; there is no transition that starts an
+idle response tail. Already captured terminals retain their exact-source
+recovery and receipt checks. TLC for this revision is deferred to the landing
+gate.

@@ -56,7 +56,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
   - 인라인 `#[cfg(test)] mod tests { … }`는 먼저 같은 디렉터리의 파일로 빼내는 동일성 이동을 거친다.
 - **초기화.** 각 상위 시험 실행 파일에 기존 `TEST_PROCESS_INIT`/`test_process`를 한 번 장착한다(`src/adk_engine_lib.rs`).
 - **묶음 단위.** 공유 시험 harness가 있으므로 크레이트 경계를 모듈 경계에 맞추지 않는다.
-  - harness는 `tui_prompt_relay/relay_e2e`(19,126줄, 장착 `src/services/discord/tui_prompt_relay.rs:824-826`)다. 사용자는 14개 영역 55개 파일이다. 전수 목록과 이동 관문은 §3.4에 있다.
+  - harness는 `tui_prompt_relay/relay_e2e`(19,126줄, 장착 `src/services/discord/tui_prompt_relay.rs`의 `mod relay_e2e`)다. 사용자는 14개 영역 55개 파일이다. 전수 목록과 이동 관문은 §3.4에 있다.
   - **권고:** `adk-upper-relay` 하나에 relay harness를 쓰는 discord 영역을 모은다. 이 크레이트 자체의 HWM이 10 GiB에 가까워지면 harness를 `adk-upper-harness` lib(비 `cfg(test)`)로 떼어 나눈다. `server/routes`는 `adk-upper-routes`로 따로 둔다.
   - harness를 쓰는 시험이 루트에 하나라도 남아 있는 동안 harness는 루트에 두고 `any(test, feature = "test-support")`로 연다. 이때 harness 줄은 이득에서 빼고(설계 3판 2단계), 마지막 사용자가 떠날 때 harness도 옮긴다.
 
@@ -195,7 +195,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
   - health 4(`health/test_support.rs` 포함)
   - turn_bridge 2
   - herdr_terminate 2
-  - tui_prompt_relay 2(장착점 `src/services/discord/tui_prompt_relay.rs:824-826` 제외 시 1)
+  - tui_prompt_relay 2(장착점 `src/services/discord/tui_prompt_relay.rs`의 `mod relay_e2e` 제외 시 1)
   - discord 직속 2(`admin_host_guard_tests.rs`, 장착 파일 `tui_prompt_relay.rs`)
   - queue_io 1, recovery_engine 1, session_relay_sink 1, tmux_watcher 1, watchers 1
   - 이 목록은 §2.1 초판의 8개 영역보다 넓다. 초판은 4단계 디렉터리 집계에서 queue_io·recovery_engine·session_relay_sink·tmux_watcher·watchers·discord 직속을 빠뜨렸다.

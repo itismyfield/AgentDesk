@@ -1,13 +1,8 @@
-use std::str::FromStr;
-
-use sqlx::Connection;
-
 use super::gateway_lease_recovery::{
-    GatewayLeaseHolder, PromotionHandoffOutcome, STANDBY_PROMOTION_IN_PROGRESS, TerminalProof,
-    attempt_clean_standby_promotion, follow_promotion_handoff_chain, gateway_holder_is_reapable,
-    gateway_lease_application_name_for, reap_orphaned_gateway_lease_with_min_age,
-    recover_cancelled_promotion, restart_artifact_proof, restart_file_nonce,
-    restart_request_artifact_path, terminal_proof, try_create_restart_marker,
+    PromotionHandoffOutcome, STANDBY_PROMOTION_IN_PROGRESS, TerminalProof,
+    attempt_clean_standby_promotion, follow_promotion_handoff_chain,
+    gateway_lease_application_name_for, recover_cancelled_promotion, restart_artifact_proof,
+    restart_file_nonce, restart_request_artifact_path, terminal_proof, try_create_restart_marker,
     wait_for_promotion_handoff,
 };
 use crate::services::discord::ProviderKind;
@@ -762,47 +757,8 @@ async fn legacy_index_persisted_suppresses_a_matching_cancellation() {
     );
 }
 
-#[test]
-fn orphan_reap_requires_named_stale_matching_worker() {
-    let safe = GatewayLeaseHolder {
-        pid: 42,
-        application_name: gateway_lease_application_name_for("node:a", 42, "claude"),
-        instance_id: Some("node:a".to_string()),
-        node_status: Some("offline".to_string()),
-        heartbeat_recent: Some(false),
-        process_matches: Some(true),
-        dcserver_pid: Some(42),
-    };
-    assert!(gateway_holder_is_reapable(&safe));
-
-    for unsafe_holder in [
-        GatewayLeaseHolder {
-            application_name: "other-service".to_string(),
-            ..safe.clone()
-        },
-        GatewayLeaseHolder {
-            node_status: Some("online".to_string()),
-            ..safe.clone()
-        },
-        GatewayLeaseHolder {
-            heartbeat_recent: Some(true),
-            ..safe.clone()
-        },
-        GatewayLeaseHolder {
-            process_matches: Some(false),
-            ..safe.clone()
-        },
-        GatewayLeaseHolder {
-            instance_id: None,
-            ..safe.clone()
-        },
-    ] {
-        assert!(!gateway_holder_is_reapable(&unsafe_holder));
-    }
-}
-
 #[tokio::test]
-async fn gateway_orphan_reap_uses_production_query_and_right_parses_instance_id_pg() {
+async fn gateway_lease_keeps_live_session_despite_stale_worker_record_pg() {
     let _live = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
@@ -846,6 +802,7 @@ async fn gateway_orphan_reap_uses_production_query_and_right_parses_instance_id_
     crate::config::save_to_path(&root.path().join("config.yaml"), &disk).unwrap();
     let mut live = disk;
     live.cluster.instance_id = Some(instance_id.clone());
+    live.cluster.gateway_lease_idle_expiry_secs = 2;
     crate::config_live_reload::install(live);
     let dcserver_pid = std::process::id() as i32;
     sqlx::query(
@@ -862,81 +819,63 @@ async fn gateway_orphan_reap_uses_production_query_and_right_parses_instance_id_
     let holder_name =
         gateway_lease_application_name_for(instance_id, dcserver_pid as u32, "claude");
     assert!(holder_name.len() <= 63);
-    let options = sqlx::postgres::PgConnectOptions::from_str(&database_url)
-        .expect("parse isolated database url")
-        .application_name(&holder_name);
-    let mut holder = sqlx::PgConnection::connect_with(&options)
-        .await
-        .expect("connect named holder backend");
-    let backend_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut holder)
-        .await
-        .expect("read holder backend pid");
-    assert_ne!(
-        dcserver_pid, backend_pid,
-        "PID domains must differ in this test"
-    );
-
-    let lock_id = 91_480_100_i64;
-    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(lock_id)
-        .fetch_one(&mut holder)
-        .await
-        .expect("hold gateway advisory lock");
-    assert!(acquired);
-    sqlx::query("SELECT 1")
-        .execute(&mut holder)
-        .await
-        .expect("leave holder idle");
-
+    let provider = ProviderKind::Claude;
+    let token = "discord_07b0678c094a5d91";
+    let mut holder =
+        super::gateway_lease::try_acquire_discord_gateway_lease(&pool, token, &provider)
+            .await
+            .unwrap()
+            .expect("initial gateway");
+    let (expired, ..) = holder.fence();
+    let backend_pid = holder.session().pid;
     let stored_name: String =
         sqlx::query_scalar("SELECT application_name FROM pg_stat_activity WHERE pid = $1")
             .bind(backend_pid)
             .fetch_one(&pool)
             .await
-            .expect("read stored application name");
-    assert_eq!(
-        stored_name, holder_name,
-        "bounded identity must survive PostgreSQL storage"
+            .unwrap();
+    assert_eq!(stored_name, holder_name);
+    holder.ping().await.unwrap();
+    assert!(
+        super::gateway_lease::try_acquire_discord_gateway_lease(&pool, token, &provider)
+            .await
+            .unwrap()
+            .is_none(),
+        "an offline worker row cannot displace a live gateway session",
     );
 
-    let reaped = reap_orphaned_gateway_lease_with_min_age(&pool, lock_id, &ProviderKind::Claude, 0)
-        .await
-        .expect("run production orphan reap query");
-    let still_alive = if reaped {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let alive: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)",
-                )
-                .bind(backend_pid)
-                .fetch_one(&pool)
-                .await
-                .expect("check holder termination");
-                if !alive {
-                    break false;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    let timeout = std::time::Duration::from_secs(8);
+    let mut successor = tokio::time::timeout(timeout, async {
+        loop {
+            if let Some(lease) =
+                super::gateway_lease::try_acquire_discord_gateway_lease(&pool, token, &provider)
+                    .await
+                    .unwrap()
+            {
+                break lease;
             }
-        })
-        .await
-        .unwrap_or(true)
-    } else {
-        true
-    };
-
-    drop(holder);
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("expired heartbeat frees the original PostgreSQL lock");
+    assert!(successor.fence().0 > expired);
+    assert!(holder.ping().await.is_err());
+    assert!(holder.unlock().await.is_err());
+    successor.ping().await.unwrap();
+    assert!(
+        super::gateway_lease::try_acquire_discord_gateway_lease(&pool, token, &provider)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    successor.unlock().await.unwrap();
     crate::db::postgres::close_test_pool(pool, "gateway orphan holder pg")
         .await
-        .expect("close gateway reap pool");
+        .unwrap();
     crate::db::postgres::drop_test_database(&admin_url, &database_name, "gateway orphan holder pg")
         .await
-        .expect("drop gateway reap database");
-    assert!(
-        reaped,
-        "production wrapper must use the installed delimiter-bearing instance"
-    );
-    assert!(!still_alive);
+        .unwrap();
 }
 
 const O_WRITER_CHILD: &str = "ADK_TEST_O_WRITER_SELF_ID";

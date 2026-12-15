@@ -7,7 +7,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::services::discord::inflight::{GuardedSaveOutcome, InflightEpisodePin};
 
 #[cfg(unix)]
-use crate::services::discord::inflight::synthetic_claim::DormantSyntheticClaim;
+use crate::services::discord::inflight::synthetic_claim::{DormantSyntheticClaim, TuiDirectExternalInputLeaseGuard};
 use crate::services::discord::inflight::synthetic_claim::{CLAIMS, Witness};
 #[cfg(test)]
 pub(in crate::services::discord::tui_prompt_relay) use crate::services::discord::inflight::synthetic_claim::{
@@ -228,12 +228,11 @@ pub(super) async fn refresh_existing(
     // Pin, nonce and version of the episode as classified, fixed before any mutation below.
     let original = row.clone();
     let expected = inflight::InflightTurnIdentity::from_state(&row);
-    let start = row.turn_start_offset.unwrap_or(row.last_offset);
     if !row_matches_fence(&row, lease, fence).await {
         if freshly_admitted {
             release_unrecorded_actor(shared, &row, actor, false).await;
         }
-        return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start);
+        return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
     }
     if let Some((record_id, nonce)) = fence.hosted_identity() {
         row.hosted_record_id = Some(record_id);
@@ -255,7 +254,7 @@ pub(super) async fn refresh_existing(
         if freshly_admitted {
             release_unrecorded_actor(shared, &row, actor, false).await;
         }
-        return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start);
+        return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
     }
     let anchor = (
         ChannelId::new(row.channel_id),
@@ -285,7 +284,7 @@ pub(super) async fn refresh_existing(
         }
         false
     };
-    TuiDirectSyntheticTurnClaim::new(relay_owner, claimed, start)
+    TuiDirectSyntheticTurnClaim::new(relay_owner, claimed)
 }
 
 async fn row_matches_fence(
@@ -450,256 +449,16 @@ pub(super) fn record(
     true
 }
 
-pub(in crate::services::discord::tui_prompt_relay) struct BridgeClaim {
-    pub(in crate::services::discord::tui_prompt_relay) row: InflightTurnState,
-    pub(in crate::services::discord::tui_prompt_relay) actor: Arc<CancelToken>,
-    // Drop the exact lease before releasing serialization to another adapter.
-    _lease: TuiDirectExternalInputLeaseGuard,
-    _serial: tokio::sync::OwnedMutexGuard<()>,
-}
-
-impl BridgeClaim {
-    /// A rollover keeps the same captured actor/source and records its old
-    /// anchor among frozen chunks. Carry that exact transition into recovery.
-    pub(in crate::services::discord::tui_prompt_relay) async fn preserve_continuation(
-        &self,
-        shared: &Arc<SharedData>,
-    ) {
-        let provider = ProviderKind::from_str_or_unsupported(&self.row.provider);
-        let Some(row) = super::super::super::inflight::load_inflight_state_read_only(
-            &provider,
-            self.row.channel_id,
-        ) else {
-            return;
-        };
-        let mut before_rollover = row.clone();
-        before_rollover.current_msg_id = self.row.current_msg_id;
-        if !InflightEpisodePin::from_state(&self.row).matches_state(&before_rollover)
-            || row.external_turn_id != self.row.external_turn_id
-            || row.session_key != self.row.session_key
-            || (row.current_msg_id != self.row.current_msg_id
-                && !row
-                    .streaming_rollover_frozen_msg_ids
-                    .contains(&self.row.current_msg_id))
-        {
-            return;
-        }
-        let active =
-            super::super::super::mailbox_snapshot(shared, ChannelId::new(row.channel_id)).await;
-        if active
-            .cancel_token
-            .as_ref()
-            .is_some_and(|active| !Arc::ptr_eq(active, &self.actor))
-        {
-            return;
-        }
-        let Some(pin) = original_session_pin(&self.row, Some(&self.actor)) else {
-            return;
-        };
-        let Ok(locked) = super::super::super::inflight::lock_inflight_episode(
-            &provider,
-            row.channel_id,
-            &InflightEpisodePin::from_state(&row),
-        ) else {
-            return;
-        };
-        record(locked.state(), Some(&self.actor), pin);
-    }
-}
-
-/// The direct turn's owning agent by the same evidence a session hook uses, including the
-/// parent channel this process confirmed for a thread.
-async fn direct_turn_agent_id(
-    pool: &sqlx::PgPool,
-    session_key: &str,
-    channel: ChannelId,
-) -> Option<String> {
-    let channel_id = channel.get().to_string();
-    let parent_channel_id = crate::services::discord::session_runtime::known_thread_parent(channel)
-        .map(|parent| parent.to_string());
-    let evidence = crate::db::session_agent_resolution::SessionAgentEvidence {
-        session_key: Some(session_key),
-        channel_id: Some(&channel_id),
-        parent_channel_id: parent_channel_id.as_deref(),
-        ..Default::default()
-    };
-    crate::db::session_agent_resolution::resolve_session_agent_pg(pool, evidence).await
-}
-
-pub(in crate::services::discord::tui_prompt_relay) async fn capture(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    tmux: &str,
-    output: &Path,
-    lease: &ExternalInputRelayLease,
-) -> Result<BridgeClaim, String> {
-    let failure = || "synthetic bridge has no verified delivery actor".to_string();
-    let key = (provider.as_str().to_owned(), channel.get());
-    let deadline = tokio::time::Instant::now()
-        + super::super::super::tui_direct_pending_start::PENDING_START_BACKSTOP;
-    let (serial, witness, actor) = loop {
-        let serial = super::super::super::tui_direct_pending_start::channel_lock(
-            provider.as_str(),
-            channel.get(),
-        )
-        .lock_owned()
-        .await;
-        let witness = CLAIMS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&key)
-            .cloned();
-        if let Some(witness) = witness
-            && let Some(actor) = witness.actor.upgrade()
-            && super::super::super::inflight::load_inflight_state_read_only(provider, channel.get())
-                .is_some_and(|row| witness.episode.matches_state(&row))
-        {
-            break (serial, witness, actor);
-        }
-        drop(serial);
-        if tokio::time::Instant::now() >= deadline {
-            return Err(failure());
-        }
-        tokio::time::sleep(super::super::super::tui_direct_pending_start::PENDING_START_POLL).await;
-    };
-    let snapshot = super::super::super::mailbox_snapshot(shared, channel).await;
-    if snapshot
-        .cancel_token
-        .as_ref()
-        .is_none_or(|active| !Arc::ptr_eq(active, &actor))
-    {
-        return Err(failure());
-    }
-    let live_lease = crate::services::tui_prompt_dedupe::external_input_relay_lease(
-        provider.as_str(),
-        tmux,
-        channel.get(),
-    )
-    .ok_or_else(failure)?;
-    let locked = super::super::super::inflight::lock_inflight_episode(
-        provider,
-        channel.get(),
-        &witness.episode,
-    )
-    .map_err(|_| failure())?;
-    let mut row = locked.state().clone();
-    if row.external_turn_id.as_deref().is_none_or(str::is_empty)
-        || row.external_turn_id != lease.turn_id
-        || row.external_turn_id != live_lease.turn_id
-        || live_lease.relay_owner != ExternalInputRelayOwner::BridgeAdapter
-        || row.session_key != lease.session_key
-        || row.output_path.as_deref().map(Path::new) != Some(output)
-        || row.tmux_session_name.as_deref() != Some(tmux)
-        || row.turn_source != TurnSource::ExternalInput
-        || row.terminal_delivery_committed
-        || snapshot.active_user_message_id.map(MessageId::get) != Some(row.user_msg_id)
-        || row.injected_prompt_message_id != Some(row.user_msg_id)
-        || row.user_msg_id == 0
-    {
-        return Err(failure());
-    }
-    drop(locked);
-    let mut pg_pin = witness.pg_pin.clone();
-    if let (Some(pool), Some(session_key)) = (shared.pg_pool.as_ref(), row.session_key.as_deref()) {
-        let agent_id = direct_turn_agent_id(pool, session_key, channel).await;
-        pg_pin = Some(
-            session_actor::upsert_hook_session_with_actor_pin_pg(
-                pool,
-                crate::db::dispatched_sessions::HookSessionUpsert {
-                    session_key,
-                    provider: provider.as_str(),
-                    status: "turn_active",
-                    channel_id: Some(&channel.get().to_string()),
-                    turn_start_nonce: row.turn_nonce.as_deref(),
-                    instance_id: None,
-                    agent_id: agent_id.as_deref(),
-                    session_info: None,
-                    model: None,
-                    tokens: None,
-                    cwd: None,
-                    active_dispatch_id: None,
-                    thread_channel_id: None,
-                    claude_session_id: None,
-                    raw_provider_session_id: None,
-                    dispatched_origin: false,
-                },
-                pg_pin.as_ref().ok_or_else(failure)?,
-            )
-            .await
-            .map_err(|error| format!("{error:?}"))?,
-        );
-    }
-    let current = super::super::super::mailbox_snapshot(shared, channel).await;
-    if current
-        .cancel_token
-        .as_ref()
-        .is_none_or(|active| !Arc::ptr_eq(active, &actor))
-    {
-        return Err(failure());
-    }
-    let mut saved = super::super::super::inflight::lock_inflight_episode(
-        provider,
-        channel.get(),
-        &witness.episode,
-    )
-    .map_err(|_| failure())?;
-    if saved.state().restart_mode.is_some()
-        && saved.mark_readopted_under_guard() != GuardedSaveOutcome::Saved
-    {
-        return Err(failure());
-    }
-    if saved.state().current_msg_id == 0
-        && saved.bind_synthetic_anchor_under_guard() != GuardedSaveOutcome::Saved
-    {
-        return Err(failure());
-    }
-    row = saved.state().clone();
-    drop(saved);
-    if !record(&row, Some(&actor), pg_pin) {
-        return Err(failure());
-    }
-    Ok(BridgeClaim {
-        row,
-        actor,
-        _lease: TuiDirectExternalInputLeaseGuard::new(provider.clone(), tmux, channel, &live_lease),
-        _serial: serial,
-    })
-}
-
-/// Resume a persisted, never-published synthetic episode using its original
-/// source boundary. A registered mailbox actor must carry the saved allocation;
-/// after restart an empty mailbox gets a freshly admitted allocation instead.
-#[cfg(unix)]
-pub(in crate::services::discord::tui_prompt_relay) async fn resume_unpublished(
-    shared: &Arc<SharedData>,
-    row: &InflightTurnState,
-    output: &Path,
-) -> Option<ExternalInputRelayLease> {
-    let claim = capture_dormant(shared, row, output, true).await?;
-    Some(claim.lease.clone())
-}
-
 #[cfg(unix)]
 pub(in crate::services::discord) async fn capture_dormant_partial(
     shared: &Arc<SharedData>,
     row: &InflightTurnState,
     output: &Path,
 ) -> Option<DormantSyntheticClaim> {
-    capture_dormant(shared, row, output, false).await
-}
-
-#[cfg(unix)]
-async fn capture_dormant(
-    shared: &Arc<SharedData>,
-    row: &InflightTurnState,
-    output: &Path,
-    unpublished_only: bool,
-) -> Option<DormantSyntheticClaim> {
     let provider = row.provider_kind()?;
     let channel = ChannelId::new(row.channel_id);
     let tmux = row.tmux_session_name.as_deref()?;
-    let retained = !unpublished_only && row.requires_pinned_terminal_recovery();
+    let retained = row.requires_pinned_terminal_recovery();
     let synthetic = row.turn_source == TurnSource::ExternalInput;
     let serial = super::super::super::tui_direct_pending_start::channel_lock(
         provider.as_str(),
@@ -710,9 +469,7 @@ async fn capture_dormant(
     if (serial.is_none() && !retained)
         || (!synthetic && !retained)
         || (row.runtime_kind != Some(RuntimeHandoffKind::ClaudeTui)
-            && !(!unpublished_only
-                && provider == ProviderKind::Codex
-                && row.requires_pinned_terminal_recovery()))
+            && !(provider == ProviderKind::Codex && retained))
         || row.user_msg_id == 0
         || (synthetic
             && (row.request_owner_user_id != TUI_DIRECT_SYNTHETIC_OWNER_USER_ID
@@ -723,10 +480,6 @@ async fn capture_dormant(
         || row.rebind_origin
         || row.turn_start_offset.is_none()
         || row.turn_nonce.as_deref().is_none_or(str::is_empty)
-        || CLAUDE_IDLE_RESPONSE_TAILS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .contains(tmux)
         || tui_direct_watcher_can_own_output(&shared.tmux_watchers, tmux, Some(output))
         || (!retained
             && crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
@@ -794,14 +547,7 @@ async fn capture_dormant(
         super::super::super::inflight::lock_inflight_episode(&provider, row.channel_id, &pin)
             .ok()?;
     let current = locked.state();
-    let resumable_body = if unpublished_only {
-        current.response_sent_offset == 0
-            && current.full_response.is_empty()
-            && current.last_watcher_relayed_offset.is_none()
-    } else {
-        current.response_sent_offset < current.full_response.len()
-    };
-    if !resumable_body
+    if current.response_sent_offset >= current.full_response.len()
         || current.terminal_delivery_committed
         || !row_matches_fence(current, &lease, &fence).await
     {
@@ -885,9 +631,8 @@ async fn capture_dormant(
     Some(DormantSyntheticClaim {
         row: current,
         actor,
-        _lease: (!unpublished_only && !foreign)
+        _lease: (!foreign)
             .then(|| TuiDirectExternalInputLeaseGuard::new(provider, tmux, channel, &lease)),
-        lease,
         _serial: serial,
     })
 }

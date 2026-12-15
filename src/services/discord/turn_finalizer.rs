@@ -2381,11 +2381,11 @@ pub(super) mod tests {
                 let w1 = watcher(1);
                 let w2 = watcher(2);
                 // First watcher acquires for [0,32).
-                assert!(lease.try_acquire(turn.clone(), w1, 0, 32, 5_000));
+                assert!(lease.try_acquire(turn.clone(), w1, 0, 32, u64::MAX));
                 // Replacement watcher's acquire for the SAME turn/range loses
                 // while w1 still holds it (B2: it must NOT re-acquire+re-emit).
                 assert!(
-                    !lease.try_acquire(turn, w2, 0, 32, 5_000),
+                    !lease.try_acquire(turn, w2, 0, 32, u64::MAX),
                     "B2: a second watcher cannot acquire the live lease"
                 );
                 // No offset advanced yet (nothing committed).
@@ -2406,53 +2406,25 @@ pub(super) mod tests {
         #[tokio::test(flavor = "current_thread", start_paused = true)]
         async fn watcher_inline_acquire_reclaims_dead_holder_without_terminal() {
             with_isolated_runtime_root(|| async move {
-                let shared = make_shared_data_for_tests_with_storage(None);
+                use std::sync::{
+                    Arc,
+                    atomic::{AtomicU64, Ordering},
+                };
                 let ch = ChannelId::new(7007);
-                let lease = shared.delivery_lease(ch);
-                let dead_turn = lease_key(ch, 101);
-                let dead = watcher(1);
-
-                // Dead holder acquires with deadline 100 (monotonic units) and
-                // then dies — never commits, never releases. No `SharedData` was
-                // ever cached in any finalizer (we never spawn/route a Terminal).
-                assert!(lease.try_acquire(dead_turn.clone(), dead, 0, 40, 100));
-
-                // BEFORE the deadline: a NON-expired live lease still B2-skips —
-                // the replacement's acquire-time reclaim is a no-op and the
-                // acquire loses (single-holder invariant intact, no duplicate).
-                let live = watcher(2);
-                assert!(
-                    !lease.reclaim_if_expired(50),
-                    "a non-expired lease must NOT be reclaimed (would reintroduce duplicates)"
+                let clock = Arc::new(AtomicU64::new(0));
+                let lease = crate::services::discord::DeliveryLeaseCell::with_clock_for_test(
+                    ch,
+                    Arc::clone(&clock),
                 );
-                assert!(
-                    !lease.try_acquire(dead_turn.clone(), live, 0, 40, 100),
-                    "B2: a replacement cannot acquire while the holder's lease is live (non-expired)"
-                );
-
-                // AFTER the deadline: the replacement's acquire-time
-                // `reclaim_if_expired` frees the dead holder's EXPIRED lease, then
-                // its `try_acquire` SUCCEEDS — the range is delivered, NOT
-                // black-holed. This is the exact in-watcher self-heal sequence
-                // (reclaim_if_expired immediately before try_acquire), with NO
-                // finalizer/SharedData/reconcile dependency.
-                let replacement = watcher(3);
-                let now_after_deadline = 150_u64;
-                let reclaimed = lease.reclaim_if_expired(now_after_deadline);
-                assert!(
-                    reclaimed,
-                    "acquire-time reclaim must free the dead holder's EXPIRED lease"
-                );
-                assert!(
-                    lease.try_acquire(
-                        dead_turn,
-                        replacement,
-                        0,
-                        40,
-                        now_after_deadline.saturating_add(1_000),
-                    ),
-                    "the replacement acquires the reclaimed cell and delivers (no black-hole)"
-                );
+                let turn = lease_key(ch, 101);
+                let take = |holder| lease.acquire(turn.clone(), holder, 0, 40, 200);
+                let dead = lease.acquire(turn.clone(), watcher(1), 0, 40, 100).unwrap();
+                clock.store(99, Ordering::Release);
+                assert!(take(watcher(2)).is_none());
+                clock.store(100, Ordering::Release);
+                let replacement = take(watcher(3)).expect("acquire replaces an expired holder");
+                assert!(replacement.issued_after_for_test(dead));
+                assert!(!lease.release(dead));
             })
             .await;
         }
@@ -2476,7 +2448,9 @@ pub(super) mod tests {
                 let turn = lease_key(ch, 202);
                 let h = watcher(1);
 
-                assert!(lease.try_acquire(turn.clone(), h, 0, 96, 1_000));
+                let epoch = lease
+                    .acquire(turn, h, 0, 96, u64::MAX)
+                    .expect("watcher lease");
                 assert_eq!(
                     shared.committed_relay_offset(ch),
                     0,
@@ -2485,7 +2459,7 @@ pub(super) mod tests {
 
                 // The INLINE production sequence: synchronous cell commit, then
                 // (on Delivered) the synchronous offset advance — NO actor await.
-                let committed = lease.commit(h, turn.clone(), 0, 96, LeaseOutcome::Delivered);
+                let committed = lease.commit(epoch, LeaseOutcome::Delivered);
                 assert!(committed, "fresh lease commits");
                 super::super::super::tmux::advance_watcher_confirmed_end(
                     &shared,
@@ -2506,12 +2480,12 @@ pub(super) mod tests {
                      (no actor-deferral duplicate window)"
                 );
 
-                assert!(!lease.commit(h, turn.clone(), 0, 96, LeaseOutcome::Delivered));
+                assert!(!lease.commit(epoch, LeaseOutcome::Delivered));
                 assert_eq!(shared.committed_relay_offset(ch), 96);
 
                 // Inline same-holder release returns the cell to Unleased.
                 assert!(
-                    lease.release(h, turn, 0, 96),
+                    lease.release(epoch),
                     "inline release frees the committed cell for the next turn"
                 );
             })
@@ -3043,7 +3017,7 @@ pub(super) mod tests {
                     LeaseHolder::Watcher { instance_id: 41 },
                     64,
                     160,
-                    1_000,
+                    u64::MAX,
                 ),
                 "test precondition: matching watcher delivery lease is held"
             );

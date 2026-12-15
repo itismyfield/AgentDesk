@@ -20,6 +20,7 @@ async fn intake_reaction_futures_keep_small_inline_frames() {
     let view = &shared.turn_view_reconciler;
     let target = target();
     let future_sizes = [
+        #[cfg(unix)]
         (
             "accept",
             std::mem::size_of_val(&view.note_accept_pending(&shared, target, "frame_budget")),
