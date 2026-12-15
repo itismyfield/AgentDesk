@@ -964,100 +964,53 @@ mod tests {
     fn try_claim_registry_match_does_not_discard_unmatched_events() {
         use crate::services::claude_tui::hook_registry::{RegistryKey, global};
         let provider = "claude";
-        let session = "wait-no-discard";
-        if let Some(k) = RegistryKey::new(provider, Some(session), None) {
-            let _ = global().claim_once(k);
-        }
-        let key = RegistryKey::new(provider, Some(session), None).unwrap();
-        // Buffer a Stop with an empty body (no token).
-        global().deliver(
-            key,
-            make_event(provider, session, HookEventKind::Stop, json!({})),
-        );
-
-        assert!(
-            try_claim_registry_match(Some(provider), Some(session), "stop", None, None).is_none(),
-            "a wait without a turn lower bound must not replay a buffered Stop"
-        );
-
-        // A token wait with a non-matching token finds nothing.
-        let token_miss = try_claim_registry_match(
-            Some(provider),
-            Some(session),
-            "token",
-            Some("absent-token"),
-            replay_lower_bound(),
-        );
-        assert!(
-            token_miss.is_none(),
-            "non-matching token wait matches nothing"
-        );
-
-        // The buffered Stop must still be claimable by a later Stop wait — the
-        // failed token wait must not have discarded it.
-        let stop_hit = try_claim_registry_match(
-            Some(provider),
-            Some(session),
-            "stop",
-            None,
-            replay_lower_bound(),
-        );
-        assert!(
-            stop_hit.is_some(),
-            "unmatched token wait must not discard the buffered Stop"
-        );
-    }
-
-    #[test]
-    fn try_claim_registry_match_token_ignores_prompt_submit_payload() {
-        use crate::services::claude_tui::hook_registry::{RegistryKey, global};
-        let provider = "claude";
-        let session = "wait-token-prompt-submit";
-        if let Some(k) = RegistryKey::new(provider, Some(session), None) {
-            let _ = global().claim_once(k);
-        }
-        let key = RegistryKey::new(provider, Some(session), None).unwrap();
-        global().deliver(
-            key.clone(),
-            make_event(
-                provider,
-                session,
-                HookEventKind::UserPromptSubmit,
-                json!({ "prompt": "marker-from-user-prompt" }),
+        for (session, records, miss, until, token) in [
+            (
+                "wait-no-discard",
+                vec![(HookEventKind::Stop, json!({}))],
+                "absent-token",
+                "stop",
+                None,
             ),
-        );
-        global().deliver(
-            key,
-            make_event(
-                provider,
-                session,
-                HookEventKind::Notification,
-                json!({ "text": "marker-from-assistant" }),
+            (
+                "wait-token-prompt-submit",
+                vec![
+                    (
+                        HookEventKind::UserPromptSubmit,
+                        json!({"prompt": "marker-from-user-prompt"}),
+                    ),
+                    (
+                        HookEventKind::Notification,
+                        json!({"text": "marker-from-assistant"}),
+                    ),
+                ],
+                "marker-from-user-prompt",
+                "token",
+                Some("marker-from-assistant"),
             ),
-        );
-
-        let prompt_submit = try_claim_registry_match(
-            Some(provider),
-            Some(session),
-            "token",
-            Some("marker-from-user-prompt"),
-            replay_lower_bound(),
-        );
-        assert!(
-            prompt_submit.is_none(),
-            "registry replay must not satisfy token waits from prompt-submit echo"
-        );
-
-        let assistant_token = try_claim_registry_match(
-            Some(provider),
-            Some(session),
-            "token",
-            Some("marker-from-assistant"),
-            replay_lower_bound(),
-        );
-        assert!(
-            assistant_token.is_some(),
-            "non-prompt-submit token payload remains claimable"
-        );
+        ] {
+            let key = RegistryKey::new(provider, Some(session), None).unwrap();
+            drop(global().claim_once(key.clone()));
+            for (kind, body) in records {
+                global().deliver(key.clone(), make_event(provider, session, kind, body));
+            }
+            let claim = |until, token, from| {
+                try_claim_registry_match(Some(provider), Some(session), until, token, from)
+            };
+            if until == "stop" {
+                assert!(
+                    claim("stop", None, None).is_none(),
+                    "a wait needs a turn lower bound before replaying a Stop"
+                );
+            }
+            assert!(
+                claim("token", Some(miss), replay_lower_bound()).is_none(),
+                "{session}"
+            );
+            assert!(
+                claim(until, token, replay_lower_bound()).is_some(),
+                "{session}"
+            );
+        }
     }
 }

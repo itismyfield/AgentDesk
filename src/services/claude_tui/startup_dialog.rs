@@ -291,7 +291,17 @@ mod tests {
             let expected = Some(dialog);
             let lowercase_pane = pane.to_ascii_lowercase();
             for capture in [pane, &lowercase_pane] {
-                assert_eq!(detect_claude_startup_dialog(capture), expected, "{capture}");
+                let detected = detect_claude_startup_dialog(capture);
+                assert_eq!(detected, expected, "{capture}");
+                if matches!(detected, Some(ClaudeStartupDialog::ResumeFromSummary)) {
+                    assert_eq!(
+                        plan_startup_dialog_response_with_home(
+                            &ClaudeStartupDialog::ResumeFromSummary,
+                            Some(Path::new("/Users/kunkun"))
+                        ),
+                        StartupDialogPlan::DismissWithEnter
+                    );
+                }
             }
         }
     }
@@ -311,17 +321,6 @@ mod tests {
             assert_eq!(menu.choices[0], first_choice);
             assert_eq!(menu.selection_order(), std::cmp::Ordering::Equal);
         }
-    }
-
-    #[test]
-    fn resume_from_summary_dialog_is_detected_and_dismissed_with_enter() {
-        let dialog = detect_claude_startup_dialog(RESUME_DIALOG_PANE)
-            .expect("resume dialog must be detected");
-        assert_eq!(dialog, ClaudeStartupDialog::ResumeFromSummary);
-        assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/kunkun"))),
-            StartupDialogPlan::DismissWithEnter
-        );
     }
 
     #[test]
@@ -353,38 +352,26 @@ mod tests {
 
     #[test]
     fn trust_dialog_for_root_workspace_fails_fast_instead_of_auto_trusting() {
-        let dialog = detect_claude_startup_dialog(TRUST_DIALOG_ROOT_PANE)
-            .expect("trust dialog must be detected");
-        assert_eq!(
-            dialog,
-            ClaudeStartupDialog::WorkspaceTrust {
-                workspace: "/".to_string()
-            }
-        );
-        assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/kunkun"))),
-            StartupDialogPlan::FailUntrustedWorkspace {
-                workspace: "/".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn trust_dialog_outside_home_is_rejected_component_wise() {
-        // Both paths must be absolute on the host so rejection exercises the
-        // component boundary, not merely the absolute-path guard.
         let root = tempfile::tempdir().expect("absolute test root");
         let home = root.path().join("operator");
-        let workspace = root
-            .path()
-            .join("operator2/workspace")
-            .display()
-            .to_string();
-        let pane = trust_dialog_pane_for(&workspace);
-        let dialog = detect_claude_startup_dialog(&pane).expect("trust dialog must be detected");
-        assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(&home)),
-            StartupDialogPlan::FailUntrustedWorkspace { workspace }
-        );
+        let similar_prefix = root.path().join("operator2/workspace");
+        for (path, home) in [
+            (Path::new("/"), Path::new("/Users/kunkun")),
+            (similar_prefix.as_path(), home.as_path()),
+        ] {
+            let workspace = path.display().to_string();
+            let dialog = detect_claude_startup_dialog(&trust_dialog_pane_for(&workspace))
+                .expect("trust dialog must be detected");
+            assert_eq!(
+                dialog,
+                ClaudeStartupDialog::WorkspaceTrust {
+                    workspace: workspace.clone()
+                }
+            );
+            assert_eq!(
+                plan_startup_dialog_response_with_home(&dialog, Some(home)),
+                StartupDialogPlan::FailUntrustedWorkspace { workspace }
+            );
+        }
     }
 }
