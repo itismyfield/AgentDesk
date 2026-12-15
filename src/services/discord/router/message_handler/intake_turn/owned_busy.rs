@@ -27,7 +27,7 @@ fn source_hold(observation: &BusyObservation) -> HoldKind {
 
 fn held_source(observation: &BusyObservation) -> Failure {
     let detail = match observation.held_reason() {
-        Some((true, reason)) => return Failure::before_key(reason),
+        Some((true, reason)) => return Failure::output_not_ready(reason),
         Some((false, reason)) => format!("{SOURCE_HELD}: {reason}"),
         None => SOURCE_HELD.to_owned(),
     };
@@ -269,7 +269,7 @@ impl OwnerTurn {
         decided(channel, "hold", &reason, observation);
         // When the exact read cannot be built, re-resolve on the next look.
         let probe = probe.unwrap_or_else(|| Box::new(|| Screen::Ready));
-        let refusal = Failure::before_key(reason);
+        let refusal = Failure::dead_bound_recovery(reason);
         hold(
             (shared, HoldKind::Identity, &refusal),
             &self.mailbox,
@@ -431,7 +431,7 @@ fn prepare(
 ) -> Result<Registration, Failure> {
     let unavailable = || Failure::veto(NoKey::new(Cause::PaneUnavailable, SOURCE_HELD));
     if let Some((true, reason)) = observation.held_reason() {
-        return Err(Failure::before_key(reason));
+        return Err(Failure::output_not_ready(reason));
     }
     let transcript = observation
         .transcript()

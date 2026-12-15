@@ -88,6 +88,14 @@ pub struct Failure {
 }
 
 impl Failure {
+    pub fn output_not_ready(reason: &str) -> Self {
+        Self::before_key(reason)
+    }
+
+    pub fn dead_bound_recovery(reason: String) -> Self {
+        Self::before_key(reason)
+    }
+
     pub fn before_key(detail: impl Into<String>) -> Self {
         let detail = detail.into();
         if detail.strip_prefix("NotSent(\"").is_some() {
