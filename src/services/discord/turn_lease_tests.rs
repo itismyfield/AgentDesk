@@ -1223,12 +1223,11 @@ async fn native_8148_control_operator_release_uses_exact_native_custody() {
     let phase = &state.settlement().attempt(&id).unwrap().phase;
     assert!(matches!(
         phase,
-        crate::services::turn_orchestrator::native_settlement::AttemptPhase::Retired { .. }
+        crate::services::turn_orchestrator::native_settlement::AttemptPhase::Retired {
+            disposition: Disposition::OperatorReleased,
+            ..
+        }
     ));
-    assert_eq!(
-        phase.outcome().map(|outcome| outcome.disposition),
-        Some(Disposition::OperatorReleased)
-    );
     drop(state);
     assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
     assert!(
