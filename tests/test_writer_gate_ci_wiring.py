@@ -317,7 +317,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
         passing = self.run_process(self.fixture_text())
         self.assertEqual(passing.returncode, 0, passing.stderr)
         self.assertIn(
-            "12 exact aggregate invocations and 1 effective-execution assertions protected",
+            f"{len(EXPECTED_COMMANDS)} exact aggregate invocations and 1 effective-execution assertions protected",
             passing.stdout,
         )
 
