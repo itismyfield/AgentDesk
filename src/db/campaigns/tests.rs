@@ -24,40 +24,6 @@ fn input() -> CampaignInput {
 }
 
 #[test]
-fn campaign_validation_rejects_missing_duplicate_and_cyclic_dependencies() {
-    let valid = input();
-    assert!(validate(&valid).is_ok());
-    let mut bad = valid.clone();
-    bad.nodes[0].dependencies = vec!["absent".into()];
-    assert!(
-        validate(&bad)
-            .unwrap_err()
-            .to_string()
-            .contains("missing dependency")
-    );
-    bad.nodes[0].dependencies = vec!["review".into()];
-    assert!(validate(&bad).unwrap_err().to_string().contains("cycle"));
-    bad.nodes[0].dependencies = vec!["implement".into()];
-    assert!(validate(&bad).unwrap_err().to_string().contains("cycle"));
-    bad = valid.clone();
-    bad.nodes[1].dependencies.push("implement".into());
-    assert!(
-        validate(&bad)
-            .unwrap_err()
-            .to_string()
-            .contains("repeats dependency")
-    );
-    bad = valid;
-    bad.nodes[1].id = "implement".into();
-    assert!(
-        validate(&bad)
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate node id")
-    );
-}
-
-#[test]
 fn campaign_validation_rejects_false_completion_and_bad_identity() {
     let mut campaign = input();
     campaign.status = CampaignStatus::Completed;
@@ -93,6 +59,7 @@ fn campaign_validation_preserves_legacy_empty_acceptance_empty_dag_and_skipped_c
 #[test]
 fn campaign_validation_preserves_error_messages_and_node_validation_order() {
     let mut campaign = input();
+    assert!(validate(&campaign).is_ok());
     campaign.nodes[1].id = campaign.nodes[0].id.clone();
     campaign.nodes[0].title.clear();
     assert_eq!(
@@ -117,11 +84,13 @@ fn campaign_validation_preserves_error_messages_and_node_validation_order() {
         "node review repeats dependency implement"
     );
     campaign.nodes[1].dependencies.pop();
-    campaign.nodes[0].dependencies.push("review".into());
-    assert_eq!(
-        validate(&campaign).unwrap_err().to_string(),
-        "campaign dependencies contain a cycle"
-    );
+    for dependency in ["review", "implement"] {
+        campaign.nodes[0].dependencies = vec![dependency.into()];
+        assert_eq!(
+            validate(&campaign).unwrap_err().to_string(),
+            "campaign dependencies contain a cycle"
+        );
+    }
 }
 
 #[test]
@@ -616,10 +585,7 @@ async fn assert_live_status_keeps_older_worker(sidecar_status: &str, working_ses
 
 #[tokio::test]
 async fn postgres_live_status_keeps_older_worker_with_latest_pending_sidecar_pg() {
-    assert_live_status_keeps_older_worker("pending", "turn_active").await;
-}
-
-#[tokio::test]
-async fn postgres_live_status_keeps_older_worker_with_latest_completed_sidecar_pg() {
-    assert_live_status_keeps_older_worker("completed", "awaiting_bg").await;
+    for (sidecar, worker) in [("pending", "turn_active"), ("completed", "awaiting_bg")] {
+        assert_live_status_keeps_older_worker(sidecar, worker).await;
+    }
 }

@@ -182,10 +182,8 @@ pub(super) async fn cleanup_headless_streaming_placeholder_after_delivery(
             }
         }
         HeadlessPlaceholderCleanupAction::Edit(cleaned) => {
-            if let Err(error) = super::super::outbound::body_census::forward(
-                super::http::edit_channel_message(&http, channel_id, current_msg_id, &cleaned),
-            )
-            .await
+            if let Err(error) =
+                super::http::edit_channel_message(&http, channel_id, current_msg_id, &cleaned).await
             {
                 tracing::warn!(
                     "[turn_bridge] failed to clean stale headless streaming placeholder {} in channel {}: {}",
@@ -273,9 +271,6 @@ pub async fn enqueue_headless_delivery(
     arguments: HeadlessDeliveryArguments<'_>,
 ) -> HeadlessDeliveryOutcome {
     let runtime = arguments.into_runtime_arguments();
-    use crate::services::discord::outbound::body_census::BodyOffer;
-    use crate::services::tui_o::{channel_policy::ClaimReason, cutover::BodySite};
-    let body_source = runtime.body_source.clone().reason(ClaimReason::NoClaim);
     let HeadlessDeliveryRuntimeArguments {
         shared,
         channel_id,
@@ -314,14 +309,12 @@ pub async fn enqueue_headless_delivery(
             }
         };
     if let Some(pool) = shared.pg_pool.as_ref() {
-        match body_source
-            .clone()
-            .observe(
-                BodySite::BridgeHeadless,
-                BodyOffer::body(!content.trim().is_empty()),
-                enqueue_headless_turn_row(pool, runtime, output_origin.as_ref()),
-            )
-            .await
+        match Box::pin(enqueue_headless_turn_row(
+            pool,
+            runtime,
+            output_origin.as_ref(),
+        ))
+        .await
         {
             Ok(crate::services::message_outbox::OutboxEnqueueOutcome::Enqueued {
                 id: outbox_id,
@@ -501,17 +494,11 @@ pub async fn enqueue_headless_delivery(
             pool: pool.clone(),
             provider: provider.as_str().into(),
         });
-        crate::services::legacy_body_census::request_context::scope(
+        super::super::outbound::raw_output::scope(
             scope,
             None,
             content,
-            body_source.observe(
-                BodySite::BridgeHeadless,
-                BodyOffer::body(!content.trim().is_empty()),
-                super::super::outbound::body_census::forward(send_long_message_raw(
-                    &http, channel_id, content, shared,
-                )),
-            ),
+            Box::pin(send_long_message_raw(&http, channel_id, content, shared)),
         )
         .await
         .map_err(|error| format!("headless direct delivery failed: {error}"))?;
@@ -594,21 +581,19 @@ pub async fn enqueue_claimed_headless_delivery(
     arguments: HeadlessDeliveryArguments<'_>,
 ) -> HeadlessDeliveryOutcome {
     use crate::services::tui_o::cutover::{BodySend, BodySite, claim_then_send_at};
-    arguments
-        .body_source()
-        .scope(async {
-            match claim_then_send_at(BodySite::BridgeHeadless, claim, || {
-                enqueue_headless_delivery(arguments)
-            })
-            .await
-            {
-                Ok(BodySend::Sent(outcome)) => outcome,
-                Ok(BodySend::OwnedByO) | Err(_) => HeadlessDeliveryOutcome::Ambiguous {
-                    surfaced_error: Some("TUI output identity held".to_string()),
-                },
-            }
+    Box::pin(async {
+        match claim_then_send_at(BodySite::BridgeHeadless, claim, || {
+            enqueue_headless_delivery(arguments)
         })
         .await
+        {
+            Ok(BodySend::Sent(outcome)) => outcome,
+            Ok(BodySend::OwnedByO) | Err(_) => HeadlessDeliveryOutcome::Ambiguous {
+                surfaced_error: Some("TUI output identity held".to_string()),
+            },
+        }
+    })
+    .await
 }
 
 pub async fn recover_routine_process_body(

@@ -11,8 +11,6 @@ pub use ownership::{
 };
 mod receipt;
 mod submit;
-#[cfg(test)]
-pub(crate) use submit::inject;
 #[cfg(unix)]
 pub use submit::inject_owned;
 pub use submit::{inject_report, inject_report_any_turn};
@@ -52,7 +50,7 @@ pub use receipt::exact as exact_receipt;
 pub(crate) use receipt::pasted_inner;
 #[cfg(test)]
 mod receipt_interleave_tests;
-pub(in crate::services::claude_tui) mod screen;
+pub(crate) mod screen;
 #[cfg(test)]
 mod screen_identity_tests;
 #[cfg(test)]
@@ -63,14 +61,13 @@ mod stash_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use stash_tests::{FAKE_TUI as FAKE_STASH_TUI, StashChannelGuard};
 
-use crate::services::session_host;
+pub use crate::services::session_host::BusyTarget;
+use crate::services::session_host::TmuxHost;
 use std::io::{BufRead, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::services::platform::tmux::pane_dead_is_live;
-use crate::services::tui_input::bounded_tmux::BoundedTmuxError;
 
 /// Larger inputs are refused before any tmux call.
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -305,88 +302,12 @@ fn human_input_text(record: &serde_json::Value, prompt_only: bool) -> Option<(St
     }
 }
 
-/// Bounded tmux calls against one session; the program is injectable for tests.
-#[derive(Clone)]
-pub struct Pane {
-    program: PathBuf,
-    target: String,
-}
-
-impl Pane {
-    pub fn with_program(session: &str, program: PathBuf) -> Result<Self, String> {
-        crate::services::platform::tmux::session_identity::require_managed_with_program(
-            session,
-            &program,
-            Duration::from_secs(3),
-        )?;
-        Ok(Self {
-            program,
-            target: format!("={session}:"),
-        })
-    }
-
-    /// The `={session}:` target every command names.
-    pub(crate) fn target(&self) -> &str {
-        &self.target
-    }
-
-    fn run(&self, args: &[&str]) -> Result<Output, BoundedTmuxError> {
-        session_host::TmuxHost.run_busy(&self.program, &self.target, args)
-    }
-
-    pub(crate) fn input(
-        &self,
-        payload: session_host::SubmitPayload<'_>,
-    ) -> session_host::SubmitOutcome {
-        session_host::TmuxHost.busy_input(&self.program, &self.target, payload)
-    }
-
-    pub fn input_ok(&self, payload: session_host::SubmitPayload<'_>) -> Option<String> {
-        Self::successful_text(self.input(payload).into_output().ok()?)
-    }
-
-    fn successful_text(output: Output) -> Option<String> {
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
-    pub(crate) fn first_key(&self) -> bool {
-        session_host::TmuxHost.first_key()
-    }
-
-    pub fn ok(&self, args: &[&str]) -> Option<String> {
-        Self::successful_text(self.run(args).ok()?)
-    }
-
-    /// `Gone` only on tmux's own word that the pane died or its session is missing.
-    #[cfg(unix)]
-    pub fn lost(&self) -> Screen {
-        use crate::services::platform::tmux::classify_has_session_output;
-        use crate::services::session_host::SessionPresence;
-        let dead = self.ok(&["display-message", "-p", "-t", &self.target, "#{pane_dead}"]);
-        if dead.as_deref().map(str::trim) == Some("1") {
-            return Screen::Gone;
-        }
-        match self.run(&["has-session", "-t", &self.target]) {
-            Ok(out) if classify_has_session_output(&out) == SessionPresence::Missing => {
-                Screen::Gone
-            }
-            _ => Screen::Unknown,
-        }
-    }
-
-    pub(crate) fn capture(&self) -> Option<String> {
-        self.ok(&[
-            "capture-pane",
-            "-p",
-            "-e",
-            "-t",
-            self.target(),
-            "-S",
-            CAPTURE_SCROLLBACK,
-        ])
+#[cfg(unix)]
+pub fn lost(pane: &BusyTarget) -> Screen {
+    if TmuxHost.busy_gone(pane) {
+        Screen::Gone
+    } else {
+        Screen::Unknown
     }
 }
 
@@ -423,10 +344,10 @@ pub enum Screen {
 
 /// Whether Enter would submit on the pane now, by the owned entry's own screen read.
 #[cfg(unix)]
-pub fn screen_submits(pane: &Pane) -> Screen {
+pub fn screen_submits(pane: &BusyTarget) -> Screen {
     match before_paste_by(pane, None, true) {
         Ok(_) => Screen::Ready,
-        Err(Veto::PaneUnavailable) => pane.lost(),
+        Err(Veto::PaneUnavailable) => lost(pane),
         Err(_) => Screen::Blocked,
     }
 }
@@ -447,32 +368,31 @@ struct Seen {
     unproven: bool,
 }
 
-fn before_paste_by(pane: &Pane, park: Park, screen_proven: bool) -> Result<Seen, Veto> {
-    #[cfg(unix)]
-    if epoch::observe(pane.target().trim_start_matches('=').trim_end_matches(':')).is_err() {
-        return Err(Veto::PaneUnavailable);
-    }
-    if pane
-        .ok(&["display-message", "-p", "-t", pane.target(), "#{pane_dead}"])
+pub(super) fn capture_live(pane: &BusyTarget) -> Result<Option<String>, Veto> {
+    if TmuxHost
+        .busy_property(pane, "#{pane_dead}")
         .is_none_or(|output| !pane_dead_is_live(&output))
     {
         return Err(Veto::PaneUnavailable);
     }
-    let capture = pane.capture();
+    Ok(TmuxHost.busy_capture(pane, Some(CAPTURE_SCROLLBACK)))
+}
+
+fn before_paste_by(pane: &BusyTarget, park: Park, screen_proven: bool) -> Result<Seen, Veto> {
+    #[cfg(unix)]
+    if epoch::observe(pane.session()).is_err() {
+        return Err(Veto::PaneUnavailable);
+    }
+    let capture = capture_live(pane)?;
     if capture.as_deref().is_some_and(modal) {
         return Err(Veto::Modal);
     }
-    if screen_proven {
-        let at = [
-            "display-message",
-            "-p",
-            "-t",
-            pane.target(),
-            "#{pane_in_mode}",
-        ];
-        if pane.ok(&at).is_some_and(|mode| mode.trim() == "1") {
-            return Err(Veto::CopyMode);
-        }
+    if screen_proven
+        && TmuxHost
+            .busy_property(pane, "#{pane_in_mode}")
+            .is_some_and(|mode| mode.trim() == "1")
+    {
+        return Err(Veto::CopyMode);
     }
     let park = park
         .zip(capture.as_deref())
@@ -527,7 +447,7 @@ pub(crate) fn at_offsets<T>(
 }
 
 fn inject_locked(
-    pane: &Pane,
+    pane: &BusyTarget,
     request: &Request<'_>,
     text: &str,
     timing: &Timing,

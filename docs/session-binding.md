@@ -115,12 +115,12 @@ positively identified. Pure offline audits use the distinct
 `match_session_offline` API, which returns a `MatchedChannelAudit` wrapper
 type so audit results can never be mistaken for adoption-grade matches.
 
-AgentDesk-managed sessions foreground the `agentdesk` tmux-wrapper subcommand
-(`tmux-wrapper`, `codex-tmux-wrapper`), so the pane
-current command for such sessions is `agentdesk`. `is_agentdesk_managed_wrapper_command` detects that case and the
-matcher trusts the session-name-encoded provider for these. The supervisor
-layer should still verify the provider child process out of band before
-relying on the matched binding for cancellation / kill decisions.
+Managed channel launches now run the provider directly. A legacy or manually
+launched pane can still foreground the standalone `agentdesk tmux-wrapper` or
+`agentdesk codex-tmux-wrapper` command. For those panes the current command is
+`agentdesk`; `is_agentdesk_managed_wrapper_command` recognizes the wrapper, and
+the matcher reads the provider hint from the session name. Cancellation and
+kill decisions still require separate verification of the provider child.
 
 Matching rules, in order:
 

@@ -99,22 +99,6 @@ mod prompt_reuse_tests {
     };
 
     #[test]
-    fn provider_registry_exposes_managed_tmux_wrapper_subcommands() {
-        assert_eq!(
-            ProviderKind::Claude.managed_tmux_wrapper_subcommand(),
-            Some("tmux-wrapper")
-        );
-        assert_eq!(
-            ProviderKind::Codex.managed_tmux_wrapper_subcommand(),
-            Some("codex-tmux-wrapper")
-        );
-        assert_eq!(
-            ProviderKind::Antigravity.managed_tmux_wrapper_subcommand(),
-            None
-        );
-    }
-
-    #[test]
     fn codex_resume_omits_repeated_system_prompt() {
         assert!(should_omit_repeated_system_prompt(
             &ProviderKind::Codex,

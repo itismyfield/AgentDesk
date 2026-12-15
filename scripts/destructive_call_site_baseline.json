@@ -45,7 +45,6 @@
         "src/services/discord/router/message_handler/tui_followup.rs": 1,
         "src/services/discord/router/turn_start.rs": 2,
         "src/services/discord/session_runtime.rs": 1,
-        "src/services/discord/tmux_reaper.rs": 1,
         "src/services/discord/tmux_watcher/liveness.rs": 1,
         "src/services/discord/tmux_watcher/post_stream_exit.rs": 1,
         "src/services/discord/tmux_watcher/prompt_observe.rs": 1,
@@ -71,16 +70,11 @@
         "src/cli/dcserver.rs": 1,
         "src/cli/doctor/orchestrator/service_manager.rs": 1,
         "src/services/claude/session_handoff/pinned_tmux.rs": 1,
-        "src/services/claude_tui/busy_inject.rs": 5,
         "src/services/claude_tui/input.rs": 1,
-        "src/services/claude_tui/readiness/idle.rs": 1,
         "src/services/claude_tui/tui_relay.rs": 3,
-        "src/services/codex_tui/busy_inject.rs": 2,
         "src/services/codex_tui/host_input.rs": 1,
         "src/services/discord/recovery_engine/restore_inflight/output_paths.rs": 1,
-        "src/services/discord/tmux_reaper.rs": 2,
         "src/services/discord/turn_stop/claude_stop_delivery.rs": 2,
-        "src/services/tui_input/actor/pane.rs": 1,
         "src/services/tui_input/submission_tmux.rs": 3,
         "src/services/tui_input/submission_tmux/guarded.rs": 4
       }
@@ -138,7 +132,6 @@
       "files": {
         "src/services/discord/commands/control/managed_reset.rs": 2,
         "src/services/discord/sidecar_interaction.rs": 1,
-        "src/services/discord/tmux_reaper.rs": 1,
         "src/services/discord/turn_stop/mod.rs": 1,
         "src/services/discord/turn_stop/process_backend_cancel.rs": 1
       }
@@ -213,7 +206,6 @@
         "src/domain/atomic_write.rs": 1,
         "src/github/mod.rs": 1,
         "src/logging.rs": 1,
-        "src/runtime_layout/legacy_migration.rs": 4,
         "src/runtime_layout/mod.rs": 5,
         "src/runtime_layout/skill_refresh.rs": 7,
         "src/runtime_layout/skill_sync.rs": 1,
@@ -224,7 +216,6 @@
         "src/services/agy_acp/session_files.rs": 2,
         "src/services/claude.rs": 7,
         "src/services/claude/herdr_turn.rs": 1,
-        "src/services/claude/process_session_launch.rs": 2,
         "src/services/claude/tui_session_launch.rs": 2,
         "src/services/claude_tui/hook_relay.rs": 2,
         "src/services/claude_tui/hook_relay/ordered_queue.rs": 8,
@@ -233,7 +224,6 @@
         "src/services/claude_tui/session.rs": 4,
         "src/services/cluster/attachment_transfer/temporary.rs": 1,
         "src/services/codex.rs": 8,
-        "src/services/codex/process_session_launch.rs": 2,
         "src/services/codex_tmux_wrapper.rs": 3,
         "src/services/codex_tui/session.rs": 6,
         "src/services/discord/abandon_request_store.rs": 1,

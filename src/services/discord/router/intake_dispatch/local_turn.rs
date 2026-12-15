@@ -25,7 +25,16 @@ pub(super) fn run<'a, 'b: 'a>(
         submission.origin,
         IntakeOrigin::LiveMessage | IntakeOrigin::RawAttachment
     )
-    .then_some(submission.request.user_msg_id);
+    .then_some(submission.request.user_msg_id)
+    .or_else(|| {
+        (queued_drain
+            && submission.provider == ProviderKind::Antigravity
+            && preserve_on_cancel
+            && crate::services::tui_input::input_key::is_discord_key(
+                submission.request.user_msg_id.get(),
+            ))
+        .then_some(submission.request.user_msg_id)
+    });
     Box::pin(message_handler::finish_admitted_local(
         deps,
         submission.request,

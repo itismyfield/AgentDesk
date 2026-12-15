@@ -746,14 +746,10 @@ mod sentinel_overwrite_clamp_tests {
         ));
     }
 
-    #[test]
-    fn sync_clamps_offset_within_replaced_body() {
+    fn response_delivery_fixture() -> crate::services::discord::InflightTurnState {
         use crate::services::discord::InflightTurnState;
         use crate::services::provider::ProviderKind;
-
-        let replaced = "⚠ tool-only turn, no assistant text".to_string();
-        let mut offset = 900usize; // tracked the long pre-swap body
-        let mut state = InflightTurnState::new(
+        InflightTurnState::new(
             ProviderKind::Claude,
             1,
             Some("adk-cc".to_string()),
@@ -766,7 +762,14 @@ mod sentinel_overwrite_clamp_tests {
             Some("/tmp/out.jsonl".to_string()),
             None,
             10,
-        );
+        )
+    }
+
+    #[test]
+    fn sync_clamps_offset_within_replaced_body() {
+        let replaced = "⚠ tool-only turn, no assistant text".to_string();
+        let mut offset = 900usize;
+        let mut state = response_delivery_fixture();
         super::sync_response_delivery_state(&replaced, &mut offset, &mut state);
         // Clamped to len() (out-of-bounds prior offset) and char-boundary valid.
         assert_eq!(offset, replaced.len());
@@ -780,23 +783,7 @@ mod sentinel_overwrite_clamp_tests {
 
     #[test]
     fn sync_normalizes_prior_offset_inside_leading_multibyte_char() {
-        use crate::services::discord::InflightTurnState;
-        use crate::services::provider::ProviderKind;
-
-        let mut state = InflightTurnState::new(
-            ProviderKind::Claude,
-            1,
-            Some("adk-cc".to_string()),
-            42,
-            5001,
-            5002,
-            "prompt".to_string(),
-            Some("session".to_string()),
-            Some("AgentDesk-claude-adk-cc-1".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
-            None,
-            10,
-        );
+        let mut state = response_delivery_fixture();
         let body = "가🙂z";
         for (replaced, prior, expected) in [
             ("⚠ tool-only turn, no assistant text", 1, 0),

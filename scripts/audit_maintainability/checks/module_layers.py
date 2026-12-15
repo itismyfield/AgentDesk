@@ -14,6 +14,7 @@ from .. import common
 from ..common import Finding
 from . import CheckSpec
 from .module_layer_baseline import _id, load_mapping, project
+from . import structure_public, structure_ratchet
 
 SCHEMA_VERSION = 1
 ITEMS = {"fn", "struct", "enum", "union", "trait", "type", "const", "static"}
@@ -92,7 +93,7 @@ def _call_expressions(source, *, raw=None):
 
 
 def _crate(root, repo, coverage, external, local_crates, occurrences=None, reference_expressions=False,
-           *, manifest_dir=None):
+           *, manifest_dir=None, structure=None):
     inv = walk(root, repo, production=True, manifest_dir=manifest_dir)
     root, repo = root.resolve(), repo.resolve()
     rel_root = root.relative_to(repo).as_posix()
@@ -106,11 +107,20 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                                       for _source, outer, cfgs in inv.sources if cfgs)
     symbols, imports, exports, refs, macros = {}, {}, {}, [], {}
     module_scopes, symbol_kinds, scoped_items, expressions = {}, {}, {}, {}
+    glob_imports, glob_exports = defaultdict(set), defaultdict(set)
+    pending_exports, public_sources = {}, set()
+
+    def defer_export(path, owner, scope, namespace):
+        key = (path, owner, scope, namespace)
+        return pending_exports.setdefault(key, f"{rel_root}::export::{len(pending_exports)}")
+
     for source, outer, cfgs in inv.sources:
         tokens = inv.source_tokens[source]
         values = [t.value for t in tokens]
         offsets = [t.start for t in tokens]
         rel = source.relative_to(repo).as_posix()
+        if structure is not None:
+            structure_ratchet.observe_file_size(structure["files"], rel, inv.source_texts[source])
         if reference_expressions and rel not in expressions:
             expressions[rel] = _call_expressions(source, raw=inv.source_texts[source])
         scopes, owners, metadata, openings = [], [outer], [], {}
@@ -139,6 +149,10 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                 else:
                     scoped_items[(owner, scope, name)] = token.value
         code = _code(tokens)
+        if structure is not None and "pub" in values and (source, outer) not in public_sources:
+            structure_public.collect(tokens, metadata, node, structure["public"], inv.source_texts[source],
+                                     code, defer_export)
+            public_sources.add((source, outer))
         used = set()
         for match in USE_TREE.finditer(code):
             index = max(0, bisect_right(offsets, match.start("tree")) - 1)
@@ -156,9 +170,15 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                 local = alias[1].removeprefix("r#") if alias else names[-1]
                 if local == "self" and len(names) > 1:
                     local = names[-2]
-                if local not in {"*", "_"}:
+                top_level = scope == module_scopes.get((owner, str(source)))
+                if local == "*":
+                    binding = (names[:-1], owner, scope)
+                    glob_imports[owner, scope].add(binding)
+                    if top_level:
+                        glob_exports[owner].add(binding)
+                elif local != "_":
                     imports.setdefault((owner, scope, local), []).append(ref)
-                    if scope == module_scopes.get((owner, str(source))):
+                    if top_level:
                         exports.setdefault((owner, local), []).append(ref)
             lo, hi = bisect_right(offsets, match.start()) - 1, bisect_right(offsets, match.end() - 1)
             used.update(range(max(0, lo), hi))
@@ -220,7 +240,25 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
     macro_symbols = {key: definition[0] for key, definition in macros.items()}
     symbol_tables = ({**macro_symbols, **symbols}, {**symbols, **macro_symbols})
 
-    def resolve(path, owner, scope, trail=frozenset(), macro=False, namespace="unknown"):
+    def from_globs(bindings, path, trail, macro, namespace, follow_globs):
+        match = None
+        for binding in bindings:
+            if binding in trail:
+                continue
+            branch = trail | {binding}
+            module, reason = resolve(*binding, branch, macro, "module", follow_globs)
+            if reason == "ambiguous glob":
+                return None, reason
+            if module is None or module[0] is None or module[1] not in modules:
+                continue
+            result, reason = follow(module[1], path, branch, macro, namespace, follow_globs)
+            if reason == "ambiguous glob" or (match and result and match[1] != result[1]):
+                return None, "ambiguous glob"
+            if result is not None:
+                match = result
+        return match, "resolved" if match else "unknown internal item"
+
+    def resolve(path, owner, scope, trail=frozenset(), macro=False, namespace="unknown", follow_globs=False):
         symbols = symbol_tables[macro]
         if not path or len(trail) > 64:
             return None, "alias cycle or depth limit"
@@ -244,37 +282,44 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                     if (rest and owner + (first,) in modules
                             and scope[:n] == module_scopes.get((owner, scope[0]))
                             and len(imports[key]) == 1 and imports[key][0][0][:1] == (first,)):
-                        return follow(owner, [first, *rest], trail, macro, namespace)
+                        return follow(owner, [first, *rest], trail, macro, namespace, follow_globs)
                     if key in trail:
                         if owner + (first,) in modules:
-                            return follow(owner, [first, *rest], trail, macro, namespace)
+                            return follow(owner, [first, *rest], trail, macro, namespace, follow_globs)
                         if first in external and len(imports[key]) == 1 and imports[key][0][0][:1] == (first,):
                             return (None, path), "external"
                         return None, "alias cycle"
                     if len(imports[key]) != 1:
                         return None, "cfg-ambiguous alias"
                     binding = imports[key][0]
-                    result, reason = resolve(binding[0], binding[1], binding[2], trail | {key}, macro, "module" if rest else namespace)
+                    result, reason = resolve(*binding[:3], trail | {key}, macro, "module" if rest else namespace, follow_globs)
                     if result is None:
                         return None, reason
                     if result[0] is None:
                         return (None, result[1] + tuple(rest)), reason
-                    return follow(result[1], rest, trail | {key}, macro, namespace)
+                    return follow(result[1], rest, trail | {key}, macro, namespace, follow_globs)
             for n in range(len(scope), 0, -1):
                 if scoped_items.get((owner, scope[:n], first)) in {"struct", "enum", "union", "trait", "type"}:
                     return (owner, owner + path), "resolved"
             if owner + (first,) in symbols or owner + (first,) in modules:
-                prefix = owner
-            elif (first,) in symbols or (first,) in modules:
+                return follow(owner, path, trail, macro, namespace, follow_globs)
+            if follow_globs:
+                for n in range(len(scope), 0, -1):
+                    bindings = glob_imports.get((owner, scope[:n]))
+                    if bindings:
+                        result, reason = from_globs(bindings, path, trail, macro, namespace, follow_globs)
+                        if result is not None or reason == "ambiguous glob":
+                            return result, reason
+            if (first,) in symbols or (first,) in modules:
                 prefix = ()
             elif first in external:
                 return (None, path), "external"
             else:
                 return None, "unknown path root"
             rest = [first, *rest]
-        return follow(prefix, rest, trail, macro, namespace)
+        return follow(prefix, rest, trail, macro, namespace, follow_globs)
 
-    def follow(prefix, rest, trail, macro, namespace):
+    def follow(prefix, rest, trail, macro, namespace, follow_globs=False):
         symbols = symbol_tables[macro]
         if rest and rest[-1] == "self":
             rest = rest[:-1]
@@ -297,7 +342,7 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                 if key in trail or len(exports[key]) != 1:
                     return None, "cyclic or cfg-ambiguous reexport"
                 binding = exports[key][0]
-                result, reason = resolve(binding[0], binding[1], binding[2], trail | {key}, macro, "module" if rest else namespace)
+                result, reason = resolve(*binding[:3], trail | {key}, macro, "module" if rest else namespace, follow_globs)
                 if result is None:
                     return None, reason
                 if result[0] is None:
@@ -310,6 +355,8 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                         return None, "value item used as path prefix"
                     return (symbols[prefix], prefix + tuple(rest)), "resolved"
                 if prefix not in modules:
+                    if follow_globs and prefix[:-1] in glob_exports:
+                        return from_globs(glob_exports[prefix[:-1]], [name, *rest], trail, macro, namespace, follow_globs)
                     return None, "unknown internal item"
         if prefix in modules and namespace != "value":
             if prefix in symbols and namespace == "unknown":
@@ -319,6 +366,20 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
             if prefix[:n] in symbols:
                 return (symbols[prefix[:n]], prefix), "resolved"
         return (prefix, prefix), "resolved"
+
+    for (path, owner, scope, namespace), key in pending_exports.items():
+        result, reason = resolve(path, owner, scope, namespace=namespace, follow_globs=True)
+        if result is None and reason == "ambiguous module/value namespace":
+            result, reason = resolve(path, owner, scope, namespace="module", follow_globs=True)
+        if result is None:
+            continue
+        target, canonical = result
+        if target is not None:
+            structure["export_targets"][key] = (node(canonical), None)
+        elif canonical[0] in local_crates:
+            structure["workspace_exports"][key] = (rel_root, canonical, namespace)
+        else:
+            structure["export_targets"][key] = (None, "::".join(canonical))
 
     edges, census = defaultdict(set), []
     resolved_refs, workspace_refs = [], []
@@ -353,6 +414,20 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
             written = base + tuple(clean)
         else:
             written = tuple(clean)
+        if structure is not None and written:
+            if written[0] in local_crates:
+                target_root = local_crates[written[0]]
+                if target_root is not None:
+                    structure_ratchet.observe_hub_routes(structure["hub_routes"], node(owner),
+                                                         target_root, written[1:])
+            elif ((path[0] in {"crate", "$crate", "self", "super"} or not owner)
+                    and (result is None or result[0] is not None or result[1][0] in local_crates)):
+                structure_ratchet.observe_hub_routes(structure["hub_routes"], node(owner), rel_root, written)
+            if result is not None and result[0] is None and result[1][0] in local_crates:
+                crate_root = local_crates[result[1][0]]
+                if crate_root is not None:
+                    structure_ratchet.observe_hub_routes(structure["hub_routes"], node(owner),
+                                                         crate_root, result[1][1:])
         boundary = next((b for b in (("services", "discord"), ("server",), ("cli",)) if written[:len(b)] == b), None)
         if boundary and owner[:len(boundary)] != boundary:
             census.append({"source": node(owner), "target": node(boundary), "path": "::".join(path),
@@ -393,7 +468,8 @@ def _local_dependencies(manifest, cargo, workspace, libraries):
             for name, paths in aliases.items() if any(paths)}
 
 
-def _workspace_edge(root, path, ref, dependencies, resolvers):
+def _workspace_edge(root, path, dependencies, resolvers, *, macro=False, namespace="unknown",
+                    qualify_item=False):
     """Resolve the remaining path in its actual crate, including further reexports."""
     trail = set()
     while path[0] in dependencies[root]:
@@ -406,17 +482,17 @@ def _workspace_edge(root, path, ref, dependencies, resolvers):
         root = target
         if root not in resolvers:
             return None, "workspace dependency library root not reached"
-        result, reason = resolvers[root]((), list(path[1:]), frozenset(), ref[5] == "macro", ref[7])
+        result, reason = resolvers[root]((), list(path[1:]), frozenset(), macro, namespace)
         if result is None:
             return None, reason
         owner, path = result
         if owner is not None:
-            return "::".join((root, "crate", *owner)), "resolved"
-    return None, "external"
+            return "::".join((root, "crate", *(path if qualify_item else owner))), "resolved"
+    return None, "::".join((root, *path)) if qualify_item else "external"
 
 
 def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
-            reference_expressions=False) -> dict:
+            reference_expressions=False, measure_structure=False) -> dict:
     """Measure every production crate root; unknown constructs always retain evidence."""
     coverage = {"reached_files": set(), "cfg_scope": "all-non-test-cfg-union", "read_failures": [],
                 "module_errors": [], "cfg_uncertainties": [], "unresolved_references": [], "cfg_conditions": [],
@@ -442,6 +518,8 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
     targets = {target for aliases in aliases_by_package.values() for target in aliases.values() if target}
     nodes, edges, census, pending = set(), defaultdict(set), [], []
     dependencies, resolvers, library_files = {}, {}, {}
+    structure = ({"public": {}, "export_targets": {}, "workspace_exports": {}, "hub_routes": set(), "files": {}}
+                 if measure_structure else None)
     # Physical token provenance preserves repeated references and removes repeated cfg visits.
     occurrences = set() if occurrence_projection is not None else None
     if not roots:
@@ -460,7 +538,7 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
             external.update(name.replace("-", "_") for name in cargo.get(section, {}))
         found, crate_edges, references, workspace_refs, resolve_export, reached = _crate(
             repo / rel_root, repo, coverage, external, aliases, occurrences, reference_expressions,
-            manifest_dir=path.parent)
+            manifest_dir=path.parent, structure=structure)
         if rel_root in targets:
             resolvers[rel_root] = resolve_export
         if rel_root in libraries.values():
@@ -475,7 +553,7 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
     for rel_root, ref, path in pending:
         written, owner, _scope, file, line, kind, offset, _namespace = ref
         source = "::".join((rel_root, "crate", *owner))
-        target, reason = _workspace_edge(rel_root, path, ref, dependencies, resolvers)
+        target, reason = _workspace_edge(rel_root, path, dependencies, resolvers, macro=kind == "macro", namespace=ref[7])
         site = f"{file}:{line}"
         if target is not None:
             key = (source, target, kind)
@@ -495,9 +573,33 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
     coverage.update(reached_files=sorted(coverage["reached_files"]), library_files=library_files,
                     logical_modules=len(nodes),
                     unclassified_modules=sorted(nodes), classification="not-configured", complete=False)
-    return {"schema_version": SCHEMA_VERSION, "tool_version": 1, "input_sha": git.stdout.strip() if git.returncode == 0 else None,
-            "coverage": coverage, "nodes": sorted(nodes), "census": census, "sccs": _sccs(nodes, edges),
-            "edges": [{"source": s, "target": t, "kind": k, "sites": sorted(sites)} for (s, t, k), sites in sorted(edges.items())]}
+    graph = {"schema_version": SCHEMA_VERSION, "tool_version": 1, "input_sha": git.stdout.strip() if git.returncode == 0 else None,
+             "coverage": coverage, "nodes": sorted(nodes), "census": census, "sccs": _sccs(nodes, edges),
+             "edges": [{"source": s, "target": t, "kind": k, "sites": sorted(sites)} for (s, t, k), sites in sorted(edges.items())]}
+    if structure is not None:
+        public, exports = structure["public"], structure["export_targets"]
+        for key, (root, path, namespace) in structure["workspace_exports"].items():
+            target, reason = _workspace_edge(root, path, dependencies, resolvers,
+                                             namespace=namespace, qualify_item=True)
+            exports[key] = (target, None if target is not None else f"{'::'.join((root, *path))} -> {reason}")
+        for row in public.values():
+            globs = set()
+            for target, written in row["globs"]:
+                resolved, origin = exports.get(target, (None, None))
+                globs.add((resolved, f"{written} [{origin}]" if origin else written))
+            row["globs"] = globs
+            row["links"] = {(alias, exports.get(target, (None, None))[0])
+                            for alias, target in row.get("links", ())}
+            for target, kind, name in row.pop("impl_members", ()):
+                resolved = exports.get(target, (None, None))[0]
+                if resolved is not None:
+                    owner, item = resolved.rsplit("::", 1)
+                    if owner in public:
+                        public[owner].setdefault("members", set()).add((item, kind, name))
+        graph["structure"] = structure_ratchet.measure(graph, structure["hub_routes"])
+        graph["structure"]["public"] = structure_public.surface(public)
+        graph["structure"]["giants"] = structure_ratchet.giant_files(structure["files"])
+    return graph
 
 
 def _run(allowlist):
@@ -515,7 +617,7 @@ def _run(allowlist):
     for warning in result["warnings"]:
         yield Finding("module_layers", "warn", "src", None, warning["message"], warning)
     for error in result["errors"]:
-        yield Finding("module_layers", "error", "src", None, error["message"], error)
+        yield Finding("module_layers", "error", error.get("file", "src"), None, error["message"], error)
 
 
 CHECK = CheckSpec(key="module_layers", title="Module dependency coverage", description="Canonical module graph and layer debt ratchet",
