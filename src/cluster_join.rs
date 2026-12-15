@@ -62,12 +62,20 @@ impl PostgresTarget {
         let host = host
             .strip_prefix('[')
             .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(host);
-        if !(valid_id(host) || host.parse::<IpAddr>().is_ok()) || port == 0 || !valid_id(database) {
+            .unwrap_or(host)
+            .to_ascii_lowercase();
+        let valid_host = match host.parse::<IpAddr>() {
+            Ok(ip) => {
+                let ip = ip.to_canonical();
+                !ip.is_loopback() && !ip.is_unspecified()
+            }
+            Err(_) => valid_id(&host) && !matches!(host.as_str(), "localhost" | "localhost."),
+        };
+        if !valid_host || port == 0 || !valid_id(database) {
             return None;
         }
         Some(Self {
-            host: host.to_ascii_lowercase(),
+            host,
             port,
             database: database.to_owned(),
         })

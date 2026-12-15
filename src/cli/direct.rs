@@ -51,6 +51,7 @@ impl RunnerJoin {
         config.cluster.nodes.insert(
             self.hub_id.clone(),
             ClusterNodeConfig {
+                allow_insecure_http_forwarding: hub.starts_with("http://"),
                 trusted_forward_origin: Some(hub),
                 allow_private_forwarding: true,
                 ..Default::default()
