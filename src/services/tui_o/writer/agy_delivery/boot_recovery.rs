@@ -499,8 +499,8 @@ pub async fn recover_pending<P, O>(
         {
             if let Err(error) = finish_unbound(
                 &scope,
-                (&gate, epoch),
                 &snapshot,
+                (&gate, epoch),
                 (channel, node),
                 (&observe, &permit),
                 projection,
