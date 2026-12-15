@@ -45,18 +45,15 @@ pub(super) fn capture_admission(
     INTAKE_ADMISSION.with(|slot| slot.set(Some(AdmissionInput { turn, source })));
 }
 
-pub(super) fn allows_provider_unsupported(
+pub(super) fn input_writer_ready(
     shared: &SharedData,
     provider: &ProviderKind,
     destination: ChannelId,
-    owner: Option<&super::super::OwnerTurn>,
-) -> bool {
-    let input = INTAKE_ADMISSION.try_with(Cell::take).ok().flatten();
-    owner.is_none()
-        && input.is_some_and(|input| {
-            input.turn.0 == destination
-                && candidate(shared, provider, input.turn, input.source).is_some()
-        })
+    owner: Option<&super::OwnerTurn>,
+) -> Option<bool> {
+    let input = INTAKE_ADMISSION.try_with(Cell::take).ok().flatten()?;
+    (owner.is_none() && input.turn.0 == destination && selected(provider, input.turn, input.source))
+        .then(|| candidate(shared, provider, input.turn, input.source).is_some())
 }
 
 pub(super) struct Candidate {
@@ -66,22 +63,41 @@ pub(super) struct Candidate {
     destination: ChannelId,
     message: MessageId,
     target: AgyTarget,
+    imessage: Option<crate::services::imsg_reply::agy_input::ClaimedInput>,
+}
+
+pub(super) fn selected(
+    provider: &ProviderKind,
+    (destination, message): (ChannelId, MessageId),
+    (source, kind, human): (Option<MessageId>, TurnKind, bool),
+) -> bool {
+    let claim = crate::services::imsg_reply::agy_input::claimed();
+    let verified = match &claim {
+        Some(claim) => {
+            claim.message == message.get() && claim.selection.destination == destination.get()
+        }
+        None => {
+            source == Some(message)
+                && human
+                && crate::services::tui_input::input_key::is_discord_key(message.get())
+        }
+    };
+    crate::services::agy_acp::plan::allows_input(
+        crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed),
+        provider,
+        verified && kind == TurnKind::Foreground,
+        false,
+    )
 }
 
 pub(super) fn candidate(
     shared: &SharedData,
     provider: &ProviderKind,
     (destination, message): (ChannelId, MessageId),
-    (source, kind, human): (Option<MessageId>, TurnKind, bool),
+    source: (Option<MessageId>, TurnKind, bool),
 ) -> Option<Candidate> {
-    if *provider != ProviderKind::Antigravity
+    if !selected(provider, (destination, message), source)
         || shared.provider != *provider
-        || !crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
-        || source != Some(message)
-        || !human
-        || kind != TurnKind::Foreground
-        || !crate::services::tui_input::input_key::is_discord_key(message.get())
-        || crate::services::imsg_reply::agy_input::claimed().is_some()
         || shared.pg_pool.is_none()
         || !shared
             .restart
@@ -90,8 +106,8 @@ pub(super) fn candidate(
     {
         return None;
     }
-    recorded_endpoint(destination.get())?;
     let target = cutover::boot_snapshot()?.agy_target(destination.get())?;
+    recorded_endpoint(destination.get(), target.logical_channel())?;
     let root = crate::config::runtime_root()?;
     if !idle_scan_complete(&root) {
         return None;
@@ -105,6 +121,7 @@ pub(super) fn candidate(
         destination,
         message,
         target,
+        imessage: crate::services::imsg_reply::agy_input::claimed(),
     })
 }
 
@@ -128,6 +145,25 @@ pub(super) struct Handoff {
 }
 
 impl Candidate {
+    pub(super) fn stamp_target(&self, state: &mut InflightTurnState) {
+        if self.imessage.is_none() && state.channel_id == self.destination.get() {
+            state.logical_channel_id = Some(self.target.logical_channel());
+        }
+    }
+
+    fn exact_imessage(&self, state: &InflightTurnState) -> bool {
+        self.imessage.as_ref().is_none_or(|claim| {
+            claim.author == state.request_owner_user_id
+                && claim.message == state.user_msg_id
+                && claim.selection.destination == state.channel_id
+                && claim.selection.logical_channel == self.target.logical_channel()
+                && claim.selection.generation == self.epoch
+                && claim.selection.root == self.root
+                && state.agy_imessage_source_sha256.as_deref() == Some(claim.source.digest())
+                && state.input_origin_ids.contains(&claim.guid)
+        })
+    }
+
     pub(super) async fn prepare(
         self,
         http: &Arc<serenity::Http>,
@@ -144,12 +180,13 @@ impl Candidate {
             || state.user_msg_id != self.message.get()
             || state.provider_kind() != Some(provider.clone())
             || state.logical_channel_id != Some(self.target.logical_channel())
+            || !self.exact_imessage(state)
             || self.gate.current().epoch() != Some(self.epoch.get())
             || state.turn_nonce.as_deref() != input.cancel.turn_nonce()
             || start.receipt_id().is_some()
             || crate::services::provider::cancel_requested(Some(input.cancel.as_ref()))
         {
-            return Err("agy recorded handoff is no longer the original Discord turn".into());
+            return Err("agy recorded handoff is no longer the original human turn".into());
         }
         let root = self.root.clone();
         let gate = self.gate.clone();
@@ -242,7 +279,7 @@ impl Candidate {
         let (placement, host) = prepare_recorded(
             &self.root,
             pool,
-            channel,
+            (channel, self.target.logical_channel()),
             (session, &shared.token_hash),
             &request,
             launch_context,
@@ -432,7 +469,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         &[(channel.get(), "agy-fixture")],
     )
     .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
-    assert!(recorded_endpoint(channel.get()).is_some());
+    assert!(recorded_endpoint(channel.get(), channel.get()).is_some());
     let config = serde_json::from_value(json!({
         "server": {},
         "agents": [{"id": "fixture", "name": "Fixture", "channels":{
@@ -627,7 +664,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         assert_eq!(sink.0.lock().unwrap().len(), 1);
 
         sqlx::query(
-            "UPDATE sessions SET hosted_execution=NULL WHERE session_key='agy-recorded-fixture'",
+            "UPDATE sessions SET hosted_execution=NULL, status='turn_active' WHERE session_key='agy-recorded-fixture'",
         )
         .execute(&pool)
         .await
@@ -655,6 +692,13 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
                 .unwrap()
                 .is_none()
         );
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM sessions WHERE session_key='agy-recorded-fixture'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "idle");
         if reserved {
             let state: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();

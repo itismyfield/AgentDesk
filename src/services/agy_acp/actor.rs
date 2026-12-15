@@ -535,3 +535,6 @@ fn hash(text: &str) -> u64 {
     text.hash(&mut hasher);
     hasher.finish()
 }
+
+#[cfg(unix)]
+pub mod recorded_steering;

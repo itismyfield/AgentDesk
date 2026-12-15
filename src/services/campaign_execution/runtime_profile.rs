@@ -14,14 +14,7 @@ use crate::domain::campaign::model::{HostGate, Role, SessionIdentity};
 use crate::domain::campaign::profile::Observation;
 use crate::domain::campaign::verification_run::VerificationSpec;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuntimeMarker {
-    Codex,
-    WebGpt,
-}
-
 pub struct RoleWitness {
-    pub marker: RuntimeMarker,
     pub setting: RoleSettingObservation,
     pub capability: ProviderCapability,
     pub session: SessionIdentity,
@@ -172,18 +165,8 @@ fn supported(role: Role, witness: &RoleWitness) -> bool {
     let provider = witness.setting.provider.as_str();
     let effort = witness.setting.effort.as_deref();
     let supported = match role {
-        Role::Implementation => {
-            witness.marker == RuntimeMarker::Codex
-                && provider == "codex"
-                && effort == Some("xhigh")
-                && codex_sol(model)
-        }
-        Role::Review => {
-            witness.marker == RuntimeMarker::WebGpt
-                && provider == "webgpt"
-                && effort == Some("pro")
-                && witness.capability.independent_review_conversation
-        }
+        Role::Implementation => provider == "codex" && effort == Some("xhigh") && codex_sol(model),
+        Role::Review => witness.capability.independent_review_conversation,
     };
     supported
         && witness.capability.provider == provider

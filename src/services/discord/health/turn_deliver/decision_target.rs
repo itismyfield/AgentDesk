@@ -261,7 +261,7 @@ pub async fn deliver_once(
     normalizer: &dyn Normalizer,
 ) -> Result<FirstAttempt, sqlx::Error> {
     let resolve = |event: &DecisionProvenance| {
-        registry.live_ports(request_of(event, provider.clone(), text), None, None)
+        registry.live_ports(request_of(event, provider.clone(), text), None, None, None)
     };
     first_attempt(pool, (event_id, text), resolve, normalizer).await
 }

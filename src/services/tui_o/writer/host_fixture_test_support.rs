@@ -15,7 +15,7 @@ use crate::services::tui_o::writer::host::{
     Custody, HostIo, HostParts, Readiness, RepostTurn, start,
 };
 use crate::services::tui_o::writer::test_support::{CHANNEL, FakeLease, FakePort, Harness};
-use crate::services::tui_o::writer::{AlarmSink, DeliveryLease, WriterAlarm};
+use crate::services::tui_o::writer::{AlarmSink, DeliveryLease, ProducerObservation, WriterAlarm};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::path::{Path, PathBuf};
@@ -93,6 +93,7 @@ pub struct TestIo {
     pub(super) calls: Mutex<Vec<(&'static str, u64)>>,
     pub(super) facts: Mutex<Result<ActivationFacts, String>>,
     pub custody: Mutex<Result<Custody, String>>,
+    pub(super) producer: Mutex<ProducerObservation>,
     pub(super) queued_bodies: std::sync::atomic::AtomicI64,
     pub(super) intake_pool: Mutex<Option<sqlx::PgPool>>,
     pub(super) fence_error: Mutex<Option<String>>,
@@ -148,6 +149,7 @@ impl TestIo {
             calls: Mutex::default(),
             facts: Mutex::new(Ok(ActivationFacts::default())),
             custody: Mutex::new(Ok(Custody::Free)),
+            producer: Mutex::default(),
             queued_bodies: Default::default(),
             intake_pool: Mutex::default(),
             fence_error: Mutex::default(),
@@ -212,17 +214,10 @@ impl HostIo for TestIo {
 
     fn producer_observation(
         &self,
-        channel: u64,
+        _: u64,
         _: ShadowProvider,
-    ) -> impl Future<Output = Option<crate::services::tui_o::writer::ProducerObservation>> + Send
-    {
-        use crate::services::tui_o::writer::{ProducerObservation as Reading, ProducerPresence};
-        let _ = channel;
-        let presence = ProducerPresence::Unknown;
-        std::future::ready(Some(Reading {
-            presence,
-            incarnation: None,
-        }))
+    ) -> impl Future<Output = Option<ProducerObservation>> + Send {
+        std::future::ready(Some(self.producer.lock().unwrap().clone()))
     }
 
     fn late_adopt_enabled(&self) -> bool {

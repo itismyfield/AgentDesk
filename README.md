@@ -14,9 +14,9 @@ AgentDesk lets you run multiple AI coding agents as a coordinated team. Each age
 curl -fsSL https://raw.githubusercontent.com/itismyfield/AgentDesk/main/scripts/install.sh | bash
 ```
 
-This macOS-only installer uses the matching archive from the latest stable release and verifies it against that release's `checksums.txt` before extracting it. If there is no stable release or it has no matching archive, the installer builds from source. Intel Macs build from source because the release matrix has no Intel Mac archive. For a source build, install Git, the Rust toolchain (Cargo), Xcode Command Line Tools, and the Node.js version in `.nvmrc` with npm. The installer also requires Python 3, curl, and tar.
+This macOS-only installer uses the matching archive from the latest stable release and verifies it against that release's `checksums.txt` before extracting it. If there is no stable release, the installer builds from the repository's `main` branch. Intel Macs build from source at the latest stable release tag because the release matrix has no matching archive. For a source build, install Git, the Rust toolchain (Cargo), Xcode Command Line Tools, and the Node.js version in `.nvmrc` with npm. The installer also requires Python 3 and curl. Archive installs require tar and either `shasum` or `sha256sum`.
 
-A release lookup or download error, a missing or invalid checksum, or a checksum mismatch stops installation instead of switching to a source build.
+A release lookup or download error, a missing expected archive or checksum, or an invalid or mismatched checksum stops installation instead of switching to a source build.
 
 This will:
 1. Download and verify the matching release archive or build from source
