@@ -303,3 +303,47 @@ fn implicit_default_off_boots_and_holds_tui_bindings() {
         "{reasons:?}"
     );
 }
+
+#[test]
+fn o_home_routes_channel_before_agent_then_gateway() {
+    use crate::services::tui_o::cutover::{intake_route, test_override};
+
+    for local in ["worker", "agent-node", "gateway"] {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {
+                "enabled": true, "instance_id": local, "gateway_preferred_instance_id": "gateway"
+            },
+            "agents": [
+                {"id": "one", "name": "One", "o_home": "agent-node", "channels": {
+                    "claude": {"id": "41", "runtime": "tui", "o_home": "worker"},
+                    "codex": {"id": "42", "runtime": "tui"}
+                }},
+                {"id": "two", "name": "Two", "channels": {
+                    "claude": {"id": "43", "runtime": "tui"}
+                }}
+            ],
+            "tui_o": {"writer": {"all_tui": true}}
+        }))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = BootChannels::validate(&config)
+            .unwrap()
+            .seeded(&config, |channels, _| Ok(stored(Some(root.path()), channels)))
+            .unwrap();
+        let _boot = test_override::force_boot(snapshot.clone());
+        for (provider, channel, home) in [
+            ("claude", 41, "worker"),
+            ("codex", 42, "agent-node"),
+            ("claude", 43, "gateway"),
+        ] {
+            let remote = intake_route::remote_writer(provider, channel);
+            assert_eq!(
+                remote.as_ref().map(|writer| writer.owner.as_str()),
+                (local != home).then_some(home),
+                "local={local} channel={channel}"
+            );
+            assert_eq!(snapshot.candidate(channel).is_some(), local == home);
+        }
+    }
+}
