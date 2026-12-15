@@ -374,54 +374,67 @@ impl<'a> Submission<'a> {
     }
 }
 
-pub(super) fn modal(capture: &str) -> bool {
-    modal_veto(capture, |panel| submission(panel).modal)
+pub(crate) enum ModalScan {
+    Focus,
+    Submit,
+    Clear,
+}
+
+pub fn modal(capture: &str) -> bool {
+    ModalScan::Submit.blocked(capture)
 }
 
 pub fn focus_modal(capture: &str) -> bool {
-    modal_veto(capture, |panel| {
-        detect_claude_startup_dialog(panel).is_some()
-    })
+    ModalScan::Focus.blocked(capture)
 }
 
-fn modal_veto(capture: &str, blocked: impl FnOnce(&str) -> bool) -> bool {
-    let plain = strip_ansi_escape_sequences(capture);
-    let normalized = normalize_prompt_readiness_panel_in_capture(&plain);
-    blocked(&normalized) || measured_controls(capture, &plain).modal
-}
-
-pub(crate) fn measured_controls(capture: &str, plain: &str) -> Controls {
-    let rows = capture.lines().map(row).collect::<Vec<_>>();
-    let Some((prompt, bottom)) = box_bounds(&rows) else {
-        return controls(plain);
-    };
-    static TURN_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^✻ \S+ for [0-9]+[hms](?: [0-9]+[hms])*$").unwrap()
-    });
-    static PANEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"(?i)(?:^|·)\s*(?:esc to cancel|enter to (?:confirm|select))\s*(?:·|$)",
-            r"|\b(?:allow|deny|reject|effort)\b|[←→❯]"
-        ))
-        .unwrap()
-    });
-    let mut lines = rows.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
-    let above = &mut lines[..prompt - 1];
-    let gap = adjacent(above);
-    let start = above
-        .iter()
-        .rposition(|line| TURN_END.is_match(line.trim()))
-        .map_or(0, |i| i + 1);
-    for line in above[..gap].iter_mut().skip(start) {
-        if !line.trim().is_empty() && !PANEL.is_match(line) {
-            *line = "…";
-        }
+impl ModalScan {
+    pub(crate) fn blocked(&self, capture: &str) -> bool {
+        let plain = strip_ansi_escape_sequences(capture);
+        let normalized = normalize_prompt_readiness_panel_in_capture(&plain);
+        let blocked = match self {
+            Self::Focus => detect_claude_startup_dialog(&normalized).is_some(),
+            Self::Submit | Self::Clear => submission(&normalized).modal,
+        };
+        blocked || self.measured_controls(capture, &plain).modal
     }
-    let below = match composer(&rows[prompt..bottom]) {
-        Composer::Unknown => prompt,
-        _ => bottom,
-    };
-    chrome_controls(&lines[start..prompt], &lines[below..])
+
+    pub(crate) fn measured_controls(&self, capture: &str, plain: &str) -> Controls {
+        let rows = capture.lines().map(row).collect::<Vec<_>>();
+        let Some((prompt, bottom)) = box_bounds(&rows) else {
+            return controls(plain);
+        };
+        static TURN_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^✻ \S+ for [0-9]+[hms](?: [0-9]+[hms])*$").unwrap()
+        });
+        static PANEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"(?i)(?:^|·)\s*(?:esc to cancel|enter to (?:confirm|select))\s*(?:·|$)",
+                r"|\b(?:allow|deny|reject|effort)\b|[←→❯]"
+            ))
+            .unwrap()
+        });
+        let mut lines = rows.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
+        let above = &mut lines[..prompt - 1];
+        let gap = adjacent(above);
+        let start = match self {
+            Self::Clear => 0,
+            Self::Focus | Self::Submit => above
+                .iter()
+                .rposition(|line| TURN_END.is_match(line.trim()))
+                .map_or(0, |i| i + 1),
+        };
+        for line in above[..gap].iter_mut().skip(start) {
+            if !line.trim().is_empty() && !PANEL.is_match(line) {
+                *line = "…";
+            }
+        }
+        let below = match composer(&rows[prompt..bottom]) {
+            Composer::Unknown => prompt,
+            _ => bottom,
+        };
+        chrome_controls(&lines[start..prompt], &lines[below..])
+    }
 }
 
 /// A status-line or task-list row, drawn two columns in like the footer; never a box edge, a

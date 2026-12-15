@@ -241,14 +241,14 @@ pub(crate) fn when_idle(
 /// A dialog or an interactive modal covers the composer; no key goes under it.
 fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<InputRefusal> {
     use crate::services::claude_tui::{
-        busy_inject::screen::measured_controls, dialog::session_dialog_kind,
+        busy_inject::ModalScan, dialog::session_dialog_kind,
         startup_dialog::startup_dialog_at_bottom,
     };
     use crate::services::codex_tui::input::strip_ansi_escape_sequences;
     use crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES as SCAN_LINES;
     let pane = pane?;
     let plain = strip_ansi_escape_sequences(pane);
-    let controls = measured_controls(pane, &plain);
+    let controls = ModalScan::Submit.measured_controls(pane, &plain);
     if session_dialog_kind(session, path, pane).is_some()
         || startup_dialog_at_bottom(&plain, SCAN_LINES)
         || controls.modal
