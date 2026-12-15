@@ -1,5 +1,6 @@
 import type { CompanySettings } from "../types";
 import type { ConfigEditValue, ConfigEntry } from "../components/settings/SettingsModel";
+import { dashboardHealthDetailSchema, publicHealthResponseSchema } from "./generated/dashboardResponses";
 import { healthDetailBlocked, noteHealthDetailError } from "./healthDetailAccess";
 import { request } from "./httpClient";
 
@@ -160,7 +161,7 @@ function normalizeHealth(raw: unknown): HealthResponse {
     watcher_count: source.watcher_count,
     recovery_duration: source.recovery_duration,
     degraded_reasons: Array.isArray(source.degraded_reasons)
-      ? source.degraded_reasons
+      ? source.degraded_reasons.filter((reason) => typeof reason === "string")
       : [],
     providers: Array.isArray(source.providers) ? source.providers : [],
     db: source.db,
@@ -173,18 +174,27 @@ export async function getHealthDetail(): Promise<HealthResponse> {
   let publicOnly: HealthResponse["publicOnly"] = "forbidden";
   if (!healthDetailBlocked()) {
     try {
-      return normalizeHealth(await request<unknown>("/api/health/detail", { suppressErrorToast: true }));
+      return normalizeHealth(await request(
+        "/api/health/detail", { suppressErrorToast: true }, dashboardHealthDetailSchema,
+      ));
     } catch (error) {
       if (noteHealthDetailError(error) === "failed") publicOnly = "failed";
     }
   }
-  return { ...normalizeHealth(await request<unknown>("/api/health")), publicOnly };
+  return {
+    ...normalizeHealth(await request("/api/health", undefined, publicHealthResponseSchema)),
+    publicOnly,
+  };
 }
 
 /** Server build version from the public health summary, or null when it is unavailable. */
 export async function getServerVersion(): Promise<string | null> {
-  const health = await request<{ version?: unknown }>("/api/health", { suppressErrorToast: true });
-  return typeof health?.version === "string" && health.version ? health.version : null;
+  const health = await request(
+    "/api/health",
+    { suppressErrorToast: true },
+    publicHealthResponseSchema,
+  );
+  return health.version || null;
 }
 
 export interface PromptManifestRetentionStatus {

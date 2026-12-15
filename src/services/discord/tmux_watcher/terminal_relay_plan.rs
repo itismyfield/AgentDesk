@@ -511,21 +511,12 @@ pub(super) async fn run_terminal_relay_plan_with_evidence_budget<'a>(
                 &tmux_session_name,
                 output_eof_for_resend_dedup,
             );
-            let now_ms = crate::services::discord::lease_now_ms();
-            let (action, reclaim_expired_sink) = watcher_terminal_resend_action_gated(
+            Some(watcher_terminal_resend_action_gated(
                 &snapshot,
                 committed,
                 watcher_resend_range_start,
                 watcher_resend_range_end,
-                now_ms,
-            );
-            if reclaim_expired_sink {
-                // Force the dead sink's marker Unleased so the watcher-direct path
-                // below can re-acquire and SendFull (no black-hole). Deadline-only /
-                // identity-agnostic — a LIVE sink (fresh deadline) is never reached.
-                gate_cell.reclaim_if_expired(now_ms);
-            }
-            Some(action)
+            ))
         } else if watcher_direct_fallback_intended
             && dr::range_already_committed(watcher_resend_range_end, watcher_resend_committed)
         {

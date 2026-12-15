@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 40
-- Commands including nested subcommands: 77
+- Top-level commands: 41
+- Commands including nested subcommands: 79
 
 ## Global options
 
@@ -31,6 +31,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk dev-instance state-measure`](#agentdesk-dev-instance-state-measure) |  | `#[cfg(unix)]` |
 | [`agentdesk dev-instance credential-write`](#agentdesk-dev-instance-credential-write) |  |  |
 | [`agentdesk init`](#agentdesk-init) | Run the initial setup wizard |  |
+| [`agentdesk cluster`](#agentdesk-cluster) | Configure a runner on an existing cluster |  |
+| [`agentdesk cluster join`](#agentdesk-cluster-join) | Prepare a new runner and start its registry heartbeat |  |
 | [`agentdesk reconfigure`](#agentdesk-reconfigure) | Re-run the configuration wizard |  |
 | [`agentdesk emit-launchd-plist`](#agentdesk-emit-launchd-plist) | Emit a launchd plist using the canonical Rust renderer |  |
 | [`agentdesk restart-dcserver`](#agentdesk-restart-dcserver) | Restart Discord bot server(s) |  |
@@ -147,6 +149,32 @@ Usage: `agentdesk dev-instance credential-write [OPTIONS]`
 Run the initial setup wizard
 
 Usage: `agentdesk init`
+
+## `agentdesk cluster`
+
+Configure a runner on an existing cluster
+
+Usage: `agentdesk cluster <COMMAND>`
+
+Subcommands:
+
+- `join` — Prepare a new runner and start its registry heartbeat
+
+### `agentdesk cluster join`
+
+Prepare a new runner and start its registry heartbeat
+
+Usage: `agentdesk cluster join [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--hub-id <HUB_ID>` (required) | `String` |  | Registered hub instance ID |
+| `--hub-origin <HUB_ORIGIN>` (required) | `String` |  | Approved Tailnet origin of the hub |
+| `--runner-id <RUNNER_ID>` (required) | `String` |  | Unused instance ID for the new runner |
+| `--runner-origin <RUNNER_ORIGIN>` (required) | `String` |  | The runner's own Tailnet HTTPS origin |
+| `--pg-host <PG_HOST>` (required) | `String` |  | Shared PostgreSQL host |
+| `--pg-port <PG_PORT>` (required) | `u16` |  | Shared PostgreSQL port |
+| `--pg-database <PG_DATABASE>` (required) | `String` |  | Shared PostgreSQL database name |
 
 ## `agentdesk reconfigure`
 

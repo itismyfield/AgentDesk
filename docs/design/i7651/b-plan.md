@@ -11,13 +11,13 @@
 | 행 | 판정 | main 코드 좌표 | 삭제·유지 범위 |
 |---|---|---|---|
 | D01 | 지움 | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:27–37,67–109`, `src/services/discord/tui_prompt_relay/source_tick.rs:51–111` | Claude idle tick의 legacy 본문 후보·본문 릴레이. source phase는 S01. |
-| D02 | 지움 | `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs:93–137,324,660–808`, `src/services/discord/tui_prompt_relay/source_tick.rs:115–190` | Codex idle rollout의 legacy 답변 replay/tail 및 본문 후보. 바인딩·회전은 S01. |
+| D02 | 지움 | `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs`, `src/services/discord/tui_prompt_relay/source_tick.rs:115–190` | Codex idle rollout의 legacy 답변 replay/tail 및 본문 후보. 바인딩·회전은 S01. |
 | D03 | 지움 | `src/services/discord/tmux_watcher.rs:1956–1979`, `src/services/discord/tmux_watcher/terminal_send.rs:228–252`, `src/services/discord/tmux_watcher/terminal_direct_fallback.rs:180–245,645`, `src/services/discord/tmux_watcher/terminal_direct_fallback_edit.rs:45–83` | W01 terminal short·direct·edit 본문과 새 메시지 fallback. |
 | D04 | 지움 | `src/services/discord/tmux_watcher/terminal_long_chunks.rs:296–317,477–511`, `src/services/discord/tmux_watcher/task_response_authority.rs:414–434` | W01 long-chunk 및 task-response 본문 백업. |
 | D05 | 지움 | `src/services/discord/tmux_watcher/streaming_status_tick.rs`, `src/services/discord/tmux_watcher/provider_output_guard.rs:97–118` | W02/W03 rollover 본문과 provider snapshot 본문. |
 | D06 | 지움 | `src/services/discord/footer_view_reconciler/mod.rs:357–366,434–445,479–489` | 기존 답변을 재전송하는 W04 body refresh/fallback만. 카드·상태 유지. |
 | D07 | 지움 | `src/services/discord/turn_bridge/stream_tick/output.rs:71–99,299–322,341`, [`stream_tick::rollover_guard` L24–82](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/turn_bridge/stream_tick/rollover_guard.rs#L24-L82), `src/services/discord/turn_bridge/stream_loop/types.rs:85–121` | W14 및 W10e의 TUI preview·rollover·direct body 쓰기. |
-| D08 | 지움 | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:441,649,779–805,909–925`, `src/services/discord/turn_bridge/terminal_controller_cutover.rs:274–290,414–438,558`, `src/services/discord/turn_bridge/terminal_delivery.rs:163–182`, `src/services/discord/tui_prompt_relay/bridge_gateway.rs:3` | W10 short/controller/long/new-chunks의 TUI 본문만. O 결과·queue/dispatch completion 유지. |
+| D08 | 지움 | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:441,649,779–805,909–925`, `src/services/discord/turn_bridge/terminal_controller_cutover.rs:274–290,414–438,558`, `src/services/discord/turn_bridge/terminal_delivery.rs:163–182`, `src/services/discord/tui_prompt_relay/bridge_gateway.rs:3` (removed) | W10 short/controller/long/new-chunks의 TUI 본문만. O 결과·queue/dispatch completion 유지. |
 | D09 | 지움 | `src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:238–269,353–378`, `src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs:575–614` | W11/W13 TUI partial·foreign fallback 본문. 취소·목적지 판정과 비본문 유지. |
 | D10 | 지움 | `src/services/discord/session_relay_sink.rs:619–710`, [`session_relay_sink::journal` L14–48](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/session_relay_sink/journal.rs#L14-L48), `src/services/discord/session_relay_sink/short_controller.rs:84–111`, `src/services/discord/session_relay_sink/task_notification_context.rs:343–370,474–498`, `src/services/discord/task_notification_delivery/response_chunks.rs:132–153,330–351` | W20/W21의 TUI 본문 생성·수정·task fallback만. 범위/영수증 소비, 비TUI delivery 유지. |
 | D11 | 지움 | `src/services/discord/tui_prompt_relay/source_tick.rs`의 `codex_source_phase`, `src/services/discord/watchers/lifecycle/restore_retry.rs`의 `after_rehydration` (삭제됨) | Codex 재수화 뒤 legacy watcher retry와 완료 표식을 삭제했다. 확인된 소스는 기존 입력 큐를 깨운다. `restore.rs`의 부팅 `restore_tmux_watchers`와 그 안의 `DeadSessionCleanup` 호출을 유지한다. |
@@ -257,7 +257,7 @@ D20 병합 전 예약을 반영한 모델을 TLC 2.19로 검사했다. 두 실�
 
 | 남은 W32 호출 | 실제 위치와 census |
 |---|---|
-| 본문 진입 4곳 | `recovery_engine/completion_delivery.rs:223,358,467`과 `recovery_paths/restart.rs`의 `try_recover_anchor_repost`가 공용 본문 함수에 진입한다. 467행의 상위 호출은 작업 나무 복구 거절 안내 `recovery_engine/restore_inflight.rs:1769,2042` 두 곳이다. |
+| 본문 진입 4곳 | `recovery_engine/completion_delivery.rs:223,358,467`과 `recovery_paths/restart.rs`의 `try_recover_anchor_repost`가 공용 본문 함수에 진입한다. 467행의 상위 호출은 작업 나무 복구 거절 안내 `recovery_engine/restore_inflight.rs`의 `restore_inflight_states` 내 `observe_worktree_recovery_refusal` 호출 두 곳이다. |
 | 기존 카드 교체 | `recovery_engine/completion_delivery.rs:552` → `recovery_engine/terminal_text_idempotency.rs`의 `replace_anchored_terminal_text`. `replace_long_message*` 2곳은 교체 한 번과 결과 변환 한 번이다. |
 | 카드 없는 본문 송신 | `recovery_engine/completion_delivery.rs:576` → `recovery_engine/terminal_text_idempotency.rs`의 `relay_no_anchor_terminal_text`. 복구 문맥 유무에 따른 `send_long_message*` 2곳이다. |
 
@@ -350,8 +350,8 @@ D19 W32 합류 전 main의 `I7651RestartAfter.cfg`는 깊이 27에서 고유 상
 |---|---|
 | Gateway `runtime_bootstrap/recovery_flush.rs:45`, REST worker `runtime_bootstrap.rs:360`, `runtime_bootstrap/queued_recovery.rs:25` | `runtime_bootstrap/queued_recovery.rs:227` → `recovery_engine/restore_inflight.rs:89,111`. 부팅 시 캡처 정산은 같은 파일 `1535,1538`에서 W31로 간다. |
 | 부팅 중 보류된 전송과 Herdr 종료 | `recovery_engine/restore_inflight.rs:157,215` → `recovery_engine/restore_inflight/replay_hold.rs:162`, `recovery_engine/herdr_admitted_restart.rs:127,144`. 종료 안내와 미전달 본문 보류를 구분한다. |
-| 유휴 캡처 | `tui_prompt_relay/claude_idle_runtime.rs:110`은 Claude 행을, `tui_prompt_relay/codex_idle_rollout.rs:121,126`은 고정 범위 복구가 필요한 Codex 행을 넘긴다. `recovery_engine/idle_captured_response.rs:40,70,81,85`에서 고정 범위가 없는 행만 pane 준비를 확인한 뒤 공통 게시 판정으로 합류한다. |
-| Codex 및 Claude 유휴 행 종료 | `tui_prompt_relay/source_tick.rs:35,155` → `recovery_engine/herdr_row_end.rs:118`. `tui_prompt_relay/synthetic_start/bridge_handoff.rs:684,713`의 휴면 인수는 Codex에 고정 증거를 요구한다. |
+| 유휴 캡처 | `relay_claude_inputs_and_recovery`는 Claude 행을, `replay_and_recover_codex_sources`는 고정 범위 복구가 필요한 Codex 행을 넘긴다. `recovery_engine/idle_captured_response.rs:40,70,81,85`에서 고정 범위가 없는 행만 pane 준비를 확인한 뒤 공통 게시 판정으로 합류한다. |
+| Codex 및 Claude 유휴 행 종료 | `tui_prompt_relay/source_tick.rs:35,155` → `recovery_engine/herdr_row_end.rs:118`. `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs`의 `capture_dormant_partial`은 Codex에 고정 증거를 요구한다. |
 | 유휴 sweep, W33, watcher 종료 | `relay_recovery_leaked_row_sweep.rs:71`, `health/recovery.rs:384`, `watchers/lifecycle/liveness.rs:207` → `tmux_restart_handoff.rs:500,588`. 각 경로는 유휴 캡처 콜백과 독립적이다. |
 | 명시 종료와 Herdr 취소 | `commands/text_commands.rs:99`, `commands/text_commands/native_stop.rs:12`, `commands/stop.rs:107,125,149` → `turn_stop/judged_stop.rs:293,303,357,321`. 종료 권한과 정산은 이 경로가 소유한다. |
 | 재시작, 초기화, 관리 종료 및 런타임 정리 | `commands/restart.rs:237`, `commands/control/clear_teardown.rs:312`, `admin_host_guard.rs:268`, `health/recovery.rs:287`, `health/recovery/runtime_stop.rs:67`, `turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:178`은 유휴 게시 판정에 진입하지 않는다. |

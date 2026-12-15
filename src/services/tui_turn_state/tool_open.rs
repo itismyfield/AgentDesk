@@ -1,6 +1,7 @@
 //! Idle-detector reads of a transcript tail, widened until a whole record or a turn boundary is in
 //! view so one oversized record never hides the progress behind it.
 use super::*;
+use crate::services::agent_protocol::claude_record::ClaudeKind;
 use std::collections::HashSet;
 
 /// The widest tail these reads load before calling the answer unknown.
@@ -86,37 +87,31 @@ pub(super) fn widen<T>(
 
 /// Folds one Claude record into the open calls; true when the record is a turn boundary.
 fn claude_step(json: &Value, open: &mut HashSet<String>) -> bool {
-    if claude_sidechain_record(json) || json.get("agentId").is_some() {
+    let row = ClaudeRecord::new(json);
+    if row.sidechain || json.get("agentId").is_some() {
         return false;
     }
-    let blocks = json.pointer("/message/content").and_then(Value::as_array);
-    let ids = |kind: &str, field: &str| -> Vec<String> {
-        blocks
-            .into_iter()
-            .flatten()
-            .filter(|block| block.get("type").and_then(Value::as_str) == Some(kind))
-            .filter_map(|block| block.get(field).and_then(Value::as_str).map(str::to_owned))
-            .collect()
-    };
-    let boundary = match json.get("type").and_then(Value::as_str) {
-        Some("assistant") => {
-            open.extend(ids("tool_use", "id"));
+    let boundary = match row.kind {
+        ClaudeKind::Assistant => {
+            open.extend(
+                row.blocks_of("tool_use")
+                    .filter_map(|block| block["id"].as_str())
+                    .map(str::to_owned),
+            );
             false
         }
-        Some("user") => {
-            let results = ids("tool_result", "tool_use_id");
-            for id in &results {
+        ClaudeKind::User => {
+            let mut results = row
+                .blocks_of("tool_result")
+                .filter_map(|block| block["tool_use_id"].as_str())
+                .peekable();
+            let boundary = results.peek().is_none() && !row.meta;
+            for id in results {
                 open.remove(id);
             }
-            // A new prompt or an interrupt marker ends whatever the previous turn left open.
-            results.is_empty() && json.get("isMeta") != Some(&Value::Bool(true))
+            boundary
         }
-        Some("result") => true,
-        Some("system") => matches!(
-            json.get("subtype").and_then(Value::as_str),
-            Some("turn_duration" | "stop_hook_summary")
-        ),
-        _ => false,
+        kind => kind == ClaudeKind::Result || kind.reply_close(),
     };
     if boundary {
         open.clear();

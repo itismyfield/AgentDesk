@@ -341,6 +341,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         &mut self.store
     }
 
+    pub(super) fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
+        self.port.codex_profile_for_sessions()
+    }
+
+    pub(super) fn codex_subscription_check(&self) -> fn(&str) -> bool {
+        self.port.codex_subscription_check()
+    }
+
     pub(super) fn retry_state(
         &mut self,
     ) -> (&ChannelStore, Option<&mut super::local_retry::RetryCycle>) {

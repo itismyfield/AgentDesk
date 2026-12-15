@@ -131,7 +131,11 @@ INSTALL_COMMITTED=1
         text = self.read_script()
 
         self.assertIn('CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"', text)
-        self.assertIn('LEGACY_CONFIG_PATH="$INSTALL_DIR/agentdesk.yaml"', text)
+        self.assertNotIn("LEGACY_CONFIG_PATH", text)
+        retired_config_check = text.index(
+            'if [ ! -f "$CONFIG_PATH" ] && [ -f "$INSTALL_DIR/agentdesk.yaml" ]; then'
+        )
+        self.assertLess(retired_config_check, text.index("\nprepare_install_support\n"))
         self.assertIn('cat > "$CONFIG_PATH" << YAML', text)
         self.assertNotIn('cat > "$INSTALL_DIR/agentdesk.yaml" << YAML', text)
 
@@ -731,6 +735,19 @@ else:
         ):
             self.assertTrue((runtime / relative).is_file(), relative + "\n" + result.stdout)
         self.assertIn("Installation Complete", result.stdout)
+
+    @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
+    def test_installer_stops_before_installing_over_a_legacy_config(self):
+        _, runtime, fixture, env = self.installer_sandbox("source")
+        runtime.mkdir(parents=True, exist_ok=True)
+        old = runtime / "agentdesk.yaml"
+        old.write_text("server: {}\n", encoding="utf-8")
+        result = self.install_fixture(fixture, env)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Move the root-level config", result.stdout + result.stderr)
+        self.assertFalse((runtime / "bin/agentdesk").exists())
+        self.assertFalse((runtime / "config/agentdesk.yaml").exists())
+        self.assertEqual(old.read_text(encoding="utf-8"), "server: {}\n")
 
     @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
     def test_source_build_fallback_installs_into_fresh_sandbox(self):

@@ -18,8 +18,6 @@ mod codex_end_proof_tests;
 #[cfg(unix)]
 #[path = "codex_fresh_boundary_tests.rs"]
 mod codex_fresh_boundary_tests;
-#[path = "legacy_hop_retry_tests.rs"]
-mod legacy_hop_retry_tests;
 #[path = "transition_actor_tests.rs"]
 pub(crate) mod transition_actor_tests;
 
@@ -148,6 +146,38 @@ struct Legacy {
     a: SourceId,
     b: SourceId,
     bindings: Arc<FakeBindings>,
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_checkpoint_upgrades_once_without_losing_unread_or_late_tails() {
+    let Legacy {
+        harness,
+        a_path,
+        a,
+        b,
+        bindings,
+    } = legacy_rotation(|old, new| rotate(2, old, new, BindingCause::Clear));
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    polls(3).await;
+    let upgraded = successor(&harness, &a);
+    assert_eq!(upgraded.seq, Some(2));
+    assert_eq!(upgraded.drain_to, Some(len(&a_path)));
+    assert_eq!(harness.port.posts(), ["a tail", "b first"]);
+
+    bindings.commit(resumed(3, "tmux", &b));
+    append(&a_path, &row("m2", "a late"));
+    polls(3).await;
+    assert_eq!(harness.port.posts(), ["a tail", "b first", "a late"]);
+    let saved = successor(&harness, &a);
+    assert_eq!(saved.proof, Some(3));
+    assert_eq!(saved.drain_to, upgraded.drain_to);
+
+    halt(stop, task).await;
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    polls(3).await;
+    assert_eq!(successor(&harness, &a), saved);
+    assert_eq!(harness.port.posts(), ["a tail", "b first", "a late"]);
+    halt(stop, task).await;
 }
 
 fn reader_outcome(writer: &mut Writer, id: &str) -> Option<PieceOutcome> {

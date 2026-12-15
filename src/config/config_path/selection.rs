@@ -1,14 +1,9 @@
 //! File selection shared by the daemon and the deployment preflight tool.
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn config_file_path(root: &Path) -> PathBuf {
     root.join("config").join("agentdesk.yaml")
-}
-
-pub(crate) fn legacy_config_file_path(root: &Path) -> PathBuf {
-    root.join("agentdesk.yaml")
 }
 
 /// `$AGENTDESK_CONFIG` selects an explicit config path before the normal root search.
@@ -36,32 +31,11 @@ pub(super) fn resolve_with(
     })
 }
 
-/// An explicit path always decides (its other-layout sibling stands in only when the
-/// path itself is missing); otherwise the first existing file under `roots`.
 pub(super) fn search(explicit: Option<PathBuf>, roots: &[PathBuf]) -> Option<PathBuf> {
-    if let Some(path) = explicit {
-        if path.is_file() {
-            return Some(path);
-        }
-        let sibling = other_layout(&path).filter(|sibling| sibling.is_file());
-        return Some(sibling.unwrap_or(path));
-    }
-    roots
-        .iter()
-        .flat_map(|root| [config_file_path(root), legacy_config_file_path(root)])
-        .find(|path| path.is_file())
-}
-
-/// `<root>/config/agentdesk.yaml` and `<root>/agentdesk.yaml` name the same file in the
-/// two layouts.
-fn other_layout(path: &Path) -> Option<PathBuf> {
-    if path.file_name()? != OsStr::new("agentdesk.yaml") {
-        return None;
-    }
-    let parent = path.parent()?;
-    if parent.file_name() == Some(OsStr::new("config")) {
-        parent.parent().map(legacy_config_file_path)
-    } else {
-        Some(config_file_path(parent))
-    }
+    explicit.or_else(|| {
+        roots
+            .iter()
+            .map(|root| config_file_path(root))
+            .find(|path| path.is_file())
+    })
 }

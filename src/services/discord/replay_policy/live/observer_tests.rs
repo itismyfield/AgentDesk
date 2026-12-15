@@ -376,7 +376,7 @@ async fn p2_ordinary_completion_defers_a_stale_error_pg() {
 fn p2_only_owned_direct_runtimes_can_activate() {
     use crate::services::agent_protocol::RuntimeHandoffKind as R;
     use crate::services::provider_hosting::ProviderSessionDriver as D;
-    let process_backend = R::from_str("process_backend");
+    let process_backend = R::from_label("process_backend");
     assert!(process_backend.is_some());
     for provider in [
         ProviderKind::Claude,

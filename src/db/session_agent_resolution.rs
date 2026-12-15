@@ -1,23 +1,15 @@
 use sqlx::{PgPool, Row as SqlxRow};
 
 use crate::db::agents::AgentChannelBindings;
+pub use crate::domain::provider::naming::parse_thread_channel_name;
 use crate::domain::session_identity::SessionIdentity;
 use crate::services::provider::parse_provider_and_channel_from_tmux_name;
 
-pub fn parse_thread_channel_name(channel_name: &str) -> Option<(&str, &str)> {
-    let pos = channel_name.rfind("-t")?;
-    let suffix = &channel_name[pos + 2..];
-    if suffix.len() >= 15 && suffix.chars().all(|c| c.is_ascii_digit()) {
-        Some((&channel_name[..pos], suffix))
-    } else {
-        None
-    }
-}
-
 pub(crate) fn parse_channel_name_from_session_key(session_key: &str) -> Option<String> {
     let identity = SessionIdentity::parse(session_key)?;
-    let (_, channel_name) = parse_provider_and_channel_from_tmux_name(&identity.tmux_name)?;
-    Some(channel_name)
+    parse_provider_and_channel_from_tmux_name(&identity.tmux_name)
+        .map(|(_, channel)| channel)
+        .or_else(|| identity.provider_from_key.map(|_| identity.tmux_name))
 }
 
 pub fn parse_thread_channel_id_from_session_key(session_key: &str) -> Option<String> {
@@ -26,10 +18,9 @@ pub fn parse_thread_channel_id_from_session_key(session_key: &str) -> Option<Str
     })
 }
 
-/// Key of the channel session a thread session (`...-t<thread id>`) was opened from.
 fn parent_session_key_for_thread(session_key: &str) -> Option<String> {
-    let thread_id = parse_thread_channel_id_from_session_key(session_key)?;
-    let parent = session_key.trim().strip_suffix(&format!("-t{thread_id}"))?;
+    parse_thread_channel_id_from_session_key(session_key)?;
+    let (parent, _) = session_key.trim().rsplit_once('-')?;
     Some(parent.to_string())
 }
 
@@ -398,9 +389,19 @@ mod tests {
             parse_channel_name_from_session_key(key).as_deref(),
             Some("adk-cdx-t100000000000000081")
         );
+        let parsed = parse_thread_channel_id_from_session_key(key);
+        assert_eq!(parsed.as_deref(), Some("100000000000000081"));
+        let key = "codex/hash123/mac-mini:점박이-t100000000000000081";
+        assert_eq!(parse_thread_channel_id_from_session_key(key), parsed);
         assert_eq!(
-            parse_thread_channel_id_from_session_key(key).as_deref(),
-            Some("100000000000000081")
+            super::parent_session_key_for_thread(key).as_deref(),
+            Some("codex/hash123/mac-mini:점박이")
+        );
+        assert!(
+            parse_thread_channel_id_from_session_key(
+                "codex/hash123/mac-mini:dm-100000000000000081"
+            )
+            .is_none()
         );
     }
 }

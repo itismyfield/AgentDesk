@@ -67,3 +67,16 @@ fn close_unrecorded<'a>(
 ) -> BoxFuture<'a, Result<(), String>> {
     Box::pin(async { Err("unsupported on this platform".into()) })
 }
+
+#[cfg(unix)]
+pub(super) type BootOwner = (
+    OwnerPort,
+    std::sync::Arc<dyn crate::services::herdr_launch::HerdrLaunchHost>,
+);
+
+#[cfg(unix)]
+pub(super) fn agy_boot_host() -> Result<BootOwner, String> {
+    crate::services::claude::herdr_turn::boot_launch_host()
+        .map(|host| (HERDR_OWNER_PORT, host))
+        .ok_or_else(|| "agy Pending host unavailable".into())
+}

@@ -559,13 +559,14 @@ class NightlyWorkflow(unittest.TestCase):
     def test_workflow_structure_and_guard_truth_table(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/main-ci-triage.yml").read_text())
         self.assertEqual(workflow[True]["workflow_run"], {"workflows": ["CI Main", "CI Nightly"], "types": ["completed"]})
-        self.assertEqual(workflow["permissions"], {"actions": "read", "contents": "read", "issues": "write"})
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
         self.assertNotIn("concurrency", workflow)
         nightly = workflow["jobs"]["nightly"]
         self.assertEqual(nightly["concurrency"], {"group": "agentdesk-nightly-failure-triage", "cancel-in-progress": False, "queue": "max"})
         self.assertEqual(workflow["jobs"]["triage"]["concurrency"],
             {"group": "main-ci-triage-${{ github.event.workflow_run.id }}", "cancel-in-progress": False})
         for job in workflow["jobs"].values():
+            self.assertEqual(job["permissions"], {"actions": "read", "contents": "read", "issues": "write"})
             self.assertEqual(job["steps"][0]["with"], {"repository": REPO, "ref": "${{ github.sha }}", "persist-credentials": False})
             self.assertEqual(job["steps"][-1]["run"], "./scripts/main-ci-triage.sh")
         passed = event(); passed["workflow_run"]["conclusion"] = "success"

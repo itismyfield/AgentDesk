@@ -912,3 +912,35 @@ fn process_watcher_lines_for_turn_large_pinned_turn_keeps_offsets_and_tail() {
     assert_eq!(next_response, "다음 답변부분");
     assert!(buffer.is_empty());
 }
+
+#[test]
+fn i9075_native_codex_error_leaves_successor_unread() {
+    let fixture = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/tui_input/codex-task-complete-error.jsonl"
+    ));
+    let (ours, next) = fixture.split_at(fixture.split_inclusive('\n').take(3).map(str::len).sum());
+    let (start, complete) = next.split_once('\n').unwrap();
+    let answer = serde_json::json!({"type":"response_item","payload":{
+        "type":"message","role":"assistant","content":[{"type":"output_text","text":"next answer"}]
+    }});
+    let next = format!("{start}\n{answer}\n{complete}");
+    let mut buffer = format!("{ours}{next}");
+    let mut tools = WatcherToolState::new();
+    tools.set_provider(&ProviderKind::Codex);
+    let mut response = String::new();
+    let outcome = process_watcher_lines(
+        &mut buffer,
+        &mut StreamLineState::new(),
+        &mut response,
+        &mut tools,
+    );
+    assert!(outcome.found_result);
+    assert_eq!(outcome.terminal_kind, Some(WatcherTerminalKind::HardResult));
+    assert_eq!(buffer, next);
+    assert!(!response.contains("next answer"));
+    let error = tools.transcript_events.last().unwrap();
+    assert_eq!(error.kind, SessionTranscriptEventKind::Error);
+    assert!(error.content.contains("Dec 13th, 2026 10:29 AM"));
+    assert!(error.content.contains("usage_limit_exceeded"));
+}

@@ -24,7 +24,6 @@ async fn codex_idle_partial_requires_pinned_body() {
         admission::{self, Admission, AdmissionTicket},
         drive,
     };
-    use crate::services::tui_prompt_dedupe::ExternalInputRelayLease;
     use crate::services::turn_orchestrator::PendingQueueItem;
 
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -42,7 +41,6 @@ async fn codex_idle_partial_requires_pinned_body() {
             Some(inflight::synthetic_claim::DormantSyntheticClaim {
                 row: row.clone(),
                 actor,
-                lease: ExternalInputRelayLease::unassigned(Some(row.channel_id)),
                 _lease: None,
                 _serial: Some(Arc::new(tokio::sync::Mutex::new(())).lock_owned().await),
             })
@@ -588,6 +586,27 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
         let channel = 9_425_011;
         let recorder = start(channel).await;
         let state = recovery_state(channel, 0, RuntimeHandoffKind::ClaudeTui);
+        #[cfg(unix)]
+        {
+            let pending = runtime_store::runtime_root()
+                .unwrap()
+                .join("discord_pending_o_deliveries/claude")
+                .join(format!("{channel}.json"));
+            let fault = runtime_store::rename_fault::Armed::new(&pending);
+            let outcome = relay_recovery_body_to_placeholder(
+                &recorder.http,
+                &shared,
+                &state,
+                ChannelId::new(channel),
+                None,
+                &interrupted_recovery_message(&state, ""),
+                None,
+            )
+            .await;
+            assert_eq!(fault.evidence().1.len(), 1);
+            assert_eq!(outcome, RecoveryRelayOutcome::SettlementPending);
+            assert!(recorder.calls().is_empty());
+        }
         let delivery = relay_captured_recovery_terminal_notice(
             &recorder.http,
             &shared,
@@ -606,6 +625,24 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
             "no Discord request for O's body"
         );
         assert!(no_delivery_record(&ProviderKind::Claude, channel));
+        let marker = relay_recovery_body_to_placeholder(
+            &recorder.http,
+            &shared,
+            &state,
+            ChannelId::new(channel),
+            None,
+            BODY,
+            None,
+        )
+        .await;
+        assert_eq!(marker, RecoveryRelayOutcome::NoticeOnly);
+        assert_notice_without_body_evidence(
+            &recorder,
+            &ProviderKind::Claude,
+            &state,
+            vec![interrupted_recovery_message(&state, "")],
+        )
+        .await;
 
         let channel = 9_425_012;
         let recorder = start(channel).await;
@@ -828,6 +865,56 @@ async fn boot_tui_recovery_skips_legacy_reader_pg() {
             input_admission::TurnBind::NotArmed
         );
     }
+    drop(_unlisted);
+    let id = 9_425_033;
+    let provider = ProviderKind::Claude;
+    let _o = force_channels(&[(id, RuntimeHandoffKind::ClaudeTui)]);
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .runtime_ports
+        .load_restart_report = |_, _| Default::default();
+    let mut row = recovery_state(id, 0, RuntimeHandoffKind::ClaudeTui);
+    row.tmux_session_name = None;
+    row.input_origin_ids = vec!["origin-missing-pane".into()];
+    row.recovery_relay_attempts = inflight::RECOVERY_RELAY_RESTART_ATTEMPT_BUDGET - 1;
+    inflight::save_inflight_state_create_new(&row).unwrap();
+    let recorder = start(id).await;
+    let pending = runtime_store::runtime_root()
+        .unwrap()
+        .join("discord_pending_o_deliveries/claude")
+        .join(format!("{id}.json"));
+    let fault = runtime_store::rename_fault::Armed::new(&pending);
+    let (rows, mut boot) =
+        receipt_settle::settle_boot(&shared, inflight::load_inflight_states(&provider)).await;
+    restore_inflight::restore_inflight_states(&recorder.http, &shared, &provider, rows, &mut boot)
+        .await;
+    assert_eq!(fault.evidence().1.len(), 1);
+    drop(fault);
+    let kept = inflight::load_inflight_state_read_only(&provider, id).unwrap();
+    dispose_recovery_relay_outcome(
+        &shared,
+        &provider,
+        &kept,
+        RecoveryRelayOutcome::TransientFailure,
+        false,
+        "recovery_missing_tmux",
+        "missing_tmux",
+        "",
+        true,
+    )
+    .await;
+    assert!(inflight::load_inflight_state_read_only(&provider, id).is_none());
+    boot.settle_cleared(&shared, &provider).await;
+    let failed = sqlx::query_scalar::<_, Vec<String>>(
+        "SELECT consumed_origin_ids FROM turns WHERE turn_id=$1 AND terminal_outcome='failed'",
+    )
+    .bind(crate::db::turns::discord_turn_id(id, row.user_msg_id))
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert_eq!(failed, Some(row.input_origin_ids));
     pool.close().await;
     db.drop().await;
 }

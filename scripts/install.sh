@@ -23,7 +23,6 @@ LAUNCHD_LABEL="${AGENTDESK_LAUNCHD_LABEL:-}"
 INSTALL_PORT="${AGENTDESK_INSTALL_PORT:-}"
 CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
 CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
-LEGACY_CONFIG_PATH="$INSTALL_DIR/agentdesk.yaml"
 INSTALL_SUPPORT_REF="cbce3e1741a7fff88078770a8cedae4c778a0a1d"
 INSTALL_SUPPORT_HELPER_SHA256="e9fd618c9739c2065554bba1bb833e7b54e919d6064ce857e1ec241a005c1f45"
 INSTALL_SUPPORT_CONTRACT_SHA256="f0e6bf10da7889a157eeff23a9e8fb6f217c4e4a6145bdbd0b6adf9812ee71cf"
@@ -575,7 +574,9 @@ fi
 DEFAULT_INSTALL_DIR="$(normalize_install_dir "$DEFAULT_INSTALL_DIR")"
 INSTALL_DIR="$(normalize_install_dir "$INSTALL_DIR")"
 CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
-LEGACY_CONFIG_PATH="$INSTALL_DIR/agentdesk.yaml"
+if [ ! -f "$CONFIG_PATH" ] && [ -f "$INSTALL_DIR/agentdesk.yaml" ]; then
+  fail "Move the root-level config to $CONFIG_PATH before installing."
+fi
 
 if [ -z "$LAUNCHD_LABEL" ]; then
   LAUNCHD_LABEL="$(default_launchd_label)"
@@ -719,7 +720,7 @@ if [ "$OS" = "darwin" ]; then
 fi
 
 # ── Create default config if not exists ───────────────────────────────────────
-if [ ! -f "$CONFIG_PATH" ] && [ ! -f "$LEGACY_CONFIG_PATH" ]; then
+if [ ! -f "$CONFIG_PATH" ]; then
   mkdir -p "$(dirname "$CONFIG_PATH")"
   cat > "$CONFIG_PATH" << YAML
 # AgentDesk Configuration
@@ -738,10 +739,8 @@ memory:
 
 YAML
   ok "Created default config: $CONFIG_PATH"
-elif [ -f "$CONFIG_PATH" ]; then
-  ok "Using existing config: $CONFIG_PATH"
 else
-  ok "Using existing legacy config: $LEGACY_CONFIG_PATH"
+  ok "Using existing config: $CONFIG_PATH"
 fi
 
 # ── Register launchd service ──────────────────────────────────────────────────
@@ -782,12 +781,7 @@ echo ""
 echo -e "${BOLD}═══ Installation Complete ═══${NC}"
 echo ""
 echo -e "  Dashboard:  ${CYAN}$DASHBOARD_URL${NC}"
-if [ -f "$CONFIG_PATH" ]; then
-  DISPLAY_CONFIG_PATH="$CONFIG_PATH"
-else
-  DISPLAY_CONFIG_PATH="$LEGACY_CONFIG_PATH"
-fi
-echo -e "  Config:     $DISPLAY_CONFIG_PATH"
+echo -e "  Config:     $CONFIG_PATH"
 echo -e "  Logs:       $INSTALL_DIR/logs/"
 echo -e "  Data:       $INSTALL_DIR/data/"
 echo ""

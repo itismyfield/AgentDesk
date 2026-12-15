@@ -98,7 +98,7 @@ struct Ledger {
     unread_continuations: HashSet<(PathBuf, Option<String>)>,
     published: HashMap<FileKey, DateTime<Utc>>,
 }
-static STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
+pub(super) static STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
 pub fn initialize() {
     LazyLock::force(&STARTED);
 }
@@ -150,6 +150,12 @@ pub struct Proof {
     /// Rests on a resume start alone: the transcript's terminal belongs to an earlier run.
     resumed: bool,
     origin: ProofOrigin,
+}
+impl Proof {
+    pub(crate) fn restart(&self) -> bool {
+        use ProofOrigin::{RestoredHard, RestoredReply};
+        matches!(self.origin, RestoredHard | RestoredReply)
+    }
 }
 pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
     evidence(session, path, None, false)

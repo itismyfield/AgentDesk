@@ -1033,15 +1033,11 @@ async fn post_gate_identity_matched_live_delivery_lease_blocks_dead_frontier_wat
     let hook_provider = provider.clone();
     let hook = set_destructive_cancel_post_gate_hook_for_tests(Arc::new(move || {
         let key = live_turn_delivery_lease_key(&hook_shared, &hook_provider, channel);
-        assert!(hook_shared.delivery_lease(channel).try_acquire(
-            key,
-            super::super::LeaseHolder::Sink,
-            0,
-            128,
-            // Strictly in the past on the same monotonic clock the fence reads,
-            // which only moves forward from here.
-            super::super::lease_now_ms().saturating_sub(1),
-        ));
+        let cell = hook_shared.delivery_lease(channel);
+        let epoch = cell
+            .acquire(key, super::super::LeaseHolder::Sink, 0, 128, u64::MAX)
+            .expect("this turn claims the cell before expiry");
+        assert!(cell.expire_for_test(epoch));
     }));
     let _ = apply_relay_recovery_decision(
         &registry,
