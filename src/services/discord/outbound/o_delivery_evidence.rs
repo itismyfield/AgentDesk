@@ -452,7 +452,8 @@ async fn range_receipts(
     .await
     .ok()??;
     let local = local.as_deref();
-    let reads = futures::stream::iter(plan.pieces.iter().map(|piece| async move {
+    let reads = futures::stream::iter((0..plan.pieces.len()).map(move |index| async move {
+        let piece = &plan.pieces[index];
         if piece.key.channel_id != channel {
             return None;
         }
