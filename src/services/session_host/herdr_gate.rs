@@ -768,7 +768,7 @@ impl HerdrTarget {
 }
 
 /// The close of `pane`; every close this gate sends is built here.
-fn close_call(next_id: &AtomicU64, pane: &str) -> HerdrCall {
+pub(crate) fn close_call(next_id: &AtomicU64, pane: &str) -> HerdrCall {
     next_call(
         next_id,
         HerdrRequest::PaneClose {

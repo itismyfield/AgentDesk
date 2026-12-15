@@ -18,7 +18,6 @@ use tokio::time::Instant;
 
 use super::journal::{check_socket, invalid, open_private};
 use super::{Controller, Header, Relay};
-use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint};
@@ -135,20 +134,22 @@ impl RelayLaunch {
         })
     }
 
-    pub(crate) fn inactive(record: &HostedExecution) -> io::Result<bool> {
-        let owner = &record.owner;
-        let nonce = uuid::Uuid::parse_str(&record.execution_nonce)
-            .map_err(|_| invalid("invalid relay nonce"))?;
-        let base = Path::new(&owner.runtime_root)
-            .join("ar")
-            .join(nonce.simple().to_string());
+    pub(crate) fn inactive(
+        root: &str,
+        execution_nonce: &str,
+        channel_id: &str,
+        owner_node: &str,
+        source: Option<&str>,
+    ) -> io::Result<bool> {
+        let nonce =
+            uuid::Uuid::parse_str(execution_nonce).map_err(|_| invalid("invalid relay nonce"))?;
+        let base = Path::new(root).join("ar").join(nonce.simple().to_string());
         let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
         if spec.dir != base.join(RELAY)
             || spec.header.execution_nonce != nonce
-            || spec.header.destination.to_string() != owner.channel_id
-            || spec.header.owner_node.as_deref() != Some(owner.owner_node.as_str())
-            || record.source_ref.initial_source.as_deref()
-                != Some(format!("{}:{}", spec.header.log_id, spec.dir.display()).as_str())
+            || spec.header.destination.to_string() != channel_id
+            || spec.header.owner_node.as_deref() != Some(owner_node)
+            || source != Some(format!("{}:{}", spec.header.log_id, spec.dir.display()).as_str())
         {
             return Ok(false);
         }

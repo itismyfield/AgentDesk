@@ -76,7 +76,6 @@ impl CloseAuthority {
 #[cfg(unix)]
 pub mod herdr_terminate {
     use super::{CloseAuthority, HostTerminateWarrant, TerminateProof};
-    use crate::services::session_host::herdr::contract::WriteAdmission;
     use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingClose;
     use crate::services::session_host::{HerdrTarget, TerminationFence};
 
@@ -100,17 +99,7 @@ pub mod herdr_terminate {
 
         pub fn issue_placed(placed: PlacedPendingClose, fence: &'a TerminationFence) -> Self {
             Self {
-                proof: HerdrCloseProof::Placed(Box::new(placed), fence, None),
-            }
-        }
-
-        pub(crate) fn issue_admitted_placed(
-            placed: PlacedPendingClose,
-            fence: &'a TerminationFence,
-            admission: &'a WriteAdmission,
-        ) -> Self {
-            Self {
-                proof: HerdrCloseProof::Placed(Box::new(placed), fence, Some(admission)),
+                proof: HerdrCloseProof::Placed(Box::new(placed), fence),
             }
         }
     }

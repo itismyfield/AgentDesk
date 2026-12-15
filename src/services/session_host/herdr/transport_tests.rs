@@ -521,12 +521,7 @@ fn guarded_close_hands_off_no_bytes_after_admission_is_lost() {
     let server = serve(vec![ok()]);
     let transport = transport_with(&server, config(), vec![SEVEN]);
     let verified = witness(&server, 7, 1_000);
-    let close = HerdrCall {
-        id: "adk-close".into(),
-        request: HerdrRequest::PaneClose {
-            pane_id: PANE.into(),
-        },
-    };
+    let close = crate::services::session_host::herdr_gate::close_call(&Default::default(), PANE);
     let denied = HerdrTransportError::NotSent("superseded epoch".into());
     assert_eq!(
         transport.call_with_admission(
@@ -550,5 +545,5 @@ fn guarded_close_hands_off_no_bytes_after_admission_is_lost() {
     let conns = observed.conns.lock().unwrap();
     assert_eq!(conns.len(), 2);
     assert_eq!(conns[&0].bytes, 0);
-    assert_eq!(conns[&1].request.as_ref().unwrap()["method"], "pane.close");
+    assert_eq!(conns[&1].request.as_ref().unwrap(), &json!(close));
 }

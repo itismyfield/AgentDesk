@@ -24,8 +24,9 @@ pub enum HerdrTransportError {
 }
 
 pub type HerdrOutcome = Result<HerdrReply, HerdrTransportError>;
-pub type FrameWrite<'a> = Box<dyn FnOnce() -> Result<(), HerdrTransportError> + 'a>;
-pub type WriteAdmission = dyn Fn(FrameWrite<'_>) -> Result<(), HerdrTransportError> + Send + Sync;
+pub(crate) type FrameWrite<'a> = Box<dyn FnOnce() -> Result<(), HerdrTransportError> + 'a>;
+pub(crate) type WriteAdmission =
+    dyn Fn(FrameWrite<'_>) -> Result<(), HerdrTransportError> + Send + Sync;
 
 /// One request per connection: Herdr answers one and closes, so the transport dials anew
 /// for each call, and every answer comes with the server that gave it.

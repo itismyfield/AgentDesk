@@ -36,15 +36,17 @@ fn close_herdr(proof: HerdrCloseProof<'_>, authority: CloseAuthority) -> HerdrTe
         }
         return HerdrTerminateResult::Refused(TerminateRefusal::Disabled);
     }
-    let (judged, admission) = match proof {
+    let judged = match proof {
         HerdrCloseProof::Recorded(target, Some(fence)) => {
-            (target.pin_terminate_fenced(fence).map(|()| target), None)
+            target.pin_terminate_fenced(fence).map(|()| (target, None))
         }
-        HerdrCloseProof::Recorded(target, None) => (target.pin_terminate().map(|()| target), None),
-        HerdrCloseProof::Placed(placed, fence, admission) => (placed.pin(fence), admission),
+        HerdrCloseProof::Recorded(target, None) => target.pin_terminate().map(|()| (target, None)),
+        HerdrCloseProof::Placed(placed, fence) => placed.pin(fence),
     };
     match judged {
-        Ok(target) => target.send_close_pinned(authority, admission).into(),
+        Ok((target, admission)) => target
+            .send_close_pinned(authority, admission.as_deref())
+            .into(),
         Err(why) => HerdrTerminateResult::Refused(TerminateRefusal::Gate(why)),
     }
 }

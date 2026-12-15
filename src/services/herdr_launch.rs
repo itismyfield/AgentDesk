@@ -873,6 +873,18 @@ pub async fn retire_own_pending(
     retire_own_pending_as(pool, (owner, CHANNEL_OWNER), nonce, placed, false).await
 }
 
+#[cfg(unix)]
+pub(crate) fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {
+    let owner = &record.owner;
+    crate::services::agy_acp::relay::launch::RelayLaunch::inactive(
+        &owner.runtime_root,
+        &record.execution_nonce,
+        &owner.channel_id,
+        &owner.owner_node,
+        record.source_ref.initial_source.as_deref(),
+    )
+}
+
 async fn retire_own_pending_as(
     pool: &PgPool,
     (owner, kind): (&HostedOwner, SessionIdentityKind),
@@ -895,8 +907,7 @@ async fn retire_own_pending_as(
                 {
                     let record = record.clone();
                     if !tokio::task::spawn_blocking(move || {
-                        crate::services::agy_acp::relay::launch::RelayLaunch::inactive(&record)
-                            .unwrap_or(false)
+                        relay_inactive(&record).unwrap_or(false)
                     })
                     .await
                     .unwrap_or(false)

@@ -21,8 +21,8 @@ use crate::services::tui_o::{
     ownership::{self, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
-        ApprovedTurn, PendingAdmission, Placement, ProduceFailure, TurnLease, finish_recorded,
-        finish_unreserved, idle_scan_complete, prepare_recorded, produce_recorded,
+        ApprovedTurn, Placement, ProduceFailure, TurnLease, finish_recorded, finish_unreserved,
+        idle_scan_complete, prepare_recorded, produce_recorded,
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
@@ -281,6 +281,7 @@ impl Candidate {
         let transition =
             SessionTransitionLease::borrow(shared.as_ref(), self.destination, transition)
                 .map_err(|_| "agy recorded admission lost its channel transition")?;
+        let gateway = (&self.gate, self.epoch.get());
         let (placement, host) = prepare_recorded(
             &self.root,
             pool,
@@ -288,11 +289,7 @@ impl Candidate {
             (session, &shared.token_hash),
             &request,
             launch_context,
-            PendingAdmission {
-                transition: &transition,
-                gateway: (&self.gate, self.epoch.get()),
-                owner_port: HERDR_OWNER_PORT,
-            },
+            ((&transition).into(), gateway, HERDR_OWNER_PORT),
         )
         .await?;
         Ok((

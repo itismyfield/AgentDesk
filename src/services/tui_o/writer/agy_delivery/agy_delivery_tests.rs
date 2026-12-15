@@ -1648,7 +1648,7 @@ fn o_writer_chunks_keep_utf8_ranges_and_every_original_byte() {
 }
 
 mod pending {
-    use super::super::producer::{PendingAdmission, available, launch_bound, lookup};
+    use super::super::producer::{available, launch_bound, lookup};
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
@@ -1797,9 +1797,9 @@ mod pending {
 
         fn call_with_witness(&self, call: &HerdrCall, witness: &ServerWitness) -> HerdrOutcome {
             assert_eq!(witness, &self.witness);
-            assert!(
-                matches!(&call.request, HerdrRequest::PaneClose { pane_id } if pane_id == "w1:p1")
-            );
+            let expected =
+                crate::services::session_host::herdr_gate::close_call(&Default::default(), "w1:p1");
+            assert_eq!(call.request, expected.request);
             assert!(!self.child.load(SeqCst));
             assert!(self.pane.swap(false, SeqCst));
             self.closes.fetch_add(1, SeqCst);
@@ -2000,15 +2000,13 @@ mod pending {
                 let guard = transition_host.locks.lock(channel_id).try_lock_owned().unwrap();
                 let transition = SessionTransitionLease::borrow(&transition_host, channel_id, &guard).unwrap();
                 let prepare = async |epoch| {
-                    let admission = PendingAdmission {
-                        transition: &transition, gateway: (&gate, epoch),
-                        owner_port: OwnerPort {
-                            takeover_ended: |_, _, _| {},
-                            close_unrecorded: |_, _| panic!("fixture owns no unrecorded execution"),
-                            retire_bound: |_, _, _| panic!("fixture owns no bound execution"),
-                        },
+                    let port = OwnerPort {
+                        takeover_ended: |_, _, _| {},
+                        close_unrecorded: |_, _| panic!("fixture owns no unrecorded execution"),
+                        retire_bound: |_, _, _| panic!("fixture owns no bound execution"),
                     };
-                    available(&pool, &owner, &endpoint, host.clone(), &admission).await
+                    let admission = ((&transition).into(), (&gate, epoch), port);
+                    available(&pool, &owner, &endpoint, host.clone(), admission).await
                 };
                 if stale {
                     assert_eq!(error, "Authority");

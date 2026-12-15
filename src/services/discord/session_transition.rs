@@ -60,20 +60,18 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
         })
     }
 
-    pub(crate) fn covers(&self, owner: &HostedOwner) -> bool {
-        owner.discord_token_hash == self.shared.transition_token_hash()
-            && owner.channel_id == self.channel.to_string()
+    fn guard(&self) -> &tokio::sync::OwnedMutexGuard<()> {
+        match &self.hold {
+            TransitionHold::Owned(guard) => guard,
+            TransitionHold::Borrowed(guard) => guard,
+        }
     }
 
     pub fn matches(&self, shared: &S, channel: ChannelId) -> bool {
-        let guard = match &self.hold {
-            TransitionHold::Owned(guard) => guard,
-            TransitionHold::Borrowed(guard) => guard,
-        };
         std::ptr::eq(self.shared, shared)
             && self.channel == channel
             && Arc::ptr_eq(
-                tokio::sync::OwnedMutexGuard::mutex(guard),
+                tokio::sync::OwnedMutexGuard::mutex(self.guard()),
                 &shared.transition_locks().lock(channel),
             )
     }
@@ -81,8 +79,8 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
 
 /// The channel's transition lock held for one unplaced-launch resolution, by the bot whose rows it
 /// may resolve.
-pub struct UnplacedLease {
-    _guard: tokio::sync::OwnedMutexGuard<()>,
+pub struct UnplacedLease<G = tokio::sync::OwnedMutexGuard<()>> {
+    _guard: G,
     token_hash: String,
     channel: ChannelId,
 }
@@ -108,12 +106,18 @@ impl UnplacedLease {
             .map_err(|_| SessionTransitionBusy)?;
         Ok(Self::held(shared, channel, guard))
     }
+}
 
-    fn held<S: SessionTransitionHost>(
-        shared: &S,
-        channel: ChannelId,
-        guard: tokio::sync::OwnedMutexGuard<()>,
-    ) -> Self {
+impl<'a, S: SessionTransitionHost> From<&'a SessionTransitionLease<'_, S>>
+    for UnplacedLease<&'a tokio::sync::OwnedMutexGuard<()>>
+{
+    fn from(lease: &'a SessionTransitionLease<'_, S>) -> Self {
+        Self::held(lease.shared, lease.channel, lease.guard())
+    }
+}
+
+impl<G> UnplacedLease<G> {
+    fn held<S: SessionTransitionHost>(shared: &S, channel: ChannelId, guard: G) -> Self {
         Self {
             _guard: guard,
             token_hash: shared.transition_token_hash().to_owned(),

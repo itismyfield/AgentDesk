@@ -11,9 +11,7 @@ pub use live::{LiveReplay, LiveTransport};
 #[cfg(unix)]
 mod producer;
 #[cfg(unix)]
-pub use producer::{
-    ApprovedTurn, PendingAdmission, Placement, ProduceFailure, prepare_recorded, produce_recorded,
-};
+pub use producer::{ApprovedTurn, Placement, ProduceFailure, prepare_recorded, produce_recorded};
 
 #[cfg(unix)]
 mod recovery;

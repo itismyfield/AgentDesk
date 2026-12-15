@@ -17,9 +17,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLocation, HostedOwner,
     HostedRecord, HostedState, ProcessStamp, record_launch_evidence_pg,
 };
-use crate::services::discord::session_transition::{
-    SessionTransitionHost, SessionTransitionLease, UnplacedLease,
-};
+use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::session_host::{PaneOccupant, ServerWitness, herdr::contract::WriteAdmission};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, context_of_env_path, execution_context,
@@ -247,23 +245,17 @@ pub struct Unplaced<'a> {
 
 /// Resolves the Pending while `lease` holds its channel; every write is a CAS on what was read.
 pub async fn resolve_unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> Resolution {
-    resolve_leased(lease.covers(target.owner), target, None).await
+    resolve_leased(lease, target, None).await
 }
 
-pub(crate) async fn resolve_under_transition(
-    lease: &SessionTransitionLease<'_, impl SessionTransitionHost>,
-    target: &Unplaced<'_>,
-    admission: Arc<WriteAdmission>,
-) -> Resolution {
-    resolve_leased(lease.covers(target.owner), target, Some(admission)).await
-}
+pub(crate) type BorrowedLease<'a> = UnplacedLease<&'a tokio::sync::OwnedMutexGuard<()>>;
 
-async fn resolve_leased(
-    covers: bool,
+pub(crate) async fn resolve_leased<G>(
+    lease: &UnplacedLease<G>,
     target: &Unplaced<'_>,
     admission: Option<Arc<WriteAdmission>>,
 ) -> Resolution {
-    let resolution = if covers {
+    let resolution = if lease.covers(target.owner) {
         resolve(target, admission).await
     } else {
         Resolution::Held("the lease is another channel's".into())

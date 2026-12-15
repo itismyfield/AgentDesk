@@ -23,7 +23,6 @@ use crate::services::agy_acp::{
     },
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
-use crate::services::discord::session_transition::{SessionTransitionHost, SessionTransitionLease};
 use crate::services::herdr_launch::{
     self, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost,
     HerdrLaunchOutcome, OwnerPort,
@@ -107,13 +106,13 @@ fn close_admission(gate: Arc<OwnershipGate>, epoch: u64) -> Arc<WriteAdmission> 
     })
 }
 
-fn placed_ended(record: &HostedExecution, admission: &WriteAdmission) -> Result<bool, String> {
+fn placed_ended(record: &HostedExecution, admission: Arc<WriteAdmission>) -> Result<bool, String> {
     let owner = &record.owner;
     let context = execution_context(&owner.provider, &record.execution_nonce)?;
     if context.tmux_session != owner.logical_key
         || context.channel_id != owner.channel_id.parse().ok()
         || context.owner_runtime_root != owner.runtime_root
-        || !RelayLaunch::inactive(record).map_err(problem)?
+        || !herdr_launch::relay_inactive(record).map_err(problem)?
     {
         return Ok(false);
     }
@@ -123,8 +122,9 @@ fn placed_ended(record: &HostedExecution, admission: &WriteAdmission) -> Result<
     let created = context.created_at.into();
     if let Some(warrant) = target.observe(created)? {
         let fence = target.fence().map_err(problem)?;
-        let closed = terminate_herdr_once(OperatorTerminateWarrant::issue_admitted_placed(
-            warrant, &fence, admission,
+        let closed = terminate_herdr_once(OperatorTerminateWarrant::issue_placed(
+            warrant.admitted(admission),
+            &fence,
         ));
         if !matches!(
             closed,
@@ -137,23 +137,22 @@ fn placed_ended(record: &HostedExecution, admission: &WriteAdmission) -> Result<
             return Ok(false);
         }
     }
-    RelayLaunch::inactive(record).map_err(problem)
+    herdr_launch::relay_inactive(record).map_err(problem)
 }
 
-pub struct PendingAdmission<'a, S> {
-    pub transition: &'a SessionTransitionLease<'a, S>,
-    pub gateway: (&'a Arc<OwnershipGate>, u64),
-    pub owner_port: OwnerPort,
-}
+pub(super) type PendingAdmission<'a> = (
+    unplaced::BorrowedLease<'a>,
+    (&'a Arc<OwnershipGate>, u64),
+    OwnerPort,
+);
 
 pub(super) async fn available(
     pool: &PgPool,
     owner: &HostedOwner,
     endpoint: &HerdrLaunchEndpoint,
     host: Arc<dyn HerdrLaunchHost>,
-    admission: &PendingAdmission<'_, impl SessionTransitionHost>,
+    (transition, (gate, epoch), owner_port): PendingAdmission<'_>,
 ) -> Result<HostedObservation, String> {
-    let (gate, epoch) = admission.gateway;
     let resolve = async {
         let HostedLookup::Found(current) =
             load_hosted_execution_pg(pool, lookup(owner, SessionIdentityKind::DiscordChannel))
@@ -164,7 +163,7 @@ pub(super) async fn available(
         let HostedRecord::Known(record) = &current.record else {
             return Ok(current);
         };
-        if record.owner != *owner || !admission.transition.covers(owner) {
+        if record.owner != *owner || !transition.covers(owner) {
             return Err("agy recorded execution still holds its channel".into());
         }
         if record.state != HostedState::Pending {
@@ -185,11 +184,9 @@ pub(super) async fn available(
                 endpoint,
                 host,
                 quiet: unplaced::quiet(),
-                close_unrecorded: admission.owner_port.close_unrecorded,
+                close_unrecorded: owner_port.close_unrecorded,
             };
-            return match unplaced::resolve_under_transition(admission.transition, &target, close)
-                .await
-            {
+            return match unplaced::resolve_leased(&transition, &target, Some(close)).await {
                 Resolution::Retired => retired_row(pool, record).await,
                 Resolution::Adopted => Err("agy adopted execution still holds its channel".into()),
                 Resolution::Held(reason) => Err(reason),
@@ -200,7 +197,7 @@ pub(super) async fn available(
             if pending.expected.is_some() {
                 Ok(matches!(resident(&pending), Resident::Ended))
             } else {
-                placed_ended(&pending, close.as_ref())
+                placed_ended(&pending, close)
             }
         })
         .await
@@ -252,7 +249,7 @@ pub async fn prepare_recorded(
     (session_key, token_hash): (&str, &str),
     request: &ProviderTurnRequest,
     context: ProviderExecutionContext,
-    admission: PendingAdmission<'_, impl SessionTransitionHost>,
+    admission: PendingAdmission<'_>,
 ) -> Result<(Placement, TurnHost), String> {
     let provider = ProviderKind::Antigravity;
     if request.provider != provider {
@@ -268,7 +265,7 @@ pub async fn prepare_recorded(
     let host = crate::services::claude::herdr_turn::boot_launch_host()
         .ok_or("agy recorded launch host is unavailable")?;
     let identity = SessionIdentityKind::DiscordChannel;
-    let mut current = available(pool, &owner, &endpoint, host.clone(), &admission).await?;
+    let mut current = available(pool, &owner, &endpoint, host.clone(), admission).await?;
     let mut execution_nonce = Uuid::new_v4();
     let mut source = None;
     let mut selector = None;

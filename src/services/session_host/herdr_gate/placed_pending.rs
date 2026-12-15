@@ -16,6 +16,7 @@ pub struct PlacedPendingClose {
     witness: ServerWitness,
     path: PathBuf,
     evidence: CloseEvidence,
+    admission: Option<Arc<WriteAdmission>>,
 }
 
 /// A subsequent owner, including after a restart, must re-observe the same server and root.
@@ -113,13 +114,22 @@ impl PlacedPendingTarget {
             witness,
             path,
             evidence,
+            admission: None,
         }))
     }
 }
 
 impl PlacedPendingClose {
+    pub(crate) fn admitted(mut self, admission: Arc<WriteAdmission>) -> Self {
+        self.admission = Some(admission);
+        self
+    }
+
     /// Prepare the durable proof before the final shell check and the pinned close.
-    pub(crate) fn pin(self, fence: &TerminationFence) -> Result<HerdrTarget, HerdrGateRefusal> {
+    pub(crate) fn pin(
+        self,
+        fence: &TerminationFence,
+    ) -> Result<(HerdrTarget, Option<Arc<WriteAdmission>>), HerdrGateRefusal> {
         let gate = &self.target.0;
         if !Arc::ptr_eq(&gate.fence, &fence.0.fence) {
             return Err(HerdrGateRefusal::OtherNonce);
@@ -144,7 +154,7 @@ impl PlacedPendingClose {
             mutation,
             _permit: None,
         });
-        Ok(self.target)
+        Ok((self.target, self.admission))
     }
 
     fn persist(&self) -> Result<(), String> {
