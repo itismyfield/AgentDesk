@@ -8,7 +8,7 @@ use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::{
     drive::{Front, Handoff},
-    refusal::{Cause, Failure, NoKey},
+    refusal::{Attempt, Cause, Failure, NoKey},
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use sqlx::PgPool;

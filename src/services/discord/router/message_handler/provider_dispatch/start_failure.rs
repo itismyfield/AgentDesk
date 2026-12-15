@@ -557,7 +557,7 @@ pub(super) fn run(
 ) -> Result<(), String> {
     let failure = owner.as_ref().map(Failure::owner);
     if failure.is_none() {
-        return super::execute_inner(turn, start, sender, owner);
+        return super::execute_inner(turn, start, sender, owner).map_err(String::from);
     }
     crate::services::claude::herdr_turn::take_owner_bound_failure();
     let watch = row_removed::watch(turn.provider, turn.channel_id);
@@ -568,7 +568,7 @@ pub(super) fn run(
     let result = match result {
         Ok(result) => result,
         Err(info) => match producer_panic("owner streaming", info) {
-            StreamMessage::Error { message, .. } => Err(message),
+            StreamMessage::Error { message, .. } => Err(message.into()),
             _ => unreachable!(),
         },
     };
@@ -594,7 +594,8 @@ pub(super) fn run(
     }
     failure
         .expect("owner failure context")
-        .finish(&context, watch, result)
+        .finish_attempt(&context, watch, result, None)
+        .map_err(String::from)
 }
 
 #[cfg(any(test, feature = "test-support"))]

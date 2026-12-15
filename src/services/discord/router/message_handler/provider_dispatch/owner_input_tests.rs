@@ -1006,7 +1006,7 @@ async fn execute_cold_retry_for_test(
     let finished = await_within(task, WAIT_CAP)
         .await
         .expect("cold turn panicked");
-    result.unwrap_or_else(|_| finished.map_err(Failure::from))
+    result.unwrap_or(finished)
 }
 
 impl OwnerTurn {
