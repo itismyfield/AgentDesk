@@ -9,27 +9,11 @@ use sqlx::{Postgres, Transaction};
 #[derive(Clone)]
 pub struct Context {
     pub policy_channel: String,
-    pub fixed: bool,
+    pub(crate) fixed: bool,
     pub pair: [String; 2],
     pub gateway: Option<String>,
     pub auth_profile: String,
     pub lease_seconds: i64,
-}
-
-impl Context {
-    pub(super) fn from_proof(proof: &Value, policy: &str, pair: [String; 2]) -> Self {
-        Self {
-            fixed: proof["o_home"].is_string(),
-            policy_channel: policy.into(),
-            pair,
-            gateway: Some(
-                crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
-            ),
-            auth_profile: proof["auth_profile"].as_str().unwrap_or_default().into(),
-            lease_seconds: i64::try_from(super::super::worker_heartbeat_lease_secs())
-                .unwrap_or(i64::MAX),
-        }
-    }
 }
 
 pub struct Shared {
@@ -49,15 +33,13 @@ impl Shared {
     }
 
     pub(crate) fn target(&self) -> Target<'_> {
-        if self.context.fixed {
-            return Target::Selected(&self.context.pair[0]);
-        }
         let home = if self.conflict {
             Home::Conflict
         } else {
             self.home.as_deref().map_or(Home::Unknown, Home::Known)
         };
         fallback::choose_target(&fallback::Snapshot {
+            fixed: self.context.fixed,
             home,
             pair: [&self.context.pair[0], &self.context.pair[1]],
             availability: self.availability,
@@ -73,7 +55,7 @@ fn override_home(value: &Value) -> Option<String> {
 }
 
 /// Raw override, parent override and agent defaults: the evidence a stored plan keeps.
-async fn home_rows(
+pub(super) async fn home_rows(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
     policy_channel: &str,
@@ -86,26 +68,6 @@ async fn home_rows(
     )
     .bind(id.provider()).bind(id.raw_channel_id()).bind(policy_channel)
     .fetch_one(&mut **tx).await
-}
-
-/// Promotion rechecks only the stored home evidence, so stored custody still drains while off.
-pub(crate) async fn proof_holds_on_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &OwnerIdentity,
-    proof: &Value,
-) -> Result<bool, sqlx::Error> {
-    let Some(policy_channel) = proof["policy_channel"].as_str() else {
-        return Ok(false);
-    };
-    if let Some(target) = proof["o_home"].as_str() {
-        let context = Context::from_proof(proof, policy_channel, [target.into(), target.into()]);
-        let fresh = read_on_tx(tx, id, &context).await?;
-        return Ok(fresh.proof == *proof && fresh.availability[0] == Availability::Available);
-    }
-    let home = home_rows(tx, id, policy_channel).await?;
-    Ok(["raw", "parent", "agents"]
-        .iter()
-        .all(|part| home[*part] == proof[*part]))
 }
 
 /// Each node publishes its own control/REST providers; the gateway never vouches for another Mac.

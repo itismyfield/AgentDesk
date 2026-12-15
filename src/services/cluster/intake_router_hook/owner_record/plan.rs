@@ -15,6 +15,42 @@ pub struct Plan {
     pub expected: Option<(String, i64, String)>,
 }
 
+fn context_from_proof(proof: &Value, policy: &str, pair: [String; 2]) -> snapshot::Context {
+    snapshot::Context {
+        fixed: proof["o_home"].is_string(),
+        policy_channel: policy.into(),
+        pair,
+        gateway: Some(
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
+        ),
+        auth_profile: proof["auth_profile"].as_str().unwrap_or_default().into(),
+        lease_seconds: i64::try_from(super::super::worker_heartbeat_lease_secs())
+            .unwrap_or(i64::MAX),
+    }
+}
+
+impl Plan {
+    pub(super) async fn proof_holds_on_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: &OwnerIdentity,
+    ) -> Result<bool, sqlx::Error> {
+        let proof = &self.home_proof;
+        let Some(policy) = proof["policy_channel"].as_str() else {
+            return Ok(false);
+        };
+        let Some(target) = proof["o_home"].as_str() else {
+            let home = snapshot::home_rows(tx, id, policy).await?;
+            return Ok(["raw", "parent", "agents"]
+                .iter()
+                .all(|part| home[*part] == proof[*part]));
+        };
+        let context = context_from_proof(proof, policy, [target.into(), target.into()]);
+        let fresh = snapshot::read_on_tx(tx, id, &context).await?;
+        Ok(fresh.proof == *proof && fresh.availability[0].is_available())
+    }
+}
+
 fn owner(snapshot: &snapshot::Shared) -> Option<(String, i64, String)> {
     snapshot
         .owner
@@ -180,7 +216,7 @@ pub(crate) async fn replan_stale(
         };
         pair
     };
-    let context = snapshot::Context::from_proof(proof, policy, pair);
+    let context = context_from_proof(proof, policy, pair);
     replan_held(pool, id, &context).await
 }
 
