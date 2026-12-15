@@ -340,7 +340,7 @@ impl IntakeRig {
             let settled = settled.clone();
             let result = result.lock().unwrap_or_else(|p| p.into_inner()).take();
             Box::pin(async move {
-                let _ = result.map(|result| settled.send(result));
+                let _ = result.map(|result| settled.send(result.map_err(String::from)));
             })
         }));
         (drive, receiver)
