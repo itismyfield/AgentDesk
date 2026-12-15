@@ -52,7 +52,6 @@ pub enum GateReason {
     UnresolvedFinding(String),
     UnverifiedScope(String),
     InvalidInheritance(String),
-    WebGptMismatch(String),
     ReviewIssues(String),
 }
 
