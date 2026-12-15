@@ -176,10 +176,4 @@ impl ProviderKind {
             .map(|entry| entry.managed_tmux_backend)
             .unwrap_or(false)
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn managed_tmux_wrapper_subcommand(&self) -> Option<&'static str> {
-        self.catalog_entry()
-            .and_then(|entry| entry.managed_tmux_wrapper_subcommand)
-    }
 }

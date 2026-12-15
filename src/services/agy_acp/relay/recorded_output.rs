@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -33,6 +34,7 @@ pub struct RecordedPrompt {
     pub(in crate::services::agy_acp::relay) session: String,
     pub terminal: Option<(u64, RecordedTerminal)>,
     pub output: TurnOutput,
+    pub(crate) steered: BTreeSet<u64>,
     key: TurnKey,
     execution_nonce: Uuid,
 }
@@ -67,11 +69,9 @@ impl RecordedPrompt {
             let (dir, header) = (dir.to_owned(), header.clone());
             let present = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
                 let mut prefix = Prefix::open(&dir, &header)?;
-                let intent = prompt_intent(key);
                 let accepted = prompt_action(key);
                 while let Some(entry) = prefix.next_until(end)? {
                     match entry.record {
-                        Record::Intent { body, .. } if body == intent => return Ok(true),
                         Record::Accepted { action, .. } if action.key == accepted => {
                             return Ok(true);
                         }
@@ -162,14 +162,43 @@ fn read_recorded_prompt(
     let mut cursor = Prefix::open(dir, header)?;
     let mut session_output = SessionOutput::new(&session);
     let mut written = None;
+    let mut foreground = None;
     let mut exited = false;
-    let mut terminal = None;
+    let mut ended = None;
     let mut active = false;
+    let mut needs = BTreeMap::new();
+    let mut members = BTreeMap::<u64, Steering>::new();
+    let mut covered = BTreeSet::new();
     while let Some(entry) = cursor.next_until(end)? {
         if entry.span.start == start {
             active = true;
         }
+        let open =
+            foreground.is_none() || written.is_none() || members.values().any(Steering::open);
+        if !active || !open {
+            if !active {
+                session_output.observe_config(&entry);
+            }
+            if let Record::Accepted { action, .. } = &entry.record
+                && action
+                    .key
+                    .starts_with(&format!("steering-prompt:{}:", key.nonce))
+            {
+                return Err(invalid("agy steering action passed a closed turn"));
+            }
+            continue;
+        }
         match &entry.record {
+            Record::Intent { epoch, body } if body["kind"] == "steering_prompt" => {
+                if let Some(message) = body["message"].as_u64()
+                    && *body == crate::services::agy_acp::relay::steering::intent(key, message)
+                {
+                    if message == 0 || message == key.id.get() || !covered.insert(message) {
+                        return Err(invalid("duplicate agy steering intent"));
+                    }
+                    needs.insert(entry.span.start, (*epoch, message));
+                }
+            }
             Record::WriteResult {
                 accepted_start,
                 complete,
@@ -178,7 +207,19 @@ fn read_recorded_prompt(
                     return Err(invalid("duplicate agy prompt write result"));
                 }
             }
-            Record::Accepted { action, .. } if entry.span.start != start => {
+            Record::WriteResult {
+                accepted_start,
+                complete,
+            } => {
+                if let Some(member) = members
+                    .values_mut()
+                    .find(|member| member.start == *accepted_start)
+                    && member.written.replace(*complete).is_some()
+                {
+                    return Err(invalid("duplicate agy steering write result"));
+                }
+            }
+            Record::Accepted { epoch, action } if entry.span.start != start => {
                 if let Some(Inbound::Request {
                     id: other_id,
                     method,
@@ -186,15 +227,40 @@ fn read_recorded_prompt(
                 }) = rpc::parse(&action.raw)
                 {
                     if other_id.as_u64() == Some(id)
-                        || (active
-                            && terminal.is_none()
-                            && method == "session/prompt"
-                            && params["sessionId"] == session)
+                        || members.contains_key(&other_id.as_u64().unwrap_or(0))
                     {
-                        return Err(invalid("ambiguous agy prompt ownership"));
+                        return Err(invalid("duplicate agy prompt id"));
                     }
-                    if method == "session/prompt" {
-                        continue;
+                    if method == "session/prompt" && params["sessionId"] == session {
+                        let Some((expected_epoch, message)) = needs.remove(&action.cause) else {
+                            return Err(invalid("ambiguous agy prompt ownership"));
+                        };
+                        let member =
+                            crate::db::turns::discord_turn_id(key.destination.get(), message);
+                        if *epoch != expected_epoch
+                            || action.key
+                                != crate::services::agy_acp::relay::steering::action_key(
+                                    key, message,
+                                )
+                            || action.direction != Direction::Request
+                            || action.rpc_id.as_ref() != Some(&other_id)
+                            || action.members.as_slice() != std::slice::from_ref(&member)
+                        {
+                            return Err(invalid("invalid agy steering receipt"));
+                        }
+                        let rpc_id = other_id
+                            .as_u64()
+                            .filter(|id| *id > 0)
+                            .ok_or_else(|| invalid("invalid agy steering id"))?;
+                        members.insert(
+                            rpc_id,
+                            Steering {
+                                message,
+                                start: entry.span.start,
+                                written: None,
+                                result: None,
+                            },
+                        );
                     }
                 }
             }
@@ -203,33 +269,49 @@ fn read_recorded_prompt(
                     id: response_id,
                     outcome,
                 }) = rpc::parse(raw)
-                    && response_id == id
-                    && active
                 {
-                    let stop = match outcome {
-                        Ok(result) => RecordedTerminal::Stop(wire::parse_stop_reason(&result)),
-                        Err(_) => RecordedTerminal::Refused,
-                    };
-                    if terminal.replace((entry.span.end, stop)).is_some() {
-                        return Err(invalid("duplicate agy prompt response"));
+                    if response_id == id {
+                        let stop = match outcome {
+                            Ok(result) => RecordedTerminal::Stop(wire::parse_stop_reason(&result)),
+                            Err(_) => RecordedTerminal::Refused,
+                        };
+                        if foreground.replace((entry.span.end, stop)).is_some() {
+                            return Err(invalid("duplicate agy prompt response"));
+                        }
+                    } else if let Some(member) = members.get_mut(&response_id) {
+                        let ok = outcome.is_ok_and(|reply| {
+                            matches!(
+                                wire::parse_stop_reason(&reply),
+                                StopReason::EndTurn
+                                    | StopReason::MaxTokens
+                                    | StopReason::MaxTurnRequests
+                            )
+                        });
+                        if member.result.replace(ok).is_some() {
+                            return Err(invalid("duplicate agy steering response"));
+                        }
                     }
-                    session_output.observe(&entry);
-                    continue;
                 }
             }
-            Record::Exit { .. } if active => exited = true,
-            Record::Seal if terminal.is_none() && active => {
-                terminal = Some((entry.span.end, RecordedTerminal::Exited));
-            }
+            Record::Exit { .. } => exited = true,
+            Record::Seal => ended = Some(entry.span.end),
             _ => {}
         }
-        if terminal.is_none() {
-            session_output.observe(&entry);
+        session_output.observe(&entry);
+        if foreground.is_some()
+            && !members.values().any(Steering::open)
+            && let Some((seq, _)) = foreground.as_mut()
+        {
+            *seq = entry.span.end;
         }
     }
-    if terminal.is_none() && exited && relay_ended {
-        terminal = Some((end, RecordedTerminal::Exited));
-    }
+    let ended = ended.or_else(|| (exited && relay_ended).then_some(end));
+    let terminal = match (foreground, ended) {
+        (Some((seq, terminal)), Some(ended)) => Some((seq.max(ended), terminal)),
+        (terminal, None) if !members.values().any(Steering::open) => terminal,
+        (None, Some(ended)) => Some((ended, RecordedTerminal::Exited)),
+        _ => None,
+    };
     if !matches!(terminal, Some((_, RecordedTerminal::Exited))) {
         match written {
             Some(true) => {}
@@ -237,22 +319,41 @@ fn read_recorded_prompt(
             None => return Ok((None, false)),
         }
     }
-    let output = session_output.turn;
+    let steered = members
+        .into_values()
+        .filter_map(|member| {
+            (member.written == Some(true) && member.result == Some(true)).then_some(member.message)
+        })
+        .collect();
     Ok((
         Some(RecordedPrompt {
             conversation,
             start,
             rpc_id: id,
-            session,
             terminal,
             output: if written == Some(true) {
-                output
+                session_output.turn
             } else {
                 TurnOutput::default()
             },
+            session,
+            steered,
             key,
             execution_nonce: header.execution_nonce,
         }),
         false,
     ))
+}
+
+struct Steering {
+    message: u64,
+    start: u64,
+    written: Option<bool>,
+    result: Option<bool>,
+}
+
+impl Steering {
+    fn open(&self) -> bool {
+        self.written.is_none() || (self.written == Some(true) && self.result.is_none())
+    }
 }

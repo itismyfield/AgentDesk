@@ -187,61 +187,6 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
     .await;
 }
 
-/// #5068 r3 (R2) — the state health used to be unable to name.
-///
-/// A residue with no terminal episode nonce is held by the reconciler FOREVER:
-/// no I/O gate clears, and nothing but a user cancel or a newer episode changes
-/// the answer. Before r3 `residual_occupancy` collapsed to a single bool, so
-/// this channel reported `active` — byte-identical to a turn that is simply
-/// running, which is precisely the case an operator most needs to spot. Health
-/// still refuses to claim `residual` (the reconciler will not act), but it now
-/// says the mailbox is held rather than pretending it is busy.
-#[tokio::test(flavor = "current_thread")]
-async fn health_names_the_permanently_held_residue_instead_of_calling_it_active() {
-    crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
-        || async move {
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-            let channel_id = ChannelId::new(5_068_500);
-            let terminal_user_msg_id = 5_068_501;
-            seed_owner(
-                &shared,
-                channel_id,
-                5_068_502,
-                5_068_503,
-                Arc::new(CancelToken::from_persisted_turn_nonce(None)),
-            )
-            .await;
-            let mut nonceless_terminal = terminal_snapshot(terminal_user_msg_id, "");
-            nonceless_terminal.turn_nonce = None;
-
-            do_finalize(
-                TurnKey::new(channel_id, terminal_user_msg_id, 0),
-                ProviderKind::Claude,
-                &TerminalEvent::Complete,
-                FinalizeContext::bridge(),
-                Some(&nonceless_terminal),
-                &shared,
-            )
-            .await;
-            reconcile_once(&shared).await;
-
-            assert!(
-                crate::services::discord::mailbox_snapshot(&shared, channel_id)
-                    .await
-                    .cancel_token
-                    .is_some(),
-                "fixture premise: the reconciler holds this residue and never resolves it"
-            );
-            assert_eq!(
-                health_status(&shared, channel_id).await,
-                "residual_held",
-                "an indefinitely stranded mailbox must not be reported as an ordinary active turn"
-            );
-        },
-    )
-    .await;
-}
-
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink() {
@@ -707,6 +652,11 @@ async fn guarded_miss_residue_without_terminal_nonce_is_held() {
                 "the residual owner is still the exact token the reconciler refused to release"
             );
             assert!(!token.cancelled.load(Ordering::Relaxed));
+            assert_eq!(
+                health_status(&shared, channel_id).await,
+                "residual_held",
+                "an indefinitely stranded mailbox must not be reported as an ordinary active turn"
+            );
             assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
             assert!(
                 shared
