@@ -6,7 +6,6 @@ import hashlib
 import argparse
 import re
 import sys
-from collections import Counter
 from pathlib import Path
 try:
     from scripts import check_durable_frontier_writer_call_sites as classifier
@@ -19,7 +18,16 @@ except ModuleNotFoundError:
 
 D = "src/services/discord/"
 R = D + "runtime_bootstrap/boot_retirement"
-ENTRIES = {}
+INSTALLER = D + "watchers/lifecycle/o_only_install"
+RETIRED_INSTALLER_FILES = (INSTALLER + ".rs", INSTALLER + "_tests.rs")
+INSTALLER_FIXTURE = D + "watchers/lifecycle/watcher_install_fixture_tests.rs"
+RETIRED_INSTALLER_SYMBOL = re.compile(
+    r'\b(?:restore_retired_o_watchers|RetiredOWatcherRestore|install_mapped_retired_o_watcher'
+    r'|o_only_restore|o_only_retry|record_retired_o_install_outcome|retired_o_install_due'
+    r'|o_install_reason|install_retired_o_watcher|claim_retired_o_watcher_for_host'
+    r'|o_only_install|OOnlyInstall(?:Request|Outcome|Reason))\b'
+)
+INSTALLER_REFERENCE = re.compile(r'\binclude\s*!\s*\([^;]*?\)|#\[.*?\]', re.S)
 # Boot activation sites are pinned per function so unrelated edits elsewhere in a file pass;
 # "*" pins a whole file.
 PROTECTED = {
@@ -73,23 +81,31 @@ def protected_errors(path, code, pins):
                           f"after review re-pin {name!r}: {actual!r}")
     return errors
 
-def audit(sources, entries=ENTRIES, protected=PROTECTED, skips=frozenset()):
+def retired_installer_errors(name, parsed):
+    code, no_comments = parsed.active_views
+    errors = [
+        f"{name}: removed retired symbol {match.group()}"
+        for match in RETIRED_INSTALLER_SYMBOL.finditer("\n".join(parsed.code_lines))
+    ]
+    if "o_only_install" in no_comments:
+        for match in INSTALLER_REFERENCE.finditer(code):
+            if "o_only_install" in no_comments[match.start():match.end()]:
+                errors.append(f"{name}: removed installer reinclude")
+    return errors
+
+def retired_boot_path(path):
+    return path == R + ".rs" or path.startswith(R + "/")
+
+def audit(sources, protected=PROTECTED, skips=frozenset()):
     errors = []
-    for path, expected in entries.items():
-        code = sources.get(path, "")
-        if Counter(FN.findall(code)) != Counter(expected.split()):
-            errors.append(f"{path}: primitive entry manifest drift")
-        if re.search(r"\b(?:macro_rules|include|ctor|env|unsafe|Command)\b", code):
-            errors.append(f"{path}: unclassified activation syntax")
     for path, pins in protected.items():
         if path not in sources or not pins:
             errors.append(f"{path}: protected file missing or unpinned")
         errors.extend(protected_errors(path, sources.get(path, ""), pins))
-    tests = {R + "/" + name + "_tests.rs" for name in ("cohort", "completion", "publication")}
     for path, code in sources.items():
-        if path.startswith(R + "/") and path not in entries and path not in tests:
-            errors.append(f"{path}: unclassified primitive file")
-        if path in entries or path in skips or path in tests:
+        if retired_boot_path(path):
+            errors.append(f"{path}: deleted boot retirement module restored")
+        if path in skips:
             continue
         if "/legacy_supervision" in path:
             errors.append(f"{path}: deleted RETIRED owner restored")
@@ -117,17 +133,34 @@ def audit(sources, entries=ENTRIES, protected=PROTECTED, skips=frozenset()):
 def check(root):
     try:
         files, skips = classifier._scan_inputs(root, classifier.PINNED_TEST_ONLY_MODULE_FILES)
-        sources = {
-            p.relative_to(root).as_posix(): classifier._production_text(p, parsed=RustSource.read(p))
-            for p in files
-        }
-        errors = audit(sources, skips={p.relative_to(root).as_posix() for p in skips})
+        retired_paths = {root / relative for relative in RETIRED_INSTALLER_FILES}
+        errors = [
+            f"{path.relative_to(root).as_posix()}: deleted installer restored"
+            for path in sorted(retired_paths)
+            if path.exists() or path.is_symlink() or path in files or path in skips
+        ]
+        if root / INSTALLER_FIXTURE not in skips:
+            errors.append(f"{INSTALLER_FIXTURE}: test fixture is not in the validated skip set")
+        sources = {}
+        for path in files:
+            name = path.relative_to(root).as_posix()
+            parsed = RustSource.read(path)
+            errors.extend(retired_installer_errors(name, parsed))
+            if path not in skips or name in PROTECTED or retired_boot_path(name):
+                sources[name] = classifier._production_text(path, parsed=parsed)
+        errors.extend(audit(sources, skips={p.relative_to(root).as_posix() for p in skips}))
     except (OSError, RuntimeError) as error:
         errors = [str(error)]
     if errors:
         return False, "B1_DORMANT=FAIL\n" + "\n".join(errors)
     names = "canonical_retired_production_writers boot_cohort_application_install_calls boot_barrier_application_wait_calls boot_publication_application_calls typed_completion_live_reaper_connections boot_health_endpoint_connections"
-    return True, "B1_DORMANT=PASS\n" + "\n".join(name + "=0" for name in names.split()) + "\nactivation_ready=false"
+    return True, "\n".join((
+        "B1_DORMANT=PASS",
+        *(name + "=0" for name in names.split()),
+        "removed_retired_install_restore_retry_symbols=0",
+        "canonical_retired_condition_unchanged=true",
+        "activation_ready=false",
+    ))
 
 def sync_skips(root, promoted_paths=(), deleted_paths=(), *, fragment=None):
     """Validate basename mounts, then sync resolver fragments without rewriting legacy pins."""

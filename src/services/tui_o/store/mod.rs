@@ -332,6 +332,21 @@ impl OStore {
         durable::read_json(&self.root.join(ERA_FILE))
     }
 
+    pub(super) fn init_fingerprint(
+        &self,
+        channel: u64,
+    ) -> Option<super::shadow::capture::Fingerprint> {
+        if !cfg!(unix) {
+            return None;
+        }
+        let meta = std::fs::metadata(self.channel_dir(channel).join(INIT_FILE)).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let fingerprint = super::shadow::capture::Fingerprint::of(&meta).ok()?;
+        (fingerprint.ino != 0 && fingerprint.change != (0, 0)).then_some(fingerprint)
+    }
+
     pub fn read_init(&self, channel: u64) -> Result<Option<Initialized>, StoreError> {
         let init: Option<Initialized> =
             durable::read_json(&self.channel_dir(channel).join(INIT_FILE))?;
