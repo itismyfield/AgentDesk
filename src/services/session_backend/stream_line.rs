@@ -549,7 +549,7 @@ pub fn classify_task_notification_kind(
     if let Some(kind) = json
         .get("task_notification_kind")
         .and_then(|value| value.as_str())
-        .and_then(TaskNotificationKind::from_str)
+        .and_then(TaskNotificationKind::from_label)
     {
         return kind;
     }

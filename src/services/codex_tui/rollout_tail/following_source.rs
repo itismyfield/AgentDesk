@@ -371,13 +371,17 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
         {
             return Err("fixed recovery source shrank or became unreadable".into());
         }
-        match file.read(&mut buf) {
-            Ok(0) => {
+        let read = state.terminal_error.is_none().then(|| file.read(&mut buf));
+        match read {
+            None | Some(Ok(0)) => {
                 if fixed {
                     if state.turn_aborted_seen {
                         return Err("fixed recovery turn was aborted".into());
                     }
-                    if state.own_turn_complete_seen && state.dropped_assistant_content {
+                    if state.own_turn_complete_seen
+                        && state.dropped_assistant_content
+                        && state.terminal_error.is_none()
+                    {
                         return Err("fixed recovery lost assistant content".into());
                     }
                     if state.own_turn_complete_seen
@@ -430,15 +434,20 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                 if let Some(finalize_path) =
                     explicit_finalize_path(&mut state, enable_task_complete_fast_path)
                 {
+                    let offset = if state.terminal_error.is_some() {
+                        seek_offset.saturating_add(state.bytes_read)
+                    } else {
+                        current_offset
+                    };
                     emit_done(
                         &sender,
                         &mut state,
                         finalize_path,
                         &current_path,
-                        current_offset,
+                        offset,
                         terminal_range,
                     );
-                    return Ok(completed(current_offset, &state, seek_offset, path));
+                    return Ok(completed(offset, &state, seek_offset, path));
                 }
                 if source_pin.is_some() {
                     clock.sleep(Duration::from_millis(100));
@@ -597,7 +606,7 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                 }
                 clock.sleep(Duration::from_millis(100));
             }
-            Ok(n) => {
+            Some(Ok(n)) => {
                 #[cfg(all(any(test, feature = "test-support"), unix))]
                 crate::services::codex::actual_submit_tests::source_io::read(
                     &file,
@@ -646,10 +655,10 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                     }
                 }
             }
-            Err(_) if source_pin.is_some() => {
+            Some(Err(_)) if source_pin.is_some() => {
                 clock.sleep(Duration::from_millis(100));
             }
-            Err(error) => {
+            Some(Err(error)) => {
                 return Err(format!(
                     "read Codex rollout {}: {error}",
                     rollout_path.display()
