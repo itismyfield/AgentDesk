@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::services::discord::queue_io::backstop_hooks_for_tests::{
     OwnerAnsweredHook, set_owner_answered_hook,
 };
+use crate::services::discord::queue_io::cancel_backstop_test_support;
+use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::{
     DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY, arm_event_backstop_after_no_start_if_queue_nonempty,
     arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
     schedule_deferred_idle_queue_kickoff_immediate,
 };
-use crate::services::discord::queue_io::cancel_backstop_test_support;
-use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::{IdleQueueKickoffChannelOutcome, SharedData};
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
