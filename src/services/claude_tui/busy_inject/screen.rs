@@ -307,9 +307,15 @@ pub(crate) fn controls(capture: &str) -> Controls {
     }
 }
 
-fn chrome_modal(plain: &str, outside: Option<[&[&str]; 2]>) -> bool {
-    let chrome = outside.map(|parts| parts.concat().join("\n"));
-    controls(chrome.as_deref().unwrap_or(plain)).modal
+fn adjacent(lines: &[&str]) -> usize {
+    lines
+        .iter()
+        .rposition(|s| s.trim().is_empty())
+        .map_or(0, |i| i + 1)
+}
+
+fn chrome_controls(above: &[&str], below: &[&str]) -> Controls {
+    controls(&[above, below].concat().join("\n"))
 }
 
 pub(crate) struct Submission<'a> {
@@ -321,14 +327,14 @@ pub(crate) struct Submission<'a> {
 pub(crate) fn submission(plain: &str) -> Submission<'_> {
     let lines: Vec<_> = plain.lines().collect();
     let bounds = Layout::Submission.bounds(&lines);
-    let outside = bounds.map(|(start, end)| {
-        let top = lines[..start]
-            .iter()
-            .rposition(|line| line.trim().is_empty())
-            .map_or(0, |index| index + 1);
-        [&lines[top..start], &lines[end + 1..]]
-    });
-    let modal = detect_claude_startup_dialog(plain).is_some() || chrome_modal(plain, outside);
+    let modal = detect_claude_startup_dialog(plain).is_some()
+        || match bounds {
+            Some((start, end)) => {
+                let above = &lines[..start];
+                chrome_controls(&above[adjacent(above)..], &lines[end + 1..]).modal
+            }
+            None => controls(plain).modal,
+        };
     Submission {
         lines,
         bounds,
@@ -368,34 +374,67 @@ impl<'a> Submission<'a> {
     }
 }
 
-pub(super) fn modal(capture: &str) -> bool {
-    modal_veto(capture, true)
+pub(crate) enum ModalScan {
+    Focus,
+    Submit,
+    Clear,
+}
+
+pub fn modal(capture: &str) -> bool {
+    ModalScan::Submit.blocked(capture)
 }
 
 pub fn focus_modal(capture: &str) -> bool {
-    modal_veto(capture, false)
+    ModalScan::Focus.blocked(capture)
 }
 
-fn modal_veto(capture: &str, include_submission: bool) -> bool {
-    let plain = strip_ansi_escape_sequences(capture);
-    let normalized = normalize_prompt_readiness_panel_in_capture(&plain);
-    let blocked = if include_submission {
-        submission(&normalized).modal
-    } else {
-        detect_claude_startup_dialog(&normalized).is_some()
-    };
-    if blocked {
-        return true;
+impl ModalScan {
+    pub(crate) fn blocked(&self, capture: &str) -> bool {
+        let plain = strip_ansi_escape_sequences(capture);
+        let normalized = normalize_prompt_readiness_panel_in_capture(&plain);
+        let blocked = match self {
+            Self::Focus => detect_claude_startup_dialog(&normalized).is_some(),
+            Self::Submit | Self::Clear => submission(&normalized).modal,
+        };
+        blocked || self.measured_controls(capture, &plain).modal
     }
-    let rows = plain.lines().collect::<Vec<_>>();
-    let outside = if input_box(capture) == Composer::Unknown {
-        None
-    } else {
-        Layout::Measured
-            .bounds(&rows)
-            .map(|(prompt, bottom)| [&rows[..prompt], &rows[bottom..]])
-    };
-    chrome_modal(&plain, outside)
+
+    pub(crate) fn measured_controls(&self, capture: &str, plain: &str) -> Controls {
+        let rows = capture.lines().map(row).collect::<Vec<_>>();
+        let Some((prompt, bottom)) = box_bounds(&rows) else {
+            return controls(plain);
+        };
+        static TURN_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^✻ \S+ for [0-9]+[hms](?: [0-9]+[hms])*$").unwrap()
+        });
+        static PANEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"(?i)(?:^|·)\s*(?:esc to cancel|enter to (?:confirm|select))\s*(?:·|$)",
+                r"|\b(?:allow|deny|reject|effort)\b|[←→❯]"
+            ))
+            .unwrap()
+        });
+        let mut lines = rows.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
+        let above = &mut lines[..prompt - 1];
+        let gap = adjacent(above);
+        let start = match self {
+            Self::Clear => 0,
+            Self::Focus | Self::Submit => above
+                .iter()
+                .rposition(|line| TURN_END.is_match(line.trim()))
+                .map_or(0, |i| i + 1),
+        };
+        for line in above[..gap].iter_mut().skip(start) {
+            if !line.trim().is_empty() && !PANEL.is_match(line) {
+                *line = "…";
+            }
+        }
+        let below = match composer(&rows[prompt..bottom]) {
+            Composer::Unknown => prompt,
+            _ => bottom,
+        };
+        chrome_controls(&lines[start..prompt], &lines[below..])
+    }
 }
 
 /// A status-line or task-list row, drawn two columns in like the footer; never a box edge, a
@@ -482,12 +521,14 @@ fn stash(status: &str, width: usize) -> Stash {
     }
 }
 
-/// Whether the bottom-most `❯` row, and the rows under it down to a full border, hold text not
-/// drawn faint; `None` without a `❯` row or its closing border. It needs no measured layout.
 pub(super) fn typed(capture: &str) -> Option<bool> {
     let rows: Vec<Row> = capture.lines().map(row).collect();
     let (prompt, end) = Layout::Typed.bounds(&rows)?;
-    let solid = rows[prompt..end].iter().map(|row| row.solid.as_str());
+    Some(has_text(&rows[prompt..end]))
+}
+
+fn has_text(rows: &[Row]) -> bool {
+    let solid = rows.iter().map(|row| row.solid.as_str());
     let text = solid.collect::<String>().replacen('❯', "", 1);
-    Some(text.chars().any(|c| !c.is_whitespace()))
+    text.chars().any(|c| !c.is_whitespace())
 }
