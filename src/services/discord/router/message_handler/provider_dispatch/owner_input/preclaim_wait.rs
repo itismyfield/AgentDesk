@@ -7,7 +7,7 @@ use poise::serenity_prelude::ChannelId;
 use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::root_replaced::preclaim;
 use crate::services::discord::queue_io::input_owner::drive::Front;
-use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Failure};
+use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
 use crate::services::turn_orchestrator::RetryWaitCause;
 
 /// Checks the channel's root recovery before `front` is claimed; a held one spends `front`'s
@@ -42,5 +42,5 @@ pub(super) async fn before_claim(
             tracing::warn!(channel_id = channel.get(), %wait, "retry wait not recorded");
         }
     }
-    Err(Failure::before_key("herdr_root_recovery_held"))
+    Err(Failure::veto(NoKey::new(Cause::RootRecoveryHeld, "herdr_root_recovery_held")))
 }

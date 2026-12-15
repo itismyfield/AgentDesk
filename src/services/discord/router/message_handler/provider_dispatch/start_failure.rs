@@ -70,7 +70,7 @@ pub(super) async fn greeting_permit(
     failed
         .commit(kind, detail, Ok(None), shared, channel, None)
         .await?;
-    Err(EffectFailure::before_key("owner_start_failed"))
+    Err(EffectFailure::start_failed())
 }
 
 #[derive(Clone)]
@@ -424,10 +424,9 @@ impl Failure {
         let pending = pending.filter(|(cause, _)| {
             RetryWaitCause::from_refusal(error.as_str()).as_ref() == Some(cause)
         });
-        let error = if pending.is_some() && error.proof() == Refusal::Unknown {
-            EffectFailure::before_key(String::from(error))
-        } else {
-            error
+        let error = match (&pending, error.proof()) {
+            (Some((cause, _)), Refusal::Unknown | Refusal::BeforeKey(Cause::Other)) => error.retry_wait(cause),
+            _ => error,
         };
         let bound = crate::services::claude::herdr_turn::take_owner_bound_failure();
         let cancelled = turn
@@ -488,7 +487,7 @@ impl Failure {
             Some(turn.cancel.clone()),
         )) {
             Ok(None) => Err(error),
-            Ok(Some(_)) | Err(_) => Err(EffectFailure::before_key("owner_start_failed")),
+            Ok(Some(_)) | Err(_) => Err(EffectFailure::start_failed()),
         }
     }
 }

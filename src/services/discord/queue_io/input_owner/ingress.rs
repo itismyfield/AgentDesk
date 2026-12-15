@@ -174,6 +174,16 @@ impl Hold {
             | Cause::RemotePlacement
             | Cause::ProviderUnsupported
             | Cause::InvalidPrompt
+            | Cause::OutputNotReady
+            | Cause::DeadBoundRecovery
+            | Cause::PendingUnplaced
+            | Cause::PendingUnstarted
+            | Cause::PendingUnproven
+            | Cause::OwnLaunchTimeout
+            | Cause::RootRecoveryHeld
+            | Cause::ClaudeHandoff
+            | Cause::TargetChanged
+            | Cause::StartFailed
             | Cause::Other => None,
         }
     }

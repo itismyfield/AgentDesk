@@ -1,7 +1,7 @@
 //! A mapped Claude Legacy front closes its old pane before the ordinary idle launch claims it.
 #![cfg(unix)]
 use super::drive::Front;
-use super::refusal::Failure;
+use super::refusal::{Cause, Failure, NoKey};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::services::claude::session_handoff::{
     EarlierExecution, LegacyTmux, Liveness, pinned_tmux,
@@ -353,6 +353,10 @@ pub async fn retry_start(shared: &Shared, channel: Channel) -> Result<bool, Stri
     Ok(false)
 }
 
+fn handoff_held() -> Failure {
+    Failure::veto(NoKey::new(Cause::ClaudeHandoff, "claude_handoff_held"))
+}
+
 async fn hold(
     shared: &Shared,
     mailbox: &ChannelMailboxHandle,
@@ -366,7 +370,7 @@ async fn hold(
         .v2_request(move |slot| slot.as_mut().ok_or("owner missing")?.hold_front(&original))
         .await?;
     schedule(shared.clone(), channel, id.to_string(), failures);
-    Err(Failure::before_key("claude_handoff_held"))
+    Err(handoff_held())
 }
 /// Counts one hold of `front` under the journal and returns its id, count and notice state; the
 /// hold that spends the budget retains the front as a visible start failure and ends this look.
@@ -391,7 +395,7 @@ fn retained(channel: Channel, front: &Front) -> Failure {
         front_id = front.1.message_id,
         "handoff hold budget spent; front retained"
     );
-    Failure::before_key("owner_start_failed")
+    Failure::start_failed()
 }
 /// A hold no later look of this journal clears by itself: counted and backed off.
 async fn spend(
@@ -404,7 +408,7 @@ async fn spend(
 ) -> Result<bool, Failure> {
     let (id, failures, _) = count(mailbox, channel, front, id, how).await?;
     schedule(shared.clone(), channel, id, failures);
-    Err(Failure::before_key("claude_handoff_held"))
+    Err(handoff_held())
 }
 /// A front whose host cannot be judged: under a journal it spends that budget, and with none
 /// the ordinary start budget of one retry.
@@ -427,7 +431,7 @@ async fn refuse(
         return Err(retained(channel, front));
     }
     schedule(shared.clone(), channel, front_tag(front), 1);
-    Err(Failure::before_key("claude_handoff_held"))
+    Err(handoff_held())
 }
 pub fn schedule(shared: Shared, channel: Channel, id: String, failures: u32) {
     arm(shared, channel, id, failures, 0, || None);

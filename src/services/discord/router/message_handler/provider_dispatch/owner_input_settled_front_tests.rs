@@ -434,7 +434,6 @@ async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
         )
         .await
         .unwrap()
-        .map_err(Failure::from)
         .unwrap_err()
     };
     let (_, (spent, revoked)) = host::after_actor_abort_for_test(CHANNEL, async {}, async {

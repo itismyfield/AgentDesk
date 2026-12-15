@@ -1,3 +1,7 @@
+#[cfg(unix)]
+use crate::domain::retry_wait::BeforeEffect;
+use crate::domain::retry_wait::RetryCause;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
     SessionSwitch,
@@ -30,6 +34,16 @@ pub enum Cause {
     ProviderUnsupported,
     BootstrapWaiting,
     InvalidPrompt,
+    OutputNotReady,
+    DeadBoundRecovery,
+    PendingUnplaced,
+    PendingUnstarted,
+    PendingUnproven,
+    OwnLaunchTimeout,
+    RootRecoveryHeld,
+    ClaudeHandoff,
+    TargetChanged,
+    StartFailed,
     Other,
 }
 
@@ -89,11 +103,27 @@ pub struct Failure {
 
 impl Failure {
     pub fn output_not_ready(reason: &str) -> Self {
-        Self::before_key(reason)
+        Self::veto(NoKey::new(Cause::OutputNotReady, reason))
     }
 
     pub fn dead_bound_recovery(reason: String) -> Self {
-        Self::before_key(reason)
+        Self::veto(NoKey::new(Cause::DeadBoundRecovery, reason))
+    }
+
+    pub fn start_failed() -> Self {
+        Self::veto(NoKey::new(Cause::StartFailed, "owner_start_failed"))
+    }
+
+    pub fn retry_wait(mut self, wait: &RetryCause) -> Self {
+        self.proof = Refusal::BeforeKey(match wait {
+            RetryCause::PendingUnplaced { .. } => Cause::PendingUnplaced,
+            RetryCause::PendingUnstarted { .. } => Cause::PendingUnstarted,
+            RetryCause::PendingUnproven { .. } => Cause::PendingUnproven,
+            RetryCause::OwnLaunchTimeout { .. } => Cause::OwnLaunchTimeout,
+            RetryCause::RootRecoveryHeld => Cause::RootRecoveryHeld,
+            RetryCause::IdleUnobserved => Cause::IdleUnobserved,
+        });
+        self
     }
 
     pub fn before_key(detail: impl Into<String>) -> Self {
@@ -108,8 +138,7 @@ impl Failure {
     }
 
     #[cfg(unix)]
-    pub(super) fn before_effect(refusal: crate::domain::retry_wait::BeforeEffect) -> Self {
-        use crate::domain::retry_wait::BeforeEffect;
+    pub(in crate::services::discord) fn before_effect(refusal: BeforeEffect) -> Self {
         match refusal {
             BeforeEffect::FrontChanged => {
                 Self::veto(NoKey::new(Cause::FrontChanged, "front_not_granted"))
@@ -142,6 +171,13 @@ impl Failure {
 
     pub fn as_str(&self) -> &str {
         &self.wire
+    }
+}
+
+#[cfg(unix)]
+impl From<BeforeEffect> for Failure {
+    fn from(refusal: BeforeEffect) -> Self {
+        Self::before_effect(refusal)
     }
 }
 

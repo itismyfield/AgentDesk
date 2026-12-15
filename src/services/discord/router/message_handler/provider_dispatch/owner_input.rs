@@ -230,7 +230,7 @@ pub(in crate::services::discord) fn owner_drive(
                 )
                 .await
             {
-                return settled.map_err(Failure::from);
+                return settled;
             }
             if crate::services::discord::router::intake_dispatch::writer_boot_held(
                 runtime.as_ref(),
@@ -508,7 +508,7 @@ pub(in crate::services::discord) async fn hand_busy(
     }
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
     let claim =
-        claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
+        claim.ok_or(crate::domain::retry_wait::BeforeEffect::FrontChanged)?;
     // The running turn's token learns the attempt before its paste can land a row.
     let active = mailbox.cancel_token().await.ok().flatten();
     if let (Some(active), Some(attempt)) = (active, owner.attempt["nonce"].as_str())
@@ -684,13 +684,16 @@ impl OwnerTurn {
 
     /// The input finished locally with no provider turn: it leaves the queue and the drive goes on.
     pub(in crate::services::discord) async fn complete_locally(self) {
-        let claimed = (self.claim.front().clone(), self.claim.number());
-        let followers = self.claim.followers().len();
+        let claim = self.claim;
         let done = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            owner.complete_claimed_locally((&claimed.0, claimed.1), followers)
+            Ok(owner.complete_claimed_locally((claim.front(), claim.number()), claim.followers().len()))
         });
-        let _ = self.settled.send(done.await.map_err(Failure::from));
+        let result = match done.await {
+            Ok(outcome) => outcome.map_err(Failure::from),
+            Err(error) => Err(error.into()),
+        };
+        let _ = self.settled.send(result);
     }
 
     /// A pane running a turn AgentDesk did not start takes the claimed front now, through the busy
@@ -1111,7 +1114,7 @@ async fn start_idle(
     let (held, holder) = (front.clone(), mailbox.clone());
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
     let claim =
-        claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
+        claim.ok_or(crate::domain::retry_wait::BeforeEffect::FrontChanged)?;
     if let Wait::Reject(reason) = wait {
         return start_wait::reject(&shared, channel, (&mailbox, &claim), reason).await;
     }
@@ -1202,7 +1205,7 @@ async fn start_idle(
             .await?
             .is_some()
         {
-            return Err(Failure::before_key("owner_start_failed"));
+            return Err(Failure::start_failed());
         }
     }
     match (answer.await, started) {

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use super::{Cause, Completion, DraftNotice, Leaf, NoKey, refused};
 use crate::services::claude_tui::busy_inject;
-use crate::services::claude_tui::host_input::busy::{BusyProbe, BusyWait};
+use crate::services::claude_tui::host_input::busy::{BusyProbe, BusyWait, TARGET_CHANGED};
 use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome, InputRefusal};
 use crate::services::claude_tui::owner_input;
 use crate::services::claude_tui::readiness::WaitCause;
@@ -138,11 +138,10 @@ impl BusyClaude {
                     BusyWait::Never,
                     None,
                 ),
-                BusyOutcome::Refused {
-                    detail,
-                    wait,
-                    probe,
-                } => no_key(Cause::Other, detail, wait, probe),
+                BusyOutcome::Refused(detail) => no_key(Cause::Other, detail, BusyWait::Never, None),
+                BusyOutcome::TargetChanged(probe) => no_key(
+                    Cause::TargetChanged, TARGET_CHANGED.into(), BusyWait::Unproven, Some(probe),
+                ),
                 BusyOutcome::Submitted => Completion::Submitted,
                 BusyOutcome::Failed(detail) => Completion::Failed(alert(detail)),
                 BusyOutcome::Uncertain(detail) => Completion::WriteUncertain(alert(detail)),
