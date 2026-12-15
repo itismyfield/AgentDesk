@@ -15,6 +15,8 @@ use crate::services::{platform, provider::ProviderKind, provider_auth, provider_
 
 const PROBE_TTL_MS: i64 = 120_000;
 const POLLER_TTL_MS: i64 = 30_000;
+const NOTIFIED_POLLER_TTL_MS: i64 = 60_000 + POLLER_TTL_MS;
+const NOTIFIED_POLLER: &str = "intake_poller_pg_wakeup";
 // Refresh four times within the readiness TTL without extending stale evidence.
 const PROBE_INTERVAL: Duration = Duration::from_millis(PROBE_TTL_MS as u64 / 4);
 static SNAPSHOT: LazyLock<RwLock<Option<ExecutionProbe>>> = LazyLock::new(|| RwLock::new(None));
@@ -241,9 +243,12 @@ pub(crate) fn evaluate(
         .pointer("/capabilities/intake_poller")
         .and_then(|v| v.get(provider))
         .and_then(Value::as_i64);
-    if !poll.is_some_and(|at| {
-        at <= now.saturating_add(5_000) && now.saturating_sub(at) <= POLLER_TTL_MS
-    }) {
+    let ttl = if node["capabilities"][NOTIFIED_POLLER].as_bool() == Some(true) {
+        NOTIFIED_POLLER_TTL_MS
+    } else {
+        POLLER_TTL_MS
+    };
+    if !poll.is_some_and(|at| at <= now.saturating_add(5_000) && now.saturating_sub(at) <= ttl) {
         reasons.push("intake_poller_stale".into());
     }
     ReadinessReport {
@@ -343,6 +348,7 @@ pub(crate) fn record_poller_progress(provider: &str) {
 
 pub(crate) fn publish(capabilities: &mut serde_json::Map<String, Value>) {
     capabilities.insert("execution_readiness_version".into(), json!(1));
+    capabilities.insert(NOTIFIED_POLLER.into(), json!(true));
     capabilities.insert(
         "execution_readiness".into(),
         SNAPSHOT
