@@ -1,15 +1,17 @@
 //! Selects independent notice retries without putting their debt in the Body barrier.
 
-use super::{LOCAL_RETRY_DELAY, Pending};
+use chrono::{DateTime, Utc};
+
+use super::super::{pieces::PieceWork, reply_anchor::ReplyRef};
+use super::{LOCAL_RETRY_DELAY, LedgerState, LocalRetryMark, Pending};
 use crate::services::tui_o::shadow::UnitKind;
-use crate::services::tui_o::store::ledger::{LedgerState, LocalRetryMark, PieceOutcome};
-use crate::services::tui_o::writer::pieces::PieceWork;
+use crate::services::tui_o::store::ledger::{PieceOutcome, PieceRecord};
 
 pub(super) fn is_notice(piece: &PieceWork) -> bool {
     piece.unit_key.kind == UnitKind::InputNotice
 }
 
-pub(super) fn at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
+pub(super) fn root_at(ledger: &LedgerState, serial: u64) -> Option<(&PieceRecord, DateTime<Utc>)> {
     let root = ledger.piece(serial)?;
     if ledger.excluded(&root.unit_key).is_some()
         || root.local_retry != Some(LocalRetryMark::Budget)
@@ -21,16 +23,21 @@ pub(super) fn at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
     let due = root
         .outcome_at?
         .checked_add_signed(chrono::Duration::from_std(LOCAL_RETRY_DELAY).ok()?)?;
+    Some((root, due))
+}
+
+pub(super) fn at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
+    let (root, due) = root_at(ledger, serial)?;
     Some(Pending {
         root_serial: serial,
         piece: PieceWork {
-            tool_card_members: Vec::new(),
+            tool_card_members: root.tool_card_members.clone(),
             output_origin: ledger.output_origin(serial).cloned(),
             unit_key: root.unit_key.clone(),
             index: root.piece_index,
             payload: root.payload.clone(),
             notice_origin: root.notice_origin.clone(),
-            reply: None,
+            reply: ledger.reply_to(serial).map(ReplyRef::Fixed),
         },
         due,
     })

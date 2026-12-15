@@ -85,8 +85,8 @@ impl ToolCardRun {
         }
     }
 
-    pub(super) fn deadline(&self) -> Option<Instant> {
-        self.deadline.into_iter().chain(self.edits.deadline()).min()
+    pub(super) fn post_deadline(&self) -> Option<Instant> {
+        self.deadline
     }
 
     pub(super) fn expire(&mut self, now: Instant) -> Vec<Derived> {
