@@ -311,3 +311,79 @@ fn current_completed_claude_is_live_even_without_a_queue_but_codex_is_not() {
         assert!(live::live_target(&provider, &target, CURRENT).is_none());
     }
 }
+
+#[test]
+fn live_provider_exit_does_not_report_server_restart() {
+    use super::super::state_extractors::RecoveryPayload;
+    let mut ended = row(&ProviderKind::Claude, "live-end");
+    ended.born_generation = CURRENT;
+    let notice = RecoveryPayload::LiveExecutionEnded
+        .marker(&ended, true)
+        .unwrap();
+    assert!(notice.contains("공급자 프로세스가 종료"));
+    assert!(!notice.contains("재시작"));
+}
+
+#[test]
+fn server_restart_keeps_the_interrupted_response_and_handoff_markers() {
+    use super::super::state_extractors::{RecoveryPayload, interrupted_recovery_message};
+    let mut restarted = row(&ProviderKind::Claude, "restarted");
+    let marker = RecoveryPayload::Text("").marker(&restarted, true).unwrap();
+    assert!(marker.contains("AgentDesk가 재시작"));
+    assert!(
+        interrupted_recovery_message(&restarted, "partial response")
+            .ends_with("[Interrupted by restart]")
+    );
+    restarted.restart_mode = Some(InflightRestartMode::DrainRestart);
+    assert!(
+        RecoveryPayload::LiveExecutionEnded
+            .marker(&restarted, true)
+            .unwrap()
+            .contains("dcserver 재시작")
+    );
+}
+
+#[test]
+fn provider_exit_reports_the_pinned_process_and_herdr_event_once() {
+    use crate::db::dispatched_sessions::hosted_execution::test_support;
+    use crate::services::provider::CancelToken;
+    let owner = test_support::owner(&CHANNEL.to_string());
+    let mut record = test_support::record(&owner, "execution-1", HostedState::Bound);
+    let token = CancelToken::new();
+    let state = token.prepare_herdr_interrupt(ProviderKind::Claude, &owner);
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .without_time()
+        .with_ansi(false)
+        .with_target(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        record.execution_nonce = "other".into();
+        live::log_exit(&state, &record, "pane_missing");
+        record.execution_nonce = "execution-1".into();
+        live::log_exit(&state, &record, "root_replaced");
+        live::log_exit(&state, &record, "execution_retired");
+    });
+    let text = std::fs::read_to_string(log.path()).unwrap();
+    let mut events = text
+        .lines()
+        .filter(|line| line.contains("herdr_provider_exit"));
+    let event = events.next().unwrap();
+    for field in [
+        "execution_nonce=execution-1",
+        "provider_pid=101",
+        "provider_start=1700000001",
+        "exit_code=",
+        "signal=",
+        "unknown",
+        "herdr_event=",
+        "root_replaced",
+        "herdr_pane_snapshot",
+    ] {
+        assert!(event.contains(field), "{event}");
+    }
+    assert!(events.next().is_none());
+}
