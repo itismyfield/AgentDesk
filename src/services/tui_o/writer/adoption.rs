@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
 use super::rotation::bound_source;
 use crate::services::tui_o::cutover::claude_thread::{
-    empty_pending, matches_prelaunch_source, superseded_before_binding,
+    empty_pending, matches_prelaunch_source, matches_startup, superseded_before_binding,
 };
 use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, file_identity, file_match};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
@@ -360,21 +360,37 @@ pub(super) fn prelaunch_needs_absence(events: &[BindingEvent]) -> bool {
     }
 }
 
+pub(super) fn sessionless_startup_nonce(events: &[BindingEvent]) -> Option<&str> {
+    use super::binding::BindingCause;
+    let [event] = events else { return None };
+    matches!(&event.record, BindingRecord::Bound {
+        cause: BindingCause::Startup, old: None, parent_hint: None,
+        new: BindingTarget::Source(source), evidence,
+    } if event.seq == 1 && source.session_id.is_empty() && evidence.hook_event.is_empty())
+    .then_some(event.execution_nonce.as_str())
+}
+
 pub(super) fn prelaunch_ended(
     event: &BindingEvent,
     native: &str,
     absent_nonce: Option<&str>,
-    frontier: Option<&BindingEvent>,
+    events: &[BindingEvent],
 ) -> bool {
-    event.provider == ShadowProvider::Claude
-        && !event.tmux_session.is_empty()
-        && absent_nonce.is_some_and(|nonce| {
-            (nonce == event.execution_nonce && matches_prelaunch_source(event, native))
-                || (frontier == Some(event)
-                    && bound_source(event).is_some_and(|source| {
-                        superseded_before_binding(event, source, nonce, None)
-                    }))
-        })
+    let Some(nonce) = absent_nonce else {
+        return false;
+    };
+    if event.provider != ShadowProvider::Claude || event.tmux_session.is_empty() {
+        return false;
+    }
+    if native.is_empty() {
+        return sessionless_startup_nonce(events) == Some(nonce) && matches_startup(event);
+    }
+    if nonce == event.execution_nonce {
+        return matches_prelaunch_source(event, native);
+    }
+    events.last() == Some(event)
+        && bound_source(event)
+            .is_some_and(|source| superseded_before_binding(event, source, nonce, None))
 }
 
 pub(super) fn pin_for_prelaunch(
@@ -390,7 +406,7 @@ pub(super) fn pin_for_prelaunch(
         return pin(events, channel).map(PrelaunchPin::Readable);
     };
     let binding = pin_binding(events, current, channel)?;
-    if !prelaunch_ended(binding, &current.session_id, Some(&end), events.last()) {
+    if !prelaunch_ended(binding, &current.session_id, Some(&end), events) {
         let path = current.path.display();
         return Err(Refused::retry(format!(
             "source {path} is missing but its producer or delivery has not settled"
@@ -435,7 +451,7 @@ impl PrelaunchPin {
                 &missing.binding,
                 &source.session_id,
                 Some(&missing.end),
-                events.last(),
+                &events,
             )
         {
             return Err(Refused::retry(
