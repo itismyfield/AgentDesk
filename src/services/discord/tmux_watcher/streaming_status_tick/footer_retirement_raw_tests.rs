@@ -236,8 +236,6 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
         assert_eq!(row.response_sent_offset, sent);
         assert_eq!(row.current_msg_id, SERVER_MSG);
         assert_eq!(row.full_response, body);
-        use crate::services::discord::outbound::raw_output::tests as recording;
-        let log = recording::journal().await;
         for (case, fail_post, marker, expect_wire) in [
             (63_280, false, "", true),
             (63_281, true, "", true),
@@ -259,12 +257,6 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
             rec.fail_next_post.store(fail_post, Ordering::Release);
             let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
             let body = format!("{}{}", "x".repeat(2100), marker);
-            let lock = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(log.parent().unwrap().join("writer.lock"))
-                .unwrap();
-            lock.lock().unwrap();
             let result = tokio::time::timeout(
                 Duration::from_secs(3),
                 run_tick_with_tools(
@@ -277,13 +269,9 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
                 ),
             )
             .await;
-            let completed_while_locked = result.is_ok();
+            let completed = result.is_ok();
             let wire = rec.total();
-            drop(lock);
-            assert!(
-                completed_while_locked,
-                "journal delayed watcher case {case}; wire={wire}"
-            );
+            assert!(completed, "watcher timed out in case {case}; wire={wire}");
             assert_eq!(wire > 0, expect_wire, "case {case}");
             if fail_post {
                 assert!(
@@ -291,45 +279,7 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
                     "freeze and failed-POST restoration must both reach HTTP"
                 );
             }
-            recording::flushed().await;
-            let rows: Vec<serde_json::Value> = std::fs::read_to_string(&log)
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                .filter(|row| row["kind"] == "target" && row["channel"] == fx.channel.get())
-                .collect();
-            let body_requests = rec
-                .bodies
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|body| body.as_str() != ANCHOR)
-                .count();
-            assert_eq!(
-                rows.len(),
-                body_requests * 2,
-                "every body HTTP request, including restoration, is observed once: case {case}"
-            );
-            assert!(
-                rows.iter()
-                    .all(|row| row["census"]["binding_mode"] == "NON_TUI"
-                        && row["census"]["output_class"] == "LegacyBody")
-            );
-            assert!(
-                rows.iter()
-                    .all(|row| !row["census"]["read_source"]["file"].is_null())
-            );
-            assert!(
-                rows.iter()
-                    .all(|row| row["census"]["source_incarnation"]["file"]
-                        == row["census"]["read_source"]["file"]
-                        && row["census"]["source_incarnation"]["generation"] == 1
-                        && row["census"]["source_incarnation"]["reset_incarnation"] == 0)
-            );
-            assert!(rows.iter().all(|row| row["census"]["site"] == "W02"
-                || (!marker.is_empty() && row["census"]["site"] == "W02b")));
             if !marker.is_empty() && expect_wire {
-                assert!(rows.iter().any(|row| row["census"]["site"] == "W02b"));
                 assert!(
                     rec.bodies
                         .lock()

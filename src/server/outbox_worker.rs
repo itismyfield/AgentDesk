@@ -17,8 +17,6 @@ pub(super) async fn message_outbox_loop(
     pg_pool: Arc<PgPool>,
     health_registry: Option<Arc<HealthRegistry>>,
 ) {
-    crate::services::legacy_body_census::ensure_ready().await;
-
     let Some(health_registry) = health_registry else {
         tracing::error!("[outbox] Health registry unavailable; message outbox worker stopped");
         return;
@@ -115,7 +113,6 @@ pub(crate) async fn drain_message_outbox_once(
     health_registry: &Arc<HealthRegistry>,
     claim_owner: &str,
 ) -> usize {
-    crate::services::legacy_body_census::ensure_ready().await;
     drain_message_outbox_batch_once(pg_pool.as_ref(), Some(claim_owner), {
         let health_registry = health_registry.clone();
         let pg_pool = pg_pool.clone();
