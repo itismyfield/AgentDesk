@@ -385,6 +385,7 @@ mod tests {
             endpoint: HerdrLaunchEndpoint,
         ) -> RelayLaunch {
             let plan = RecordedStdio {
+                logical_channel: owner.channel_id.parse().unwrap(),
                 endpoint,
                 owner,
                 identity,
