@@ -1256,7 +1256,6 @@ pub async fn tmux_output_watcher_with_restore(
                 has_active_turn: false,
                 tmux_session_name: &tmux_session_name,
                 task_notification_kind,
-                reattach_offset_match: false,
             };
             let decision = decide_placeholder_suppression(&ctx);
             apply_placeholder_suppression(

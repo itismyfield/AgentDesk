@@ -104,6 +104,7 @@ fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
         runtime_root: root.path().display().to_string(),
     };
     let plan = RecordedStdio {
+        logical_channel: 1_479_671_301_387_059_406,
         endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
             execution_node: "test-node".into(),
             config_key: "herdr.default".into(),
