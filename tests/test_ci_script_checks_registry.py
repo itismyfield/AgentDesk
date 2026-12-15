@@ -114,6 +114,7 @@ SPLIT_INVENTORY = (
     ('cargo', 'Production PR cap'),
     ('e2e', 'Check generated documentation at PR head'),
     ('guards', 'dashboard build/test'),
+    ('contracts3', 'Prompt correction evaluation runner tests'),
 )
 
 
