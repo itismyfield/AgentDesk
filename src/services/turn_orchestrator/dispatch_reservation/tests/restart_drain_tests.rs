@@ -4,10 +4,6 @@ use serde_json::{Value, json};
 
 const TOKEN: &str = "discord_c2adc5461e12b989";
 
-fn context() -> QueuePersistenceContext {
-    QueuePersistenceContext::new(&ProviderKind::Claude, TOKEN, None)
-}
-
 fn write_v2(root: &Path, channel: ChannelId, items: Value) -> (std::path::PathBuf, String) {
     let path = pending_queue_file_path(&ProviderKind::Claude, TOKEN, channel).unwrap();
     assert!(path.starts_with(root));
@@ -51,35 +47,29 @@ fn restart_drain_all_leaves_unowned_v2_items_uncounted_and_unchanged() {
             .await;
         assert_eq!(drain.queued_count, 0);
         assert!(drain.persistence_errors.is_empty(), "{drain:?}");
-        assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
-    });
-}
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
 
-#[test]
-fn restart_drain_all_still_persists_and_counts_legacy_items() {
-    let root = TestRuntimeRootGuard::new();
-    run_async(async {
-        let registry = ChannelMailboxRegistry::default();
-        let channel = ChannelId::new(7_884_005);
+        let legacy = ChannelId::new(7_884_005);
         assert!(
             registry
-                .handle(channel)
+                .handle(legacy)
                 .enqueue(
                     single_source_intervention(MessageId::new(78_845), "legacy input"),
-                    context(),
+                    QueuePersistenceContext::new(&ProviderKind::Claude, TOKEN, None),
                 )
                 .await
                 .enqueued
         );
-        let path = pending_queue_file_path(&ProviderKind::Claude, TOKEN, channel).unwrap();
-        assert!(path.starts_with(root.path()));
-        std::fs::remove_file(&path).unwrap();
+        let legacy_path = pending_queue_file_path(&ProviderKind::Claude, TOKEN, legacy).unwrap();
+        assert!(legacy_path.starts_with(root.path()));
+        std::fs::remove_file(&legacy_path).unwrap();
         let drain = registry
             .restart_drain_all(&ProviderKind::Claude, TOKEN, &dashmap::DashMap::new())
             .await;
         assert_eq!(drain.queued_count, 1);
         assert!(drain.persistence_errors.is_empty(), "{drain:?}");
-        let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(legacy_path).unwrap()).unwrap();
         assert_eq!(saved[0]["message_id"], 78_845);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
     });
 }

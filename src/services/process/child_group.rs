@@ -4,6 +4,35 @@ use std::time::Duration;
 
 pub const EXIT_DRAIN: Duration = Duration::from_secs(1);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessGroupProbe {
+    Live,
+    Gone,
+    ProbeError,
+}
+
+#[cfg(unix)]
+fn unix_kill_zero_probe(target: libc::pid_t) -> ProcessGroupProbe {
+    if unsafe { libc::kill(target, 0) } == 0 {
+        return ProcessGroupProbe::Live;
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(libc::ESRCH) => ProcessGroupProbe::Gone,
+        Some(libc::EPERM) => ProcessGroupProbe::Live,
+        _ => ProcessGroupProbe::ProbeError,
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn unix_process_presence(pid: u32) -> ProcessGroupProbe {
+    unix_kill_zero_probe(pid as libc::pid_t)
+}
+
+#[cfg(unix)]
+pub fn process_group_probe(pgid: u32) -> ProcessGroupProbe {
+    unix_kill_zero_probe(-(pgid as libc::pid_t))
+}
+
 #[cfg(unix)]
 pub(crate) struct UnreapedChild {
     pid: u32,
@@ -49,8 +78,32 @@ impl UnreapedChild {
             return Ok(false);
         }
         if !self.exited()? && unsafe { libc::getpgid(self.pid as i32) } != self.pid as i32 {
-            return Err(io::Error::other("child process group changed"));
+            return Ok(false);
         }
+        self.send_group_signal(force)
+    }
+
+    pub(crate) fn has_orphans(&self) -> io::Result<bool> {
+        use ProcessGroupProbe::{Gone, Live, ProbeError};
+        if !self.owned_group {
+            return Ok(false);
+        }
+        let pid = self.pid;
+        match (process_group_probe(pid), unix_process_presence(pid)) {
+            (Live, Gone) => Ok(true),
+            (Gone, _) | (_, Live) => Ok(false),
+            (ProbeError, _) | (_, ProbeError) => Err(io::Error::other("relay group probe failed")),
+        }
+    }
+
+    pub(crate) fn signal_orphans(&self, force: bool) -> io::Result<bool> {
+        if !self.has_orphans()? {
+            return Ok(false);
+        }
+        self.send_group_signal(force)
+    }
+
+    fn send_group_signal(&self, force: bool) -> io::Result<bool> {
         let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
         if unsafe { libc::kill(-(self.pid as i32), signal) } == 0 {
             return Ok(true);

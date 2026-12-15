@@ -17,25 +17,39 @@ mod held_once_tests {
 
     type Requests = Arc<Mutex<Vec<String>>>;
 
+    const PORT_DISCOVERY_AGENT: &str = "Go-http-client/1.1";
+
     /// A Discord REST client whose every request is recorded and whose every post fails.
     async fn failing_rest(
         on_first_post: impl FnOnce() + Send + 'static,
     ) -> (Requests, Arc<crate::services::discord::serenity::Http>) {
-        use axum::http::{Method, StatusCode, Uri};
+        use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
         let requests = Requests::default();
         let seen = requests.clone();
         let on_first_post = Arc::new(Mutex::new(Some(on_first_post)));
-        let app = axum::Router::new().fallback(move |method: Method, uri: Uri| {
-            seen.lock()
-                .unwrap()
-                .push(format!("{method} {}", uri.path()));
-            if method == Method::POST
-                && let Some(on_post) = on_first_post.lock().unwrap().take()
-            {
-                on_post();
-            }
-            async { StatusCode::INTERNAL_SERVER_ERROR }
-        });
+        let app =
+            axum::Router::new().fallback(move |method: Method, uri: Uri, headers: HeaderMap| {
+                let status = if method == Method::GET
+                    && uri == "/"
+                    && !headers.contains_key(header::AUTHORIZATION)
+                    && headers
+                        .get(header::USER_AGENT)
+                        .is_some_and(|value| value == PORT_DISCOVERY_AGENT)
+                {
+                    StatusCode::NOT_FOUND
+                } else {
+                    seen.lock()
+                        .unwrap()
+                        .push(format!("{method} {}", uri.path()));
+                    if method == Method::POST
+                        && let Some(on_post) = on_first_post.lock().unwrap().take()
+                    {
+                        on_post();
+                    }
+                    StatusCode::INTERNAL_SERVER_ERROR
+                };
+                async move { status }
+            });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -63,6 +77,12 @@ mod held_once_tests {
             assert_ne!(readiness.hosted_by(channel), Some(old_host));
         })
         .await;
+        let proxy = http.proxy.clone().unwrap();
+        let transport = reqwest::Client::builder()
+            .no_proxy()
+            .user_agent(PORT_DISCOVERY_AGENT)
+            .build()
+            .unwrap();
         let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
         shared.turn_view_reconciler.record_test_reactions(http);
         let mailbox = shared.mailbox(ChannelId::new(channel));
@@ -121,9 +141,18 @@ mod held_once_tests {
         let drive = owner_drive((mailbox.clone(), None), at, idle, Some(shared.clone()));
         // After each look settled: the queue file's inode and bytes, REST requests, reaction ops.
         let mut after = Vec::new();
+        let mut discovery_status = None;
         for index in 0..=HOLDS.len() {
             drive::wake(drive.clone());
             assert_eq!(await_within(looks.recv(), WAIT_CAP).await, Some(index));
+            if index == 3 {
+                discovery_status = Some(
+                    await_within(transport.get(proxy.as_str()).send(), WAIT_CAP)
+                        .await
+                        .unwrap()
+                        .status(),
+                );
+            }
             let file = (
                 std::fs::metadata(&path).unwrap().ino(),
                 std::fs::read(&path).unwrap(),
@@ -145,8 +174,8 @@ mod held_once_tests {
         );
         assert_eq!(
             after[8].3,
-            (4, 4),
-            "one notice candidate and marker per hold"
+            (3, 4),
+            "one marker per hold; a notice candidate only per hold waiting for a person"
         );
         let (file, rest, ops, _) = &after[1];
         // The first hold claimed its notice durably, tried its post once and added its marker.
@@ -170,5 +199,220 @@ mod held_once_tests {
         }
         // The failed post is never retried by a later hold either: the claim stays spent.
         assert_eq!(posts(&after[8].1), 1, "{:?}", after[8].1);
+        assert_eq!(discovery_status, Some(reqwest::StatusCode::NOT_FOUND));
+
+        let before = requests.lock().unwrap().len();
+        let authenticated = transport
+            .get(proxy.as_str())
+            .header(reqwest::header::AUTHORIZATION, "Bot test-token");
+        let response = await_within(authenticated.send(), WAIT_CAP).await.unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(&requests.lock().unwrap()[before..], ["GET /"]);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_retried_within_the_grace_posts_nothing_and_one_past_it_posts_once() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let channel = 100_000_009_284_100;
+        let (retried, held) = (100_000_009_284_101_u64, 100_000_009_284_102_u64);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let _writer =
+            crate::services::tui_o::writer::host::process_readiness().claim_for_test(channel);
+        let (requests, http) = failing_rest(|| {}).await;
+        let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
+        shared.turn_view_reconciler.record_test_reactions(http);
+        let mailbox = shared.mailbox(ChannelId::new(channel));
+        let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
+        let path = dir.join(format!("codex/held-grace/{channel}.json"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        mailbox
+            .v2_adopt(path.clone(), "input-owner".into())
+            .await
+            .unwrap();
+        for message in [retried, held] {
+            let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
+                "message_id":message,"channel_id":channel,"source_message_ids":[message],
+                "queued_generation":1,"text":"person input","queue_notice_claimed":false}))
+            .unwrap();
+            let admitted = admit(&mailbox, &original, AdmissionTicket::new()).await;
+            assert!(matches!(
+                admitted,
+                crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+            ));
+        }
+        let refused = Arc::new(Mutex::new(Vec::new()));
+        let (queue, seen) = (mailbox.clone(), refused.clone());
+        let idle: Handoff = Arc::new(move |front: Front| {
+            let (queue, seen) = (queue.clone(), seen.clone());
+            Box::pin(async move {
+                let message = front.1.message_id;
+                let first = !seen.lock().unwrap().contains(&message);
+                if message == retried && !first {
+                    let ctx = QueuePersistenceContext::new(&ProviderKind::Codex, "held", None);
+                    queue
+                        .cancel_queued_primary_message(MessageId::new(message), ctx)
+                        .await;
+                    return Ok(());
+                }
+                seen.lock().unwrap().push(message);
+                let hold = queue.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
+                hold.await.unwrap();
+                if message == held && first {
+                    Err(Failure::from(r#"NotSent("owner_start_failed")"#))
+                } else {
+                    Err(Failure::veto(NoKey::new(
+                        Cause::WriterBusy,
+                        "LockContended",
+                    )))
+                }
+            })
+        });
+        let drive = owner_drive(
+            (mailbox.clone(), None),
+            (ProviderKind::Codex, channel),
+            idle,
+            Some(shared.clone()),
+        );
+        drive::wake(drive.clone());
+        tokio::time::sleep(std::time::Duration::from_secs(14)).await;
+        let posts: Vec<_> = (requests.lock().unwrap().iter())
+            .filter(|r| r.starts_with("POST "))
+            .cloned()
+            .collect();
+        assert_eq!(refused.lock().unwrap().first(), Some(&retried));
+        assert_eq!(
+            posts.len(),
+            1,
+            "only the front held past the grace: {posts:?}"
+        );
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["items"].as_array().unwrap().len(), 1, "{stored}");
+        assert_eq!(stored["items"][0]["message_id"], held, "{stored}");
+        assert_eq!(stored["items"][0]["queue_notice_claimed"], true, "{stored}");
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn draft_and_dialog_post_once_before_their_front_is_delivered_once() {
+        use crate::services::discord::queue_io::input_owner::drive::claim_turn;
+        use crate::services::discord::queue_io::input_owner::ingress::Hold;
+        use crate::services::discord::shared_state::test_rest::recording_mock;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        for (offset, (cause, detail, hold)) in [
+            (Cause::DraftUnproven, "DraftNotFullyVisible", Hold::Draft),
+            (Cause::Dialog, "Waits(Modal)", Hold::Dialog),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                Hold::from_refusal(Failure::veto(NoKey::new(cause, detail)).proof()),
+                Some(hold)
+            );
+            let channel = 100_000_009_284_320 + offset as u64;
+            let message = channel + 10;
+            let id = ChannelId::new(channel);
+            let queue = shared.mailbox(id);
+            let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+                .unwrap()
+                .join(format!("person-hold-{channel}.json"));
+            queue
+                .v2_adopt(path, shared.token_hash.clone())
+                .await
+                .unwrap();
+            let item: PendingQueueItem = serde_json::from_value(json!({
+                "author_id": 7, "message_id": message, "channel_id": channel,
+                "source_message_ids": [message], "queued_generation": 1,
+                "text": "person input", "queue_notice_claimed": false
+            }))
+            .unwrap();
+            assert!(matches!(
+                admit(&queue, &item, AdmissionTicket::new()).await,
+                crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+            ));
+            let (log, _rest) = recording_mock(message + 10, channel).await;
+            let release = Arc::new(AtomicBool::new(false));
+            let delivered = Arc::new(AtomicUsize::new(0));
+            let performed = Arc::new(Notify::new());
+            let idle: Handoff = {
+                let (queue, release, delivered, performed) = (
+                    queue.clone(),
+                    release.clone(),
+                    delivered.clone(),
+                    performed.clone(),
+                );
+                Arc::new(move |front: Front| {
+                    let (queue, release, delivered, performed) = (
+                        queue.clone(),
+                        release.clone(),
+                        delivered.clone(),
+                        performed.clone(),
+                    );
+                    Box::pin(async move {
+                        if !release.load(Ordering::SeqCst) {
+                            queue
+                                .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                                .await?;
+                            return Err(Failure::veto(NoKey::new(cause, detail)));
+                        }
+                        let claim = claim_turn(&queue, message, &front).await?.unwrap();
+                        queue
+                            .v2_request(move |slot| {
+                                slot.as_mut().unwrap().complete_claimed_locally(
+                                    (claim.front(), claim.number()),
+                                    claim.followers().len(),
+                                )
+                            })
+                            .await?;
+                        delivered.fetch_add(1, Ordering::SeqCst);
+                        performed.notify_one();
+                        Ok(())
+                    })
+                })
+            };
+            let mut drive = owner_drive(
+                (queue.clone(), None),
+                (ProviderKind::Claude, channel),
+                idle,
+                Some(shared.clone()),
+            );
+            let pass_settled = Arc::new(Notify::new());
+            let completed = pass_settled.clone();
+            Arc::get_mut(&mut drive).unwrap().settled = Some(Arc::new(move || {
+                let completed = completed.clone();
+                Box::pin(async move {
+                    completed.notify_one();
+                })
+            }));
+            let posts = || {
+                log.lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(method, _)| method == "POST")
+                    .count()
+            };
+            drive::wake(drive.clone());
+            await_within(pass_settled.notified(), WAIT_CAP).await;
+            assert_eq!(posts(), 1, "{hold:?}: first handoff posts without waiting");
+            assert_eq!(delivered.load(Ordering::SeqCst), 0);
+            release.store(true, Ordering::SeqCst);
+            drive::wake(drive.clone());
+            await_within(performed.notified(), WAIT_CAP).await;
+            drive::wake(drive.clone());
+            await_within(pass_settled.notified(), WAIT_CAP).await;
+            assert_eq!(delivered.load(Ordering::SeqCst), 1);
+            assert_eq!(posts(), 1);
+            assert!(
+                queue
+                    .v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_none()))
+                    .await
+                    .unwrap()
+            );
+        }
     }
 }

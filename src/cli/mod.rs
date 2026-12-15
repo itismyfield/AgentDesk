@@ -1,6 +1,7 @@
 pub(crate) mod args;
 pub(crate) mod build_info;
 pub(crate) mod client;
+mod cluster_join;
 pub(crate) mod dcserver;
 pub(crate) mod dcserver_pg_bootstrap;
 pub(crate) mod dcserver_restart_marker;

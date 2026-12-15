@@ -724,6 +724,12 @@ pub mod test_capture {
     use tracing::subscriber::{Interest, Subscriber};
     use tracing::{Dispatch, Event, Metadata, span};
 
+    pub fn intake_subscriber() -> impl Subscriber + Send + Sync {
+        use tracing_subscriber::layer::SubscriberExt;
+        pin_callsite_interest();
+        tracing_subscriber::registry().with(super::intake_timing::layer())
+    }
+
     /// Registered but never installed as any thread's default, so it receives no
     /// events. `sometimes` keeps every callsite's cached interest off `never`.
     struct InterestPin;
