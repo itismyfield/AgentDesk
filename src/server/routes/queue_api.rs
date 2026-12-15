@@ -185,15 +185,9 @@ mod cancel_force_tests {
             resolve_cancel_force(false, &body),
             "force in body must be honored (#3029 C): previously dropped to default=false"
         );
-    }
-
-    #[test]
-    fn query_force_remains_fallback_when_body_omits_force() {
-        // Body is valid JSON but omits `force` → serde default false; the query
-        // value still wins as a fallback.
-        let body = Bytes::from_static(b"{}");
-        assert!(resolve_cancel_force(true, &body));
-        assert!(!resolve_cancel_force(false, &body));
+        let missing_force = Bytes::from_static(b"{}");
+        assert!(resolve_cancel_force(true, &missing_force));
+        assert!(!resolve_cancel_force(false, &missing_force));
     }
 }
 

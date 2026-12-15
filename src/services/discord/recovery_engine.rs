@@ -166,7 +166,7 @@ pub(in crate::services::discord) use self::crash_resume_guard::{
 };
 
 // Re-import moved items so existing call sites stay byte-identical.
-use self::jsonl_extract::extract_response_from_output;
+use self::jsonl_extract::extract_response_from_output_pub as extract_response_from_output;
 #[cfg(unix)]
 use self::output_path_detect::{
     DetectedRebindOutputPath, StaleOutputCandidate, detect_rebind_output_path_from_candidates,
@@ -232,7 +232,7 @@ use self::completion_delivery::{
     should_advance_recovery_dispatch_after_relay,
 };
 pub(in crate::services::discord) use self::completion_delivery::{
-    carries_body, relay_recovered_body_to_placeholder, relay_recovered_terminal_text_to_placeholder,
+    relay_recovered_body_to_placeholder, relay_recovered_terminal_text_to_placeholder,
 };
 // `detect_live_tmux_output_path` exists only under `#[cfg(unix)]` in the child;
 // a by-name import of a cfg'd-out item is a hard E0432 on non-unix targets.

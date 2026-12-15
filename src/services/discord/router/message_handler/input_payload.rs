@@ -116,8 +116,8 @@ pub(in crate::services::discord) async fn busy_body(
     item: &crate::services::turn_orchestrator::PendingQueueItem,
     pool: Option<&sqlx::PgPool>,
 ) -> Result<String, String> {
-    let uploads = prepare_busy_uploads(ChannelId::new(channel), &item.pending_uploads, pool).await;
-    let uploads = uploads.map_err(|_| "NotSent(\"upload_materialization_failed\")".to_string())?;
+    let uploads =
+        prepare_busy_uploads(ChannelId::new(channel), &item.pending_uploads, pool).await?;
     Ok(member_body(item, &uploads))
 }
 

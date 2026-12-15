@@ -72,7 +72,7 @@ fn scoped_registrations(
                         && same_registered_file(s.file, source.file, devices)
                 })
         })
-        .map(evidence_item)
+        .map(|item| evidence_item(item, false))
         .collect()
 }
 
