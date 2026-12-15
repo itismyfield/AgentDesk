@@ -10,7 +10,9 @@ use crate::services::tui_o::writer::input_notices::evidence::before_migration_fl
 use crate::services::tui_o::writer::{
     AlarmSink, DeliveryLease, DiscordPort, SeenMessage, WriterAlarm, confirm,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+
+type Keys<'a> = HashSet<&'a UnitKey>;
 
 #[derive(Default)]
 struct Plan {
@@ -108,8 +110,8 @@ async fn plan<P: DiscordPort>(
     channel: u64,
     state: &NoticeState,
     cohort_complete: bool,
-    (pending, eligible, deferred): (&[UnitKey], &[UnitKey], &[UnitKey]),
-    proof_ids: &[u64],
+    (pending, admitted, deferred): (&Keys<'_>, &Keys<'_>, &Keys<'_>),
+    proof_ids: impl FnOnce() -> Vec<u64>,
 ) -> Plan {
     let Some(snapshot) = state.migration.as_ref() else {
         return Plan::default();
@@ -119,18 +121,13 @@ async fn plan<P: DiscordPort>(
             && input
                 .unit_key
                 .as_ref()
-                .is_some_and(|key| eligible.contains(key))
+                .is_some_and(|key| admitted.contains(key))
     };
     let cohort: Vec<_> = state
         .evidence
-        .values()
-        .filter(|input| {
-            member(snapshot, &input.record)
-                && !state.settled.contains_key(&(
-                    input.record.source.clone(),
-                    input.record.start,
-                    input.record.end,
-                ))
+        .iter()
+        .filter_map(|(id, input)| {
+            (!state.settled.contains_key(id) && member(snapshot, &input.record)).then_some(input)
         })
         .collect();
     let blocked: BTreeSet<_> = state
@@ -138,21 +135,39 @@ async fn plan<P: DiscordPort>(
         .keys()
         .filter_map(|id| state.evidence.get(id)?.unit_key.as_ref())
         .collect();
-    let work: Vec<_> = state
-        .evidence
-        .iter()
-        .filter(|(id, input)| {
-            !state.settled.contains_key(*id)
-                && input.raw_record().is_some_and(|raw| {
-                    !before_migration_floor(state, &input.record, raw, input.origin.as_deref())
-                })
-                && !state.unresolved.contains_key(*id)
-                && input
-                    .unit_key
-                    .as_ref()
-                    .is_none_or(|key| !state.imported.contains_key(key) && !blocked.contains(key))
+    let work = state.evidence.iter().filter_map(|(id, input)| {
+        let raw = input.raw_record()?;
+        (!state.settled.contains_key(id)
+            && !state.unresolved.contains_key(id)
+            && input
+                .unit_key
+                .as_ref()
+                .is_none_or(|key| !state.imported.contains_key(key) && !blocked.contains(key)))
+        .then_some((input, raw))
+    });
+    if cohort.is_empty() {
+        let ready: BTreeSet<_> = work
+            .filter_map(|(input, _)| {
+                if !eligible_input(input)
+                    || snapshot.sources.iter().any(|source| {
+                        source.source == input.record.source && input.record.start < source.lower
+                    })
+                {
+                    return None;
+                }
+                input.unit_key.as_ref()
+            })
+            .collect();
+        return Plan {
+            entries: Vec::new(),
+            ready: ready.into_iter().cloned().collect(),
+        };
+    }
+    let work: Vec<_> = work
+        .filter_map(|(input, raw)| {
+            (!before_migration_floor(state, &input.record, raw, input.origin.as_deref()))
+                .then_some(input)
         })
-        .map(|(_, input)| input)
         .collect();
     let history = if work.iter().any(|input| {
         member(snapshot, &input.record)
@@ -162,7 +177,7 @@ async fn plan<P: DiscordPort>(
                 .as_ref()
                 .is_none_or(|key| !pending.contains(key))
     }) {
-        history(port, channel, &snapshot.history, proof_ids).await
+        history(port, channel, &snapshot.history, &proof_ids()).await
     } else {
         History::default()
     };
@@ -230,7 +245,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         &mut self,
         complete: bool,
         pending: &[UnitKey],
-        eligible: &[UnitKey],
+        admitted: &[UnitKey],
         deferred: &[UnitKey],
     ) -> Result<Vec<UnitKey>, Step> {
         if self.is_stopped() {
@@ -240,7 +255,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return Err(self.stop(WriterAlarm::LedgerViolation { detail }));
         }
         let ledger = self.store.ledger();
-        let pending: Vec<_> = pending
+        let pending: HashSet<_> = pending
             .iter()
             .chain(
                 ledger
@@ -250,28 +265,28 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     .filter_map(|input| input.unit_key.as_ref())
                     .filter(|key| ledger.input_notice_settled(key)),
             )
-            .cloned()
             .collect();
-        let eligible: Vec<_> = eligible
+        let admitted: HashSet<_> = admitted
             .iter()
             .filter(|key| !ledger.input_notice_settled(key))
-            .cloned()
             .collect();
-        let proof_ids: Vec<_> = (0..ledger.next_serial())
-            .rev()
-            .filter_map(|serial| match ledger.piece(serial)?.outcome {
-                Some(PieceOutcome::Posted(id)) => Some(id),
-                _ => None,
-            })
-            .take(confirm::PROOF_IDS)
-            .collect();
+        let deferred: HashSet<_> = deferred.iter().collect();
         let planned = plan(
             &*self.port,
             self.channel,
             ledger.input_notices(),
             complete,
-            (&pending, &eligible, deferred),
-            &proof_ids,
+            (&pending, &admitted, &deferred),
+            || {
+                (0..ledger.next_serial())
+                    .rev()
+                    .filter_map(|serial| match ledger.piece(serial)?.outcome {
+                        Some(PieceOutcome::Posted(id)) => Some(id),
+                        _ => None,
+                    })
+                    .take(confirm::PROOF_IDS)
+                    .collect()
+            },
         )
         .await;
         for entry in planned.entries {

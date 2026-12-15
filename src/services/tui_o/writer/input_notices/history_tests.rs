@@ -179,3 +179,50 @@ fn a_quoted_idle_header_after_another_header_keeps_the_notice() {
         "input notice injection ownership pending"
     );
 }
+
+#[test]
+fn migration_floor_preserves_timestamp_precedence_and_binding_fallback() {
+    use super::super::evidence::before_migration_floor;
+    use crate::services::tui_o::store::ledger::input_notices::{
+        MigrationHistory, MigrationSnapshot, NoticeState,
+    };
+
+    let origin = origin(&record("migration-floor", "plain"));
+    let state = NoticeState {
+        migration: Some(MigrationSnapshot {
+            sources: Vec::new(),
+            binding_checkpoint: origin.binding_seq,
+            history: MigrationHistory::Fixed {
+                lower: 100,
+                upper: 100,
+            },
+        }),
+        frozen_at: Some("2026-01-02T00:00:00Z".parse().unwrap()),
+        ..Default::default()
+    };
+    for (raw, floored) in [
+        (
+            r#"{"timestamp":"2026-01-02T09:00:00+09:00","nested":{"timestamp":"1900-01-01T00:00:00Z"}}"#,
+            false,
+        ),
+        (r#"{"timestamp":"2026-01-02T08:59:59+09:00"}"#, true),
+        (
+            r#"{"timestamp":null,"timestamp":"2026-01-03T00:00:00\u005a"}"#,
+            false,
+        ),
+        (
+            r#"{"timestamp":"2026-01-03T00:00:00Z","timestamp":{"value":3}}"#,
+            true,
+        ),
+        (
+            r#"{"timestamp":"2026-01-03T00:00:00Z","irrelevant":"\ud800"}"#,
+            true,
+        ),
+    ] {
+        assert_eq!(
+            before_migration_floor(&state, &origin.record, raw.as_bytes(), Some(&origin)),
+            floored,
+            "{raw}"
+        );
+    }
+}
