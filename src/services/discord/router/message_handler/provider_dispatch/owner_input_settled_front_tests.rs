@@ -389,13 +389,11 @@ async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
     )) {
         return;
     }
-    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
     let mailbox = shared.mailbox(ChannelId::new(CHANNEL));
-    mailbox
-        .v2_adopt(root.path().join("queue.json"), "input-owner".into())
-        .await
-        .unwrap();
+    let path = crate::services::discord::input_queue_path_for_test(&shared, CHANNEL);
+    mailbox.v2_adopt(path, "input-owner".into()).await.unwrap();
     let item = serde_json::from_value(json!({"author_id":7,"message_id":MESSAGE,
         "channel_id":CHANNEL,"source_message_ids":[MESSAGE],"queued_generation":1,"text":"input"}))
     .unwrap();
