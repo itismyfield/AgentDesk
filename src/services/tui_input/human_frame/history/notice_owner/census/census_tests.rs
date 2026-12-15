@@ -211,64 +211,54 @@ mod unix {
 
     #[test]
     fn native_census_prefix_key_change_invalidates_without_fingerprint_change() {
-        let bytes = user("direct");
-        let c = Case::new(&bytes);
-        let before = fingerprint(&c.source);
-        let mut cache = Cache::default();
-        reset_reads();
-        assert!(
-            cache
-                .read(&c.source, bytes.len() as u64, &prefix(&bytes))
-                .1
-                .is_some()
-        );
-        assert_eq!(reads(), 1);
-        assert!(
-            cache
-                .read(&c.source, bytes.len() as u64, &"0".repeat(64))
-                .1
-                .is_none()
-        );
-        assert_eq!(reads(), 2);
-        assert!(
-            cache
-                .read(&c.source, bytes.len() as u64, &"0".repeat(64))
-                .1
-                .is_none()
-        );
-        assert_eq!(reads(), 2);
-        assert_eq!(
-            ids(&cache.read(&c.source, bytes.len() as u64, &prefix(&bytes)).1),
-            ["direct"]
-        );
-        assert_eq!(reads(), 3);
-        assert_eq!(fingerprint(&c.source), before);
-    }
-
-    #[test]
-    fn native_census_through_key_change_invalidates_without_fingerprint_change() {
         let first = user("first");
         let bytes = [first.clone(), user("second")].concat();
-        let c = Case::new(&bytes);
-        let before = fingerprint(&c.source);
-        let hash = prefix(&first);
-        let mut cache = Cache::default();
-        reset_reads();
-        assert_eq!(
-            ids(&cache.read(&c.source, first.len() as u64, &hash).1),
-            ["first"]
-        );
-        assert_eq!(reads(), 1);
-        assert!(cache.read(&c.source, bytes.len() as u64, &hash).1.is_none());
-        assert_eq!(reads(), 2);
-        assert!(cache.read(&c.source, bytes.len() as u64, &hash).1.is_none());
-        assert_eq!(reads(), 2);
-        assert_eq!(
-            ids(&cache.read(&c.source, bytes.len() as u64, &prefix(&bytes)).1),
-            ["first", "second"]
-        );
-        assert_eq!(reads(), 3);
-        assert_eq!(fingerprint(&c.source), before);
+        let full = bytes.len() as u64;
+        let before_second = first.len() as u64;
+        let full_hash = prefix(&bytes);
+        let first_hash = prefix(&first);
+        let wrong_hash = "0".repeat(64);
+        for (through, hash, expected, invalid_through, invalid_hash) in [
+            (
+                full,
+                full_hash.as_str(),
+                &["first", "second"][..],
+                full,
+                wrong_hash.as_str(),
+            ),
+            (
+                before_second,
+                first_hash.as_str(),
+                &["first"][..],
+                full,
+                first_hash.as_str(),
+            ),
+        ] {
+            let c = Case::new(&bytes);
+            let before = fingerprint(&c.source);
+            let mut cache = Cache::default();
+            reset_reads();
+            assert_eq!(
+                ids(&cache.read(&c.source, through, hash).1).as_slice(),
+                expected
+            );
+            assert_eq!(reads(), 1);
+            for reads_expected in [2, 2] {
+                assert!(
+                    cache
+                        .read(&c.source, invalid_through, invalid_hash)
+                        .1
+                        .is_none()
+                );
+                assert_eq!(reads(), reads_expected);
+            }
+            assert_eq!(
+                ids(&cache.read(&c.source, full, &full_hash).1),
+                ["first", "second"]
+            );
+            assert_eq!(reads(), 3);
+            assert_eq!(fingerprint(&c.source), before);
+        }
     }
 
     #[test]

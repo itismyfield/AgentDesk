@@ -86,11 +86,6 @@ async fn resume_pg_only(pool: Option<&sqlx::PgPool>, provider: &str) {
     }
     let mut cursor = 0_i64;
     loop {
-        #[cfg(any(test, feature = "test-support"))]
-        crate::services::discord::replay_policy::activation::record_read(&format!(
-            "scan:{provider}:{}",
-            pool.connect_options().get_database().unwrap_or_default()
-        ));
         let page: Result<Vec<(i64, String)>, _> = sqlx::query_as(
             "SELECT id, channel_id FROM intake_outbox WHERE id>$1
                AND lower(btrim(provider))=lower(btrim($2))

@@ -273,7 +273,7 @@ impl Tui {
 
     fn run_text(&self, text: &str, timing: &Timing) -> Report {
         let session = self.session();
-        let pane = Pane::with_program(
+        let pane = BusyTarget::with_program(
             &session,
             crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
                 self.dir.path().join("tmux"),
@@ -290,7 +290,7 @@ impl Tui {
             nonce: &nonce,
             text,
         };
-        super::submit::inject_gated(&pane, &request, timing, true)
+        super::submit::inject_gated_with(&pane, &request, timing, listed(true), Policy::BUSY_ONLY)
     }
 
     fn run(&self) -> Report {
@@ -394,7 +394,7 @@ mod environment_tests {
             let tui = Tui::new("human draft A");
             tui.put("attached", "4");
             let session = tui.session();
-            let pane = Pane::with_program(
+            let pane = BusyTarget::with_program(
                 &session,
                 crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
                     tui.dir.path().join("tmux"),

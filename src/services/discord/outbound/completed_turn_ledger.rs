@@ -552,10 +552,7 @@ mod tests {
         ];
         prune_entries(&mut entries, now);
         assert_eq!(entries, vec![entry(2, now - 10)]);
-    }
 
-    #[test]
-    fn prune_caps_to_the_newest_entries() {
         let mut entries: Vec<CompletedTurnEntry> = (0..(LEDGER_ENTRY_CAP as u64 + 5))
             .map(|i| entry(i, i))
             .collect();

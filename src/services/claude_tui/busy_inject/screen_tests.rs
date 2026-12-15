@@ -85,8 +85,34 @@ fn focus_keeps_permission_controls_beyond_the_adjacent_submit_chrome() {
     check(&draft, false, false);
     check(&format!("Allow or Deny\n{draft}"), false, true);
     check(&format!("Esc to cancel{draft}"), true, true);
+    let empty = boxed("❯ ", "");
+    let permission = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
+    for panel in [permission, "Allow or Deny", "Effort\n\n←/→ to adjust"] {
+        check(&format!("{panel}\n{empty}"), false, true);
+    }
+    for field in [&empty, &draft] {
+        check(
+            &format!("{permission}\n✻ Baked for 2s\n{field}"),
+            false,
+            false,
+        );
+    }
     check(&boxed("❯ [Image #1] Esc to cancel", ""), false, true);
     check("❯ Enter to confirm", true, true);
+    check("❯Enter to confirm\n─", false, true);
+    check("  ❯ Enter to confirm\n  ──────────", false, true);
+    assert_eq!(screen::submission("❯text\n─").rows(), Some(vec!["text"]));
+    assert!(screen::submission("  ❯ text\n──────────").rows().is_none());
+    assert!(screen::submission("❯ text\n  ──────────").rows().is_none());
+    assert_eq!(
+        screen::input_box("──────────\n❯text\n──────────"),
+        Composer::Unknown
+    );
+    for (padding, visible) in [(34, true), (35, false)] {
+        let pane = format!("Effort\n{}← to adjust", "line\n\n".repeat(padding));
+        let controls = screen::controls(&pane);
+        assert_eq!((controls.selector, controls.modal), (visible, visible));
+    }
 }
 
 #[test]

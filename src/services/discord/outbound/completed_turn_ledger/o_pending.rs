@@ -41,6 +41,21 @@ fn path(provider: &ProviderKind, channel: u64) -> Option<PathBuf> {
     )
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) fn no_pending(provider: &ProviderKind, channel: u64) -> bool {
+    let Some(path) = path(provider, channel) else {
+        return false;
+    };
+    match fs::symlink_metadata(&path) {
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Ok(meta) => {
+            meta.is_file()
+                && delivery_evidence::json::<Vec<Pending>>(&path, PENDING_BYTES as u64)
+                    .is_some_and(|records| records.is_empty())
+        }
+    }
+}
+
 fn read(path: &Path) -> Option<Vec<Pending>> {
     if !path.exists() {
         return Some(Vec::new());
@@ -138,13 +153,18 @@ fn can_mark_input_done(row: &InflightTurnState) -> bool {
         && !crate::services::discord::is_synthetic_headless_message_id_raw(row.user_msg_id)
 }
 
-/// A real Discord input whose native turn was not interrupted and whose answer O posts.
-fn o_answers_input(row: &InflightTurnState) -> bool {
+pub(in crate::services::discord) fn requires_delivery_context(row: &InflightTurnState) -> bool {
     can_mark_input_done(row)
         && row.tui_terminal_kind
             != Some(crate::services::agent_protocol::NativeTerminalKind::Aborted)
-        && cutover::peek_o_owns_tui_output_for_channel_quiet(row.channel_id, row.runtime_kind)
-            == Ok(true)
+}
+
+fn o_answers_input(row: &InflightTurnState) -> bool {
+    requires_delivery_context(row)
+        && cutover::peek_o_owns_tui_output_for_channel_quiet(
+            row.channel_id,
+            row.body_runtime_kind(),
+        ) == Ok(true)
 }
 
 /// The bridge marks the input here when it deferred the answer to O.

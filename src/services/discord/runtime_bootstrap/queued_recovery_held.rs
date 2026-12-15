@@ -135,6 +135,14 @@ pub(super) fn spawn_retries(
                     }
                 }
                 if report.settled {
+                    for work in [
+                        RestartWork::Queue,
+                        RestartWork::Dispatch,
+                        RestartWork::Inflight,
+                        RestartWork::Consent,
+                    ] {
+                        shared.finish_restart_work(restore.channel, work);
+                    }
                     break;
                 }
                 let channel_id = restore.channel.get();

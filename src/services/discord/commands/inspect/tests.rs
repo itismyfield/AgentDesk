@@ -35,7 +35,7 @@ fn test_manifest() -> PromptManifest {
                 )),
                 redacted_preview: Some("ADK bounded preview with ``` fence".to_string()),
                 is_truncated: false,
-                original_bytes: Some(248),
+                original_bytes: 248,
             },
             PromptManifestLayer {
                 id: None,
@@ -51,7 +51,7 @@ fn test_manifest() -> PromptManifest {
                 full_content: Some("SECRET USER BODY MUST NOT LEAK".to_string()),
                 redacted_preview: Some("redacted user preview".to_string()),
                 is_truncated: false,
-                original_bytes: Some(30),
+                original_bytes: 30,
             },
         ],
     }

@@ -48,7 +48,6 @@ pub(super) struct RestoredSessionState<'a> {
     pub(super) fast_mode_channels: &'a [ChannelId],
     pub(super) fast_mode_reset_entries: &'a [String],
     pub(super) fast_mode_reset_channels: &'a [ChannelId],
-    pub(super) codex_goals_channels: &'a [ChannelId],
     pub(super) codex_goals_reset_channels: &'a [ChannelId],
 }
 
@@ -91,7 +90,6 @@ pub(super) fn run_bot_build_shared_data(
         fast_mode_channels: restored_fast_mode_channels,
         fast_mode_reset_entries: restored_fast_mode_reset_entries,
         fast_mode_reset_channels: restored_fast_mode_reset_channels,
-        codex_goals_channels: restored_codex_goals_channels,
         codex_goals_reset_channels: restored_codex_goals_reset_channels,
     } = restored;
     let process_generation = runtime_store::allocate_process_generation();
@@ -204,13 +202,6 @@ pub(super) fn run_bot_build_shared_data(
                 }
                 set
             },
-            codex_goals_channels: {
-                let set = dashmap::DashSet::new();
-                for channel_id in restored_codex_goals_channels {
-                    set.insert(*channel_id);
-                }
-                set
-            },
             codex_goals_session_reset_pending: {
                 let set = dashmap::DashSet::new();
                 for channel_id in restored_codex_goals_reset_channels {
@@ -292,7 +283,6 @@ pub(crate) fn shared_data_without_policy_for_tests(
             fast_mode_channels: &[],
             fast_mode_reset_entries: &[],
             fast_mode_reset_channels: &[],
-            codex_goals_channels: &[],
             codex_goals_reset_channels: &[],
         },
     );
@@ -517,7 +507,6 @@ mod tests {
                     fast_mode_channels: &[],
                     fast_mode_reset_entries: &[],
                     fast_mode_reset_channels: &[],
-                    codex_goals_channels: &[],
                     codex_goals_reset_channels: &[],
                 },
             );

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
-use crate::services::codex_tui::rollout_index::read_rollout_session_meta;
+use crate::services::codex_tui::rollout_index::{RolloutSessionMeta, read_rollout_session_meta};
 
 fn fixture_path(name: &str) -> PathBuf {
     Path::new(crate::runtime_layout::REPO_ROOT)
@@ -96,25 +96,31 @@ fn claude_hook_payloads_name_the_transcript_agentdesk_derives_for_the_session() 
     assert_eq!(checked, 24, "captured Claude hook events");
 }
 
+fn rollout_meta<'a>(
+    dir: &'a Path,
+    run: &'a Value,
+) -> impl Iterator<Item = RolloutSessionMeta> + 'a {
+    run["rollout_session_meta"]
+        .as_array()
+        .expect("meta")
+        .iter()
+        .enumerate()
+        .map(move |(index, record)| {
+            let path = dir.join(format!("{}-{index}.jsonl", text(run, "name")));
+            std::fs::write(&path, format!("{record}\n")).expect("write rollout header");
+            read_rollout_session_meta(&path).expect("session_meta parses")
+        })
+}
+
 #[test]
 fn codex_hook_payloads_name_the_rollout_whose_session_meta_matches() {
     let fixture = load("codex-0.157.1.json");
     let dir = tempfile::tempdir().expect("tempdir");
     let mut checked = 0;
-    for (run_index, run) in runs(&fixture).iter().enumerate() {
+    for run in runs(&fixture) {
         let expected_source = if run["mode"] == "exec" { "exec" } else { "cli" };
         let mut meta_ids = Vec::new();
-        for (index, record) in run["rollout_session_meta"]
-            .as_array()
-            .expect("meta")
-            .iter()
-            .enumerate()
-        {
-            let path = dir
-                .path()
-                .join(format!("rollout-{run_index}-{index}.jsonl"));
-            std::fs::write(&path, format!("{record}\n")).expect("write rollout header");
-            let meta = read_rollout_session_meta(&path).expect("session_meta parses");
+        for meta in rollout_meta(dir.path(), run) {
             assert_eq!(
                 meta.source.as_ref().and_then(Value::as_str),
                 Some(expected_source)
@@ -184,20 +190,9 @@ fn codex_0_169_hooks_and_rollout_records_name_the_same_turns() {
         };
         let run_events = run["events"].as_array().expect("events");
         // The session header parses, and each hook names the rollout of its own session.
-        let mut sessions = Vec::new();
-        for (index, record) in run["rollout_session_meta"]
-            .as_array()
-            .expect("meta")
-            .iter()
-            .enumerate()
-        {
-            let path = dir
-                .path()
-                .join(format!("{}-{index}.jsonl", text(run, "name")));
-            std::fs::write(&path, format!("{record}\n")).expect("write rollout header");
-            let meta = read_rollout_session_meta(&path).expect("session_meta parses");
-            sessions.push(meta.id.expect("session_meta.id"));
-        }
+        let sessions: Vec<_> = rollout_meta(dir.path(), run)
+            .map(|meta| meta.id.expect("session_meta.id"))
+            .collect();
         for event in run_events {
             let payload = &event["payload"];
             let session = text(payload, "session_id");

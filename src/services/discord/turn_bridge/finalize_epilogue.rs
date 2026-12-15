@@ -103,14 +103,13 @@ pub async fn finalize_and_drain_queued_turns(
                     .try_lock_owned()
                 {
                     Ok(transition_guard) => {
-                        let outcome = super::super::mailbox_take_next_automatic_intervention(
+                        super::super::queue_dispatch::mailbox_take_next_automatic_under_transition(
                             &shared_owned,
                             &bot_owner_provider,
                             channel_id,
+                            transition_guard,
                         )
-                        .await;
-                        drop(transition_guard);
-                        outcome
+                        .await
                     }
                     Err(_) => {
                         tracing::debug!(

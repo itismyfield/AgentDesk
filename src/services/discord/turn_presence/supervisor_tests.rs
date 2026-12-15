@@ -18,22 +18,27 @@ use tokio::time::Instant;
 /// Busy types at once, refreshes at each deadline, and stops when the channel reads idle.
 #[tokio::test(start_paused = true)]
 async fn busy_types_at_once_then_at_refresh_interval_and_idle_stops_it() {
-    let channel = 6_200_001;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], BUSY);
-    let run = supervise(&fake);
-    wait(TYPING_EVERY.as_secs() * 4 + 1).await;
-    let expected = (0..=4)
-        .map(|n| TYPING_EVERY.as_secs() * n)
-        .collect::<Vec<_>>();
-    assert_eq!(fake.typed_secs(channel), expected);
-    fake.set(channel, IDLE);
-    wait(TICK.as_secs()).await;
-    assert_eq!(status(channel).unwrap()["activity"], "idle");
-    wait(40).await;
-    run.abort();
-    assert_eq!(fake.typed_secs(channel), expected);
-    assert_eq!(typing_counts(channel), (5, 0));
+    let interval = TYPING_EVERY.as_secs();
+    for (channel, has_token, refreshes, after_idle) in [
+        (6_200_001, false, 4, 40),
+        (6_200_003, true, 2, interval * 5),
+    ] {
+        let _confirmed = TestConfirmation::new(channel);
+        let fake = Fake::new(&[channel], BUSY);
+        fake.token.store(has_token, Ordering::SeqCst);
+        let run = supervise(&fake);
+        wait(interval * refreshes + 1).await;
+        let expected = (0..=refreshes).map(|n| interval * n).collect::<Vec<_>>();
+        assert_eq!(fake.typed_secs(channel), expected);
+        fake.set(channel, IDLE);
+        wait(TICK.as_secs()).await;
+        assert_eq!(status(channel).unwrap()["activity"], "idle");
+        wait(after_idle).await;
+        run.abort();
+        assert_eq!(fake.typed_secs(channel), expected);
+        assert_eq!(typing_counts(channel), (refreshes + 1, 0));
+        assert_eq!(fake.token.load(Ordering::SeqCst), has_token);
+    }
 }
 
 /// A send still in flight when the channel turns idle is aborted: it counts nothing and leaves

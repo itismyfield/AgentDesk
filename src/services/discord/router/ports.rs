@@ -17,7 +17,6 @@ use crate::services::turn_orchestrator::{DispatchLease, Intervention, QueueIdent
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     owner_wake: super::message_handler::owner_wake,
-    checkpoint_waits: super::checkpoint_waits_for_admission,
     promote_readiness_blocked,
     admit_and_finish_queued,
     start_exact_retry,
@@ -31,9 +30,9 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
         Box::pin(crate::services::discord::tui_prompt_relay::capture_dormant_partial(shared, row, output))
     },
     #[cfg(unix)]
-    attach_restarted_herdr_source: |pool, owner, channel, reader| {
+    attach_restarted_herdr_source: |pool, row, channel, reader| {
         Box::pin(crate::services::discord::tui_prompt_relay::herdr_source::attach_restarted_herdr_source(
-            pool, owner, channel, reader,
+            pool, row, channel, reader,
         ))
     },
     #[cfg(unix)]
@@ -77,7 +76,7 @@ fn promote_readiness_blocked<'a>(
 fn admit_and_finish_queued<'a>(
     deps: &'a IntakeDeps<'a>,
     admission: QueuedAdmission<'a>,
-    after_admission: PortFuture<'a, bool>,
+    after_admission: PortFuture<'a, ()>,
 ) -> PortFuture<'a, QueuedRun> {
     use super::QueuedAdmissionDisposition as Disposition;
     let representative = admission.intervention.message_id.get();
@@ -115,12 +114,8 @@ fn admit_and_finish_queued<'a>(
             | Disposition::ClosedDecision => return QueuedRun::NotAdmitted,
             Disposition::RejectedRestore => return QueuedRun::RejectedRestore,
         };
-        let after_admission = after_admission.await;
-        let result = super::finish_admitted_queued_intake(deps, admitted).await;
-        QueuedRun::Finished {
-            after_admission,
-            result,
-        }
+        after_admission.await;
+        QueuedRun::Finished(super::finish_admitted_queued_intake(deps, admitted).await)
     };
     Box::pin(crate::logging::intake_stage::merged(
         representative,

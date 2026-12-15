@@ -223,7 +223,11 @@ pub async fn capture_turn(
         dispatch_id,
     }))
 }
-async fn read_end(target: HerdrTarget, record: HostedExecution) -> Result<(), TerminationResult> {
+pub(super) async fn read_end(
+    target: HerdrTarget,
+    record: HostedExecution,
+) -> Result<&'static str, TerminationResult> {
+    use crate::services::session_host::PaneReading;
     // The close may have been applied, so a lost endpoint leaves the outcome open.
     let view = herdr_endpoints().view(&record).ok_or_else(|| {
         TerminationResult::Indeterminate("no local endpoint after the close".into())
@@ -234,7 +238,21 @@ async fn read_end(target: HerdrTarget, record: HostedExecution) -> Result<(), Te
             return Err(TerminationResult::Indeterminate(format!("pane: {pane:?}")));
         }
         match target.provider_absent() {
-            Ok(true) => Ok(()),
+            Ok(true) => Ok(match &pane {
+                PaneReading::Missing => "pane_missing",
+                PaneReading::Present { root, .. }
+                    if record
+                        .expected
+                        .as_ref()
+                        .is_some_and(|expected| expected.root != *root) =>
+                {
+                    "root_replaced"
+                }
+                PaneReading::Present { .. } => "provider_exited",
+                PaneReading::Unreadable(_) => {
+                    return Err(TerminationResult::Indeterminate("unreadable pane".into()));
+                }
+            }),
             Ok(false) => Err(TerminationResult::ProviderSurvivedClose),
             Err(e) => Err(TerminationResult::Indeterminate(e)),
         }
@@ -256,7 +274,7 @@ pub enum ExecutionEnd {
 /// `read_end` for a caller that sent no close.
 pub async fn execution_end(target: HerdrTarget, record: HostedExecution) -> ExecutionEnd {
     match read_end(target, record).await {
-        Ok(()) => ExecutionEnd::Ended,
+        Ok(_) => ExecutionEnd::Ended,
         Err(TerminationResult::ProviderSurvivedClose) => ExecutionEnd::ProviderAlive,
         Err(_) => ExecutionEnd::Unconfirmed,
     }

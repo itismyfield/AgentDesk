@@ -245,7 +245,7 @@ mod idle_queue_backlog_tests {
     use serenity::model::id::{ChannelId, MessageId, UserId};
 
     use crate::config::TestEnvVarGuard;
-    use crate::services::discord::queue_io::backstop::DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY;
+    use crate::services::discord::queue_io::DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY;
     use crate::services::discord::queue_io::{
         cancel_backstop_test_support, schedule_deferred_idle_queue_kickoff_immediate,
         schedule_race_loss_requeue_post_enqueue_idle_recheck, set_idle_queue_kick_hook_for_tests,

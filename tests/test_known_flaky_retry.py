@@ -512,7 +512,7 @@ class Parser(unittest.TestCase):
                          "CI PR retry ${{ github.event.workflow_run.id }} "
                          "${{ github.event.workflow_run.head_sha }} attempt ${{ github.event.workflow_run.run_attempt }}")
         job = workflow["jobs"]["retry"]
-        self.assertEqual(workflow["permissions"]["pull-requests"], "read")
+        self.assertEqual(job["permissions"]["pull-requests"], "read")
         self.assertIn("run_attempt == 1", job["if"])
         steps = job["steps"]
         self.assertEqual(steps[0]["with"]["ref"], "${{ github.event.repository.default_branch }}")

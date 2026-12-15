@@ -15,7 +15,8 @@ const NONCE: &str = "0123456789abcdef0123456789abcdef";
 /// The restart pass rehydration runs for Claude, on a fresh thread with no earlier pass, carrying
 /// this node's hosts, the binding log root and the rig as the channel's configured endpoint.
 async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
-    let (id, pool) = (rig.channel.get(), rig.shared.pg_pool.clone());
+    let id = rig.channel.get();
+    let shared = rig.shared.clone();
     let root = rig.root.path().to_owned();
     let runtime = tokio::runtime::Handle::current();
     let pass = move || {
@@ -27,10 +28,7 @@ async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
         let socket = at.socket_path.as_path();
         let node = at.execution_node.as_str();
         let _registry = herdr.registry_as_on_this_thread(node, &at.key, socket, &at.herdr_session);
-        reconnect_restarted_herdr_with_shared(
-            &crate::services::discord::make_shared_data_for_tests_with_storage(pool),
-            &ProviderKind::Claude,
-        );
+        reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
         reconnect_counts()
     };
     let joined = tokio::task::spawn_blocking(|| std::thread::spawn(pass).join());
@@ -44,13 +42,17 @@ async fn restarted(
     reconnect: bool,
     closed: bool,
 ) -> (ReconnectCounts, &'static str, bool) {
-    let rig = Rig::new_on(
+    let mut rig = Rig::new_on(
         crate::services::discord::make_shared_data_for_tests_with_storage,
         id,
         true,
         false,
     )
     .await;
+    Arc::get_mut(&mut rig.shared)
+        .unwrap()
+        .restart
+        .current_generation = 1;
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     let provider = ProviderKind::Claude;
     let name = provider.build_tmux_session_name(&format!("s1e-{id}"));

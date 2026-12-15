@@ -576,9 +576,12 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         .unwrap();
     });
     let origin = app_with(config, Some(pool.clone()), None, "origin");
-    assert_eq!(
-        post(&owner_app, &route, &[auth], "").await.0,
-        StatusCode::NOT_FOUND
+    let (status, body) = post(&owner_app, &route, &[auth], "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        !std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("session/cancel")
     );
     drop(controller);
     let (status, body) = cancel_after_release(&origin, &route, auth).await;

@@ -1,6 +1,7 @@
 //! Runs a reserved cold attempt under the owner's writer and input scope.
 use crate::services::tui_input::human_frame::history::v2 as history;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
+use crate::services::turn_orchestrator::queued_head::v2::BeforeEffect;
 
 pub struct ColdOutcome<O> {
     pub result: Result<O, String>,
@@ -13,6 +14,25 @@ pub async fn v2_cold_observed<O: Send + 'static>(
     clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
     effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
 ) -> Result<(serde_json::Value, ColdOutcome<O>), String> {
+    observe(mailbox, now, clock, effect)
+        .await
+        .map_err(|failure| match failure {
+            ColdFailure::BeforeLeaf(refusal) => refusal.into(),
+            ColdFailure::Worker(detail) => detail,
+        })
+}
+
+pub(super) enum ColdFailure {
+    BeforeLeaf(BeforeEffect),
+    Worker(String),
+}
+
+pub(super) async fn observe<O: Send + 'static>(
+    mailbox: &ChannelMailboxHandle,
+    now: u64,
+    clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
+    effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
+) -> Result<(serde_json::Value, ColdOutcome<O>), ColdFailure> {
     use crate::services::claude_tui::owner_input;
     use std::sync::{Arc, Mutex};
     let (key, permit, frame, registry, namespace, channel, retry_due) = mailbox
@@ -37,11 +57,15 @@ pub async fn v2_cold_observed<O: Send + 'static>(
             let retry_due = owner
                 .attempt_readiness_hold(&key)
                 .map(|hold| (hold.started_at_ms, hold.due_at_ms));
-            let permit = owner.arm_bootstrap(&key, now)?;
-            Ok((key, permit, frame, registry, namespace, channel, retry_due))
+            Ok(owner
+                .arm_bootstrap(&key, now)
+                .map(|permit| (key, permit, frame, registry, namespace, channel, retry_due)))
         })
-        .await?;
-    let identity = serde_json::to_value(&key).map_err(|e| e.to_string())?;
+        .await
+        .map_err(|detail| ColdFailure::BeforeLeaf(BeforeEffect::Other(detail)))?
+        .map_err(ColdFailure::BeforeLeaf)?;
+    let identity = serde_json::to_value(&key)
+        .map_err(|failure| ColdFailure::BeforeLeaf(BeforeEffect::Other(failure.to_string())))?;
     let fallback = identity.clone();
     let mailbox = mailbox.clone();
     let timing = crate::logging::intake_timing::carry();
@@ -132,5 +156,5 @@ pub async fn v2_cold_observed<O: Send + 'static>(
         (identity, ColdOutcome { result, not_sent })
     })
     .await
-    .map_err(|e| format!("cold effect {fallback}: {e}"))
+    .map_err(|failure| ColdFailure::Worker(format!("cold effect {fallback}: {failure}")))
 }

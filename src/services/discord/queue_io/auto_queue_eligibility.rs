@@ -119,13 +119,20 @@ fn track(shared: &Arc<SharedData>, channel: ChannelId, key: &'static str) -> Opt
         .then(|| ReadWatch(Arc::downgrade(shared), key))
 }
 
+type HostBlocked =
+    for<'a> fn(
+        &'a Arc<SharedData>,
+        &'a ProviderKind,
+        ChannelId,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>;
+
 #[derive(Clone, Copy)]
 pub enum Dependency {
     BusyOffer,
     Routing,
     #[cfg(unix)]
     Workspace,
-    HostReadiness,
+    HostReadiness(HostBlocked),
     RetryRecord,
     Start(MessageId),
     Orphan(MessageId, std::time::Instant),
@@ -256,9 +263,7 @@ async fn observe_dependency(
         Dependency::Workspace => {
             !queue_dispatch::canary_workspace::parked(shared, provider, channel).await
         }
-        Dependency::HostReadiness => {
-            !(shared.router_ports.promote_readiness_blocked)(shared, provider, channel).await
-        }
+        Dependency::HostReadiness(blocked) => !blocked(shared, provider, channel).await,
         Dependency::RetryRecord => {
             automatic_queue_progression(shared, provider, channel, &snapshot)
                 != AutomaticQueueProgression::BlockedByUnreadableRetryState

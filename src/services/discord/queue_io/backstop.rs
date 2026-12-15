@@ -149,6 +149,31 @@ pub fn schedule_deferred_idle_queue_kickoff_immediate(
     schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, true);
 }
 
+pub(in crate::services::discord) fn schedule_recovered_queue_kick(
+    shared: Arc<SharedData>,
+    provider: ProviderKind,
+    channel: ChannelId,
+) {
+    use crate::services::tui_o::cutover::intake_route::{
+        accepts_queued_input, local_writer_starting,
+    };
+    let reason = "channel_restart_recovered";
+    if !local_writer_starting(provider.as_str(), channel.get()) {
+        schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
+        return;
+    }
+    super::task_supervisor::spawn_observed("recovered_writer_queue_kick", async move {
+        #[cfg(unix)]
+        if input_owner::closed::owned(&shared, channel).await {
+            (shared.router_ports.owner_wake)(&shared, channel);
+            return;
+        }
+        if accepts_queued_input(provider.as_str(), channel.get()).await {
+            schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
+        }
+    });
+}
+
 pub fn kick_queue_after_transition(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

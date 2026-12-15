@@ -593,16 +593,30 @@ fn a_recorded_proof_survives_the_history_moving_to_v2() {
     let file = crate::config::runtime_root()
         .unwrap()
         .join("runtime/injected_frames.json");
-    let v2 = std::fs::read_to_string(&file).unwrap();
-    assert!(v2.starts_with("{\"version\":2,") && v2.contains("\"state\":\"retained\""));
+    let v2 = history.json().unwrap();
+    assert_eq!(v2["version"], 2);
+    assert!(
+        v2["passive"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["state"] == "retained")
+    );
     assert_eq!(proof(&transcript, "status?"), proven, "passive evidence");
     assert_eq!(proof(&transcript, "status!"), None, "another body");
-    std::fs::write(&file, v2.replacen("{\"version\":2,", "{\"version\":3,", 1)).unwrap();
+    let mut v3 = v2.clone();
+    v3["version"] = 3.into();
+    std::fs::write(&file, serde_json::to_vec(&v3).unwrap()).unwrap();
     assert_eq!(proof(&transcript, "status?"), proven, "V3");
-    let abandoned = v2.replace("\"state\":\"retained\"", "\"state\":\"abandoned\"");
-    std::fs::write(&file, abandoned).unwrap();
+    let mut abandoned = v2.clone();
+    for row in abandoned["passive"].as_array_mut().unwrap() {
+        if row["state"] == "retained" {
+            row["state"] = "abandoned".into();
+        }
+    }
+    std::fs::write(&file, serde_json::to_vec(&abandoned).unwrap()).unwrap();
     assert_eq!(proof(&transcript, "status?"), None, "abandoned evidence");
-    std::fs::write(&file, &v2).unwrap();
+    std::fs::write(&file, serde_json::to_vec(&v2).unwrap()).unwrap();
     let twin = v2_input("0e0e0e0e", &frame(NONCE), Some(&transcript));
     history.prepare("reconcile-test", &twin).unwrap();
     assert_eq!(

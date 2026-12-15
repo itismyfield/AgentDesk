@@ -779,7 +779,7 @@ pub(in crate::services::discord) struct Input {
 
 /// The queued-head effect: its transaction is terminal once Enter is sent.
 fn run(
-    pane: (&busy_inject::Pane, Option<&HerdrTarget>),
+    pane: (&busy_inject::BusyTarget, Option<&HerdrTarget>),
     session: &str,
     transcript: &std::path::Path,
     turn_id: Option<String>,
@@ -797,7 +797,7 @@ fn run(
 
 /// The live owner's effect: a paste the transcript never received stays Unconfirmed.
 fn run_received(
-    pane: (Option<&busy_inject::Pane>, Option<&HerdrTarget>),
+    pane: (Option<&busy_inject::BusyTarget>, Option<&HerdrTarget>),
     session: &str,
     transcript: &std::path::Path,
     turn_id: Option<String>,
@@ -808,7 +808,7 @@ fn run_received(
 }
 
 fn run_with(
-    (pane, herdr): (Option<&busy_inject::Pane>, Option<&HerdrTarget>),
+    (pane, herdr): (Option<&busy_inject::BusyTarget>, Option<&HerdrTarget>),
     (session, transcript): (&str, &std::path::Path),
     turn_id: Option<String>,
     input: &Input,
@@ -875,7 +875,7 @@ fn run_with(
 
 /// The Codex pane effect: `target` is the session, its rollout and the model turn read as open.
 fn run_codex(
-    pane: &busy_inject::Pane,
+    pane: &busy_inject::BusyTarget,
     (session, rollout, target_turn): (&str, &std::path::Path, &str),
     turn_id: Option<String>,
     message: Option<MessageId>,
@@ -946,8 +946,8 @@ fn unconfirmed(
     InjectAttempt::Unconfirmed { turn_id, detail }
 }
 
-fn pane(channel_id: u64, session: &str) -> Result<busy_inject::Pane, String> {
-    busy_inject::Pane::with_program(session, settings::channel(channel_id).program())
+fn pane(channel_id: u64, session: &str) -> Result<busy_inject::BusyTarget, String> {
+    busy_inject::BusyTarget::with_program(session, settings::channel(channel_id).program())
 }
 
 /// Per-channel mode and tmux program for tests, so parallel tests never share a switch.

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::{self as serenity, ChannelId, UserId};
 
 #[cfg(unix)]
-use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::cluster::intake_turn::{IntakeExecution, IntakeRequest};
 #[cfg(unix)]
@@ -48,13 +48,12 @@ type CaptureDormantPartial = for<'a> fn(
 ) -> PortFuture<'a, Option<DormantSyntheticClaim>>;
 
 #[cfg(unix)]
-type AttachRestartedHerdrSource =
-    for<'a> fn(
-        &'a sqlx::PgPool,
-        &'a HostedOwner,
-        u64,
-        &'a dyn HerdrExecutionReader,
-    ) -> Pin<Box<dyn Future<Output = HerdrSourceAttach> + 'a>>;
+type AttachRestartedHerdrSource = for<'a> fn(
+    &'a sqlx::PgPool,
+    &'a HostedObservation,
+    u64,
+    &'a (dyn HerdrExecutionReader + Sync),
+) -> PortFuture<'a, HerdrSourceAttach>;
 
 type QueuedHeadGate = fn(ChannelId, Option<ChannelId>) -> bool;
 
@@ -84,11 +83,7 @@ pub enum QueuedRun {
     NotAdmitted,
     /// Admission could not restore the dequeued head.
     RejectedRestore,
-    /// The value the caller's post-admission step returned, then the finished intake's result.
-    Finished {
-        after_admission: bool,
-        result: Result<IntakeExecution, Error>,
-    },
+    Finished(Result<IntakeExecution, Error>),
 }
 
 #[derive(Clone, Copy)]
@@ -96,8 +91,6 @@ pub struct RouterPorts {
     /// Wakes the channel's owner drive.
     #[cfg(unix)]
     pub owner_wake: fn(&Arc<SharedData>, ChannelId),
-    /// Whether a late admission settles the channel's queued markers after dispatch.
-    pub checkpoint_waits: fn(ChannelId) -> bool,
     /// Whether the hosted TUI must defer a queued turn's promotion.
     pub promote_readiness_blocked:
         for<'a> fn(&'a Arc<SharedData>, &'a ProviderKind, ChannelId) -> PromoteBlockedFuture<'a>,
@@ -105,7 +98,7 @@ pub struct RouterPorts {
     pub admit_and_finish_queued: for<'a> fn(
         &'a IntakeDeps<'a>,
         QueuedAdmission<'a>,
-        PortFuture<'a, bool>,
+        PortFuture<'a, ()>,
     ) -> PortFuture<'a, QueuedRun>,
     /// Starts an exact retry once the channel's mailbox is free.
     pub start_exact_retry: for<'a> fn(

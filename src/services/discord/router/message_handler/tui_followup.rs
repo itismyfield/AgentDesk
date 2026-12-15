@@ -867,14 +867,16 @@ pub(super) async fn apply_tui_busy_enqueue_refusal(
         channel_id,
         session_retry_context,
         refusal_reason.map(|reason| reason.as_str()),
-    );
+    )
+    .await;
     put_back_turn_end_wip_warning(
         shared,
         provider,
         channel_id,
         wip_warning,
         refusal_reason.map(|reason| reason.as_str()),
-    );
+    )
+    .await;
     let notice = claude_tui_busy_followup_refusal_notice(refusal_reason);
     let Some(placeholder_msg_id) = placeholder_msg_id else {
         // Without a placeholder the dropped input still learns why, as a reply to it.

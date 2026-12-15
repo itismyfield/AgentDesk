@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tui_o::shadow::{ShadowProvider, SourceRange, UnitKind};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, UnitKind};
 use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::store::ledger::input_notices::{NoticeEntry, NoticeEvidence};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;

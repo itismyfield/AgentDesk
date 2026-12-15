@@ -4,47 +4,11 @@
 //! receiver-side sequence test can ever see it. Identity comes from the
 //! absolute source byte range instead.
 
+use super::super::tests::stream_frame_fixtures::{assistant, result, spanned};
 use super::super::tests::{matched, matched_codex};
 use super::SessionRelayParser;
 use crate::services::cluster::session_matcher::MatchedChannel;
 use crate::services::cluster::stream_relay::StreamFrame;
-
-fn assistant(text: &str) -> String {
-    format!(
-        "{}\n",
-        serde_json::json!({
-            "type": "assistant",
-            "message": {"content": [{"type": "text", "text": text}]}
-        })
-    )
-}
-
-fn result(text: &str) -> String {
-    format!(
-        "{}\n",
-        serde_json::json!({"type": "result", "result": text})
-    )
-}
-
-/// A streaming frame that names the absolute range its payload was read from,
-/// exactly as `turn_stream_collector` now does.
-fn spanned(binding: &MatchedChannel, payload: &str, sequence: u64, start: u64) -> StreamFrame {
-    StreamFrame {
-        session_name: binding.expected_session_name.clone(),
-        binding: binding.clone(),
-        payload: payload.to_string(),
-        sequence,
-        terminal_consumed_end: None,
-        turn_user_msg_id: 0,
-        turn_started_at: String::new(),
-        turn_start_offset: None,
-        relay_range: None,
-        relay_generation_mtime_ns: None,
-        relay_source_stamp: None,
-        source_span: Some((start, start.saturating_add(payload.len() as u64))),
-        read_source: None,
-    }
-}
 
 fn terminal_spanned(
     binding: &MatchedChannel,

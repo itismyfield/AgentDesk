@@ -7,7 +7,7 @@ use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{ExternalInputRelayLease, ExternalInputRelayOwner};
 
 mod idle_replace_tests;
-mod stream_frame_fixtures;
+pub(super) mod stream_frame_fixtures;
 use stream_frame_fixtures::{frame, ranged_frame, terminal_frame};
 
 #[allow(clippy::too_many_arguments)]
@@ -310,58 +310,9 @@ fn idle_relay_delivers_suffix_when_init_is_in_committed_prefix() {
 
 #[test]
 fn idle_relay_allows_later_large_backlog_chunk_after_session_init_seen() {
-    let session_name = "AgentDesk-claude-large-backlog";
-    let init_chunk = b"{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"large\"}\n";
-    let continued_chunk = b"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"continued answer\"}]}}\n";
-    let start = IDLE_JSONL_RELAY_MAX_BYTES_PER_TICK;
-    let end = start + continued_chunk.len() as u64;
-    let mut offset = 0;
-    let mut session_init_seen = HashSet::new();
-
-    assert_eq!(
-        idle_relay_range_action(continued_chunk, start, end, 0, false, false, false),
-        super::IdleRelayRangeAction::DropAndConsume,
-        "without session-level init state, a later init-less chunk would be dropped"
-    );
-    assert!(idle_jsonl_session_has_init(
-        &mut session_init_seen,
-        session_name,
-        init_chunk
-    ));
-    idle_jsonl_consume_offset(
-        &mut session_init_seen,
-        session_name,
-        &mut offset,
-        start,
-        IdleJsonlSessionInitRearm::Keep,
-    );
-    assert!(
-        session_init_seen.contains(session_name),
-        "mid-backlog consumption must keep the init marker for later chunks in the same drain"
-    );
-    assert_eq!(
-        idle_relay_range_action(
-            continued_chunk,
-            start,
-            end,
-            0,
-            false,
-            session_init_seen.contains(session_name),
-            false
-        ),
-        super::IdleRelayRangeAction::SendPendingSuffixFrom(start),
-        "once the session has accepted an init chunk, later chunks are not re-gated by init"
-    );
-    idle_jsonl_consume_offset(
-        &mut session_init_seen,
-        session_name,
-        &mut offset,
-        end,
-        IdleJsonlSessionInitRearm::Keep,
-    );
-    assert!(
-        session_init_seen.contains(session_name),
-        "EOF catch-up must keep the init marker for later chunks in the same growing file"
+    assert_idle_continuation(
+        "AgentDesk-claude-large-backlog",
+        Some(IDLE_JSONL_RELAY_MAX_BYTES_PER_TICK),
     );
 }
 
@@ -393,12 +344,15 @@ fn idle_jsonl_generation_signature_pre_commit_respawn_watermark_zero_clears_sess
 
 #[test]
 fn idle_jsonl_cross_tick_init_then_assistant_append_relays_and_keeps_session_init_seen() {
-    let session_name = "AgentDesk-claude-cross-tick-continuation";
+    assert_idle_continuation("AgentDesk-claude-cross-tick-continuation", None);
+}
+
+fn assert_idle_continuation(session_name: &str, first_range_end: Option<u64>) {
     let init_chunk = b"{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"split\"}\n";
     let assistant_chunk = b"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"continued answer\"}]}}\n";
     let mut session_init_seen = HashSet::new();
     let mut offset = 0;
-    let tick_a_end = init_chunk.len() as u64;
+    let tick_a_end = first_range_end.unwrap_or(init_chunk.len() as u64);
 
     let tick_a_session_has_init =
         idle_jsonl_session_has_init(&mut session_init_seen, session_name, init_chunk);
@@ -433,6 +387,19 @@ fn idle_jsonl_cross_tick_init_then_assistant_append_relays_and_keeps_session_ini
     let tick_b_end = tick_b_start + assistant_chunk.len() as u64;
     assert!(!idle_jsonl_payload_contains_init_event(assistant_chunk));
     assert!(!idle_jsonl_payload_contains_user_event(assistant_chunk));
+    assert_eq!(
+        idle_relay_range_action(
+            assistant_chunk,
+            tick_b_start,
+            tick_b_end,
+            0,
+            false,
+            false,
+            false
+        ),
+        super::IdleRelayRangeAction::DropAndConsume,
+        "without remembered init a later assistant-only chunk would be lost"
+    );
     let tick_b_session_has_init =
         idle_jsonl_session_has_init(&mut session_init_seen, session_name, assistant_chunk);
     assert!(tick_b_session_has_init);
@@ -990,9 +957,8 @@ fn same_id0_turn_frame_and_inflight_derive_equal_delivery_lease_key() {
 // `Replace { Active }` transport); `post_send_finalize` is a no-op for the
 // non-terminal `Active` lifecycle, so no edit/delete fires. Every other method
 // `panic!`s — reaching one would be a behaviour drift the test must catch.
+#[derive(Default)]
 struct ShortReplaceFakeGateway {
-    outcome: super::super::formatting::ReplaceLongMessageOutcome,
-    ok: bool,
     replace_calls: std::sync::atomic::AtomicUsize,
     on_replace: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -1013,11 +979,7 @@ impl super::super::gateway::TurnGateway for ShortReplaceFakeGateway {
             if let Some(on_replace) = &self.on_replace {
                 on_replace();
             }
-            if self.ok {
-                Ok(self.outcome.clone())
-            } else {
-                Err("fake transport failure".to_string())
-            }
+            Ok(ReplaceLongMessageOutcome::EditedOriginal)
         })
     }
     fn send_message<'a>(
@@ -1071,6 +1033,40 @@ impl super::super::gateway::TurnGateway for ShortReplaceFakeGateway {
     }
 }
 
+async fn deliver_short_test(
+    gateway: &ShortReplaceFakeGateway,
+    sink: &SessionBoundDiscordRelaySink,
+    shared: &Arc<crate::services::discord::SharedData>,
+    channel: ChannelId,
+    delivery: &SessionRelayDelivery,
+    range: (u64, u64),
+    (relay_text, raw_body): (&str, &str),
+) -> Result<SessionRelayDeliveryOutcome, RelaySinkError> {
+    let key = delivery_lease_key_for_frame(channel, 0, delivery, Some(range.0));
+    let authority =
+        delivery_frontier::capture_sink_delivery_authority(shared, channel, delivery, &key, range);
+    short_controller::deliver_short_replace_via_controller(
+        gateway,
+        short_controller::SinkShortReplaceCtx {
+            shared,
+            provider: &delivery.provider,
+            channel,
+            channel_id: channel.get(),
+            msg_id: MessageId::new(99),
+            relay_text,
+            delivered_fingerprint_body: raw_body,
+            delivery,
+            sink_lease_key: key,
+            sink_delivery_authority: authority,
+            trace: &SessionRelayTraceContext::default(),
+            range,
+            delivered_total: &sink.delivered_total,
+            body_claim: None,
+        },
+    )
+    .await
+}
+
 // #3089 A2b (review-fix Medium-1): drive the flag-ON `deliver_response`
 // short-replace branch through the PRODUCTION helper
 // (`deliver_short_replace_via_controller`) with an injectable
@@ -1096,153 +1092,142 @@ fn cutover_short_replace_production_path_advance_is_fresh_identity_gated() {
         .unwrap();
     let session = "AgentDesk-claude-8041";
     let channel = ChannelId::new(8_041);
-    let provider = ProviderKind::Claude;
-    // A real ordered [start,end) so the cut-over guard-skip applies and the
-    // controller acquires the SINGLE lease.
-    let (start, end) = (0u64, 256u64);
     let generation_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
     std::fs::write(&generation_path, b"1").unwrap();
-    let mut delivery =
-        delivery_with_fence_offset(session, Some(end), 0, "2026-06-04T00:00:00Z", Some(0));
+    let started = "2026-06-04T00:00:00Z";
+    let (start, end) = (0, 256);
+    let mut delivery = delivery_with_fence_offset(session, Some(end), 0, started, Some(start));
     delivery.relay_generation_mtime_ns = Some(dr::current_generation_mtime_ns(session));
 
-    // ---- MATCH: the on-disk inflight identity matches the frame ----------
-    // The fresh-reload identity gate inside the production `advance` closure
-    // returns true → Delivered AND the committed offset advances to `end`.
-    let shared = super::super::make_shared_data_for_tests();
-    let sink = SessionBoundDiscordRelaySink::new(Arc::new(HealthRegistry::new()));
-    let matching =
-        inflight_with_identity_offset(channel.get(), session, 0, "2026-06-04T00:00:00Z", Some(0));
-    super::super::inflight::save_inflight_state(&matching).expect("persist matching inflight");
-    assert_eq!(shared.committed_relay_offset(channel), 0);
-
-    let gateway = ShortReplaceFakeGateway {
-        outcome: super::super::formatting::ReplaceLongMessageOutcome::EditedOriginal,
-        ok: true,
-        replace_calls: std::sync::atomic::AtomicUsize::new(0),
-        on_replace: None,
-    };
-    let trace = SessionRelayTraceContext::default();
-    let lease_key = delivery_lease_key_for_frame(channel, 0, &delivery, Some(start));
-    let authority = delivery_frontier::capture_sink_delivery_authority(
-        &shared,
-        channel,
-        &delivery,
-        &lease_key,
-        (start, end),
-    );
-    let outcome = rt
-        .block_on(short_controller::deliver_short_replace_via_controller(
-            &gateway,
-            short_controller::SinkShortReplaceCtx {
-                census_source:
-                    crate::services::discord::outbound::body_census::BodySource::inherited(),
-                shared: &shared,
-                provider: &provider,
+    for (inflight_offset, expected, committed) in [
+        (start, SessionRelayDeliveryOutcome::Delivered, end),
+        (4096, SessionRelayDeliveryOutcome::LandedStale, 0),
+    ] {
+        let inflight = inflight_with_identity_offset(
+            channel.get(),
+            session,
+            0,
+            started,
+            Some(inflight_offset),
+        );
+        super::super::inflight::save_inflight_state(&inflight).expect("persist inflight");
+        let shared = super::super::make_shared_data_for_tests();
+        let sink = SessionBoundDiscordRelaySink::new(Arc::new(HealthRegistry::new()));
+        assert_eq!(shared.committed_relay_offset(channel), 0);
+        let gateway = ShortReplaceFakeGateway::default();
+        let outcome = rt
+            .block_on(deliver_short_test(
+                &gateway,
+                &sink,
+                &shared,
                 channel,
-                channel_id: channel.get(),
-                msg_id: MessageId::new(99),
-                relay_text: "answer",
-                delivered_fingerprint_body: "answer",
-                delivery: &delivery,
-                sink_lease_key: lease_key,
-                sink_delivery_authority: authority,
-                trace: &trace,
-                range: (start, end),
-                delivered_total: &sink.delivered_total,
-                body_claim: None,
-            },
-        ))
-        .expect("matching-identity cut-over delivery is Ok");
-    assert!(
-        matches!(outcome, SessionRelayDeliveryOutcome::Delivered),
-        "MATCH: the fresh identity gate advances → Delivered"
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        end,
-        "MATCH: the production advance ran the FRESH identity gate and advanced to end"
-    );
-    assert_eq!(
-        gateway
-            .replace_calls
-            .load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "exactly ONE transport POST through the injected gateway"
-    );
+                &delivery,
+                (start, end),
+                ("answer", "answer"),
+            ))
+            .expect("the POST lands whether the inflight identity matches or not");
+        assert_eq!(outcome, expected, "inflight offset {inflight_offset}");
+        assert_eq!(shared.committed_relay_offset(channel), committed);
+        assert_eq!(gateway.replace_calls.load(Ordering::SeqCst), 1);
+    }
+}
 
-    // ---- MISMATCH: the on-disk inflight identity DIVERGES ----------------
-    // A different turn now owns the channel (later turn_start_offset). The
-    // production `advance` closure re-loads inflight FRESH and the gate
-    // REFUSES → NotDelivered AND the committed offset does NOT advance.
-    // A mutation that hard-codes advance=`true` would advance here and Deliver.
-    let shared2 = super::super::make_shared_data_for_tests();
-    let _sink2 = SessionBoundDiscordRelaySink::new(Arc::new(HealthRegistry::new()));
-    let mismatched = inflight_with_identity_offset(
+fn before_sink_post_reset(
+    channel: ChannelId,
+    session: &str,
+    inbound: u64,
+    started: &str,
+    generation_marker: &str,
+) -> (
+    Arc<crate::services::discord::SharedData>,
+    SessionRelayDelivery,
+) {
+    let generation_path = session_host::session_temp_path(session, "generation");
+    std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
+    std::fs::write(&generation_path, generation_marker).unwrap();
+    let generation = dr::current_generation_mtime_ns(session);
+    let mut delivery = delivery_with_fence_offset(session, Some(256), inbound, started, Some(0));
+    delivery.channel_id = channel.get();
+    delivery.relay_generation_mtime_ns = Some(generation);
+    let matching = inflight_with_identity_offset(channel.get(), session, inbound, started, Some(0));
+    super::super::inflight::save_inflight_state(&matching).unwrap();
+
+    let shared = super::super::make_shared_data_for_tests();
+    let coord = shared.tmux_relay_coord(channel);
+    coord.confirmed_end_offset.store(300, Ordering::Release);
+    coord
+        .confirmed_end_generation_mtime_ns
+        .store(generation, Ordering::Release);
+    (shared, delivery)
+}
+
+fn install_sink_replacement(
+    shared: &crate::services::discord::SharedData,
+    delivery: &SessionRelayDelivery,
+    inbound: u64,
+    started: &str,
+    panel: u64,
+) {
+    let channel = ChannelId::new(delivery.channel_id);
+    let provider = &delivery.provider;
+    let session = &delivery.session_name;
+    let replacement =
+        inflight_with_identity_offset(channel.get(), session, inbound, started, Some(4_096));
+    super::super::inflight::save_inflight_state(&replacement).unwrap();
+    assert!(
+        shared
+            .tmux_relay_coord(channel)
+            .reset_confirmed_frontier(300, 17)
+    );
+    dr::write_delivered_frontier(
+        provider,
         channel.get(),
         session,
-        0,
-        "2026-06-04T00:00:00Z",
-        Some(4096),
+        dr::DeliveredCommit {
+            range: (0, 17),
+            generation_mtime_ns: delivery.relay_generation_mtime_ns.unwrap(),
+            attempts: 1,
+            panel_msg_id: Some(panel),
+            panel_channel_id: Some(channel.get()),
+        },
+    )
+    .unwrap();
+    dr::record_delivered_content_fingerprint(provider, channel, session, "replacement body");
+    super::super::outbound::completed_turn_ledger::append_completed_turn(
+        provider,
+        channel.get(),
+        inbound,
     );
-    super::super::inflight::save_inflight_state(&mismatched).expect("persist mismatched inflight");
-    assert_eq!(shared2.committed_relay_offset(channel), 0);
+}
 
-    let gateway2 = ShortReplaceFakeGateway {
-        outcome: super::super::formatting::ReplaceLongMessageOutcome::EditedOriginal,
-        ok: true,
-        replace_calls: std::sync::atomic::AtomicUsize::new(0),
-        on_replace: None,
+fn assert_sink_replacement_unpoisoned(
+    shared: &crate::services::discord::SharedData,
+    delivery: &SessionRelayDelivery,
+    replacement: u64,
+    old_body: &str,
+) {
+    let channel = ChannelId::new(delivery.channel_id);
+    let provider = &delivery.provider;
+    let coord = shared.tmux_relay_coord(channel);
+    assert_eq!(coord.confirmed_end_offset.load(Ordering::Acquire), 17);
+    let record = dr::read_record(provider, channel.get()).unwrap();
+    assert_eq!(record.delivered_frontier.unwrap().range, (0, 17));
+    assert_eq!(record.recent_delivered_contents.len(), 1);
+    let fingerprint = |body| {
+        dr::recent_delivered_content_matches(provider, channel, &delivery.session_name, body)
     };
-    let lease_key2 = delivery_lease_key_for_frame(channel, 0, &delivery, Some(start));
-    let authority2 = delivery_frontier::capture_sink_delivery_authority(
-        &shared2,
-        channel,
-        &delivery,
-        &lease_key2,
-        (start, end),
+    assert!(fingerprint("replacement body"));
+    assert!(!fingerprint(old_body));
+    let settled = super::super::outbound::completed_turn_ledger::settled_user_msg_ids(
+        provider,
+        channel.get(),
     );
-    let outcome2 = rt
-        .block_on(short_controller::deliver_short_replace_via_controller(
-            &gateway2,
-            short_controller::SinkShortReplaceCtx {
-                census_source:
-                    crate::services::discord::outbound::body_census::BodySource::inherited(),
-                shared: &shared2,
-                provider: &provider,
-                channel,
-                channel_id: channel.get(),
-                msg_id: MessageId::new(99),
-                relay_text: "answer",
-                delivered_fingerprint_body: "answer",
-                delivery: &delivery,
-                sink_lease_key: lease_key2,
-                sink_delivery_authority: authority2,
-                trace: &trace,
-                range: (start, end),
-                delivered_total: &sink.delivered_total,
-                body_claim: None,
-            },
-        ))
-        .expect("mismatched-identity cut-over delivery is still Ok (POST landed)");
-    // The POST landed (sink-local Delivered maps both lease outcomes), but the
-    // committed offset must NOT advance — the gate refused. The decisive
-    // mutation-sensitive assertion is the offset, not the sink-local outcome.
-    assert!(matches!(outcome2, SessionRelayDeliveryOutcome::LandedStale));
-    assert_eq!(
-        shared2.committed_relay_offset(channel),
-        0,
-        "MISMATCH: the FRESH identity gate must REFUSE the advance (offset stays 0). \
-         A hard-coded advance=true mutation advances here and fails this assertion."
-    );
-    assert_eq!(
-        gateway2
-            .replace_calls
-            .load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "the mismatched run still POSTs once under its held lease; only the advance differs"
-    );
+    assert_eq!(settled, HashSet::from([replacement]));
+    assert!(matches!(
+        shared.delivery_lease(channel).read(),
+        super::super::LeaseSnapshot::Unleased
+    ));
 }
 
 #[test]
@@ -1253,141 +1238,44 @@ fn sink_short_controller_post_reset_is_landed_stale_without_replacement_poison_4
         .enable_all()
         .build()
         .unwrap();
-    let provider = ProviderKind::Claude;
     let channel = ChannelId::new(80_414_911);
-    let session = "AgentDesk-claude-sink-short-4911";
-    let generation_path = session_host::session_temp_path(session, "generation");
-    std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
-    std::fs::write(&generation_path, b"source-a").unwrap();
-    let generation = dr::current_generation_mtime_ns(session);
-    let (start, end) = (0, 256);
-    let old_user_msg_id = 8_041_491_100;
-    let replacement_user_msg_id = 8_041_491_200;
-    let mut delivery = delivery_with_fence_offset(
-        session,
-        Some(end),
-        old_user_msg_id,
-        "2026-07-29T00:00:00Z",
-        Some(start),
-    );
-    delivery.channel_id = channel.get();
-    delivery.relay_generation_mtime_ns = Some(generation);
-    let matching = inflight_with_identity_offset(
-        channel.get(),
-        session,
-        old_user_msg_id,
-        "2026-07-29T00:00:00Z",
-        Some(start),
-    );
-    super::super::inflight::save_inflight_state(&matching).unwrap();
-
-    let shared = super::super::make_shared_data_for_tests();
-    let coord = shared.tmux_relay_coord(channel);
-    coord.confirmed_end_offset.store(300, Ordering::Release);
-    coord
-        .confirmed_end_generation_mtime_ns
-        .store(generation, Ordering::Release);
-    let lease_key = delivery_lease_key_for_frame(channel, 0, &delivery, Some(start));
-    let authority = delivery_frontier::capture_sink_delivery_authority(
-        &shared,
+    let (shared, delivery) = before_sink_post_reset(
         channel,
-        &delivery,
-        &lease_key,
-        (start, end),
+        "AgentDesk-claude-sink-short-4911",
+        8_041_491_100,
+        "2026-07-29T00:00:00Z",
+        "source-a",
     );
+    let replacement = 8_041_491_200;
     let reset_shared = Arc::clone(&shared);
-    let callback_provider = provider.clone();
+    let reset_delivery = delivery.clone();
     let gateway = ShortReplaceFakeGateway {
-        outcome: ReplaceLongMessageOutcome::EditedOriginal,
-        ok: true,
-        replace_calls: std::sync::atomic::AtomicUsize::new(0),
         on_replace: Some(Arc::new(move || {
-            let replacement = inflight_with_identity_offset(
-                channel.get(),
-                session,
-                replacement_user_msg_id,
+            install_sink_replacement(
+                &reset_shared,
+                &reset_delivery,
+                replacement,
                 "2026-07-29T00:00:01Z",
-                Some(4_096),
-            );
-            super::super::inflight::save_inflight_state(&replacement).unwrap();
-            assert!(
-                reset_shared
-                    .tmux_relay_coord(channel)
-                    .reset_confirmed_frontier(300, 17)
-            );
-            dr::write_delivered_frontier(
-                &callback_provider,
-                channel.get(),
-                session,
-                dr::DeliveredCommit {
-                    range: (0, 17),
-                    generation_mtime_ns: generation,
-                    attempts: 1,
-                    panel_msg_id: Some(8_041_491_999),
-                    panel_channel_id: Some(channel.get()),
-                },
-            )
-            .unwrap();
-            dr::record_delivered_content_fingerprint(
-                &callback_provider,
-                channel,
-                session,
-                "replacement body",
-            );
-            super::super::outbound::completed_turn_ledger::append_completed_turn(
-                &callback_provider,
-                channel.get(),
-                replacement_user_msg_id,
+                8_041_491_999,
             );
         })),
+        ..Default::default()
     };
     let sink = SessionBoundDiscordRelaySink::new(Arc::new(HealthRegistry::new()));
+    let body = "old body";
     let outcome = rt
-        .block_on(short_controller::deliver_short_replace_via_controller(
+        .block_on(deliver_short_test(
             &gateway,
-            short_controller::SinkShortReplaceCtx {
-                census_source:
-                    crate::services::discord::outbound::body_census::BodySource::inherited(),
-                shared: &shared,
-                provider: &provider,
-                channel,
-                channel_id: channel.get(),
-                msg_id: MessageId::new(99),
-                relay_text: "old body",
-                delivered_fingerprint_body: "old body",
-                delivery: &delivery,
-                sink_lease_key: lease_key,
-                sink_delivery_authority: authority,
-                trace: &SessionRelayTraceContext::default(),
-                range: (start, end),
-                delivered_total: &sink.delivered_total,
-                body_claim: None,
-            },
+            &sink,
+            &shared,
+            channel,
+            &delivery,
+            (0, 256),
+            (body, body),
         ))
         .unwrap();
     assert_eq!(outcome, SessionRelayDeliveryOutcome::LandedStale);
-    assert_eq!(coord.confirmed_end_offset.load(Ordering::Acquire), 17);
-    let record = dr::read_record(&provider, channel.get()).unwrap();
-    assert_eq!(record.delivered_frontier.unwrap().range, (0, 17));
-    assert_eq!(record.recent_delivered_contents.len(), 1);
-    assert!(dr::recent_delivered_content_matches(
-        &provider,
-        channel,
-        session,
-        "replacement body"
-    ));
-    assert!(!dr::recent_delivered_content_matches(
-        &provider, channel, session, "old body"
-    ));
-    let settled = super::super::outbound::completed_turn_ledger::settled_user_msg_ids(
-        &provider,
-        channel.get(),
-    );
-    assert_eq!(settled, HashSet::from([replacement_user_msg_id]));
-    assert!(matches!(
-        shared.delivery_lease(channel).read(),
-        super::super::LeaseSnapshot::Unleased
-    ));
+    assert_sink_replacement_unpoisoned(&shared, &delivery, replacement, body);
 }
 
 #[test]
@@ -1411,39 +1299,14 @@ fn sink_long_and_legacy_short_post_reset_keep_replacement_authority_4911() {
                 "src/services/discord/session_relay_sink.rs:sink_legacy_short_edit_advance",
             ),
         ] {
-            let provider = ProviderKind::Claude;
             let channel = ChannelId::new(8_041_492_000 + index);
-            let session = format!("AgentDesk-claude-{path_name}-4911");
-            let generation_path = session_host::session_temp_path(&session, "generation");
-            std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap())
-                .unwrap();
-            std::fs::write(&generation_path, b"same-generation").unwrap();
-            let generation = dr::current_generation_mtime_ns(&session);
-            let old_user_msg_id = 8_041_492_100 + index;
-            let replacement_user_msg_id = 8_041_492_200 + index;
-            let mut delivery = delivery_with_fence_offset(
-                &session,
-                Some(256),
-                old_user_msg_id,
+            let (shared, delivery) = before_sink_post_reset(
+                channel,
+                &format!("AgentDesk-claude-{path_name}-4911"),
+                8_041_492_100 + index,
                 "2026-07-29T01:00:00Z",
-                Some(0),
+                "same-generation",
             );
-            delivery.channel_id = channel.get();
-            delivery.relay_generation_mtime_ns = Some(generation);
-            let matching = inflight_with_identity_offset(
-                channel.get(),
-                &session,
-                old_user_msg_id,
-                "2026-07-29T01:00:00Z",
-                Some(0),
-            );
-            super::super::inflight::save_inflight_state(&matching).unwrap();
-            let shared = super::super::make_shared_data_for_tests();
-            let coord = shared.tmux_relay_coord(channel);
-            coord.confirmed_end_offset.store(300, Ordering::Release);
-            coord
-                .confirmed_end_generation_mtime_ns
-                .store(generation, Ordering::Release);
             let lease_key = delivery_lease_key_for_frame(channel, 0, &delivery, Some(0));
             let authority = delivery_frontier::capture_sink_delivery_authority(
                 &shared,
@@ -1455,54 +1318,25 @@ fn sink_long_and_legacy_short_post_reset_keep_replacement_authority_4911() {
             let cell = shared.delivery_lease(channel);
             let lease_guard = SinkDeliveryLeaseGuard::acquire(&cell, lease_key, 0, 256)
                 .expect("production sink lease");
-
-            // Deterministic slow-POST race: transport has landed, then the
-            // same-name replacement resets and installs its own proof before
-            // the production post-send frontier helper runs.
-            let replacement = inflight_with_identity_offset(
-                channel.get(),
-                &session,
-                replacement_user_msg_id,
+            let replacement = 8_041_492_200 + index;
+            install_sink_replacement(
+                &shared,
+                &delivery,
+                replacement,
                 "2026-07-29T01:00:01Z",
-                Some(4_096),
+                8_041_492_900 + index,
             );
-            super::super::inflight::save_inflight_state(&replacement).unwrap();
-            assert!(coord.reset_confirmed_frontier(300, 17));
-            dr::write_delivered_frontier(
-                &provider,
-                channel.get(),
-                &session,
-                dr::DeliveredCommit {
-                    range: (0, 17),
-                    generation_mtime_ns: generation,
-                    attempts: 1,
-                    panel_msg_id: Some(8_041_492_900 + index),
-                    panel_channel_id: Some(channel.get()),
-                },
-            )
-            .unwrap();
-            dr::record_delivered_content_fingerprint(
-                &provider,
-                channel,
-                &session,
-                "replacement body",
-            );
-            super::super::outbound::completed_turn_ledger::append_completed_turn(
-                &provider,
-                channel.get(),
-                replacement_user_msg_id,
-            );
-
+            let body = "old landed body";
             let result = delivery_frontier::finish_sink_delivery(
                 delivery_frontier::SinkDeliveryCtx {
                     shared: &shared,
-                    provider: &provider,
+                    provider: &delivery.provider,
                     channel,
                     delivery: &delivery,
                     authority,
                 },
                 Some(8_041_492_800 + index),
-                "old landed body",
+                body,
                 Some(&lease_guard),
                 context,
             );
@@ -1511,24 +1345,7 @@ fn sink_long_and_legacy_short_post_reset_keep_replacement_authority_4911() {
                 delivery_frontier::SinkDeliveryProofResult::LandedStale
             );
             drop(lease_guard);
-            assert_eq!(coord.confirmed_end_offset.load(Ordering::Acquire), 17);
-            let record = dr::read_record(&provider, channel.get()).unwrap();
-            assert_eq!(record.delivered_frontier.unwrap().range, (0, 17));
-            assert_eq!(record.recent_delivered_contents.len(), 1);
-            assert!(!dr::recent_delivered_content_matches(
-                &provider,
-                channel,
-                &session,
-                "old landed body"
-            ));
-            assert_eq!(
-                super::super::outbound::completed_turn_ledger::settled_user_msg_ids(
-                    &provider,
-                    channel.get(),
-                ),
-                HashSet::from([replacement_user_msg_id])
-            );
-            assert!(matches!(cell.read(), super::super::LeaseSnapshot::Unleased));
+            assert_sink_replacement_unpoisoned(&shared, &delivery, replacement, body);
         }
     });
 }
@@ -1588,43 +1405,16 @@ fn session_sink_short_replace_raw_body_fingerprint_refuses_watcher_rerelay_4081(
 
     let shared = super::super::make_shared_data_for_tests();
     let sink = SessionBoundDiscordRelaySink::new(Arc::new(HealthRegistry::new()));
-    let gateway = ShortReplaceFakeGateway {
-        outcome: super::super::formatting::ReplaceLongMessageOutcome::EditedOriginal,
-        ok: true,
-        replace_calls: std::sync::atomic::AtomicUsize::new(0),
-        on_replace: None,
-    };
-    let trace = SessionRelayTraceContext::default();
-    let lease_key = delivery_lease_key_for_frame(channel, 0, &delivery, Some(start));
-    let authority = delivery_frontier::capture_sink_delivery_authority(
-        &shared,
-        channel,
-        &delivery,
-        &lease_key,
-        (start, end),
-    );
-
+    let gateway = ShortReplaceFakeGateway::default();
     let outcome = rt
-        .block_on(short_controller::deliver_short_replace_via_controller(
+        .block_on(deliver_short_test(
             &gateway,
-            short_controller::SinkShortReplaceCtx {
-                census_source:
-                    crate::services::discord::outbound::body_census::BodySource::inherited(),
-                shared: &shared,
-                provider: &provider,
-                channel,
-                channel_id: channel.get(),
-                msg_id: MessageId::new(99),
-                relay_text: &relay_text,
-                delivered_fingerprint_body: &raw_body,
-                delivery: &delivery,
-                sink_lease_key: lease_key,
-                sink_delivery_authority: authority,
-                trace: &trace,
-                range: (start, end),
-                delivered_total: &sink.delivered_total,
-                body_claim: None,
-            },
+            &sink,
+            &shared,
+            channel,
+            &delivery,
+            (start, end),
+            (&relay_text, &raw_body),
         ))
         .expect("raw-fingerprint cut-over delivery is Ok");
     assert!(matches!(outcome, SessionRelayDeliveryOutcome::Delivered));
@@ -1689,88 +1479,32 @@ async fn sink_confirmed_delivery_advances_committed_offset_to_frame_end() {
     // The channel's current inflight identity the frame must match to advance.
     // A fence ALWAYS carries a real `turn_start_offset` (producer guarantee),
     // and the STRICT gate requires it to match, so the inflight carries one too.
-    let inflight =
-        inflight_with_identity_offset(channel.get(), session, 0, "2026-06-04T00:00:00Z", Some(0));
-
-    // Before any delivery the authority is at 0.
+    let started = "2026-06-04T00:00:00Z";
+    let inflight = inflight_with_identity_offset(channel.get(), session, 0, started, Some(0));
     assert_eq!(shared.committed_relay_offset(channel), 0);
-
-    // A confirmed sink delivery for the producer-delegated range `[0, 256)`:
-    // the frame carries end=256 + the matching identity, so the sink advances.
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &delivery_with_fence_offset(session, Some(256), 0, "2026-06-04T00:00:00Z", Some(0)),
-        Some(&inflight),
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        256,
-        "a confirmed sink delivery must advance committed_relay_offset to the frame end (B1 close)"
-    );
-
-    // Idempotent / no double-advance: re-confirming the SAME range is a
-    // monotonic-CAS no-op (cannot regress or double-advance).
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &delivery_with_fence_offset(session, Some(256), 0, "2026-06-04T00:00:00Z", Some(0)),
-        Some(&inflight),
-    );
-    assert_eq!(shared.committed_relay_offset(channel), 256);
-
-    // When the producer did NOT delegate a range (None / zero end), the sink
-    // does NOT advance — the watcher's own delivery path owns the advance.
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &delivery_with_fence_offset(session, None, 0, "2026-06-04T00:00:00Z", Some(0)),
-        Some(&inflight),
-    );
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &delivery_with_fence_offset(session, Some(0), 0, "2026-06-04T00:00:00Z", Some(0)),
-        Some(&inflight),
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        256,
-        "no delegated range (None/0) must not advance the authority"
-    );
-
-    // Monotonic guard: a later confirmed delivery at a LARGER end advances; a
-    // stale smaller end never regresses the authority.
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &delivery_with_fence_offset(session, Some(128), 0, "2026-06-04T00:00:00Z", Some(0)),
-        Some(&inflight),
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        256,
-        "a smaller (stale) end must not regress the authority"
-    );
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &delivery_with_fence_offset(session, Some(512), 0, "2026-06-04T00:00:00Z", Some(0)),
-        Some(&inflight),
-    );
-    assert_eq!(shared.committed_relay_offset(channel), 512);
+    for (end, committed) in [
+        (Some(256), 256),
+        (Some(256), 256),
+        (None, 256),
+        (Some(0), 256),
+        (Some(128), 256),
+        (Some(512), 512),
+    ] {
+        let delivery = delivery_with_fence_offset(session, end, 0, started, Some(0));
+        sink.advance_offset_for_confirmed_delegated_terminal(
+            &shared,
+            &ProviderKind::Claude,
+            channel.get(),
+            session,
+            &delivery,
+            Some(&inflight),
+        );
+        assert_eq!(
+            shared.committed_relay_offset(channel),
+            committed,
+            "confirmed frontier for delegated end {end:?}",
+        );
+    }
 }
 
 // #3041 P1-3 (codex P1-3 issue 2 — same-second identity collision close): two
@@ -1786,48 +1520,26 @@ async fn sink_identity_gate_blocks_same_second_turn_by_turn_start_offset() {
     let session = "AgentDesk-claude-8041";
     let sink = SessionBoundDiscordRelaySink::new(Arc::new(HealthRegistry::new()));
 
-    // Both turns: user_msg_id == 0 AND the SAME started_at (same second). They
-    // differ ONLY by turn_start_offset (the JSONL byte offset they began at).
     let same_second = "2026-06-04T00:00:00Z";
-    // The NEW turn now owns the channel (turn_start_offset = 4096).
-    let new_inflight =
+    let inflight =
         inflight_with_identity_offset(channel.get(), session, 0, same_second, Some(4096));
-    // A delayed OLD terminal frame from the PRIOR turn (turn_start_offset = 0)
-    // arrives — its (user_msg_id, started_at) pair matches, but its offset does
-    // not. Pre-fix this would have advanced the NEW turn's authority.
-    let stale_same_second_frame =
-        delivery_with_fence_offset(session, Some(256), 0, same_second, Some(0));
-
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &stale_same_second_frame,
-        Some(&new_inflight),
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        0,
-        "an old same-second frame (matching user_msg_id+started_at but different turn_start_offset) must NOT advance the new turn"
-    );
-
-    // The NEW turn's OWN terminal frame (matching turn_start_offset) DOES
-    // advance, proving the offset gate is discriminating, not blocking all.
-    let new_turn_frame = delivery_with_fence_offset(session, Some(512), 0, same_second, Some(4096));
-    sink.advance_offset_for_confirmed_delegated_terminal(
-        &shared,
-        &ProviderKind::Claude,
-        channel.get(),
-        session,
-        &new_turn_frame,
-        Some(&new_inflight),
-    );
-    assert_eq!(
-        shared.committed_relay_offset(channel),
-        512,
-        "the matching-offset frame for the current turn DOES advance the authority"
-    );
+    for (old_start, end, committed) in [(0, 256, 0), (4096, 512, 512)] {
+        let delivery =
+            delivery_with_fence_offset(session, Some(end), 0, same_second, Some(old_start));
+        sink.advance_offset_for_confirmed_delegated_terminal(
+            &shared,
+            &ProviderKind::Claude,
+            channel.get(),
+            session,
+            &delivery,
+            Some(&inflight),
+        );
+        assert_eq!(
+            shared.committed_relay_offset(channel),
+            committed,
+            "same-second frame from start {old_start} must match the active turn's start",
+        );
+    }
 }
 
 // #3041 P1-3 (codex P1-3 issue 3 — stale-snapshot close): the production
@@ -2487,24 +2199,21 @@ mod inflight_sink_marker {
         }
     }
 
-    /// A STALE-EXPIRED prior holder is self-healed by `acquire`'s
-    /// `reclaim_if_expired` (mirrors the watcher) so the sink's acquire still
-    /// wins instead of deferring forever behind a dead holder.
     #[tokio::test]
     async fn acquire_self_heals_an_expired_prior_holder() {
         let ch = ChannelId::new(7305);
         let cell = Arc::new(DeliveryLeaseCell::new(ch));
         let turn = lease_key(ch);
-        let now = crate::services::discord::lease_now_ms();
-        // A dead prior holder whose deadline is already in the past.
-        assert!(cell.try_acquire(
-            turn.clone(),
-            LeaseHolder::Watcher { instance_id: 9 },
-            START,
-            END,
-            now.saturating_sub(1),
-        ));
-        // The sink's acquire reclaims the expired holder first, then wins.
+        let prior = cell
+            .acquire(
+                turn.clone(),
+                LeaseHolder::Watcher { instance_id: 9 },
+                START,
+                END,
+                u64::MAX,
+            )
+            .expect("previous lease");
+        assert!(cell.expire_for_test(prior));
         let guard = SinkDeliveryLeaseGuard::acquire(&cell, turn, START, END)
             .expect("acquire wins after self-healing the expired holder");
         match cell.read() {

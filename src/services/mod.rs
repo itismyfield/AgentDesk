@@ -73,7 +73,6 @@ pub use adk_engine::services::operator_connectors;
 pub use adk_engine::services::pr_summary;
 #[cfg(test)]
 pub use adk_engine::services::queue;
-pub(crate) use adk_runtime::services::legacy_body_census;
 pub use adk_runtime::services::platform;
 pub use adk_runtime::services::process;
 pub(crate) use adk_runtime::services::process_boot;

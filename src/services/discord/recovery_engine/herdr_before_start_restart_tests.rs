@@ -3,7 +3,6 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
-use crate::services::session_host;
 
 const CHANNEL: u64 = 900_000_000_084_769_003;
 const NONCE: &str = "nonce-before-start-restart";
@@ -23,17 +22,12 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(tag: &str, marked: bool) -> Self {
+    fn new(tag: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let env = crate::config::set_agentdesk_root_for_test(root.path());
         let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         let provider = ProviderKind::Claude;
         let name = provider.build_tmux_session_name(&format!("before-start-{tag}"));
-        if marked {
-            let marker = session_host::session_temp_path(&name, "host_kind");
-            std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-            std::fs::write(marker, "herdr").unwrap();
-        }
         let mut row = inflight::InflightTurnState::new(
             provider.clone(),
             CHANNEL,
@@ -147,7 +141,7 @@ async fn an_o_owned_receipt_shows_its_stop_as_a_reply_then_clears() {
     let o_row: Edit =
         |row| row["runtime_kind"] = serde_json::to_value(RuntimeHandoffKind::ClaudeTui).unwrap();
     for (notice, sent) in [("pending", 1), ("delivered", 0)] {
-        let fixture = Fixture::new("o-reply", false);
+        let fixture = Fixture::new("o-reply");
         let _o = force_channels(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)]);
         let mut row = edited(&fixture.row, o_row);
         if notice == "delivered" {
@@ -176,7 +170,7 @@ async fn an_o_owned_receipt_shows_its_stop_as_a_reply_then_clears() {
             );
         }
     }
-    let fixture = Fixture::new("o-unreadable", false);
+    let fixture = Fixture::new("o-unreadable");
     let _o = force_channels(&[(CHANNEL, RuntimeHandoffKind::CodexTui)]);
     let row = fixture.persist(&edited(&fixture.row, o_row));
     let before = fixture.bytes();
@@ -206,7 +200,7 @@ fn dead_http() -> Arc<serenity::Http> {
 /// even when cleanup did not run after it.
 #[tokio::test(flavor = "current_thread")]
 async fn an_unshown_notice_waits_and_a_durable_ack_is_not_shown_again() {
-    let fixture = Fixture::new("retry", false);
+    let fixture = Fixture::new("retry");
     let row = fixture.persist(&fixture.row);
     let before = fixture.bytes();
     let outcome = fixture.settle(&dead_http(), &row).await;
@@ -254,7 +248,7 @@ async fn an_unshown_notice_waits_and_a_durable_ack_is_not_shown_again() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn s3act_b3b_all_receipt_precedes_replay_debt_pg() {
-    let mut fixture = Fixture::new("b3b2-replay", false);
+    let mut fixture = Fixture::new("b3b2-replay");
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     Arc::get_mut(&mut fixture.shared).unwrap().pg_pool = Some(pool.clone());
@@ -352,7 +346,7 @@ async fn a_turn_mode_anchorless_receipt_replies_to_the_user_message_then_clears(
         ),
     ];
     for (case, edit, sent) in cases {
-        let fixture = Fixture::new("turn-mode", false);
+        let fixture = Fixture::new("turn-mode");
         let _o = force_channels(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)]);
         let row = fixture.persist(&edited(&edited(&fixture.row, anchorless), edit));
         let before = fixture.bytes();

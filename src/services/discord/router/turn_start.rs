@@ -206,7 +206,7 @@ pub(super) fn count_recovery_message_lines(raw_context: &str) -> usize {
         .count()
 }
 
-pub(super) fn take_session_retry_context(
+pub(super) async fn take_session_retry_context(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     turn_id: Option<&str>,
@@ -215,7 +215,8 @@ pub(super) fn take_session_retry_context(
         shared.pg_pool.as_ref(),
         channel_id.get(),
         turn_id,
-    )?;
+    )
+    .await?;
     let formatted_context =
         super::response_format::format_session_retry_context(&context.raw_context)?;
     Some(FormattedSessionRetryContext {
@@ -225,7 +226,7 @@ pub(super) fn take_session_retry_context(
     })
 }
 
-pub(super) fn put_back_session_retry_context(
+pub(super) async fn put_back_session_retry_context(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     context: Option<&FormattedSessionRetryContext>,
@@ -240,6 +241,7 @@ pub(super) fn put_back_session_retry_context(
             channel_id.get(),
             &context.raw_context,
         )
+        .await
     {
         tracing::warn!(
             channel_id = channel_id.get(),
@@ -284,7 +286,7 @@ pub(super) async fn take_and_merge_wip_warning(
 }
 
 // Restore a taken WIP warning under the same provider-scoped key when turn start fails.
-pub(super) fn put_back_turn_end_wip_warning(
+pub(super) async fn put_back_turn_end_wip_warning(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -301,6 +303,7 @@ pub(super) fn put_back_turn_end_wip_warning(
             channel_id.get(),
             warning,
         )
+        .await
     {
         tracing::warn!(
             channel_id = channel_id.get(),

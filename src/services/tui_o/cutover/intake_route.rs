@@ -7,9 +7,9 @@ use crate::services::cluster::intake_router_hook::TransientIntake;
 
 mod input;
 pub use input::{
-    classify_input_placement, classify_text_input_placement, for_claimed_input,
-    for_input_placement, fresh_input_refused, held_input_channels, observe_input_placement,
-    selected_codex_input, text_for_input_placement, transient_placement,
+    accepts_queued_input, classify_input_placement, classify_text_input_placement,
+    for_claimed_input, for_input_placement, fresh_input_refused, held_input_channels,
+    observe_input_placement, selected_codex_input, text_for_input_placement, transient_placement,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,9 +72,9 @@ pub fn route(provider: &str, channel: u64) -> IntakeRoute {
 }
 
 /// `route` for a claimed input row: unlike a readiness read, it supersedes a retired child store.
-pub(crate) fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
+pub(crate) async fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
     match super::claimed_child_input(channel) {
-        Ok(()) => route(provider, channel),
+        Ok(()) => input::claude_missing_route(provider, channel, route(provider, channel)).await,
         Err(detail) => IntakeRoute::Hold(detail),
     }
 }
@@ -82,12 +82,6 @@ pub(crate) fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
 /// For a textual destination; an unparseable one is held once any channel is O-owned.
 pub(crate) fn route_text(provider: &str, channel: &str) -> IntakeRoute {
     route_parsed(provider, || channel.parse().ok())
-}
-
-/// For a new placement rather than a claim: a selected channel is held off the O home, and on it a
-/// pending adoption is released before routing as `route` does.
-pub fn route_for_placement(provider: &str, channel: u64) -> IntakeRoute {
-    placed(provider, Some(channel))
 }
 
 pub(crate) fn route_text_for_placement(provider: &str, channel: &str) -> IntakeRoute {
@@ -240,12 +234,27 @@ fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
     }
 }
 
+pub fn local_writer_starting(provider: &str, channel: u64) -> bool {
+    crate::services::tui_o::writer::host::channel_starting(channel)
+        && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))
+        && writer_wait(provider, channel) == Some(TransientIntake::WriterStarting)
+}
+
 fn writer_route(channel: u64) -> IntakeRoute {
     if accepts(channel) {
         IntakeRoute::Gateway
     } else {
         writer_unready(channel)
     }
+}
+
+#[cfg(unix)]
+fn can_check_claude_missing(provider: &str, channel: u64, route: &IntakeRoute) -> bool {
+    use crate::services::tui_o::writer::host;
+    provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui)
+        && host::has_claude_missing_claim(channel)
+        && super::owned_kind(channel) == Some(RuntimeHandoffKind::ClaudeTui)
+        && *route == writer_unready(channel)
 }
 
 fn writer_unready(channel: u64) -> IntakeRoute {
@@ -312,6 +321,10 @@ pub(super) fn accepts(channel: u64) -> bool {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_probe {
     use std::cell::RefCell;
+
+    pub fn route_for_placement(provider: &str, channel: u64) -> super::IntakeRoute {
+        super::placed(provider, Some(channel))
+    }
 
     type Probe = Box<dyn FnMut(u64) -> bool>;
 

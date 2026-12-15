@@ -1691,11 +1691,9 @@ async fn control_case(kind: &str) {
 
 #[tokio::test]
 async fn native_8148_control_cancel_lease_row_and_head_progress() {
-    control_case("cancel").await;
-}
-#[tokio::test]
-async fn native_8148_control_clear_lease_row_and_head_progress() {
-    control_case("clear").await;
+    for control in ["cancel", "clear"] {
+        control_case(control).await;
+    }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_control_failed_admission_and_successor_preserve_all_axes() {
@@ -2823,149 +2821,6 @@ fn supply_rows(f: &Fixture, withdraw: bool, strict: bool) -> u64 {
     )
     .unwrap();
     own_end
-}
-
-#[tokio::test]
-async fn native_8148_supply_same_o_capture_late_receipt_closes_once_before_foreign_typed_runs_pg() {
-    use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::tui_o::shadow::capture::io_trace;
-    use std::sync::atomic::Ordering;
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let f = Fixture::at(
-        runtime.path().join("runtime/supply-live.json"),
-        81489870,
-        true,
-    );
-    let own_end = supply_rows(&f, false, true);
-    let shared = b2b_shared(Some(pool.clone()));
-    let (key, actor) = b2b_active(&f, &shared).await;
-    let own_row = b2b_row(&f);
-    use sha2::Digest;
-    let bytes = std::fs::read(&f.ticket.source.as_ref().unwrap().transcript).unwrap();
-    let prefix_hash = hex::encode(sha2::Sha256::digest(&bytes[..own_end as usize]));
-    io_trace::take();
-    println!("NATIVE_PREFIX_PHASE baseline begin");
-    let baseline = SupplyCapture::resume_at(
-        &f,
-        &runtime.path().join("supply-baseline-store"),
-        false,
-        own_end,
-        prefix_hash.clone(),
-    );
-    println!("NATIVE_PREFIX_PHASE baseline end");
-    let baseline_io = io_trace::take();
-    drop(baseline);
-    println!("NATIVE_PREFIX_PHASE projection begin");
-    let mut capture = SupplyCapture::resume_at(
-        &f,
-        &runtime.path().join("supply-store"),
-        true,
-        own_end,
-        prefix_hash,
-    );
-    println!("NATIVE_PREFIX_PHASE projection end");
-    let projection_io = io_trace::take();
-    assert_eq!(baseline_io, projection_io);
-    println!("NATIVE_PREFIX_IO baseline={baseline_io:?} projection={projection_io:?}");
-    let port = crate::services::discord::turn_finalizer::terminal_handler::native_supply::port(
-        f.ticket.channel_id,
-        shared.clone(),
-        capture.bindings.clone(),
-    );
-    io_trace::take();
-    println!("NATIVE_PREFIX_PHASE facts begin");
-    capture.sources.offer_native(&port).await;
-    assert!(
-        f.history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap()
-            .outcome
-            .is_none()
-    );
-    supply_register(&f, &shared, key, Some(actor.clone())).await;
-    let s = f.ticket.source.as_ref().unwrap();
-    assert_eq!(
-        f.history.receipt(
-            "native-fixture",
-            &f.ticket.key,
-            (&s.transcript, 0, "user", Some("own"), "한국어 원본 입력")
-        ),
-        Some(true)
-    );
-    let mut events =
-        crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
-    capture.sources.offer_native(&port).await;
-    let settlement = f
-        .history
-        .native_settlement("native-fixture", &f.ticket)
-        .unwrap();
-    assert_eq!(
-        settlement.outcome.as_ref().unwrap().disposition,
-        Disposition::Executed
-    );
-    assert_eq!(
-        settlement.outcome.as_ref().unwrap().range.unwrap()[1],
-        own_end
-    );
-    assert!(settlement.cleanup_complete);
-    assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
-    assert!(
-        shared
-            .mailbox(key.channel_id)
-            .snapshot()
-            .await
-            .cancel_token
-            .is_none()
-    );
-    assert!(
-        crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Claude,
-            key.channel_id.get()
-        )
-        .is_none()
-    );
-    assert!(events.try_recv().unwrap().queue_is_eligible());
-    assert!(
-        shared
-            .turn_finalizer
-            .native_settled(key, &actor)
-            .await
-            .unwrap()
-    );
-    let mut legacy_body = "external input 0\nexternal input 1\nexternal input 2".to_string();
-    assert!(
-        crate::services::discord::turn_bridge::native_input::reject_legacy_body(
-            &shared,
-            &ProviderKind::Claude,
-            &own_row,
-            &actor,
-            &mut legacy_body
-        )
-        .await
-    );
-    assert!(legacy_body.is_empty());
-    assert!(
-        crate::services::discord::turn_bridge::native_input::neutral_exit(
-            &shared,
-            &ProviderKind::Claude,
-            &own_row,
-            &actor
-        )
-        .await
-    );
-    let before = std::fs::read(runtime.path().join("runtime/supply-live.json")).unwrap();
-    capture.sources.offer_native(&port).await;
-    assert!(events.try_recv().is_err());
-    assert_eq!(
-        std::fs::read(runtime.path().join("runtime/supply-live.json")).unwrap(),
-        before
-    );
-    assert!(io_trace::take().is_empty());
-    println!("NATIVE_PREFIX_PHASE facts end");
-    pool.close().await;
-    db.drop().await;
 }
 
 #[tokio::test]
@@ -4110,12 +3965,9 @@ async fn native_8148_barrier_released_token_retries_exact_row_without_finalize_p
 
 #[tokio::test]
 async fn native_8148_barrier_rebound_epoch_preserves_replacement_pg() {
-    barrier_epoch_case(false).await;
-}
-
-#[tokio::test]
-async fn native_8148_barrier_stale_idle_cannot_clean_after_resume_pg() {
-    barrier_epoch_case(true).await;
+    for stale_binding in [false, true] {
+        barrier_epoch_case(stale_binding).await;
+    }
 }
 
 async fn barrier_epoch_case(stale_binding: bool) {
@@ -4705,6 +4557,12 @@ async fn native_8148_barrier_ambiguous_follower_supply_rechecks_before_marker_pg
 
 #[tokio::test]
 async fn native_8148_receipt_actual_o_capture_settles_without_fixture_receipt_pg() {
+    for existing_receipt in [false, true] {
+        assert_one_outcome_from_actual_o_capture(existing_receipt).await;
+    }
+}
+
+async fn assert_one_outcome_from_actual_o_capture(existing_receipt: bool) {
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::shadow::capture::io_trace;
     use std::sync::atomic::Ordering;
@@ -4763,6 +4621,17 @@ async fn native_8148_receipt_actual_o_capture_settles_without_fixture_receipt_pg
             .is_none()
     );
     supply_register(&f, &shared, key, Some(actor.clone())).await;
+    if existing_receipt {
+        let s = f.ticket.source.as_ref().unwrap();
+        assert_eq!(
+            f.history.receipt(
+                "native-fixture",
+                &f.ticket.key,
+                (&s.transcript, 0, "user", Some("own"), "한국어 원본 입력")
+            ),
+            Some(true)
+        );
+    }
     let mut events =
         crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
     capture.sources.offer_native(&port).await;
@@ -4839,11 +4708,9 @@ async fn native_8148_receipt_actual_o_capture_settles_without_fixture_receipt_pg
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_receipt_visible_unconfirmed_barrier_pg() {
-    receipt_visible_unconfirmed(false, false).await;
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_8148_receipt_visible_unconfirmed_boot_pg() {
-    receipt_visible_unconfirmed(true, true).await;
+    for (strict, boot) in [(false, false), (true, true)] {
+        receipt_visible_unconfirmed(strict, boot).await;
+    }
 }
 async fn receipt_visible_unconfirmed(strict: bool, boot: bool) {
     use crate::db::test_postgres_db::TestPostgresDb;

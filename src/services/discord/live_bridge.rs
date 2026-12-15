@@ -343,19 +343,15 @@ pub async fn defer_unstarted_turn(
         accepted = queued.enqueued,
         "{reason}"
     );
-    if (shared.router_ports.checkpoint_waits)(channel) {
-        queued.persistence_error.is_none() && queued.enqueued
-    } else {
-        queued.enqueued
-            || queued.merged
-            || matches!(
-                queued.refusal_reason,
-                Some(
-                    crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
-                        | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
-                )
+    queued.enqueued
+        || queued.merged
+        || matches!(
+            queued.refusal_reason,
+            Some(
+                crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
+                    | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
             )
-    }
+        )
 }
 
 pub fn try_recovery(provider: &ProviderKind, channel_id: u64) -> Result<RecoveryRegistration, ()> {

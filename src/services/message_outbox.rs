@@ -4,7 +4,6 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::{CancelToken, cancel_requested};
 
 mod attachments;
-pub mod body_census;
 mod diagnostics;
 mod identity;
 pub mod mentions;
@@ -72,12 +71,13 @@ pub fn validate_outbox_source(source: &str) -> Result<(), OutboxEnqueueError> {
 #[path = "message_outbox/identity_tests.rs"]
 mod dedupe_key_tests;
 
-pub fn enqueue_lifecycle_notification_best_effort(
+pub async fn enqueue_lifecycle_notification_before(
     pg_pool: Option<&PgPool>,
     target: &str,
     session_key: Option<&str>,
     reason_code: &str,
     content: &str,
+    deadline: Option<std::time::Instant>,
 ) -> bool {
     // PG outbox rows are authoritative whenever a pool is configured. The
     // release worker drains PG only in that mode, so writing a "fallback"
@@ -85,26 +85,19 @@ pub fn enqueue_lifecycle_notification_best_effort(
     let Some(pool) = pg_pool else {
         return false;
     };
-    let (owned_target, owned_key, owned_reason, owned_content) = (
-        target.to_owned(),
-        session_key.map(str::to_owned),
-        reason_code.to_owned(),
-        content.to_owned(),
-    );
-    let result = crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |pool| async move {
-            enqueue_lifecycle_attempt(
-                &pool,
-                &owned_target,
-                owned_key.as_deref(),
-                &owned_reason,
-                &owned_content,
-            )
-            .await
-        },
-        |error| error,
-    );
+    let enqueue = enqueue_lifecycle_attempt(pool, target, session_key, reason_code, content);
+    let result = if let Some(limit) = deadline {
+        if std::time::Instant::now() < limit
+            && let Ok(result) = tokio::time::timeout_at(limit.into(), enqueue).await
+            && std::time::Instant::now() < limit
+        {
+            result
+        } else {
+            Err("postgres outbox work deadline exceeded".to_owned())
+        }
+    } else {
+        enqueue.await
+    };
     lifecycle_enqueued(result, target, session_key, reason_code)
 }
 
@@ -115,26 +108,14 @@ pub fn enqueue_lifecycle_notification_best_effort_async(
     reason_code: &str,
     content: &str,
 ) -> impl Future<Output = bool> {
-    let deadline = crate::utils::bridge_deadline::current();
-    async move {
-        let Some(pool) = pool else {
-            return false;
-        };
-        let enqueue = enqueue_lifecycle_attempt(pool, target, session_key, reason_code, content);
-        let result = if let Some(limit) = deadline {
-            if std::time::Instant::now() < limit
-                && let Ok(result) = tokio::time::timeout_at(limit.into(), enqueue).await
-                && std::time::Instant::now() < limit
-            {
-                result
-            } else {
-                Err("postgres bridge work deadline exceeded".to_owned())
-            }
-        } else {
-            enqueue.await
-        };
-        lifecycle_enqueued(result, target, session_key, reason_code)
-    }
+    enqueue_lifecycle_notification_before(
+        pool,
+        target,
+        session_key,
+        reason_code,
+        content,
+        crate::utils::bridge_deadline::current(),
+    )
 }
 
 async fn enqueue_lifecycle_attempt(
@@ -317,7 +298,7 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     );
     let notice =
         session_notice::designation(&mut **tx, message, attachment.is_some(), false).await?;
-    let (id, inserted) = sqlx::query_as::<_, (i64, bool)>(
+    let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO message_outbox
          (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
           attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin)
@@ -326,7 +307,7 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
              WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
          DO UPDATE SET dedupe_expires_at = NULL
            WHERE (message_outbox.output_origin->'origin') IS NOT DISTINCT FROM (excluded.output_origin->'origin')
-         RETURNING id, (xmax = 0)",
+          RETURNING id",
     )
     .bind(message.target)
     .bind(message.content)
@@ -342,10 +323,6 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     .bind(encoded_output_origin(origin)?)
     .fetch_one(&mut **tx)
     .await?;
-    if inserted {
-        let census = body_census::capture(message.source);
-        body_census::store(tx, id, census.as_ref()).await?;
-    }
     Ok(id)
 }
 
@@ -415,7 +392,7 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
     )
     .await?;
     let mut tx = pool.begin().await?;
-    let (id, inserted) = sqlx::query_as::<_, (i64, bool)>(
+    let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO message_outbox
          (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
           attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin,
@@ -425,7 +402,7 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
              WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
          DO UPDATE SET dedupe_key = EXCLUDED.dedupe_key
           WHERE (message_outbox.output_origin->'origin') IS NOT DISTINCT FROM (excluded.output_origin->'origin')
-         RETURNING id, (xmax = 0)",
+          RETURNING id",
     )
     .bind(message.target)
     .bind(message.content)
@@ -442,10 +419,6 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
     .bind(producer_turn_nonce)
     .fetch_one(&mut *tx)
     .await?;
-    if inserted {
-        let census = body_census::capture(message.source);
-        body_census::store(&mut tx, id, census.as_ref()).await?;
-    }
     tx.commit().await?;
     Ok(OutboxEnqueueOutcome::Enqueued { id })
 }
@@ -639,10 +612,6 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
     .bind(producer_turn_nonce)
     .fetch_optional(&mut **tx)
     .await?;
-    if let Some(id) = id {
-        let census = body_census::capture(message.source);
-        body_census::store(tx, id, census.as_ref()).await?;
-    }
     Ok(id)
 }
 
@@ -742,10 +711,6 @@ pub(crate) async fn stage_outbox_pg_with_ttl_and_attachment(
     .bind(notice)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(id) = inserted {
-        let census = body_census::capture(message.source);
-        body_census::store(&mut tx, id, census.as_ref()).await?;
-    }
     let id = match inserted {
         Some(id) => id,
         None => {
@@ -890,7 +855,6 @@ pub async fn enqueue_outbox_pg_on_tx_with_attachment(
     enqueue_plain_on_tx(tx, message, attachment, false).await
 }
 
-// V and D stay here; the plain child inserts and records the census on the same transaction.
 async fn enqueue_plain_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
@@ -976,10 +940,6 @@ pub async fn enqueue_lifecycle_notification_pg(
     .bind(notice)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(id) = inserted {
-        let census = body_census::capture(LIFECYCLE_NOTIFIER_SOURCE);
-        body_census::store(&mut tx, id, census.as_ref()).await?;
-    }
     tx.commit().await?;
 
     if inserted.is_none() {

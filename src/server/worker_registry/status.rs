@@ -238,7 +238,7 @@ pub(super) async fn wait_until_leader_or_shutdown(
         if shutdown.load(Ordering::Acquire) {
             return false;
         }
-        if cluster_runtime.is_leader() {
+        if cluster_runtime.leader_epoch().is_some() {
             return true;
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
