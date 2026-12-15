@@ -288,7 +288,11 @@ pub async fn restore_inflight_states(
             )
             .await;
             if let Some(result) = completed_during_downtime_drained {
-                let restart = downtime::Drained::Restart(shadow, restart_report.as_ref(), result);
+                let restart = downtime::Drained::Restart(
+                    shadow,
+                    (restart_report.as_ref(), restore.committed),
+                    result,
+                );
                 downtime::settle(http, shared, provider, &state, boot, restart).await;
                 continue;
             }
@@ -590,11 +594,8 @@ pub async fn restore_inflight_states(
                     "recovery_output_completed",
                 )
             };
-            let final_text = if assistant_response.trim().is_empty() {
-                RECOVERED_WITHOUT_TEXT.to_string()
-            } else {
-                super::formatting::format_for_discord_with_provider(&assistant_response, provider)
-            };
+            let final_text =
+                super::formatting::format_for_discord_with_provider(&assistant_response, provider);
             // #225 P1-1: Track relay success — only clear inflight if Discord delivery succeeds
             let recovery_context = RecoveryDeliveryContext::from_state(
                 shared,
@@ -603,7 +604,7 @@ pub async fn restore_inflight_states(
                 terminal_success_end.map(|confirmed_end| (state.last_offset, confirmed_end)),
                 shared.restart.current_generation,
             );
-            let relay_ok = relay_recovery_body_to_placeholder(
+            let delivery = relay_recovery_body_to_placeholder(
                 http,
                 shared,
                 &state,
@@ -612,10 +613,9 @@ pub async fn restore_inflight_states(
                 &final_text,
                 recovery_context.as_ref(),
             )
-            .await
-            .delivered();
+            .await;
 
-            if !should_advance_recovery_dispatch_after_relay(relay_ok) {
+            if !should_advance_recovery_dispatch_after_relay(delivery.delivered()) {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::warn!(
                     "  [{ts}] ⚠ recovery: Discord relay failed before dispatch completion — preserving inflight for retry"
@@ -704,7 +704,7 @@ pub async fn restore_inflight_states(
                     0,
                 )
             };
-            let stale_text = interrupted_recovery_message(&state, &best_response);
+            let stale_text = stale_inflight_message(&best_response);
             let death_diag = tmux_session_name
                 .as_deref()
                 .and_then(|name| build_tmux_death_diagnostic(name, output_path.as_deref()));
@@ -755,7 +755,7 @@ pub async fn restore_inflight_states(
                 "  [{ts}] ⚠ clearing inflight turn for channel {}: tmux session name missing",
                 state.channel_id
             );
-            let text = stale_inflight_message("tmux session name missing during recovery");
+            let text = stale_inflight_message("");
             let outcome =
                 relay_recovery_terminal_notice(http, shared, provider, &state, &text).await;
             // #3297 finding 4: past the can_recover gate tmux absence is NOT
@@ -780,7 +780,7 @@ pub async fn restore_inflight_states(
                 "  [{ts}] ⚠ clearing inflight turn for channel {}: output path missing",
                 state.channel_id
             );
-            let text = stale_inflight_message("output path missing during recovery");
+            let text = stale_inflight_message("");
             let outcome =
                 relay_recovery_terminal_notice(http, shared, provider, &state, &text).await;
             // #3297 finding 4: tmux session existence was confirmed above
@@ -823,7 +823,12 @@ pub async fn restore_inflight_states(
                     state.channel_id,
                     runtime_kind.as_str()
                 );
-                let text = stale_inflight_message(reason);
+                tracing::info!(
+                    channel_id = state.channel_id,
+                    reason,
+                    "recovery input path unavailable"
+                );
+                let text = stale_inflight_message("");
                 let outcome =
                     relay_recovery_terminal_notice(http, shared, provider, &state, &text).await;
                 // #3297 finding 4: tmux existence already confirmed —

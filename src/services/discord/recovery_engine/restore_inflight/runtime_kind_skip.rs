@@ -9,13 +9,12 @@ use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
 use crate::services::provider::ProviderKind;
+use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
 
 pub(super) enum SkipReason {
     Unknown,
     Missing,
 }
-
-const CONTENT: &str = "⚠️ 재시작 후 저장된 실행 형식을 복구할 수 없어 이전 작업을 이어가지 못했습니다. 계속하려면 요청을 다시 보내 주세요.";
 
 pub(super) async fn settle(
     shared: &Arc<SharedData>,
@@ -49,7 +48,7 @@ pub(super) async fn settle(
             pool,
             OutboxMessage {
                 target: &format!("channel:{}", channel.get()),
-                content: CONTENT,
+                content: INCOMPLETE_RESPONSE_NOTICE,
                 bot: provider.as_str(),
                 source: "lifecycle_notifier",
                 reason_code: Some("lifecycle.recovery_runtime_kind_skipped"),
