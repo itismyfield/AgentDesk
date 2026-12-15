@@ -132,6 +132,10 @@ _apply_launchd_env_file_to_shell() {
   while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     parsed=$(_parse_launchd_env_line "$raw_line") || continue
     key="${parsed%%$'\t'*}"
+    case "${2:-}" in
+      --only) [ "$key" = "$3" ] || continue ;;
+      --except) [ "$key" != "$3" ] || continue ;;
+    esac
     value="${parsed#*$'\t'}"
     export "$key=$value"
   done < "$env_file"

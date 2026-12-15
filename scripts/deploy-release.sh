@@ -2477,7 +2477,7 @@ export AGENTDESK_BUNDLE_ID=$(printf '%q' "${AGENTDESK_BUNDLE_ID:-}")
 export AGENTDESK_DCSERVER_LABEL=$(printf '%q' "$PLIST_REL")
 export AGENTDESK_PLIST_REL=$(printf '%q' "${AGENTDESK_PLIST_REL:-}")
 export AGENTDESK_DEPLOY_REPORT_SOURCE=$(printf '%q' "${AGENTDESK_DEPLOY_REPORT_SOURCE:-}")
-export AGENTDESK_OBSIDIAN_AGENTS_SRC=$(printf '%q' "${AGENTDESK_OBSIDIAN_AGENTS_SRC:-}")
+$(if [ "${AGENTDESK_OBSIDIAN_AGENTS_SRC+x}" = x ]; then printf 'export AGENTDESK_OBSIDIAN_AGENTS_SRC=%q' "$AGENTDESK_OBSIDIAN_AGENTS_SRC"; else printf 'unset AGENTDESK_OBSIDIAN_AGENTS_SRC'; fi)
 unset AGENTDESK_DEPLOY_LOCK_HELD
 cd $(printf '%q' "$REPO")
 exec $(printf '%q' "$SCRIPT_DIR/deploy-release.sh")${quoted_args}
@@ -2776,6 +2776,9 @@ fi
 
 # Stage agent prompt files atomically (source-of-truth: Obsidian vault, private).
 # See docs/source-of-truth.md.
+if [ -f "$REL_LAUNCHD_ENV_FILE" ] && [ "${AGENTDESK_OBSIDIAN_AGENTS_SRC+x}" != x ]; then
+    _apply_launchd_env_file_to_shell "$REL_LAUNCHD_ENV_FILE" --only AGENTDESK_OBSIDIAN_AGENTS_SRC
+fi
 OBSIDIAN_AGENTS_SRC="${AGENTDESK_OBSIDIAN_AGENTS_SRC:-}"
 if [ -n "$OBSIDIAN_AGENTS_SRC" ] && [ -d "$OBSIDIAN_AGENTS_SRC" ]; then
     echo "▸ Staging agent prompts from Obsidian vault..."
@@ -2875,7 +2878,7 @@ _assert_release_binary_runtime_surface
 
 if [ -f "$REL_LAUNCHD_ENV_FILE" ]; then
     echo "▸ Applying release launchd env for doctor preflight..."
-    _apply_launchd_env_file_to_shell "$REL_LAUNCHD_ENV_FILE"
+    _apply_launchd_env_file_to_shell "$REL_LAUNCHD_ENV_FILE" --except AGENTDESK_OBSIDIAN_AGENTS_SRC
 fi
 
 _doctor_postgres_preflight() {

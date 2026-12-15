@@ -268,10 +268,12 @@ class PromptRoutes(unittest.TestCase):
                 shutil.rmtree(directory)
         scripts = self.root / 'scripts'
         scripts.mkdir(exist_ok=True)
-        shutil.copyfile(REPO / 'scripts/check_prompt_api_routes.py', scripts / 'check_prompt_api_routes.py')
+        for name in ('check_prompt_api_routes.py', '_defaults.sh'):
+            shutil.copyfile(REPO / 'scripts' / name, scripts / name)
         events = self.root / 'events'
         events.write_text('')
         variables = dict(ADK_REL=release, REPO=self.root, SCRIPT_DIR=scripts, DEPLOY_FAST='0',
+                         REL_LAUNCHD_ENV_FILE=release / 'config/launchd.env',
                          DEPLOY_LOCK_FILE=release / 'deploy.lock', DEPLOY_LOCK_TIMEOUT_SECS='1',
                          REPORT_CHANNEL_ID='fixture', REPORT_PROVIDER='fixture', DEPLOY_DELAY_SECS='0',
                          AGENTDESK_RESTART_REPORT_ORIGIN='', DEPLOY_TEST_MODE='1',
@@ -280,7 +282,7 @@ class PromptRoutes(unittest.TestCase):
                          DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS='1')
         script = '#!/bin/bash\nset -euo pipefail\n'
         script += ''.join(f'{key}={shlex.quote(str(value))}\n' for key, value in variables.items())
-        script += parser + '\n'
+        script += '. "$SCRIPT_DIR/_defaults.sh"\n' + parser + '\n'
         for name in ('_acquire_release_deploy_lock', '_spawn_detached_helper'):
             script += name + '() {' + deploy.split(name + '() {', 1)[1].split('\n}\n', 1)[0] + '\n}\n'
         script += '''
@@ -290,7 +292,7 @@ date() { printf 'fixture-time\n'; }
 tmux() {
     [ "$#" = 5 ] && [ "$1 $2 $3" = 'new-session -d -s' ]
     printf 'HELPER\n' >> "$REPO/events"
-    env -i HOME="$HOME" PATH="$PATH" /bin/bash "$5"
+    env -i HOME="$HOME" PATH="$PATH" AGENTDESK_OBSIDIAN_AGENTS_SRC="$HOME/stale" /bin/bash "$5"
 }
 '''
         lock = 'flock' if boundary == 'flock' else 'lockf'
@@ -385,6 +387,25 @@ tmux() {
                 self.assertIn(b'unknown_path /api/send', result.stdout)
                 self.assertIn(b'--strict-prompts', result.stdout)
                 self.assertEqual(self.events, events)
+
+    def test_launchd_prompt_source_and_explicit_override(self):
+        env_file = self.root / 'release/config/launchd.env'
+        env_file.parent.mkdir(parents=True)
+        fallback = self.root / 'node prompts'
+        fallback.mkdir()
+        (fallback / 'node.prompt.md').write_text('http://localhost:1/api/send')
+        env_file.write_text(f'DEPLOY_STRICT_PROMPTS=0\nexport AGENTDESK_OBSIDIAN_AGENTS_SRC="{fallback}"\n')
+        self.prompt.write_text('http://localhost:1/api/discord/send')
+        for boundary in ('direct', 'helper'):
+            for source, rc, expected in (('unset', 1, b'node.prompt.md:1: unknown_path /api/send'),
+                                         ('configured', 0, b'candidate_urls=1'),
+                                         ('empty', 0, b'state=missing_config')):
+                with self.subTest(boundary=boundary, source=source):
+                    result = self.run_staging(strict=True, boundary=boundary, source=source)
+                    self.assertEqual(result.returncode, rc, result)
+                    self.assertIn(expected, result.stdout)
+                    self.assertEqual('STAGED' in self.events, source != 'empty')
+                    self.assertEqual('ACTIVATE' in self.events, rc == 0)
 
     def test_optional_prompt_source_skip(self):
         mirror = self.root / 'release/config/agents/old.prompt.md'
