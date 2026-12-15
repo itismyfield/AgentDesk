@@ -233,6 +233,20 @@ fn find_agent_channel_for_provider<'a>(
     })
 }
 
+#[cfg(unix)]
+pub fn agy_dm_parent(role: &RoleBinding) -> Option<u64> {
+    if role.provider.as_ref() != Some(&ProviderKind::Antigravity) {
+        return None;
+    }
+    let config = load_agentdesk_config()?;
+    let default = config.discord.dm_default_agent.as_deref()?.trim();
+    let agent = config.agents.iter().find(|agent| agent.id == default)?;
+    let (key, channel) = find_agent_channel_for_provider(agent, &ProviderKind::Antigravity)?;
+    (role_binding_from_channel(agent, key, channel).role_id == role.role_id)
+        .then(|| channel.channel_id()?.parse().ok())
+        .flatten()
+}
+
 pub fn resolve_dm_default_agent(provider: &ProviderKind) -> Option<ResolvedDmDefaultAgent> {
     let config = load_agentdesk_config()?;
     let agent_id = config

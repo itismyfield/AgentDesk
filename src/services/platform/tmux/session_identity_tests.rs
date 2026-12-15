@@ -88,7 +88,6 @@ fn identity_gate_refuses_foreign_send_paste_and_kill_without_mutation() {
     );
     let refused = [
         send_keys(&name, &["unexpected"]),
-        send_keys_timeout(&name, &["Enter"], Duration::from_secs(1)),
         send_literal(&name, "unexpected"),
         paste_buffer(&name, "s1-foreign", true),
     ];

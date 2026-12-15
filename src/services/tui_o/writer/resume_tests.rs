@@ -323,3 +323,27 @@ async fn source_proof_wait_exhausts_without_synthesizing_a_proof() {
     assert_eq!(observed, [Alarm::RetryCapReached]);
     assert_eq!(since.elapsed(), Duration::from_secs(900));
 }
+
+#[tokio::test(start_paused = true)]
+async fn source_proof_budget_carries_across_retries_but_excludes_lease_wait() {
+    use adk_base::domain::failure_policy::Alarm;
+    let mut budget = crate::services::tui_o::writer::resume::ProofBudget::default();
+    assert_eq!(
+        budget
+            .wait(tokio::time::sleep(Duration::from_secs(300)), |alarm| {
+                panic!("unexpected alarm: {alarm:?}");
+            })
+            .await,
+        Some(())
+    );
+    tokio::time::sleep(Duration::from_secs(901)).await;
+
+    let since = Instant::now();
+    let mut alarms = Vec::new();
+    let result = budget
+        .wait(std::future::pending::<()>(), |alarm| alarms.push(alarm))
+        .await;
+    assert_eq!(result, None);
+    assert_eq!(since.elapsed(), Duration::from_secs(600));
+    assert_eq!(alarms, [Alarm::RetryCapReached]);
+}

@@ -34,6 +34,7 @@ pub enum Record {
     AwaitFirst,
     /// A logged source the path must still name; anything else publishes nothing.
     Exact(SourceId),
+    RestoreLogged(SourceId),
 }
 
 /// What a registration's record left in the log.
@@ -79,7 +80,14 @@ impl Record {
                     Committed::Stale | Committed::Recheck => Persisted::Recheck,
                 })
             }
-            Self::Exact(_) => Ok(Persisted::Recheck),
+            Self::RestoreLogged(source)
+                if proposal.session_id == Some(source.session_id.as_str())
+                    && Path::new(proposal.path) == source.path
+                    && binding_events::codex::source_file_matches(source) =>
+            {
+                Ok(Persisted::Logged)
+            }
+            Self::Exact(_) | Self::RestoreLogged(_) => Ok(Persisted::Recheck),
         }
     }
 
@@ -88,7 +96,7 @@ impl Record {
         match self {
             Self::Stat => Persisted::Logged,
             Self::Verified(_) | Self::AwaitFirst => Persisted::AwaitingExact,
-            Self::Exact(_) => Persisted::Recheck,
+            Self::Exact(_) | Self::RestoreLogged(_) => Persisted::Recheck,
         }
     }
 }

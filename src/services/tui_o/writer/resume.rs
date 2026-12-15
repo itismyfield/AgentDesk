@@ -54,18 +54,38 @@ pub async fn with_proof_budget<T>(
     proof: impl Future<Output = T>,
     alarm: impl FnOnce(Alarm),
 ) -> Option<T> {
-    let started = tokio::time::Instant::now();
-    match tokio::time::timeout(PROOF_WAIT_CAP, proof).await {
-        Ok(proved) => Some(proved),
-        Err(_) => {
-            let _ = resolve(
-                Failure::Transient(RetryBudget::Time {
-                    elapsed: started.elapsed(),
-                    cap: PROOF_WAIT_CAP,
-                }),
-                alarm,
-            );
-            None
+    ProofBudget::default().wait(proof, alarm).await
+}
+
+pub(super) struct ProofBudget(Duration);
+
+impl Default for ProofBudget {
+    fn default() -> Self {
+        Self(PROOF_WAIT_CAP)
+    }
+}
+
+impl ProofBudget {
+    pub(super) async fn wait<T>(
+        &mut self,
+        proof: impl Future<Output = T>,
+        alarm: impl FnOnce(Alarm),
+    ) -> Option<T> {
+        let started = tokio::time::Instant::now();
+        if !self.0.is_zero()
+            && let Ok(proved) = tokio::time::timeout(self.0, proof).await
+        {
+            self.0 = self.0.saturating_sub(started.elapsed());
+            return Some(proved);
         }
+        self.0 = Duration::ZERO;
+        let _ = resolve(
+            Failure::Transient(RetryBudget::Time {
+                elapsed: PROOF_WAIT_CAP,
+                cap: PROOF_WAIT_CAP,
+            }),
+            alarm,
+        );
+        None
     }
 }

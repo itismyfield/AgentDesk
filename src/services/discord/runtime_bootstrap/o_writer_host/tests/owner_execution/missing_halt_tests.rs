@@ -3,6 +3,10 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLocation, HostedOwner, HostedState, test_support::record,
 };
 use crate::services::discord::turn_presence::activity::{self, Activity};
+use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
+use crate::services::tui_o::shadow::{UnitKey, UnitKind};
+use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
+use crate::services::tui_prompt_dedupe::binding_events as p5;
 use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -177,14 +181,20 @@ fn isolated(name: &str) -> bool {
     false
 }
 
-pub(super) async fn until(mut predicate: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while !predicate() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("production writer must reach the requested state");
+#[track_caller]
+pub(super) fn until(mut predicate: impl FnMut() -> bool) -> impl std::future::Future<Output = ()> {
+    let at = std::panic::Location::caller();
+    async move {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !predicate() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|error| {
+            panic!("{at}: production writer must reach the requested state: {error:?}")
+        });
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +208,14 @@ enum Wake {
     RuntimeSource,
     AbsentBoundRuntime,
     HeldNewSource,
+    ClaudeFresh,
+    ClaudeFreshAfterClear,
+    ClaudeFailedPending,
+    ClaudeFailedBeforeAttach,
+    ClaudeRenumbered,
+    ClaudeFollowedBeforeMissing,
+    ClaudeTmuxMissing,
+    ClaudeUnknownPost,
     Stop,
     Retire,
     Replaced,
@@ -212,16 +230,32 @@ fn transcript(root: &Path, name: &str) -> SourceId {
 
 /// Appends a `/clear` bind of one execution to the durable log, as a restarted process reads it.
 fn bind(root: &Path, channel: u64, pane: &str, seq: u64, old: Option<&SourceId>, new: &SourceId) {
-    use crate::services::tui_prompt_dedupe::binding_events as p5;
+    let event = binding_event(
+        channel,
+        pane,
+        seq,
+        old,
+        p5::BindingTarget::Source(new.clone()),
+    );
+    append_event(root, &event, false);
+}
+
+fn binding_event(
+    channel: u64,
+    pane: &str,
+    seq: u64,
+    old: Option<&SourceId>,
+    new: p5::BindingTarget,
+) -> p5::BindingEvent {
     let now = chrono::Utc::now();
-    let event = p5::BindingEvent {
+    p5::BindingEvent {
         seq,
         channel_id: channel,
         provider: "claude".into(),
         tmux_session: pane.into(),
         execution_nonce: Some("bound-incarnation".into()),
         old: old.cloned(),
-        new: p5::BindingTarget::Source(new.clone()),
+        new,
         cause: p5::BindingCause::Clear,
         parent_hint: None,
         evidence: p5::BindingEvidence {
@@ -229,7 +263,11 @@ fn bind(root: &Path, channel: u64, pane: &str, seq: u64, old: Option<&SourceId>,
             received_at: now,
         },
         committed_at: now,
-    };
+    }
+}
+
+fn append_event(root: &Path, event: &p5::BindingEvent, verified: bool) {
+    let channel = event.channel_id;
     let dir = root.join(p5::BINDING_EVENTS_DIR);
     std::fs::create_dir_all(&dir).unwrap();
     let mut log = std::fs::OpenOptions::new()
@@ -237,8 +275,114 @@ fn bind(root: &Path, channel: u64, pane: &str, seq: u64, old: Option<&SourceId>,
         .append(true)
         .open(dir.join(format!("{channel}.log")))
         .unwrap();
-    writeln!(log, "{}", serde_json::to_string(&event).unwrap()).unwrap();
+    let mut row = serde_json::to_value(event).unwrap();
+    if verified {
+        row["verified"] = true.into();
+    }
+    writeln!(log, "{row}").unwrap();
+    log.sync_all().unwrap();
     p5::forget_channel_for_tests(channel);
+}
+
+fn stat_claude_start(
+    root: &Path,
+    channel: u64,
+    pane: &str,
+    contents: Option<&str>,
+) -> (String, PathBuf, String) {
+    let (native, path, nonce) = prepare_claude_start(root, channel, pane);
+    if let Some(text) = contents {
+        write_claude_reply(&path, &native, text);
+    }
+    crate::services::tui_prompt_dedupe::register_tmux_channel(pane, channel);
+    register_claude_stat(pane, &path, &native);
+    (native, path, nonce)
+}
+
+fn prepare_claude_start(root: &Path, channel: u64, pane: &str) -> (String, PathBuf, String) {
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, PreparedIncarnation,
+    };
+    let native = uuid::Uuid::new_v4().to_string();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let project = root.join("projects/fixture");
+    std::fs::create_dir_all(&project).unwrap();
+    let path = project.join(format!("{native}.jsonl"));
+    let context = PreparedIncarnation::create(BindingContext {
+        schema: 1,
+        provider: "claude".into(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: nonce.clone(),
+        tmux_session: pane.into(),
+        channel_id: Some(channel),
+        owner_runtime_root: crate::services::session_host::current_tmux_owner_marker(),
+        host: None,
+        expected_native_session_id: Some(native.clone()),
+        launch_mode: "fresh".into(),
+        provider_root: Some(root.join("projects")),
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap();
+    crate::services::tmux_common::spawn_markers::stamp_spawn_markers(pane, Some(&context)).unwrap();
+    (native, path, nonce)
+}
+
+fn register_claude_stat(pane: &str, path: &Path, native: &str) {
+    use crate::services::tui_prompt_dedupe::{
+        TuiRuntimeBinding, register_launched_tmux_runtime_binding_under_source_authority,
+    };
+    let binding = TuiRuntimeBinding {
+        runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        output_path: path.display().to_string(),
+        relay_output_path: None,
+        input_fifo_path: None,
+        session_id: Some(native.into()),
+        last_offset: 0,
+        relay_last_offset: None,
+    };
+    assert!(crate::services::session_host::with_tmux_source_authority(
+        pane,
+        |authority| register_launched_tmux_runtime_binding_under_source_authority(
+            authority, binding
+        )
+    ));
+}
+
+fn write_claude_reply(path: &Path, native: &str, text: &str) {
+    let rows = [
+        json!({"type":"user","uuid":"fresh-input","sessionId":native,
+            "message":{"role":"user","content":"new input"}}),
+        json!({"type":"assistant","uuid":"fresh-answer","sessionId":native,"apiBlockIndex":0,
+            "message":{"id":"fresh-answer","content":[{"type":"text","text":text}]}}),
+    ];
+    std::fs::write(
+        path,
+        rows.iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+}
+
+async fn expect_missing_route(channel: u64, open: bool) {
+    let placement = intake_route::for_input_placement("claude", channel).await;
+    let claimed = intake_route::for_claimed_input("claude", channel, 1, "claimed").await;
+    for route in [placement, claimed] {
+        if open {
+            assert_eq!(route, IntakeRoute::Gateway);
+        } else {
+            assert!(matches!(route, IntakeRoute::Hold(_)), "{route:?}");
+        }
+    }
+    assert_eq!(
+        intake_route::held_input_channels("claude")
+            .await
+            .unwrap()
+            .contains(&channel.to_string()),
+        !open
+    );
 }
 
 async fn scenario(role: &str, wake: Wake) {
@@ -254,7 +398,12 @@ async fn scenario(role: &str, wake: Wake) {
     let channel = 78_780_000 + u64::from(role == "worker") * 10 + u64::from(source_returns);
     let name = format!("missing-halt-{channel}");
     let pane = ProviderKind::Claude.build_tmux_session_name(&name);
-    crate::config::session_hosts::install_for_test(Some("mac-a"), &[(channel, "mac-a")]);
+    let tmux_only = wake == Wake::ClaudeTmuxMissing;
+    let hosts = [(channel, "mac-a")];
+    crate::config::session_hosts::install_for_test(
+        Some("mac-a"),
+        if tmux_only { &[] } else { &hosts },
+    );
     let config: crate::config::Config = serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"missing-agent","name":"fixture","provider":"claude",
@@ -329,26 +478,131 @@ async fn scenario(role: &str, wake: Wake) {
         Some(serde_json::to_value(&row).unwrap()),
     )
     .await;
-    let reading = activity::reading_now(
-        &shared,
-        &ProviderKind::Claude,
-        serenity::ChannelId::new(channel),
-    )
-    .await;
-    assert_eq!(
-        reading.observed.activity,
-        if absent {
-            Activity::Idle
-        } else {
-            Activity::Unknown
-        }
-    );
-    assert!(reading.publish_if_current(|| ()).await.is_some());
+    if !tmux_only {
+        let reading = activity::reading_now(
+            &shared,
+            &ProviderKind::Claude,
+            serenity::ChannelId::new(channel),
+        )
+        .await;
+        assert_eq!(
+            reading.observed.activity,
+            if absent {
+                Activity::Idle
+            } else {
+                Activity::Unknown
+            }
+        );
+        assert!(reading.publish_if_current(|| ()).await.is_some());
+    }
     let saved = root.path().join("source-kept");
     let (store, era, source) = missing_store_with(root.path(), channel, |path| {
         std::fs::hard_link(path, &saved).unwrap();
     });
     crate::services::tui_o::channel_policy::install(&config).unwrap();
+    let clear_first = wake == Wake::ClaudeFreshAfterClear;
+    let followed_first = wake == Wake::ClaudeFollowedBeforeMissing;
+    let before_attach = wake == Wake::ClaudeFailedBeforeAttach;
+    let renumbered = wake == Wake::ClaudeRenumbered;
+    let fresh = matches!(
+        wake,
+        Wake::ClaudeFresh
+            | Wake::ClaudeFreshAfterClear
+            | Wake::ClaudeFailedPending
+            | Wake::ClaudeFailedBeforeAttach
+            | Wake::ClaudeRenumbered
+            | Wake::ClaudeFollowedBeforeMissing
+            | Wake::ClaudeTmuxMissing
+            | Wake::ClaudeUnknownPost
+    );
+    let fresh_allowed = fresh && wake != Wake::ClaudeUnknownPost;
+    let reply = "fresh Claude reply after pinned transcript deletion";
+    let mut pinned = source.clone();
+    let mut bound_nonce = "bound-incarnation".to_owned();
+    if fresh {
+        let mut bound = binding_event(
+            channel,
+            &pane,
+            1,
+            None,
+            p5::BindingTarget::Source(source.clone()),
+        );
+        if before_attach {
+            bound_nonce = prepare_claude_start(root.path(), channel, &pane).2;
+            bound.execution_nonce = Some(bound_nonce.clone());
+        }
+        append_event(root.path(), &bound, true);
+        if renumbered {
+            pinned.dev ^= 1;
+            bound_nonce = prepare_claude_start(root.path(), channel, &pane).2;
+            let mut repin = binding_event(
+                channel,
+                &pane,
+                2,
+                Some(&source),
+                p5::BindingTarget::Source(pinned.clone()),
+            );
+            repin.execution_nonce = Some(bound_nonce.clone());
+            repin.cause = p5::BindingCause::Resume;
+            append_event(root.path(), &repin, true);
+            assert_eq!(
+                p5::pinned_source(channel, &pane).unwrap(),
+                Some(pinned.clone())
+            );
+        }
+        let mut initial = store.open_channel(&era, channel).unwrap().unwrap();
+        if followed_first || renumbered {
+            initial
+                .set_binding_checkpoint(if renumbered { 2 } else { 1 })
+                .unwrap();
+        }
+        let anchor_id = initial.ledger().anchor();
+        initial
+            .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
+                serial: 0,
+                unit_key: UnitKey {
+                    channel_id: channel,
+                    provider: ShadowProvider::Claude,
+                    native_key: "missing-old-answer".into(),
+                    kind: UnitKind::Body,
+                },
+                piece_index: 0,
+                payload: "old answer".into(),
+                anchor_id,
+                epoch: 1,
+                reply_to: None,
+                notice_origin: None,
+                local_retry: None,
+            })
+            .unwrap();
+        if fresh_allowed {
+            initial
+                .append_ledger(LedgerEntry::Posted {
+                    serial: 0,
+                    msg_id: 9000,
+                    tool_card_members: Vec::new(),
+                    confirmation: None,
+                })
+                .unwrap();
+        }
+        drop(initial);
+        let reopened = store.open_channel(&era, channel).unwrap().unwrap();
+        let ledger = reopened.ledger();
+        assert_eq!(
+            ledger.violation(),
+            None,
+            "invalid old output fixture for {wake:?}"
+        );
+        assert_eq!(
+            ledger.piece(0).unwrap().outcome,
+            fresh_allowed.then_some(PieceOutcome::Posted(9000))
+        );
+        assert_eq!(
+            ledger.unresolved().map(|(serial, _)| serial),
+            (!fresh_allowed).then_some(0)
+        );
+    }
     let mut original = retained_bytes(root.path(), channel, &source);
     let log = Log::default();
     let outage_stage = Arc::new(AtomicUsize::new(0));
@@ -388,7 +642,7 @@ async fn scenario(role: &str, wake: Wake) {
             std::fs::rename(kept, &source.path).unwrap();
         }));
     }
-    if matches!(wake, Wake::RuntimeSource) || absent {
+    if matches!(wake, Wake::RuntimeSource) || absent || followed_first {
         std::fs::rename(&saved, &source.path).unwrap();
     }
     // A source bound after the store's last checkpoint is attached by the actor, not the store.
@@ -408,13 +662,16 @@ async fn scenario(role: &str, wake: Wake) {
         tracing_subscriber::fmt()
             .without_time()
             .with_ansi(false)
-            .with_max_level(
-                if matches!(wake, Wake::ReplayedBinding | Wake::InterruptedPresence) {
-                    tracing::Level::DEBUG
-                } else {
-                    tracing::Level::INFO
-                },
-            )
+            .with_max_level(match wake {
+                Wake::ClaudeFresh
+                | Wake::ClaudeFreshAfterClear
+                | Wake::ClaudeFailedPending
+                | Wake::ClaudeFailedBeforeAttach
+                | Wake::ClaudeRenumbered
+                | Wake::ClaudeTmuxMissing => tracing::Level::TRACE,
+                Wake::ReplayedBinding | Wake::InterruptedPresence => tracing::Level::DEBUG,
+                _ => tracing::Level::INFO,
+            })
             .with_writer(log.clone())
             .finish(),
     );
@@ -435,12 +692,456 @@ async fn scenario(role: &str, wake: Wake) {
     );
     assert_eq!(handles.len(), 1);
     let generation = host::process_readiness().hosted_by(channel).unwrap();
+    if followed_first {
+        accepts(channel).await;
+        let (native, path, nonce) = prepare_claude_start(root.path(), channel, &pane);
+        std::fs::write(&path, b"").unwrap();
+        let next =
+            crate::services::tui_o::shadow::binding_reader::source_id_for(&native, &path).unwrap();
+        let hook = p5::HookSignal::from_payload_for_test(
+            "session_start",
+            &json!({"transcript_path":path}),
+        );
+        let proposal = p5::Proposal {
+            channel_id: channel,
+            provider: "claude",
+            tmux_session: &pane,
+            session_id: Some(&native),
+            path: path.to_str().unwrap(),
+            replaced: None,
+            cause: p5::CauseSource::Hook(p5::BindingCause::Startup),
+            hook: Some(&hook),
+        };
+        crate::services::session_host::with_tmux_source_authority(&pane, |_| {
+            assert_eq!(
+                p5::record_verified(&proposal, &next).unwrap(),
+                p5::Committed::Appended
+            );
+        });
+        let transition = p5::records_strict(channel).unwrap().unwrap().pop().unwrap();
+        assert_eq!(transition.seq, 2);
+        assert_eq!(transition.old.as_ref(), Some(&source));
+        assert_eq!(transition.execution_nonce.as_deref(), Some(nonce.as_str()));
+        assert_eq!(
+            p5::pinned_source(channel, &pane).unwrap(),
+            Some(next.clone())
+        );
+        until(|| store.peek_binding_checkpoint(channel).unwrap() == Some(2)).await;
+        assert!(
+            !store
+                .open_channel(&era, channel)
+                .unwrap()
+                .unwrap()
+                .cursor(&source)
+                .unwrap()
+                .retired
+        );
+        std::fs::remove_file(&source.path).unwrap();
+        until(|| log.count("writer actor stopped") == 1).await;
+        accepts(channel).await;
+        write_claude_reply(&path, &native, reply);
+        until(|| {
+            discord
+                .posts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|post| post["content"] == reply)
+        })
+        .await;
+        handles.remove(0).stop_and_join().await.unwrap();
+        let recovered = store.open_channel(&era, channel).unwrap().unwrap();
+        assert!(recovered.cursor(&source).unwrap().retired);
+        assert!(recovered.cursor(&next).is_some());
+        assert_eq!(recovered.binding_checkpoint().unwrap(), Some(2));
+        assert_eq!(discord.posts.lock().unwrap().len(), 1);
+        gate.lost();
+        server.abort();
+        pool.close().await;
+        return;
+    }
     if matches!(wake, Wake::RuntimeSource) || absent {
         accepts(channel).await;
         assert!(!retained_bytes(root.path(), channel, &watched).is_empty());
         std::fs::rename(&watched.path, &watched_kept).unwrap();
     }
     until(|| log.count("writer actor stopped") == 1).await;
+    if tmux_only {
+        until(|| log.count("missing-source retry remains parked") != 0).await;
+        expect_missing_route(channel, false).await;
+        handles.remove(0).stop_and_join().await.unwrap();
+        assert!(!source.path.exists());
+        let kept = store.open_channel(&era, channel).unwrap().unwrap();
+        assert!(!kept.cursor(&source).unwrap().retired);
+        pool.close().await;
+        return;
+    }
+    if fresh {
+        let allowed = fresh_allowed;
+        use crate::services::turn_host::{HerdrRefusal, TurnHost, for_turn};
+        let admission = crate::services::herdr_admission::force_for_test(
+            crate::services::herdr_admission::Admission::new(
+                true,
+                Some(root.path().join("never-stop")),
+            ),
+        );
+        if allowed {
+            until(|| log.count("missing-source retry remains parked") != 0).await;
+            assert!(!host::channel_accepts(channel));
+            assert!(matches!(
+                intake_route::route("claude", channel),
+                IntakeRoute::Hold(_)
+            ));
+            gate.lost();
+            expect_missing_route(channel, false).await;
+            gate.acquired();
+            let policy = cutover::boot_snapshot().unwrap();
+            let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
+            let (database, session_key) = (&pool, key.as_str());
+            let update_placed = |nonce: &str, state: Option<HostedState>, placed: bool| {
+                let mut actual = record(&owner, nonce, state.unwrap_or(HostedState::Retired));
+                actual.location = placed.then(|| HostedLocation {
+                    host: "herdr".into(),
+                    execution_node: endpoint.execution_node.clone(),
+                    endpoint_config_key: endpoint.key.clone(),
+                    socket_addr: endpoint.socket_path.display().to_string(),
+                    named_session: endpoint.herdr_session.clone(),
+                    pane_id: "fixture-pane".into(),
+                });
+                if !placed {
+                    actual.expected = None;
+                }
+                sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
+                    .bind(session_key)
+                    .bind(state.map(|_| serde_json::to_value(&actual).unwrap()))
+                    .execute(database)
+            };
+            let update = |nonce: &str, state| update_placed(nonce, state, true);
+            for (nonce, state, allowed) in [
+                (bound_nonce.as_str(), Some(HostedState::Bound), false),
+                (bound_nonce.as_str(), Some(HostedState::Pending), false),
+                (bound_nonce.as_str(), None, false),
+                ("wrong-incarnation", Some(HostedState::Retired), false),
+                (bound_nonce.as_str(), Some(HostedState::Retired), true),
+            ] {
+                update(nonce, state).await.unwrap();
+                expect_missing_route(channel, allowed).await;
+                if allowed {
+                    policy.install_execution(channel, Some(Err("owner read failed".into())));
+                    expect_missing_route(channel, false).await;
+                    assert!(matches!(
+                        for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await,
+                        TurnHost::Refused(HerdrRefusal::OWriterNotReady)
+                    ));
+                    policy.install_execution(channel, None);
+                }
+                if allowed && clear_first {
+                    shared
+                        .restart
+                        .reconcile_done
+                        .store(true, AtomicOrdering::Release);
+                    let result = crate::services::discord::commands::ClearCommand::Text
+                        .run(
+                            &discord.http,
+                            &shared,
+                            &ProviderKind::Claude,
+                            serenity::ChannelId::new(channel),
+                            7,
+                        )
+                        .await
+                        .unwrap();
+                    assert!(result.confirmed(), "{}", result.reply());
+                    assert!(matches!(
+                        intake_route::route("claude", channel),
+                        IntakeRoute::Hold(_)
+                    ));
+                }
+                let judged =
+                    for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await;
+                if allowed {
+                    assert!(matches!(judged, TurnHost::Herdr(_)), "{judged:?}");
+                } else {
+                    assert!(
+                        matches!(judged, TurnHost::Refused(HerdrRefusal::OWriterNotReady)),
+                        "{judged:?}"
+                    );
+                }
+            }
+            if before_attach {
+                update_placed(&bound_nonce, Some(HostedState::Retired), false)
+                    .await
+                    .unwrap();
+                expect_missing_route(channel, false).await;
+                let (native, pending_path, failed) =
+                    prepare_claude_start(root.path(), channel, &pane);
+                update_placed(&failed, Some(HostedState::Pending), false)
+                    .await
+                    .unwrap();
+                expect_missing_route(channel, false).await;
+                let previous = p5::records_strict(channel).unwrap().unwrap();
+                assert_eq!(previous.len(), 1);
+                assert_eq!(
+                    previous[0].execution_nonce.as_deref(),
+                    Some(bound_nonce.as_str())
+                );
+                update_placed(&failed, Some(HostedState::Retired), false)
+                    .await
+                    .unwrap();
+                let other_project = root.path().join("projects/other-cwd");
+                std::fs::create_dir(&other_project).unwrap();
+                let foreign_path = other_project.join(format!("{native}.jsonl"));
+                std::fs::write(&foreign_path, b"unsettled launch").unwrap();
+                expect_missing_route(channel, false).await;
+                std::fs::remove_file(&foreign_path).unwrap();
+                expect_missing_route(channel, true).await;
+                std::fs::write(&pending_path, b"").unwrap();
+                expect_missing_route(channel, true).await;
+                let TurnHost::Herdr(plan) =
+                    for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await
+                else {
+                    panic!("the exact unplaced retired launch must reach the Herdr retry");
+                };
+                let row = plan.row.unwrap();
+                let witness = crate::services::claude::herdr_turn::handoff::missing_relaunch_binding_for_test(
+                    channel, &pane, &row.record,
+                ).unwrap().unwrap();
+                assert_eq!(previous.last(), Some(&witness));
+                assert_eq!(p5::records_strict(channel).unwrap().unwrap(), previous);
+            }
+            if wake == Wake::ClaudeFailedPending {
+                let (_, pending_path, failed) =
+                    stat_claude_start(root.path(), channel, &pane, None);
+                update(&failed, Some(HostedState::Pending)).await.unwrap();
+                expect_missing_route(channel, false).await;
+                update(&failed, Some(HostedState::Retired)).await.unwrap();
+                std::fs::write(&pending_path, b"not empty").unwrap();
+                expect_missing_route(channel, false).await;
+                std::fs::write(&pending_path, b"").unwrap();
+                expect_missing_route(channel, true).await;
+                handles.remove(0).stop_and_join().await.unwrap();
+                let reading = activity::reading_now(
+                    &shared,
+                    &ProviderKind::Claude,
+                    serenity::ChannelId::new(channel),
+                )
+                .await;
+                assert_eq!(
+                    (reading.observed.activity, reading.observed.reason),
+                    (Activity::Idle, "no_session")
+                );
+                assert_eq!(
+                    reading.notice_observation().identity,
+                    crate::services::discord::turn_presence::activity::notice_identity::ExecutionIdentity::Nonce(failed.clone())
+                );
+                p5::forget_channel_for_tests(channel);
+                let parked = log.count("missing-source retry remains parked");
+                handles = host::start_managed(
+                    ShadowProvider::Claude,
+                    true,
+                    cutover::boot_ownership(),
+                    || {
+                        parts_with_rest(
+                            &shared,
+                            &ProviderKind::Claude,
+                            None,
+                            Some(discord.http.clone()),
+                        )
+                    },
+                );
+                assert_eq!(handles.len(), 1);
+                until(|| log.count("missing-source retry remains parked") > parked).await;
+                assert!(!host::channel_accepts(channel));
+                expect_missing_route(channel, true).await;
+                let TurnHost::Herdr(plan) =
+                    for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await
+                else {
+                    panic!("the exact Retired Pending must reach the Herdr launch");
+                };
+                let row = plan.row.unwrap();
+                let witness = crate::services::claude::herdr_turn::handoff::missing_relaunch_binding_for_test(
+                    channel, &pane, &row.record,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(
+                    p5::records_strict(channel).unwrap().unwrap().last(),
+                    Some(&witness)
+                );
+                assert_eq!(witness.execution_nonce.as_deref(), Some(failed.as_str()));
+                assert!(matches!(witness.new, p5::BindingTarget::Pending { .. }));
+            }
+        } else {
+            until(|| log.count("POST result unknown after replay") == 1).await;
+            assert!(matches!(
+                intake_route::for_input_placement("claude", channel).await,
+                IntakeRoute::Hold(_)
+            ));
+        }
+        drop(admission);
+        let warm = clear_first || before_attach || renumbered || wake == Wake::ClaudeFailedPending;
+        let parked = log.count("missing-source retry remains parked");
+        let (native, path, nonce) =
+            stat_claude_start(root.path(), channel, &pane, warm.then_some(reply));
+        let records = || p5::records_strict(channel).unwrap().unwrap();
+        assert_eq!(
+            crate::services::tui_prompt_dedupe::resolve_tmux_session_name("claude", &native)
+                .as_deref(),
+            Some(pane.as_str())
+        );
+        let pending_seq = if warm {
+            None
+        } else {
+            let pending = records().pop().unwrap();
+            assert_eq!(pending.execution_nonce.as_deref(), Some(nonce.as_str()));
+            assert_eq!(pending.old.as_ref(), Some(&pinned));
+            assert_eq!(
+                pending.new,
+                p5::BindingTarget::Pending {
+                    payload_session_id: native.clone(),
+                    payload_transcript_path: Some(path.display().to_string()),
+                }
+            );
+            write_claude_reply(&path, &native, reply);
+            register_claude_stat(&pane, &path, &native);
+            Some(pending.seq)
+        };
+        let next =
+            crate::services::tui_o::shadow::binding_reader::source_id_for(&native, &path).unwrap();
+        let before = records();
+        let stat = before.last().unwrap();
+        assert_eq!(stat.execution_nonce.as_deref(), Some(nonce.as_str()));
+        assert_eq!(stat.old.as_ref(), Some(&pinned));
+        assert_eq!(
+            stat.new,
+            match pending_seq {
+                Some(pending) => p5::BindingTarget::Resolved {
+                    pending_seq: pending,
+                    source: next.clone(),
+                },
+                None => p5::BindingTarget::Source(next.clone()),
+            }
+        );
+        if allowed {
+            until(|| log.count("missing-source retry remains parked") > parked).await;
+        }
+        assert!(!host::channel_accepts(channel));
+        assert_eq!(p5::pinned_source(channel, &pane).unwrap(), None);
+        if wake == Wake::ClaudeFresh {
+            assert_eq!(store.peek_binding_checkpoint(channel).unwrap(), Some(0));
+            assert!(
+                store
+                    .peek_cursors(channel)
+                    .unwrap()
+                    .iter()
+                    .any(|cursor| cursor.source == source && !cursor.retired)
+            );
+        }
+        let mut binding_changes = p5::subscribe_binding_events(channel).unwrap();
+        assert_eq!(*binding_changes.borrow_and_update(), stat.seq);
+        let hook = p5::HookSignal::from_payload_for_test(
+            "user_prompt_submit",
+            &json!({"transcript_path":path}),
+        );
+        let verify = || {
+            crate::services::session_host::with_tmux_source_authority(&pane, |authority| {
+                crate::services::tui_prompt_dedupe::reclaim_with_current_prompt(
+                    authority, &native, &hook,
+                )
+                .unwrap()
+            })
+        };
+        assert!(!verify());
+        let verified = records();
+        let [latest] = verified.strip_prefix(before.as_slice()).unwrap() else {
+            panic!("exactly one verified record must follow the launch stat");
+        };
+        assert_eq!(latest.execution_nonce.as_deref(), Some(nonce.as_str()));
+        assert_eq!(latest.old.as_ref(), Some(&next));
+        assert_eq!(latest.new, p5::BindingTarget::Source(next.clone()));
+        assert_eq!(latest.cause, p5::BindingCause::SameSessionVerified);
+        assert!(binding_changes.has_changed().unwrap());
+        assert_eq!(*binding_changes.borrow_and_update(), latest.seq);
+        assert_eq!(
+            latest.evidence.hook_event.as_deref(),
+            Some("user_prompt_submit")
+        );
+        assert!(!verify());
+        assert_eq!(records(), verified);
+        assert_eq!(
+            p5::pinned_source(channel, &pane).unwrap().as_ref(),
+            Some(&next)
+        );
+        if allowed {
+            accepts(channel).await;
+            assert!(
+                !crate::services::tui_o::alarm::health_reasons()
+                    .contains(&format!("tui_o:halted:{channel}"))
+            );
+            until(|| {
+                discord
+                    .posts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|post| post["content"] == reply)
+            })
+            .await;
+        }
+        handles.remove(0).stop_and_join().await.unwrap();
+        let recovered = store.open_channel(&era, channel).unwrap().unwrap();
+        assert_eq!(recovered.cursor(&source).unwrap().retired, allowed);
+        if renumbered {
+            assert!(recovered.cursor(&pinned).is_none());
+        }
+        assert_eq!(
+            log.count("writer actor stopped"),
+            1 + usize::from(wake == Wake::ClaudeFailedPending)
+        );
+        assert!(!source.path.exists());
+        if allowed {
+            assert!(recovered.cursor(&next).is_some());
+            assert_eq!(recovered.binding_checkpoint().unwrap(), Some(latest.seq));
+            assert_eq!(
+                recovered.ledger().piece(0).unwrap().outcome,
+                Some(PieceOutcome::Posted(9000))
+            );
+            assert!(matches!(
+                recovered.ledger().piece(1).unwrap().outcome,
+                Some(PieceOutcome::Posted(_))
+            ));
+            let mut restarted = host::start_managed(
+                ShadowProvider::Claude,
+                true,
+                cutover::boot_ownership(),
+                || {
+                    parts_with_rest(
+                        &shared,
+                        &ProviderKind::Claude,
+                        None,
+                        Some(discord.http.clone()),
+                    )
+                },
+            );
+            assert_eq!(restarted.len(), 1);
+            accepts(channel).await;
+            restarted.remove(0).stop_and_join().await.unwrap();
+            assert_eq!(
+                log.count("writer actor stopped"),
+                1 + usize::from(wake == Wake::ClaudeFailedPending)
+            );
+            let posts = discord.posts.lock().unwrap();
+            assert_eq!(posts.len(), 1);
+            assert_eq!(posts[0]["content"], reply);
+        } else {
+            assert_eq!(recovered.ledger().unresolved().unwrap().0, 0);
+            assert!(discord.posts.lock().unwrap().is_empty());
+            assert_eq!(log.count("stage=\"hosted\" status=\"start\""), 1);
+        }
+        gate.lost();
+        server.abort();
+        pool.close().await;
+        return;
+    }
     if matches!(wake, Wake::RuntimeSource) || absent {
         let held = retained_bytes(root.path(), channel, &watched);
         for (path, hash) in original.iter().filter(|_| wake != Wake::AbsentBoundRuntime) {
@@ -778,6 +1479,86 @@ async fn scenario(role: &str, wake: Wake) {
         guard.finish();
     }
     pool.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_deleted_claude_source_admits_one_fresh_binding_and_posts_once_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::a_deleted_claude_source_admits_one_fresh_binding_and_posts_once_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeFresh).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn clear_then_fresh_claude_source_retires_the_missing_writer_cursor_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::clear_then_fresh_claude_source_retires_the_missing_writer_cursor_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeFreshAfterClear).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_retired_claude_pending_can_retry_after_writer_restart_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::a_retired_claude_pending_can_retry_after_writer_restart_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeFailedPending).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn claude_missing_retires_the_predecessor_after_following_its_successor_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::claude_missing_retires_the_predecessor_after_following_its_successor_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeFollowedBeforeMissing).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn claude_missing_uses_the_renumbered_pin_but_retires_the_original_cursor_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::claude_missing_uses_the_renumbered_pin_but_retires_the_original_cursor_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeRenumbered).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unplaced_claude_launch_without_a_pending_binding_can_retry_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::unplaced_claude_launch_without_a_pending_binding_can_retry_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeFailedBeforeAttach).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_missing_tmux_source_never_opens_the_herdr_intake_exception_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::a_missing_tmux_source_never_opens_the_herdr_intake_exception_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeTmuxMissing).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_deleted_claude_source_with_unknown_post_stays_quarantined_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::a_deleted_claude_source_with_unknown_post_stays_quarantined_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeUnknownPost).await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
