@@ -72,8 +72,19 @@ stateDiagram-v2
   class s8 bugPath
   state "Recorded relay launch" as RecordedLaunch {
     [*] --> Pending
-    Pending --> Bound: evidence verified
-    Pending --> Pending: setup failed and Same or Unknown
-    Pending --> Retired: setup failed and absence proven
-    Retired --> Successor: unsent delivery staged
+    Pending --> Bound: host evidence verified
+    Pending --> Pending: launch outcome remains unknown
+    Pending --> Retired: spawn failure sealed or boot verifies no admitted input
+    Bound --> Ready: ACP setup completed
+    Bound --> ResumeRefused: stored session explicitly not found
+    ResumeRefused --> Ready: new session selected with context loss notice owed
+    Bound --> Reaping: setup hit 90 seconds or initialization was rejected
+    Ready --> Active: first prompt durably accepted
+    Active --> CancelArmed: soft cancel durably accepted
+    CancelArmed --> Ready: exact terminal before deadline
+    CancelArmed --> Reaping: original 15-second deadline reached
+    Active --> Reaping: EOF or exit observed on owned execution
+    Reaping --> DeliveryOwed: owned child reaped and stdout drained and relay sealed
+    DeliveryOwed --> Retired: O committed settlement of the ended execution
+    Retired --> Successor: old delivery settled
   }
