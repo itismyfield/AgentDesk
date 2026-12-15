@@ -93,47 +93,43 @@ mod postgres_tests {
         .expect("seed intake outbox audit row") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
     }
 
-    async fn setup() -> (TestPostgresDb, PgPool) {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        (pg_db, pool)
-    }
-
-    async fn teardown(pg_db: TestPostgresDb, pool: PgPool) {
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
     #[tokio::test]
     async fn list_dispatched_audit_returns_only_dispatched_rows_pg() {
-        let (pg_db, pool) = setup().await;
+        let pg_db = TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate().await;
+        assert!(
+            list_dispatched_audit(&pool)
+                .await
+                .expect("list empty audit")
+                .is_empty()
+        );
+
+        let clock = Utc::now();
         let dispatched = seed(
             &pool,
             "dispatched",
             IntakeOutboxStatus::Dispatched,
-            Some(Utc::now()),
+            Some(clock),
             "claude",
         )
         .await;
+        let blank = seed(
+            &pool,
+            "empty-provider",
+            IntakeOutboxStatus::Dispatched,
+            Some(clock),
+            " \t",
+        )
+        .await;
         seed(&pool, "done", IntakeOutboxStatus::Done, None, "codex").await;
-
-        let rows = list_dispatched_audit(&pool).await.expect("list audit rows"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, dispatched);
-        teardown(pg_db, pool).await;
-    }
-
-    #[tokio::test]
-    async fn list_dispatched_audit_includes_null_clock_rows_pg() {
-        let (pg_db, pool) = setup().await;
         sqlx::query(
             "ALTER TABLE intake_outbox
              DROP CONSTRAINT intake_outbox_dispatched_requires_clock",
         )
         .execute(&pool)
         .await
-        .expect("emulate a row created before the clock check"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        let id = seed(
+        .expect("emulate a row created before the clock check");
+        let legacy = seed(
             &pool,
             "null-clock",
             IntakeOutboxStatus::Dispatched,
@@ -142,38 +138,14 @@ mod postgres_tests {
         )
         .await;
 
-        let rows = list_dispatched_audit(&pool).await.expect("list audit rows"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert_eq!(rows[0].id, id);
-        assert_eq!(rows[0].dispatched_at, None);
-        teardown(pg_db, pool).await;
-    }
-
-    #[tokio::test]
-    async fn list_dispatched_audit_marks_empty_provider_false_pg() {
-        let (pg_db, pool) = setup().await;
-        seed(
-            &pool,
-            "empty-provider",
-            IntakeOutboxStatus::Dispatched,
-            Some(Utc::now()),
-            " \t",
-        )
-        .await;
-
-        let rows = list_dispatched_audit(&pool).await.expect("list audit rows"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-        assert!(!rows[0].provider_nonempty);
-        teardown(pg_db, pool).await;
-    }
-
-    #[tokio::test]
-    async fn list_dispatched_audit_returns_empty_when_no_rows_pg() {
-        let (pg_db, pool) = setup().await;
-        assert!(
-            list_dispatched_audit(&pool)
-                .await
-                .expect("list empty audit") // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
-                .is_empty()
+        let rows = list_dispatched_audit(&pool).await.expect("list audit rows");
+        assert_eq!(
+            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            [legacy, dispatched, blank]
         );
-        teardown(pg_db, pool).await;
+        assert_eq!(rows[0].dispatched_at, None);
+        assert!(!rows[2].provider_nonempty);
+        pool.close().await;
+        pg_db.drop().await;
     }
 }

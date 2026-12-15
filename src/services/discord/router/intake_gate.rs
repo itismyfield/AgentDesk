@@ -1160,7 +1160,8 @@ pub(in crate::services::discord) async fn handle_event(
                     || super::live_checkpoint_waits(&data.provider, channel_id));
             let actor = Span::start(message, "owner_actor");
             let adoption =
-                queue_io::input_ingress::adopt(&data.shared, &data.provider, channel_id).await;
+                queue_io::input_owner::ingress::adopt(&data.shared, &data.provider, channel_id)
+                    .await;
             actor.finish(match adoption {
                 Ok(true) => "owned",
                 Ok(false) => "not_owned",

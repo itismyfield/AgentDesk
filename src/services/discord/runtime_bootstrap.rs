@@ -201,7 +201,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     if provider == ProviderKind::Antigravity {
         crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);
     }
-    crate::services::legacy_body_census::ensure_ready().await;
     if crate::services::codex::codex_source_mode_snapshot()
         == crate::services::codex::CodexSourceMode::Invalid
     {
@@ -326,7 +325,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         restored_fast_mode_enabled_channels_for_provider(&bot_settings, &provider);
     let restored_fast_mode_reset_entries = restored_fast_mode_reset_entries(&bot_settings);
     let restored_fast_mode_reset_channels = restored_fast_mode_reset_channels(&bot_settings);
-    let restored_codex_goals_channels = restored_codex_goals_enabled_channels(&bot_settings);
     let restored_codex_goals_reset_channels = restored_codex_goals_reset_channels(&bot_settings);
 
     owner_execution::prepare(&provider, pg_pool.as_ref()).await;
@@ -354,7 +352,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             fast_mode_channels: &restored_fast_mode_channels,
             fast_mode_reset_entries: &restored_fast_mode_reset_entries,
             fast_mode_reset_channels: &restored_fast_mode_reset_channels,
-            codex_goals_channels: &restored_codex_goals_channels,
             codex_goals_reset_channels: &restored_codex_goals_reset_channels,
         },
     );
@@ -644,14 +641,6 @@ mod bootstrap_tests {
         settings
             .channel_fast_mode_reset_pending
             .insert("bad-reset-entry".to_string());
-        settings.channel_codex_goals.insert("70".to_string(), true);
-        settings.channel_codex_goals.insert("600".to_string(), true);
-        settings
-            .channel_codex_goals
-            .insert("800".to_string(), false);
-        settings
-            .channel_codex_goals
-            .insert("bad-goals".to_string(), true);
         settings
             .channel_codex_goals_reset_pending
             .insert("900".to_string());
@@ -681,10 +670,6 @@ mod bootstrap_tests {
         assert_eq!(
             sorted_channel_ids(restored_fast_mode_reset_channels(&settings)),
             vec![400, 500]
-        );
-        assert_eq!(
-            sorted_channel_ids(restored_codex_goals_enabled_channels(&settings)),
-            vec![70, 600]
         );
         assert_eq!(
             sorted_channel_ids(restored_codex_goals_reset_channels(&settings)),
@@ -1037,7 +1022,6 @@ mod restart_lifecycle_characterization_tests {
                 fast_mode_channels: &[],
                 fast_mode_reset_entries: &[],
                 fast_mode_reset_channels: &[],
-                codex_goals_channels: &[],
                 codex_goals_reset_channels: &[],
             },
         )

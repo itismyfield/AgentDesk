@@ -257,7 +257,49 @@ pub(crate) fn claude_transcript_entrypoint(path: &Path) -> ClaudeTranscriptEntry
 
 /// Claude keeps the last `repl-mode` record for the native session.
 #[cfg(unix)]
-pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> {
+pub(crate) fn recorded_code_mode(
+    path: &Path,
+    session_id: &str,
+    expected_identity: Option<(u64, u64)>,
+) -> Result<Option<bool>, String> {
+    use crate::services::tui_o::shadow::capture::Fingerprint;
+    use std::fs::{OpenOptions, metadata};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let read_error = |error| format!("read Claude Code Mode transcript: {error}");
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error)
+            if expected_identity.is_none() && error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(read_error(error)),
+    };
+    let meta = file.metadata().map_err(read_error)?;
+    let current = Fingerprint::of(&meta).map_err(read_error)?;
+    if !meta.is_file()
+        || expected_identity.is_some_and(|identity| identity != (current.dev, current.ino))
+    {
+        return Err("Claude Code Mode transcript identity changed".into());
+    }
+    let mode = read_code_mode(&mut file, current.len, session_id).map_err(read_error)?;
+    if Fingerprint::of(&metadata(path).map_err(read_error)?).map_err(read_error)? != current {
+        return Err("Claude Code Mode transcript changed while reading".into());
+    }
+    Ok(mode)
+}
+
+#[cfg(unix)]
+fn read_code_mode(
+    file: &mut std::fs::File,
+    mut offset: u64,
+    session_id: &str,
+) -> std::io::Result<Option<bool>> {
     use std::io::{Read, Seek, SeekFrom};
 
     #[derive(serde::Deserialize)]
@@ -271,8 +313,6 @@ pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> 
     }
 
     const BLOCK_BYTES: usize = 64 * 1024;
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut offset = file.metadata().ok()?.len();
     let mut block = [0; BLOCK_BYTES];
     let mut reversed_line = Vec::new();
     let mut interactive_turn = false;
@@ -281,8 +321,8 @@ pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> 
         let len = offset.min(BLOCK_BYTES as u64) as usize;
         offset -= len as u64;
         let bytes = &mut block[..len];
-        file.seek(SeekFrom::Start(offset)).ok()?;
-        file.read_exact(bytes).ok()?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(bytes)?;
         // Keep a split record across blocks and flush the first row at offset zero.
         for byte in bytes
             .iter()
@@ -311,13 +351,13 @@ pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> 
             if record.kind == "repl-mode"
                 && let Some(mode) = record.repl_mode
             {
-                return Some(mode);
+                return Ok(Some(mode));
             }
             interactive_turn |=
                 record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
         }
     }
-    interactive_turn.then_some(false)
+    Ok(interactive_turn.then_some(false))
 }
 
 /// True only when the transcript's recorded entrypoint is an SDK one.
@@ -453,6 +493,31 @@ mod tests {
     use crate::services::session_backend::{
         StreamLineState, process_claude_transcript_line as process_stream_line,
     };
+
+    #[cfg(unix)]
+    #[test]
+    fn code_mode_rejects_a_replaced_resume_transcript_even_with_the_same_session_id() {
+        use crate::services::tui_o::shadow::capture::file_identity;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prior.jsonl");
+        let row = |id: &str, mode| {
+            serde_json::json!({"type": "repl-mode", "sessionId": id, "replMode": mode}).to_string()
+                + "\n"
+        };
+        std::fs::write(&path, row("own", true) + &row("other", false)).unwrap();
+        let identity = file_identity(&std::fs::metadata(&path).unwrap());
+        assert_eq!(
+            recorded_code_mode(&path, "own", Some(identity)).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            recorded_code_mode(&path, "missing", Some(identity)).unwrap(),
+            None
+        );
+        std::fs::rename(&path, dir.path().join("first.jsonl")).unwrap();
+        std::fs::write(&path, row("own", false)).unwrap();
+        assert!(recorded_code_mode(&path, "own", Some(identity)).is_err());
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct TranscriptReplayOutcome {

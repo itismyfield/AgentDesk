@@ -481,6 +481,10 @@ pub struct ChannelTurn<T> {
     quiet: Option<QuietMark>,
     /// Unscheduled waits in a row on the same inputs; each doubles the next quiet up to the refresh.
     strikes: u32,
+    scanned_frontier: u64,
+    candidates: BTreeSet<u64>,
+    scanned_anchor: u64,
+    recent_posted: Vec<u64>,
 }
 
 impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
@@ -495,6 +499,10 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             activated: false,
             quiet: None,
             strikes: 0,
+            scanned_frontier: 0,
+            candidates: BTreeSet::new(),
+            scanned_anchor: 0,
+            recent_posted: Vec::new(),
         }
     }
 
@@ -520,17 +528,17 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
     }
 
     async fn run<W: TurnWriter>(&mut self, writer: &mut W) {
-        writer.set_live(true);
-        if writer.guard().is_err() {
-            writer.set_live(false);
-            return;
-        }
         let now = Instant::now();
         if let Some(mark) = self.quiet.as_ref()
             && self.activated
             && self.log.is_some()
             && mark.holds_fast(writer.ledger(), now)
         {
+            return;
+        }
+        writer.set_live(true);
+        if writer.guard().is_err() {
+            writer.set_live(false);
             return;
         }
         let Some(inputs) = self.admit(writer).await else {
@@ -572,9 +580,10 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         let Some(io) = self.io.clone() else {
             return;
         };
-        let proof_ids = proof_ids(writer.ledger());
         let ticked_at = Instant::now();
-        let ticked = self.runner.tick(self.channel, &*io, &proof_ids, ticked_at);
+        let ticked = self
+            .runner
+            .tick(self.channel, &*io, &self.recent_posted, ticked_at);
         let Ok(Tick::Ran(report)) = ticked.await else {
             return;
         };
@@ -636,33 +645,71 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         Some((report.due.map_or(until, |due| until.min(due)), false))
     }
 
+    fn scan_latest<'ledger>(
+        &mut self,
+        ledger: &'ledger LedgerState,
+    ) -> BTreeMap<u64, &'ledger PieceRecord> {
+        let frontier = ledger.next_serial();
+        if frontier < self.scanned_frontier || ledger.violation().is_some() {
+            self.scanned_frontier = 0;
+            self.candidates.clear();
+            self.recent_posted.clear();
+        }
+        let mut latest = BTreeMap::new();
+        let recent = &mut self.recent_posted;
+        let mut keep = |serial| {
+            let Some(piece) = ledger.piece(serial) else {
+                return false;
+            };
+            if let Some(PieceOutcome::Posted(id)) = piece.outcome {
+                note_posted(recent, id);
+                return false;
+            }
+            let Some((at, _)) = ledger.latest_piece(&piece.unit_key, piece.piece_index) else {
+                return true;
+            };
+            if at == serial
+                && !matches!(
+                    piece.outcome,
+                    Some(PieceOutcome::Rejected(_) | PieceOutcome::NotSent)
+                )
+            {
+                latest.insert(serial, piece);
+            }
+            at <= serial
+        };
+        self.candidates.retain(|&serial| keep(serial));
+        for serial in self.scanned_frontier..frontier {
+            if keep(serial) {
+                self.candidates.insert(serial);
+            }
+        }
+        let anchor = ledger.anchor();
+        if self.scanned_frontier != 0
+            && self.scanned_anchor != anchor
+            && self.recent_posted.first() != Some(&anchor)
+        {
+            self.recent_posted = proof_ids(ledger);
+        }
+        self.scanned_frontier = frontier;
+        self.scanned_anchor = anchor;
+        latest
+    }
+
     /// Finishes admissions a crash or an outage left pending, then admits each piece whose latest
     /// attempt is an uncertain original with a durable intent. `None` when any step failed.
     async fn admit<W: TurnWriter>(&mut self, writer: &mut W) -> Option<Inputs> {
         let ledger = writer.ledger();
         let frontier = ledger.next_serial();
         let unresolved = ledger.unresolved().is_some();
-        let latest: BTreeMap<u64, PieceRecord> = (0..frontier)
-            .filter_map(|serial| Some((serial, ledger.piece(serial)?)))
-            .filter(|(serial, piece)| {
-                let uncertain = !matches!(
-                    piece.outcome,
-                    Some(
-                        PieceOutcome::Posted(_) | PieceOutcome::Rejected(_) | PieceOutcome::NotSent
-                    )
-                );
-                let latest = ledger.latest_piece(&piece.unit_key, piece.piece_index);
-                uncertain && latest.is_some_and(|(at, _)| at == *serial)
-            })
-            .map(|(serial, piece)| (serial, piece.clone()))
-            .collect();
+        let latest = self.scan_latest(ledger);
         self.log(frontier)?;
         let log = self.log.as_mut()?;
         let generation = log.state().activation().map(|at| at.generation);
         let admitter = self.runner.admitter();
         let backlog = match super::admission::report_backlog(
             log,
-            latest.iter().map(|(&serial, record)| (serial, record)),
+            latest.iter().map(|(&serial, &record)| (serial, record)),
         ) {
             Ok(backlog) => backlog,
             Err(error) => {
@@ -676,7 +723,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
                 "[tui_o] re-post backlog retained");
         }
         let resumed = admitter
-            .resume_pending(log, |serial| latest.get(&serial))
+            .resume_pending(log, |serial| latest.get(&serial).copied())
             .await;
         let sidecar =
             |result: &Result<_, AdoptError>| matches!(result, Err(AdoptError::Sidecar(_)));
@@ -694,8 +741,8 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             return None;
         }
         let mut admitted = !resumed.is_empty();
-        for (serial, record) in &latest {
-            let Candidate::Eligible(original) = classify(*serial, record, log.state()) else {
+        for (&serial, &record) in &latest {
+            let Candidate::Eligible(original) = classify(serial, record, log.state()) else {
                 continue;
             };
             let adopted = admitter.adopt_uncertain(log, &original).await;
@@ -758,15 +805,23 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
 
 /// The newest messages the writer posted, read back to prove the probe may read the channel.
 fn proof_ids(ledger: &LedgerState) -> Vec<u64> {
-    let mut posted: Vec<u64> = (0..ledger.next_serial())
-        .filter_map(|serial| match ledger.piece(serial)?.outcome {
-            Some(PieceOutcome::Posted(id)) => Some(id),
-            _ => None,
-        })
-        .collect();
-    posted.sort_unstable_by(|a, b| b.cmp(a));
-    posted.truncate(3);
+    let mut posted = Vec::new();
+    for serial in 0..ledger.next_serial() {
+        if let Some(piece) = ledger.piece(serial)
+            && let Some(PieceOutcome::Posted(id)) = piece.outcome
+        {
+            note_posted(&mut posted, id);
+        }
+    }
     posted
+}
+
+fn note_posted(posted: &mut Vec<u64>, id: u64) {
+    let index = posted.partition_point(|&old| old >= id);
+    if index < 3 {
+        posted.insert(index, id);
+        posted.truncate(3);
+    }
 }
 
 impl<T, W> RepostHook<W> for ChannelTurn<T>

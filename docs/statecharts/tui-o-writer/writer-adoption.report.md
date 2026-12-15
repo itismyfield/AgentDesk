@@ -207,7 +207,7 @@ TLC 1.7.4에서 `WriterAdoptionFooterBefore.cfg`는 등록 → 요청 → 본문
 | 첫 응답 앵커 POST | `turn_bridge/stream_tick.rs:451` → `turn_bridge/current_message_anchor.rs:128` | 0 | 0 | 앵커가 없고 본문이 있을 때 |
 | 미리보기 edit | `turn_bridge/stream_tick.rs:501` → `turn_bridge/stream_tick/output.rs:411` | 0 | 0 | 기존 권한·간격·claim |
 | rollover freeze edit | `turn_bridge/stream_tick.rs:491` → `turn_bridge/stream_tick/output.rs:159` → `turn_bridge/stream_tick/rollover_guard.rs:33` | 0 | 0 | 기존 분할·출력 가드·claim |
-| rollover 대체 edit | 같은 rollover 호출 → `turn_bridge/stream_tick/rollover_guard.rs:76` | 0 | 0 | 출력 가드가 원문을 차단했을 때 |
+| rollover 대체 edit | 같은 rollover 호출 → `turn_bridge/stream_tick/rollover_guard.rs`의 `guarded_bridge_rollover_edit` 차단 분기 | 0 | 0 | 출력 가드가 원문을 차단했을 때 |
 | rollover 후속 앵커 POST | `turn_bridge/stream_tick/output.rs:191` | 0 | 0 | freeze 성공 및 권한 일치 |
 | rollover 실패 복원 edit | `turn_bridge/stream_tick/output.rs:302` | 0 | 0 | 후속 POST 실패 및 권한·메시지 세대 일치 |
 | 기존 앵커 상태 edit | `turn_bridge/stream_tick.rs:428` → `turn_bridge/stream_tick/o_panel.rs:64` | 앵커가 있고 기존 권한과 간격을 만족할 때 | 기존 footer 모드 | 해당 없음 |

@@ -74,11 +74,7 @@ impl Cards {
     }
 
     pub(super) fn settle_membership(&mut self, key: &UnitKey) {
-        let Some(last) = key
-            .native_key
-            .strip_suffix("#card")
-            .filter(|_| key.kind == UnitKind::Tool)
-        else {
+        let Some(last) = key.card_last_member() else {
             return;
         };
         if let Some(card) = self.groups.get(key) {

@@ -138,46 +138,51 @@ impl Hold {
 
     /// Only a refusal proven to precede any content can owe a queue-hold notice.
     #[cfg(unix)]
-    pub fn from_refusal(error: &str) -> Option<Self> {
-        if !error.starts_with("NotSent(") {
+    pub fn from_refusal(refusal: super::refusal::Refusal) -> Option<Self> {
+        use super::refusal::{Cause, Refusal};
+        let Refusal::BeforeKey(cause) = refusal else {
             return None;
+        };
+        match cause {
+            Cause::SessionSwitch => Some(Self::SessionSwitch),
+            Cause::RestartRecovery => Some(Self::RestartRecovery),
+            Cause::Uploads => Some(Self::Uploads),
+            Cause::Dialog => Some(Self::Dialog),
+            Cause::Modal => Some(Self::Modal),
+            Cause::WriterBusy => Some(Self::ScreenContention),
+            Cause::FrontChanged
+            | Cause::TurnMode
+            | Cause::TurnChanged
+            | Cause::TurnUnknown
+            | Cause::PaneMoved
+            | Cause::OwnerRefused => Some(Self::OwnerChange),
+            Cause::PaneUnavailable
+            | Cause::TranscriptUnavailable
+            | Cause::ComposerUnread
+            | Cause::DraftUnproven
+            | Cause::NotBusy
+            | Cause::NotSteerable
+            | Cause::CopyMode
+            | Cause::BufferUnavailable
+            | Cause::LedgerUnavailable
+            | Cause::PriorPending
+            | Cause::IdleUnobserved => Some(Self::ScreenMissing),
+            Cause::CustodyRetry
+            | Cause::StartWaiting
+            | Cause::BootstrapWaiting
+            | Cause::WriterBoot
+            | Cause::RemotePlacement
+            | Cause::ProviderUnsupported
+            | Cause::InvalidPrompt
+            | Cause::OutputNotReady
+            | Cause::DeadBoundReobserve
+            | Cause::DeadBoundRetry
+            | Cause::PendingRetry(_)
+            | Cause::TargetChanged
+            | Cause::RootRecoveryHeld
+            | Cause::ClaudeHandoffHeld
+            | Cause::Other => None,
         }
-        let error = error.to_ascii_lowercase();
-        Some(if error.contains("session_transition") {
-            Self::SessionSwitch
-        } else if error.contains("restart_recovery") {
-            Self::RestartRecovery
-        } else if error.contains("upload_materialization") {
-            Self::Uploads
-        } else if error.contains("waits(modal)") {
-            Self::Dialog
-        } else if error.contains("modal") {
-            Self::Modal
-        } else if error.contains("lockcontended") || error.contains("physical writer busy") {
-            Self::ScreenContention
-        } else if error.contains("front_not_granted")
-            || error.contains("turnchanged")
-            || error.contains("turnunknown")
-            || error.contains("pane_moved")
-            || error.contains("owner_refused")
-            || error.contains("owner_front_not_admitted")
-        {
-            Self::OwnerChange
-        } else if error.contains("unobserved")
-            || error.contains("unavailable")
-            || error.contains("unread")
-            || error.contains("draft")
-            || error.contains("notbusy")
-            || error.contains("notsteerable")
-            || error.contains("copymode")
-            || error.contains("loadfailed")
-            || error.contains("ledgerfull")
-            || error.contains("ambiguousidenticalpending")
-        {
-            Self::ScreenMissing
-        } else {
-            return None;
-        })
     }
 }
 

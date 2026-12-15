@@ -452,18 +452,7 @@ mod tests {
     }
 
     fn app(pool: sqlx::PgPool) -> Router {
-        let mut config = crate::config::Config::default();
-        config.server.auth_token = Some("campaign-test-token".into());
-        let broadcast_tx = crate::eventbus::new_broadcast();
-        let state = AppState {
-            pg_pool: Some(pool),
-            config: Arc::new(config),
-            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
-            broadcast_tx,
-            health_registry: None,
-            cluster_instance_id: None,
-        };
-        super::super::domains::admin::router(state.clone()).with_state(state)
+        router_with_pool(Some(pool))
     }
 
     async fn request(
