@@ -12,8 +12,10 @@ use super::tool_cards::{ToolCardRun, ToolMeta};
 use super::tool_images::{self, ImageBody};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
-use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify_with_version};
-use crate::services::tui_o::shadow::seal::{SealOutcome, SealRegistry};
+use crate::services::tui_o::shadow::identity::{
+    RecordFact, UnitContent, classify_with_version, claude_turn_end, codex_announced_body,
+};
+use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
 use crate::services::tui_o::shadow::{
     CapturedRecord, IDENTITY_VERSION, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey,
@@ -77,6 +79,12 @@ struct UserUploads {
     turn: Option<String>,
     hashes: HashSet<String>,
     calls: HashSet<String>,
+}
+
+#[derive(Clone, Copy)]
+enum UnitProjection {
+    Record(u32),
+    PhysicalEnd(u32),
 }
 
 pub struct UnitDeriver {
@@ -281,7 +289,7 @@ impl UnitDeriver {
             self.user_uploads = UserUploads::default();
         }
         self.classifier_prompts.remove(&Some(ended.source.clone()));
-        self.seals.end_announced(&ended.release);
+        let bodies = self.seals.end_announced(&ended.source, &ended.release);
         let mut out = self
             .cards
             .as_mut()
@@ -289,6 +297,26 @@ impl UnitDeriver {
             .unwrap_or_default();
         if let Some(summary) = &mut self.summary {
             summary.physical_end(&ended.source.path);
+        }
+        for (key, body) in bodies {
+            let bound = ReplyRef::At(Coord {
+                source: ended.source.clone(),
+                range: body.range,
+            });
+            let mut parts = self.unit(
+                key,
+                UnitContent::Payload(body.text),
+                None,
+                None,
+                UnitProjection::PhysicalEnd(body.version),
+                None,
+            );
+            for item in &mut parts {
+                if let Derived::Piece(piece) = item {
+                    piece.reply = Some(bound.clone());
+                }
+            }
+            out.extend(parts);
         }
         if let Some(origin) = &self.output_origin {
             for item in &mut out {
@@ -415,7 +443,7 @@ impl UnitDeriver {
                         content,
                         meta,
                         failed,
-                        identity_version,
+                        UnitProjection::Record(identity_version),
                         bodies,
                     ));
                 }
@@ -428,12 +456,27 @@ impl UnitDeriver {
                         continue;
                     }
                     let (channel_id, provider) = (self.channel, self.provider);
-                    self.seals.announce(UnitKey {
-                        channel_id,
-                        provider,
-                        native_key,
-                        kind,
+                    let body = self.source.as_ref().map(|source| {
+                        let body = (self.provider == ShadowProvider::Codex
+                            && kind == UnitKind::Body)
+                            .then(|| codex_announced_body(&value))
+                            .flatten()
+                            .map(|text| AnnouncedBody {
+                                range: record.start..record.end,
+                                version: identity_version,
+                                text,
+                            });
+                        (source, body)
                     });
+                    self.seals.announce(
+                        UnitKey {
+                            channel_id,
+                            provider,
+                            native_key,
+                            kind,
+                        },
+                        body,
+                    );
                 }
                 boundary @ (RecordFact::Prompt(..)
                 | RecordFact::TurnStart(..)
@@ -507,9 +550,6 @@ impl UnitDeriver {
     }
 
     fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
-        use crate::services::provider::ProviderKind;
-        use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
-
         if self.provider != ShadowProvider::Claude {
             return Vec::new();
         }
@@ -522,7 +562,7 @@ impl UnitDeriver {
         {
             return Vec::new();
         }
-        if envelope_is_turn_end_terminator(&ProviderKind::Claude, row) {
+        if claude_turn_end(row) {
             self.classifier_prompts.remove(source);
         } else if let Some(prompt) = TuiTurnState::claude_prompt_id(row) {
             self.classifier_prompts
@@ -551,7 +591,7 @@ impl UnitDeriver {
             UnitContent::Payload("Claude의 응답이 안전 분류기에 의해 중단되었습니다.".into()),
             None,
             None,
-            version,
+            UnitProjection::Record(version),
             None,
         )
     }
@@ -609,9 +649,13 @@ impl UnitDeriver {
         content: UnitContent,
         meta: Option<ToolMeta>,
         failed: Option<bool>,
-        identity_version: u32,
+        projection: UnitProjection,
         images: Option<(Vec<ImageBody>, bool)>,
     ) -> Vec<Derived> {
+        let identity_version = match projection {
+            UnitProjection::Record(version) | UnitProjection::PhysicalEnd(version) => version,
+        };
+        let normal = matches!(projection, UnitProjection::Record(_));
         if self.cards.is_some()
             && unit_key.kind == UnitKind::Tool
             && unit_key.native_key.contains('#')
@@ -639,6 +683,7 @@ impl UnitDeriver {
         let mut out = self
             .summary
             .as_mut()
+            .filter(|_| normal)
             .map(|summary| summary.first(&unit_key))
             .unwrap_or_default();
         // Card actors record membership now; identity-only derivation keeps panel dispositions.
@@ -670,7 +715,8 @@ impl UnitDeriver {
             }
             return out;
         }
-        if unit_key.kind != UnitKind::Recap
+        if normal
+            && unit_key.kind != UnitKind::Recap
             && matches!(planned, UnitPlan::Pieces(_))
             && let Some(cards) = &mut self.cards
         {
