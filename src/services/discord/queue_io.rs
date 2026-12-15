@@ -1,5 +1,5 @@
 use super::*;
-pub mod backstop;
+pub(in crate::services::discord) mod backstop;
 pub mod held_sources;
 pub mod human_input;
 pub mod input_owner;

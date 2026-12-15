@@ -1,5 +1,5 @@
 //! Busy input's host boundary; the owner keeps framing, notices and settlement.
-pub mod herdr;
+mod herdr;
 mod tmux;
 pub use herdr::observe as observe_herdr;
 #[cfg(any(test, feature = "test-support"))]
