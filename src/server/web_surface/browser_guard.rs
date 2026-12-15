@@ -111,7 +111,7 @@ impl BrowserGuard {
         if !host.is_some_and(|host| self.hosts.host_allowed(host)) {
             return Some(Violation::HostNotAllowed);
         }
-        let setup = super::cluster_setup_path(path);
+        let setup = super::cluster_setup::matches_path(path);
         if !setup && matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
             return None;
         }
@@ -129,7 +129,7 @@ impl BrowserGuard {
             let origin = origin.to_str().ok();
             let allowed = if setup {
                 host.zip(origin)
-                    .and_then(|(host, origin)| super::matching_origin(host, origin))
+                    .and_then(|(host, origin)| super::host_allowlist::matching_origin(host, origin))
                     .is_some()
             } else {
                 origin.is_none_or(|origin| self.hosts.origin_allowed(origin, host))
@@ -192,9 +192,6 @@ impl BrowserGuard {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::server) struct GuardedClusterSetup;
-
 async fn guard(State(guard): State<BrowserGuard>, mut req: Request, next: Next) -> Response {
     // In-process requests have no socket; the served listener always supplies one.
     let Some(peer) = req
@@ -205,7 +202,7 @@ async fn guard(State(guard): State<BrowserGuard>, mut req: Request, next: Next) 
         return next.run(req).await;
     };
     let may_have_body = req.body().size_hint().upper() != Some(0);
-    let setup = super::cluster_setup_path(req.uri().path());
+    let setup = super::cluster_setup::matches_path(req.uri().path());
     let authority = req.uri().authority().map(|value| value.as_str());
     let Some(violation) = guard.check(
         req.method(),
@@ -218,7 +215,7 @@ async fn guard(State(guard): State<BrowserGuard>, mut req: Request, next: Next) 
             let local = peer.to_canonical().is_loopback();
             let filtered = req
                 .extensions()
-                .get::<super::peer_filter::TrustedSetupPeer>()
+                .get::<super::cluster_setup::TrustedSetupPeer>()
                 .is_some();
             let proxied = req.headers().contains_key(header::FORWARDED)
                 || req.headers().contains_key("x-forwarded-for");
@@ -235,7 +232,8 @@ async fn guard(State(guard): State<BrowserGuard>, mut req: Request, next: Next) 
                 local || filtered
             };
             if trusted {
-                req.extensions_mut().insert(GuardedClusterSetup);
+                req.extensions_mut()
+                    .insert(super::cluster_setup::GuardedClusterSetup);
             }
         }
         return next.run(req).await;

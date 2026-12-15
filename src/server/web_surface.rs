@@ -8,21 +8,9 @@ use axum::{Router, http::header, response::Html, routing::get};
 use super::{dashboard_auth::DashboardAccess, dashboard_provision, routes, ws};
 
 pub(super) mod browser_guard;
-mod host_allowlist;
+pub(super) mod cluster_setup;
+pub(super) mod host_allowlist;
 mod peer_filter;
-pub(super) use host_allowlist::matching_origin;
-
-pub(super) fn cluster_setup_path(path: &str) -> bool {
-    let path = path
-        .strip_prefix("/api")
-        .filter(|rest| rest.starts_with('/'))
-        .unwrap_or(path);
-    path == "/cluster/join-instructions"
-        || path
-            .strip_prefix("/cluster/nodes/")
-            .and_then(|rest| rest.split_once('/'))
-            .is_some_and(|(id, action)| !id.is_empty() && action == "probe")
-}
 
 pub(super) fn router(
     state: routes::AppState,

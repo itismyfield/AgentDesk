@@ -127,7 +127,7 @@ fn request_origin(headers: &HeaderMap) -> Result<String, StatusCode> {
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .ok_or(invalid)?;
-    super::web_surface::matching_origin(host, origin).ok_or(invalid)
+    super::web_surface::host_allowlist::matching_origin(host, origin).ok_or(invalid)
 }
 
 #[cfg(test)]
