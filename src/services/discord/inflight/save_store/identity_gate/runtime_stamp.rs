@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
+use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind, StreamMessage};
 use crate::services::discord::inflight::store::persist_under_lock_with_snapshot;
 use crate::services::discord::outbound::delivery_record::ExactJsonlSourceIdentity;
 use crate::services::discord::turn_stop::{tmux_generation_file_mtime_ns, tmux_runtime_paths};
@@ -80,6 +80,7 @@ impl InflightTurnState {
         message: StreamMessage,
     ) -> (StreamMessage, Option<CodexRange>, bool) {
         let StreamMessage::CodexTuiTerminalDone {
+            error,
             result,
             session_id,
             rollout_path,
@@ -93,9 +94,12 @@ impl InflightTurnState {
         else {
             return (message, None, false);
         };
-        let done = StreamMessage::Done {
-            result: result.clone(),
-            session_id: session_id.clone(),
+        let done = match &error {
+            Some(error) => error.clone().into(),
+            None => StreamMessage::Done {
+                result: result.clone(),
+                session_id: session_id.clone(),
+            },
         };
         let Some(root) = inflight_runtime_root() else {
             return (done, None, true);
@@ -105,7 +109,7 @@ impl InflightTurnState {
             (self, persisted_baseline),
             expected,
             can_deliver_directly,
-            (&result, session_id.as_deref(), &rollout_path),
+            (&result, session_id.as_deref(), &rollout_path, error),
             (&tmux_session_name, &turn_nonce),
             (source_start, complete_record_end),
         );
@@ -117,12 +121,12 @@ fn admit_codex_terminal_range_in_root(
     states: (&mut InflightTurnState, &mut InflightTurnState),
     expected: &InflightTurnIdentity,
     can_deliver_directly: bool,
-    frame: (&str, Option<&str>, &str),
+    frame: (&str, Option<&str>, &str, Option<CodexTurnError>),
     authority: (&str, &str),
     range: (u64, u64),
 ) -> Result<CodexRange, GuardedSaveOutcome> {
     let (local, baseline) = states;
-    let (result, session, rollout) = frame;
+    let (result, session, rollout, error) = frame;
     let (tmux, nonce) = authority;
     let (start, end) = range;
     let session = nonempty(session).ok_or(GuardedSaveOutcome::Unnameable)?;
@@ -140,7 +144,7 @@ fn admit_codex_terminal_range_in_root(
     }
     let path = inflight_state_path(root, &ProviderKind::Codex, local.channel_id);
     let _lock = lock_inflight_state_path(&path).map_err(|_| GuardedSaveOutcome::IoError)?;
-    let fresh = read_inflight_state_for_guarded_write(
+    let mut fresh = read_inflight_state_for_guarded_write(
         &path,
         &ProviderKind::Codex,
         local.channel_id,
@@ -162,6 +166,7 @@ fn admit_codex_terminal_range_in_root(
     }
     let (canonical, generation) =
         captured_terminal_admission::legacy_source(&fresh, rollout, tmux, session, (start, end))?;
+    fresh.tui_terminal_error = error;
     persist_terminal_range(
         root,
         &path,
@@ -272,6 +277,9 @@ fn persist_terminal_range(
     local.session_id.clone_from(&persisted.session_id);
     local.tui_terminal_source_file_identity = persisted.tui_terminal_source_file_identity;
     local.tui_terminal_generation_mtime_ns = persisted.tui_terminal_generation_mtime_ns;
+    local
+        .tui_terminal_error
+        .clone_from(&persisted.tui_terminal_error);
     local.last_offset = persisted.last_offset;
     local.save_generation = persisted.save_generation;
     #[cfg(any(test, feature = "test-support"))]
@@ -798,6 +806,7 @@ mod tests {
             let expected = InflightTurnIdentity::from_state(&local);
             let mut baseline = local.clone();
             let frame = |nonce: &str| StreamMessage::CodexTuiTerminalDone {
+                error: None,
                 captured_source: None,
                 result: "answer".into(),
                 session_id: Some("raw-session".into()),
@@ -1002,6 +1011,7 @@ impl InflightTurnState {
             kind,
         }
         | StreamMessage::CodexTuiTerminalDone {
+            error: _,
             result,
             session_id,
             rollout_path: transcript_path,

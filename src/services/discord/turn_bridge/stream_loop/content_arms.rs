@@ -438,6 +438,9 @@ pub(super) async fn handle_stream_content_message(
                             let session_reset_required = ordinary && stream_error_requires_terminal_session_reset(&message, &stderr);
                             let error_resolution = resolve_tui_error(&provider, &message, &stderr, || {
                                 inflight_state.tui_terminal_error.as_ref()?;
+                                if let Some(generation) = inflight_state.tui_terminal_generation_mtime_ns {
+                                    return crate::services::discord::provider_quota_source::admitted_rollout_reset(inflight_state, generation);
+                                }
                                 let owner = ctx.cancel_token.herdr_interrupt_state()?;
                                 let start = owner.turn_start.get()?;
                                 let now = chrono::Utc::now();

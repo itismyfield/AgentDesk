@@ -766,6 +766,7 @@ fn emit_herdr_terminal(
             state.harvest.source_file.as_ref(),
         );
     sender.send(StreamMessage::CodexTuiTerminalDone {
+        error: state.terminal_error.clone(),
         result: state.final_text.clone(),
         session_id: state.session_id.clone(),
         rollout_path: rollout_path.display().to_string(),
@@ -869,10 +870,6 @@ pub(super) fn emit_done(
     offset: u64,
     terminal_range: (u64, Option<&str>, bool),
 ) {
-    if let Some(error) = &state.terminal_error {
-        sender.send(error.clone().into());
-        return;
-    }
     let (source_start, turn_nonce, terminal_range_eligible) = terminal_range;
     let complete_record_end = source_start.saturating_add(state.bytes_read);
     state.harvest.decoded_terminal = finalize_path != RolloutFinalizePath::Heuristic
@@ -907,13 +904,15 @@ pub(super) fn emit_done(
         .filter(|value| !value.is_empty())
         .zip(turn_nonce.map(str::trim).filter(|value| !value.is_empty()));
     if terminal_range_eligible
-        && finalize_path != RolloutFinalizePath::Heuristic
+        && (state.terminal_error.is_some()
+            || (finalize_path != RolloutFinalizePath::Heuristic
+                && managed_empty::body_or_verified_empty(state)))
         && offset == complete_record_end
-        && managed_empty::body_or_verified_empty(state)
         && complete_record_end > source_start
         && let Some((tmux_session_name, turn_nonce)) = identity
     {
         sender.send(StreamMessage::CodexTuiTerminalDone {
+            error: state.terminal_error.clone(),
             result: state.final_text.clone(),
             session_id: state.session_id.clone(),
             rollout_path: rollout_path.display().to_string(),
@@ -924,6 +923,8 @@ pub(super) fn emit_done(
             captured_source: None,
             kind: NativeTerminalKind::Completed,
         });
+    } else if let Some(error) = &state.terminal_error {
+        sender.send(error.clone().into());
     } else {
         sender.send(StreamMessage::Done {
             result: state.final_text.clone(),

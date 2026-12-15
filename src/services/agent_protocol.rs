@@ -169,6 +169,17 @@ pub struct CodexTurnError {
     pub code: String,
 }
 
+pub fn codex_error_result(mut message: String, stderr: &str) -> Value {
+    if !stderr.trim().is_empty() {
+        message.push('\n');
+        message.push_str(stderr.trim());
+    }
+    serde_json::json!({
+        "type": "result", "subtype": "error", "is_error": true,
+        "result": message, "errors": [message],
+    })
+}
+
 impl From<CodexTurnError> for StreamMessage {
     fn from(error: CodexTurnError) -> Self {
         Self::Error {
@@ -237,6 +248,7 @@ pub enum StreamMessage {
     },
     /// Codex TUI completion with one cancel-fenced raw rollout witness.
     CodexTuiTerminalDone {
+        error: Option<CodexTurnError>,
         result: String,
         session_id: Option<String>,
         rollout_path: String,

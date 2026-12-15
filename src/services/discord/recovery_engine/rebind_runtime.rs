@@ -641,6 +641,7 @@ fn codex_rebind_message_after_relayed_prefix(
 pub(super) fn codex_rebind_stream_message_json(
     message: crate::services::agent_protocol::StreamMessage,
 ) -> Option<serde_json::Value> {
+    use crate::services::agent_protocol::{StreamMessage, codex_error_result};
     match message {
         crate::services::agent_protocol::StreamMessage::Init { session_id, .. } => {
             Some(serde_json::json!({
@@ -716,6 +717,12 @@ pub(super) fn codex_rebind_stream_message_json(
             "summary": summary,
             "task_notification_kind": kind.as_str(),
         })),
+        StreamMessage::CodexTuiTerminalDone {
+            error: Some(error), ..
+        } => Some(codex_error_result(error.message, &error.code)),
+        StreamMessage::Error {
+            message, stderr, ..
+        } => Some(codex_error_result(message, &stderr)),
         crate::services::agent_protocol::StreamMessage::Done { result, session_id }
         | crate::services::agent_protocol::StreamMessage::CodexTuiTerminalDone {
             result,
@@ -727,22 +734,6 @@ pub(super) fn codex_rebind_stream_message_json(
             "result": result,
             "session_id": session_id,
         })),
-        crate::services::agent_protocol::StreamMessage::Error {
-            message, stderr, ..
-        } => {
-            let result = if stderr.trim().is_empty() {
-                message
-            } else {
-                format!("{message}\n{}", stderr.trim())
-            };
-            Some(serde_json::json!({
-                "type": "result",
-                "subtype": "error",
-                "is_error": true,
-                "result": result.clone(),
-                "errors": [result],
-            }))
-        }
         crate::services::agent_protocol::StreamMessage::StatusUpdate {
             duration_ms,
             num_turns,
