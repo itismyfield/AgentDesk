@@ -141,9 +141,6 @@
   "src/services/stream_json_cli/runner.rs": {
     "contains": 1
   },
-  "src/services/tmux_diagnostics.rs": {
-    "contains": 6
-  },
   "src/services/tui_o/writer/actor/fresh_resume.rs": {
     "==": 1
   },

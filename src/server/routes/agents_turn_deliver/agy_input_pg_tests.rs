@@ -285,6 +285,19 @@ async fn s1b_activated_originless_and_unproved_http_input_has_no_effect_pg() {
         let result = fixture.request(input.clone()).await;
         assert_eq!((result.0, result.1["error"].as_str().unwrap()), expected);
     }
+    let unavailable = router(Some(fixture.pool.clone()), None);
+    let body = input.to_string();
+    let denied_without_runtime = SELECTED_WRITER
+        .scope(
+            WriterGate::unready(fixture.destination),
+            ADMISSION_ENABLED_FOR_TEST.scope(false, deliver(&unavailable, AGENT, &body)),
+        )
+        .await;
+    assert_eq!(denied_without_runtime.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        denied_without_runtime.1["error"],
+        "unsupported_input_origin"
+    );
     let mut denied = assistant_input(fixture.destination);
     denied["author_discord_user_id"] = json!("201");
     assert_eq!(fixture.request(denied).await.0, StatusCode::FORBIDDEN);

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -9,7 +9,7 @@ const MIN_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub(super) struct Activity {
     since: Instant,
-    outgoing: HashSet<String>,
+    outgoing: HashMap<String, Option<String>>,
     incoming: HashSet<String>,
     writes: HashSet<u64>,
     tools: HashSet<(String, String)>,
@@ -20,7 +20,7 @@ impl Activity {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             since: now,
-            outgoing: HashSet::new(),
+            outgoing: HashMap::new(),
             incoming: HashSet::new(),
             writes: HashSet::new(),
             tools: HashSet::new(),
@@ -77,13 +77,25 @@ impl Activity {
                 return;
             }
             match (outgoing, request) {
-                (true, true) => self.unreadable |= !self.outgoing.insert(key),
+                (true, true) => {
+                    let prompt = (frame["method"] == "session/prompt")
+                        .then(|| frame["params"]["sessionId"].as_str().map(str::to_owned))
+                        .flatten();
+                    self.unreadable |= self.outgoing.insert(key, prompt).is_some();
+                }
                 (false, true) => self.unreadable |= !self.incoming.insert(key),
                 (true, false) => {
                     self.incoming.remove(&key);
                 }
                 (false, false) => {
-                    self.outgoing.remove(&key);
+                    if let Some(Some(session)) = self.outgoing.remove(&key)
+                        && !self
+                            .outgoing
+                            .values()
+                            .any(|prompt| prompt.as_ref() == Some(&session))
+                    {
+                        self.tools.retain(|(owner, _)| owner != &session);
+                    }
                 }
             }
         }
@@ -191,7 +203,7 @@ mod tests {
         assert!(!state.retire_idle(&header, end - 1, now));
         assert!(state.retire_idle(&header, end, now));
         assert!(!state.retire_idle(&header, end, now));
-        assert!(state.attach(header).is_err());
+        assert!(state.attach(header, true).is_err());
         assert_eq!(state.log.end(), end);
     }
 
@@ -254,6 +266,30 @@ mod tests {
         assert!(!idle.expired(later + MIN_IDLE));
         idle.rpc(br#"{"jsonrpc":"2.0","id":"server","result":{}}"#, true);
         assert!(idle.expired(later + MIN_IDLE));
+    }
+
+    #[test]
+    fn cancelled_prompt_clears_only_its_session_tools_after_the_last_response() {
+        let mut idle = Activity::new(Instant::now());
+        idle.rpc(br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"target"}}"#, true);
+        idle.rpc(br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"target"}}"#, true);
+        idle.tools.extend([
+            ("target".into(), "one".into()),
+            ("foreign".into(), "two".into()),
+        ]);
+        idle.rpc(
+            br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}"#,
+            false,
+        );
+        assert_eq!(idle.tools.len(), 2);
+        idle.rpc(
+            br#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}"#,
+            false,
+        );
+        assert_eq!(
+            idle.tools,
+            HashSet::from([("foreign".into(), "two".into())])
+        );
     }
 
     #[test]
