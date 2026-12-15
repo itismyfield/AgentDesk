@@ -1,15 +1,67 @@
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from audit_maintainability.checks.module_layers import _code
+from audit_maintainability.checks.module_layers import _code, analyze
 from audit_maintainability.checks.structure_public import collect, surface
+from audit_maintainability.checks.structure_ratchet import compare
 from ci.rust_test_sources import rust_tokens
 
 
 class PublicSurface(unittest.TestCase):
+    def measure(self, code):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            lib = root / "src/lib.rs"
+            lib.parent.mkdir()
+            (root / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.0.0"\n')
+            lib.write_text(code)
+            return analyze(root, measure_structure=True)["structure"]
+
+    def test_boundary_counts_direct_public_child_without_double_counting_a_boundary(self):
+        code = "pub mod services { pub mod provider { pub mod child { CONTENT } } }"
+        base = self.measure(code.replace("CONTENT", "fn internal() {}"))
+        head = self.measure(code.replace("CONTENT", "fn internal() {} pub fn new_api() {}"))
+        boundary = "src/lib.rs::crate::services::provider"
+        self.assertEqual(base["public"][boundary]["count"], 1)
+        self.assertEqual(head["public"][boundary]["count"], 2)
+        findings = compare(base, head)
+        self.assertEqual([finding["code"] for finding in findings], ["public-surface-growth"])
+        self.assertIn(boundary + " public symbols grew from 1 to 2", findings[0]["message"])
+
+    def test_inherent_impl_from_private_modules_belongs_to_the_declared_type(self):
+        for code in (
+            "pub struct Api; mod private { pub struct Api; impl super::Api { MEMBER } }",
+            "pub use details::Api; mod details { pub struct Api; } "
+            "mod hidden { use super::details::Api as Target; impl Target { MEMBER } }",
+        ):
+            with self.subTest(code=code):
+                base = self.measure(code.replace("MEMBER", "fn internal(&self) {}"))
+                head = self.measure(code.replace("MEMBER", "pub fn leaked(&self) {}"))
+                self.assertEqual(base["public"]["src/lib.rs::crate"]["count"], 1)
+                self.assertEqual(head["public"]["src/lib.rs::crate"]["count"], 2)
+                self.assertEqual([row["code"] for row in compare(base, head)], ["public-surface-growth"])
+
+    def test_tuple_struct_counts_fields_after_function_arrow(self):
+        for output, final_field in (("IdleFuture", "pub extra: u32"),
+                                    ("(IdleFuture, Arc<IdleFuture>)", "pub u32")):
+            with self.subTest(output=output, final_field=final_field):
+                text = f"pub struct Idle(pub Arc<dyn Fn() -> {output}>, {final_field});"
+                head = self.measure(text)
+                self.assertEqual(head["public"]["src/lib.rs::crate"]["count"], 3)
+
+    def test_inherent_impl_scans_where_parens_and_arrows_in_generic_bounds(self):
+        for header in ("impl<F> Api<F> where F: Fn()", "impl<F: Fn() -> i32> Api<F>"):
+            with self.subTest(header=header):
+                base = self.measure(f"pub struct Api<F>(F); {header} {{ fn internal(&self) {{}} }}")
+                head = self.measure(f"pub struct Api<F>(F); {header} {{ pub fn leaked(&self) {{}} }}")
+                self.assertEqual(base["public"]["src/lib.rs::crate"]["count"], 1)
+                self.assertEqual(head["public"]["src/lib.rs::crate"]["count"], 2)
+                self.assertEqual([row["code"] for row in compare(base, head)], ["public-surface-growth"])
+
     def test_grouped_reexports_aliases_and_restricted_visibility(self):
         code = '''
 pub async fn run() {}
@@ -21,7 +73,7 @@ pub(super) use details::Hidden;
         tokens = rust_tokens(code, extended=True)
         public = {}
         collect(tokens, [((), ("lib.rs",))] * len(tokens),
-                lambda owner: "src/lib.rs::crate", public, _code(tokens), lambda *args: None)
+                lambda owner: "src/lib.rs::crate", public, code, _code(tokens), lambda *args: None)
         self.assertEqual(
             public["src/lib.rs::crate"]["names"], {"Renamed", "group", "Other"}
         )
@@ -37,7 +89,7 @@ pub(super) use details::Hidden;
             impl Private { pub fn not_exposed() {} }
             macro_rules! unused { () => { pub fn ignored() {} } }
         """
-        tokens, metadata, braces = rust_tokens(code), [], []
+        tokens, metadata, braces = rust_tokens(code, extended=True), [], []
         for token in tokens:
             metadata.append(((), ("lib.rs", *braces)))
             if token.kind == "punct" and token.value == "{":
@@ -46,10 +98,12 @@ pub(super) use details::Hidden;
                 braces.pop()
         root = "src/lib.rs::crate"
         public = {}
-        collect(tokens, metadata, lambda owner: root, public, _code(tokens), lambda *args: None)
-        self.assertEqual(surface(public)[root]["count"], 5)
-        self.assertEqual(public[root]["members"], {("Api", "field", "field"),
-            ("Api", "fn", "first"), ("Api", "const", "VALUE"), ("Private", "fn", "not_exposed")})
+        collect(tokens, metadata, lambda owner: root, public, code, _code(tokens),
+                lambda path, *args: path)
+        self.assertEqual(self.measure(code)["public"][root]["count"], 5)
+        self.assertEqual(public[root]["members"], {("Api", "field", "field")})
+        self.assertEqual(public[root]["impl_members"], {
+            (("Api",), "fn", "first"), (("Api",), "const", "VALUE"), (("Private",), "fn", "not_exposed")})
 
     def test_transitive_globs_count_names_and_keep_opaque_identity(self):
         root = "src/lib.rs::crate"

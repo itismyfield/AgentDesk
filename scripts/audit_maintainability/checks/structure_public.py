@@ -8,43 +8,57 @@ CORE = {
 } | {("server", "routes"), ("services", "discord", "inflight")}
 ITEMS = {"fn", "struct", "enum", "union", "trait", "type", "const", "static", "mod", "macro"}
 ALIAS = re.compile(r"\s+as\s+((?:r#)?[A-Za-z_]\w*)")
+CLOSING = {"<": ">", "(": ")", "[": "]", "{": "}"}
 
 
-def body_start(tokens, start):
+def track_nesting(nested, token, raw):
+    value = token.value
+    if token.kind != "punct" or (value == ">" and token.start > 0 and raw[token.start - 1] == "-"):
+        return
+    if nested and value == nested[-1]:
+        nested.pop()
+    elif value in CLOSING:
+        nested.append(CLOSING[value])
+
+
+def body_start(tokens, start, kind, raw):
     nested = []
-    closing = {"<": ">", "(": ")", "[": "]", "{": "}"}
+    in_where = False
     for cursor in range(start, len(tokens)):
         token = tokens[cursor]
-        if token.kind != "punct":
-            continue
-        value = token.value
-        if not nested and value in {"{", ";", "("}:
-            return cursor
-        if nested and value == nested[-1]:
-            nested.pop()
-        elif value in closing:
-            nested.append(closing[value])
+        if not nested:
+            if token.kind == "ident" and token.value == "where" and not raw.startswith("r#", token.start):
+                in_where = True
+            if token.kind == "punct" and (token.value in {"{", ";"}
+                    or (token.value == "(" and kind == "struct" and not in_where)):
+                return cursor
+        track_nesting(nested, token, raw)
     return None
 
 
-def impl_type(values):
-    depth, name = 0, None
-    for value in values:
-        if value == "<":
-            depth += 1
-        elif value == ">":
-            depth -= 1
-        elif depth == 0:
-            if value == "for":
-                return None
-            if value == "where":
-                break
-            if value.isidentifier():
-                name = value
-    return name
+def impl_type(tokens, raw):
+    nested, segments = [], []
+    for token in tokens:
+        if not nested:
+            if token.kind == "ident":
+                if not raw.startswith("r#", token.start):
+                    if token.value == "for":
+                        return None
+                    if token.value == "where":
+                        break
+                segments.append(token.value)
+            elif token.kind == "punct" and token.value == ":":
+                segments.append(":")
+        track_nesting(nested, token, raw)
+    if segments[:2] == [":", ":"]:
+        segments = segments[2:]
+    if len(segments) % 3 != 1 or any(
+            segments[index:index + 2] != [":", ":"] for index in range(1, len(segments), 3)):
+        return None
+    return tuple(segments[::3])
 
 
-def collect(tokens, metadata, node, public, code, resolve_export):
+def collect(tokens, metadata, node, public, raw, code, resolve_export):
     offsets = {token.start: index for index, token in enumerate(tokens)}
     module_scopes = {}
     for owner, scope in metadata.values() if isinstance(metadata, dict) else metadata:
@@ -65,22 +79,23 @@ def collect(tokens, metadata, node, public, code, resolve_export):
             continue
         if token.value != "impl" and values[max(0, index - 1):index] != ["pub"]:
             continue
-        opening = body_start(tokens, index + 2 if token.value != "impl" else index + 1)
+        opening = body_start(tokens, index + (1 if token.value == "impl" else 2), token.value, raw)
         if opening is None or values[opening] not in {"{", "("}:
             continue
-        name = impl_type(values[index + 1:opening]) if token.value == "impl" else values[index + 1]
+        name = impl_type(tokens[index + 1:opening], raw) if token.value == "impl" else values[index + 1]
         if name and values[opening] == "(" and token.value == "struct":
-            depth, position = 0, 0
+            nested, position = [], 0
             for cursor in range(opening + 1, len(tokens)):
                 item = tokens[cursor]
-                if depth == 0 and item.value == ")" and item.kind == "punct":
-                    break
-                if depth == 0 and item.kind == "ident" and item.value == "pub" and values[cursor + 1:cursor + 2] != ["("]:
-                    entry(owner).setdefault("members", set()).add((name, "field", str(position)))
-                if item.kind == "punct":
-                    depth += (item.value in {"(", "[", "<", "{"}) - (item.value in {")", "]", ">", "}"})
-                    if depth == 0 and item.value == ",":
-                        position += 1
+                if not nested:
+                    if item.kind == "punct":
+                        if item.value == ")":
+                            break
+                        if item.value == ",":
+                            position += 1
+                    elif item.kind == "ident" and item.value == "pub" and values[cursor + 1:cursor + 2] != ["("]:
+                        entry(owner).setdefault("members", set()).add((name, "field", str(position)))
+                track_nesting(nested, item, raw)
             continue
         if name and values[opening] == "{":
             bodies[(owner, (*scope, tokens[opening].start))] = (name, token.value)
@@ -110,7 +125,8 @@ def collect(tokens, metadata, node, public, code, resolve_export):
                 break
             if kind in ITEMS and tokens[cursor + 1].kind == "ident" and name not in {"fn", "unsafe", "extern", "async"}:
                 if member:
-                    entry(owner).setdefault("members", set()).add((member[0], kind, name))
+                    target = resolve_export(member[0], owner, module_scopes[owner], "type")
+                    entry(owner).setdefault("impl_members", set()).add((target, kind, name))
                 else:
                     namespace = "type" if kind in {"struct", "enum", "trait", "type", "union", "mod"} else "value"
                     if kind == "macro":
@@ -154,8 +170,8 @@ def collect(tokens, metadata, node, public, code, resolve_export):
 
 
 def surface(public):
-    result = {}
-    for boundary in sorted(public):
+    boundaries = set()
+    for boundary in public:
         root, marker, logical = boundary.partition("::crate")
         parts = tuple(logical.removeprefix("::").split("::")) if logical else ()
         if not marker or not root.startswith("src/"):
@@ -167,6 +183,9 @@ def surface(public):
             if (("type", parts[0]) not in facade.get("declarations", ())
                     and parts[0] not in facade.get("names", ())):
                 continue
+        boundaries.add(boundary)
+    result = {}
+    for boundary in sorted(boundaries):
         names, opaque, visited, declarations, members = set(), set(), set(), set(), set()
         pending = [(boundary, (), frozenset())]
         while pending:
@@ -183,9 +202,8 @@ def surface(public):
             declarations.update((exposed_path, namespace, name) for namespace, name in direct)
             public_types = {name for namespace, name in direct if namespace == "type"}
             members.update((exposed_path, *member) for member in row.get("members", ()) if member[0] in public_types)
-            links = row.get("links", set())
-            if exposed_path:
-                links = links | row.get("children", set())
+            children = {(alias, target) for alias, target in row.get("children", ()) if target not in boundaries}
+            links = row.get("links", set()) | children
             for alias, target in links:
                 if target in public:
                     pending.append((target, (*exposed_path, alias), next_trail))

@@ -84,7 +84,7 @@ def compare(base, head):
                            "message": f"{boundary} exposes a new unresolved public glob: {wildcard}"})
     for path, size in head["giants"].items():
         limit = base["giants"].get(path, 0)
-        if size > GIANT_FILE_THRESHOLD and limit < GIANT_FILE_THRESHOLD:
+        if size >= GIANT_FILE_THRESHOLD and limit < GIANT_FILE_THRESHOLD:
             errors.append({"code": "new-giant-file", "section": "structure", "file": path,
-                           "message": f"{path} is a new production giant: {size} lines exceeds {GIANT_FILE_THRESHOLD}"})
+                           "message": f"{path} is a new production giant: {size} lines (threshold {GIANT_FILE_THRESHOLD})"})
     return errors

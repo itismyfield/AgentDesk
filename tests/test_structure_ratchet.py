@@ -117,6 +117,30 @@ mod hidden {
             self.assertEqual([row["code"] for row in result], ["unknown-public-glob"])
             self.assertIn("external_two", result[0]["message"])
 
+    def test_relative_config_import_does_not_grow_the_root_config_hub(self):
+        text = """
+pub mod config { pub mod effort { pub fn check() {} } }
+mod outer {
+    pub mod config { pub mod effort { pub fn check() {} } }
+    mod caller { use super::config; fn run() { CALL } }
+}
+"""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            lib = root / "src/lib.rs"
+            lib.parent.mkdir()
+            (root / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.0.0"\n')
+            lib.write_text(text.replace("CALL", ""))
+            base = analyze(root, measure_structure=True)["structure"]
+            lib.write_text(text.replace("CALL", "config::effort::check();"))
+            relative = analyze(root, measure_structure=True)["structure"]
+            self.assertEqual(relative["hubs"][node("config")]["fan-in"], 0)
+            self.assertEqual(compare(base, relative), [])
+            lib.write_text(text.replace("CALL", "crate::config::effort::check();"))
+            anchored = analyze(root, measure_structure=True)["structure"]
+            self.assertEqual(anchored["hubs"][node("config")]["fan-in"], 1)
+            self.assertEqual([row["code"] for row in compare(base, anchored)], ["hub-neighborhood-growth"])
+
     def test_new_giant_is_measured_by_production_reach_not_filename(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -132,7 +156,8 @@ mod hidden {
             small = analyze(root, measure_structure=True)["structure"]
             production.write_text(code(1000))
             boundary = analyze(root, measure_structure=True)["structure"]
-            self.assertEqual(compare(small, boundary), [])
+            self.assertEqual(boundary["giants"], {"src/production_tests.rs": 1000})
+            self.assertEqual([finding["code"] for finding in compare(small, boundary)], ["new-giant-file"])
             production.write_text(code(1001))
             over = analyze(root, measure_structure=True)["structure"]
             self.assertEqual(over["giants"], {"src/production_tests.rs": 1001})

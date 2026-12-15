@@ -149,7 +149,8 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                     scoped_items[(owner, scope, name)] = token.value
         code = _code(tokens)
         if structure is not None and "pub" in values and (source, outer) not in public_sources:
-            structure_public.collect(tokens, metadata, node, structure["public"], code, defer_export)
+            structure_public.collect(tokens, metadata, node, structure["public"], inv.source_texts[source],
+                                     code, defer_export)
             public_sources.add((source, outer))
         used = set()
         for match in USE_TREE.finditer(code):
@@ -385,7 +386,8 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                 if target_root is not None:
                     structure_ratchet.observe_hub_routes(structure["hub_routes"], node(owner),
                                                          target_root, written[1:])
-            elif result is None or result[0] is not None or result[1][0] in local_crates:
+            elif ((path[0] in {"crate", "$crate", "self", "super"} or not owner)
+                    and (result is None or result[0] is not None or result[1][0] in local_crates)):
                 structure_ratchet.observe_hub_routes(structure["hub_routes"], node(owner), rel_root, written)
             if result is not None and result[0] is None and result[1][0] in local_crates:
                 crate_root = local_crates[result[1][0]]
@@ -554,6 +556,12 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
             row["globs"] = globs
             row["links"] = {(alias, exports.get(target, (None, None))[0])
                             for alias, target in row.get("links", ())}
+            for target, kind, name in row.pop("impl_members", ()):
+                resolved = exports.get(target, (None, None))[0]
+                if resolved is not None:
+                    owner, item = resolved.rsplit("::", 1)
+                    if owner in public:
+                        public[owner].setdefault("members", set()).add((item, kind, name))
         graph["structure"] = structure_ratchet.measure(graph, structure["hub_routes"])
         graph["structure"]["public"] = structure_public.surface(public)
         graph["structure"]["giants"] = structure_ratchet.giant_files(structure["files"])
