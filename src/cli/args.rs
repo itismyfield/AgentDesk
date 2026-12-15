@@ -406,13 +406,17 @@ mod tests {
     use super::*;
     use clap::{CommandFactory, Parser, error::ErrorKind};
 
-    fn isolated_cli(base: &str, args: &[&str]) -> std::process::Output {
+    fn run_isolated_cli_child() {
         if let Ok(input) = std::env::var("ADK_ISOLATED_CLI_ARGS") {
             let args: Vec<String> = serde_json::from_str(&input).unwrap();
             let cli = Cli::try_parse_from(args).unwrap();
             crate::cli::run::execute(cli.command.unwrap(), cli.json).unwrap();
             std::process::exit(0);
         }
+    }
+
+    fn isolated_cli(base: &str, args: &[&str]) -> std::process::Output {
+        run_isolated_cli_child();
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("fixture.yaml");
         std::fs::write(&config, "server: {port: 1}\ndatabase:\n  enabled: false\n").unwrap();
@@ -497,6 +501,94 @@ mod tests {
             ""
         );
         String::from_utf8(output.stderr).unwrap()
+    }
+
+    #[test]
+    fn agent_crud_cli_uses_http_and_registration_replay_does_not_overwrite_pg() {
+        run_isolated_cli_child();
+        let root = tempfile::tempdir().unwrap();
+        let environment = crate::config::test_env::set_agentdesk_root_for_test(root.path());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let broadcast = crate::eventbus::new_broadcast();
+        let mut events = broadcast.subscribe();
+        let (database, pool, base, server) = runtime.block_on(async {
+            let database = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+                "cli_agent_create",
+                "agent CRUD through CLI",
+            )
+            .await;
+            let pool = database.connect_and_migrate().await;
+            let mut config = crate::config::Config::default();
+            config.data.dir = root.path().join("data");
+            let api = crate::server::routes::api_router_with_pg(
+                config,
+                broadcast,
+                Default::default(),
+                None,
+                Some(pool.clone()),
+            );
+            let app = axum::Router::new().nest("/api", api);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            (database, pool, base, server)
+        });
+        let api = |method, path, body: Option<&str>| {
+            let mut args = vec!["agentdesk", "api", method, path];
+            args.extend(body);
+            isolated_cli(&base, &args)
+        };
+        let read = |output: std::process::Output| {
+            assert!(output.status.success(), "{:?}", output.stderr);
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            serde_json::from_str::<serde_json::Value>(
+                stdout.strip_prefix("\nrunning 1 test\n").unwrap_or(&stdout),
+            )
+            .unwrap()
+        };
+
+        let path = "/api/agents/cli-agent";
+        assert!(cli_error(api("GET", path, None)).contains("(404): agent not found"));
+        let create = r#"{"id":" cli-agent ","name":"Original","provider":"claude"}"#;
+        assert_eq!(
+            read(api("POST", "/api/agents", Some(create)))["agent"]["id"],
+            "cli-agent"
+        );
+        for body in [
+            create,
+            r#"{"id":"cli-agent","name":"Replacement","provider":"codex"}"#,
+        ] {
+            assert!(
+                cli_error(api("POST", "/api/agents", Some(body)))
+                    .contains("(409): agent already_exists")
+            );
+        }
+        let agent = read(api("GET", path, None));
+        assert_eq!(agent["agent"]["name"], "Original");
+        assert_eq!(agent["agent"]["provider"], "claude");
+        for _ in 0..2 {
+            let result = read(api("PATCH", path, Some(r#"{"name":"Edited"}"#)));
+            assert_eq!(result["agent"]["id"], "cli-agent");
+            assert_eq!(result["agent"]["name"], "Edited");
+        }
+        assert_eq!(read(api("GET", path, None))["agent"]["name"], "Edited");
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.event, "agent_created");
+        assert_eq!(event.data["id"], "cli-agent");
+        assert!(events.try_recv().is_err());
+
+        runtime.block_on(async {
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            pool.close().await;
+            database.drop().await;
+        });
+        assert!(cli_error(api("POST", "/api/agents", Some(create))).contains("Request failed:"));
+        drop(environment);
     }
 
     #[test]

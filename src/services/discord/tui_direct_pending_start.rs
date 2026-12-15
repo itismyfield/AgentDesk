@@ -70,6 +70,8 @@ pub(super) use state::{
 pub use state::{pending_synthetic_start_abandoned, reset_present_for_tests};
 
 pub use state::inflight_generation_precedes_current;
+#[cfg(unix)]
+pub(in crate::services::discord) use state::no_pending_channel_start;
 #[cfg(any(test, feature = "test-support"))]
 pub use state::{
     ActiveWorkerGuard, claude_tui_output_path_missing, mark_absent, mark_present,

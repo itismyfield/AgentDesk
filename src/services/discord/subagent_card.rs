@@ -2,8 +2,10 @@
 //! observer and the click handler share only process-local card bindings.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::SystemTime;
 
 use adk_runtime::services::discord::tui_task_card;
 use chrono::{DateTime, Utc};
@@ -42,29 +44,63 @@ pub(super) fn start_observing() {
 pub(super) fn observe(shared: &Arc<super::SharedData>, channel: ChannelId, path: &Path) {
     let since = *SINCE.get_or_init(Utc::now);
     let tail = TAILS.entry((channel, path.to_owned())).or_default().clone();
-    let Ok(mut tail) = tail.try_lock_owned() else {
-        return;
-    };
-    let Some(registry) = super::health::registry_for(shared) else {
-        return;
-    };
-    let path = path.to_owned();
-    tokio::spawn(async move {
-        let Some(owner) = registry
+    let shared = Arc::clone(shared);
+    let route = async move {
+        super::health::registry_for(&shared)?
             .shared_for_provider_on_channel(&super::ProviderKind::Claude, channel)
             .await
-        else {
-            return;
-        };
-        let Some(http) = owner.serenity_http_or_token_fallback() else {
-            return;
-        };
-        tail.token_hash
-            .get_or_insert_with(|| owner.token_hash.clone());
-        if let Err(error) = tail.tick(&http, channel, &path, since).await {
+    };
+    drop(observe_tail(tail, channel, path, since, route));
+}
+
+fn observe_tail(
+    tail: SharedTail,
+    channel: ChannelId,
+    path: &Path,
+    since: DateTime<Utc>,
+    route: impl Future<Output = Option<Arc<super::SharedData>>> + Send + 'static,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let mut tail = tail.try_lock_owned().ok()?;
+    let idle = tail.token_hash.is_some() && !tail.has_running();
+    if idle
+        && std::fs::metadata(path).is_ok_and(|meta| {
+            (Some(meta.len()), meta.modified().ok()) == (tail.offset, tail.modified)
+        })
+    {
+        return None;
+    }
+    let path = path.to_owned();
+    Some(tokio::spawn(async move {
+        let result: serenity::Result<()> = async {
+            let batch = if idle {
+                let batch = Tail::scan(&path, tail.offset, since).await?;
+                if batch.events.is_empty() {
+                    tail.offset = Some(batch.next);
+                    tail.modified = batch.modified;
+                    return Ok(());
+                }
+                Some(batch)
+            } else {
+                None
+            };
+            let Some(owner) = route.await else {
+                return Ok(());
+            };
+            let Some(http) = owner.serenity_http_or_token_fallback() else {
+                return Ok(());
+            };
+            tail.token_hash
+                .get_or_insert_with(|| owner.token_hash.clone());
+            match batch {
+                Some(batch) => tail.apply_batch(&http, channel, &path, batch).await,
+                None => tail.tick(&http, channel, &path, since).await,
+            }
+        }
+        .await;
+        if let Err(error) = result {
             tracing::warn!(%channel, %error, "background subagent card observation deferred");
         }
-    });
+    }))
 }
 
 enum Event {
@@ -86,12 +122,16 @@ enum Event {
     },
 }
 
-fn read_events(
-    path: &Path,
-    offset: Option<u64>,
-    since: DateTime<Utc>,
-) -> std::io::Result<(Vec<Event>, u64, u64)> {
-    let len = std::fs::metadata(path)?.len();
+struct Batch {
+    events: Vec<Event>,
+    start: u64,
+    next: u64,
+    modified: Option<SystemTime>,
+}
+
+fn read_events(path: &Path, offset: Option<u64>, since: DateTime<Utc>) -> std::io::Result<Batch> {
+    let metadata = std::fs::metadata(path)?;
+    let len = metadata.len();
     let start = offset.filter(|offset| *offset <= len).unwrap_or_default();
     let mut events = Vec::new();
     let next = read_complete_lines(path, start, start.saturating_add(262_144), |_, line| {
@@ -105,7 +145,12 @@ fn read_events(
             record_events(&row, at, &mut events);
         }
     })?;
-    Ok((events, start, next))
+    Ok(Batch {
+        events,
+        start,
+        next,
+        modified: (next == len).then(|| metadata.modified().ok()).flatten(),
+    })
 }
 
 fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
@@ -230,6 +275,7 @@ fn record_events(row: &Value, at: DateTime<Utc>, events: &mut Vec<Event>) {
 #[derive(Default)]
 pub(super) struct Tail {
     offset: Option<u64>,
+    modified: Option<SystemTime>,
     token_hash: Option<String>,
     invocations: HashMap<String, String>,
     agents: HashMap<String, Agent>,
@@ -270,20 +316,41 @@ impl Tail {
         path: &Path,
         since: DateTime<Utc>,
     ) -> serenity::Result<()> {
-        let offset = self.offset;
-        let parent = path.to_owned();
-        let (events, start, next) =
-            tokio::task::spawn_blocking(move || read_events(&parent, offset, since))
-                .await
-                .map_err(std::io::Error::other)??;
-        self.offset = Some(start);
-        for event in events {
+        let batch = Self::scan(path, self.offset, since).await?;
+        self.apply_batch(http, channel, path, batch).await
+    }
+
+    fn has_running(&self) -> bool {
+        self.agents.values().any(|agent| agent.running.is_some())
+    }
+
+    async fn scan(
+        path: &Path,
+        offset: Option<u64>,
+        since: DateTime<Utc>,
+    ) -> std::io::Result<Batch> {
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || read_events(&path, offset, since))
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
+    async fn apply_batch(
+        &mut self,
+        http: &serenity::Http,
+        channel: ChannelId,
+        path: &Path,
+        batch: Batch,
+    ) -> serenity::Result<()> {
+        self.offset = Some(batch.start);
+        for event in batch.events {
             self.apply_event(http, channel, path, event).await?;
         }
-        self.offset = Some(next);
         for (id, agent) in &mut self.agents {
             agent.refresh(http, path, id).await?;
         }
+        self.offset = Some(batch.next);
+        self.modified = batch.modified;
         Ok(())
     }
 
@@ -569,13 +636,49 @@ mod tests {
     use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::json;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn quiet_tail_skips_unchanged_and_needs_no_route_for_unrelated_lines() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_owned();
+        let since = Utc::now();
+        let tail = Arc::new(Mutex::new(Tail::for_bot("quiet-tail".into())));
+        let observe = || {
+            observe_tail(tail.clone(), ChannelId::new(828_803), &path, since, async {
+                panic!("ordinary transcript lines must not look up a bot")
+            })
+        };
+        let unrelated = json!({"type":"assistant","timestamp":since});
+        for _ in 0..2 {
+            writeln!(file, "{unrelated}").unwrap();
+            await_within(observe().unwrap(), WAIT_CAP).await.unwrap();
+            assert_eq!(
+                tail.lock().await.offset,
+                Some(file.as_file().metadata().unwrap().len())
+            );
+            for _ in 0..5 {
+                assert!(observe().is_none(), "unchanged polls need no read task");
+            }
+        }
+        write!(file, "{{").unwrap();
+        await_within(observe().unwrap(), WAIT_CAP).await.unwrap();
+        let tail = tail.lock().await;
+        assert_eq!(
+            tail.offset,
+            Some(file.as_file().metadata().unwrap().len() - 1)
+        );
+        assert!(tail.modified.is_none());
+    }
 
     #[tokio::test]
     async fn subagent_card_from_a_thread_posts_in_its_parent_channel() {
         const PARENT: u64 = 828_801;
         const THREAD: u64 = 828_802;
+        let failed_edit = AtomicBool::new(false);
         let mock = await_within(
-            MockDiscord::start_with(Arc::new(|method, path| {
+            MockDiscord::start_with(Arc::new(move |method, path| {
                 let channel = |id, kind, parent: Option<u64>| {
                     (200, json!({"id":id, "type":kind, "parent_id":parent, "guild_id":"42", "name":"test"}))
                 };
@@ -584,17 +687,44 @@ mod tests {
                     ("GET", "/api/v10/channels/828802") => Some(channel(THREAD, 11, Some(PARENT))),
                     ("POST", "/api/v10/channels/828801/messages") =>
                         Some((200, message_json(828_811, PARENT, 44, "", "2026-12-05T14:00:00Z"))),
+                    ("PATCH", "/api/v10/channels/828801/messages/828811")
+                        if !failed_edit.swap(true, Ordering::Relaxed) =>
+                        Some((403, json!({"code":50013,"message":"Missing Permissions"}))),
+                    ("PATCH", "/api/v10/channels/828801/messages/828811") =>
+                        Some((200, message_json(828_811, PARENT, 44, "", "2026-12-05T14:00:00Z"))),
                     _ => None,
                 }
             })),
             WAIT_CAP,
         ).await;
-        let agent = Agent::default();
-        let (resolved, message) =
-            await_within(agent.post(&mock.http, ChannelId::new(THREAD)), WAIT_CAP)
-                .await
-                .unwrap();
-        assert_eq!(resolved.get(), PARENT);
-        assert_eq!(message.get(), 828_811);
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let at = Utc::now();
+        writeln!(
+            file,
+            "{}",
+            json!({"timestamp":at,"type":"user",
+            "message":{"content":[{"type":"tool_result","tool_use_id":"tool"}]},
+            "toolUseResult":{"status":"async_launched","agentId":"child"}})
+        )
+        .unwrap();
+        writeln!(file, "{}", json!({"timestamp":at,"type":"user","uuid":"notice",
+            "origin":{"kind":"task-notification"},
+            "message":{"content":"<task-notification><task-id>child</task-id><tool-use-id>tool</tool-use-id><status>completed</status><summary>Agent finished</summary></task-notification>"}})).unwrap();
+        let mut tail = Tail::default();
+        let channel = ChannelId::new(THREAD);
+        let first = await_within(tail.tick(&mock.http, channel, file.path(), at), WAIT_CAP).await;
+        assert!(first.is_err());
+        assert_eq!((tail.offset, tail.modified), (Some(0), None));
+        assert!(tail.has_running());
+
+        await_within(tail.tick(&mock.http, channel, file.path(), at), WAIT_CAP)
+            .await
+            .unwrap();
+        assert!(!tail.has_running());
+        let calls = mock.successful_requests_for(PARENT);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
+        assert!(calls[1].starts_with("PATCH") && calls[1].contains("완료"));
+        CARDS.remove(&MessageId::new(828_811));
     }
 }

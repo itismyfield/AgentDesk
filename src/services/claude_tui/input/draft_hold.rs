@@ -137,7 +137,7 @@ pub(in crate::services::claude_tui) fn dismiss_startup_dialog(
             use crate::services::claude_tui::{busy_inject, owner_input};
             owner_input::ready_payload().map_err(|refusal| format!("{refusal:?}"))?;
             owner_input::keyed();
-            let pane = busy_inject::Pane::with_program(session_name, "tmux".into())?;
+            let pane = busy_inject::BusyTarget::with_program(session_name, "tmux".into())?;
             return (busy_inject::stash::enter(&pane))
                 .then_some(())
                 .ok_or_else(|| "owner startup Enter was not applied".into());
@@ -162,7 +162,7 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
         if admit_automatic_write(session, readiness).is_err() {
             return Ok(false);
         }
-        let pane = busy_inject::Pane::with_program(session, "tmux".into())?;
+        let pane = busy_inject::BusyTarget::with_program(session, "tmux".into())?;
         let read = || {
             if PaneIdentity::observe(session).as_ref() != Some(pin) {
                 return None;
@@ -177,7 +177,7 @@ pub(in crate::services::claude_tui) fn confirm_workspace_trust(
         let send = |key| -> Result<(), String> {
             owner_input::ready_payload().map_err(|refusal| format!("{refusal:?}"))?;
             super::check_prompt_cancel(cancel)?;
-            if !pane.first_key() {
+            if !crate::services::claude_tui::guarded_outcome::first_key() {
                 return Err(super::PROMPT_READY_CANCELLED_ERROR.into());
             }
             #[cfg(unix)]

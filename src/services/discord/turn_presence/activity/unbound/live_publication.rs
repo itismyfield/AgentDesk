@@ -31,13 +31,14 @@ fn digest_db_key(pool: &sqlx::PgPool) -> DigestDbKey {
 
 async fn query_index(pool: &sqlx::PgPool, keys: Option<&[String]>) -> Result<Index, sqlx::Error> {
     let sql = "WITH evidence(k, v) AS (
-            SELECT unnest(ARRAY[s.channel_id, s.session_key, a.session_key]),
+            SELECT unnest(ARRAY[s.channel_id, s.thread_channel_id, s.session_key, a.session_key]),
                    jsonb_build_array(s.id, s.session_key, s.provider, s.identity_kind,
                        s.discord_token_hash, s.channel_id, s.thread_channel_id, s.status,
-                       s.closed_at, s.claude_session_id, s.active_turn_nonce, s.active_dispatch_id,
+                       s.closed_at, s.claude_session_id, s.raw_provider_session_id,
+                       s.active_turn_nonce, s.active_dispatch_id,
                        s.hosted_execution IS NULL, s.hosted_execution, a.session_key)::text
             FROM sessions s LEFT JOIN session_key_aliases a ON a.session_id = s.id
-            WHERE $1::text[] IS NULL OR s.channel_id = ANY($1)
+            WHERE $1::text[] IS NULL OR s.channel_id = ANY($1) OR s.thread_channel_id = ANY($1)
                OR s.session_key = ANY($1) OR a.session_key = ANY($1)
             UNION ALL
             SELECT 'routine:' || owned_tmux_session,
@@ -189,15 +190,16 @@ impl Stamp {
         let apply = || -> Result<Option<R>, &'static str> {
             let guard = watch.try_lock().map_err(|_| "watch_busy")?;
             let core = shared.core.try_lock().map_err(|_| "core_busy")?;
+            let session = core.sessions.get(&self.channel);
             if shared
                 .tmux_watchers
                 .channel_binding(&self.channel)
                 .is_some()
-                || core
-                    .sessions
-                    .get(&self.channel)
-                    .and_then(|s| s.channel_name.as_ref())
-                    != self.basis.as_ref()
+                || session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref()
+                || self.snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot.child_session_free
+                        && snapshot.core_basis != CoreExecutionBasis::from_session(session)
+                })
                 || guard.key.is_some()
                 || (guard.generation, guard.revision) != (self.generation, self.revision)
                 || self

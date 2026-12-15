@@ -1,4 +1,3 @@
-//! Close evidence for a placed Claude Pending whose provider was never observed.
 use super::*;
 use crate::domain::{atomic_write, file_sync};
 use crate::services::herdr_launch::workspace_marker;
@@ -17,6 +16,7 @@ pub struct PlacedPendingClose {
     witness: ServerWitness,
     path: PathBuf,
     evidence: CloseEvidence,
+    admission: Option<Arc<WriteAdmission>>,
 }
 
 /// A subsequent owner, including after a restart, must re-observe the same server and root.
@@ -34,7 +34,7 @@ impl PlacedPendingTarget {
         stored: &HostedExecution,
         evidence: Result<ExistingMutationEvidence, Unverified>,
     ) -> Option<Self> {
-        if stored.owner.provider != "claude"
+        if !matches!(stored.owner.provider.as_str(), "claude" | "antigravity")
             || stored.state != HostedState::Pending
             || stored.expected.is_some()
         {
@@ -74,7 +74,7 @@ impl PlacedPendingTarget {
             pid: witness.pid,
             start: pane_probe::start_text(witness.start),
         };
-        let path = context_path("claude", &gate.nonce)
+        let path = context_path(&self.record.owner.provider, &gate.nonce)
             .map_err(|error| error.to_string())?
             .with_extension("placed-close");
         let prior: Option<CloseEvidence> = match fs::read(&path) {
@@ -114,13 +114,22 @@ impl PlacedPendingTarget {
             witness,
             path,
             evidence,
+            admission: None,
         }))
     }
 }
 
 impl PlacedPendingClose {
+    pub(crate) fn admitted(mut self, admission: Arc<WriteAdmission>) -> Self {
+        self.admission = Some(admission);
+        self
+    }
+
     /// Prepare the durable proof before the final shell check and the pinned close.
-    pub(crate) fn pin(self, fence: &TerminationFence) -> Result<HerdrTarget, HerdrGateRefusal> {
+    pub(crate) fn pin(
+        self,
+        fence: &TerminationFence,
+    ) -> Result<(HerdrTarget, Option<Arc<WriteAdmission>>), HerdrGateRefusal> {
         let gate = &self.target.0;
         if !Arc::ptr_eq(&gate.fence, &fence.0.fence) {
             return Err(HerdrGateRefusal::OtherNonce);
@@ -145,7 +154,7 @@ impl PlacedPendingClose {
             mutation,
             _permit: None,
         });
-        Ok(self.target)
+        Ok((self.target, self.admission))
     }
 
     fn persist(&self) -> Result<(), String> {
