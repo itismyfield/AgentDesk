@@ -36,8 +36,8 @@
 | `POST` | `/api/agents/{id}/turn/start` | `agents::start_agent_turn` | `src/server/routes/agents.rs:410` | `src/server/routes/domains/runtime.rs:144` |
 | `POST` | `/api/agents/{id}/turn/stop` | `agents::stop_agent_turn` | `src/server/routes/agents_stop.rs:4` | `src/server/routes/domains/runtime.rs:149` |
 | `GET` | `/api/audit-logs` | `analytics::audit_logs` | `src/server/routes/analytics.rs:136` | `src/server/routes/domains/analytics.rs:19` |
-| `GET` | `/api/auth/session` | `auth::get_session` | `src/server/routes/auth.rs:12` | `src/server/routes/domains/access.rs:16` |
-| `POST` | `/api/auth/ws-ticket` | `auth::issue_ws_ticket` | `src/server/routes/auth.rs:38` | `src/server/routes/domains/access.rs:19` |
+| `GET` | `/api/auth/session` | `auth::get_session` | `src/server/routes/auth.rs:13` | `src/server/routes/domains/access.rs:16` |
+| `POST` | `/api/auth/ws-ticket` | `auth::issue_ws_ticket` | `src/server/routes/auth.rs:39` | `src/server/routes/domains/access.rs:19` |
 | `GET` | `/api/campaigns` | `campaigns::list` | `src/server/routes/campaigns.rs:153` | `src/server/routes/domains/admin.rs:20` |
 | `POST` | `/api/campaigns` | `campaigns::create` | `src/server/routes/campaigns.rs:267` | `src/server/routes/domains/admin.rs:20` |
 | `DELETE` | `/api/campaigns/{id}` | `campaigns::delete` | `src/server/routes/campaigns.rs:302` | `src/server/routes/domains/admin.rs:21` |

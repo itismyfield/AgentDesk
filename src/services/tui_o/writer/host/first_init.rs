@@ -355,20 +355,22 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     };
     let events = history()?;
     let judged = settled_prefix(&events, channel)?;
-    let producer_end = if prelaunch
+    let expected = gate.current();
+    let absent = if prelaunch
         && provider == ShadowProvider::Claude
         && adoption::prelaunch_needs_absence(&events)
     {
-        let epoch = gate.current();
         Box::pin(io.producer_observation(channel, provider))
             .await
             .filter(|noted| noted.presence == ProducerPresence::Absent)
-            .and_then(|noted| noted.incarnation)
-            .map(|nonce| (epoch, nonce))
+            .and_then(|noted| {
+                noted
+                    .incarnation
+                    .or_else(|| adoption::sessionless_startup_nonce(&events).map(str::to_owned))
+            })
     } else {
         None
     };
-    let absent = producer_end.as_ref().map(|(_, nonce)| nonce.clone());
     let (pinned, dead_pending) = match logged(&events) {
         Ok(_) => (
             Some(pin_prelaunch(events, channel, absent.clone()).await?),
@@ -382,7 +384,6 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         }
         Err(_) => (None, false),
     };
-    let expected = producer_end.map_or_else(|| gate.current(), |(epoch, _)| epoch);
     let mut fenced = if prelaunch || fresh_thread {
         io.prelaunch_fence(channel, provider).await?
     } else {
@@ -459,7 +460,6 @@ pub(in crate::services::tui_o::writer) fn only_dead_pending(
     absent_nonce: Option<&str>,
 ) -> bool {
     use crate::services::tui_o::cutover::claude_thread::owns_binding_context;
-    let frontier = events.last();
     let retired = events
         .iter()
         .rfind(|event| !matches!(event.record, BindingRecord::Rejected { .. }))
@@ -474,11 +474,11 @@ pub(in crate::services::tui_o::writer) fn only_dead_pending(
                     }
                 )
                 && adoption::dead_pending(event, |native| {
-                    adoption::prelaunch_ended(event, native, absent_nonce, frontier)
+                    adoption::prelaunch_ended(event, native, absent_nonce, events)
                 })
         });
     let ended = |event: &BindingEvent, native: &str| {
-        adoption::prelaunch_ended(event, native, absent_nonce, frontier)
+        adoption::prelaunch_ended(event, native, absent_nonce, events)
             || retired.is_some_and(|retired| {
                 !native.is_empty()
                     && event.seq < retired.seq
