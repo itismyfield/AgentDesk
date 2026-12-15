@@ -145,7 +145,11 @@ async fn http_cancel(harness: &RelayE2eHarness) -> (axum::http::StatusCode, Valu
 }
 
 async fn scenario(rig: herdr::P11TerminationRig) {
-    use crate::services::claude_tui::hook_server::observation_ingress::tests::{claude, uuid};
+    use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::claude_tui::hook_server::{
+        HookEventKind::UserPromptSubmit,
+        observation_ingress::tests::{claude, uuid},
+    };
     let mut database = None;
     let harness = RelayE2eHarness::start_unbound_on(async {
         let fixture = TestPostgresDb::create().await;
@@ -231,7 +235,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     seeded.set_binding_checkpoint(event.seq).unwrap();
     assert_ne!(shared.restart.current_generation, 0);
     crate::services::claude_tui::readiness::test_support::pre_source(&tmux, &transcript);
-    crate::services::claude_tui::activity::bind_source_for_tests(&tmux);
+    activity::bind_source_for_tests(&tmux);
 
     let first = recent_message_id();
     harness.seed_channel_history(&[(first, FIRST, false)]);
@@ -290,15 +294,31 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         "{queued:?}"
     );
     // The provider took the input and is generating.
-    append(&[
-        stamped(json!({"type": "user", "message": {"role": "user", "content": FIRST}})),
-        stamped(json!({"type": "assistant", "message": {"role": "assistant", "content": []}})),
-    ]);
-    crate::services::claude_tui::activity::deliver_hook_for_tests(
+    let prompt_id = uuid();
+    activity::deliver_hook_payload_for_tests(
         &tmux,
-        crate::services::claude_tui::hook_server::HookEventKind::UserPromptSubmit,
-        None,
+        UserPromptSubmit,
+        &json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": session,
+            "transcript_path": transcript,
+            "prompt_id": prompt_id,
+            "prompt": FIRST,
+        }),
+        false,
     );
+    append(&[stamped(json!({
+        "type": "user", "uuid": uuid(), "promptId": prompt_id,
+        "message": {"role": "user", "content": FIRST},
+    }))]);
+    assert_eq!(
+        activity::observe_for_stop(&tmux).foreground,
+        Foreground::Generating,
+        "the bound submit hook proves foreground before any assistant output"
+    );
+    append(&[stamped(json!({
+        "type": "assistant", "message": {"role": "assistant", "content": []},
+    }))]);
     let live = harness.mailbox().await.cancel_token.expect("the live turn");
 
     // The turn start's status marker goes through the internal API this harness does not serve,
