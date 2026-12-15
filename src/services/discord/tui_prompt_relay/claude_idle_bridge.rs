@@ -696,6 +696,7 @@ fn forward_idle_stream_into_bridge_with_logging(
                 };
                 if source.provider == ProviderKind::Codex {
                     StreamMessage::CodexTuiTerminalDone {
+                        error: None,
                         result,
                         session_id,
                         rollout_path: source.transcript_path,

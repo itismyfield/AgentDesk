@@ -23,11 +23,16 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep_until, timeout};
+
+use crate::services::process::child_group::{EXIT_DRAIN, UnreapedChild};
+use crate::services::process::reaping::ReapingChild;
 
 pub(crate) use cancel::CancelExecution;
 pub(super) use idle::sealed_quiet;
@@ -54,6 +59,8 @@ struct Progress {
     end: u64,
     exited: bool,
     retiring: bool,
+    cancel_at: Option<(u64, Instant)>,
+    setup_at: Option<idle::SetupDeadline>,
 }
 
 struct State {
@@ -64,6 +71,7 @@ struct State {
     progress: watch::Sender<Progress>,
     causes: HashSet<u64>,
     accepted: HashSet<String>,
+    stdout_closed: bool,
     input_failed: bool,
     prompts: cancel::Prompts,
     idle: idle::Activity,
@@ -80,7 +88,17 @@ impl State {
         }
         self.progress.send_modify(|progress| {
             progress.end = pos.end;
+            progress.setup_at = self
+                .idle
+                .setup_deadline()
+                .filter(|setup| setup.epoch == *self.seat.borrow());
             progress.exited |= matches!(record, Record::Exit { .. });
+            if progress
+                .cancel_at
+                .is_some_and(|(id, _)| !self.prompts.owns_cancel(id))
+            {
+                progress.cancel_at = None;
+            }
         });
         Ok(pos)
     }
@@ -90,7 +108,12 @@ impl State {
         header: Header,
         steering: bool,
     ) -> io::Result<(Grant, watch::Receiver<u64>)> {
-        if header != self.header || self.progress.borrow().exited || self.progress.borrow().retiring
+        let progress = *self.progress.borrow();
+        if header != self.header
+            || self.stdout_closed
+            || progress.exited
+            || progress.retiring
+            || progress.setup_at.is_some()
         {
             return Err(invalid("relay attachment held"));
         }
@@ -113,11 +136,17 @@ impl State {
         Ok((grant, self.seat.subscribe()))
     }
 
+    fn frontier(&self, epoch: u64) -> io::Result<u64> {
+        if *self.seat.borrow() != epoch {
+            return Err(invalid("relay controller fenced"));
+        }
+        Ok(self.log.end())
+    }
+
     fn check_epoch(&self, epoch: u64) -> io::Result<()> {
-        if *self.seat.borrow() != epoch
-            || self.progress.borrow().exited
-            || self.progress.borrow().retiring
-        {
+        self.frontier(epoch)?;
+        let progress = self.progress.borrow();
+        if self.stdout_closed || progress.exited || progress.retiring {
             return Err(invalid("relay controller fenced"));
         }
         Ok(())
@@ -190,15 +219,79 @@ pub struct Relay {
     progress: watch::Receiver<Progress>,
 }
 
+enum RelayChild {
+    Tokio(Child),
+    Std(ReapingChild),
+}
+
+impl RelayChild {
+    fn pid(&self) -> io::Result<u32> {
+        match self {
+            Self::Tokio(child) => child.id().ok_or_else(|| invalid("missing relay child")),
+            Self::Std(child) => Ok(child.id()),
+        }
+    }
+
+    fn pipes(&mut self) -> io::Result<(ChildStdin, ChildStdout)> {
+        let missing = || invalid("missing relay stdio");
+        match self {
+            Self::Tokio(child) => Ok((
+                child.stdin.take().ok_or_else(missing)?,
+                child.stdout.take().ok_or_else(missing)?,
+            )),
+            Self::Std(child) => Ok((
+                ChildStdin::from_std(child.stdin.take().ok_or_else(missing)?)?,
+                ChildStdout::from_std(child.stdout.take().ok_or_else(missing)?)?,
+            )),
+        }
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        match self {
+            Self::Tokio(child) => child.start_kill(),
+            Self::Std(child) => child.kill(),
+        }
+    }
+
+    async fn wait(&mut self) -> io::Result<ExitStatus> {
+        match self {
+            Self::Tokio(child) => child.wait().await,
+            Self::Std(child) => child.wait(),
+        }
+    }
+}
+
+const SPAWN_FAILED: &str = "spawn_failed";
+
+fn seal_spawn_failure(log: &mut Journal) -> io::Result<()> {
+    log.append(&Record::Intent {
+        epoch: 0,
+        body: serde_json::json!({"kind": SPAWN_FAILED}),
+    })?;
+    log.append(&Record::Seal)?;
+    Ok(())
+}
+
 impl Relay {
-    fn inactive(dir: &Path, header: &Header) -> io::Result<bool> {
+    async fn fail_before_spawn(self, error: io::Error) -> io::Result<()> {
+        self.state
+            .with(|state| seal_spawn_failure(&mut state.log))
+            .await?;
+        Err(error)
+    }
+
+    fn inactive(dir: &Path, header: &Header, require_no_prompt: bool) -> io::Result<bool> {
         match fs::symlink_metadata(dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(error),
             Ok(_) => {
                 let mut prefix = Prefix::open(dir, header)?;
                 let end = prefix.durable_end()?;
-                sealed_quiet(prefix, end)
+                if require_no_prompt {
+                    idle::sealed_unadmitted(prefix, end)
+                } else {
+                    sealed_quiet(prefix, end)
+                }
             }
         }
     }
@@ -206,15 +299,25 @@ impl Relay {
     /// Claims a fresh directory under the host's trusted runtime root. A surviving execution's
     /// endpoint, partial log, or old pipe is never reused by a new pump.
     pub fn create(dir: &Path, header: Header) -> io::Result<Self> {
-        let log = Journal::create(dir, &header)?;
-        let path = dir.join(SOCKET);
-        let listener = StdListener::bind(journal::socket_address(dir)?)?;
-        listener.set_nonblocking(true)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        let mut log = Journal::create(dir, &header)?;
+        let listener = match (|| {
+            let listener = StdListener::bind(journal::socket_address(dir)?)?;
+            listener.set_nonblocking(true)?;
+            fs::set_permissions(dir.join(SOCKET), fs::Permissions::from_mode(0o600))?;
+            Ok::<_, io::Error>(listener)
+        })() {
+            Ok(listener) => listener,
+            Err(error) => {
+                seal_spawn_failure(&mut log)?;
+                return Err(error);
+            }
+        };
         let (notify, progress) = watch::channel(Progress {
             end: log.end(),
             exited: false,
             retiring: false,
+            cancel_at: None,
+            setup_at: None,
         });
         let state = State {
             header: header.clone(),
@@ -224,6 +327,7 @@ impl Relay {
             progress: notify,
             causes: HashSet::new(),
             accepted: HashSet::new(),
+            stdout_closed: false,
             input_failed: false,
             prompts: cancel::Prompts::default(),
             idle: idle::Activity::new(std::time::Instant::now()),
@@ -237,60 +341,63 @@ impl Relay {
         })
     }
 
-    pub async fn run(self, mut child: Child) -> io::Result<()> {
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| invalid("missing relay stdin"))?;
-        let listener = UnixListener::from_std(self.listener)?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| invalid("missing relay stdout"))?;
-        let mut retire = self.progress.clone();
-        let wait = async {
-            let status = tokio::select! {
-                status = child.wait() => status,
-                Ok(()) = async { retire.wait_for(|progress| progress.retiring).await.map(drop) } => {
-                    match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
-                        Ok(status) => status,
-                        Err(_) => {
-                            match child.kill().await {
-                                Ok(()) => child.wait().await,
-                                Err(error) => Err(error),
-                            }
-                        }
-                    }
+    pub async fn run(self, child: Child) -> io::Result<()> {
+        self.run_child(RelayChild::Tokio(child)).await
+    }
+
+    pub(super) async fn run_reaping(self, child: ReapingChild) -> io::Result<()> {
+        self.run_child(RelayChild::Std(child)).await
+    }
+
+    async fn run_child(self, mut child: RelayChild) -> io::Result<()> {
+        let (listener, stdin, mut stdout) =
+            match UnixListener::from_std(self.listener).and_then(|listener| {
+                child
+                    .pipes()
+                    .map(|(stdin, stdout)| (listener, stdin, stdout))
+            }) {
+                Ok(pipes) => pipes,
+                Err(error) => {
+                    let (closed, eof) = tokio::sync::oneshot::channel();
+                    drop(closed);
+                    let status = reap(&mut child, eof, &self.state, self.progress.clone()).await?;
+                    record_exit(&self.state, status).await?;
+                    self.state.append(Record::Seal).await?;
+                    return Err(error);
                 }
             };
-            match status {
-                Ok(status) => record_exit(&self.state, status).await,
-                Err(error) => {
-                    self.state
-                        .with(|s| {
-                            s.progress.send_modify(|p| p.exited = true);
-                            Ok(())
-                        })
-                        .await?;
-                    Err(error)
-                }
-            }
+        let (stdout_closed, stdout_eof) = tokio::sync::oneshot::channel();
+        let wait = async {
+            let result = reap(&mut child, stdout_eof, &self.state, self.progress.clone()).await;
+            self.state
+                .with(|s| {
+                    s.progress.send_modify(|p| p.exited = true);
+                    Ok(())
+                })
+                .await?;
+            result
         };
+        let output = self.state.hold_on_error(async {
+            capture(&mut stdout, &self.state, self.progress.clone()).await?;
+            let _ = stdout_closed.send(());
+            Ok(())
+        });
         let lifetime = async {
             let (exit, output, input) = tokio::join!(
                 wait,
-                self.state.hold_on_error(capture(&mut stdout, &self.state)),
+                output,
                 self.state.hold_on_error(pump(
                     &self.dir,
                     &self.header,
                     stdin,
                     &self.state,
-                    self.progress
+                    self.progress.clone()
                 )),
             );
-            exit?;
+            let status = exit?;
             output?;
             input?;
+            record_exit(&self.state, status).await?;
             self.state.append(Record::Seal).await?;
             Ok(())
         };
@@ -308,20 +415,111 @@ impl Relay {
     }
 }
 
-async fn record_exit(shared: &Shared, status: ExitStatus) -> io::Result<()> {
+async fn wait_retirement(
+    shared: &Shared,
+    mut progress: watch::Receiver<Progress>,
+) -> io::Result<()> {
+    loop {
+        let frontier = *progress.borrow_and_update();
+        if frontier.retiring {
+            return Ok(());
+        }
+        let deadline = frontier
+            .cancel_at
+            .map(|(_, at)| at)
+            .into_iter()
+            .chain(frontier.setup_at.map(|setup| setup.at))
+            .min();
+        if let Some(deadline) = deadline {
+            tokio::select! {
+                biased;
+                _ = sleep_until(deadline) => {
+                    shared.with(move |state| {
+                        let now = Instant::now();
+                        let epoch = *state.seat.borrow();
+                        state.progress.send_if_modified(|current| {
+                            let cancel_due = current.cancel_at == frontier.cancel_at
+                                && current.cancel_at.is_some_and(|(_, at)| at <= now);
+                            let setup_due = current.setup_at == frontier.setup_at
+                                && current.setup_at.is_some_and(|setup| setup.epoch == epoch && setup.at <= now);
+                            if !cancel_due && !setup_due {
+                                return false;
+                            }
+                            current.retiring = true;
+                            true
+                        });
+                        Ok(())
+                    }).await?;
+                    continue;
+                }
+                changed = progress.changed() => changed,
+            }
+        } else {
+            progress.changed().await
+        }.map_err(|_| invalid("relay retirement watch closed"))?;
+    }
+}
+
+async fn await_exit(
+    child: &UnreapedChild,
+    signal: &mut tokio::signal::unix::Signal,
+) -> io::Result<()> {
+    while !child.exited()? {
+        signal
+            .recv()
+            .await
+            .ok_or_else(|| invalid("relay child exit watch closed"))?;
+    }
+    Ok(())
+}
+
+async fn reap(
+    child: &mut RelayChild,
+    stdout_eof: tokio::sync::oneshot::Receiver<()>,
+    shared: &Shared,
+    progress: watch::Receiver<Progress>,
+) -> io::Result<ExitStatus> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let group = UnreapedChild::new(child.pid()?, matches!(child, RelayChild::Std(_)));
+    let mut child_exit = signal(SignalKind::child())?;
+    let (ended, drain) = tokio::select! {
+        biased;
+        result = await_exit(&group, &mut child_exit) => { result?; (true, false) }
+        result = wait_retirement(shared, progress) => { result?; (false, false) }
+        closed = stdout_eof => (false, closed.is_ok()),
+    };
     shared
         .with(move |s| {
-            let result = s.append(Record::Exit {
-                code: status.code(),
-                signal: status.signal(),
-            });
-            // Even an unavailable journal must let the pump observe child exit.
-            if result.is_err() {
-                s.progress.send_modify(|p| p.exited = true);
+            if drain {
+                s.stdout_closed = true;
+            } else {
+                s.progress.send_modify(|p| p.retiring = true);
             }
-            result.map(|_| ())
+            Ok(())
+        })
+        .await?;
+    let grace = Duration::from_millis(200);
+    if group.signal_group(false)? {
+        tokio::time::sleep(grace).await;
+        group.signal_group(true)?;
+    } else if !ended {
+        match timeout(grace, await_exit(&group, &mut child_exit)).await {
+            Ok(result) => result?,
+            Err(_) => child.kill()?,
+        }
+    }
+    await_exit(&group, &mut child_exit).await?;
+    child.wait().await
+}
+
+async fn record_exit(shared: &Shared, status: ExitStatus) -> io::Result<()> {
+    shared
+        .append(Record::Exit {
+            code: status.code(),
+            signal: status.signal(),
         })
         .await
+        .map(drop)
 }
 
 async fn accept_connection(listener: &UnixListener) -> tokio::net::UnixStream {
@@ -333,11 +531,28 @@ async fn accept_connection(listener: &UnixListener) -> tokio::net::UnixStream {
     }
 }
 
-async fn capture(stdout: &mut ChildStdout, shared: &Shared) -> io::Result<()> {
+async fn capture(
+    stdout: &mut ChildStdout,
+    shared: &Shared,
+    mut progress: watch::Receiver<Progress>,
+) -> io::Result<()> {
     let mut source = BufReader::new(stdout);
     loop {
         let mut raw = Vec::new();
-        if source.read_until(b'\n', &mut raw).await? == 0 {
+        let size = {
+            let read = source.read_until(b'\n', &mut raw);
+            tokio::pin!(read);
+            tokio::select! {
+                biased;
+                size = &mut read => size?,
+                ended = async { progress.wait_for(|p| p.exited).await.map(drop) } => {
+                    ended.map_err(|_| invalid("relay progress ended during capture"))?;
+                    timeout(EXIT_DRAIN, &mut read).await
+                        .map_err(|_| invalid("relay stdout did not drain after child exit"))??
+                }
+            }
+        };
+        if size == 0 {
             return Ok(());
         }
         shared.append(Record::Inbound { raw }).await?;
@@ -372,11 +587,11 @@ async fn pump(
         .await??;
         reader = next;
         if let Some((accepted_start, raw)) = pending {
-            if writable && !progress.borrow().exited {
+            if writable {
                 writable = tokio::select! {
                     biased;
+                    _ = progress.wait_for(|p| p.retiring || p.exited) => false,
                     res = stdin.write_all(&raw) => res.is_ok(),
-                    _ = progress.wait_for(|p| p.exited) => false,
                 };
             } else {
                 writable = false;
