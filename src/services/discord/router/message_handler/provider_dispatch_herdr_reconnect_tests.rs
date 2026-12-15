@@ -3,12 +3,38 @@
 
 use super::*;
 use crate::services::discord::recovery_engine::herdr_reader::{
-    ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
+    ATTACHES, ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
 };
 use crate::services::session_host;
 
 #[path = "root_replaced_recovery_tests.rs"]
 mod root_replaced_recovery_tests;
+
+fn restart_hosts(fx: &Fixture, channel: u64) -> crate::config::Config {
+    serde_json::from_value(json!({
+        "server": {}, "cluster": {"instance_id": NODE},
+        "agents": [{"id":"strategy", "name":"Strategy", "channels": {
+            "claude": {"id": channel.to_string(), "runtime":"tui"}}}],
+        "session_hosts": {"herdr": {
+            "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
+                "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
+            "channels": {(channel.to_string()): KEY}}}
+    }))
+    .unwrap()
+}
+
+fn restart_thread_hosts(
+    fx: &Fixture,
+    parent: u64,
+) -> (crate::config::Config, poise::serenity_prelude::GuildChannel) {
+    let config = restart_hosts(fx, parent);
+    let thread = serde_json::from_value(json!({
+        "id": CHANNEL.to_string(), "parent_id": parent.to_string(),
+        "type": 11, "name": "returning thread",
+    }))
+    .unwrap();
+    (config, thread)
+}
 
 /// A first turn launches the pane and binds it, as T-E1 does; returns the launched nonce and
 /// session.
@@ -71,18 +97,407 @@ fn forget_launched_process(fx: &Fixture, nonce: &str) {
     dedupe::binding_events::forget_channel_for_tests(CHANNEL);
 }
 
+fn restarted_runtime(fx: &Fixture) -> Arc<crate::services::discord::SharedData> {
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+    let runtime = Arc::get_mut(&mut shared).unwrap();
+    runtime.token_hash = TOKEN.into();
+    runtime.restart.current_generation = 1;
+    shared
+}
+
 /// What a dcserver restart forgets, then its rehydrate pass on this node's endpoint.
-fn restart_and_reconnect(fx: &Fixture, nonce: &str) -> ReconnectCounts {
+fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> ReconnectCounts {
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::discord::session_transition::SessionTransitionLease;
+    use crate::services::discord::{
+        ChannelId, mailbox_snapshot, mailbox_take_next_automatic_intervention,
+    };
+    use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+    use poise::serenity_prelude::{MessageId, UserId};
+    let shared = restarted_runtime(fx);
     forget_launched_process(fx, nonce);
     let _runtime = fx.rt.enter();
     let _registry = fx.rig.registry_on_this_thread();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&restart_hosts(fx, CHANNEL));
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(CHANNEL);
     fx.rig.show_panes(&[PANE]);
-    reconnect_restarted_herdr_with_shared(
-        &crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone())),
-        &crate::services::provider::ProviderKind::Claude,
+    let queue = || async {
+        let intervention = |id, text: &str| Intervention {
+            author_id: UserId::new(1),
+            author_is_bot: false,
+            message_id: MessageId::new(id),
+            queued_generation: shared.restart.current_generation,
+            source_message_ids: Vec::new(),
+            source_message_queued_generations: Vec::new(),
+            source_text_segments: Vec::new(),
+            text: text.into(),
+            mode: InterventionMode::Soft,
+            created_at: Instant::now(),
+            reply_context: None,
+            has_reply_boundary: false,
+            merge_consecutive: false,
+            pending_uploads: Vec::new(),
+        };
+        let context =
+            crate::services::discord::queue_persistence_context(&shared, &provider, channel);
+        shared
+            .mailbox(channel)
+            .replace_queue(
+                vec![intervention(101, "질문"), intervention(102, "next")],
+                context,
+            )
+            .await;
+    };
+    if queue_first {
+        fx.rt.block_on(queue());
+        let transition = SessionTransitionLease::try_acquire(shared.as_ref(), channel).unwrap();
+        assert!(
+            fx.rt
+                .block_on(first_input_waits(&shared, &provider, channel))
+        );
+        let snapshot = fx.rt.block_on(mailbox_snapshot(&shared, channel));
+        assert_eq!(
+            snapshot
+                .intervention_queue
+                .iter()
+                .map(|input| input.message_id.get())
+                .collect::<Vec<_>>(),
+            [101, 102]
+        );
+        fx.rt.block_on(tokio::task::yield_now());
+        assert_eq!(
+            fx.rig.sends().len(),
+            2,
+            "first input held while its transition is unavailable"
+        );
+        drop(transition);
+    }
+    reconnect_restarted_herdr_with_shared(&shared, &provider);
+    let published = reconnect_counts();
+    assert_eq!(
+        (published.channels, published.published, published.withheld),
+        (1, 1, 0)
+    );
+    let attempts = ATTACHES.get();
+    let reads = crate::services::discord::herdr_terminate::root_replaced::CURRENT_READS.get();
+    let transition = SessionTransitionLease::try_acquire(shared.as_ref(), channel).unwrap();
+    reconnect_restarted_herdr_with_shared(&shared, &provider);
+    assert_eq!(reconnect_counts(), published);
+    assert_eq!(ATTACHES.get(), attempts);
+    assert_eq!(
+        crate::services::discord::herdr_terminate::root_replaced::CURRENT_READS.get(),
+        reads
+    );
+    drop(transition);
+    if !queue_first {
+        fx.rt.block_on(queue());
+    }
+    let taken = fx.rt.block_on(mailbox_take_next_automatic_intervention(
+        &shared, &provider, channel,
+    ));
+    let original = taken
+        .intervention
+        .as_ref()
+        .expect("the exact reattach released the original");
+    assert_eq!(
+        (original.message_id.get(), original.text.as_str()),
+        (101, "질문")
+    );
+    let snapshot = fx.rt.block_on(mailbox_snapshot(&shared, channel));
+    assert_eq!(
+        snapshot
+            .intervention_queue
+            .iter()
+            .map(|input| input.message_id.get())
+            .collect::<Vec<_>>(),
+        [102]
     );
     reconnect_counts()
+}
+
+#[test]
+fn a_live_row_outside_the_restart_route_is_refused_once_pg() {
+    let fx = Fixture::new("refused-route-once", None);
+    let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+    forget_launched_process(&fx, &nonce);
+    fx.rig.show_panes(&[PANE]);
+    let shared = restarted_runtime(&fx);
+    let mut config = restart_hosts(&fx, CHANNEL);
+    config.session_hosts.herdr.channels.clear();
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _registry = fx.rig.registry_on_this_thread();
+    let _runtime = fx.rt.enter();
+    let before = ATTACHES.get();
+    reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+    let refused = reconnect_counts();
+    assert_eq!((refused.channels, refused.withheld), (1, 1));
+    assert_eq!(ATTACHES.get(), before + 1);
+    reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+    assert_eq!(reconnect_counts(), refused);
+    assert_eq!(ATTACHES.get(), before + 1);
+    assert_eq!(fx.row(), Some(HostedState::Bound));
+    assert!(crate::services::tui_prompt_dedupe::herdr_listing(fx.logical()).is_none());
+}
+
+#[test]
+fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::ChannelId;
+    use crate::services::discord::queue_io::{
+        cancel_backstop_test_support as wakes,
+        input_admission::{Admission, AdmissionTicket, admit},
+    };
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::session_host::thread_host::{self, Execution, PolicyHost};
+    use crate::services::tui_o::cutover::{
+        record_discord_channel_read, record_thread_child, test_override::force_channels,
+    };
+    use crate::services::tui_prompt_dedupe::herdr_listing;
+
+    for unresolved in [false, true] {
+        let tag = if unresolved {
+            "parent-unreadable"
+        } else {
+            "parent-not-yet-read"
+        };
+        let fx = Fixture::new(tag, None);
+        let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+        forget_launched_process(&fx, &nonce);
+        fx.rig.show_panes(&[PANE]);
+        let parent = CHANNEL - 1;
+        let (config, thread) = restart_thread_hosts(&fx, parent);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let _boot = force_channels(&[(parent, ClaudeTui)]);
+        let _registry = fx.rig.registry_on_this_thread();
+        let _runtime = fx.rt.enter();
+        if unresolved {
+            assert!(
+                record_discord_channel_read(CHANNEL, Err("parent read failed".into())).is_err()
+            );
+            assert!(matches!(
+                thread_host::parent_policy(CHANNEL),
+                PolicyHost::Unknown(_)
+            ));
+        }
+        let channel = ChannelId::new(CHANNEL);
+        let mut shared = restarted_runtime(&fx);
+        Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, channel| {
+            assert!(thread_host::runs_herdr(channel.get()));
+            wakes::record_owner_wake(channel);
+        };
+        let provider = ProviderKind::Claude;
+        let input = 8_280_301u64;
+        let mailbox = shared.mailbox(channel);
+        fx.rt.block_on(async {
+            let persistence =
+                crate::services::discord::queue_persistence_context(&shared, &provider, channel);
+            mailbox
+                .v2_ensure_channel(&persistence, channel)
+                .await
+                .unwrap();
+            let original = serde_json::from_value(json!({
+                "author_id": 7, "channel_id": CHANNEL, "message_id": input,
+                "source_message_ids": [input], "queued_generation": 1, "text": "waiting for thread"
+            }))
+            .unwrap();
+            let ticket = AdmissionTicket::new();
+            assert_eq!(
+                admit(&mailbox, &original, ticket.clone()).await,
+                Admission::Accepted(ticket)
+            );
+        });
+        let woke = wakes::owner_wakes(channel);
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        let pending = reconnect_counts();
+        assert_eq!(
+            (
+                pending.channels,
+                pending.published,
+                pending.unknown,
+                pending.withheld
+            ),
+            (1, 0, usize::from(unresolved), usize::from(!unresolved))
+        );
+        assert_eq!(herdr_listing(fx.logical()), None);
+        assert_eq!(wakes::owner_wakes(channel), woke);
+        if unresolved {
+            assert!(
+                fx.rt
+                    .block_on(first_input_waits(&shared, &provider, channel))
+            );
+        }
+
+        assert!(record_thread_child(&thread, false));
+        thread_host::record_judged(CHANNEL, None);
+        assert_eq!(
+            thread_host::current_execution_cached(CHANNEL),
+            Execution::Unknown
+        );
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        assert_eq!(reconnect_counts().published, 1);
+        assert_eq!(
+            thread_host::current_execution_cached(CHANNEL),
+            Execution::Herdr(crate::config::session_hosts::herdr_endpoint(parent).unwrap())
+        );
+        assert_eq!(herdr_listing(fx.logical()), Some((nonce, true)));
+        assert_eq!(wakes::owner_wakes(channel), woke + 1);
+        assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        assert_eq!(wakes::owner_wakes(channel), woke + 1);
+        thread_host::record_judged(CHANNEL, None);
+        assert_eq!(fx.rig.sends(), prompt_sends());
+    }
+}
+
+#[test]
+fn transient_provider_and_marker_reads_hold_input_until_restart_retry_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, load_hosted_execution_pg,
+    };
+    use crate::services::discord::ChannelId;
+    use crate::services::discord::herdr_terminate::root_replaced::{self, Recovery};
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
+    use crate::services::tui_prompt_dedupe::{admitted_herdr_source_at, herdr_listing};
+
+    for marker_lost in [false, true] {
+        let fx = Fixture::new(
+            if marker_lost {
+                "marker-lost"
+            } else {
+                "provider-unverified"
+            },
+            None,
+        );
+        let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+        forget_launched_process(&fx, &nonce);
+        let shared = restarted_runtime(&fx);
+        shared.restart.reconcile_done.store(true, Ordering::Release);
+        let config = restart_hosts(&fx, CHANNEL);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let _registry = fx.rig.registry_on_this_thread();
+        let _runtime = fx.rt.enter();
+        let runtime = first_input_runtime(&fx, config);
+        let marker = session_host::session_temp_path(fx.logical(), "host_kind");
+        fx.rig.show_panes(&[PANE]);
+        if marker_lost {
+            std::fs::remove_file(&marker).unwrap();
+        } else {
+            fx.rig.foreground(&[PROVIDER + 100]);
+            let HostedRecord::Known(record) = fx.record() else {
+                panic!("Bound fixture");
+            };
+            let reading = herdr_endpoints().view(&record).unwrap().read_execution();
+            assert!(matches!(
+                reading,
+                PaneReading::Present {
+                    provider: PaneProvider::Unverified(_),
+                    ..
+                }
+            ));
+        }
+
+        let provider = ProviderKind::Claude;
+        let channel = ChannelId::new(CHANNEL);
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        let pending = reconnect_counts();
+        assert_eq!(
+            (pending.channels, pending.unknown, pending.withheld),
+            (1, 1, 0)
+        );
+        assert!(runtime.block_on(first_input_waits(&shared, &provider, channel)));
+        assert_eq!(fx.row(), Some(HostedState::Bound));
+        assert_eq!(herdr_listing(fx.logical()), Some((nonce.clone(), false)));
+        if marker_lost {
+            let HostedLookup::Found(row) = fx.rt.block_on(load_hosted_execution_pg(
+                &fx.pool,
+                HostedLookupKey::SessionKey(&session_key(&fx.owner)),
+            )) else {
+                panic!("Bound fixture");
+            };
+            assert!(matches!(
+                root_replaced::result_for_test(&row),
+                Some(Recovery::Held(_))
+            ));
+            std::fs::write(marker, "herdr").unwrap();
+        } else {
+            fx.rig.foreground(&[PROVIDER]);
+        }
+
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        let ready = reconnect_counts();
+        assert_eq!((ready.channels, ready.published, ready.unknown), (1, 1, 0));
+        assert!(admitted_herdr_source_at(CHANNEL, fx.logical(), &nonce));
+        assert!(!runtime.block_on(first_input_waits(&shared, &provider, channel)));
+        assert_eq!(fx.rig.sends(), prompt_sends());
+    }
+}
+
+#[test]
+fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
+    use crate::services::discord::tui_prompt_relay::herdr_source::attach_restarted_herdr_source;
+    use crate::services::session_host::thread_host::{self, Execution};
+    use crate::services::tui_o::cutover::{record_thread_child, test_override::force_channels};
+    use crate::services::tui_prompt_dedupe::{
+        admitted_herdr_source_at, herdr_listing, runtime_binding_for_tmux_session,
+    };
+
+    let fx = Fixture::new("stale-restart-admission", None);
+    let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+    forget_launched_process(&fx, &nonce);
+    fx.rig.show_panes(&[PANE]);
+    let mut shared = restarted_runtime(&fx);
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .router_ports
+        .attach_restarted_herdr_source = |pool, row, channel, reader| {
+        Box::pin(async move {
+            let attached = attach_restarted_herdr_source(pool, row, channel, reader).await;
+            assert!(matches!(
+                attached,
+                HerdrSourceAttach::Published { bound: true, .. }
+            ));
+            let HostedRecord::Known(record) = &row.record else {
+                panic!("expected the launched execution");
+            };
+            assert_eq!(
+                herdr_listing(&record.owner.logical_key),
+                Some((record.execution_nonce.clone(), true))
+            );
+            assert!(runtime_binding_for_tmux_session(&record.owner.logical_key).is_some());
+            assert_eq!(
+                thread_host::current_execution_cached(channel),
+                Execution::Unknown
+            );
+            sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE id = $1")
+                .bind(row.session_id())
+                .execute(pool)
+                .await
+                .unwrap();
+            attached
+        })
+    };
+    let parent = CHANNEL - 2;
+    let (config, thread) = restart_thread_hosts(&fx, parent);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _boot = force_channels(&[(parent, ClaudeTui)]);
+    assert!(record_thread_child(&thread, false));
+    thread_host::record_judged(CHANNEL, None);
+    let _registry = fx.rig.registry_on_this_thread();
+    let _runtime = fx.rt.enter();
+    reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+    assert_eq!(reconnect_counts().withheld, 1);
+    assert!(!admitted_herdr_source_at(CHANNEL, fx.logical(), &nonce));
+    assert_eq!(herdr_listing(fx.logical()), Some((nonce, false)));
+    assert_eq!(
+        thread_host::current_execution_cached(CHANNEL),
+        Execution::Unknown
+    );
+    assert!(runtime_binding_for_tmux_session(fx.logical()).is_none());
 }
 
 /// The second turn's provider answers its prompt once paste and Enter arrived.
@@ -183,31 +598,40 @@ fn missing_o_cursor_starts_fresh_and_delivers_two_turns_without_reposting_pg() {
 // restores the logged source, and the next turn takes exactly one paste and Enter.
 #[test]
 fn t_r1_a_restart_reconnects_a_matched_bound_pane_and_its_next_turn_prompts_once_pg() {
-    let fx = Fixture::new("reconnect", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = launch(&fx, &launcher);
-    let counts = restart_and_reconnect(&fx, &nonce);
-    let reconnected = ReconnectCounts {
-        channels: 1,
-        published: 1,
-        ..ReconnectCounts::default()
-    };
-    assert_eq!(counts, reconnected);
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical());
-    assert_eq!(
-        binding.and_then(|binding| binding.session_id),
-        Some(started.session.clone())
-    );
-    assert_eq!(second_turn(&fx, &launcher, &started), Ok(()));
-    let sends = fx.rig.sends();
-    assert_eq!(sends.len(), 4, "{sends:?}");
-    assert_eq!(sends[2..], prompt_sends()[..]);
-    assert_eq!(
-        launcher.creates.load(Ordering::SeqCst),
-        1,
-        "nothing relaunched"
-    );
+    for queue_first in [true, false] {
+        let fx = Fixture::new(
+            if queue_first {
+                "queue-first"
+            } else {
+                "attach-first"
+            },
+            None,
+        );
+        let launcher = Arc::new(Launcher::default());
+        let (nonce, started) = launch(&fx, &launcher);
+        let counts = restart_and_reconnect(&fx, &nonce, queue_first);
+        let reconnected = ReconnectCounts {
+            channels: 1,
+            published: 1,
+            ..ReconnectCounts::default()
+        };
+        assert_eq!(counts, reconnected);
+        let binding =
+            crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical());
+        assert_eq!(
+            binding.and_then(|binding| binding.session_id),
+            Some(started.session.clone())
+        );
+        assert_eq!(second_turn(&fx, &launcher, &started), Ok(()));
+        let sends = fx.rig.sends();
+        assert_eq!(sends.len(), 4, "{sends:?}");
+        assert_eq!(sends[2..], prompt_sends()[..]);
+        assert_eq!(
+            launcher.creates.load(Ordering::SeqCst),
+            1,
+            "nothing relaunched"
+        );
+    }
 }
 
 /// The launched execution's own SessionStart(clear) Pending of `cleared`, as its hook logs it
@@ -257,4 +681,184 @@ pub(super) fn clear_pending(fx: &Fixture, cleared: &str) -> std::path::PathBuf {
     let _registry = fx.rig.registry_on_this_thread();
     assert_eq!(cleared_start.hook(fx, "SessionStart", &payload), 202);
     path
+}
+
+fn first_input_runtime(fx: &Fixture, config: crate::config::Config) -> tokio::runtime::Runtime {
+    use crate::services::tui_prompt_dedupe::binding_events;
+    let install = fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION);
+    let root = binding_events::test_root();
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .on_thread_start(move || {
+            install();
+            binding_events::set_test_root(root.as_deref());
+            std::mem::forget(crate::config::session_hosts::force_config_for_test(&config));
+        })
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
+    use crate::services::discord::ChannelId;
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::discord::turn_presence::activity::unbound::herdr_bound;
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    let fx = Fixture::new("own-clear", None);
+    let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+    let _registry = fx.rig.registry_on_this_thread();
+    let config = restart_hosts(&fx, CHANNEL);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    assert!(!clear_pending(&fx, &uuid()).exists());
+    forget_launched_process(&fx, &nonce);
+    let shared = restarted_runtime(&fx);
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(CHANNEL);
+    fx.rig.show_panes(&[PANE]);
+    let runtime = first_input_runtime(&fx, config);
+    assert!(!runtime.block_on(first_input_waits(&shared, &provider, channel)));
+    let admitted = || {
+        fx.rt
+            .block_on(herdr_bound::admitted(&shared, &provider, channel))
+    };
+    assert_eq!(admitted().as_deref(), Some(fx.logical()));
+    let _entered = fx.rt.enter();
+    reconnect_restarted_herdr_with_shared(&shared, &provider);
+    let counts = reconnect_counts();
+    assert_eq!((counts.published, counts.withheld), (1, 0));
+    assert!(!dedupe::admitted_herdr_source_at(
+        CHANNEL,
+        fx.logical(),
+        &nonce
+    ));
+    assert_eq!(admitted().as_deref(), Some(fx.logical()));
+    dedupe::withhold_herdr_execution(fx.logical(), Some(&nonce));
+    assert_eq!(admitted(), None);
+}
+
+fn bound_for_first_input(fx: &Fixture, nonce: &str) -> HostedExecution {
+    let marker = session_host::session_temp_path(fx.logical(), "host_kind");
+    std::fs::write(marker, "herdr").unwrap();
+    let session = uuid();
+    let transcript = fx.ingress.transcript(&session);
+    append(
+        &transcript,
+        &[
+            json!({"type":"user","sessionId":session,"message":{"role":"user","content":"previous turn"}}),
+            json!({"type":"assistant","sessionId":session,"message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
+            json!({"type":"system","subtype":"turn_duration","sessionId":session}),
+        ],
+    );
+    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+        fx.logical(),
+        claude(&transcript, &session),
+    );
+    crate::services::claude_tui::readiness::test_support::pre_source(fx.logical(), &transcript);
+    HostedExecution {
+        schema: 1,
+        state: HostedState::Bound,
+        execution_nonce: nonce.into(),
+        location: Some(HostedLocation {
+            host: "herdr".into(),
+            execution_node: NODE.into(),
+            endpoint_config_key: KEY.into(),
+            socket_addr: fx.rig.socket().display().to_string(),
+            named_session: SESSION.into(),
+            pane_id: PANE.into(),
+        }),
+        expected: Some(expected(nonce)),
+        source_ref: SourceRef {
+            runtime_root: fx.owner.runtime_root.clone(),
+            channel: fx.owner.channel_id.clone(),
+            provider: "claude".into(),
+            logical_key: fx.owner.logical_key.clone(),
+            execution_nonce: nonce.into(),
+            initial_source: None,
+            baseline_event_seq: None,
+        },
+        owner: fx.owner.clone(),
+    }
+}
+
+#[test]
+fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::discord::{ChannelId, adk_session, host_defer_gate};
+    use crate::services::session_host::herdr_socket_rig_tests::SHELL;
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+    for case in ["exited", "missing", "wrong-endpoint"] {
+        let fx = Fixture::new(case, None);
+        let shared = restarted_runtime(&fx);
+        let channel = ChannelId::new(CHANNEL);
+        let config = restart_hosts(&fx, CHANNEL);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let _registry = fx.rig.registry_on_this_thread();
+        let _switch = force_switch_for_test(Some(true));
+        let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+        let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
+            CHANNEL,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        let (store, era) =
+            crate::services::herdr_launch::o_store_for_test(fx._root.path(), &[CHANNEL]);
+        store
+            .open_channel(&era, CHANNEL)
+            .unwrap()
+            .unwrap()
+            .set_binding_checkpoint(1)
+            .unwrap();
+        let _admission = open_admission();
+        let runtime = first_input_runtime(&fx, config);
+        let mut record = bound_for_first_input(&fx, NONCE);
+        fx.rig.run_provider(&fx.rig.context(NONCE), false);
+        if case == "wrong-endpoint" {
+            record.location.as_mut().unwrap().named_session = "foreign-session".into();
+        }
+        fx.store(&record);
+        dedupe::withhold_herdr_execution(fx.logical(), Some(NONCE));
+        runtime.block_on(async {
+            let label = fx.logical().strip_prefix("AgentDesk-claude-").unwrap();
+            host_defer_gate::tests::map_channel(&shared, channel, label).await;
+            let key = adk_session::turn_session_key(&shared, channel, &shared.provider)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE sessions SET session_key=$1 WHERE channel_id=$2")
+                .bind(key)
+                .bind(CHANNEL.to_string())
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            let waiting = || first_input_waits(&shared, &shared.provider, channel);
+            fx.rig.answer("session.snapshot", json!({"type":"ok"}));
+            assert_eq!(waiting().await, case != "wrong-endpoint", "{case}");
+            if case == "missing" {
+                fx.rig.show_panes(&[]);
+            } else {
+                fx.rig.show_panes(&[PANE]);
+                fx.rig.foreground(&[SHELL]);
+            }
+            assert!(!waiting().await, "{case}");
+            let context = json!({"origin":"headless","source":"api"});
+            let screen =
+                super::super::OwnerTurn::start_wait_screen_for_test(&shared, channel, &context)
+                    .await;
+            assert_eq!(
+                screen,
+                (case != "wrong-endpoint").then_some(Screen::Ready),
+                "{case}"
+            );
+        });
+        let state = if case == "wrong-endpoint" {
+            HostedState::Bound
+        } else {
+            HostedState::Retired
+        };
+        assert_eq!(fx.row(), Some(state), "{case}");
+        assert!(fx.rig.sends().is_empty());
+    }
 }
