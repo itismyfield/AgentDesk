@@ -5,7 +5,7 @@ use super::super::super::input_facts::native::{
     terminal::RawWitness,
 };
 use super::super::super::input_notices::NoticeOrigin;
-use super::{BindingEvent, BindingEvents, BindingRecord, BindingTarget, Sources};
+use super::{BindingEvent, BindingRecord, BindingTarget};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, SourceRange};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -44,8 +44,8 @@ pub(super) struct Stamp {
 }
 
 #[derive(Default)]
-struct Memo {
-    origins: Option<(u64, Origins)>,
+pub(super) struct Memo {
+    pub(super) origins: Option<(u64, Origins)>,
     kept: Option<(Key, Analyzed)>,
     stamped: [Option<(Generation, Stamp)>; 2],
     /// Inputs reduced through this seed, for the cost tests.
@@ -68,12 +68,13 @@ impl Seed {
         }
     }
 
+    pub(super) fn memo(&self) -> std::sync::MutexGuard<'_, Memo> {
+        self.memo.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(super) fn invalidate_offer(&mut self) {
         self.quiet = None;
-        self.memo
-            .get_mut()
-            .unwrap_or_else(|e| e.into_inner())
-            .origins = None;
+        self.memo().origins = None;
     }
 
     pub(super) fn projection(&self) -> Result<&Projection, String> {
@@ -103,7 +104,7 @@ impl Seed {
             channel,
             devices: devices.to_vec(),
         });
-        let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+        let mut memo = self.memo();
         let slot = &mut memo.stamped[used as usize];
         if let Some(generation) = &generation
             && let Some((kept, stamp)) = slot
@@ -148,7 +149,7 @@ impl Seed {
             registrations,
             raw: raw.cloned(),
         };
-        let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+        let mut memo = self.memo();
         if let Some((kept, analyzed)) = &memo.kept
             && *kept == key
         {
@@ -165,7 +166,7 @@ impl Seed {
 
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn reduced(&self) -> usize {
-        self.memo.lock().unwrap_or_else(|e| e.into_inner()).reduced
+        self.memo().reduced
     }
 }
 
@@ -176,14 +177,20 @@ pub(super) enum Lookup<'a> {
 }
 
 #[derive(Default)]
-struct Origins {
+pub(super) struct OfferLog {
+    pub(super) tail: Option<u64>,
+    pub(super) events: Vec<BindingEvent>,
+}
+
+#[derive(Default)]
+pub(super) struct Origins {
     first: Option<(String, String)>,
     latest: Option<(String, String)>,
     targets: HashMap<String, HashMap<String, u64>>,
 }
 
 impl Origins {
-    fn for_source(
+    pub(super) fn for_source(
         events: &[BindingEvent],
         channel: u64,
         provider: ShadowProvider,
@@ -235,7 +242,7 @@ impl Origins {
         origins
     }
 
-    fn origin(
+    pub(super) fn origin(
         &self,
         source: &SourceId,
         record: &CapturedRecord,
@@ -274,60 +281,6 @@ impl Origins {
             binding_seq,
             execution_nonce: nonce.to_owned(),
         })
-    }
-}
-
-#[derive(Default)]
-pub(super) struct OfferLog {
-    tail: Option<u64>,
-    events: Vec<BindingEvent>,
-}
-
-impl<B: BindingEvents> Sources<B> {
-    pub(super) fn native_tail(&self) -> u64 {
-        if self.notice.has_changed().is_err() {
-            u64::MAX
-        } else {
-            *self.notice.borrow()
-        }
-    }
-
-    pub(super) fn native_origin(
-        &self,
-        log: &mut OfferLog,
-        source: &SourceId,
-        record: &CapturedRecord,
-        lookup: Lookup<'_>,
-    ) -> Result<NoticeOrigin, String> {
-        let seed = self
-            .native
-            .as_ref()
-            .and_then(|n| n.seeds.get(source))
-            .ok_or("native prefix absent")?;
-        let tail = self.native_tail();
-        let missing = "native ticket binding is missing";
-        {
-            let mut memo = seed.memo.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((at, origins)) = &memo.origins
-                && *at == tail
-            {
-                return origins
-                    .origin(source, record, lookup)
-                    .ok_or_else(|| missing.into());
-            }
-            memo.origins = None;
-        }
-        if log.tail != Some(tail) {
-            log.tail = None;
-            log.events = self.bindings.binding_events_since(self.channel, 0)?;
-            log.tail = (tail != u64::MAX).then_some(tail);
-        }
-        let origins = Origins::for_source(&log.events, self.channel, self.provider, source);
-        let origin = origins.origin(source, record, lookup).ok_or(missing)?;
-        if tail != u64::MAX && self.native_tail() == tail {
-            seed.memo.lock().unwrap_or_else(|e| e.into_inner()).origins = Some((tail, origins));
-        }
-        Ok(origin)
     }
 }
 

@@ -1,3 +1,4 @@
+use super::super::{BindingEvents, Sources};
 use super::*;
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange};

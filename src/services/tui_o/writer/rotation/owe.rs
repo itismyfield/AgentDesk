@@ -18,7 +18,7 @@ mod observe_memo;
 #[cfg(unix)]
 use super::super::input_facts::native::receipt_note::{held, held_pending, unbound};
 #[cfg(unix)]
-use observe_memo::{Lookup, OfferLog};
+use observe_memo::{Lookup, OfferLog, Origins};
 
 /// Receives every owed record with its stored source, even when derivation yields nothing.
 pub trait Owe {
@@ -481,6 +481,50 @@ impl NativeSources {
 
 #[cfg(unix)]
 impl<B: BindingEvents> Sources<B> {
+    fn native_tail(&self) -> u64 {
+        self.notice
+            .has_changed()
+            .map_or(u64::MAX, |_| *self.notice.borrow())
+    }
+
+    fn native_origin(
+        &self,
+        log: &mut OfferLog,
+        source: &SourceId,
+        record: &CapturedRecord,
+        lookup: Lookup<'_>,
+    ) -> Result<super::super::input_notices::NoticeOrigin, String> {
+        let seed = self
+            .native
+            .as_ref()
+            .and_then(|n| n.seeds.get(source))
+            .ok_or("native prefix absent")?;
+        let tail = self.native_tail();
+        let missing = "native ticket binding is missing";
+        {
+            let mut memo = seed.memo();
+            if let Some((at, origins)) = &memo.origins
+                && *at == tail
+            {
+                return origins
+                    .origin(source, record, lookup)
+                    .ok_or_else(|| missing.into());
+            }
+            memo.origins = None;
+        }
+        if log.tail != Some(tail) {
+            log.tail = None;
+            log.events = self.bindings.binding_events_since(self.channel, 0)?;
+            log.tail = (tail != u64::MAX).then_some(tail);
+        }
+        let origins = Origins::for_source(&log.events, self.channel, self.provider, source);
+        let origin = origins.origin(source, record, lookup).ok_or(missing)?;
+        if tail != u64::MAX && self.native_tail() == tail {
+            seed.memo().origins = Some((tail, origins));
+        }
+        Ok(origin)
+    }
+
     pub(in crate::services::tui_o::writer) fn notice_projection(
         &self,
         cursor: &crate::services::tui_o::store::spool::Cursor,
