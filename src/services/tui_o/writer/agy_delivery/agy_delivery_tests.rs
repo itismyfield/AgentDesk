@@ -1703,8 +1703,9 @@ mod pending {
     use super::super::producer::{available, launch_bound, lookup};
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
     use crate::db::dispatched_sessions::hosted_execution::{
-        ExpectedExecution, HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
-        load_hosted_execution_pg, test_support,
+        ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLookup, HostedOwner,
+        HostedRecord, HostedState, load_hosted_execution_pg, record_launch_evidence_pg,
+        test_support,
     };
     use crate::services::agy_acp::{self, plan::RecordedStdio, relay::launch::RelayLaunch};
     use crate::services::discord::session_transition::{
@@ -1716,16 +1717,19 @@ mod pending {
         HerdrLaunchHost, OwnerPort, workspace_marker,
     };
     use crate::services::session_host::{
-        EvidenceGap, HerdrEndpoint, HerdrRegistry, RestoreResume, RestoreUnverified, ServerWitness,
+        EvidenceGap, HerdrEndpoint, HerdrRegistry, HostKind, HostRecover, HostRecovery,
+        RestoreResume, RestoreUnverified, ServerWitness, SocketHerdrReader,
         herdr_for_test::{
             contract::{HerdrOutcome, HerdrTransport, ServerHello, Witnessed, WriteAdmission},
             model::{HERDR_PROTOCOL, HerdrCall, HerdrRequest, HerdrResult},
-            pane_probe::ProcessOs,
+            pane_probe::{ProcessOs, start_text},
             provenance::ProcessStart,
         },
         herdr_registry_for_test::force_for_test,
+        host_for,
     };
     use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_prompt_dedupe::binding_context::context_path;
     use poise::serenity_prelude::ChannelId;
     use serde_json::json;
     use std::path::Path;
@@ -1809,13 +1813,16 @@ mod pending {
 
     struct PlacedShell {
         reads: AtomicUsize,
-        label: String,
+        label: Mutex<String>,
         witness: ServerWitness,
         started: SystemTime,
         pane: AtomicBool,
         child: AtomicBool,
         root: AtomicBool,
         closes: AtomicUsize,
+        close_root_reads: Mutex<Option<usize>>,
+        provider: AtomicBool,
+        provider_context: Mutex<Option<String>>,
         revoke_at_write: Mutex<Option<WriteRevocation>>,
     }
 
@@ -1827,7 +1834,7 @@ mod pending {
                     let (panes, workspaces) = if self.pane.load(SeqCst) {
                         (
                             json!([{"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "t1", "revision": 0}]),
-                            json!([{"workspace_id": "w1", "label": self.label, "pane_count": 1, "tab_count": 1}]),
+                            json!([{"workspace_id": "w1", "label": self.label.lock().unwrap().as_str(), "pane_count": 1, "tab_count": 1}]),
                         )
                     } else {
                         (json!([]), json!([]))
@@ -1836,8 +1843,9 @@ mod pending {
                         "protocol": HERDR_PROTOCOL, "panes": panes, "workspaces": workspaces}})
                 }
                 HerdrRequest::PaneProcessInfo { pane_id } => {
+                    let foreground = if self.provider.load(SeqCst) { 124 } else { 123 };
                     json!({"type": "pane_process_info", "process_info": {"pane_id": pane_id,
-                        "shell_pid": 123, "foreground_processes": [{"pid": 123}]}})
+                        "shell_pid": 123, "foreground_processes": [{"pid": foreground}]}})
                 }
                 other => panic!("unexpected pane read {other:?}"),
             };
@@ -1910,23 +1918,41 @@ mod pending {
         }
 
         fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
+            if pid == 124 {
+                return Ok(self.provider.load(SeqCst));
+            }
             assert_eq!(pid, 123);
+            if let Some(reads) = self.close_root_reads.lock().unwrap().as_mut() {
+                if *reads == 0 {
+                    self.root.store(false, SeqCst);
+                } else {
+                    *reads -= 1;
+                }
+            }
             Ok(self.root.load(SeqCst))
         }
 
-        fn parent(&self, _: u32) -> Result<u32, RestoreUnverified> {
+        fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
+            if pid == 124 && self.provider.load(SeqCst) {
+                return Ok(123);
+            }
             Err(RestoreUnverified::ProcessUnreadable)
         }
 
         fn start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified> {
-            assert_eq!(pid, 123);
+            assert!(pid == 123 || pid == 124 && self.provider.load(SeqCst));
             Ok(ProcessStart {
                 identity: self.witness.start,
                 wall_clock: SystemTime::now(),
             })
         }
 
-        fn environ(&self, _: u32) -> Result<Vec<String>, RestoreUnverified> {
+        fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+            if pid == 124
+                && let Some(path) = &*self.provider_context.lock().unwrap()
+            {
+                return Ok(vec![format!("AGENTDESK_BINDING_CONTEXT={path}")]);
+            }
             Err(RestoreUnverified::ProcessUnreadable)
         }
 
@@ -1949,24 +1975,41 @@ mod pending {
 
     #[test]
     fn recorded_failed_bind_holds_until_absence_then_allows_one_successor_pg() {
+        pending_recovery_cases(&[0, 1, 2], None);
+    }
+
+    #[test]
+    fn acknowledged_pending_close_waits_for_shell_absence_pg() {
+        pending_recovery_cases(&[4], Some(true));
+    }
+
+    #[test]
+    fn recorded_unbound_launch_requires_proven_end_pg() {
+        pending_recovery_cases(&[3], None);
+    }
+
+    fn pending_recovery_cases(indices: &[u64], terminate_enabled: Option<bool>) {
         let runtime_root = crate::config::TestRuntimeRootGuard::new();
         let root = crate::config::runtime_root().unwrap();
         assert_eq!(runtime_root.path(), root.as_path());
         let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         let mut config = crate::config::Config::default();
-        config.runtime.herdr_terminate_enabled = Some(true);
+        config.runtime.herdr_terminate_enabled = terminate_enabled;
         crate::config_live_reload::install(config);
         let first = Uuid::new_v4();
         let logical = "AgentDesk-antigravity-hosted";
         let placed = Arc::new(PlacedShell {
             reads: AtomicUsize::new(0),
-            label: workspace_marker(logical, &first.simple().to_string()),
+            label: Mutex::new(workspace_marker(logical, &first.simple().to_string())),
             witness: ServerWitness::for_test(1),
             started: SystemTime::now(),
             pane: AtomicBool::new(false),
             child: AtomicBool::new(true),
             root: AtomicBool::new(true),
             closes: AtomicUsize::new(0),
+            close_root_reads: Mutex::new(None),
+            provider: AtomicBool::new(false),
+            provider_context: Mutex::new(None),
             revoke_at_write: Mutex::default(),
         });
         let endpoint = HerdrLaunchEndpoint {
@@ -2007,7 +2050,16 @@ mod pending {
                 }, false),
                 (1, HerdrCreateOutcome::Indeterminate("create reply lost".into()), false),
                 (2, HerdrCreateOutcome::Created { pane_id: "w1:p1".into() }, true),
+                (3, HerdrCreateOutcome::CreatedUnconfirmed {
+                    pane_id: "w1:p1".into(), detail: "send reply lost".into(),
+                }, false),
+                (4, HerdrCreateOutcome::CreatedUnconfirmed {
+                    pane_id: "w1:p1".into(), detail: "send reply lost".into(),
+                }, false),
             ] {
+                if !indices.contains(&index) {
+                    continue;
+                }
                 let channel = 1_479_671_301_387_059_300 + index;
                 let mut owner = test_support::owner(&channel.to_string());
                 owner.provider = "antigravity".into();
@@ -2040,10 +2092,10 @@ mod pending {
                     placed.root.store(true, SeqCst);
                 }
                 let error = launch(nonce, epoch).await.unwrap_err();
-                let previous = stored(&pool, &owner).await;
+                let mut previous = stored(&pool, &owner).await;
                 assert_eq!(previous.state, HostedState::Pending);
                 assert_eq!(previous.execution_nonce, nonce.simple().to_string());
-                assert_eq!(previous.location.is_some(), index == 0 || stale);
+                assert_eq!(previous.location.is_some(), index != 1);
                 assert!(previous.expected.is_none());
                 assert_eq!(host.creates.load(SeqCst), 1);
                 let transition_host = Transition { locks: SessionTransitionLocks::default(),
@@ -2100,6 +2152,62 @@ mod pending {
                     placed.root.store(false, SeqCst);
                     prepare(current_epoch).await.unwrap();
                     assert_eq!(placed.closes.load(SeqCst), 1);
+                } else if index == 3 {
+                    let HostedLookup::Found(observation) =
+                        load_hosted_execution_pg(&pool, lookup(&owner, identity)).await
+                    else {
+                        panic!("missing Pending row after placement");
+                    };
+                    let mut evidence = test_support::expected(&previous.execution_nonce, 123);
+                    evidence.binding_provider = owner.provider.clone();
+                    evidence.root.start = start_text(placed.witness.start);
+                    evidence.provider_process.start = evidence.root.start.clone();
+                    assert_eq!(
+                        record_launch_evidence_pg(
+                            &pool, &observation, &owner, &previous.execution_nonce,
+                            previous.location.clone().unwrap(), evidence.clone(),
+                        ).await.unwrap(),
+                        HostedCasOutcome::Written,
+                    );
+                    previous = stored(&pool, &owner).await;
+                    assert_eq!(previous.state, HostedState::Pending);
+                    assert_eq!(previous.expected.as_ref(), Some(&evidence));
+                    placed.pane.store(true, SeqCst);
+                    placed.provider.store(true, SeqCst);
+                    let context = context_path(&owner.provider, &previous.execution_nonce).unwrap();
+                    let read_host = async |record: HostedExecution| {
+                        tokio::task::spawn_blocking(move || {
+                            let reader = SocketHerdrReader::of(&record).unwrap();
+                            host_for(HostKind::Herdr).recover(HostRecover::herdr(&record, &reader))
+                        }).await.unwrap()
+                    };
+                    let closes = placed.closes.load(SeqCst);
+                    assert!(matches!(read_host(previous.clone()).await, HostRecovery::Unknown(_)));
+                    assert!(prepare(epoch).await.unwrap_err().contains("still holds"));
+                    *placed.provider_context.lock().unwrap() = Some(context.display().to_string());
+                    assert_eq!(read_host(previous.clone()).await, HostRecovery::SameExecution);
+                    assert!(prepare(epoch).await.unwrap_err().contains("still holds"));
+                    assert_eq!(stored(&pool, &owner).await, previous);
+                    assert!(launch(Uuid::new_v4(), epoch).await.unwrap_err().contains("Occupied"));
+                    placed.pane.store(false, SeqCst);
+                    assert_eq!(read_host(previous.clone()).await, HostRecovery::Gone);
+                    assert!(prepare(epoch).await.unwrap_err().contains("still holds"));
+                    assert_eq!(stored(&pool, &owner).await, previous);
+                    placed.provider.store(false, SeqCst);
+                    placed.root.store(false, SeqCst);
+                    prepare(epoch).await.unwrap();
+                    assert_eq!(placed.closes.load(SeqCst), closes);
+                } else if index == 4 {
+                    *placed.label.lock().unwrap() = workspace_marker(&owner.logical_key, &previous.execution_nonce);
+                    placed.pane.store(true, SeqCst);
+                    placed.root.store(true, SeqCst);
+                    placed.child.store(false, SeqCst);
+                    let closes = placed.closes.load(SeqCst);
+                    *placed.close_root_reads.lock().unwrap() = Some(2);
+                    prepare(epoch).await.unwrap();
+                    assert_eq!(placed.closes.load(SeqCst), closes + 1);
+                    assert!(!placed.root.load(SeqCst));
+                    assert_eq!(*placed.close_root_reads.lock().unwrap(), Some(0));
                 } else {
                     assert_eq!(prepare(epoch).await.unwrap_err(), "launch too recent");
                     assert_eq!(host.reads.load(SeqCst), 0);

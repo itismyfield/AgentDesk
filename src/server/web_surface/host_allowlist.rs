@@ -92,6 +92,11 @@ impl HostAllowlist {
         }
     }
 
+    pub(super) fn known_serve_host(&self, host: &str) -> bool {
+        split_authority(host)
+            .is_some_and(|(name, _)| name.ends_with(".ts.net") && self.names_contains(&name))
+    }
+
     /// Same origin as the validated Host, or an exact allowlisted origin host. The
     /// `*.ts.net` fallback is not used here: it only guards Host against rebinding.
     pub(crate) fn origin_allowed(self: &Arc<Self>, origin: &str, host: Option<&str>) -> bool {
@@ -384,6 +389,30 @@ fn split_authority(value: &str) -> Option<(String, Option<u16>)> {
         .trim_end_matches(']')
         .to_string();
     (!name.is_empty()).then_some((name, authority.port_u16()))
+}
+
+pub(in crate::server) fn matching_origin(host: &str, raw: &str) -> Option<String> {
+    let origin = url::Url::parse(raw).ok()?;
+    if !matches!(origin.scheme(), "http" | "https")
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+    {
+        return None;
+    }
+    let target = url::Url::parse(&format!("{}://{host}", origin.scheme())).ok()?;
+    if target.origin() != origin.origin()
+        || !target.username().is_empty()
+        || target.password().is_some()
+        || target.path() != "/"
+        || target.query().is_some()
+        || target.fragment().is_some()
+    {
+        return None;
+    }
+    Some(origin.origin().ascii_serialization())
 }
 
 fn normalize_name(name: &str) -> String {

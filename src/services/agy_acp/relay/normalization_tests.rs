@@ -640,6 +640,74 @@ fn launch_lifecycle_fixture(
 }
 
 #[tokio::test]
+async fn exited_relay_without_descendants_does_not_wait_for_group_grace() {
+    use super::{RelayChild, UnreapedChild, await_exit, reap};
+    use crate::services::process::reaping::CommandReapExt;
+    use crate::services::process::{
+        ProcessGroupProbe, configure_child_process_group, process_group_probe,
+    };
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let header = Header::new(41, Uuid::new_v4(), "test".into());
+    let relay = Relay::create(&tmp.path().join("relay"), header).unwrap();
+    let mut command = std::process::Command::new("/bin/sh");
+    configure_child_process_group(&mut command);
+    let mut child = RelayChild::Std(command.args(["-c", "exit 7"]).spawn_reaping().unwrap());
+    let pid = child.pid().unwrap();
+    let mut sigchld = signal(SignalKind::child()).unwrap();
+    crate::test_support::wait::await_within(
+        await_exit(&UnreapedChild::new(pid, true), &mut sigchld),
+        crate::test_support::wait::WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    let (keep_open, eof) = tokio::sync::oneshot::channel();
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let status = reap(&mut child, eof, &relay.state, relay.progress)
+        .await
+        .unwrap();
+    assert_eq!(status.code(), Some(7));
+    assert!(start.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(process_group_probe(pid), ProcessGroupProbe::Gone);
+    drop(keep_open);
+}
+
+#[tokio::test]
+async fn relay_reaps_the_direct_child_after_setpgid_and_seals_once() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().join("relay");
+    let header = Header::new(41, Uuid::new_v4(), "test".into());
+    let server = launch_lifecycle_fixture(
+        &dir,
+        &header,
+        r#"exec python3 -c 'import os, time
+os.setpgid(0, os.getpgid(os.getppid()))
+assert os.getpgrp() != os.getpid()
+print("moved", flush=True)
+os.close(1)
+time.sleep(5)'"#,
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let mut prefix = Prefix::open(&dir, &header).unwrap();
+    let end = prefix.durable_end().unwrap();
+    let mut records = Vec::new();
+    while let Some(entry) = prefix.next_until(end).unwrap() {
+        records.push(entry.record);
+    }
+    assert!(matches!(
+        records.as_slice(),
+        [Record::Inbound { raw }, Record::Exit { code: None, signal: Some(libc::SIGKILL) }, Record::Seal]
+            if raw.as_slice() == b"moved\n"
+    ));
+}
+
+#[tokio::test]
 async fn leader_exit_and_stdout_eof_each_close_the_owned_relay() {
     for script in [
         "printf 'prefix\\n'; sleep 5 & exit 7",
@@ -768,4 +836,113 @@ async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
     }
     assert_eq!(cancels, 1);
     assert!(sealed);
+}
+
+#[tokio::test]
+async fn soft_cancel_after_broken_stdin_arms_one_retirement_deadline() {
+    use super::Controller;
+    use crate::test_support::wait::WAIT_CAP;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().join("relay");
+    let header = Header::new(41, Uuid::new_v4(), "test".into());
+    let server = launch_lifecycle_fixture(
+        &dir,
+        &header,
+        "IFS= read -r first; exec /bin/sh -c 'echo stdin closed; exec sleep 10' 0<&-",
+    );
+    let mut controller = Controller::attach(&dir, &header).await.unwrap();
+    let key = "foreground-prompt:broken-stdin";
+    let intent = controller.intent(json!("prompt")).await.unwrap();
+    controller.accept(Action {
+        key: key.into(),
+        cause: intent.start,
+        members: Vec::new(),
+        direction: Direction::Request,
+        rpc_id: Some(json!(1)),
+        raw: b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[]}}\n".to_vec(),
+    }).await.unwrap();
+    let mut prefix = Prefix::open(&dir, &header).unwrap();
+    tokio::time::timeout(WAIT_CAP, async {
+        loop {
+            let end = prefix.durable_end().unwrap();
+            if let Some(entry) = prefix.next_until(end).unwrap() {
+                if matches!(entry.record, Record::Inbound { raw } if raw == b"stdin closed\n") {
+                    break;
+                }
+            } else {
+                controller.after(end).await.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let cause = controller
+        .intent(json!("write after stdin close"))
+        .await
+        .unwrap()
+        .start;
+    let failed = controller
+        .accept(Action {
+            key: "configure".into(),
+            cause,
+            members: Vec::new(),
+            direction: Direction::Request,
+            rpc_id: Some(json!(2)),
+            raw: b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/set_config_option\"}\n"
+                .to_vec(),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(WAIT_CAP, async {
+        loop {
+            let end = prefix.durable_end().unwrap();
+            if let Some(entry) = prefix.next_until(end).unwrap() {
+                if let Record::WriteResult {
+                    accepted_start,
+                    complete,
+                } = entry.record
+                    && accepted_start == failed.start
+                {
+                    assert!(!complete);
+                    break;
+                }
+            } else {
+                controller.after(end).await.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let control = controller.prompt_control(&header, 1, key.into());
+    tokio::time::pause();
+    let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
+    let clock = tokio::task::spawn_blocking(move || hold_clock.recv_timeout(WAIT_CAP));
+    assert!(control.stop(&dir, false).await.unwrap());
+    tokio::time::advance(Duration::from_secs(14)).await;
+    assert!(!server.is_finished());
+    assert!(control.stop(&dir, false).await.unwrap());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
+    release_clock.send(()).unwrap();
+    clock.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let end = prefix.durable_end().unwrap();
+    let mut exit = false;
+    let mut sealed = false;
+    while let Some(entry) = prefix.next_until(end).unwrap() {
+        assert!(
+            !matches!(&entry.record, Record::Accepted { action, .. } if action.key == format!("cancel:{key}"))
+        );
+        exit |= matches!(entry.record, Record::Exit { .. });
+        sealed = matches!(entry.record, Record::Seal);
+    }
+    assert!(exit && sealed);
 }

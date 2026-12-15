@@ -241,7 +241,7 @@ fn thread_children_retirement_yields_to_any_input_and_survives_only_as_a_readabl
         let _ready = intake_route::test_probe::answer_with(|_| true);
         let observed = intake_route::route("claude", 43);
         assert!(matches!(observed, IntakeRoute::Hold(_)), "{observed:?}");
-        let placed = intake_route::route_for_placement("claude", 43);
+        let placed = intake_route::test_probe::route_for_placement("claude", 43);
         assert!(matches!(placed, IntakeRoute::Hold(_)), "{placed:?}");
     }
     assert_eq!(live.commit_child_retirement(&ticket), Ok(false));

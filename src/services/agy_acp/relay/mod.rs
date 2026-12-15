@@ -499,17 +499,30 @@ async fn reap(
         })
         .await?;
     let grace = Duration::from_millis(200);
-    if group.signal_group(false)? {
-        tokio::time::sleep(grace).await;
-        group.signal_group(true)?;
-    } else if !ended {
-        match timeout(grace, await_exit(&group, &mut child_exit)).await {
+    let deadline = Instant::now() + grace;
+    let signalled = !ended && !group.exited()? && group.signal_group(false)?;
+    if !ended {
+        match tokio::time::timeout_at(deadline, await_exit(&group, &mut child_exit)).await {
             Ok(result) => result?,
-            Err(_) => child.kill()?,
+            Err(_) => {
+                if !group.exited()? {
+                    child.kill()?;
+                }
+                await_exit(&group, &mut child_exit).await?;
+            }
         }
     }
-    await_exit(&group, &mut child_exit).await?;
-    child.wait().await
+    let status = child.wait().await?;
+    let remaining = if signalled {
+        group.has_orphans()?
+    } else {
+        group.signal_orphans(false)?
+    };
+    if remaining {
+        sleep_until(deadline).await;
+        group.signal_orphans(true)?;
+    }
+    Ok(status)
 }
 
 async fn record_exit(shared: &Shared, status: ExitStatus) -> io::Result<()> {

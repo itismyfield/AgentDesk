@@ -307,7 +307,6 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
             &request(channel, id),
             Vec::new(),
             ingress::IntakeSource::Live,
-            false,
         )
         .await;
         assert_eq!(admitted, Some(ingress::Intake::Accepted));
