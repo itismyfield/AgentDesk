@@ -769,7 +769,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
         cancel_token_claude_interrupt::HerdrSubmission, herdr_before_start,
     };
     use crate::services::turn_host::HerdrTurnPlan;
-    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::services::turn_orchestrator::pending_queue_file_path;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
