@@ -1392,25 +1392,34 @@ mod pg_less_contracts {
         let detail = "/api/health/detail";
         let route = "/api/campaigns/{id}/nodes/{node_id}";
         let (_, before) = call(&app.router, "GET", detail, "").await;
-        for (method, path) in [
+        let requests = [
             (
                 "GET",
                 "/api/campaigns/private-a/nodes/private-b?q=private-c",
             ),
-            ("PATCH", "/api/campaigns/private-d/nodes/private-e"),
-            ("GET", "/api/private-unknown"),
-        ] {
-            call(&app.router, method, path, "{}").await;
+            ("GET", "/api/campaigns/private-d/nodes/private-e"),
+            ("PATCH", "/api/campaigns/private-f/nodes/private-g"),
+        ];
+        for (method, path) in requests {
+            let (status, _) = call(&app.router, method, path, r#"{"expected_revision":1}"#).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method} {path}");
         }
+        let (status, _) = call(&app.router, "GET", "/api/private-unknown", "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
         let (_, after) = call(&app.router, "GET", detail, "").await;
-        let counts = &after["route_calls"];
+        let counts = after["route_calls"].as_object().unwrap();
+        let previous = before["route_calls"][route].as_u64().unwrap_or(0);
+        let current = counts.get(route).and_then(Value::as_u64).unwrap_or(0);
         assert!(
-            counts[route].as_u64().unwrap()
-                >= before["route_calls"][route].as_u64().unwrap_or(0) + 2
+            current >= previous + requests.len() as u64,
+            "{route}: {previous} -> {current}"
         );
-        assert!(!counts.to_string().contains("private-a"));
-        assert!(!counts.to_string().contains("private-c"));
-        assert!(!counts.to_string().contains("private-unknown"));
+        assert!(
+            counts
+                .keys()
+                .all(|path| !path.contains("private-") && !path.contains('?'))
+        );
         let (_, public) = call(&app.router, "GET", "/api/health", "").await;
         assert!(public.get("route_calls").is_none());
     }
