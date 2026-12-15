@@ -31,7 +31,7 @@
 | `src/bootstrap.rs:68` | 기존 install 패턴으로 정책 소스와 메모리 키가 든 handle을 설치하는 최종 조립, `assembly(5)` |
 | 소비자별 작은 adapter | 질문 자료 수집·임계값·답 채택·원래 규칙으로의 폴백, `application(3)` |
 
-`scripts/audit_maintainability/layers.toml`의 `[layers]` 순서는 vocabulary→foundation→adapter→application→discord→assembly다. `rules`에서 `services::cluster`, `services::routines`, `services::github_issue_creation`은 application, `github`는 adapter다. `services` 전체는 `unclassified`에 있으므로 구현 조각에서 adapter/types/policy/config DTO의 네 namespace를 명시 등록한다. 접점은 `AppState`·스케줄러·루틴 runtime·설정 loader를 역참조하지 않는다. assembly가 주입한 정책 소스만 사용하고 세 소비자가 따로 정책을 투영하지 않는다.
+`scripts/audit_maintainability/layers.toml`의 `[layers]` 순서는 vocabulary→foundation→adapter→application→discord→assembly다. `services::cluster`, `services::routines`, `services::github_issue_creation`은 application, `github`는 adapter다. `services` 전체는 `unclassified`에 있으므로 구현 조각에서 adapter/types/policy/config DTO의 네 namespace를 명시 등록한다. 접점은 `AppState`·스케줄러·루틴 runtime·설정 loader를 역참조하지 않는다. assembly가 주입한 정책 소스만 사용하고 세 소비자가 따로 정책을 투영하지 않는다.
 
 handle은 기존 `src/bootstrap.rs:68`~`:79`의 `install_*` 패턴으로 기동 때 한 번 설치한다. 미설치 getter는 `Off(NotInstalled)`를 반환하므로 독립 CLI/시험이 키를 요구하지 않는다. `AppState` 필드와 전체 리터럴은 바꾸지 않는다. 소비자 진입점은 설치된 handle을 얻고 내부 helper에 `&DecisionGate`를 전달하며, 시험은 fake handle을 직접 주입한다. 프로세스 수명 handle 외에 새 실행기·DB 표·영구 요청 registry를 추가하지 않는다. G 단독으로는 키 조회를 활성화하지 않고 첫 소비자 I 착지에서 기동 배선과 함께 켠다.
 

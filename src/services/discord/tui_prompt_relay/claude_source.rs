@@ -252,7 +252,8 @@ pub(super) fn freshest_claude_transcript_for_session(
         };
         let candidate_mtime = transcript_mtime(&candidate_path);
         if candidate_mtime <= bound_mtime
-            || !super::claude_idle_tail::local_tmux_pane_live(tmux_session_name)
+            || !crate::services::discord::host_liveness::local_tmux(tmux_session_name, None)
+            || !crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session_name)
         {
             return Some((bound_path, binding.session_id.clone()));
         }
@@ -384,7 +385,7 @@ pub(super) fn resolved_claude_idle_relay_transcript_path(
 }
 
 #[cfg(unix)]
-fn resolved_claude_idle_relay_transcript_with_scan_offset(
+pub(super) fn resolved_claude_idle_relay_transcript_with_scan_offset(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,
     channel_id: ChannelId,
@@ -418,47 +419,6 @@ fn resolved_claude_idle_relay_transcript_with_scan_offset(
         );
     }
     Some(transcript_path)
-}
-
-/// Resolve and register the source; only a watcher reading that source suppresses its idle tail.
-#[cfg(unix)]
-pub(super) fn resolve_idle_relay_transcript(
-    shared: &Arc<SharedData>,
-    tmux_session_name: &str,
-    channel_id: ChannelId,
-    binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    allow_watcher_suppression: bool,
-) -> Option<PathBuf> {
-    resolve_idle_relay_transcript_with_scan_offset(
-        shared,
-        tmux_session_name,
-        channel_id,
-        binding,
-        allow_watcher_suppression,
-        |path| Some(claude_tui_rehydrate_start_offset(path)),
-    )
-}
-
-#[cfg(unix)]
-pub(super) fn resolve_idle_relay_transcript_with_scan_offset(
-    shared: &Arc<SharedData>,
-    tmux_session_name: &str,
-    channel_id: ChannelId,
-    binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-    allow_watcher_suppression: bool,
-    initial_scan_offset: impl FnOnce(&Path) -> Option<u64>,
-) -> Option<PathBuf> {
-    let transcript_path = resolved_claude_idle_relay_transcript_with_scan_offset(
-        shared,
-        tmux_session_name,
-        channel_id,
-        binding,
-        initial_scan_offset,
-    )?;
-
-    (!allow_watcher_suppression
-        || !watcher_covers_claude_transcript(shared, tmux_session_name, &transcript_path))
-    .then_some(transcript_path)
 }
 
 #[cfg(unix)]

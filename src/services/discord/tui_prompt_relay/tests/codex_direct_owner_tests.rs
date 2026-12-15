@@ -2,18 +2,13 @@
 //! A Codex TUI watcher reads the relay jsonl, never the rollout the synthetic row names.
 use super::super::codex_idle_rollout::PollNote;
 use super::*;
-use crate::services::cluster::stream_relay::{
-    RelaySink, RelaySinkError, RelaySinkOutcome, StreamFrame,
-};
 use crate::services::discord::inflight;
 use crate::services::discord::session_relay_sink::tests::idle_relay_harness::live_watcher;
 use crate::services::session_host;
-use std::sync::atomic::{AtomicU64, AtomicUsize};
-use tokio::sync::Notify;
+use std::sync::atomic::AtomicU64;
 
 const PROMPT: &str = "codex direct prompt 5704";
 const RESPONSE: &str = "DIRECT_5704_OK";
-const OLD_RESPONSE: &str = "OLD_5704";
 
 fn enable_session_bound_delivery() {
     let health = Arc::new(crate::services::discord::health::HealthRegistry::new());
@@ -21,30 +16,11 @@ fn enable_session_bound_delivery() {
         .enable_delivery_for_test();
 }
 
-/// Session-bound sink that only counts the frames a watcher forwarded.
-struct CountingSink(Arc<AtomicUsize>);
-
-#[async_trait::async_trait]
-impl RelaySink for CountingSink {
-    async fn deliver(&self, _frame: &StreamFrame) -> Result<RelaySinkOutcome, RelaySinkError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(RelaySinkOutcome::FrameAccepted)
-    }
-}
-
 /// `(method, path, body)` of every Discord REST request the mock accepted; a rejected one is not
 /// recorded, so it never counts as delivered.
 type Requests = Arc<std::sync::Mutex<Vec<(String, String, String)>>>;
 
 async fn recording_discord(channel: u64) -> (Requests, Arc<serenity::Http>, AbortOnDrop) {
-    recording_discord_failing(channel, Arc::default()).await
-}
-
-/// [`recording_discord`] that rejects the next `failing` message POSTs with a Discord error.
-async fn recording_discord_failing(
-    channel: u64,
-    failing: Arc<AtomicUsize>,
-) -> (Requests, Arc<serenity::Http>, AbortOnDrop) {
     use axum::body::Bytes;
     use axum::http::{Method, StatusCode, Uri};
     use axum::response::IntoResponse;
@@ -53,19 +29,10 @@ async fn recording_discord_failing(
     let recorded = requests.clone();
     let app = axum::Router::new().fallback(axum::routing::any(
         move |method: Method, uri: Uri, body: Bytes| {
-            let (recorded, next, failing) = (recorded.clone(), next.clone(), failing.clone());
+            let (recorded, next) = (recorded.clone(), next.clone());
             async move {
                 let path = uri.path().to_string();
                 let body = String::from_utf8_lossy(&body).into_owned();
-                if method == Method::POST
-                    && path.ends_with("/messages")
-                    && failing
-                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                        .is_ok()
-                {
-                    let error = serde_json::json!({"code": 50035, "message": "Invalid Form Body"});
-                    return (StatusCode::BAD_REQUEST, axum::Json(error)).into_response();
-                }
                 recorded
                     .lock()
                     .unwrap()
@@ -111,59 +78,24 @@ fn rollout_line(value: serde_json::Value) -> String {
     format!("{value}\n")
 }
 
-fn user_line() -> String {
+fn user_line_for(text: &str) -> String {
     rollout_line(serde_json::json!({"type": "response_item", "payload": {
-        "type": "message", "role": "user", "content": [{"type": "input_text", "text": PROMPT}]}}))
+        "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}))
 }
 
-fn answer_lines() -> String {
-    answer_lines_with(RESPONSE)
+pub(super) fn opening(turn: &str, text: &str) -> String {
+    rollout_line(serde_json::json!({"type": "event_msg", "payload": {
+        "type": "task_started", "turn_id": turn}}))
+        + &rollout_line(serde_json::json!({"type": "turn_context", "payload": {"turn_id": turn}}))
+        + &user_line_for(text)
 }
 
-fn answer_lines_with(text: &str) -> String {
+pub(super) fn answer_for(turn: &str, text: &str) -> String {
     rollout_line(serde_json::json!({"type": "response_item", "payload": {
-        "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}}))
+        "type": "message", "id": format!("msg_{turn}"), "role": "assistant",
+        "content": [{"type": "output_text", "text": text}]}}))
         + &rollout_line(serde_json::json!({"type": "event_msg", "payload": {
-            "type": "task_complete", "last_agent_message": text}}))
-}
-
-async fn append_answer(requests: &Requests, codex: &CodexChannel, split_tick: bool) {
-    if !split_tick {
-        append(&codex.rollout, &answer_lines());
-        return;
-    }
-    append(
-        &codex.rollout,
-        &(rollout_line(serde_json::json!({"type": "event_msg", "payload": {
-            "type": "item_completed", "item": {"type": "UserMessage"}}}))
-            + &rollout_line(serde_json::json!({"type": "response_item", "payload": {
-                "type": "message", "role": "assistant",
-                "content": [{"type": "output_text", "text": RESPONSE}]}}))),
-    );
-    assert!(
-        wait_for(Duration::from_secs(20), || {
-            inflight::load_inflight_state_read_only(&ProviderKind::Codex, codex.channel.get())
-                .is_some_and(|row| {
-                    row.full_response == RESPONSE && !row.terminal_delivery_committed
-                })
-        })
-        .await,
-        "{} split tick must persist the body before completion (tail starts: {}, body scans: {}): {:?}",
-        codex.tmux,
-        tail_starts(codex.channel),
-        poll_notes(&codex.tmux, PollNote::BodyScan),
-        requests.lock().unwrap()
-    );
-    assert!(
-        deliveries(requests, codex.channel).is_empty(),
-        "{} buffered body reached Discord before completion",
-        codex.tmux
-    );
-    append(
-        &codex.rollout,
-        &rollout_line(serde_json::json!({"type": "event_msg", "payload": {
-        "type": "task_complete", "last_agent_message": RESPONSE}})),
-    );
+            "type": "task_complete", "turn_id": turn, "last_agent_message": text}}))
 }
 
 fn append(path: &Path, text: &str) {
@@ -279,61 +211,6 @@ fn deliveries(requests: &Requests, channel: ChannelId) -> Vec<(String, String, S
         .collect()
 }
 
-fn assert_settled_answer(requests: &Requests, codex: &CodexChannel, anchor: u64) {
-    assert_eq!(
-        receipt_anchors(codex.channel),
-        vec![anchor],
-        "one receipt settles {} on its anchor",
-        codex.tmux
-    );
-    let requests = requests.lock().unwrap().clone();
-    let messages = format!("/channels/{}/messages", codex.channel.get());
-    let anchor = format!("{messages}/{anchor}");
-    let calls: Vec<_> = requests
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (method, path, body))| {
-            if !matches!(method.as_str(), "POST" | "PATCH") || !path.contains(&messages) {
-                return None;
-            }
-            let content = serde_json::from_str::<serde_json::Value>(body).unwrap()["content"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            Some((index, method.as_str(), path.as_str(), content))
-        })
-        .collect();
-    let bodies: Vec<_> = calls
-        .iter()
-        .filter(|(_, _, _, content)| content.contains(RESPONSE))
-        .collect();
-    assert_eq!(bodies.len(), 1, "one terminal body edit: {requests:?}");
-    let final_body = bodies[0];
-    assert!(
-        final_body.1 == "PATCH" && final_body.2.ends_with(&anchor),
-        "the body edits the claimed anchor: {requests:?}"
-    );
-    assert_eq!(
-        final_body.3, RESPONSE,
-        "retired footer leaves an exact body: {requests:?}"
-    );
-    assert_eq!(
-        calls
-            .iter()
-            .rev()
-            .find(|(_, method, path, _)| *method == "PATCH" && path.ends_with(&anchor)),
-        Some(final_body),
-        "the last anchor edit settles the body: {requests:?}"
-    );
-}
-
-fn tail_starts(channel: ChannelId) -> usize {
-    let starts = super::super::codex_idle_rollout::TAIL_STARTS
-        .lock()
-        .unwrap();
-    starts.iter().filter(|id| **id == channel.get()).count()
-}
-
 fn poll_notes(tmux: &str, note: PollNote) -> usize {
     let notes = super::super::codex_idle_rollout::POLL_NOTES.lock().unwrap();
     notes.get(&(tmux.to_string(), note)).copied().unwrap_or(0)
@@ -350,19 +227,159 @@ async fn wait_for(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
-fn receipt_anchors(channel: ChannelId) -> Vec<u64> {
-    crate::services::discord::outbound::delivery_record::read_record(
-        &ProviderKind::Codex,
-        channel.get(),
-    )
-    .map(|record| {
-        record
-            .confirmed_deliveries
-            .iter()
-            .map(|receipt| receipt.message_id)
-            .collect()
-    })
-    .unwrap_or_default()
+pub(super) fn run(
+    scenario: impl FnOnce(PathBuf) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
+) {
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_max_level(tracing::Level::DEBUG)
+        .try_init();
+    let _env_lock = crate::config::shared_test_env_lock()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let root = tempfile::tempdir().expect("isolated root");
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        root.path(),
+    );
+    let _dedupe = crate::services::tui_prompt_dedupe::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(scenario(root.path().to_path_buf()));
+}
+
+pub(super) fn turn(n: u32) -> String {
+    format!("019a5704-{n:04}-7000-8000-000000005704")
+}
+
+#[test]
+fn codex_direct_prompt_without_terminal_consumer_keeps_only_its_notice() {
+    use crate::services::discord::{
+        mailbox_snapshot, mailbox_try_start_turn, tui_direct_pending_start,
+    };
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    run(|root| {
+        Box::pin(async move {
+            dedupe::reset_state_for_tests();
+            enable_session_bound_delivery();
+            let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+            let mut shared =
+                crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let runtime = Arc::get_mut(&mut shared).unwrap();
+            runtime.provider = ProviderKind::Codex;
+            runtime.health_registry = (&registry).into();
+            let codex =
+                CodexChannel::new(&shared, &root, 5_704_980, "AgentDesk-codex-5704-unowned");
+            {
+                let mut settings = shared.settings.write().await;
+                settings.provider = ProviderKind::Codex;
+                settings.allowed_channel_ids = vec![codex.channel.get()];
+            }
+            registry.register("codex".into(), shared.clone()).await;
+            let (requests, http, _server) = recording_discord(codex.channel.get()).await;
+            let _rest = crate::services::discord::shared_state::test_rest::install(http);
+            assert!(!crate::services::tui_o::turn_mode::transcript_turns(
+                codex.channel.get()
+            ));
+
+            let native_turn = turn(4);
+            append(&codex.rollout, &opening(&native_turn, PROMPT));
+            let lease = codex.lease(&shared);
+            assert_eq!(lease.relay_owner, ExternalInputRelayOwner::BridgeAdapter);
+            let claim = codex.claim(&shared, 5_704_981, &lease).await;
+            assert_eq!(claim.relay_owner, ExternalInputRelayOwner::BridgeAdapter);
+            assert!(!claim.claimed);
+            assert!(codex.row().is_none());
+
+            let prompt = ObservedTuiPrompt {
+                provider: "codex".into(),
+                tmux_session_name: codex.tmux.clone(),
+                prompt: PROMPT.into(),
+                source_event_id: None,
+                observed_at: chrono::Utc::now(),
+                external_input_lease_generation: lease.generation,
+                ssh_direct_observation_generation:
+                    dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
+                hook_prompt_id: None,
+                row_prompt_id: None,
+                native_turn_id: Some(native_turn),
+                steer_echo: false,
+                hosted_source: None,
+            };
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                super::super::relay_observed_prompt(&shared, prompt),
+            )
+            .await
+            .unwrap();
+
+            let route = format!("/channels/{}/", codex.channel.get());
+            let writes: Vec<_> = requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(method, path, _)| method != "GET" && path.contains(&route))
+                .cloned()
+                .collect();
+            let [(method, path, body)] = writes.as_slice() else {
+                panic!("{writes:?}")
+            };
+            assert_eq!(method, "POST");
+            assert!(path.ends_with("/messages"));
+            assert!(body.contains(PROMPT));
+            assert!(
+                dedupe::prompt_anchor_for_response("codex", &codex.tmux, codex.channel.get())
+                    .is_none()
+            );
+            assert!(
+                dedupe::external_input_relay_lease("codex", &codex.tmux, codex.channel.get())
+                    .is_none()
+            );
+            assert!(
+                tui_direct_pending_start::load_all()
+                    .into_iter()
+                    .all(|record| record.channel_id != codex.channel.get())
+            );
+            assert!(
+                inflight::load_inflight_state_read_only(&ProviderKind::Codex, codex.channel.get())
+                    .is_none()
+            );
+            assert!(
+                mailbox_snapshot(&shared, codex.channel)
+                    .await
+                    .active_user_message_id
+                    .is_none()
+            );
+            let next = MessageId::new(1_570_400_000_000_982);
+            assert!(
+                mailbox_try_start_turn(
+                    &shared,
+                    codex.channel,
+                    Arc::new(CancelToken::new()),
+                    serenity::UserId::new(42),
+                    next,
+                )
+                .await
+            );
+            assert_eq!(
+                mailbox_snapshot(&shared, codex.channel)
+                    .await
+                    .active_user_message_id,
+                Some(next)
+            );
+            crate::services::tmux_diagnostics::set_pane_liveness_override_for_tests(
+                &codex.tmux,
+                None,
+            );
+            dedupe::clear_tmux_runtime_binding(&codex.tmux);
+        })
+    });
 }
 
 #[test]
@@ -377,7 +394,6 @@ fn codex_idle_scan_does_not_start_a_legacy_body_tail() {
         },
     };
     use crate::services::tui_prompt_dedupe as dedupe;
-    use boundary_tests::{answer_for, opening, run, turn};
 
     run(|root| {
         Box::pin(async move {
@@ -415,11 +431,6 @@ fn codex_idle_scan_does_not_start_a_legacy_body_tail() {
             observe(PROMPT, &first).await;
             let visited = visits();
             assert!(wait_for(Duration::from_secs(10), || visits() >= visited + 2).await);
-            assert_eq!(
-                tail_starts(codex.channel),
-                0,
-                "ordinary idle scan started a legacy body tail"
-            );
             assert!(codex.row().is_none());
             assert!(
                 dr::read_record(&ProviderKind::Codex, codex.channel.get())
@@ -442,7 +453,6 @@ fn codex_idle_scan_does_not_start_a_legacy_body_tail() {
                 deliveries(&requests, codex.channel).is_empty(),
                 "no legacy body POST or edit"
             );
-            assert_eq!(tail_starts(codex.channel), 0);
 
             let fixture = Harness::build_channel(codex.channel.get(), |_| Vec::new());
             fixture.gate.acquired();
@@ -478,198 +488,58 @@ fn codex_idle_scan_does_not_start_a_legacy_body_tail() {
     });
 }
 
-/// Real idle rollout recovery with a watcher on the relay jsonl: the claimed row delivers
-/// its answer once, and a rebinding channel gets no rollout-side delivery.
 #[test]
-fn codex_direct_answer_reaches_discord_once_beside_a_relay_jsonl_watcher() {
-    let _env_lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let _dedupe = crate::services::tui_prompt_dedupe::TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    for split_tick in [true, false] {
-        let root = tempfile::tempdir().expect("isolated root");
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let _pane = boundary_tests::live_pane_tmux(root.path());
-        crate::services::tui_prompt_dedupe::reset_state_for_tests();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime")
-            .block_on(codex_direct_answer_scenario(root.path(), split_tick));
-    }
+fn codex_idle_scan_leaves_ownerless_and_rebinding_claims_untouched() {
+    run(|root| Box::pin(check_claims_unchanged(root)));
 }
 
-async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
-    super::super::codex_idle_rollout::TAIL_STARTS
-        .lock()
-        .unwrap()
-        .clear();
-    super::super::codex_idle_rollout::POLL_NOTES
-        .lock()
-        .unwrap()
-        .clear();
+async fn check_claims_unchanged(root: PathBuf) {
+    crate::services::tui_prompt_dedupe::reset_state_for_tests();
     enable_session_bound_delivery();
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let hook_first = CodexChannel::new(&shared, root, 5_704_100, "AgentDesk-codex-5704-hook");
-    let rebinding = CodexChannel::new(&shared, root, 5_704_300, "AgentDesk-codex-5704-rebind");
-    let claim_first = CodexChannel::new(&shared, root, 5_704_400, "AgentDesk-codex-5704-claim");
-    let parked = CodexChannel::new(&shared, root, 5_704_500, "AgentDesk-codex-5704-parked");
-    let earlier_turn = user_line() + &answer_lines_with(OLD_RESPONSE);
+    let rebinding = CodexChannel::new(&shared, &root, 5_704_300, "AgentDesk-codex-5704-rebind");
+    let (first, next, later) = (turn(1), turn(2), turn(3));
+    let earlier_turn = opening(&first, PROMPT) + &answer_for(&first, "previous answer");
     let repeat = CodexChannel::with_history(
         &shared,
-        root,
+        &root,
         5_704_600,
         "AgentDesk-codex-5704-repeat",
         &earlier_turn,
     );
-    let channels = [&hook_first, &rebinding, &claim_first, &parked, &repeat];
-    let frames = Arc::new(AtomicUsize::new(0));
-    let mut relays = Vec::new();
-    for codex in channels {
-        let relay = crate::services::cluster::stream_relay::spawn_stream_relay(
-            crate::services::cluster::session_matcher::MatchedChannel {
-                channel_id: codex.channel.get().to_string(),
-                agent_id: "agent-5704".to_string(),
-                provider: ProviderKind::Codex,
-                expected_session_name: codex.tmux.clone(),
-                expected_rollout_path: codex.rollout.to_str().unwrap().to_string(),
-            },
-            Arc::new(CountingSink(frames.clone())),
-        );
-        crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
-            .register(codex.tmux.clone(), relay.producer());
-        relays.push(relay);
-    }
-    let (requests, http, _server) = recording_discord(hook_first.channel.get()).await;
+    let (requests, http, _server) = recording_discord(repeat.channel.get()).await;
     let _rest = crate::services::discord::shared_state::test_rest::install(http);
-    super::super::CODEX_IDLE_ROLLOUT_RELAY_STARTED.store(false, Ordering::Release);
-    super::super::spawn_codex_idle_rollout_relay(shared.clone());
-
-    // Hook first: the UserPromptSubmit hook records the prompt, the rollout scan sees a
-    // recent duplicate and only advances its cursor, then the observer claims.
-    crate::services::tui_prompt_dedupe::observe_hook_prompt_by_tmux_with_prompt_id_at(
-        "codex",
-        &hook_first.tmux,
-        PROMPT,
-        None,
-        chrono::Utc::now(),
+    append(&repeat.rollout, &opening(&next, PROMPT));
+    let cursor = std::fs::metadata(&repeat.rollout).unwrap().len();
+    append(
+        &repeat.rollout,
+        &(answer_for(&next, RESPONSE) + &opening(&later, PROMPT)),
     );
-    append(&hook_first.rollout, &user_line());
-    let prompt_end = std::fs::metadata(&hook_first.rollout).unwrap().len();
-    assert!(
-        wait_for(Duration::from_secs(5), || {
-            crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&hook_first.tmux)
-                .is_some_and(|binding| binding.last_offset == prompt_end)
-        })
-        .await,
-        "the idle loop never scanned past the hook-observed prompt"
-    );
-    let lease = hook_first.lease(&shared);
-    assert!(hook_first.claim(&shared, 5_704_101, &lease).await.claimed);
-    append_answer(&requests, &hook_first, split_tick).await;
-    assert!(
-        wait_for(Duration::from_secs(15), || !deliveries(
-            &requests,
-            hook_first.channel
-        )
-        .is_empty())
-        .await,
-        "hook-first answer never reached Discord: {:?}",
-        requests.lock().unwrap()
-    );
-
-    // Claim before the scan: the claim's start sits before the prompt, and the repair tail
-    // must deliver under that boundary rather than restamp it.
-    crate::services::tui_prompt_dedupe::observe_hook_prompt_by_tmux_with_prompt_id_at(
-        "codex",
-        &claim_first.tmux,
-        PROMPT,
-        None,
-        chrono::Utc::now(),
-    );
-    let lease = claim_first.lease(&shared);
-    let claim = claim_first.claim(&shared, 5_704_401, &lease).await;
-    assert!(claim.claimed);
-    append(&claim_first.rollout, &user_line());
-    let prompt_end = std::fs::metadata(&claim_first.rollout).unwrap().len();
-    assert!(claim.turn_start_offset < prompt_end);
-    append(&claim_first.rollout, &answer_lines());
-    assert!(
-        wait_for(Duration::from_secs(15), || !deliveries(
-            &requests,
-            claim_first.channel
-        )
-        .is_empty())
-        .await,
-        "claim-first answer never reached Discord: {:?}",
-        requests.lock().unwrap()
-    );
-
-    // A repair tail parked just before bridge capture: the polls meanwhile start no second tail.
-    let (entered, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    *super::super::codex_idle_rollout::CAPTURE_PAUSE
-        .lock()
-        .unwrap() = Some((parked.channel.get(), entered.clone(), resume.clone()));
-    crate::services::tui_prompt_dedupe::observe_hook_prompt_by_tmux_with_prompt_id_at(
-        "codex",
-        &parked.tmux,
-        PROMPT,
-        None,
-        chrono::Utc::now(),
-    );
-    let lease = parked.lease(&shared);
-    assert!(parked.claim(&shared, 5_704_501, &lease).await.claimed);
-    append(&parked.rollout, &(user_line() + &answer_lines()));
-    tokio::time::timeout(Duration::from_secs(10), entered.notified())
-        .await
-        .expect("the repair tail reaches bridge capture");
-    assert_eq!(parked.row().expect("parked row").current_msg_id, 0);
-    let visits = poll_notes(&parked.tmux, PollNote::Visit);
-    assert!(
-        wait_for(Duration::from_secs(10), || poll_notes(
-            &parked.tmux,
-            PollNote::Visit
-        ) >= visits + 2)
-        .await,
-        "polls stopped visiting the parked session"
-    );
-    assert_eq!(
-        tail_starts(parked.channel),
-        1,
-        "polls during the parked tail start no other"
-    );
-    resume.notify_one();
-    assert!(
-        wait_for(Duration::from_secs(15), || !deliveries(
-            &requests,
-            parked.channel
-        )
-        .is_empty())
-        .await,
-        "parked answer never reached Discord"
-    );
-
-    // Same prompt after a completed turn, claimed before it lands: the repair poll meets only
-    // the earlier prompt and must leave the claim, its lease and the cursor as they stand.
-    crate::services::tui_prompt_dedupe::observe_hook_prompt_by_tmux_with_prompt_id_at(
+    let mut lease = repeat.lease(&shared);
+    lease.relay_owner = ExternalInputRelayOwner::BridgeAdapter;
+    let lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
         "codex",
         &repeat.tmux,
-        PROMPT,
-        None,
-        chrono::Utc::now(),
+        lease,
     );
-    let lease = repeat.lease(&shared);
-    let claim = repeat.claim(&shared, 5_704_601, &lease).await;
-    assert!(claim.claimed);
-    let cursor = std::fs::metadata(&repeat.rollout).unwrap().len();
-    assert_eq!(claim.turn_start_offset, cursor);
-    let row_before = serde_json::to_value(repeat.row().expect("repeat row")).unwrap();
+    let mut legacy_row = build_tui_direct_synthetic_inflight_state(
+        ProviderKind::Codex,
+        repeat.channel,
+        MessageId::new(5_704_601),
+        None,
+        PROMPT,
+        &repeat.tmux,
+        Some(&repeat.rollout),
+        cursor,
+        &lease,
+        RelayOwnerKind::None,
+    );
+    legacy_row.native_turn_id = Some(next.clone());
+    synthetic_start::tests::restore_legacy_claim(&shared, legacy_row).await;
+    let row_before = repeat.row().expect("claim");
+    assert_eq!(row_before.turn_start_offset, Some(cursor));
+    assert_eq!(row_before.native_turn_id.as_deref(), Some(next.as_str()));
     let live_lease = || {
         crate::services::tui_prompt_dedupe::external_input_relay_lease(
             "codex",
@@ -678,47 +548,6 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
         )
     };
     let lease_before = live_lease();
-    assert!(
-        wait_for(Duration::from_secs(10), || poll_notes(
-            &repeat.tmux,
-            PollNote::EarlierPrompt
-        ) > 0)
-        .await,
-        "the repair poll never met the earlier prompt"
-    );
-    let visits = poll_notes(&repeat.tmux, PollNote::Visit);
-    assert!(
-        wait_for(Duration::from_secs(10), || poll_notes(
-            &repeat.tmux,
-            PollNote::Visit
-        ) > visits)
-        .await,
-        "polls stopped visiting the repeat session"
-    );
-    assert_eq!(
-        serde_json::to_value(repeat.row().expect("repeat row")).unwrap(),
-        row_before,
-        "the claim stands as it was"
-    );
-    assert_eq!(live_lease(), lease_before);
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&repeat.tmux);
-    assert_eq!(binding.expect("repeat binding").last_offset, cursor);
-    assert_eq!(tail_starts(repeat.channel), 0);
-    append(&repeat.rollout, &(user_line() + &answer_lines()));
-    assert!(
-        wait_for(Duration::from_secs(15), || !deliveries(
-            &requests,
-            repeat.channel
-        )
-        .is_empty())
-        .await,
-        "repeated prompt's answer never reached Discord: {:?}",
-        requests.lock().unwrap()
-    );
-
-    // Rebind: a watcher-owned rebind row holds the channel while its writer feeds the relay
-    // jsonl, so the direct input gets no synthetic row and the loop adds no delivery.
     let mut rebind_row = build_tui_direct_synthetic_inflight_state(
         ProviderKind::Codex,
         rebinding.channel,
@@ -746,15 +575,13 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
         chrono::Utc::now(),
     );
     let lease = rebinding.lease(&shared);
+    shared.tmux_watchers.insert(
+        rebinding.channel,
+        live_watcher(&rebinding.tmux, rebinding.rollout.to_str().unwrap()),
+    );
     assert!(!rebinding.claim(&shared, 5_704_303, &lease).await.claimed);
-    append(&rebinding.rollout, &(user_line() + &answer_lines()));
-
-    let settled_channels = [
-        (&hook_first, 5_704_101),
-        (&claim_first, 5_704_401),
-        (&parked, 5_704_501),
-        (&repeat, 5_704_601),
-    ];
+    super::super::CODEX_IDLE_ROLLOUT_RELAY_STARTED.store(false, Ordering::Release);
+    super::super::spawn_codex_idle_rollout_relay(shared.clone());
     let relay_tick = || super::super::codex_idle_rollout::RELAY_TICKS.load(Ordering::Acquire);
     let settled_tick = relay_tick();
     let rebind_visits = poll_notes(&rebinding.tmux, PollNote::Visit);
@@ -772,42 +599,18 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
         wait_for(Duration::from_secs(10), || relay_tick() > visited_tick).await,
         "the relay sweep did not finish"
     );
-    for (codex, anchor) in settled_channels {
-        assert_settled_answer(&requests, codex, anchor);
-        assert!(codex.row().is_none(), "{} row cleared", codex.tmux);
-        let mailbox = crate::services::discord::mailbox_snapshot(&shared, codex.channel).await;
-        assert_eq!(
-            mailbox.active_user_message_id, None,
-            "{} released",
-            codex.tmux
-        );
-        assert_eq!(tail_starts(codex.channel), 1, "one tail for {}", codex.tmux);
-    }
+    assert!(deliveries(&requests, repeat.channel).is_empty());
     assert!(deliveries(&requests, rebinding.channel).is_empty());
-    assert!(
-        !requests
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, _, body)| body.contains(OLD_RESPONSE)),
-        "an earlier turn's answer is never sent"
-    );
     assert_eq!(
-        frames.load(Ordering::SeqCst),
-        0,
-        "no watcher frame reached a sink"
+        serde_json::to_value(repeat.row().expect("direct claim stays")).unwrap(),
+        serde_json::to_value(row_before).unwrap(),
     );
+    assert_eq!(live_lease(), lease_before);
     let rebind_after = rebinding.row().expect("rebind row stays");
     assert!(rebind_after.rebind_origin);
     assert_eq!(rebind_after.user_msg_id, 5_704_301);
-    for codex in channels {
-        crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
-            .deregister(&codex.tmux);
+    for codex in [&rebinding, &repeat] {
         crate::services::tmux_diagnostics::set_pane_liveness_override_for_tests(&codex.tmux, None);
         crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&codex.tmux);
     }
-    drop(relays);
 }
-
-/// Codex direct input whose claim lands after the idle loop's cursor moved on.
-mod boundary_tests;

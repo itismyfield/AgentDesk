@@ -44,7 +44,6 @@ pub(in crate::services::discord::tui_prompt_relay) async fn claim_tui_direct_syn
         (None, None),
     )
     .await
-    .0
 }
 
 pub(in crate::services::discord::tui_prompt_relay) async fn claim_tui_direct_synthetic_turn_inner<
@@ -57,26 +56,19 @@ pub(in crate::services::discord::tui_prompt_relay) async fn claim_tui_direct_syn
     prompt: (&str, MessageId),
     lease: &ExternalInputRelayLease,
     source: (Option<&(String, u64)>, Option<&str>),
-) -> (TuiDirectSyntheticTurnClaim, Option<(String, u64)>) {
+) -> TuiDirectSyntheticTurnClaim {
     let (prompt_text, anchor_message_id) = prompt;
     let (captured_source, native_turn) = source;
     if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
-        return (
-            TuiDirectSyntheticTurnClaim::new(lease.relay_owner, false, 0),
-            None,
-        );
+        return TuiDirectSyntheticTurnClaim::new(lease.relay_owner, false);
     }
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name);
-    let binding =
-        external_input_relay_binding(provider.as_str(), tmux_session_name, channel_id, binding);
-    let output_path = external_input_relay_output_path(
-        shared,
-        provider.as_str(),
-        tmux_session_name,
-        channel_id,
-        binding.as_ref(),
-    );
+    let (binding, output_path, relay_owner) =
+        synthetic_relay_source(shared, provider.as_str(), channel_id, tmux_session_name);
+    let relay_owner_kind = match relay_owner {
+        ExternalInputRelayOwner::TmuxWatcher => RelayOwnerKind::Watcher,
+        ExternalInputRelayOwner::SessionBoundRelay => RelayOwnerKind::SessionBoundRelay,
+        _ => return TuiDirectSyntheticTurnClaim::new(relay_owner, false),
+    };
     let relay_last_offset = external_input_relay_start_offset(provider, binding.as_ref());
     // #3358 round 2: carry the committed frontier forward, but ONLY for the
     // CURRENT wrapper generation (stale → `None` → no content skip).
@@ -115,14 +107,7 @@ pub(in crate::services::discord::tui_prompt_relay) async fn claim_tui_direct_syn
                 || std::fs::metadata(path).map_or(true, |metadata| *offset > metadata.len())
                 || lease.turn_id.as_deref().is_none_or(str::is_empty)
             {
-                return (
-                    TuiDirectSyntheticTurnClaim {
-                        relay_owner: lease.relay_owner,
-                        claimed: false,
-                        turn_start_offset: *offset,
-                    },
-                    None,
-                );
+                return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
             }
             *offset
         }
@@ -140,36 +125,6 @@ pub(in crate::services::discord::tui_prompt_relay) async fn claim_tui_direct_syn
             "#3358 synthetic inflight offset-authority handover: carried committed relay frontier forward"
         );
     }
-    // The supervisor keeps its producer alive without a watcher; the sink also needs a
-    // watcher reading this output (a Codex TUI watcher on the relay jsonl never sees the rollout).
-    let live_producer_present =
-        crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
-            .get_live_producer(tmux_session_name)
-            .is_some();
-    let relay_owner = tui_direct_synthetic_relay_owner(
-        tui_direct_watcher_can_own_output(
-            &shared.tmux_watchers,
-            tmux_session_name,
-            output_path.as_deref(),
-        ),
-        session_bound_discord_delivery_enabled(),
-        live_producer_present,
-        tui_direct_watcher_covers_output(
-            &shared.tmux_watchers,
-            tmux_session_name,
-            output_path.as_deref(),
-        ),
-    );
-    let relay_owner_kind = match relay_owner {
-        ExternalInputRelayOwner::TmuxWatcher => RelayOwnerKind::Watcher,
-        ExternalInputRelayOwner::SessionBoundRelay => RelayOwnerKind::SessionBoundRelay,
-        _ => RelayOwnerKind::None,
-    };
-
-    let source = output_path
-        .as_ref()
-        .and_then(|path| path.to_str())
-        .map(|path| (path.to_owned(), start_offset));
     // Heap-own the claim future before polling its nested database calls.
     let prepared = claim_tui_direct_synthetic_turn_prepared(SyntheticClaimPreparation {
         identity: SyntheticClaimIdentity {
@@ -189,8 +144,58 @@ pub(in crate::services::discord::tui_prompt_relay) async fn claim_tui_direct_syn
         relay_owner,
         relay_owner_kind,
     });
-    let claim = Box::pin(prepared).await;
-    (claim, source)
+    Box::pin(prepared).await
+}
+
+pub(in crate::services::discord::tui_prompt_relay) fn synthetic_relay_has_consumer(
+    shared: &Arc<SharedData>,
+    provider: &str,
+    channel_id: ChannelId,
+    tmux_session_name: &str,
+) -> bool {
+    synthetic_relay_source(shared, provider, channel_id, tmux_session_name).2
+        != ExternalInputRelayOwner::BridgeAdapter
+}
+
+fn synthetic_relay_source(
+    shared: &Arc<SharedData>,
+    provider: &str,
+    channel_id: ChannelId,
+    tmux_session_name: &str,
+) -> (
+    Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
+    Option<PathBuf>,
+    ExternalInputRelayOwner,
+) {
+    let binding =
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name);
+    let binding = external_input_relay_binding(provider, tmux_session_name, channel_id, binding);
+    let output_path = external_input_relay_output_path(
+        shared,
+        provider,
+        tmux_session_name,
+        channel_id,
+        binding.as_ref(),
+    );
+    let live_producer_present =
+        crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
+            .get_live_producer(tmux_session_name)
+            .is_some();
+    let relay_owner = tui_direct_synthetic_relay_owner(
+        tui_direct_watcher_can_own_output(
+            &shared.tmux_watchers,
+            tmux_session_name,
+            output_path.as_deref(),
+        ),
+        session_bound_discord_delivery_enabled(),
+        live_producer_present,
+        tui_direct_watcher_covers_output(
+            &shared.tmux_watchers,
+            tmux_session_name,
+            output_path.as_deref(),
+        ),
+    );
+    (binding, output_path, relay_owner)
 }
 
 /// Whether the live tmux watcher reads `output_path` itself, path aliases included. The
@@ -216,15 +221,10 @@ pub(in crate::services::discord::tui_prompt_relay) fn tui_direct_watcher_covers_
 }
 
 impl TuiDirectSyntheticTurnClaim {
-    pub(super) fn new(
-        relay_owner: ExternalInputRelayOwner,
-        claimed: bool,
-        turn_start_offset: u64,
-    ) -> Self {
+    pub(super) fn new(relay_owner: ExternalInputRelayOwner, claimed: bool) -> Self {
         Self {
             relay_owner,
             claimed,
-            turn_start_offset,
         }
     }
 }
