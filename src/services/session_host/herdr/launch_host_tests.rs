@@ -667,6 +667,7 @@ async fn a_recorded_relay_is_evidence_for_its_pane_and_is_never_a_lone_shell() {
         ..owner("42401")
     };
     let plan = RecordedStdio {
+        logical_channel: 42_401,
         endpoint: endpoint.clone(),
         owner,
         identity: SessionIdentityKind::DiscordChannel,

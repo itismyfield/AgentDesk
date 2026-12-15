@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::plan::{Seal, Terminal};
 use super::*;
@@ -100,7 +100,7 @@ impl Fixture {
 #[derive(Default)]
 struct Wire {
     messages: Mutex<Vec<Evidence>>,
-    calls: AtomicUsize,
+    calls: Arc<AtomicUsize>,
     edits: AtomicUsize,
     history_access_denied: AtomicBool,
     next: Mutex<Option<Post>>,
@@ -533,8 +533,6 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         payload: text.to_owned(),
     };
     let execution = Uuid::new_v4();
-    let relay_dir = root.join("relay");
-    let header = crate::services::agy_acp::relay::Header::new(7, execution, "fixture".into());
     assert!(matches!(
         LiveReplay::reserve_recorded(root, &gate, 1, lease, execution, None),
         Err(Error::Authority)
@@ -581,6 +579,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
     ));
+    assert_eq!(live.queue(revision("latest card")).unwrap(), Progress::More);
     drop(live);
     assert_eq!(port.calls.load(Ordering::Relaxed), 1);
     assert_eq!(port.edits.load(Ordering::Relaxed), 1);
@@ -607,8 +606,22 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         .unwrap();
     let path = root.join("o_store/7/agy-delivery/100.json");
     let sealed = std::fs::read(&path).unwrap();
-    drop(Replay::recover_recorded(root, &gate, epoch, &plan).unwrap());
+    let mut replay = Replay::recover_recorded(root, &gate, epoch, &plan).unwrap();
+    assert!(matches!(
+        replay.advance(&port, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    drop(replay);
     assert_eq!(std::fs::read(&path).unwrap(), sealed);
+    assert_eq!(port.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        crate::services::tui_o::store::agy_delivery::journal_channels(root).unwrap(),
+        [7]
+    );
+    assert_eq!(
+        recovery::sealed_plans(root, 7).unwrap().as_slice(),
+        std::slice::from_ref(&plan)
+    );
 
     let pane = Fixture::new();
     assert!(
@@ -620,26 +633,117 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     record_custody_scan(root, [7]);
     assert!(!idle_clear(root, 7, execution));
     assert!(
-        recover_custody(
-            root,
-            7,
-            (&relay_dir, &header, None, None),
-            &gate,
-            &port,
-            &Delivery,
-            &effects
-        )
-        .await
-        .unwrap()
+        finish_recorded(root, &gate, epoch, &plan, &port, &Delivery, &effects)
+            .await
+            .unwrap()
     );
     assert!(idle_clear(root, 7, execution));
     assert!(!idle_clear(root, 7, Uuid::new_v4()));
     let messages = port.messages.lock().unwrap();
     assert_eq!(messages.len(), 3);
-    assert_eq!(messages[0].content, "final card");
+    assert_eq!(messages[0].content, "latest card");
     assert_eq!(messages[1].content, "final reply");
     assert_eq!(messages[2].content, "-# 완료");
-    assert_eq!(port.edits.load(Ordering::Relaxed), 1);
+    assert_eq!(port.edits.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg() {
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
+
+    struct Probe(AtomicUsize);
+
+    impl Projection for Probe {
+        async fn apply(&self, _: TurnLease, _: Effect) -> Result<(), String> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
+            Ok(QueueEvidence::CheckedEmpty)
+        }
+    }
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let provider = ProviderKind::Antigravity;
+    let gate = ownership::gate(provider.as_str());
+    let epoch = gate.acquired();
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{"id":"fixture","name":"Fixture","channels":{"antigravity":{"id":"7","runtime":"tui"}}}],
+        "tui_o":{"writer":{"channels":[7],"all_tui":false}}
+    })).unwrap();
+    let _home = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let key = TurnKey {
+        destination: id(7),
+        id: id(100),
+        nonce: Uuid::new_v4(),
+    };
+    let lease = TurnLease {
+        key,
+        revision: id(1),
+    };
+    let execution = Uuid::new_v4();
+    let plan = Plan::record(
+        Seal {
+            key,
+            last_seq: 42,
+            terminal: Terminal::Failed,
+        },
+        None,
+        Some(super::plan::FAILED_FOOTER.into()),
+    )
+    .unwrap();
+    drop(LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, execution, None).unwrap());
+    Journal::live_recorded(root.path(), lease, execution, None, false)
+        .unwrap()
+        .seal(plan.stamp())
+        .unwrap();
+    let inflight = root.path().join("inflight-fixture");
+    boot_recovery::discover_before_reap(inflight.clone(), Some(&pool), &provider)
+        .await
+        .unwrap();
+    assert!(idle_scan_complete(root.path()));
+    let posts = Arc::new(AtomicUsize::new(0));
+    let effects = Probe(AtomicUsize::new(0));
+    let recover = || {
+        boot_recovery::recover_pending(
+            boot_recovery::RecoveryScope {
+                inflight_root: &inflight,
+                root: root.path(),
+                pool: &pool,
+                provider: &provider,
+                token_hash: "fixture",
+            },
+            std::future::ready(Some(Wire {
+                calls: posts.clone(),
+                ..Wire::default()
+            })),
+            &Delivery,
+            &effects,
+            |_| std::future::ready(Ok(None)),
+        )
+    };
+    sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id)
+        VALUES ('fixture-foreign','antigravity','idle','discord_channel','other-bot','7')")
+        .execute(&pool).await.unwrap();
+    recover().await;
+    assert_eq!(posts.load(Ordering::Relaxed), 0);
+    sqlx::query("DELETE FROM sessions WHERE session_key='fixture-foreign'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    recover().await;
+    recover().await;
+    assert_eq!(posts.load(Ordering::Relaxed), 1);
+    assert_eq!(effects.0.load(Ordering::Relaxed), 2);
+    assert!(idle_clear(root.path(), 7, execution));
+    gate.close();
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test]
@@ -669,7 +773,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
                     .seal_unsent()
                     .unwrap();
             assert!(plan.body.is_empty());
-            let plans = recovery::unsent_plans(root.path(), 7).unwrap();
+            let plans = recovery::sealed_plans(root.path(), 7).unwrap();
             assert_eq!(plans, [plan]);
             assert!(
                 finish_recorded(
@@ -684,7 +788,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
                 .await
                 .unwrap()
             );
-            assert!(recovery::unsent_plans(root.path(), 7).unwrap().is_empty());
+            assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
             assert_eq!(
                 wire.messages.lock().unwrap()[0].content,
                 "-# Antigravity 실행 실패"
@@ -693,7 +797,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
             finish_unreserved(&gate, epoch, lease, &effects)
                 .await
                 .unwrap();
-            assert!(recovery::unsent_plans(root.path(), 7).unwrap().is_empty());
+            assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
         }
         assert_eq!(wire.calls.load(Ordering::Relaxed), usize::from(reserved));
         assert!(effects.inflight.get().is_none());
@@ -706,7 +810,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
 
 #[tokio::test]
 async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
-    use crate::services::agy_acp::relay::{Controller, Header, Prefix, Relay, output};
+    use crate::services::agy_acp::relay::{Controller, Header, Relay, output};
     use crate::services::session_host::HostRecovery;
     use std::process::Stdio;
 
@@ -793,24 +897,16 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
             );
             effects.inflight.set(Some(next));
             let mut controller = Controller::attach(&dir, &header).await.unwrap();
-            let intent = controller
+            controller
                 .intent(output::prompt_intent(next.key))
                 .await
                 .unwrap();
             drop(controller);
-            loop {
-                assert!(
-                    !recover().await.unwrap(),
-                    "a durable prompt intent must remain held"
-                );
-                let end = Prefix::open(&dir, &header).unwrap().durable_end().unwrap();
-                if end > intent.end {
-                    break;
-                }
+            while !recover().await.unwrap() {
                 tokio::task::yield_now().await;
             }
-            assert_eq!(effects.inflight.get(), Some(next));
-            assert_eq!(port.calls.load(Ordering::Relaxed), 1);
+            assert!(effects.inflight.get().is_none());
+            assert_eq!(port.calls.load(Ordering::Relaxed), 2);
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
         },

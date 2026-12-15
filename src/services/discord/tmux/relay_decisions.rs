@@ -8,7 +8,6 @@ use crate::db::turns::TurnTokenUsage;
 use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::provider::ProviderKind;
 use crate::services::session_backend::StreamLineState;
-use crate::services::tmux_diagnostics::tmux_exit_reason_is_normal_completion;
 
 use super::{
     TerminalRelayDecision, WATCHER_POST_TERMINAL_IDLE_WINDOW, WatcherStopDecision,
@@ -75,13 +74,6 @@ pub(super) fn record_watcher_invariant(
     )
 }
 
-pub(super) fn tmux_death_is_normal_completion(
-    reason: Option<&str>,
-    _diagnostic: Option<&str>,
-) -> bool {
-    reason.is_some_and(tmux_exit_reason_is_normal_completion)
-}
-
 pub(super) fn stream_line_state_token_usage(state: &StreamLineState) -> Option<TurnTokenUsage> {
     let usage = TurnTokenUsage {
         input_tokens: state.accum_input_tokens,
@@ -134,7 +126,6 @@ pub(super) fn terminal_relay_decision(
             task_notification_kind,
             Some(TaskNotificationKind::MonitorAutoTurn)
         ) && has_user_visible_assistant_text,
-        should_enqueue_notify_outbox: false,
         suppressed: is_task_notification && !has_user_visible_assistant_text,
     }
 }
