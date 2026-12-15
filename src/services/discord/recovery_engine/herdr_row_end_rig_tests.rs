@@ -333,6 +333,7 @@ impl Run {
         let pool = db.connect_and_migrate().await;
         let mock = DiscordMockState::new();
         mock.allow_channel(channel);
+        mock.name_channel(channel, "row-end");
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         let mut shared =
