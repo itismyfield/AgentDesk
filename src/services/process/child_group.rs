@@ -4,6 +4,35 @@ use std::time::Duration;
 
 pub const EXIT_DRAIN: Duration = Duration::from_secs(1);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessGroupProbe {
+    Live,
+    Gone,
+    ProbeError,
+}
+
+#[cfg(unix)]
+fn unix_kill_zero_probe(target: libc::pid_t) -> ProcessGroupProbe {
+    if unsafe { libc::kill(target, 0) } == 0 {
+        return ProcessGroupProbe::Live;
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(libc::ESRCH) => ProcessGroupProbe::Gone,
+        Some(libc::EPERM) => ProcessGroupProbe::Live,
+        _ => ProcessGroupProbe::ProbeError,
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn unix_process_presence(pid: u32) -> ProcessGroupProbe {
+    unix_kill_zero_probe(pid as libc::pid_t)
+}
+
+#[cfg(unix)]
+pub fn process_group_probe(pgid: u32) -> ProcessGroupProbe {
+    unix_kill_zero_probe(-(pgid as libc::pid_t))
+}
+
 #[cfg(unix)]
 pub(crate) struct UnreapedChild {
     pid: u32,
@@ -55,14 +84,12 @@ impl UnreapedChild {
     }
 
     pub(crate) fn has_orphans(&self) -> io::Result<bool> {
-        use super::ProcessGroupProbe::{Gone, Live, ProbeError};
+        use ProcessGroupProbe::{Gone, Live, ProbeError};
         if !self.owned_group {
             return Ok(false);
         }
-        match (
-            super::process_group_probe(self.pid),
-            super::unix_process_presence(self.pid),
-        ) {
+        let pid = self.pid;
+        match (process_group_probe(pid), unix_process_presence(pid)) {
             (Live, Gone) => Ok(true),
             (Gone, _) | (_, Live) => Ok(false),
             (ProbeError, _) | (_, ProbeError) => Err(io::Error::other("relay group probe failed")),

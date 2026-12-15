@@ -1,7 +1,6 @@
 use super::*;
 use crate::domain::{atomic_write, file_sync};
 use crate::services::herdr_launch::{relay_inactive, workspace_marker};
-use crate::services::session_host::herdr::contract::{FrameWrite, HerdrTransportError};
 use crate::services::session_host::herdr::model::HerdrWorkspace;
 use crate::services::tui_prompt_dedupe::binding_context::context_path;
 use serde::{Deserialize, Serialize};
@@ -214,9 +213,9 @@ impl PlacedPendingRecovery {
             return Err(HerdrGateRefusal::PaneUnverified { transient: false });
         }
         let target = proof.pin(fence)?;
-        let admitted = move |write: FrameWrite<'_>| {
+        let admitted = move |write: contract::FrameWrite<'_>| {
             if !matches!(relay_inactive(&record), Ok(true)) {
-                return Err(HerdrTransportError::NotSent(
+                return Err(contract::HerdrTransportError::NotSent(
                     "agy relay end unconfirmed".into(),
                 ));
             }
