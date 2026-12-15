@@ -286,11 +286,12 @@ async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg
     use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
     use crate::services::session_host::surface_policy::{self, Relation};
     use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
-    use crate::services::tui_o::cutover::test_override::force_boot;
+    use crate::services::tui_o::cutover::test_override::{AS_CHILD_ENV, CHANNELS_ENV, force_boot};
     use crate::services::tui_o::store::{LEDGER_FILE, OStore, STORE_DIR_NAME};
     use crate::services::tui_o::turn_mode::TestConfirmation;
 
-    let (parent, child) = (69_185_425, 69_185_426);
+    let child = 69_185_426_u64;
+    let parent = child ^ (1 << 52);
     let (rig, config, _, migration) = pristine_thread(parent, child).await;
     let channel = ChannelId::new(child);
     let provider = ProviderKind::Claude;
@@ -312,16 +313,31 @@ async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg
     let _confirmation = TestConfirmation::new(child);
     assert_eq!(surface_policy::relation(child), Relation::Child { parent });
     assert_eq!(known_thread_parent(channel), None);
+    let marks = rig.root.path().join("worker-children");
+    let _children =
+        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(AS_CHILD_ENV, &marks);
+    let _channels = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        CHANNELS_ENV,
+        format!(r#"[[{child},"claude_tui"]]"#).as_ref(),
+    );
     let pending = pending_delivery(child);
     let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), child);
     supervisor.tick().await;
     assert_eq!(supervisor.state()["activity"], "unknown");
     assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
     assert_eq!(known_thread_parent(channel), None);
+    let watch = rig.watch();
+    let (_, held) = read(&rig.shared, &provider, channel, watch.clone()).await;
+    assert_eq!(held.notice.hold_leaf, Some("current_unresolved"));
     std::fs::remove_file(pending).unwrap();
     supervisor.tick().await;
+    assert!(
+        std::fs::read_to_string(marks)
+            .unwrap()
+            .contains(&format!("{child} {parent}\n"))
+    );
+    assert!(held.validate_collected(&watch).await.is_none());
     assert_eq!(supervisor.state()["activity"], "idle");
-    let watch = rig.watch();
     let (answer, stamp) = read(&rig.shared, &provider, channel, watch.clone()).await;
     assert_eq!(answer, observed(Activity::Idle, "no_session"));
     assert!(stamp.publish(&watch, || ()).await.is_some());
