@@ -24,7 +24,6 @@ use super::{
 };
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::domain::outbound::result::DeliveryResult;
-use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::provider::ProviderKind;
 use formatting::ReplaceLongMessageOutcome;
 
@@ -795,45 +794,37 @@ impl TurnGateway for DiscordGateway {
                 shared: &self.shared,
                 token: &live_turn.token,
             };
-            let after_admission: PortFuture<'_, bool> = Box::pin(async move {
-                let late_settlement = (self.shared.router_ports.checkpoint_waits)(channel_id);
-                if !late_settlement {
-                    let source_message_generations =
-                        intervention.source_message_queued_generations();
-                    queue_marker::drain_dispatched_queue_markers(
-                        &self.shared,
-                        &self.http,
-                        channel_id,
-                        intervention.message_id,
-                        &source_message_generations,
-                    )
-                    .await;
+            let after_admission: PortFuture<'_, ()> = Box::pin(async move {
+                let source_message_generations = intervention.source_message_queued_generations();
+                queue_marker::drain_dispatched_queue_markers(
+                    &self.shared,
+                    &self.http,
+                    channel_id,
+                    intervention.message_id,
+                    &source_message_generations,
+                )
+                .await;
 
-                    // Dormant queued dispatch keeps the legacy marker/card handoff order.
-                    let drained = drain_merged_queued_placeholders(
-                        &self.shared,
-                        channel_id,
-                        intervention.message_id,
-                        &intervention.source_message_ids,
-                    )
-                    .await;
-                    for teardown in drained {
-                        let placeholder_msg_id = teardown.card();
-                        let result =
-                            queued_card_gate::teardown_delete(&self.http, &self.shared, teardown)
-                                .await;
-                        // #3607: observe the merged-queued-placeholder drain delete.
-                        crate::services::observability::emit_relay_delete_result(
-                            self.provider.as_str(),
-                            channel_id.get(),
-                            placeholder_msg_id.get(),
-                            "gateway_queued_placeholder_drain",
-                            "delete_nonterminal",
-                            &result,
-                        );
-                    }
+                let drained = drain_merged_queued_placeholders(
+                    &self.shared,
+                    channel_id,
+                    intervention.message_id,
+                    &intervention.source_message_ids,
+                )
+                .await;
+                for teardown in drained {
+                    let placeholder_msg_id = teardown.card();
+                    let result =
+                        queued_card_gate::teardown_delete(&self.http, &self.shared, teardown).await;
+                    crate::services::observability::emit_relay_delete_result(
+                        self.provider.as_str(),
+                        channel_id.get(),
+                        placeholder_msg_id.get(),
+                        "gateway_queued_placeholder_drain",
+                        "delete_nonterminal",
+                        &result,
+                    );
                 }
-                late_settlement
             });
             let admission = QueuedAdmission {
                 provider: self.provider.clone(),
@@ -847,28 +838,14 @@ impl TurnGateway for DiscordGateway {
                 dispatch_lease: dispatch_lease.clone(),
             };
             let admit = self.shared.router_ports.admit_and_finish_queued;
-            let (late_settlement, result) = match admit(&deps, admission, after_admission).await {
-                QueuedRun::Finished {
-                    after_admission,
-                    result,
-                } => (after_admission, result),
+            let result = match admit(&deps, admission, after_admission).await {
+                QueuedRun::Finished(result) => result,
                 QueuedRun::NotAdmitted => return Ok(()),
                 QueuedRun::RejectedRestore => {
                     return Err("queued admission failed to restore dequeued head".to_string());
                 }
             };
-            let result = result.map_err(|e| e.to_string())?;
-            if late_settlement && result == IntakeExecution::Executed {
-                super::queue_dispatch::settle_executed_queued_intake(
-                    &self.shared,
-                    &self.http,
-                    &self.provider,
-                    channel_id,
-                    intervention,
-                    "gateway_queued_placeholder_drain",
-                )
-                .await;
-            }
+            result.map_err(|e| e.to_string())?;
             Ok(())
         })
     }

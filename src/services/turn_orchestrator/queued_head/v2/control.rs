@@ -367,7 +367,7 @@ impl Owner {
         &mut self,
         claimed: (&Front, u64),
         followers: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), BeforeEffect> {
         self.take_claimed(claimed, followers, TerminalOutcome::Completed)
     }
 
@@ -377,7 +377,7 @@ impl Owner {
         &mut self,
         claimed: (&Front, u64),
         followers: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), BeforeEffect> {
         self.take_claimed(claimed, followers, TerminalOutcome::Failed)
     }
 
@@ -386,12 +386,12 @@ impl Owner {
         (front, number): (&Front, u64),
         followers: usize,
         outcome: TerminalOutcome,
-    ) -> Result<(), String> {
+    ) -> Result<(), BeforeEffect> {
         let claimed = number == self.claim_number
             && (self.front_claim.as_ref()).is_some_and(|c| is_front(c, front))
             && self.front().is_some_and(|now| is_front(&now, front));
         if !claimed {
-            return Err("NotSent(\"front_not_granted\")".into());
+            return Err(BeforeEffect::FrontChanged);
         }
         let mut next = self.snapshot.clone();
         let taken = (1 + followers).min(next.items.len());

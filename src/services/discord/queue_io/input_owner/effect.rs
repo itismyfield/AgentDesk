@@ -20,7 +20,6 @@ pub struct PreparedPayload {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Completion {
-    /// Content and Enter went, whether or not the transcript receipt was observed.
     Submitted,
     /// No key reached the pane for a reason a later look may clear; the original waits at the
     /// front. Only the leaf answers this: `run` reports it as a NotSent once the owner holds it.

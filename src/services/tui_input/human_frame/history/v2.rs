@@ -629,7 +629,6 @@ struct Context {
     attempt: ScopedAttempt,
     namespace: String,
     key: Value,
-    receipt_only: bool,
 }
 thread_local! { static CONTEXT: std::cell::RefCell<Option<Context>> = const { std::cell::RefCell::new(None) }; }
 struct Scope(Option<Context>);
@@ -666,7 +665,6 @@ pub fn with_attempt<T>(
             attempt: ScopedAttempt::Ledger(registry.clone()),
             namespace: namespace.into(),
             key: key.clone(),
-            receipt_only: false,
         },
         f,
     ))
@@ -688,7 +686,6 @@ pub fn with_channel_attempt<T>(
             },
             namespace: namespace.into(),
             key: ticket.key.clone(),
-            receipt_only: false,
         },
         f,
     ))
@@ -697,9 +694,7 @@ pub fn with_channel_attempt<T>(
 #[cfg(unix)]
 pub fn scoped_channel_ticket() -> Result<(String, native::Ticket), String> {
     let context = context().ok_or("native attempt scope unavailable")?;
-    if !context.receipt_only
-        && let ScopedAttempt::Channel { ticket, .. } = context.attempt
-    {
+    if let ScopedAttempt::Channel { ticket, .. } = context.attempt {
         return Ok((context.namespace, *ticket));
     }
     Err("native channel attempt scope unavailable".into())
@@ -712,9 +707,6 @@ pub(super) fn scoped_register(
     frame: &str,
 ) -> Option<Result<(), String>> {
     let c = context()?;
-    if c.receipt_only {
-        return Some(Err("a receipt scope registers nothing".into()));
-    }
     let (provider, session, nonce, _) = args;
     let (registered, source) = match c.attempt {
         ScopedAttempt::Ledger(registry) => (
@@ -858,27 +850,6 @@ pub(super) fn scoped_observed(
 }
 pub(super) fn scoped() -> bool {
     context().is_some()
-}
-
-/// The exact attempt a diagnostic receipt thread records into: its registry, namespace and key,
-/// and nothing that writes a pane (no writer lease, payload permit or content scope).
-pub(crate) struct ReceiptContext(Context);
-impl ReceiptContext {
-    pub(crate) fn capture() -> Option<Self> {
-        context().map(|c| {
-            Self(Context {
-                receipt_only: true,
-                ..c
-            })
-        })
-    }
-    /// Runs `f` with this attempt's history scope on the calling thread; a registration under it
-    /// is refused, so only the receipt of the already prepared frame is recorded.
-    pub(crate) fn enter<T>(&self, f: impl FnOnce() -> T) -> T {
-        let previous = CONTEXT.with(|slot| slot.replace(Some(self.0.clone())));
-        let _scope = Scope(previous);
-        f()
-    }
 }
 
 /// Live, unabandoned passive and stand-in unbound entries as one V1 list, each beside the passive
