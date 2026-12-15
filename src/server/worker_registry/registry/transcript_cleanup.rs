@@ -22,11 +22,14 @@ fn cadence() -> tokio::time::Interval {
     timer
 }
 
-pub(super) async fn run(
+pub(super) async fn run<F>(
     pool: Arc<PgPool>,
     shutdown: Arc<AtomicBool>,
     local: impl Fn() -> Option<(PathBuf, PathBuf, Option<String>)> + Copy + Send + 'static,
-) {
+    protected_ids: impl Fn(Arc<PgPool>, Duration) -> F + Copy + Send + 'static,
+) where
+    F: std::future::Future<Output = Option<std::collections::HashSet<Uuid>>>,
+{
     let mut timer = cadence();
     loop {
         timer.tick().await;
@@ -48,7 +51,12 @@ pub(super) async fn run(
                 {
                     return (None, None);
                 }
-                runtime.block_on(protection(&pool, &runtime_root, local_node.as_deref()))
+                runtime.block_on(protection(
+                    &pool,
+                    &runtime_root,
+                    local_node.as_deref(),
+                    protected_ids(pool.clone(), DB_WAIT),
+                ))
             };
             let report = kernel::cleanup(
                 &home,
@@ -72,8 +80,9 @@ async fn protection(
     pool: &PgPool,
     runtime_root: &std::path::Path,
     local_node: Option<&str>,
+    ids: impl std::future::Future<Output = Option<std::collections::HashSet<Uuid>>>,
 ) -> (Option<TranscriptProtection>, Option<TranscriptProtection>) {
-    let Some(ids) = super::protected_transcript_ids(pool, DB_WAIT).await else {
+    let Some(ids) = ids.await else {
         return (None, None);
     };
     let Ok(paths) = transcript_evidence::protected_paths() else {
@@ -283,7 +292,8 @@ mod tests {
             }
             files.push(leaf);
         }
-        let snapshot = protection(&pool, runtime.path(), Some("unix-fixture")).await;
+        let ids = super::super::protected_transcript_ids(Arc::new(pool.clone()), DB_WAIT);
+        let snapshot = protection(&pool, runtime.path(), Some("unix-fixture"), ids).await;
         assert!(snapshot.0.is_some());
         assert!(snapshot.1.as_ref().unwrap().ids.contains(&active));
         let report = kernel::cleanup(&home_path, now, || false, || snapshot);

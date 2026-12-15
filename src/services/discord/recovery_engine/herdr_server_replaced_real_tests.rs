@@ -309,7 +309,14 @@ async fn expired_thirty_day_bound_row_restarts_without_a_cached_candidate_pg() {
         LOGICAL,
     )
     .unwrap();
-    let probe = Probe::in_home("claude", cwd, id, home).unwrap();
+    let probe = Probe::in_home(
+        "claude",
+        cwd,
+        id,
+        home,
+        crate::services::codex_tui::session::prove_codex_rollout_by_session_id,
+    )
+    .unwrap();
     assert!(probe.expired(modified).is_none());
     assert!(probe.expired(now).is_some());
     let row = real.fx.row().await.unwrap();

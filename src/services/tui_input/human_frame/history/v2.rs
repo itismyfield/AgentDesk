@@ -315,9 +315,6 @@ impl Registry {
             capacity: CAPACITY,
         }
     }
-    fn capacity(&self) -> usize {
-        self.capacity
-    }
     pub fn runtime() -> Result<Self, String> {
         Ok(Self::shared(path()?))
     }
@@ -473,7 +470,7 @@ impl Registry {
         {
             return Err("missing full attempt identity".into());
         }
-        let capacity = self.capacity();
+        let capacity = self.capacity;
         let bind = self.transaction(|state| {
             if let Some((registered, _)) = state.locate(namespace, &key) {
                 if registered.frame.hash != hash(frame)

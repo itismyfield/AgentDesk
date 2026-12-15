@@ -843,22 +843,9 @@ pub fn launch_endpoint(endpoint: ChannelEndpoint) -> HerdrLaunchEndpoint {
 #[path = "turn_host_tests.rs"]
 pub(crate) mod tests;
 
-pub fn permits_cold_dispatch(host: &TurnHost, logical: Option<&str>) -> bool {
-    use crate::services::session_host::{HostKind, HostSessionRef, host_for};
-    cold_dispatch(
-        host,
-        logical.map(|logical| host_for(HostKind::Tmux).presence(HostSessionRef::tmux(logical))),
-    )
-}
-
-fn cold_dispatch(
-    host: &TurnHost,
-    presence: Option<crate::services::session_host::HostPresence>,
-) -> bool {
+pub fn permits_cold_dispatch(host: &TurnHost, tmux_missing: bool) -> bool {
     use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-    use crate::services::session_host::HostPresence;
-
-    if presence != Some(HostPresence::Missing) {
+    if !tmux_missing {
         return false;
     }
     match host {
@@ -871,12 +858,4 @@ fn cold_dispatch(
         TurnHost::Return(plan) => plan.record.state == HostedState::Retired,
         TurnHost::Refused(_) => false,
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn cold_dispatch_for_tests(
-    host: &TurnHost,
-    presence: Option<crate::services::session_host::HostPresence>,
-) -> bool {
-    cold_dispatch(host, presence)
 }

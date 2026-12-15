@@ -164,11 +164,33 @@ pub(crate) fn provider_is_claude(provider_name: Option<&str>) -> bool {
     provider_name.is_some_and(|provider| provider.eq_ignore_ascii_case("claude"))
 }
 
+pub async fn idle_cleanup_session_is_unoccupied(pool: &sqlx::PgPool, session_key: &str) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT status IN ('idle', 'disconnected', 'aborted')
+             AND active_dispatch_id IS NULL
+             AND COALESCE(active_children, 0) = 0
+             AND NOT EXISTS (
+                 SELECT 1 FROM sessions child
+                 WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL
+             )
+         FROM sessions WHERE session_key = $1",
+    )
+    .bind(session_key)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
 #[derive(Clone, Copy)]
 enum ExpiryProvider {
     Claude,
     Codex,
 }
+
+type CodexProof =
+    fn(Option<&str>, Option<&str>, Option<&Path>) -> Result<PathBuf, serde_json::Value>;
 
 #[derive(Clone)]
 pub struct Probe {
@@ -176,6 +198,7 @@ pub struct Probe {
     cwd: PathBuf,
     id: String,
     home: Option<PathBuf>,
+    codex_proof: CodexProof,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,6 +219,7 @@ impl Probe {
         cwd: PathBuf,
         id: String,
         home: Option<PathBuf>,
+        codex_proof: CodexProof,
     ) -> Option<Self> {
         uuid::Uuid::parse_str(&id).ok()?;
         if !cwd.is_absolute() || !cwd.is_dir() {
@@ -210,6 +234,7 @@ impl Probe {
             cwd,
             id,
             home,
+            codex_proof,
         })
     }
 
@@ -247,11 +272,9 @@ impl Probe {
     }
 
     fn codex(&self, now: SystemTime) -> Option<Expired> {
-        use crate::services::codex_tui::session::prove_codex_rollout_by_session_id;
         let [sessions, archive] = self.codex_roots()?;
         let cwd = self.cwd.to_str()?;
-        let prove =
-            |root: &Path| prove_codex_rollout_by_session_id(Some(&self.id), Some(cwd), Some(root));
+        let prove = |root: &Path| (self.codex_proof)(Some(&self.id), Some(cwd), Some(root));
         let active = prove(&sessions);
         if let Ok(path) = &active
             && let (_, _, false) = transcript_evidence::inspect(path, now).ok()??

@@ -182,7 +182,12 @@ pub(super) fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
 
 /// A Herdr start under the channel's key reads its current execution; a watch never reuses an old
 /// host proof. An unclear read of a Bound execution asks the shared dead-Bound recovery.
-pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value) -> Observed {
+pub(super) async fn observe(
+    shared: &Shared,
+    channel: ChannelId,
+    context: &Value,
+    home: crate::services::discord::previous_provider_session::ExpiryHome,
+) -> Observed {
     use crate::services::claude_tui::host_input::busy::BusyState;
     use crate::services::discord::previous_provider_session;
     let origin = super::InputOrigin::from_context(Some(context));
@@ -227,7 +232,7 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
             };
             if let (Some(key), Some(logical)) = (key.as_deref(), logical.as_deref())
                 && previous_provider_session::stored_legacy_idle_expiry(
-                    shared, provider, channel, key, logical,
+                    shared, provider, channel, key, logical, home,
                 )
                 .await
             {
@@ -296,7 +301,7 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
     let HostedRecord::Known(record) = &row.record else {
         return Observed::Native(Screen::Unknown);
     };
-    let expiry = previous_provider_session::stored_bound_expiry(shared, row).await;
+    let expiry = previous_provider_session::stored_bound_expiry(shared, row, home).await;
     if expiry.is_some()
         && let Some(result) =
             crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry(

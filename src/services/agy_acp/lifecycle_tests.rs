@@ -791,7 +791,7 @@ fn boot_sweep_clears_only_the_recorded_group_and_holds_on_probe_errors() {
         identity.persisted_macos_lstart_hash(),
     );
     let reaper = std::thread::spawn(move || leader.child.wait());
-    assert_eq!(child_record::sweep_recorded(&record), Ok(()));
+    assert_eq!(child::sweep_recorded(&record), Ok(()));
     assert!(group_gone(pid) && !record.exists());
     join_within(reaper, WAIT_CAP).unwrap();
 
@@ -800,12 +800,12 @@ fn boot_sweep_clears_only_the_recorded_group_and_holds_on_probe_errors() {
     let wrong = identity.persisted_starttime().map(|t| t + 1);
     let lstart = identity.persisted_macos_lstart_hash().map(|t| t + 1);
     let record = write_record(dir, pid, wrong, lstart);
-    assert_eq!(child_record::sweep_recorded(&record), Ok(()));
+    assert_eq!(child::sweep_recorded(&record), Ok(()));
     assert!(alive(pid) && !record.exists());
 
     // An unverifiable live PID holds: record kept, the actor spawns nothing.
     let record = write_record(dir, pid, None, None);
-    assert!(child_record::sweep_recorded(&record).is_err() && record.exists() && alive(pid));
+    assert!(child::sweep_recorded(&record).is_err() && record.exists() && alive(pid));
     let launch = fake_launch(dir, "short");
     let held = run(
         &actor::spawn(Some(dir.into()), QUICK_CANCEL),

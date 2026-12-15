@@ -51,7 +51,7 @@ pub struct AgyAcpConfig {
 }
 
 impl AgyAcpConfig {
-    pub fn is_default(&self) -> bool {
+    pub(crate) fn is_default(&self) -> bool {
         !self.enabled
     }
 }

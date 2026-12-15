@@ -843,7 +843,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wa
         }
         return Wait::Event(cause);
     }
-    match start_wait::observe(shared, channel, context).await {
+    match start_wait::observe(shared, channel, context, super::expiry_home).await {
         start_wait::Observed::Legacy => {}
         // The driver preserves a known host refusal as a typed, confirmed non-send.
         start_wait::Observed::Refused => return Wait::Go,
@@ -1308,9 +1308,7 @@ pub(super) fn execute_owned(
         shared: turn.shared.or(runtime.as_ref()),
         ..turn
     };
-    if late.expired_start
-        && !crate::services::turn_host::permits_cold_dispatch(turn.host, turn.tmux_session_name)
-    {
+    if late.expired_start && !super::permits_cold_dispatch(turn.host, turn.tmux_session_name) {
         let error = effect::unsent("expired_session_host_changed".into());
         let _ = settled.send(Err(error.clone()));
         return Err(error);

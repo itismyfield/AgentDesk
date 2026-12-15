@@ -199,6 +199,7 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
             f.current.clone(),
             PRIOR.into(),
             Some(home.clone()),
+            crate::services::codex_tui::session::prove_codex_rollout_by_session_id,
         )
         .unwrap();
         let stamp = |days: u64| {

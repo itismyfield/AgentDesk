@@ -11,7 +11,18 @@ use crate::services::tui_o::store::agy_spool::replay::{
 use uuid::Uuid;
 
 pub fn protected_conversation_ids(root: &Path) -> io::Result<HashSet<Uuid>> {
-    let mut ids = super::child_record::live_conversation_ids(root)?;
+    #[cfg(unix)]
+    let gone = |record: &super::child_record::Record| {
+        super::relay::launch::recorded_group_gone(
+            record.pid,
+            record.pgid,
+            record.starttime,
+            record.macos_lstart_hash,
+        )
+    };
+    #[cfg(not(unix))]
+    let gone = |_: &super::child_record::Record| false;
+    let mut ids = super::child_record::live_conversation_ids(root, gone)?;
     ids.extend(unsettled_conversation_ids(root)?);
     Ok(ids)
 }

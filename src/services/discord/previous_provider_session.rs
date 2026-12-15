@@ -5,9 +5,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use super::{SharedData, session_locator};
-use crate::db::dispatched_sessions::{
-    ProviderSessionIds, idle_cleanup_session_is_unoccupied, load_provider_session_ids_pg,
-};
+use crate::db::dispatched_sessions::{ProviderSessionIds, load_provider_session_ids_pg};
 use crate::db::session_transcripts::PreviousProviderSession;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{binding_context, hosted_source};
@@ -233,12 +231,16 @@ fn matching_transcript(provider: &ProviderKind, id: &str, path: &Path) -> Option
 
 pub(in crate::services::discord) const EXPIRED: &str = "expired_provider_session";
 
+pub(in crate::services::discord) type ExpiryHome =
+    fn(ProviderKind, ChannelId, &str) -> Option<Option<PathBuf>>;
+
 pub(in crate::services::discord) struct ExpiryTarget<'a> {
     pub cwd: &'a str,
     pub key: Option<&'a str>,
     pub logical: Option<&'a str>,
     pub transition: &'a tokio::sync::OwnedMutexGuard<()>,
     pub current: Option<&'a Arc<CancelToken>>,
+    pub home: ExpiryHome,
 }
 
 pub(in crate::services::discord) async fn expire_before_resume(
@@ -288,15 +290,16 @@ pub(in crate::services::discord) async fn expire_before_resume(
         id.clone(),
         channel,
         logical.to_owned(),
+        target.home,
     )
     .await
     else {
         return Ok(false);
     };
-    if !shared
-        .session_transition_locks
-        .holds_guard(channel, target.transition)
-    {
+    if !Arc::ptr_eq(
+        tokio::sync::OwnedMutexGuard::mutex(target.transition),
+        &shared.session_transition_locks.lock(channel),
+    ) {
         return Err("expired_session_transition_changed");
     }
     #[cfg(unix)]
@@ -364,6 +367,10 @@ pub(in crate::services::discord) async fn expire_before_resume(
     *memento_context_loaded = false;
     *reason = EXPIRED;
     Ok(true)
+}
+
+pub(in crate::services::discord) fn tmux_missing(logical: &str) -> bool {
+    tmux_presence(logical) == crate::services::session_host::HostPresence::Missing
 }
 
 fn tmux_presence(logical: &str) -> crate::services::session_host::HostPresence {
@@ -733,7 +740,9 @@ impl ExpiryTurn {
     }
 }
 
-use adk_engine::services::session_selector_validity::{Expired, Probe};
+use adk_engine::services::session_selector_validity::{
+    Expired, Probe, idle_cleanup_session_is_unoccupied,
+};
 
 fn selector_id(ids: &crate::db::dispatched_sessions::ProviderSessionIds) -> Option<&str> {
     let mut known = [
@@ -782,9 +791,10 @@ impl StoredExpiry {
         provider: ProviderKind,
         channel: ChannelId,
         logical: String,
+        home: ExpiryHome,
     ) -> Option<Self> {
         let native = selector_id(&ids)?.to_owned();
-        Self::capture(provider, ids.cwd?, native, channel, logical).await
+        Self::capture(provider, ids.cwd?, native, channel, logical, home).await
     }
 
     async fn capture(
@@ -793,15 +803,18 @@ impl StoredExpiry {
         native: String,
         channel: ChannelId,
         logical: String,
+        home: ExpiryHome,
     ) -> Option<Self> {
         tokio::task::spawn_blocking(move || {
-            let home = super::org_schema::predicted_launch_home(
-                provider.clone(),
-                Some(channel.get()),
-                &logical,
-            )
-            .ok()?;
-            let probe = Probe::in_home(provider.as_str(), cwd.into(), native, home)?;
+            let home = home(provider.clone(), channel, &logical)?;
+            let probe = Probe::in_home(
+                provider.as_str(),
+                cwd.into(),
+                native,
+                home,
+                crate::services::codex_tui::session::prove_codex_rollout_by_session_id,
+            )?;
+
             let expired = probe.expired(std::time::SystemTime::now())?;
             Some(Self(probe, expired))
         })
@@ -841,6 +854,7 @@ impl StoredExpiry {
 pub(in crate::services::discord) async fn stored_bound_expiry(
     shared: &SharedData,
     row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+    home: ExpiryHome,
 ) -> Option<StoredExpiry> {
     use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
     use crate::services::discord::herdr_terminate::root_replaced;
@@ -853,7 +867,14 @@ pub(in crate::services::discord) async fn stored_bound_expiry(
         .as_ref()
         .filter(|_| record.state == HostedState::Bound)?;
     let ids = row.provider_session_ids(pool).await.ok()??;
-    StoredExpiry::from_ids(ids, provider, channel, record.owner.logical_key.clone()).await
+    StoredExpiry::from_ids(
+        ids,
+        provider,
+        channel,
+        record.owner.logical_key.clone(),
+        home,
+    )
+    .await
 }
 
 #[cfg(unix)]
@@ -863,6 +884,7 @@ pub(in crate::services::discord) async fn stored_legacy_idle_expiry(
     channel: ChannelId,
     key: &str,
     logical: &str,
+    home: ExpiryHome,
 ) -> bool {
     use crate::services::claude_tui::activity::processes;
     use crate::services::session_host::{
@@ -879,7 +901,7 @@ pub(in crate::services::discord) async fn stored_legacy_idle_expiry(
     };
     let (provider, logical) = (provider.clone(), logical.to_owned());
     let Some(StoredExpiry(probe, expired)) =
-        StoredExpiry::from_ids(ids, provider.clone(), channel, logical.clone()).await
+        StoredExpiry::from_ids(ids, provider.clone(), channel, logical.clone(), home).await
     else {
         return false;
     };

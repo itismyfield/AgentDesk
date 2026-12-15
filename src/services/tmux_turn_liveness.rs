@@ -188,7 +188,7 @@ pub(crate) async fn cleanup_row_is_unoccupied_pg(
         && idle_cleanup_session_is_unoccupied(pool, session_key).await
 }
 
-pub use crate::db::dispatched_sessions::idle_cleanup_session_is_unoccupied;
+pub(crate) use crate::services::session_selector_validity::idle_cleanup_session_is_unoccupied;
 
 #[cfg(test)]
 mod idle_cleanup_tests {

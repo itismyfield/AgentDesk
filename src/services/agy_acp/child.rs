@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use crate::services::platform::apply_binary_resolution;
-use crate::services::process::configure_child_process_group;
 use crate::services::process::reaping::CommandReapExt;
 use crate::services::process::stream_child::StreamChild;
+use crate::services::process::{ProcessIdentity, configure_child_process_group};
 use crate::services::provider::CancelToken;
 
 use super::Launch;
 use super::actor::Event;
-use super::child_record::write_record;
+use super::child_record::{Record, read_record};
 use super::rpc;
 
 pub(super) struct Owned {
@@ -123,4 +123,90 @@ fn transcript_profile(command: &Command) -> Option<PathBuf> {
     let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let home = PathBuf::from(child_env(home_key)?);
     home.is_absolute().then(|| home.join(".gemini"))
+}
+
+fn write_record(path: &Path, pid: u32) -> Result<(), String> {
+    let identity = ProcessIdentity::capture(pid);
+    let body = serde_json::to_string(&Record {
+        pid,
+        pgid: pid,
+        starttime: identity.persisted_starttime(),
+        macos_lstart_hash: identity.persisted_macos_lstart_hash(),
+        conversation: None,
+    })
+    .map_err(|error| error.to_string())?;
+    crate::domain::atomic_write::prepare(path, &body)
+        .and_then(|prepared| prepared.publish())
+        .map(drop)
+        .map_err(|error| format!("{error:?}"))
+}
+
+pub(super) fn record_session(path: &Path, conversation: uuid::Uuid) -> std::io::Result<()> {
+    let mut record = read_record(path)?;
+    record.conversation = Some(conversation);
+    let body = serde_json::to_string(&record)?;
+    crate::domain::atomic_write::prepare(path, &body)
+        .and_then(|prepared| prepared.publish())
+        .map(drop)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))
+}
+
+pub(super) fn forget(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("could not remove {}: {error}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Clears a crashed predecessor before this destination's first spawn. `Err` keeps
+/// the record and holds the spawn; the next input judges again.
+pub(super) fn sweep_recorded(path: &Path) -> Result<(), String> {
+    let body = match std::fs::read(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+        Ok(body) => body,
+    };
+    let Ok(record) = serde_json::from_slice::<Record>(&body) else {
+        tracing::warn!(path = %path.display(), "unreadable agy acp child record removed");
+        return forget(path);
+    };
+    tracing::info!(pid = record.pid, pgid = record.pgid, starttime = ?record.starttime, lstart = ?record.macos_lstart_hash, "agy acp child record found before spawn");
+    // Windows: the dcserver job closed the tree; a recorded PID cannot be verified, so no signal.
+    #[cfg(unix)]
+    sweep_group(&record)?;
+    forget(path)
+}
+
+#[cfg(unix)]
+fn sweep_group(record: &Record) -> Result<(), String> {
+    use crate::services::process::{
+        ProcessGroupProbe as Group, ProcessIdentityProbe as Leader, kill_pid_tree,
+        kill_pid_tree_if_identity_matches, process_group_probe, unix_process_presence,
+    };
+    use std::time::Duration;
+    let identity = ProcessIdentity::from_persisted(record.starttime, record.macos_lstart_hash);
+    match identity.probe(record.pid) {
+        Leader::Same => {
+            kill_pid_tree_if_identity_matches(record.pid, identity);
+        }
+        Leader::GoneOrReused => match unix_process_presence(record.pid) {
+            // A live group keeps its number from being reissued, so it is still the old child's.
+            Group::Gone if process_group_probe(record.pgid) == Group::Live => {
+                kill_pid_tree(record.pgid)
+            }
+            Group::Gone => {}
+            // A reused PID means the old group had already vanished.
+            Group::Live => return Ok(()),
+            Group::ProbeError => return Err("could not probe the previous agy process".into()),
+        },
+        Leader::ProbeError => return Err("could not verify the previous agy process".into()),
+    }
+    crate::services::process::reaping::wait_for_group_exit(
+        Duration::from_secs(2),
+        Duration::from_millis(50),
+        || Ok(process_group_probe(record.pgid) != Group::Gone),
+    )
+    .map_err(|_| "the previous agy process group is still alive".into())
 }

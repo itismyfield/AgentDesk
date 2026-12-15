@@ -615,6 +615,7 @@ pub(super) async fn handle_text_message(
                     logical: tmux_session_name.as_deref(),
                     transition: intake_runtime_transition.guard(),
                     current: None,
+                home: super::provider_dispatch::expiry_home,
                 },
                 (&mut session_id, &mut memento_context_loaded, &mut session_strategy_reason),
             )).await;
@@ -1845,7 +1846,7 @@ pub(super) async fn handle_text_message(
                 || {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         if expired_provider_session && owner.is_none()
-                            && !crate::services::turn_host::permits_cold_dispatch(&turn_host, tmux_session_name.as_deref())
+                            && !super::provider_dispatch::permits_cold_dispatch(&turn_host, tmux_session_name.as_deref())
                         {
                             return Err("NotSent(\"expired_session_host_changed\")".into());
                         }

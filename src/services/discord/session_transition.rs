@@ -125,11 +125,7 @@ pub struct SessionTransitionLocks(
 );
 
 impl SessionTransitionLocks {
-    pub fn holds_guard(
-        &self,
-        channel: ChannelId,
-        guard: &tokio::sync::OwnedMutexGuard<()>,
-    ) -> bool {
+    fn holds_guard(&self, channel: ChannelId, guard: &tokio::sync::OwnedMutexGuard<()>) -> bool {
         Arc::ptr_eq(
             tokio::sync::OwnedMutexGuard::mutex(guard),
             &self.lock(channel),

@@ -304,3 +304,17 @@ pub fn run_from_env() -> Option<Result<(), String>> {
         Err(error) => Err(format!("agy acp relay runtime: {error}")),
     })
 }
+
+pub(in crate::services::agy_acp) fn recorded_group_gone(
+    pid: u32,
+    pgid: u32,
+    starttime: Option<u128>,
+    macos_lstart_hash: Option<u128>,
+) -> bool {
+    use crate::services::process::{
+        ProcessGroupProbe, ProcessIdentity, ProcessIdentityProbe, process_group_probe,
+    };
+    ProcessIdentity::from_persisted(starttime, macos_lstart_hash).probe(pid)
+        == ProcessIdentityProbe::GoneOrReused
+        && process_group_probe(pgid) == ProcessGroupProbe::Gone
+}

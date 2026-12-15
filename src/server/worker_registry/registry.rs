@@ -7,12 +7,12 @@ mod transcript_cleanup;
 
 #[cfg(unix)]
 async fn protected_transcript_ids(
-    pool: &PgPool,
+    pool: std::sync::Arc<PgPool>,
     wait: Duration,
 ) -> Option<std::collections::HashSet<uuid::Uuid>> {
     let ids = tokio::time::timeout(
         wait,
-        crate::db::dispatched_sessions::load_live_bound_session_ids_pg(pool),
+        crate::db::dispatched_sessions::load_live_bound_session_ids_pg(&pool),
     )
     .await
     .ok()
@@ -223,7 +223,7 @@ impl SupervisedWorkerRegistry {
                         if spec.execution_scope == WorkerExecutionScope::WorkerLocal {
                             tokio::select! {
                                 () = scheduler => {},
-                                () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_context) => {},
+                                () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_context, protected_transcript_ids) => {},
                             }
                             return;
                         }

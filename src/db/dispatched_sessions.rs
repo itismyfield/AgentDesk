@@ -11,7 +11,6 @@ pub use operator_release::idle_released_turn_pg;
 #[path = "dispatched_sessions/hosted_execution.rs"]
 pub mod hosted_execution;
 mod provider_session_selector;
-pub use provider_session_selector::idle_cleanup_session_is_unoccupied;
 pub use provider_session_selector::{ProviderSessionIds, load_provider_session_ids_pg};
 #[path = "dispatched_sessions/provider_resume_fence.rs"]
 pub mod provider_resume_fence;

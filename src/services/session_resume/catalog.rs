@@ -457,6 +457,7 @@ fn validate_codex_target(
                         PathBuf::from(cwd),
                         id.to_owned(),
                         sessions.and_then(Path::parent).map(Path::to_path_buf),
+                        prove_codex_rollout_by_session_id,
                     )?
                     .expired(now)
                 })

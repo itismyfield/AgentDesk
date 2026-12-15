@@ -28,7 +28,9 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
     };
     let retired_return = returning(HostedState::Retired);
     let unknown = HostedObservation::for_test(10, Some(serde_json::json!({"unknown": true})));
-    let read = crate::services::turn_host::cold_dispatch_for_tests;
+    let read = |host: &TurnHost, presence| {
+        crate::services::turn_host::permits_cold_dispatch(host, presence == Some(Missing))
+    };
     assert!(read(&TurnHost::Tmux, Some(Missing)));
     assert!(read(&plan(None), Some(Missing)));
     assert!(read(&plan(Some(retired)), Some(Missing)));
@@ -134,6 +136,14 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
                     logical: Some(&logical),
                     transition: &transition,
                     current: None,
+                    home: |provider, channel, logical| {
+                        crate::services::discord::org_schema::predicted_launch_home(
+                            provider,
+                            Some(channel.get()),
+                            logical,
+                        )
+                        .ok()
+                    },
                 },
                 (&mut session, &mut memento, &mut reason),
             )
