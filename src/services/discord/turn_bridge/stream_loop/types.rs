@@ -190,7 +190,7 @@ pub(in crate::services::discord) async fn publish_retained_terminal_recovery(
             trace: (row.dispatch_id.as_deref(), row.session_key.as_deref(), None),
             claim,
         }
-        .deliver(pinned, long),
+        .deliver(*pinned, long),
     )
     .await;
     committed
@@ -227,7 +227,7 @@ pub(in crate::services::discord::turn_bridge) enum PreparedBridgeLease {
     Legacy(BridgeLeaseAcquire),
     Unresolved,
     #[cfg(unix)]
-    Pinned(super::super::terminal_delivery::PinnedBridgeDeliveryLease),
+    Pinned(Box<super::super::terminal_delivery::PinnedBridgeDeliveryLease>),
 }
 
 pub(in crate::services::discord::turn_bridge) fn prepare_bridge_lease(
@@ -263,8 +263,8 @@ pub(in crate::services::discord::turn_bridge) fn prepare_bridge_lease(
     match admitted.revalidated_source(inflight) {
         // #5264: Codex I/O failure keeps the real acquire result; inventing a
         // Skip here would claim another holder owns a lease we just released.
-        Err(()) if !requires_source => PreparedBridgeLease::Legacy(acquire),
-        Err(()) | Ok(None) => unavailable(),
+        Err(_) if !requires_source => PreparedBridgeLease::Legacy(acquire),
+        Err(_) | Ok(None) => unavailable(),
         Ok(Some(source)) => match acquire {
             // Pin consumes the lease, including on failure. Only uncaptured Codex retains
             // legacy retry permission after that release.
@@ -277,7 +277,9 @@ pub(in crate::services::discord::turn_bridge) fn prepare_bridge_lease(
                 }
                 lease
                     .pin_exact_source(shared, provider, delivery_channel, source)
-                    .map_or_else(unavailable, PreparedBridgeLease::Pinned)
+                    .map_or_else(unavailable, |pinned| {
+                        PreparedBridgeLease::Pinned(Box::new(pinned))
+                    })
             }
             NoRange => unavailable(),
             Skip => unreachable!(),
@@ -334,7 +336,7 @@ macro_rules! dispatch_pinned_terminal {
                         ),
                         claim: $claim,
                     };
-                    let (mut did_commit, fallback, anchor) = transport.deliver(pinned, $long).await;
+                    let (mut did_commit, fallback, anchor) = transport.deliver(*pinned, $long).await;
                     if $long && did_commit {
                         did_commit = $crate::services::discord::turn_bridge::stream_loop::types::persist_pinned_terminal_anchor(&mut $inflight, anchor);
                     }
