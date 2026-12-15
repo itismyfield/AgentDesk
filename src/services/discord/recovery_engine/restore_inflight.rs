@@ -961,20 +961,16 @@ pub async fn restore_inflight_states(
                             None,
                             shared.restart.current_generation,
                         );
-                        let relay_ok =
-                            super::completion_delivery::observe_worktree_recovery_refusal(
-                                &state,
-                                relay_recovered_terminal_text_to_placeholder(
-                                    http,
-                                    shared,
-                                    channel_id,
-                                    current_msg_id,
-                                    &format!("❌ {error}\nmain workspace fallback blocked."),
-                                    recovery_context.as_ref(),
-                                ),
-                            )
-                            .await
-                            .delivered();
+                        let relay_ok = Box::pin(relay_recovered_terminal_text_to_placeholder(
+                            http,
+                            shared,
+                            channel_id,
+                            current_msg_id,
+                            &format!("❌ {error}\nmain workspace fallback blocked."),
+                            recovery_context.as_ref(),
+                        ))
+                        .await
+                        .delivered();
                         if should_advance_recovery_dispatch_after_relay(relay_ok) {
                             clear_loaded_restart_report(restart_report.as_ref());
                             super::inflight::clear_inflight_state_for_reconcile(provider, &state);
@@ -1227,17 +1223,14 @@ pub async fn restore_inflight_states(
                     None,
                     shared.restart.current_generation,
                 );
-                let relay_ok = super::completion_delivery::observe_worktree_recovery_refusal(
-                    &state,
-                    relay_recovered_terminal_text_to_placeholder(
-                        http,
-                        shared,
-                        channel_id,
-                        current_msg_id,
-                        &format!("❌ {error}\nmain workspace fallback blocked."),
-                        recovery_context.as_ref(),
-                    ),
-                )
+                let relay_ok = Box::pin(relay_recovered_terminal_text_to_placeholder(
+                    http,
+                    shared,
+                    channel_id,
+                    current_msg_id,
+                    &format!("❌ {error}\nmain workspace fallback blocked."),
+                    recovery_context.as_ref(),
+                ))
                 .await
                 .delivered();
                 if should_advance_recovery_dispatch_after_relay(relay_ok) {

@@ -323,7 +323,7 @@ dry-run/fixture/unsupported/NA/skip/누락은 coverage 0이며, 필요한 칸에
 job가 죽거나 timeout이면 supervisor가 summary 부재를 실패로 만든다. 네트워크/Discord 장애는 outbox를 보존하고 제한 재시도하며,
 중앙 감시 소비자가 heartbeat 만료·미전달 outbox를 읽는다. 이 소비자 배선까지가 상시화 완료 조건이다.
 캠페인/브리핑 점검은 summary와 coverage JSON을 읽고 실패/최근성/빈 칸을 표시한다. runner가 DAG·이슈를 자동 수정하지 않는다.
-기존 운영 스모크는 `scripts/deploy-release.sh:4778`의 실패 보고와 `:506`의 알림을 유지한다.
+기존 운영 스모크는 `scripts/deploy-release.sh:4767`의 실패 보고와 `:506`의 알림을 유지한다.
 이 경로는 release API를 쓰므로 독립 시험 runner의 전송 경로로 복사하지 않는다.
 
 기능 단언 FAIL은 즉시 회귀 알림; provider auth/rate-limit·host 과부하·Discord 장애·임대 경합은 환경/평가 불가로 분류한다.
