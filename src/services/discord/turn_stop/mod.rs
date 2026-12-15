@@ -699,7 +699,10 @@ pub fn stale_inflight_message(saved_response: &str) -> String {
     if cleaned.is_empty() {
         return INCOMPLETE_RESPONSE_NOTICE.to_owned();
     }
-    format!("{}\n\n{INCOMPLETE_RESPONSE_NOTICE}", format_for_discord(cleaned))
+    format!(
+        "{}\n\n{INCOMPLETE_RESPONSE_NOTICE}",
+        format_for_discord(cleaned)
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
