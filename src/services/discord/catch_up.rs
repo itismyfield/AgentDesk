@@ -100,8 +100,6 @@ use phase2::{
     catch_up_remaining_queue_capacity, classify_phase2_enqueue_commit,
     log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out, phase2_pre_gate,
 };
-#[cfg(test)]
-use retry_state::arm_catch_up_retry_state;
 use retry_state::{
     CatchUpRetryScanDecision, arm_catch_up_retry_preserving_prior,
     catch_up_message_age_reference_time, catch_up_retry_prior,

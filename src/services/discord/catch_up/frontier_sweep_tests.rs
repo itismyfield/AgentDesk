@@ -611,7 +611,6 @@ pub(super) mod exhausted_recovery_tests {
         dead_letters: Mutex<Vec<crate::db::relay_dead_letter::RelayDeadLetterRecord>>,
         entry_barrier: Option<Arc<tokio::sync::Barrier>>,
         blocked_fetch: Option<(usize, Arc<tokio::sync::Notify>)>,
-        resumable_fetch: Option<(usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         utility_ids: Option<(UtilityBotUserIdResolution, UtilityBotUserIdResolution)>,
         first_binding_unknown: std::sync::atomic::AtomicBool,
         fail_after_cursor: Option<u64>,
@@ -626,7 +625,6 @@ pub(super) mod exhausted_recovery_tests {
                 dead_letters: Mutex::new(Vec::new()),
                 entry_barrier: None,
                 blocked_fetch: None,
-                resumable_fetch: None,
                 utility_ids: None,
                 first_binding_unknown: std::sync::atomic::AtomicBool::new(false),
                 fail_after_cursor: None,
@@ -698,12 +696,6 @@ pub(super) mod exhausted_recovery_tests {
                 entered.notify_one();
                 std::future::pending::<()>().await;
             }
-            if let Some((call, entered, resume)) = &self.resumable_fetch
-                && self.strict.fetch_log().len() == *call
-            {
-                entered.notify_one();
-                resume.notified().await;
-            }
             self.strict.fetch_messages(channel_id, request).await
         }
 
@@ -759,17 +751,13 @@ pub(super) mod exhausted_recovery_tests {
         checkpoint: MessageId,
         messages: &[MessageId],
         phase2: bool,
-        isolate: bool,
     ) -> RecordingApi {
         let mut strict = StrictApi::new(shared);
         if phase2 {
             strict = strict.with_history(channel_id, vec![own_reply(channel_id, checkpoint)]);
         }
         for message_id in messages {
-            strict = strict.arriving_at(
-                usize::from(phase2 && isolate),
-                human(channel_id, *message_id),
-            );
+            strict = strict.arriving_at(usize::from(phase2), human(channel_id, *message_id));
         }
         RecordingApi::new(strict)
     }
@@ -822,7 +810,7 @@ pub(super) mod exhausted_recovery_tests {
             if attempt > 1 {
                 clock.advance(60);
             }
-            let scan = api(&fx.shared, channel_id, a, messages, phase2, true);
+            let scan = api(&fx.shared, channel_id, a, messages, phase2);
             periodic_sweep(&scan, &fx.shared, &fx.provider, clock).await;
             assert_eq!(
                 *scan.outcomes.lock().unwrap(),
@@ -903,7 +891,7 @@ pub(super) mod exhausted_recovery_tests {
         let origin = fx.pending(channel_id).unwrap().armed_at;
         let logs = LogWriter::capture();
         clock.advance(24 * 60 * 60 - 480 - 1);
-        let before = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let before = api(&fx.shared, channel_id, a, &[b], phase2);
         periodic_sweep(&before, &fx.shared, &fx.provider, &clock).await;
         assert_eq!(*before.outcomes.lock().unwrap(), [(b.get(), false, true)]);
         assert!(before.dead_letters.lock().unwrap().is_empty());
@@ -914,7 +902,7 @@ pub(super) mod exhausted_recovery_tests {
 
         clock.advance(1);
         let entered = Arc::new(tokio::sync::Notify::new());
-        let mut parked = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let mut parked = api(&fx.shared, channel_id, a, &[b], phase2);
         parked.blocked_fetch = Some((usize::from(phase2), Arc::clone(&entered)));
         let mut in_flight = Box::pin(periodic_sweep(&parked, &fx.shared, &fx.provider, &clock));
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -932,7 +920,7 @@ pub(super) mod exhausted_recovery_tests {
                 .catch_up_scan_in_progress
                 .contains_key(&channel_id)
         );
-        let busy = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let busy = api(&fx.shared, channel_id, a, &[b], phase2);
         let handed_retry = CatchUpRetryState {
             deferred_rearms: 8,
             ..held
@@ -980,8 +968,8 @@ pub(super) mod exhausted_recovery_tests {
         assert_eq!(dead_letter_count(&pool, b).await, 0);
 
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
-        let mut first = api(&fx.shared, channel_id, a, &[b], phase2, true);
-        let mut second = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let mut first = api(&fx.shared, channel_id, a, &[b], phase2);
+        let mut second = api(&fx.shared, channel_id, a, &[b], phase2);
         first.entry_barrier = Some(Arc::clone(&barrier));
         second.entry_barrier = Some(barrier);
         tokio::join!(
@@ -1016,13 +1004,13 @@ pub(super) mod exhausted_recovery_tests {
         assert_eq!(first.accepted(b) + second.accepted(b), 0);
 
         clock.advance(1);
-        let after = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let after = api(&fx.shared, channel_id, a, &[b], phase2);
         periodic_sweep(&after, &fx.shared, &fx.provider, &clock).await;
         assert!(after.dead_letters.lock().unwrap().is_empty());
         assert_eq!(dead_letter_count(&pool, b).await, 1);
         assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
         assert!(fx.pending(channel_id).is_none());
-        let late_drain = api(&fx.shared, channel_id, a, &[b], phase2, true);
+        let late_drain = api(&fx.shared, channel_id, a, &[b], phase2);
         let late_handed = HashMap::from([(channel_id, handed_retry)]);
         let deps = CatchUpDeps::new(&late_drain, &fx.shared, &fx.provider).with_clock(&clock);
         run_catch_up_sweep(deps.with_retry_checkpoints(&late_handed)).await;
@@ -1058,7 +1046,7 @@ pub(super) mod exhausted_recovery_tests {
         clock.advance(24 * 60 * 60 - 480);
         for offset in 0..=1 {
             clock.advance(offset);
-            let scan = api(&fx.shared, channel_id, a, &[b], phase2, true);
+            let scan = api(&fx.shared, channel_id, a, &[b], phase2);
             periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
             if offset == 0 {
                 assert!(
