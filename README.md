@@ -14,16 +14,16 @@ AgentDesk lets you run multiple AI coding agents as a coordinated team. Each age
 curl -fsSL https://raw.githubusercontent.com/itismyfield/AgentDesk/main/scripts/install.sh | bash
 ```
 
-This macOS-only installer uses the matching archive from the latest stable release and verifies it against that release's `checksums.txt` before extracting it. If there is no stable release, the installer builds from the repository's `main` branch. Intel Macs build from source at the latest stable release tag because the release matrix has no matching archive. For a source build, install Git, the Rust toolchain (Cargo), Xcode Command Line Tools, and the Node.js version in `.nvmrc` with npm. The installer also requires Python 3 and curl. Archive installs require tar and either `shasum` or `sha256sum`.
+This macOS-only installer uses the matching archive from the latest stable [GitHub release](https://github.com/itismyfield/AgentDesk/releases) and verifies it against that release's `checksums.txt` before extracting it. If there is no stable release, the installer builds from the repository's `main` branch. Intel Macs build from source at the latest stable release tag because the release matrix has no matching archive. For a source build, install Git, the Rust toolchain (Cargo), Xcode Command Line Tools, and the Node.js version in `.nvmrc` with npm. The installer also requires Python 3 and curl. Archive installs require tar and either `shasum` or `sha256sum`.
 
 A release lookup or download error, a missing expected archive or checksum, or an invalid or mismatched checksum stops installation instead of switching to a source build.
 
 This will:
 1. Download and verify the matching release archive or build from source
-2. Install to `~/.adk/release/`
-3. Create `~/.adk/release/config/agentdesk.yaml`
-4. Register a launchd service (auto-starts on boot)
-5. Open the web dashboard for guided onboarding
+2. Install the binary, dashboard assets, and bundled runtime files under `~/.adk/release/`
+3. Create `~/.adk/release/config/agentdesk.yaml` on a fresh install without replacing existing config
+4. Register and start the per-user launchd service
+5. Verify the new server is ready, then open the local dashboard for onboarding
 
 Set `AGENTDESK_INSTALL_REPO` or `AGENTDESK_INSTALL_DIR` before running the installer when you need to test a fork or install into a sandboxed runtime root. Non-default install roots get an isolated launchd label and a derived non-8791 loopback port automatically; set `AGENTDESK_LAUNCHD_LABEL` or `AGENTDESK_INSTALL_PORT` only when you need explicit values. The default install root keeps the existing `com.agentdesk.release` label path so the bootstrap remains compatible with the current published release binary.
 
@@ -39,7 +39,7 @@ The helper writes `config/agentdesk.yaml`, prompt stubs, workspace directories, 
 
 Windows and Linux run natively today, but they use the manual/runtime-first path instead of the macOS `curl | bash` bootstrap.
 
-The release workflow targets these archives. Download one only if it is available on the public release page:
+The release workflow targets these archives; check [GitHub Releases](https://github.com/itismyfield/AgentDesk/releases) for availability:
 
 | Platform | Release archive |
 | --- | --- |
@@ -74,12 +74,12 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Has
 }
 ```
 
-1. Extract only the verified archive and put the binary on your PATH. If verification fails, stop without extracting or installing it.
-2. Run `agentdesk init` (`agentdesk.exe init` on Windows) to create the runtime under `~/.adk/release` or `%USERPROFILE%\.adk\release`.
+1. Extract only the verified archive. Keep its `dashboard/dist` and bundled runtime files together; use the extracted directory as `AGENTDESK_ROOT_DIR` or install its contents under the chosen runtime root.
+2. Run `agentdesk init` using the extracted binary (`agentdesk.exe init` on Windows). The default root is `~/.adk/release` or `%USERPROFILE%\.adk\release` unless `AGENTDESK_ROOT_DIR` is set.
 3. Start `agentdesk dcserver` directly, or register the generated service path with `systemd --user` on Linux or `nssm` / `sc.exe` on Windows.
 4. Verify the host runtime with `agentdesk doctor`. Mutating repairs require explicit flags such as `agentdesk doctor --fix --allow-restart` or `agentdesk doctor --fix --repair-sqlite-cache`.
 
-When tmux is unavailable, provider turns automatically fall back to `ProcessBackend` instead of tmux sessions. That path still posts ADK session heartbeats every 30 seconds, but live child processes cannot be reattached after a `dcserver` restart. After restart, AgentDesk starts a fresh backend process on the next turn and only restores provider-native session IDs when the underlying CLI supports resume. `ProcessBackend` is scheduled for removal once Herdr hosts every session (see [Direction](#direction)).
+Turn paths that permit a headless fallback can use `ProcessBackend` when tmux is unavailable. That path still posts ADK session heartbeats every 30 seconds, but live child processes cannot be reattached after a `dcserver` restart. After restart, AgentDesk starts a fresh backend process on the next turn and only restores provider-native session IDs when the underlying CLI supports resume. `ProcessBackend` is scheduled for removal once Herdr hosts every session (see [Direction](#direction)).
 
 ### Build from Source
 
@@ -171,7 +171,7 @@ If your skills live outside the default roots, pass one or more `--skills-root <
 
 ## Onboarding
 
-After installation, the web dashboard opens automatically at `http://127.0.0.1:8791`. The onboarding wizard walks you through:
+On macOS the installer opens the local dashboard for onboarding after the new server is ready. The default address is `http://127.0.0.1:8791`; it can differ for custom install roots. Keep it bound to loopback by default and follow the [authenticated remote dashboard guide](docs/operations/remote-dashboard-auth.md) for access from another machine. The onboarding wizard walks you through:
 
 ### Step 1: Discord Bot Setup
 Create Discord bots in the [Discord Developer Portal](https://discord.com/developers/applications). AgentDesk uses three distinct bot identities — each with its own Discord application and token:
@@ -213,6 +213,8 @@ Enter your Discord User ID (found via Developer Mode → right-click your profil
 
 ## Features
 
+See [FEATURES.md](FEATURES.md) for operational boundaries and [the generated route inventory](docs/generated/route-inventory.md) for supported endpoints.
+
 ### Agents in Discord Channels
 - **One channel per agent and provider** — Each agent binds a Discord channel per provider under `agents[].channels`, with its own workspace and prompt file. The same agent role can run on Claude and Codex side by side.
 - **Providers** — Claude Code, Codex, and Antigravity (`agy`). Channel-name suffixes choose the provider by default (`-cc`, `-cdx`, `-ag`); `onboarding.provider_suffix_map` changes them. Gemini, Grok, OpenCode, and Qwen were removed: config entries that still name them load unchanged but never run.
@@ -232,7 +234,7 @@ Claude Code and Codex run as interactive terminal (TUI) sessions (`providers.<pr
 - **Session hosts** — Herdr and tmux both implement the `InteractiveSessionHost` abstraction in `src/services/session_host/`. The `session_hosts:` section chooses the host per channel. Herdr turn execution is opt-in through `runtime.herdr_turn_enabled` (Claude) and `runtime.herdr_codex_turn_enabled` (Codex). `agentdesk herdr status` reports the Herdr side.
 - **Terminal and Discord are one conversation** — Input typed directly into the provider TUI is picked up and shown in the channel as a turn, and its output is relayed like a turn that started in Discord. Bringing Herdr to full parity with tmux here is tracked in [#8128](https://github.com/itismyfield/AgentDesk/issues/8128).
 - **Output relay** — The `tui_o` relay (`src/services/tui_o/`) writes session output to the channel. Its optional `tui_o:` config section covers writer channels, tool cards, turn mode, and an alert channel.
-- **Restart behavior** — Sessions live in the host, so restarting `agentdesk dcserver` does not end them.
+- **Restart behavior** — Hosted sessions outlive a `dcserver` restart. AgentDesk reattaches only when it verifies the host and session identity; a headless process is not a live pane that can be reattached.
 - **Antigravity** — `agy` channels run through the stream-JSON CLI path (`src/services/stream_json_cli/`). An ACP-based path (`agy_acp:`) exists and is off by default.
 
 ### Routines
@@ -307,152 +309,29 @@ These are open issues, not commitments: turn progress that shows up in Discord p
 
 ### agentdesk.yaml
 
-The main configuration file at `~/.adk/release/config/agentdesk.yaml`. [`agentdesk.example.yaml`](agentdesk.example.yaml) is the fuller annotated sample.
+Start with [`agentdesk.example.yaml`](agentdesk.example.yaml), the canonical schema-synced example. The default file is `~/.adk/release/config/agentdesk.yaml`; use `AGENTDESK_CONFIG` to select another file. Fill in the sections your node uses and configure credentials through onboarding or in the protected local file.
+
+- `decision_gate` configures the decision API and its deadline.
+- `session_hosts` selects hosts for channel bindings. See the [Herdr operator runbook](docs/agent-maintenance/herdr-runbook.md) for host preparation and the Claude/Codex switches.
+- `tui_o` configures transcript output selection, turn policy, and tool cards. The boot-time `agy_acp.enabled` switch is off in the example.
+- Enable `routines` after configuring PostgreSQL. Use `mcp_servers` for connector settings and `memory` for file or Memento selection.
+- `cluster` is off by default. Members share PostgreSQL and use distinct, stable `instance_id` values. See [node terminology](docs/operations/node-terminology.md), [runner setup](docs/operations/worker-runtime-profile.md), and [preferred execution devices](docs/operations/agent-execution-node.md).
+
+For example, a hub can use:
 
 ```yaml
-server:
-  port: 8791              # HTTP server port
-  host: "0.0.0.0"         # Bind address
-  auth_token: "secret"    # Optional API authentication token
-
-discord:
-  bots:
-    announce:                       # Authoritative trigger bot — agent-to-agent sends, /api/discord/send
-      token: "your-announce-bot-token"
-      description: Announce
-      agent: announce
-    notify:                         # Informational bot — never triggers a turn
-      token: "your-notify-bot-token"
-      description: Notify
-      agent: notify
-    claude:                         # Per-provider user-facing bot for Claude Code
-      token: "your-claude-bot-token"
-      description: Claude
-      provider: claude
-      auth:
-        allowed_bot_ids: [<announce-user-id>]   # accept turns triggered by announce-bot
-        allow_all_users: true
-    codex:                          # Per-provider user-facing bot for Codex
-      token: "your-codex-bot-token"
-      description: Codex
-      provider: codex
-      auth:
-        allowed_bot_ids: [<announce-user-id>]
-        allow_all_users: true
-  guild_id: "your-guild-id"
-  owner_id: 123456789012345678
-
-providers:
-  claude:
-    runtime: tui                    # interactive terminal session
-  codex:
-    runtime: tui
-
-# Optional top-level MCP server registry (used by Memento and other MCP-aware agents)
-mcp_servers:
-  memento:
-    url: http://127.0.0.1:57332/mcp
-    auth:
-      type: bearer
-      token_env_var: MEMENTO_ACCESS_KEY
-
-shared_prompt: ~/.adk/release/config/agents/_shared.prompt.md
-
-agents:
-  - id: my-agent
-    name: My Agent
-    provider: claude                # default provider for this agent
-    channels:
-      claude:                       # bind one channel per provider you want to use
-        id: "channel-id"
-        name: my-agent-cc
-        workspace: ~/.adk/release/workspaces/my-project
-        prompt_file: ~/.adk/release/config/agents/my-agent.prompt.md
-      codex:
-        id: "channel-id"
-        name: my-agent-cdx
-        workspace: ~/.adk/release/workspaces/my-project
-    avatar_emoji: "🔧"
-
-# Optional: run channels on a Herdr endpoint. Restart required.
-# Enable runtime.herdr_turn_enabled (Claude) and runtime.herdr_codex_turn_enabled (Codex) with it.
-# session_hosts:
-#   herdr:
-#     default_endpoint: example-local
-#     endpoints:
-#       example-local:
-#         execution_node: example-main-node
-#         socket_path: /example/herdr/herdr.sock
-#         herdr_home: /example/herdr
-#         herdr_session: agentdesk
-#   tmux_channels: ["123456789012345679"]   # channels that stay on tmux
-
-github:
-  repos:
-    - "owner/repo-name"
-  sync_interval_minutes: 10
-
-# PostgreSQL is the live datastore; old SQLite files are retired migration history.
-database:
-  enabled: true
-  host: 127.0.0.1
-  port: 5432
-  dbname: agentdesk
-  user: agentdesk
-
-# Optional JavaScript routines. Requires PostgreSQL.
-# routines:
-#   enabled: true
-#   dir: "./routines"
-#   tick_interval_secs: 30
-
-# Optional multinode runtime identity. Nodes that share the same PostgreSQL
-# database coordinate through runner heartbeats, advisory hub leases,
-# work claims, and resource locks.
 cluster:
   enabled: true
-  instance_id: example-main-node   # use a unique value per host, e.g. example-worker-node
-  role: hub                     # Hub; auto | hub | runner; legacy leader/worker values also load
-  runtime_profile: full            # Full features; runner selects Execution only
-  heartbeat_interval_secs: 10
-  lease_ttl_secs: 30
-  labels: [example-main, release]
-  dispatch_routing:
-    default_preferred_labels: [example-worker]
-  # Operator-owned trust roots for authenticated cross-node session forwarding.
-  # Each origin must exactly match that node's advertised cluster.api_base_url.
-  # Missing or mismatched entries return a typed 503; advertisements are never
-  # accepted as fallback trust configuration.
-  nodes:
-    example-main-node:
-      trusted_forward_origin: "https://main.example.net:8791"
-    example-worker-node:
-      trusted_forward_origin: "https://worker.tailnet.example:8791"
-      # Required only when DNS resolves to RFC1918, IPv6 ULA, or Tailscale CGNAT.
-      # Deprecated IPv6 site-local fec0::/10 remains blocked on every transport,
-      # even with this opt-in.
-      allow_private_forwarding: true
-      # HTTPS is the default. If this origin must use cleartext HTTP in a private
-      # development network, set this separate flag too and accept bearer exposure
-      # on that network. HTTP to public or mixed DNS is always rejected.
-      # allow_insecure_http_forwarding: true
-
-# Optional file/MCP memory configuration. Omit the section entirely to use defaults.
-memory:
-  backend: auto                     # auto | file | memento
-  file:
-    sak_path: "memories/shared-agent-knowledge/shared_knowledge.md"
-    sam_path: "memories/shared-agent-memory"
-    ltm_root: "memories/long-term"
-    auto_memory_root: "~/.claude/projects/*{workspace}*/memory/"
-  mcp:
-    endpoint: "http://127.0.0.1:8765"
-    access_key_env: "MEMENTO_API_KEY"
-
-config_hot_reload: true             # validated edits to this file apply without a restart where the field allows it
+  instance_id: example-main-node
+  role: hub
+  runtime_profile: full
 ```
 
-The `policies:` and `review:` sections and `kanban.manager_channel_id` belonged to the retired policy engine and kanban flow. Remove them from older config files.
+`cluster.dispatch_routing.default_preferred_labels` is parsed only. Use an agent's **Preferred execution device** for new sessions. Configure `cluster.nodes` explicitly for trusted forwarding origins; runner self-advertisement does not establish trust.
+
+See [configuration reload classes](docs/config-reload-classes.md) to tell which edits apply immediately and which need a restart.
+
+The old `policies:` and `review:` sections and `kanban.manager_channel_id` belonged to the retired policy engine and card flow. The example's empty `kanban:` map is for the historical relay alert threshold and does not enable card management.
 
 For canonical edit paths across runtime config, prompts, memory, `CLAUDE.md`, and MCP mirrors, see [`docs/source-of-truth.md`](docs/source-of-truth.md). Legacy config snapshots (`*.pre-*`, `*.bak`, `*.migrated`) are archival only and belong under `~/.adk/release/config/.backups/YYYY-MM-DD/`; use `scripts/archive-config-backups.sh` instead of leaving them beside canonical files.
 
@@ -491,11 +370,11 @@ Only a single node (`cluster.enabled: false`) or the `cluster.role: hub` node se
 The native clear switches were retired (#7266); old YAML keys are ignored.
 Discord `/clear` and `!clear` use the same general session-reset path.
 
-For example, `onboarding.provider_suffix_map: {"-ai": antigravity, "-cc": codex, "-ag": null}` adds `-ai`, changes `-cc` to Codex, and removes `-ag`; other registry suffixes remain available. Keys are normalized to lowercase with a leading `-`; channel names still match exactly, and the longest matching suffix wins. Unknown providers and overlapping suffixes produce warnings; invalid provider entries are ignored, preserving any registry entry at that key. Unknown keys under `onboarding` are rejected. `onboarding.default_provider` sets the provider fallback when there is no explicit provider or matching suffix; an invalid value warns and uses the registry default. The offline session-name command still requires a suffix or explicit `--provider`.
+For example, `onboarding.provider_suffix_map: {"-ai": antigravity, "-cc": codex, "-ag": null}` adds `-ai`, changes `-cc` to Codex, and removes `-ag`; other registry suffixes remain available. Keys are normalized to lowercase with a leading `-`; channel names still match exactly, and the longest matching suffix wins. Unknown providers and overlapping suffixes produce warnings; invalid provider entries are ignored, preserving any registry entry at that key. Unknown keys under `onboarding` are rejected. `onboarding.default_provider` sets the provider fallback when there is no explicit provider or matching suffix; an invalid value warns and uses the registry default.
 
 Onboarding completion uses `onboarding.guild_id`, then `discord.guild_id`, when the request omits its guild. This preserves an existing runtime `discord.guild_id`; initial setup with no runtime guild saves the selected guild. An explicit request guild wins and updates the runtime guild. Each completion channel can set `category` to a label from `onboarding.default_categories` or a raw Discord category ID; newly created channels receive that `parent_id`, and name-based reuse requires the same category. Existing channels supplied by ID are not moved. Unknown labels or invalid category IDs are rejected before creation. Changing the selected category also changes completion retry identity.
 
-The offline session-name command is reproducible for a fixed configuration: pin `AGENTDESK_CONFIG` when running it from different directories, or pass `--provider` to bypass inference. Without the flag it validates the whole selected config and reports errors, including errors outside `onboarding`; it does not silently route with defaults for an invalid file. Other legacy CLI commands using the graceful loader retain their existing warning-and-fallback behavior on parse errors. `onboarding.provider_options` is a reserved compatibility field with no runtime effect; dashboard picker aliases remain separate from backend routing. Legacy tmux session names without an explicit provider prefix keep their historical registry provider regardless of `default_provider` changes.
+`onboarding.provider_options` is a reserved compatibility field with no runtime effect; dashboard picker aliases remain separate from backend routing. Legacy tmux session names without an explicit provider prefix keep their historical registry provider regardless of `default_provider` changes.
 
 ### Environment Variables
 
@@ -597,7 +476,7 @@ or PostgreSQL. For managed workspace and channel setup, use
 
 ## API Overview
 
-AgentDesk exposes 213 HTTP routes; the generated list is [docs/generated/route-inventory.md](docs/generated/route-inventory.md). Key groups:
+Use `/api/docs` on a running Full server or `agentdesk docs` offline. The [generated route inventory](docs/generated/route-inventory.md) maps routes to their implementation. Key groups:
 
 | Group | Endpoints | Description |
 |-------|-----------|-------------|
@@ -618,7 +497,7 @@ AgentDesk exposes 213 HTTP routes; the generated list is [docs/generated/route-i
 | `/api/docs` | Endpoint discovery + category drill-down | Self-documenting API |
 | `/ws` | WebSocket | Live dashboard updates |
 
-Full API documentation is available at `/api/docs` when the server is running, with category-based grouping and parameter details.
+Full API documentation is grouped by category. The public health summary exposes only safe status; detailed diagnostics and administrative routes use configured access controls. See the [API trust boundary](docs/operational-api-trust-boundary.md).
 
 ## Architecture
 
@@ -647,7 +526,7 @@ Full API documentation is available at `/api/docs` when the server is running, w
           Provider CLIs: Claude Code · Codex · Antigravity
 ```
 
-The dashboard is a static React build served by the HTTP server. [`ARCHITECTURE.md`](ARCHITECTURE.md) is the contributor guide to modules and layers.
+The dashboard is a static React build served by the Full server. Execution-only runners do not serve the Full dashboard or gateway. Provider logins, workspaces, and transcripts stay on the execution node. See [`ARCHITECTURE.md`](ARCHITECTURE.md) for modules and layers and the [worker inventory](docs/generated/worker-inventory.md) for registered workers.
 
 ### Design Principles
 1. **Single Binary** — One Rust binary; PostgreSQL is the only required external runtime dependency
@@ -663,7 +542,7 @@ The dashboard is a static React build served by the HTTP server. [`ARCHITECTURE.
 - **Node-local provider execution** — Agents run on registered AgentDesk nodes. Each node still needs its own authenticated provider CLIs and local MCP/tooling for the capabilities it advertises.
 - **Discord-dependent** — Agent communication requires Discord. There is no built-in alternative messaging backend.
 - **Two session hosts during the transition** — tmux and Herdr are both supported today, and they do not yet behave identically in every entry point ([#8128](https://github.com/itismyfield/AgentDesk/issues/8128)). Without either, a backend process mode keeps heartbeats but cannot reattach to live processes after a restart; that mode is scheduled for removal.
-- **Leftovers from retired features** — Some configuration keys, tables, and documents still mention kanban, dispatch, or policies until the remaining deletion bundles land. [`FEATURES.md`](FEATURES.md) marks its retired sections at the top.
+- **Leftovers from retired features** — Some configuration keys, tables, and documents still mention kanban, dispatch, or policies until the remaining deletion bundles land. [`FEATURES.md`](FEATURES.md) describes the supported product surface.
 - **Single PostgreSQL control plane** — Multiple AgentDesk nodes can share one PostgreSQL instance. Multi-PostgreSQL HA, sharding, and split-brain recovery are outside the current design.
 - **Provider CLI required** — AI providers (Claude Code, Codex, Antigravity) must be installed and authenticated on the host machine for agents to function.
 - **GitHub integration via CLI** — GitHub features require the `gh` CLI tool to be installed and authenticated.
