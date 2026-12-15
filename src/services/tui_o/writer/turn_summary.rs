@@ -146,9 +146,12 @@ impl TurnSummaryRun {
             .filter(|turn| turn.source.as_deref() == Some(path))
     }
 
-    pub(super) fn has_open_source(&self, path: &Path) -> bool {
-        self.open_for(path).is_some()
-            || self.parked.contains_key(path)
+    pub(super) fn needs_source_history(&self, path: &Path) -> bool {
+        let required = |turn: &Turn| {
+            self.provider == ShadowProvider::Codex || turn.first.is_none() || turn.eligible
+        };
+        self.open_for(path).is_some_and(required)
+            || self.parked.get(path).is_some_and(required)
             || (self.current_source.as_deref() == Some(path) && self.pending_codex_model.is_some())
     }
 

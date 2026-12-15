@@ -427,6 +427,19 @@ async fn live_settlement_skips_first_restart_and_backfills_on_retirement() {
     use crate::services::tui_o::writer::{actor::Actor, progress::Publisher};
 
     let (harness, source, _) = fixture(0);
+    let through = std::fs::metadata(&source.path).unwrap().len();
+    append(
+        &source.path,
+        b"{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":5}\n",
+    );
+    let mut capture = SourceCapture::open(source.clone(), through).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("missing Claude turn end")
+    };
+    harness
+        .channel()
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
     harness.gate.acquired();
     let mut writer = harness.writer();
     let ledger = writer.store().ledger();
@@ -456,7 +469,10 @@ async fn live_settlement_skips_first_restart_and_backfills_on_retirement() {
     let (owed, _, active) = replay_linked(&harness);
     assert!(owed.is_empty());
     assert_eq!(active.details.records, 0);
-    assert_eq!(harness.port.posts(), ["new piece"]);
+    let posts = harness.port.posts();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0], "new piece");
+    assert!(posts[1].starts_with("-# "));
 
     harness.channel().set_retired(&source, true).unwrap();
     assert!(saved().get("settled_replay").is_some());
@@ -464,7 +480,7 @@ async fn live_settlement_skips_first_restart_and_backfills_on_retirement() {
     let (owed, _, retired) = replay_linked(&harness);
     assert!(owed.is_empty());
     assert_eq!(retired.details.records, 0);
-    assert_eq!(harness.port.posts(), ["new piece"]);
+    assert_eq!(harness.port.posts(), posts);
 }
 
 async fn check_linked_replay(sources: usize, count: usize, prefix: usize) -> Vec<String> {

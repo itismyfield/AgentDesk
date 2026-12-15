@@ -753,7 +753,7 @@ impl UnitDeriver {
             && self
                 .summary
                 .as_ref()
-                .is_none_or(|run| !run.has_open_source(&source.path))
+                .is_none_or(|run| !run.needs_source_history(&source.path))
             && self.upload_input_source().is_none()
             && !self.classifier_prompts.contains_key(&Some(source.clone()))
             && !self.restart.needs_source_history(source)
