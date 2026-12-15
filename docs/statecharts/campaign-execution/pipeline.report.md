@@ -119,9 +119,9 @@ PROPERTY: `InstanceTerminates` — 시작된 instance는 결국 `done` 또는 `f
 | 21 | stop·fence·정산 | S/`control.rs:369,603,631`(강화 `:383`, grant 고정 `:402`, stop intent `:412`, provisional `:430`) | `RequestStop(m)`·`FreezeGrant`·`Settle` |
 | 22 | 품질 예산 | S/`failure_budget.rs:13` | `used`, `Counted`, `RetryWithinBudget` |
 | 23 | 승인 writer | S/`decision_commands.rs:16,27,60` | `Approve(j, g)`. 키 `<<job, gate, visit>>` |
-| 24 | 리뷰·검증 binding | D/`review_gate.rs:109,421,494`; D/`verification_run.rs:130,429,626` | `eff`(effect가 대표). 방문 결속은 C1 |
+| 24 | 리뷰·검증 binding | `src/domain/campaign/review_gate.rs` (`evaluate_review`, `StagePrerequisite`, `evaluate_review_stage`); D/`verification_run.rs:130,429,626` | `eff`(effect가 대표). 방문 결속은 C1 |
 | 25 | 증거 수용·평가 | D/`evidence.rs:217`; D/`evidence_gate.rs:101,116` | `Observe`·`LateEvent`, `facts`의 U/T/F |
-| 26 | 리뷰 dispatch·결과 | S/`review_dispatch.rs:87,211`; S/`review_wait.rs:19,41` | `HostLaunch`·`Finish`(review 방문) |
+| 26 | 리뷰 사실 접수·결과 | `src/services/campaign_execution/review_wait.rs` (`decide`, `assessment`) | 타입이 지정된 영수증·리뷰·검증 범위를 확인한 뒤 `Finish`(review 방문). 전용 전송기는 #9342에서 은퇴 |
 | 27 | 검증 driver·명령 | S/`verification_driver.rs:151,346`; S/`verification_commands.rs:47` | `HostLaunch`·`Finish`. FinishStage grant 소비 |
 | 28 | PR/main/deploy 관측 | S/`adk_observe.rs:173,261,341`; S/`main_integration.rs:175` | `Observe`(서버가 받아들인 관측만 사실이 된다) |
 | 29 | worker·boot·효과 개시 | S/`host_worker.rs:75,152,292,345,519` | `Compute`·`Commit`·`Drop`(`poll :152`, `advance :292`), `Crash` |

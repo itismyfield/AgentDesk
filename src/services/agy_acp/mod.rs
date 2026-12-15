@@ -2,6 +2,8 @@
 //! behind `agy_acp.enabled`, read once at boot. Off by default: turns keep `agy --print`.
 
 mod actor;
+#[cfg(unix)]
+pub use actor::recorded_steering;
 mod child;
 #[cfg(unix)]
 mod idle;
@@ -16,6 +18,7 @@ pub mod protocol;
 pub mod relay;
 mod rpc;
 pub mod session_files;
+pub mod steering;
 pub mod support;
 mod turn;
 pub mod turn_outcome;
