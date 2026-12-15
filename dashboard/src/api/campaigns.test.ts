@@ -298,6 +298,20 @@ it("rejects malformed list payloads before caching or returning them", async () 
   expect(readCachedGet(url)).toEqual(priorCache);
 });
 
+it("validates fields inherited from the server's campaign response contract", async () => {
+  fetchMock.mockResolvedValue(response({
+    campaigns: [campaignPayload],
+    limit: 100,
+    offset: 0,
+    stale: { nodes: [], open_issues_without_node: [], open_issues_refreshed_at: {} },
+  }));
+  await expect(getCampaigns()).rejects.toThrow();
+  expect(campaignSchema.safeParse({
+    ...campaignPayload,
+    nodes: [{ ...campaignPayload.nodes[0], attempts: "untyped" }],
+  }).success).toBe(false);
+});
+
 it("validates PUT response shape before accepting a successful save", async () => {
   fetchMock.mockResolvedValue(response({ campaign: { ...campaignPayload, revision: 0 } }));
   await expect(updateCampaignNode(campaign, campaign.nodes[0])).rejects.toThrow();

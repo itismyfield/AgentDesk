@@ -116,6 +116,8 @@ SPLIT_INVENTORY = (
     ('cargo', 'Production PR cap'),
     ('contracts', 'Config example top-level keys (#9111)'),
     ('e2e', 'Check generated documentation at PR head'),
+    ('guards', 'Dashboard response parser ratchet (#9108)'),
+    ('contracts', 'Dashboard Rust response contracts (#9108)'),
     ('guards', 'dashboard build/test'),
     ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
