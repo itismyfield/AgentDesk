@@ -36,7 +36,7 @@ use crate::services::session_host::{
 };
 use crate::services::stream_json_cli::ProviderTurnRequest;
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
-    HerdrTerminateResult, OperatorTerminateWarrant, terminate_herdr_once,
+    HerdrTerminateResult, terminate_placed_recovery_once,
 };
 use crate::services::tui_o::{ownership::OwnershipGate, writer::DeliveryLease};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
@@ -122,19 +122,20 @@ fn placed_ended(record: &HostedExecution, admission: Arc<WriteAdmission>) -> Res
     let created = context.created_at.into();
     if let Some(warrant) = target.observe(created)? {
         let fence = target.fence().map_err(problem)?;
-        let closed = terminate_herdr_once(OperatorTerminateWarrant::issue_placed(
-            warrant.admitted(admission),
-            &fence,
-        ));
-        if !matches!(
-            closed,
-            HerdrTerminateResult::Acknowledged | HerdrTerminateResult::Indeterminate(_)
-        ) {
-            fence.reopen();
-            return Err(problem(closed));
-        }
-        if target.observe(created)?.is_some() {
-            return Ok(false);
+        let closed = terminate_placed_recovery_once(warrant.recovery(admission), &fence);
+        match closed {
+            HerdrTerminateResult::Acknowledged => {
+                target.confirm_recovery_end(created)?;
+            }
+            HerdrTerminateResult::Indeterminate(_) => {
+                if target.observe(created)?.is_some() {
+                    return Ok(false);
+                }
+            }
+            other => {
+                fence.reopen();
+                return Err(problem(other));
+            }
         }
     }
     herdr_launch::relay_inactive(record).map_err(problem)

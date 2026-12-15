@@ -194,6 +194,7 @@ fn rewatch_matching_draft_holds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::TestRuntimeRootGuard;
     use crate::services::discord::queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry;
 
     fn attempt(turn_id: &str) -> BusyAttempt<'_> {
@@ -203,33 +204,8 @@ mod tests {
         }
     }
 
-    struct ScopedRuntimeRoot {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        _temp: tempfile::TempDir,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl Drop for ScopedRuntimeRoot {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
-                None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
-            }
-        }
-    }
-
-    fn scoped_runtime_root() -> ScopedRuntimeRoot {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
-        let temp = tempfile::tempdir().expect("temp runtime root");
-        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
-        ScopedRuntimeRoot {
-            _lock: lock,
-            _temp: temp,
-            previous,
-        }
+    fn scoped_runtime_root() -> TestRuntimeRootGuard {
+        TestRuntimeRootGuard::new()
     }
 
     fn bind_watch_session(session: &str, path: &std::path::Path) {
@@ -356,49 +332,63 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn pre_submit_retry_reaction_failure_emits_exactly_one_referenced_fallback() {
-        let _root = scoped_runtime_root();
+    async fn pre_submit_queue_reaction(
+        channel: ChannelId,
+        message: MessageId,
+        turn_id: &str,
+        fail_delivery: bool,
+    ) -> Arc<SharedData> {
         let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared)
-            .expect("fresh shared data")
-            .turn_view_reconciler =
-            crate::services::discord::turn_view_reconciler::TurnViewReconciler::with_test_deliveries(
-                vec![crate::services::discord::turn_view_reconciler::TurnViewDelivery::Failed],
-            );
+        if fail_delivery {
+            use crate::services::discord::turn_view_reconciler::{
+                TurnViewDelivery, TurnViewReconciler,
+            };
+            Arc::get_mut(&mut shared)
+                .expect("fresh shared data")
+                .turn_view_reconciler =
+                TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::Failed]);
+        }
         shared
             .http
             .cached_bot_token
             .set("Bot test-token".to_string())
             .expect("test bot token");
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(100_000_004_248_003);
-        let message_id = MessageId::new(100_000_004_248_004);
-        let inflight = inflight(channel_id, message_id);
-        assert!(
-            crate::services::discord::outbound::reaction_control::take_test_reply_deliveries()
-                .is_empty()
-        );
-
         assert!(
             requeue_claude_tui_followup_pre_submit_timeout(
                 &shared,
-                &provider,
-                channel_id,
-                &inflight,
+                &ProviderKind::Claude,
+                channel,
+                &inflight(channel, message),
                 None,
                 None,
-                attempt("turn-4248-reaction-failure"),
+                attempt(turn_id),
             )
             .await
             .requeued
         );
+        shared
+    }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn pre_submit_retry_reaction_failure_emits_exactly_one_referenced_fallback() {
+        let root = TestRuntimeRootGuard::new();
+        assert!(
+            crate::services::discord::outbound::reaction_control::take_test_reply_deliveries()
+                .is_empty()
+        );
+        pre_submit_queue_reaction(
+            ChannelId::new(100_000_004_248_003),
+            MessageId::new(100_000_004_248_004),
+            "turn-4248-reaction-failure",
+            true,
+        )
+        .await;
         assert_eq!(
             crate::services::discord::outbound::reaction_control::take_test_reply_deliveries(),
             vec![crate::services::discord::outbound::reaction_control::ReactionControlReplyReason::QueueReactionFailed],
             "failed follow-up requeue reaction must emit exactly one referenced fallback"
         );
+        drop(root);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -974,13 +964,13 @@ mod tests {
     async fn a2_release_survives_sid_rehydration_between_polls() {
         use crate::services::discord::busy_followup_retry_store as retries;
         use crate::services::tui_prompt_dedupe;
-        let _root = scoped_runtime_root();
+        let root = TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let provider = ProviderKind::Claude;
         let channel = ChannelId::new(100_000_007_314_281);
         let input = channel.get() + 1;
         let session = format!("a2-release-sid-{}", uuid::Uuid::new_v4());
-        bind_watch_session(&session, &_root._temp.path().join("watch.jsonl"));
+        bind_watch_session(&session, &root.path().join("watch.jsonl"));
         let mut binding = tui_prompt_dedupe::runtime_binding_for_tmux_session(&session).unwrap();
         binding.session_id = None;
         tui_prompt_dedupe::register_tmux_runtime_binding(&session, binding.clone());
@@ -1043,7 +1033,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn a_failed_release_keeps_the_watch_until_a_clean_pass() {
         use crate::services::discord::busy_followup_retry_store as retries;
-        let _root = scoped_runtime_root();
+        let root = TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         let provider = ProviderKind::Claude;
         let kicks = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1070,10 +1060,7 @@ mod tests {
             let channel = ChannelId::new(100_000_005_845_201 + 10 * index as u64);
 
             let session = format!("release-retry-{index}-{}", uuid::Uuid::new_v4().simple());
-            bind_watch_session(
-                &session,
-                &_root._temp.path().join(format!("{session}.jsonl")),
-            );
+            bind_watch_session(&session, &root.path().join(format!("{session}.jsonl")));
             let inputs = [channel.get() + 1, channel.get() + 2];
             for input in inputs {
                 let ids = (channel.get(), input, input + 100);
@@ -1136,27 +1123,9 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn pre_submit_retry_adds_queue_reaction_immediately_through_reconciler() {
         let _root = scoped_runtime_root();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        shared
-            .http
-            .cached_bot_token
-            .set("Bot test-token".to_string())
-            .expect("test bot token");
-        let provider = ProviderKind::Claude;
         let channel_id = ChannelId::new(100_000_004_248_001);
         let message_id = MessageId::new(100_000_004_248_002);
-        let inflight = inflight(channel_id, message_id);
-
-        requeue_claude_tui_followup_pre_submit_timeout(
-            &shared,
-            &provider,
-            channel_id,
-            &inflight,
-            None,
-            None,
-            attempt("turn-4248"),
-        )
-        .await;
+        let shared = pre_submit_queue_reaction(channel_id, message_id, "turn-4248", false).await;
 
         let ops = shared.turn_view_reconciler.ops();
         assert!(

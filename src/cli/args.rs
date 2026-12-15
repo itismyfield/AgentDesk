@@ -25,6 +25,11 @@ pub(crate) enum Commands {
     DevInstance(super::dev_instance::DevInstanceArgs),
     /// Run the initial setup wizard
     Init,
+    #[command(about = "Configure a runner on an existing cluster")]
+    Cluster {
+        #[command(subcommand)]
+        action: super::cluster_join::ClusterAction,
+    },
     /// Re-run the configuration wizard
     Reconfigure,
     /// Emit a launchd plist using the canonical Rust renderer
@@ -840,6 +845,7 @@ mod tests {
             "dcserver",
             "dev-instance",
             "init",
+            "cluster",
             "reconfigure",
             "emit-launchd-plist",
             "restart-dcserver",

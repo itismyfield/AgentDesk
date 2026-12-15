@@ -47,7 +47,6 @@ pub(crate) async fn execute_intake_turn_core(
             &request,
             uploads.clone(),
             IntakeSource::RoutedWorker,
-            false,
         )
         .await
         {

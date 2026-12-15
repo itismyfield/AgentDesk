@@ -113,18 +113,31 @@ pub async fn for_claimed_input(
     row: i64,
     phase: &'static str,
 ) -> IntakeRoute {
-    if !selected_codex_input(provider, channel) {
-        return super::route_claimed(provider, channel).await;
-    }
     if let Err(detail) = super::super::claimed_child_input(channel) {
         return IntakeRoute::Hold(detail);
+    }
+    input_route(provider, channel, phase, Some(row)).await
+}
+
+pub async fn accepts_queued_input(provider: &str, channel: u64) -> bool {
+    input_route(provider, channel, "discovery", None).await == IntakeRoute::Gateway
+}
+
+async fn input_route(
+    provider: &str,
+    channel: u64,
+    phase: &'static str,
+    row: Option<i64>,
+) -> IntakeRoute {
+    if !selected_codex_input(provider, channel) {
+        return claude_missing_route(provider, channel, super::route(provider, channel)).await;
     }
     let provider = provider.to_owned();
     blocking_route(move || {
         super::route_parsed_with(
             &provider,
             || Some(channel),
-            |provider, channel, kind| judge_at(provider, channel, kind, phase, Some(row)),
+            |provider, channel, kind| judge_at(provider, channel, kind, phase, row),
         )
     })
     .await

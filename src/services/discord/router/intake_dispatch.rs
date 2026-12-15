@@ -398,7 +398,6 @@ pub(crate) async fn finish_admitted_local(
             &submission.request,
             submission.preloaded_uploads.clone(),
             source,
-            !submission.attachments.is_empty(),
         )
         .await
     {
