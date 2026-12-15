@@ -1,9 +1,7 @@
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
-pub use crate::services::session_host::transition_lock::{
-    SessionTransitionGuard, SessionTransitionLock,
-};
+use crate::utils::transition_lock::{SessionTransitionGuard, SessionTransitionLock};
 
 pub const SESSION_TRANSITION_LOCK_WAIT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(3);

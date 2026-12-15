@@ -1,4 +1,5 @@
 use super::*;
+use adk_discord::services::discord::zombie_foreground_release;
 
 /// #5176 — release a zombie foreground anchor identified by tmux session name.
 ///
@@ -16,17 +17,17 @@ pub(crate) async fn release_zombie_foreground_turn_by_tmux_name(
     registry: Option<&HealthRegistry>,
     tmux_name: &str,
     stop_source: &'static str,
-) -> discord::zombie_foreground_release::ZombieForegroundReleaseOutcome {
+) -> zombie_foreground_release::ZombieForegroundReleaseOutcome {
     let Some(registry) = registry else {
-        return discord::zombie_foreground_release::ZombieForegroundReleaseOutcome::default();
+        return zombie_foreground_release::ZombieForegroundReleaseOutcome::default();
     };
     let Some(runtime) = find_runtime_channel_match(registry, None, None, Some(tmux_name)).await
     else {
-        return discord::zombie_foreground_release::ZombieForegroundReleaseOutcome::default();
+        return zombie_foreground_release::ZombieForegroundReleaseOutcome::default();
     };
     let presence =
         discord::turn_presence::activity::operator_boundary::capture(runtime.channel_id, tmux_name);
-    let release = discord::zombie_foreground_release::release_zombie_foreground_turn(
+    let release = zombie_foreground_release::release_zombie_foreground_turn(
         &runtime.shared,
         &runtime.provider,
         runtime.channel_id,

@@ -20,7 +20,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedRecord, HostedState,
 };
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
-use crate::services::discord::session_transition::SessionTransitionGuard;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::TerminationFence;
 use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
@@ -32,6 +31,7 @@ use crate::services::termination_audit::host_terminate::herdr_terminate::{
     terminate_herdr_once,
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, MailboxUnreachable};
+use crate::utils::SessionTransitionGuard;
 use futures::FutureExt;
 use sqlx::PgPool;
 use std::sync::Arc;

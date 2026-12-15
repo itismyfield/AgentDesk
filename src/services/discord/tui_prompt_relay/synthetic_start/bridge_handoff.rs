@@ -138,7 +138,7 @@ pub(super) async fn prepare_admission<'a>(
     logical: &str,
     anchor: MessageId,
     lease: &ExternalInputRelayLease,
-    borrowed: Option<&'a crate::services::discord::session_transition::SessionTransitionGuard>,
+    borrowed: Option<&'a crate::utils::SessionTransitionGuard>,
 ) -> Result<PreparedAdmission<'a>, String> {
     let fence =
         AdmissionFence::capture(shared, provider, channel, logical, lease, borrowed).await?;

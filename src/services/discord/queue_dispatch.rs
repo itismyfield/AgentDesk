@@ -174,7 +174,7 @@ pub async fn mailbox_take_next_soft_intervention(
 pub struct AutomaticQueueTarget {
     channel: ChannelId,
     #[cfg(unix)]
-    transition: Option<Arc<super::session_transition::SessionTransitionGuard>>,
+    transition: Option<Arc<crate::utils::SessionTransitionGuard>>,
 }
 
 impl From<ChannelId> for AutomaticQueueTarget {
@@ -191,7 +191,7 @@ pub(super) async fn mailbox_take_next_automatic_under_transition(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    transition: super::session_transition::SessionTransitionGuard,
+    transition: crate::utils::SessionTransitionGuard,
 ) -> MailboxTakeNextSoftOutcome {
     #[cfg(unix)]
     let target = AutomaticQueueTarget {
@@ -526,9 +526,9 @@ pub async fn mailbox_abandon_unclaimed_dispatch_after_success(
         if super::idle_queue_channel_has_kickable_backlog(shared, provider, channel_id, &snapshot)
             .await
         {
-            super::queue_io::input_owner::closed::closed(
-                shared,
-                provider,
+            super::schedule_deferred_idle_queue_kickoff_immediate(
+                shared.clone(),
+                provider.clone(),
                 channel_id,
                 "queued_forwarded_or_consumed",
             );

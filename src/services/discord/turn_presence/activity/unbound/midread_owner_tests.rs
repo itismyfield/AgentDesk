@@ -357,7 +357,7 @@ fn observed_carriers(logs: &LogSink, channel: ChannelId, offset: usize) -> Vec<S
 struct TransitionCompletionFence {
     channel: ChannelId,
     finished: Option<tokio::sync::oneshot::Receiver<()>>,
-    transition: Option<crate::services::discord::session_transition::SessionTransitionGuard>,
+    transition: Option<crate::utils::SessionTransitionGuard>,
 }
 
 impl TransitionCompletionFence {

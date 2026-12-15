@@ -61,7 +61,7 @@ pub struct Context {
     pub tmux: String,
     pub nonce: String,
     /// The channel's session transition lock, taken only around each retirement.
-    pub lock: Arc<crate::services::session_host::transition_lock::SessionTransitionLock>,
+    pub lock: Arc<crate::utils::transition_lock::SessionTransitionLock>,
     pub codex: Option<Arc<dyn super::codex_snapshot::Observer>>,
 }
 

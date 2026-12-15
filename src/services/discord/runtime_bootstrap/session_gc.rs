@@ -1,4 +1,5 @@
 use super::super::*;
+use adk_discord::services::discord::zombie_foreground_release;
 
 /// Periodic GC: delete stale idle/disconnected thread sessions from DB.
 pub(super) async fn gc_stale_thread_sessions(shared: &Arc<SharedData>) {
@@ -35,8 +36,7 @@ pub(super) async fn gc_stale_fixed_working_sessions(shared: &Arc<SharedData>) {
     let cleared = gc_fixed(pool, |rp, t| {
         rp == Some(p.as_str())
             && w.owner_channel_for_tmux_session(t).is_none()
-            && zombie_foreground_release::inflight_episode_lookup_for_tmux_name(&p, t)
-                == zombie_foreground_release::InflightEpisodeLookup::Unclaimed
+            && zombie_foreground_release::inflight_episode_unclaimed_for_tmux_name(&p, t)
     })
     .await;
 

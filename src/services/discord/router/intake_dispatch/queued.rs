@@ -238,9 +238,9 @@ pub(crate) async fn admit_queued_intake(
             )
             .await;
             if restored.persistence_error.is_some() || (restored.enqueued && unread_custody) {
-                use super::super::super::queue_io::auto_queue_eligibility::{Dependency, wait_for_dependency};
-                wait_for_dependency(deps.shared, &submission.provider, channel_id,
-                    "queued_admission_dependency_error", Dependency::Start(intervention.message_id));
+                super::super::super::queue_io::watch_uncertain_restored_start(
+                    deps.shared, &submission.provider, channel_id, intervention.message_id,
+                );
             }
             if !restored.enqueued {
                 tracing::error!(

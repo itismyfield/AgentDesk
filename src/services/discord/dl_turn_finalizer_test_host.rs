@@ -426,7 +426,7 @@ mod idle_queue_backlog_tests {
                 })
             },
         ));
-        crate::services::discord::turn_finalizer::handle_idle_queue_guard_skip(
+        crate::services::discord::turn_finalizer::test_support::watch_terminal_cleanup_for_idle_queue(
             &shared, &provider, channel_id, &snapshot,
         );
         yield_backstop_tasks().await;

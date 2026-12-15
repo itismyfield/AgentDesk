@@ -255,7 +255,9 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
         assert_eq!(h.provider_inputs().concat().matches(Q).count(), 0);
         token.bind_unmanaged_session_name(&tmux);
         assert_eq!(
-            discord::zombie_foreground_release::tui_structurally_idle(&CLAUDE, &token),
+            adk_discord::services::discord::zombie_foreground_release::tui_structurally_idle(
+                &CLAUDE, &token
+            ),
             Some(true)
         );
         clear_row(&h, active);

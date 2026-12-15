@@ -66,11 +66,9 @@ async fn kickoff_queue_channel_inner(
         return IdleQueueKickoffChannelOutcome::default();
     }
     let snapshot = mailbox_snapshot(shared, channel_id).await;
-    if super::super::zombie_foreground_release::cancelled_foreground(&snapshot).is_some() {
-        super::super::zombie_foreground_release::release_cancelled_queue_anchor(
-            shared, provider, channel_id, &snapshot,
-        )
-        .await;
+    if let Some(token) = super::super::mailbox_ops::cancelled_foreground(&snapshot) {
+        (shared.runtime_ports.release_cancelled_queue_anchor)(shared, provider, channel_id, token)
+            .await;
         return IdleQueueKickoffChannelOutcome::default();
     }
 
@@ -136,7 +134,12 @@ async fn kickoff_queue_channel_inner(
     if !idle_queue_channel_has_kickable_backlog(shared, provider, channel_id, &fresh_snapshot).await
     {
         retry_orphan_expiry(shared, provider, channel_id, &fresh_snapshot);
-        turn_finalizer::handle_idle_queue_guard_skip(shared, provider, channel_id, &fresh_snapshot);
+        super::super::mailbox_ops::handle_idle_queue_guard_skip(
+            shared,
+            provider,
+            channel_id,
+            &fresh_snapshot,
+        );
         let latest = mailbox_snapshot(shared, channel_id).await;
         if !idle_queue_channel_has_kickable_backlog(shared, provider, channel_id, &latest).await {
             return IdleQueueKickoffChannelOutcome::default();

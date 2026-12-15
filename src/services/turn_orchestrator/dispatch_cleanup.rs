@@ -9,8 +9,9 @@ impl ChannelMailboxHandle {
         &self,
         user_message_id: MessageId,
         persistence: QueuePersistenceContext,
+        require_unreserved: bool,
     ) -> bool {
-        self.release_dispatch(user_message_id, persistence, None, true, false)
+        self.release_dispatch(user_message_id, persistence, None, true, require_unreserved)
             .await
     }
 
@@ -28,15 +29,6 @@ impl ChannelMailboxHandle {
             false,
         )
         .await
-    }
-
-    pub async fn retire_refused_dispatch_marker(
-        &self,
-        user_message_id: MessageId,
-        persistence: QueuePersistenceContext,
-    ) -> bool {
-        self.release_dispatch(user_message_id, persistence, None, true, true)
-            .await
     }
 
     pub async fn clear_pending_dispatch_reservation(

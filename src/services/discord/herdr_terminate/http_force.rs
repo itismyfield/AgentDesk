@@ -11,9 +11,9 @@ use super::{
     RetiredExclusion, TerminateScope, TerminationResult, runtime_of, terminate_with_scope,
 };
 use crate::db::dispatched_sessions::hosted_execution::http_force::active_dispatch_pg;
-use crate::services::discord::session_transition::SessionTransitionGuard;
 use crate::services::session_host::operation_policy::terminate_enabled;
 pub use crate::services::turn_orchestrator::{Expected, Released};
+use crate::utils::SessionTransitionGuard;
 
 /// Runs the scoped terminate bound to `expected`, on a retire `postlude` under the held exclusion
 /// and then its released step before the result is logged.

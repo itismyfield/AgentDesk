@@ -1,10 +1,10 @@
 use super::*;
 use crate::services::discord::inflight;
-use crate::services::discord::session_transition::SessionTransitionGuard;
 use crate::services::discord::tui_prompt_relay::synthetic_start::claim::{
     SyntheticClaimIdentity, SyntheticClaimPreparation,
 };
 use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
+use crate::utils::SessionTransitionGuard;
 
 struct Fixture {
     shared: Arc<SharedData>,

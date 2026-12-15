@@ -12,7 +12,8 @@ use crate::db::dispatched_sessions::hosted_execution::http_force::disconnect_ret
 use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, HostedRecord};
 use crate::services::provider::CancelToken;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{TerminationFence, transition_lock::SessionTransitionGuard};
+use crate::services::session_host::TerminationFence;
+use crate::utils::SessionTransitionGuard;
 
 /// The transition, the execution fence, the channel's actor seen under the transition with the
 /// captured turn's token, the row as read and the dispatch the run was bound to.

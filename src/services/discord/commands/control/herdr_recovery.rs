@@ -2,7 +2,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::services::discord::session_transition::SessionTransitionGuard;
+use crate::utils::SessionTransitionGuard;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::super::super::{SharedData, inflight};

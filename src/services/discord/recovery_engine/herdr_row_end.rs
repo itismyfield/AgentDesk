@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 use chrono::{DateTime, Utc};
 
 use super::herdr_before_start_restart::herdr_turn_held;
+use super::herdr_server_replaced::hosted_provider;
 use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
@@ -79,15 +80,6 @@ fn target(provider: &ProviderKind, state: &inflight::InflightTurnState, current:
         && recovery_tmux_session_name(provider, state)
             .is_some_and(|name| super::turn_stop::herdr_marked(&name))
         && !inflight::before_start_receipt_present(provider, state.channel_id)
-}
-
-/// Claude, and Codex while its Herdr switch is on.
-fn hosted_provider(provider: &ProviderKind) -> bool {
-    match provider {
-        ProviderKind::Claude => true,
-        ProviderKind::Codex => crate::services::turn_host::herdr_turn_switched_on_for(provider),
-        _ => false,
-    }
 }
 
 /// Channels whose row an end task is reading now, with the phase it is in.
@@ -226,7 +218,7 @@ async fn end_locked(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     picked: inflight::InflightTurnState,
-    transition: crate::services::discord::session_transition::SessionTransitionGuard,
+    transition: crate::utils::SessionTransitionGuard,
 ) {
     if let Err(reason) = settle_row(shared, provider, &picked, transition).await {
         diagnostics::held(provider, &picked, reason);
@@ -237,7 +229,7 @@ async fn settle_row(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     picked: &inflight::InflightTurnState,
-    transition: crate::services::discord::session_transition::SessionTransitionGuard,
+    transition: crate::utils::SessionTransitionGuard,
 ) -> Result<(), Held> {
     let channel = ChannelId::new(picked.channel_id);
     let current = shared.restart.current_generation;

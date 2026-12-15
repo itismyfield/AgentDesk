@@ -1,3 +1,14 @@
+pub fn watch_terminal_cleanup_for_idle_queue(
+    shared: &std::sync::Arc<crate::services::discord::SharedData>,
+    provider: &crate::services::provider::ProviderKind,
+    channel: poise::serenity_prelude::ChannelId,
+    snapshot: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
+) {
+    crate::services::discord::mailbox_ops::handle_idle_queue_guard_skip(
+        shared, provider, channel, snapshot,
+    );
+}
+
 /// Runs `f` on a private runtime root, holding the shared env lock until it ends. Callers run on a
 /// `current_thread` runtime, so the guard held across the await never changes threads.
 pub async fn with_isolated_runtime_root<F, Fut>(f: F)

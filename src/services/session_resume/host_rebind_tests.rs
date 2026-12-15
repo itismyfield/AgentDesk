@@ -7,7 +7,7 @@ use crate::services::discord::health::{
 };
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::discord::host_teardown_gate::test_support::{
-    channel_key, session_transition_lock,
+    channel_key, hold_session_transition,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_resume::*;
@@ -361,9 +361,7 @@ async fn production_resume_lock_blocks_effective_intake_snapshot_until_rebind_fi
     )
     .await;
 
-    let held = session_transition_lock(&shared, channel_id)
-        .lock_owned()
-        .await;
+    let held = hold_session_transition(&shared, channel_id).await;
     #[cfg(unix)]
     let (owner, wake_probe, mut wakes) = {
         use crate::services::discord::host_teardown_gate::test_support::ResumeOwnerWakeProbe;

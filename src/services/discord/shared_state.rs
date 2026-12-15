@@ -41,6 +41,12 @@ pub struct RestartRestore {
 
 /// Catch-up, restart and recovery operations installed by the runtime bootstrap.
 pub struct RuntimePorts {
+    pub release_cancelled_queue_anchor: for<'a> fn(
+        &'a Arc<SharedData>,
+        &'a ProviderKind,
+        ChannelId,
+        &'a Arc<crate::services::provider::CancelToken>,
+    ) -> PortFuture<'a, bool>,
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     pub clear_restart_report_for_orphan: fn(&ProviderKind, u64),
     pub load_restart_report:

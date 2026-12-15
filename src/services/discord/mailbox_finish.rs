@@ -249,14 +249,23 @@ pub async fn unwind_unstarted_turn(
         .store(true, std::sync::atomic::Ordering::Relaxed);
     super::saturating_decrement_global_active(shared);
     if finish.has_pending {
-        super::queue_io::input_owner::closed::closed(
-            shared,
-            &shared.provider,
-            channel_id,
-            "pre_bridge_unwind",
-        );
+        kick_after_mailbox_release(shared, &shared.provider, channel_id, "pre_bridge_unwind");
     }
     true
+}
+
+pub(in crate::services::discord) fn kick_after_mailbox_release(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    reason: &'static str,
+) {
+    super::schedule_deferred_idle_queue_kickoff_immediate(
+        shared.clone(),
+        provider.clone(),
+        channel,
+        reason,
+    );
 }
 
 async fn mailbox_finish_turn_if_matches_episode_started_before_inner(

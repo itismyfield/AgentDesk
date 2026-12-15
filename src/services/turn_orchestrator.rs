@@ -5827,7 +5827,7 @@ mod persistence_tests {
                 Some(dropped.message_id)
             );
             handle
-                .abandon_pending_dispatch(dropped.message_id, persistence.clone())
+                .abandon_pending_dispatch(dropped.message_id, persistence.clone(), false)
                 .await;
             assert_eq!(
                 Arc::strong_count(&dispatch_lease),

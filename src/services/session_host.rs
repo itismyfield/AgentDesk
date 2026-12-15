@@ -66,7 +66,6 @@ mod termination;
 pub mod test_support;
 mod tmux_host;
 pub mod traits;
-pub mod transition_lock;
 // Test seams: the Herdr internals the session-host tests reach from their upper-crate hosts.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod herdr_for_test {

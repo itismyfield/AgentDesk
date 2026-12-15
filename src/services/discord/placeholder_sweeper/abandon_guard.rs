@@ -444,7 +444,7 @@ async fn commit_abandoned_cleanup(
         if cleanup.wake_after_delete
             && let Some(channel) = opt_channel_id(state.channel_id)
         {
-            super::super::queue_io::input_owner::closed::closed(
+            super::super::mailbox_finish::kick_after_mailbox_release(
                 shared,
                 provider,
                 channel,

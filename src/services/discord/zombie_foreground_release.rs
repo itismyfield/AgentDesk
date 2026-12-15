@@ -197,6 +197,13 @@ pub fn inflight_episode_lookup_for_tmux_name(
     })
 }
 
+pub fn inflight_episode_unclaimed_for_tmux_name(provider: &ProviderKind, tmux_name: &str) -> bool {
+    matches!(
+        inflight_episode_lookup_for_tmux_name(provider, tmux_name),
+        InflightEpisodeLookup::Unclaimed
+    )
+}
+
 pub fn collect_zombie_foreground_evidence(
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -251,30 +258,22 @@ pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded
     .await
 }
 
-pub(in crate::services::discord) fn cancelled_foreground(
-    snapshot: &ChannelMailboxSnapshot,
-) -> Option<&Arc<CancelToken>> {
-    snapshot.cancel_token.as_ref().filter(|token| {
-        !snapshot.active_turn_kind.is_background()
-            && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
-    })
-}
-
 pub async fn release_cancelled_queue_anchor(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
+    token: &Arc<CancelToken>,
 ) -> bool {
-    let Some(token) = cancelled_foreground(snapshot) else {
-        return false;
-    };
-    if !super::idle_queue_snapshot_has_pending_or_marker_backlog(
-        shared, provider, channel, snapshot,
-    ) {
+    let snapshot = super::mailbox_snapshot(shared, channel).await;
+    if !super::mailbox_ops::cancelled_foreground(&snapshot)
+        .is_some_and(|observed| Arc::ptr_eq(observed, token))
+        || !super::idle_queue_snapshot_has_pending_or_marker_backlog(
+            shared, provider, channel, &snapshot,
+        )
+    {
         return false;
     }
-    let outcome = finish_cancelled_anchor(shared, provider, channel, token, snapshot).await;
+    let outcome = finish_cancelled_anchor(shared, provider, channel, token, &snapshot).await;
     if awaiting_host_evidence(outcome) {
         watch_cancelled_host(shared, provider, channel, token);
     }

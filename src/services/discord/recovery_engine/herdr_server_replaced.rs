@@ -120,6 +120,46 @@ pub(in crate::services::discord) async fn absent(launch: &HerdrLaunchEndpoint) -
     matches!(seen, Ok(Presence::Absent(_)))
 }
 
+/// Claude, and Codex while its Herdr switch is on.
+pub(super) fn hosted_provider(provider: &ProviderKind) -> bool {
+    match provider {
+        ProviderKind::Claude => true,
+        ProviderKind::Codex => crate::services::turn_host::herdr_turn_switched_on_for(provider),
+        _ => false,
+    }
+}
+
+pub(super) async fn keeps_input_held(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> bool {
+    hosted_provider(provider) && input_hold(shared, provider, channel).await.unwrap_or(false)
+}
+
+async fn input_hold(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Option<bool> {
+    let launch = local_endpoint(shared, channel.get())?;
+    let pool = shared.pg_pool.as_ref()?;
+    let row = canonical_row(pool, &shared.token_hash, provider, channel).await?;
+    let nonce = on_endpoint(&row, &launch)?;
+    Some(match granted_server(&launch, &nonce).await? {
+        GrantedServer::Kept => {
+            observed_success(shared, channel.get());
+            false
+        }
+        GrantedServer::Replaced(_) => true,
+        GrantedServer::Unanswered if absent(&launch).await => {
+            demand(shared, channel.get());
+            true
+        }
+        GrantedServer::Unanswered => false,
+    })
+}
+
 static RECOVERING: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Default::default);
 
 struct Claim(u64);
@@ -192,10 +232,7 @@ pub(in crate::services::discord) fn request(
                 return;
             }
             tokio::time::sleep(Duration::from_secs(60)).await;
-            if super::herdr_row_end::owner::server_replaced_hold(&shared, &provider, channel)
-                .await
-                .is_none()
-            {
+            if !keeps_input_held(&shared, &provider, channel).await {
                 break;
             }
         }

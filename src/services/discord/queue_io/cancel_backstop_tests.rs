@@ -43,7 +43,7 @@ async fn yield_tasks() {
 
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::turn_finalizer::{GuardedFinishResidue, TurnKey};
-use crate::services::discord::zombie_foreground_release::cancel_backstop_test_support as release_support;
+use adk_discord::services::discord::zombie_foreground_release::cancel_backstop_test_support as release_support;
 use std::time::Duration;
 
 async fn wait_observation(label: &str, mut ready: impl FnMut() -> bool) {
@@ -155,11 +155,14 @@ async fn release_cancelled(
     channel: ChannelId,
     snapshot: &crate::services::discord::ChannelMailboxSnapshot,
 ) -> bool {
-    crate::services::discord::zombie_foreground_release::release_cancelled_queue_anchor(
+    let Some(token) = snapshot.cancel_token.as_ref() else {
+        return false;
+    };
+    adk_discord::services::discord::zombie_foreground_release::release_cancelled_queue_anchor(
         shared,
         &ProviderKind::Claude,
         channel,
-        snapshot,
+        token,
     )
     .await
 }

@@ -200,6 +200,22 @@ pub(in crate::services::discord) fn retry_orphan_expiry(
     }
 }
 
+pub(super) fn has_dispatch_marker(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    message: MessageId,
+) -> bool {
+    crate::services::turn_orchestrator::load_channel_pending_dispatch_marker_checked(
+        provider,
+        &shared.token_hash,
+        channel,
+    )
+    .map_or(true, |value| {
+        value.is_some_and(|(marker, _)| marker.message_id == message)
+    })
+}
+
 async fn observe_dependency(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -207,14 +223,15 @@ async fn observe_dependency(
     dependency: Dependency,
 ) -> QueuedReach {
     use QueuedReach::{NoCandidate, Ready, Wait};
-    let present = |id| super::has_dispatch_marker(shared, provider, channel, id);
+    let present = |id| has_dispatch_marker(shared, provider, channel, id);
     if let Dependency::RefusedMarker(id) = dependency {
         if !present(id)
             || !shared
                 .mailbox(channel)
-                .retire_refused_dispatch_marker(
+                .abandon_pending_dispatch(
                     id,
                     queue_persistence_context(shared, provider, channel),
+                    true,
                 )
                 .await
         {

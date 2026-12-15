@@ -1,4 +1,3 @@
-use crate::services::discord::health::state::EngineRuntime;
 #[cfg(test)]
 use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
@@ -230,7 +229,6 @@ pub(crate) mod turn_lease;
 use adk_discord::services::discord::turn_view_reconciler;
 #[cfg(test)]
 use adk_discord::services::discord::watcher_lifecycle_decision;
-pub(crate) use adk_discord::services::discord::zombie_foreground_release;
 #[cfg(test)]
 pub(in crate::services::discord) use delivery_lease_cell::LeaseSnapshot;
 pub(in crate::services::discord) use delivery_lease_cell::{

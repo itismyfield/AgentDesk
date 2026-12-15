@@ -77,6 +77,62 @@ pub fn cleanup_retry_inflight_blocks_idle_kickoff(
         .terminal_cleanup_retry_pending(provider, channel_id, current_msg_id)
 }
 
+pub(in crate::services::discord) fn handle_idle_queue_guard_skip(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    snapshot: &ChannelMailboxSnapshot,
+) {
+    if !idle_queue_snapshot_has_pending_or_marker_backlog(shared, provider, channel_id, snapshot) {
+        return;
+    }
+
+    if let Some(message) = inflight::load_inflight_state_read_only(provider, channel_id.get())
+        .and_then(|row| inflight::opt_message_id(row.current_msg_id))
+        .filter(|msg| {
+            shared
+                .ui
+                .placeholder_cleanup
+                .terminal_cleanup_retry_pending_read_only(provider, channel_id, *msg)
+        })
+        && let Some(released) = shared
+            .ui
+            .placeholder_cleanup
+            .when_terminal_cleanup_releases(provider, channel_id, message)
+    {
+        let (shared, provider) = (Arc::downgrade(shared), provider.clone());
+        task_supervisor::spawn_observed("terminal_cleanup_queue_wake", async move {
+            let _ = released.await;
+            if let Some(shared) = shared.upgrade() {
+                schedule_deferred_idle_queue_kickoff_immediate(
+                    shared,
+                    provider,
+                    channel_id,
+                    "terminal_cleanup_released",
+                );
+            }
+        });
+    }
+
+    tracing::warn!(
+        channel_id = channel_id.get(),
+        provider = provider.as_str(),
+        active_user_message_id = ?snapshot.active_user_message_id,
+        queue_depth = snapshot.intervention_queue.len(),
+        residue_recorded = shared.turn_finalizer.guarded_finish_residues().contains_key(&channel_id),
+        "KICKOFF: queued turn preserved after fresh mailbox/TUI guard"
+    );
+}
+
+pub(in crate::services::discord) fn cancelled_foreground(
+    snapshot: &ChannelMailboxSnapshot,
+) -> Option<&Arc<CancelToken>> {
+    snapshot.cancel_token.as_ref().filter(|token| {
+        !snapshot.active_turn_kind.is_background()
+            && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    })
+}
+
 pub fn idle_queue_snapshot_has_pending_or_marker_backlog(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -333,9 +389,7 @@ pub async fn idle_queue_take_next_soft_if_ready(
     }
     if cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id) {
         let snapshot = super::mailbox_snapshot(shared, channel_id).await;
-        super::turn_finalizer::handle_idle_queue_guard_skip(
-            shared, provider, channel_id, &snapshot,
-        );
+        handle_idle_queue_guard_skip(shared, provider, channel_id, &snapshot);
         if cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id) {
             return MailboxTakeNextSoftOutcome::default();
         }
@@ -407,8 +461,31 @@ pub async fn mailbox_abandon_pending_dispatch(
         .abandon_pending_dispatch(
             user_message_id,
             queue_persistence_context(shared, provider, channel_id),
+            false,
         )
         .await
+}
+
+pub(in crate::services::discord) async fn abandon_dispatch_for_start_refusal(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    message: MessageId,
+    lease: Option<&Arc<crate::services::turn_orchestrator::DispatchLease>>,
+) -> bool {
+    match lease {
+        Some(lease) => {
+            shared
+                .mailbox(channel)
+                .abandon_pending_dispatch_if_lease_matches(
+                    message,
+                    lease.clone(),
+                    queue_persistence_context(shared, provider, channel),
+                )
+                .await
+        }
+        None => mailbox_abandon_pending_dispatch(shared, provider, channel, message).await,
+    }
 }
 
 pub async fn mailbox_clear_pending_dispatch_reservation(

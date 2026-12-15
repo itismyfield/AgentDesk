@@ -8,7 +8,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::turn_finalizer::{
     FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
-    finalize::do_finalize, handle_idle_queue_guard_skip, reconcile,
+    finalize::do_finalize, reconcile, test_support::watch_terminal_cleanup_for_idle_queue,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
@@ -162,7 +162,12 @@ async fn kickoff_guard_skip_preserves_queue_for_active_owner() {
                 .await;
 
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-            handle_idle_queue_guard_skip(&shared, &ProviderKind::Claude, channel_id, &snapshot);
+            watch_terminal_cleanup_for_idle_queue(
+                &shared,
+                &ProviderKind::Claude,
+                channel_id,
+                &snapshot,
+            );
 
             let after = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             assert_eq!(

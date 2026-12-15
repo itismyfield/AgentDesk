@@ -10,6 +10,7 @@ pub struct ScopedBridgeDeadline {
     previous: Option<Instant>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl ScopedBridgeDeadline {
     pub fn install(deadline: Instant) -> Self {
         let previous = CURRENT.with(|cell| cell.replace(Some(deadline)));

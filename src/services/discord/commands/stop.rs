@@ -1,6 +1,7 @@
 //! Slash stop execution keeps provider-owned settlement apart from legacy cleanup.
 use super::super::{SharedData, turn_stop};
 use crate::services::provider::{CancelToken, ProviderKind};
+use adk_discord::services::discord::zombie_foreground_release;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 use turn_stop::CommandStop;
@@ -84,7 +85,7 @@ impl StopReply {
                 #[cfg(unix)]
                 CommandStop::Herdr(_) => {
                     if let Some(token) = cancelled_herdr {
-                        super::super::zombie_foreground_release::release_cancelled_herdr_turn(
+                        zombie_foreground_release::release_cancelled_herdr_turn(
                             shared, provider, channel, &token,
                         )
                         .await;
@@ -220,15 +221,15 @@ pub(in crate::services::discord) async fn after_native_publish(
         );
         return;
     }
-    let release = super::super::zombie_foreground_release::release_zombie_foreground_turn(
+    let release = zombie_foreground_release::release_zombie_foreground_turn(
         shared, provider, channel, "/stop",
     )
     .await;
     if matches!(
         release.verdict,
         Some(
-            super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldInflightPresent
-                | super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle
+            zombie_foreground_release::ZombieForegroundVerdict::HoldInflightPresent
+                | zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle
         )
     ) {
         super::super::queue_io::schedule_post_enqueue_idle_queue_kick(

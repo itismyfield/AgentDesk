@@ -1,6 +1,7 @@
 //! Judged runtime turn stopping and provider interruption policy.
 
 use super::*;
+use adk_discord::services::discord::zombie_foreground_release;
 
 use crate::services::discord::mailbox_probe::wait_for_turn_end;
 
@@ -275,7 +276,7 @@ pub(super) async fn stop_judged_channel_runtime(
     // so the channel stays permanently locked while the response reports a
     // successful cancel. Ask the single release authority whether the anchor may
     // go, and report what actually happened rather than what was attempted.
-    let release = discord::zombie_foreground_release::release_zombie_foreground_turn(
+    let release = zombie_foreground_release::release_zombie_foreground_turn(
         &shared,
         &provider,
         channel_id,

@@ -704,9 +704,9 @@ fn production_readers_hide_but_never_unlink_retirable_rows() {
     use crate::services::discord::inflight::stale_read_test_support::{
         CLAUDE, Env, STALE, row, seed_retirable, snapshot,
     };
-    use crate::services::discord::zombie_foreground_release as zombie;
     use crate::services::session_host::test_support::InjectedLivenessGuard;
     use crate::services::session_host::{HostLiveness, HostSessionRef};
+    use adk_discord::services::discord::zombie_foreground_release as zombie;
 
     let env = Env::new();
     let [stale, malformed, foreign] = seed_retirable(&env);

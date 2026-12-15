@@ -51,7 +51,7 @@ use crate::config::Config;
 use crate::services::cluster::node_registry;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::health_port::{AxisBSite, stale_sweep_port};
-use crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name;
+use adk_discord::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name;
 
 const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
 const MESSAGE_OUTBOX_CLAIM_STALE_SECS: i64 = 300;

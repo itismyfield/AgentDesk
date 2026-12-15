@@ -1,6 +1,6 @@
 //! Observes the clear's existing effect; it grants no teardown or launch permission.
 
-use crate::services::discord::session_transition::SessionTransitionGuard;
+use crate::utils::SessionTransitionGuard;
 
 use crate::services::codex_tui::execution_end::{self, capture::CapturedOldExecution};
 use crate::services::provider::ProviderKind;

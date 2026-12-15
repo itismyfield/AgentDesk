@@ -37,6 +37,13 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
 };
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    release_cancelled_queue_anchor: |shared, provider, channel, token| {
+        Box::pin(
+            super::super::zombie_foreground_release::release_cancelled_queue_anchor(
+                shared, provider, channel, token,
+            ),
+        )
+    },
     catch_up_retry_sweep: |_, _, _, _| unexpected_port("catch_up_retry_sweep"),
     clear_restart_report_for_orphan: |_, _| unexpected_port("clear_restart_report_for_orphan"),
     load_restart_report: |_, _| unexpected_port("load_restart_report"),

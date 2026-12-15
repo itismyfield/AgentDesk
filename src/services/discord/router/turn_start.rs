@@ -146,13 +146,7 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
     reservation: &HeadlessTurnReservation,
     (provider, role_id): (ProviderKind, Option<String>),
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
-) -> Result<
-    (
-        crate::services::discord::session_transition::SessionTransitionGuard,
-        Arc<CancelToken>,
-    ),
-    HeadlessTurnStartError,
-> {
+) -> Result<(crate::utils::SessionTransitionGuard, Arc<CancelToken>), HeadlessTurnStartError> {
     let channel = channel_id.get();
     let transition = shared.session_transition_locks.acquire(channel_id).await;
     let transition = transition.map_err(|_| {
@@ -479,7 +473,7 @@ pub(super) async fn refresh_session_strategy_after_pending_reset(
 pub(crate) struct IntakeRuntimeTransition {
     pub(crate) state: (Option<String>, bool, String),
     pub(crate) recovered_fresh: bool,
-    _guard: crate::services::discord::session_transition::SessionTransitionGuard,
+    _guard: crate::utils::SessionTransitionGuard,
 }
 
 impl IntakeRuntimeTransition {
@@ -488,9 +482,7 @@ impl IntakeRuntimeTransition {
     }
 
     /// The held channel lock, lent to a recovery that must not block its own intake.
-    pub(in crate::services::discord) fn guard(
-        &self,
-    ) -> &crate::services::discord::session_transition::SessionTransitionGuard {
+    pub(in crate::services::discord) fn guard(&self) -> &crate::utils::SessionTransitionGuard {
         &self._guard
     }
 
@@ -505,7 +497,7 @@ async fn intake_runtime_transition_with_guard(
     shared: &Arc<SharedData>,
     effective_channel_id: ChannelId,
     fallback_state: (Option<String>, bool, String),
-    guard: crate::services::discord::session_transition::SessionTransitionGuard,
+    guard: crate::utils::SessionTransitionGuard,
 ) -> IntakeRuntimeTransition {
     let mut data = shared.core.lock().await;
     let state = load_session_runtime_state(&mut data.sessions, effective_channel_id)

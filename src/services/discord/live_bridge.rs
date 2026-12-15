@@ -68,7 +68,7 @@ fn kick_after_recovery(shared: &Arc<SharedData>, provider: &ProviderKind, channe
         drop(slot.gate.read().await);
         slot.wait_for_recovery_exit.store(false, Ordering::Release);
         if let Some(shared) = shared.upgrade() {
-            super::queue_io::input_owner::closed::closed(
+            super::mailbox_finish::kick_after_mailbox_release(
                 &shared,
                 &provider,
                 channel,
@@ -315,7 +315,7 @@ pub async fn defer_unstarted_turn(
             .store(true, std::sync::atomic::Ordering::Relaxed);
         super::saturating_decrement_global_active(shared);
         if !requeue && finish.has_pending {
-            super::queue_io::input_owner::closed::closed(shared, provider, channel, reason);
+            super::mailbox_finish::kick_after_mailbox_release(shared, provider, channel, reason);
         }
     }
     if !requeue {
@@ -443,7 +443,7 @@ impl RecoveryRegistration {
 async fn fence_handback(
     shared: &SharedData,
     channel: ChannelId,
-) -> Option<crate::services::discord::session_transition::SessionTransitionGuard> {
+) -> Option<crate::utils::SessionTransitionGuard> {
     let guard = shared.session_transition_locks.acquire(channel).await.ok();
     if guard.is_none() {
         tracing::warn!(

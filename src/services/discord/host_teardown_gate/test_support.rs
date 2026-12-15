@@ -14,12 +14,15 @@ use crate::services::discord::{SharedData, inflight};
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::provider::{CancelToken, ProviderKind};
 
-/// The channel's session-transition lock, for moved tests outside `crate::services`.
-pub fn session_transition_lock(
+pub async fn hold_session_transition(
     shared: &SharedData,
     channel: ChannelId,
-) -> Arc<crate::services::discord::session_transition::SessionTransitionLock> {
-    shared.session_transition_locks.lock(channel)
+) -> crate::utils::SessionTransitionGuard {
+    shared
+        .session_transition_locks
+        .lock(channel)
+        .lock_owned()
+        .await
 }
 
 #[cfg(unix)]
@@ -38,7 +41,7 @@ impl ResumeOwnerWakeProbe {
         use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
         let (send, receive) = tokio::sync::mpsc::unbounded_channel();
         let (shared, owner) = (shared.clone(), owner.clone());
-        let lock = session_transition_lock(&shared, channel);
+        let lock = shared.session_transition_locks.lock(channel);
         let previous = set_owner_wake_for_tests(
             channel,
             Some(Arc::new(move || {

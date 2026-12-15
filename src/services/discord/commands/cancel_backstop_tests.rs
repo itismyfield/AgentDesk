@@ -446,7 +446,7 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
             ),
         )
         .await;
-    let evidence=crate::services::discord::zombie_foreground_release::collect_zombie_foreground_evidence(&ProviderKind::Claude,channel,Some(&token));
+    let evidence=adk_discord::services::discord::zombie_foreground_release::collect_zombie_foreground_evidence(&ProviderKind::Claude,channel,Some(&token));
     eprintln!("native zombie fixture missing={missing} evidence={evidence:?}");
     assert!(evidence.mailbox_holds_active_turn && !evidence.active_turn_cancelled && !evidence.inflight_state_present);
     assert_eq!(evidence.tui_structurally_idle,Some(true),"the launch-shaped fixture is independently terminal");
@@ -481,7 +481,7 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
             .is_none(),
         "idle native slash must release the zombie foreground: cancelled={} replies={:?}", token.cancelled.load(Ordering::Acquire), transport.replies.lock().unwrap()
     );
-    assert_eq!(crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::finish_status(channel), Some("finished"));
+    assert_eq!(adk_discord::services::discord::zombie_foreground_release::cancel_backstop_test_support::finish_status(channel), Some("finished"));
     // Judged zombie recovery uses main's QueueEligible completion; MailboxReleased is finalizer-only.
     let mut releases = 0;
     while let Ok(event) = events.try_recv() {

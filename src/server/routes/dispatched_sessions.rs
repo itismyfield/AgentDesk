@@ -227,7 +227,7 @@ pub async fn reconcile_stale_turn(
     let outcome = crate::services::stale_turn_reconciler::reconcile_stale_turn_by_key_pg(
         pool,
         &session_key,
-        crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name,
+        adk_discord::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name,
     )
     .await
     .map_err(|error| {
@@ -249,7 +249,7 @@ pub async fn reconcile_stale_turn(
                     )
                     .await
                 }
-                None => crate::services::discord::zombie_foreground_release::ZombieForegroundReleaseOutcome::default(),
+                None => adk_discord::services::discord::zombie_foreground_release::ZombieForegroundReleaseOutcome::default(),
             };
             Ok(ok(serde_json::json!({
                 "ok": true,

@@ -69,7 +69,7 @@ use self::completion_admission_actor::{
 pub use self::completion_signal::{CompletionSignal, completion_signal_from_transcript};
 use self::episode::TerminalEvidence;
 pub use self::episode::{PolicyCloseIntent, claim_normal_episode};
-pub use self::guarded_finish_residue::{GuardedFinishResidue, handle_idle_queue_guard_skip};
+pub use self::guarded_finish_residue::GuardedFinishResidue;
 // #3479 r9: watcher far-backstop tunables + terminal-or-defer verdict pair
 // extracted; the `reconcile` loop references them unqualified, byte-identical.
 use self::watcher_backstop::{

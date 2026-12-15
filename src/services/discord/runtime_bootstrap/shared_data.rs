@@ -1,7 +1,14 @@
+use adk_engine::services::discord::health::state::EngineRuntime;
+
 use super::*;
 use crate::services::discord::shared_state::RuntimePorts;
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
+    release_cancelled_queue_anchor: |shared, provider, channel, token| {
+        Box::pin(adk_discord::services::discord::zombie_foreground_release::release_cancelled_queue_anchor(
+            shared, provider, channel, token,
+        ))
+    },
     catch_up_retry_sweep: crate::services::discord::catch_up::catch_up_missed_messages_for_retry,
     clear_restart_report_for_orphan:
         crate::services::discord::restart_report::clear_restart_report_for_orphan,

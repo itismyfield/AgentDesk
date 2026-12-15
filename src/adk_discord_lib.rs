@@ -339,7 +339,6 @@ pub mod services {
         pub mod zombie_foreground_release;
 
         use crate::services::agent_protocol::{DEFAULT_ALLOWED_TOOLS, StreamMessage};
-        use crate::services::discord::health::state::EngineRuntime;
         #[cfg(any(test, feature = "test-support"))]
         pub(super) use crate::services::discord::health::state::session::CoreState;
         use crate::services::provider::{CancelToken, ProviderKind, ReadOutputResult};

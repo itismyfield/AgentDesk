@@ -21,7 +21,7 @@ use crate::services::discord::herdr_terminate::root_replaced::{
 };
 use crate::services::discord::{
     ChannelId, SharedData,
-    session_transition::{SessionTransitionGuard, SessionTransitionHost, SessionTransitionLease},
+    session_transition::{SessionTransitionHost, SessionTransitionLease},
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
@@ -30,6 +30,7 @@ use crate::services::session_host::{
     thread_host::{self, PolicyHost, ReattachRoute},
 };
 use crate::services::tui_prompt_dedupe::{admitted_herdr_source_at, herdr_listing};
+use crate::utils::SessionTransitionGuard;
 
 /// Captures the exact registered reader before its blocking observation moves to another thread.
 pub struct RootReplacedProbe {

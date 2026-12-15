@@ -185,7 +185,6 @@ pub mod services {
     pub mod discord {
         pub(crate) use adk_runtime::services::discord::org_schema;
         pub(crate) use adk_runtime::services::discord::runtime_store;
-        pub(crate) use adk_runtime::services::discord::session_transition;
 
         pub mod busy_followup_retry_store;
         pub mod inject_disposition;

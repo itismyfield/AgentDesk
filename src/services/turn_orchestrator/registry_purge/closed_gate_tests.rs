@@ -52,7 +52,7 @@ fn rows() -> [(&'static str, Request); 16] {
         }),
         row!("Hydrate", |old| old.hydrate_pending_queue_from_disk(p())),
         row!("AbandonPendingDispatch", |old| {
-            old.abandon_pending_dispatch(MessageId::new(MARKER), p())
+            old.abandon_pending_dispatch(MessageId::new(MARKER), p(), false)
         }),
         row!("FinishTurn", |old| old.finish_turn(p())),
         row!("HardStop", |old| old.hard_stop()),

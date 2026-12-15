@@ -4,7 +4,7 @@ use crate::services::session_host::{self, with_tmux_source_authority};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::services::discord::session_transition::SessionTransitionGuard;
+use crate::utils::SessionTransitionGuard;
 use poise::serenity_prelude::ChannelId;
 
 use crate::db::dispatched_session_canonical_identity::{

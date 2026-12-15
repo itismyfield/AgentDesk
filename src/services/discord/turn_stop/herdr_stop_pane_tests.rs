@@ -177,13 +177,13 @@ fn with_pool(check: impl FnOnce(&sqlx::PgPool, &Path, &tokio::runtime::Runtime))
 #[test]
 fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
     use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
-    use crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::install_release_pause;
     use crate::services::discord::{self, inflight, mailbox_finish::MailboxLookup};
     use crate::services::provider::CancelToken;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
     use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
     use crate::services::turn_orchestrator::{Intervention, InterventionMode, TokenFinish};
     use crate::test_support::wait::await_within;
+    use adk_discord::services::discord::zombie_foreground_release::cancel_backstop_test_support::install_release_pause;
     use poise::serenity_prelude::{MessageId, UserId};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

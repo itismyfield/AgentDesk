@@ -20,7 +20,7 @@ pub use backstop::{
 #[path = "queue_io/cancel_reclaim_support_test.rs"]
 pub mod cancel_backstop_test_support;
 
-pub mod auto_queue_eligibility;
+pub(in crate::services::discord) mod auto_queue_eligibility;
 pub mod decision_drain;
 pub mod queued_head_inject;
 pub mod transport;
@@ -95,7 +95,12 @@ pub async fn cancel_queued_primary_message_with_audit(
     let audit_missing =
         waiting_inputs::record_cancelled(shared, channel_id, &result.queue_exit_events).await;
     if result.removed.is_some() && result.persistence_error.is_none() {
-        input_owner::closed::closed(shared, provider, channel_id, "waiting_input_cancelled");
+        schedule_deferred_idle_queue_kickoff_immediate(
+            shared.clone(),
+            provider.clone(),
+            channel_id,
+            "waiting_input_cancelled",
+        );
     }
     (result, audit_missing)
 }
@@ -375,9 +380,9 @@ fn enqueue_wake(
             };
             kick_idle_queue_channel_if_context_available(&shared, &provider, channel_id, reason)
                 .await;
-        } else if super::zombie_foreground_release::cancelled_foreground(&snapshot).is_some() {
-            super::zombie_foreground_release::release_cancelled_queue_anchor(
-                &shared, &provider, channel_id, &snapshot,
+        } else if let Some(token) = super::mailbox_ops::cancelled_foreground(&snapshot) {
+            (shared.runtime_ports.release_cancelled_queue_anchor)(
+                &shared, &provider, channel_id, token,
             )
             .await;
         } else {
@@ -405,21 +410,18 @@ pub async fn abandon_queued_start(
     message: MessageId,
     lease: Option<&Arc<crate::services::turn_orchestrator::DispatchLease>>,
 ) -> bool {
-    let abandoned = match lease {
-        Some(lease) => {
-            shared
-                .mailbox(channel)
-                .abandon_pending_dispatch_if_lease_matches(
-                    message,
-                    lease.clone(),
-                    super::queue_persistence_context(shared, provider, channel),
-                )
-                .await
-        }
-        None => super::mailbox_abandon_pending_dispatch(shared, provider, channel, message).await,
-    };
-    if abandoned && !has_dispatch_marker(shared, provider, channel, message) {
-        input_owner::closed::closed(shared, provider, channel, "queued_start_refused");
+    let abandoned = super::mailbox_ops::abandon_dispatch_for_start_refusal(
+        shared, provider, channel, message, lease,
+    )
+    .await;
+    if abandoned && !auto_queue_eligibility::has_dispatch_marker(shared, provider, channel, message)
+    {
+        schedule_deferred_idle_queue_kickoff_immediate(
+            shared.clone(),
+            provider.clone(),
+            channel,
+            "queued_start_refused",
+        );
         return true;
     }
     if abandoned {
@@ -434,20 +436,19 @@ pub async fn abandon_queued_start(
     false
 }
 
-fn has_dispatch_marker(
-    shared: &SharedData,
+pub fn watch_uncertain_restored_start(
+    shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     message: MessageId,
-) -> bool {
-    crate::services::turn_orchestrator::load_channel_pending_dispatch_marker_checked(
+) {
+    auto_queue_eligibility::wait_for_dependency(
+        shared,
         provider,
-        &shared.token_hash,
         channel,
-    )
-    .map_or(true, |value| {
-        value.is_some_and(|(marker, _)| marker.message_id == message)
-    })
+        "queued_admission_dependency_error",
+        auto_queue_eligibility::Dependency::Start(message),
+    );
 }
 
 pub async fn kick_idle_queue_channel_if_context_available(
@@ -492,7 +493,7 @@ async fn kick_queue_channel_if_context_available(
     }
 
     #[cfg(unix)]
-    if input_owner::closed::owned(shared, channel_id).await {
+    if input_owner::ingress::installed(&shared.mailbox(channel_id)).await == Ok(true) {
         (shared.router_ports.owner_wake)(shared, channel_id);
         return IdleQueueKickoffChannelOutcome::default();
     }

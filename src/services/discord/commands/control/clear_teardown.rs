@@ -4,7 +4,7 @@ pub(in crate::services::discord) mod execution_cleanup;
 
 use std::sync::Arc;
 
-use crate::services::discord::session_transition::SessionTransitionGuard;
+use crate::utils::SessionTransitionGuard;
 use poise::serenity_prelude as serenity;
 
 use super::super::super::SharedData;

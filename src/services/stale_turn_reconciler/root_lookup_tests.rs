@@ -27,7 +27,7 @@ where
         pool,
         session_key,
         probe,
-        channel_inflight_probe(crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name),
+        channel_inflight_probe(adk_discord::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name),
         None,
     )
     .await?
@@ -353,7 +353,7 @@ async fn unreadable_inflight_provider_maps_unknown_and_preserves_busy_session_pg
         crate::services::platform::hostname_short()
     );
     assert_eq!(
-        channel_inflight_observation(&session_key, "claude", crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name),
+        channel_inflight_observation(&session_key, "claude", adk_discord::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name),
         InflightObservation::Unknown,
         "the production session-key mapping must retain Unprobeable as Unknown"
     );
@@ -366,7 +366,7 @@ async fn unreadable_inflight_provider_maps_unknown_and_preserves_busy_session_pg
             &pool,
             &session_key,
             |_, _| IndependentLiveness::ReadyForInput,
-            channel_inflight_probe(crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name),
+            channel_inflight_probe(adk_discord::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name),
         )
         .await
         .unwrap(),
@@ -421,7 +421,7 @@ async fn keyed_unchanged_outcome_keeps_live_row_turn_active_pg() {
     .await;
 
     assert_eq!(
-        reconcile_stale_turn_by_key_pg(&pool, "remote-host:live-turn", crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name)
+        reconcile_stale_turn_by_key_pg(&pool, "remote-host:live-turn", adk_discord::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name)
             .await
             .unwrap(),
         SessionReconcileOutcome::Unchanged
@@ -431,7 +431,7 @@ async fn keyed_unchanged_outcome_keeps_live_row_turn_active_pg() {
         ("turn_active".to_string(), Some("original".to_string()))
     );
     assert_eq!(
-        reconcile_stale_turn_by_key_pg(&pool, "missing", crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name)
+        reconcile_stale_turn_by_key_pg(&pool, "missing", adk_discord::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name)
             .await
             .unwrap(),
         SessionReconcileOutcome::NotFound

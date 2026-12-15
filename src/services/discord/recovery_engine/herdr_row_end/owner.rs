@@ -2,7 +2,6 @@
 //! their dedicated owners end them, never a generic sweep.
 
 use super::*;
-use crate::services::session_host::GrantedServer;
 
 /// Why a durable row keeps new idle starts off its channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,27 +76,9 @@ pub async fn server_replaced_hold(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<RowHold> {
-    use super::super::herdr_server_replaced as replaced;
-    if !hosted_provider(provider) {
-        return None;
-    }
-    let launch = replaced::local_endpoint(shared, channel.get())?;
-    let pool = shared.pg_pool.as_ref()?;
-    let row = replaced::canonical_row(pool, &shared.token_hash, provider, channel).await?;
-    let nonce = replaced::on_endpoint(&row, &launch)?;
-    let held = match replaced::granted_server(&launch, &nonce).await? {
-        GrantedServer::Kept => {
-            replaced::observed_success(shared, channel.get());
-            false
-        }
-        GrantedServer::Replaced(_) => true,
-        GrantedServer::Unanswered if replaced::absent(&launch).await => {
-            replaced::demand(shared, channel.get());
-            true
-        }
-        GrantedServer::Unanswered => false,
-    };
-    held.then_some(RowHold::ServerReplaced)
+    super::super::herdr_server_replaced::keeps_input_held(shared, provider, channel)
+        .await
+        .then_some(RowHold::ServerReplaced)
 }
 
 /// REST's hold, read against this process's generation.

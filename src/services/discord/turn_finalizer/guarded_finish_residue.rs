@@ -14,56 +14,6 @@ impl super::TurnFinalizer {
     }
 }
 
-pub fn handle_idle_queue_guard_skip(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-) {
-    if !super::super::idle_queue_snapshot_has_pending_or_marker_backlog(
-        shared, provider, channel_id, snapshot,
-    ) {
-        return;
-    }
-
-    if let Some(message) =
-        super::super::inflight::load_inflight_state_read_only(provider, channel_id.get())
-            .and_then(|row| super::super::inflight::opt_message_id(row.current_msg_id))
-            .filter(|msg| {
-                shared
-                    .ui
-                    .placeholder_cleanup
-                    .terminal_cleanup_retry_pending_read_only(provider, channel_id, *msg)
-            })
-        && let Some(released) = shared
-            .ui
-            .placeholder_cleanup
-            .when_terminal_cleanup_releases(provider, channel_id, message)
-    {
-        let (shared, provider) = (Arc::downgrade(shared), provider.clone());
-        super::super::task_supervisor::spawn_observed("terminal_cleanup_queue_wake", async move {
-            let _ = released.await;
-            if let Some(shared) = shared.upgrade() {
-                super::super::queue_io::input_owner::closed::closed(
-                    &shared,
-                    &provider,
-                    channel_id,
-                    "terminal_cleanup_released",
-                );
-            }
-        });
-    }
-
-    tracing::warn!(
-        channel_id = channel_id.get(),
-        provider = provider.as_str(),
-        active_user_message_id = ?snapshot.active_user_message_id,
-        queue_depth = snapshot.intervention_queue.len(),
-        residue_recorded = shared.turn_finalizer.guarded_finish_residues().contains_key(&channel_id),
-        "KICKOFF: queued turn preserved after fresh mailbox/TUI guard"
-    );
-}
-
 /// A guarded finalize that could not release the mailbox owner it observed.
 ///
 /// This is deliberately richer than a log line: the actor reconciler keeps

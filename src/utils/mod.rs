@@ -23,5 +23,7 @@ pub mod parsed_bytes;
 pub use adk_base::utils::redact;
 pub(crate) mod retention_days;
 pub mod secret_file;
+pub(crate) mod transition_lock;
+pub use transition_lock::SessionTransitionGuard;
 // #1099/#3792 WIP detector used by the Discord turn-end warning facade.
 pub mod wip_detect;

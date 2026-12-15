@@ -29,10 +29,10 @@ use crate::services::discord::shared_state::health_ports::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePort};
-use crate::services::session_host::transition_lock::SessionTransitionGuard;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
+use crate::utils::SessionTransitionGuard;
 
 pub(super) async fn provider_runtimes_named(
     entries: &tokio::sync::Mutex<Vec<ProviderEntry>>,
