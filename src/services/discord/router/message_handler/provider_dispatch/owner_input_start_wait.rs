@@ -22,7 +22,7 @@ pub(super) async fn checked_context(
         .as_ref()
         .filter(|context| context["origin"] == "routine")
     {
-        use super::super::super::headless_turn::retired_dm_target;
+        use super::super::super::turn_context::retired_dm_target;
         let retired = retired_dm_target(context) || retired_dm_target(&context["metadata"]);
         let reason = if retired {
             Some("DM routine targets are retired".to_string())

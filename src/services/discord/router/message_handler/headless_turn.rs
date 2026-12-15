@@ -1,5 +1,6 @@
 use super::super::super::mailbox_finish::unwind_unstarted_turn;
 use super::provider_dispatch::producer_panic;
+use super::turn_context::retired_dm_target;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::live_bridge::register_without_requeue as register_headless_original;
@@ -30,13 +31,6 @@ pub(in crate::services::discord) use entrypoints::*;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static STARTS_RESOLVED: std::sync::Mutex<Vec<(u64, String)>> =
     std::sync::Mutex::new(Vec::new());
-
-pub(super) fn retired_dm_target(value: &serde_json::Value) -> bool {
-    (!value["is_dm"].is_null() && value["is_dm"] != false)
-        || !value["dm_user_id"].is_null()
-        || !value["dmUserId"].is_null()
-        || value["delivery_bot"] == "dm"
-}
 
 #[allow(clippy::too_many_arguments)]
 async fn start_reserved_headless_turn_admitted(
