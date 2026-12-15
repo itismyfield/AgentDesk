@@ -1,8 +1,6 @@
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
-use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
-
 pub const SESSION_TRANSITION_LOCK_WAIT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(3);
 
@@ -60,18 +58,15 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
         })
     }
 
-    fn guard(&self) -> &tokio::sync::OwnedMutexGuard<()> {
-        match &self.hold {
+    pub fn matches(&self, shared: &S, channel: ChannelId) -> bool {
+        let guard = match &self.hold {
             TransitionHold::Owned(guard) => guard,
             TransitionHold::Borrowed(guard) => guard,
-        }
-    }
-
-    pub fn matches(&self, shared: &S, channel: ChannelId) -> bool {
+        };
         std::ptr::eq(self.shared, shared)
             && self.channel == channel
             && Arc::ptr_eq(
-                tokio::sync::OwnedMutexGuard::mutex(self.guard()),
+                tokio::sync::OwnedMutexGuard::mutex(guard),
                 &shared.transition_locks().lock(channel),
             )
     }
@@ -79,8 +74,8 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
 
 /// The channel's transition lock held for one unplaced-launch resolution, by the bot whose rows it
 /// may resolve.
-pub struct UnplacedLease<G = tokio::sync::OwnedMutexGuard<()>> {
-    _guard: G,
+pub struct UnplacedLease {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
     token_hash: String,
     channel: ChannelId,
 }
@@ -106,18 +101,12 @@ impl UnplacedLease {
             .map_err(|_| SessionTransitionBusy)?;
         Ok(Self::held(shared, channel, guard))
     }
-}
 
-impl<'a, S: SessionTransitionHost> From<&'a SessionTransitionLease<'_, S>>
-    for UnplacedLease<&'a tokio::sync::OwnedMutexGuard<()>>
-{
-    fn from(lease: &'a SessionTransitionLease<'_, S>) -> Self {
-        Self::held(lease.shared, lease.channel, lease.guard())
-    }
-}
-
-impl<G> UnplacedLease<G> {
-    fn held<S: SessionTransitionHost>(shared: &S, channel: ChannelId, guard: G) -> Self {
+    fn held<S: SessionTransitionHost>(
+        shared: &S,
+        channel: ChannelId,
+        guard: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Self {
         Self {
             _guard: guard,
             token_hash: shared.transition_token_hash().to_owned(),
@@ -126,7 +115,10 @@ impl<G> UnplacedLease<G> {
     }
 
     /// Whether the row `owner` names is this bot's row of this channel.
-    pub(crate) fn covers(&self, owner: &HostedOwner) -> bool {
+    pub(crate) fn covers(
+        &self,
+        owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    ) -> bool {
         owner.discord_token_hash == self.token_hash && owner.channel_id == self.channel.to_string()
     }
 }

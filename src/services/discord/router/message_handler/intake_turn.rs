@@ -1558,7 +1558,7 @@ pub(super) async fn handle_text_message(
                     context: &provider_execution_context,
                 };
                 match candidate.prepare(http, shared, &inflight_state, input, &replay_start,
-                    (owner.is_none(), intake_runtime_transition.guard())).await {
+                    owner.is_none()).await {
                     Ok((handoff, host)) => (Some(handoff), host),
                     Err(error) => {
                         tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded handoff refused before start");

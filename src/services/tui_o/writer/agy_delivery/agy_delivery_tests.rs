@@ -1656,7 +1656,7 @@ mod pending {
     };
     use crate::services::agy_acp::{self, plan::RecordedStdio, relay::launch::RelayLaunch};
     use crate::services::discord::session_transition::{
-        SessionTransitionHost, SessionTransitionLease, SessionTransitionLocks,
+        SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
     };
     use crate::services::herdr_launch::unplaced::{ChannelPane, QUIET};
     use crate::services::herdr_launch::{
@@ -1997,15 +1997,14 @@ mod pending {
                 let transition_host = Transition { locks: SessionTransitionLocks::default(),
                     token: owner.discord_token_hash.clone() };
                 let channel_id = ChannelId::new(channel);
-                let guard = transition_host.locks.lock(channel_id).try_lock_owned().unwrap();
-                let transition = SessionTransitionLease::borrow(&transition_host, channel_id, &guard).unwrap();
                 let prepare = async |epoch| {
+                    let transition = UnplacedLease::try_acquire(&transition_host, channel_id).unwrap();
                     let port = OwnerPort {
                         takeover_ended: |_, _, _| {},
                         close_unrecorded: |_, _| panic!("fixture owns no unrecorded execution"),
                         retire_bound: |_, _, _| panic!("fixture owns no bound execution"),
                     };
-                    let admission = ((&transition).into(), (&gate, epoch), port);
+                    let admission = (&transition, (&gate, epoch), port);
                     available(&pool, &owner, &endpoint, host.clone(), admission).await
                 };
                 if stale {

@@ -186,7 +186,7 @@ pub(super) async fn available(
                 quiet: unplaced::quiet(),
                 close_unrecorded: owner_port.close_unrecorded,
             };
-            return match unplaced::resolve_leased(&transition, &target, Some(close)).await {
+            return match unplaced::resolve_leased(transition, &target, Some(close)).await {
                 Resolution::Retired => retired_row(pool, record).await,
                 Resolution::Adopted => Err("agy adopted execution still holds its channel".into()),
                 Resolution::Held(reason) => Err(reason),

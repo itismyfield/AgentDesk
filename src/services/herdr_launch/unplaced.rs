@@ -248,10 +248,10 @@ pub async fn resolve_unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> R
     resolve_leased(lease, target, None).await
 }
 
-pub(crate) type BorrowedLease<'a> = UnplacedLease<&'a tokio::sync::OwnedMutexGuard<()>>;
+pub(crate) type BorrowedLease<'a> = &'a UnplacedLease;
 
-pub(crate) async fn resolve_leased<G>(
-    lease: &UnplacedLease<G>,
+pub(crate) async fn resolve_leased(
+    lease: BorrowedLease<'_>,
     target: &Unplaced<'_>,
     admission: Option<Arc<WriteAdmission>>,
 ) -> Resolution {
