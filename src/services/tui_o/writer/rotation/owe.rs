@@ -23,22 +23,42 @@ mod terminal_capture;
 use super::super::input_facts::native::receipt_note::{held, held_pending, unbound};
 use super::super::input_notices::NoticeOrigin;
 #[cfg(unix)]
-use observe_memo::Lookup;
+struct OriginMemo {
+    tail: u64,
+    index: std::sync::Arc<NativeBindings>,
+}
 
-fn origin_record(
-    source: &SourceId,
-    record: &CapturedRecord,
-    (logical_session, execution_nonce, binding_seq): (String, String, u64),
-) -> NoticeOrigin {
+#[cfg(unix)]
+enum Lookup<'a> {
+    First,
+    Ticket(&'a serde_json::Value),
+    Latest,
+}
+
+#[cfg(unix)]
+impl Lookup<'_> {
+    fn event<'a>(self, index: &'a NativeBindings, source: &SourceId) -> Option<&'a BindingEvent> {
+        match self {
+            Self::First => index.for_source(source, None),
+            Self::Ticket(target) => index.for_source(source, Some(target)),
+            Self::Latest => {
+                let latest = index.latest_bound()?;
+                index.for_execution(source, &latest.tmux_session, &latest.execution_nonce)
+            }
+        }
+    }
+}
+
+fn origin_record(source: &SourceId, record: &CapturedRecord, event: &BindingEvent) -> NoticeOrigin {
     NoticeOrigin {
         record: SourceRange {
             source: source.clone(),
             start: record.start,
             end: record.end,
         },
-        logical_session,
-        binding_seq,
-        execution_nonce,
+        logical_session: event.tmux_session.clone(),
+        binding_seq: event.seq,
+        execution_nonce: event.execution_nonce.clone(),
     }
 }
 
@@ -199,15 +219,7 @@ impl<B: BindingEvents> Sources<B> {
         {
             return Err("input notice binding belongs to another owner".into());
         }
-        Ok(origin_record(
-            source,
-            record,
-            (
-                event.tmux_session.clone(),
-                event.execution_nonce.clone(),
-                event.seq,
-            ),
-        ))
+        Ok(origin_record(source, record, event))
     }
 
     /// Masks only identities consumed within the parent's publishing responsibility.
@@ -575,9 +587,28 @@ impl<B: BindingEvents> Sources<B> {
         lookup: Lookup<'_>,
     ) -> Result<NoticeOrigin, String> {
         let seed = self.native_seed(source).ok_or("native prefix absent")?;
-        let fold = |tail| log.origins(self.channel, tail, self.bindings.as_ref());
-        let attach = |identity| origin_record(source, record, identity);
-        seed.origin(source, lookup, || self.native_tail(), fold, attach)
+        let tail = self.native_tail();
+        let project = |index: &NativeBindings| {
+            lookup
+                .event(index, source)
+                .map(|event| origin_record(source, record, event))
+                .ok_or_else(|| "native ticket binding is missing".to_string())
+        };
+        let mut memo = seed.origins.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(kept) = &*memo
+            && kept.tail == tail
+        {
+            return project(&kept.index);
+        }
+        *memo = None;
+        drop(memo);
+        let index = log.origins(self.channel, tail, self.bindings.as_ref())?;
+        let origin = project(&index)?;
+        if index.version().is_none() && tail != u64::MAX && self.native_tail() == tail {
+            *seed.origins.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(OriginMemo { tail, index });
+        }
+        Ok(origin)
     }
 
     #[cfg(unix)]

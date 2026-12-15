@@ -211,7 +211,7 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
 
 #[tokio::test]
 async fn an_open_barrier_reuses_only_the_exact_live_source_and_binding_tail() {
-    use super::super::Sources;
+    use super::super::{Lookup, Sources};
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::writer::actor::native_input::{EvidencePort, NativePort};
     use crate::services::tui_o::writer::binding::{
