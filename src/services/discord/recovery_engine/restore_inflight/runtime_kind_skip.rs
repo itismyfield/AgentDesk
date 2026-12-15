@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use adk_failure_policy::{Failure, resolve};
 use poise::serenity_prelude::ChannelId;
 
 use super::super::analytics_transcript::recovered_transcript_turn_id;
@@ -28,12 +29,15 @@ pub(super) async fn settle(
         SkipReason::Unknown => "recovery_runtime_kind_unknown_skip",
         SkipReason::Missing => "recovery_runtime_kind_missing_skip",
     };
-    tracing::warn!(
-        channel_id = channel.get(),
-        provider = provider.as_str(),
-        reason,
-        "restart recovery skipped an incompatible runtime kind"
-    );
+    resolve(Failure::IsolatedItem, |alarm| {
+        tracing::warn!(
+            channel_id = channel.get(),
+            provider = provider.as_str(),
+            reason,
+            ?alarm,
+            "restart recovery skipped an incompatible runtime kind"
+        );
+    });
     finish_recovered_turn_mailbox(shared, provider, channel, reason).await;
 
     // Reserve the same notice for every observation of the turn before the caller clears the row.

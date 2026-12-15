@@ -38,7 +38,7 @@ use super::actor::native_input::{hold, stopped, unless_stopped};
 pub use activation_io::{Custody, FencedFacts};
 pub use child_retirement::{ChildStores, keep_stoppable};
 pub use fresh_input::initial_fresh_refusal;
-use recover::{Recovered, recover_boot};
+use recover::Recovered;
 /// Only pane writers enter the native turn retirement callback.
 pub enum PaneAdoptionProvider {
     Claude,
@@ -701,7 +701,7 @@ async fn host_channel<I: HostIo>(
     let boot = super::boot::Trace::new(channel, Some(provider), claim.generation, 0);
     let mut bindings = None;
     let phase = boot.phase("recover");
-    let recovered = recover_boot(&runtime_root, channel, &stopping).await;
+    let recovered = claim.recover_boot(&runtime_root, &stopping, &alarms).await;
     phase.finish(if recovered.as_ref().is_some_and(Result::is_ok) {
         "ok"
     } else {
@@ -721,7 +721,7 @@ async fn host_channel<I: HostIo>(
                 "Legacy took the channel before its store was seen",
             );
         }
-        Ok(Recovered::Store(store)) => store,
+        Ok(Recovered::Store(store)) => *store,
         Ok(Recovered::Fresh(fresh)) => {
             let phase = boot.phase("activate");
             let ids = (channel, provider);
@@ -740,10 +740,7 @@ async fn host_channel<I: HostIo>(
             bindings = Some(started.bindings);
             started.store
         }
-        Err(error) => {
-            claim.record_startup_failure(&error.detail);
-            return hold(&alarms, channel, &error.detail);
-        }
+        Err(error) => return claim.quarantine_boot(&*io, &stopping, &error.detail).await,
     };
     // Seeded before the port wait, so a recovered panel tick already knows O's newest post.
     let phase = boot.phase("wait_metadata");
@@ -878,8 +875,12 @@ impl<I: HostIo> Hosted<'_, I> {
             (actor, &stop_tx),
             on_resumed,
             input_ready,
+            &self.alarms,
         );
         let cause = ended.await;
+        if !self.claim.settled.load(Ordering::SeqCst) {
+            self.io.writer_unavailable(channel);
+        }
         drop(stop_tx);
         readiness.close_transition(channel, port);
         cause.map(|cause| (cause, ready.load(Ordering::SeqCst)))
@@ -904,6 +905,7 @@ async fn publish(
     (mut actor, stop_actor): (JoinHandle<Option<StopCause>>, &watch::Sender<bool>),
     on_resumed: impl FnOnce(),
     input_ready: impl Fn(),
+    alarms: &impl AlarmSink,
 ) -> Option<StopCause> {
     let readiness = &claim.readiness;
     let mut on_resumed = Some(on_resumed);
@@ -942,6 +944,7 @@ async fn publish(
     ended.unwrap_or_else(|error| {
         claim.settled.store(false, Ordering::SeqCst);
         tracing::error!(channel, %error, "writer actor ended abnormally; hosting remains reserved");
+        hold(alarms, channel, "writer actor ended abnormally");
         None
     })
 }
@@ -964,6 +967,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     let (stop, stop_rx) = watch::channel(false);
     let actor = tokio::spawn(std::future::pending());
     actor.abort();
+    let alarms = super::test_support::Harness::before_adoption(channel).alarms;
     publish(
         channel,
         &claim,
@@ -971,9 +975,13 @@ pub async fn after_actor_abort_for_test<T, U>(
         (actor, &stop),
         || {},
         || {},
+        &alarms,
     )
     .await;
     assert!(!claim.settled.load(Ordering::SeqCst));
+    assert!(
+        matches!(alarms.taken().as_slice(), [WriterAlarm::Halted { detail }] if detail.contains("writer actor ended abnormally"))
+    );
     drop((gate, resumed));
     claim.clear(false);
     assert!(!channel_starting(channel));

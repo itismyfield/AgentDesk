@@ -235,6 +235,9 @@ pub enum WriterAlarm {
     SchemaBlocked {
         reason: String,
     },
+    ResumeChromeSkipped {
+        at: u64,
+    },
     LedgerViolation {
         detail: String,
     },

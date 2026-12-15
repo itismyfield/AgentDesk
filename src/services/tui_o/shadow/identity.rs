@@ -40,6 +40,7 @@ pub enum RecordFact {
     Unit(String, UnitKind, UnitContent),
     /// Output-shaped record without a supported identity; it is never sealed.
     Blocked(String),
+    UnplacedResumeChrome,
     /// A unit whose sealing record has not been captured yet.
     Announced(String, UnitKind),
     /// Native user input; `true` when the row itself may open a turn.
@@ -93,8 +94,6 @@ fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     }
 }
 
-/// Each block is keyed `(message.id, apiBlockIndex + position)`, so a one-block row keeps its key;
-/// any unplaceable block blocks the whole row.
 fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     let message = record.get("message").unwrap_or(&Value::Null);
     let content = message.get("content").and_then(Value::as_array);
@@ -148,6 +147,17 @@ fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
             (Some(id), Some(Some(at)), _) => format!("{id}:{at}"),
             // A uuid keys only one unit, so a synthetic row with several blocks stays unplaced.
             (_, None, Some(uuid)) if synthetic && blocks.len() == 1 => uuid,
+            (_, None, Some(uuid))
+                if !uuid.trim().is_empty()
+                    && record.get("apiBlockIndex").is_none_or(Value::is_null)
+                    && str_at(message, "role") == Some("assistant")
+                    && content == UnitContent::Excluded("claude_synthetic_resume_chrome") =>
+            {
+                if !facts.contains(&RecordFact::UnplacedResumeChrome) {
+                    facts.push(RecordFact::UnplacedResumeChrome);
+                }
+                continue;
+            }
             _ => return vec![blocked("assistant row without a supported identity")],
         };
         facts.push(RecordFact::Unit(native_key, kind, content));

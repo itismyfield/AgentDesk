@@ -3,12 +3,12 @@ use std::str::FromStr;
 use sqlx::Connection;
 
 use super::gateway_lease_recovery::{
-    GatewayLeaseHolder, PromotionHandoffOutcome, STANDBY_PROMOTION_IN_PROGRESS, TerminalProof,
-    attempt_clean_standby_promotion, follow_promotion_handoff_chain, gateway_holder_is_reapable,
-    gateway_lease_application_name_for, reap_orphaned_gateway_lease_with_min_age,
-    recover_cancelled_promotion, restart_artifact_proof, restart_file_nonce,
-    restart_request_artifact_path, terminal_proof, try_create_restart_marker,
-    wait_for_promotion_handoff,
+    GatewayLeaseHolder, PROMOTION_HANDOFF_CAP, PromotionHandoffOutcome, STANDBY_PROMOTION,
+    StandbyPromotionAttempt, StandbyPromotionState, TerminalProof, attempt_clean_standby_promotion,
+    follow_promotion_handoff_chain, gateway_holder_is_reapable, gateway_lease_application_name_for,
+    reap_orphaned_gateway_lease_with_min_age, recover_cancelled_promotion, restart_artifact_proof,
+    restart_file_nonce, restart_request_artifact_path, standby_until_fenced, terminal_proof,
+    try_create_restart_marker, wait_for_promotion_handoff,
 };
 use crate::services::discord::ProviderKind;
 
@@ -19,13 +19,6 @@ fn age_artifact(path: &std::path::Path) {
         .expect("age restart artifact");
 }
 
-/// #5185: `STANDBY_PROMOTION_IN_PROGRESS` is one process-global `AtomicBool`,
-/// and the tests below both publish to it and assert on it. libtest runs them
-/// on parallel threads, so a sibling's opening `store(true)` lands between this
-/// test's clearing call and its closing assertion, and the assertion observes
-/// `true` for a reason that has nothing to do with the code under test. That is
-/// the failure the widened sweep hit as a non-reproducing flake.
-///
 /// Serialise only the tests that touch the flag, against each other. The rest
 /// of the library suite still runs in parallel, so this costs no wall-clock
 /// time and does not hide anything: a real regression in promotion recovery
@@ -162,10 +155,103 @@ impl PromotionFixture {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn proven_standby_promotion_survives_the_exact_follow_deadline() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    for (artifact, expected) in [
+        ("restart_cancelled.a", PromotionHandoffOutcome::Cancelled),
+        ("restart_persisted.a", PromotionHandoffOutcome::Committed),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("restart_pending"), "nonce=a\n").unwrap();
+        let mut followed = std::pin::pin!(follow_promotion_handoff_chain(root.path(), "a".into()));
+        poll_fn(|context| {
+            assert!(followed.as_mut().poll(context).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        tokio::time::advance(PROMOTION_HANDOFF_CAP).await;
+        std::fs::write(root.path().join(artifact), "nonce=a\n").unwrap();
+        assert_eq!(followed.await, expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn fenced_standby_promotion_wakes_both_provider_retries_without_acquisition() {
+    use crate::services::cluster::intake_worker_capabilities::{
+        GatewayCandidate, capabilities_with_runtime_state,
+    };
+    use crate::services::discord::shared_state::gateway_lease_diagnostics::{
+        Diagnostics, LeaseResult,
+    };
+
+    let (promotion, mut claude) = tokio::sync::watch::channel(StandbyPromotionState::InProgress);
+    let mut codex = promotion.subscribe();
+    let token = "fixture-fenced-promotion";
+    let claude_candidate = GatewayCandidate::register("claude", token);
+    let codex_candidate = GatewayCandidate::register("codex", token);
+    let advertised = |provider: &str| {
+        capabilities_with_runtime_state(&serde_json::json!({}))["discord_gateway_candidates"]
+            [provider]
+            .as_array()
+            .is_some_and(|tokens| tokens.iter().any(|value| value.as_str() == Some(token)))
+    };
+    assert!(advertised("claude") && advertised("codex"));
+    let claude_diagnostics = Diagnostics::default();
+    let codex_diagnostics = Diagnostics::default();
+    let started = tokio::time::Instant::now();
+    let blocking_retry = || tokio::time::sleep(std::time::Duration::from_secs(30));
+    tokio::join!(
+        standby_until_fenced(
+            &mut claude,
+            &claude_diagnostics,
+            claude_candidate,
+            blocking_retry()
+        ),
+        standby_until_fenced(
+            &mut codex,
+            &codex_diagnostics,
+            codex_candidate,
+            blocking_retry()
+        ),
+        async {
+            promotion.send_replace(StandbyPromotionState::FencedUnproved);
+        },
+    );
+    assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+    assert_eq!(
+        claude_diagnostics.projection().last_result,
+        Some(LeaseResult::Err)
+    );
+    assert_eq!(
+        codex_diagnostics.projection().last_result,
+        Some(LeaseResult::Err)
+    );
+    assert!(!advertised("claude") && !advertised("codex"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unresolved_standby_promotion_stops_following_without_clearing_the_marker() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("restart_pending");
+    std::fs::write(&path, "nonce=a\nsource=deploy\n").unwrap();
+    let started = tokio::time::Instant::now();
+    let followed = follow_promotion_handoff_chain(root.path(), "a".into());
+    let (outcome, ()) = tokio::join!(followed, tokio::time::advance(PROMOTION_HANDOFF_CAP));
+    assert_eq!(outcome, PromotionHandoffOutcome::Unproved);
+    assert_eq!(started.elapsed(), PROMOTION_HANDOFF_CAP);
+    assert_eq!(
+        restart_file_nonce(root.path(), "restart_pending").as_deref(),
+        Some("a")
+    );
+}
+
 #[tokio::test]
 async fn committed_existing_handoff_returns_true_and_preserves_every_runtime_fence_pg() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::SeqCst);
+    STANDBY_PROMOTION.send_replace(StandbyPromotionState::Idle);
     let fixture = PromotionFixture::new("committed existing promotion handoff pg").await;
     let existing_nonce = "deploy-existing";
     std::fs::write(
@@ -195,7 +281,7 @@ async fn committed_existing_handoff_returns_true_and_preserves_every_runtime_fen
     .await
     .expect("existing promotion handoff resolves");
 
-    assert!(promoted, "identity-bound Committed handoff returns true");
+    assert_eq!(promoted, StandbyPromotionAttempt::Committed);
     fixture.assert_fenced();
     assert_eq!(
         restart_file_nonce(fixture.root.path(), "restart_pending").as_deref(),
@@ -211,7 +297,7 @@ async fn committed_existing_handoff_returns_true_and_preserves_every_runtime_fen
                 .starts_with("restart_pending.")),
         "refused promotion removes its own identity marker"
     );
-    assert!(!STANDBY_PROMOTION_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
     fixture
         .close("committed existing promotion handoff pg")
         .await;
@@ -220,7 +306,7 @@ async fn committed_existing_handoff_returns_true_and_preserves_every_runtime_fen
 #[tokio::test]
 async fn committed_owned_handoff_returns_true_and_preserves_every_runtime_fence_pg() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::SeqCst);
+    STANDBY_PROMOTION.send_replace(StandbyPromotionState::Idle);
     let fixture = PromotionFixture::new("committed owned promotion handoff pg").await;
     let root = fixture.root.path().to_path_buf();
     let acknowledge = tokio::spawn(async move {
@@ -262,25 +348,25 @@ async fn committed_owned_handoff_returns_true_and_preserves_every_runtime_fence_
     .expect("owned promotion handoff resolves");
     let nonce = acknowledge.await.expect("acknowledgement task joins");
 
-    assert!(
-        promoted,
-        "owned identity-bound Committed handoff returns true"
-    );
+    assert_eq!(promoted, StandbyPromotionAttempt::Committed);
     assert_eq!(
         restart_file_nonce(fixture.root.path(), "restart_pending").as_deref(),
         Some(nonce.as_str())
     );
     fixture.assert_fenced();
     // The owned Committed arm intentionally keeps this pre-S1 process owner latched.
-    assert!(STANDBY_PROMOTION_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire));
-    STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        *STANDBY_PROMOTION.borrow(),
+        StandbyPromotionState::InProgress
+    );
+    STANDBY_PROMOTION.send_replace(StandbyPromotionState::Idle);
     fixture.close("committed owned promotion handoff pg").await;
 }
 
 #[tokio::test]
 async fn missing_existing_persisted_artifact_returns_false_and_reopens_every_runtime_fence_pg() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::SeqCst);
+    STANDBY_PROMOTION.send_replace(StandbyPromotionState::Idle);
     let fixture = PromotionFixture::new("missing existing persisted artifact pg").await;
     let existing_nonce = "deploy-cancelled";
     std::fs::write(
@@ -310,16 +396,13 @@ async fn missing_existing_persisted_artifact_returns_false_and_reopens_every_run
     .await
     .expect("cancelled promotion handoff resolves");
 
-    assert!(
-        !promoted,
-        "missing persisted artifact keeps the cancelled handoff on the retry path"
-    );
+    assert_eq!(promoted, StandbyPromotionAttempt::Retry);
     assert_eq!(
         terminal_proof(fixture.root.path(), existing_nonce),
         TerminalProof::Absent
     );
     fixture.assert_recovered();
-    assert!(!STANDBY_PROMOTION_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
     fixture
         .close("missing existing persisted artifact pg")
         .await;
@@ -328,7 +411,7 @@ async fn missing_existing_persisted_artifact_returns_false_and_reopens_every_run
 #[tokio::test]
 async fn promotion_owner_recovers_all_runtimes_when_cancel_precedes_first_poll_tick() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION_IN_PROGRESS.store(true, std::sync::atomic::Ordering::SeqCst);
+    STANDBY_PROMOTION.send_replace(StandbyPromotionState::InProgress);
     let runtime_a = crate::services::discord::make_shared_data_for_tests();
     let runtime_b = crate::services::discord::make_shared_data_for_tests();
     let runtimes = vec![runtime_a.clone(), runtime_b.clone()];
@@ -376,13 +459,13 @@ async fn promotion_owner_recovers_all_runtimes_when_cancel_precedes_first_poll_t
                 .load(std::sync::atomic::Ordering::Acquire)
         );
     }
-    assert!(!STANDBY_PROMOTION_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
 }
 
 #[tokio::test]
 async fn supersession_chain_keeps_owner_until_final_cancel_and_recovers_all_runtimes() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION_IN_PROGRESS.store(true, std::sync::atomic::Ordering::SeqCst);
+    STANDBY_PROMOTION.send_replace(StandbyPromotionState::InProgress);
     let runtime_a = crate::services::discord::make_shared_data_for_tests();
     let runtime_b = crate::services::discord::make_shared_data_for_tests();
     let runtimes = vec![runtime_a.clone(), runtime_b.clone()];
@@ -430,13 +513,13 @@ async fn supersession_chain_keeps_owner_until_final_cancel_and_recovers_all_runt
                 .load(std::sync::atomic::Ordering::Acquire)
         );
     }
-    assert!(!STANDBY_PROMOTION_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
 }
 
 #[tokio::test]
 async fn existing_marker_cancel_restores_promotion_fence_for_retry() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION_IN_PROGRESS.store(true, std::sync::atomic::Ordering::SeqCst);
+    STANDBY_PROMOTION.send_replace(StandbyPromotionState::InProgress);
     let runtime_a = crate::services::discord::make_shared_data_for_tests();
     let runtime_b = crate::services::discord::make_shared_data_for_tests();
     let runtimes = vec![runtime_a.clone(), runtime_b.clone()];
@@ -488,7 +571,7 @@ async fn existing_marker_cancel_restores_promotion_fence_for_retry() {
                 .load(std::sync::atomic::Ordering::Acquire)
         );
     }
-    assert!(!STANDBY_PROMOTION_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(*STANDBY_PROMOTION.borrow(), StandbyPromotionState::Idle);
 }
 
 /// #5254 [r2]-4 / M12: a terminal artifact carrying somebody else's nonce is
@@ -1092,7 +1175,7 @@ async fn promotion_cancel_keeps_the_writer_incarnation_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     const CH: u64 = 9_300_000_000_000_111;
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
-    STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::SeqCst);
+    STANDBY_PROMOTION.send_replace(StandbyPromotionState::Idle);
     let label = "promotion cancel keeps the writer pg";
     let fixture = PromotionFixture::new(label).await;
     let _candidates =
@@ -1127,7 +1210,7 @@ async fn promotion_cancel_keeps_the_writer_incarnation_pg() {
     )
     .await
     .expect("cancelled promotion handoff resolves");
-    assert!(!promoted);
+    assert_eq!(promoted, StandbyPromotionAttempt::Retry);
     fixture.assert_recovered();
     assert_eq!(
         incarnation(),

@@ -14,6 +14,7 @@ use super::hold_once;
 use crate::logging::observation::Change;
 use crate::services::turn_orchestrator::queued_head::v2::DriveBlock;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
+use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
 
 /// The owner's granted front: its slot's ticket and the original.
 pub type Front = (Option<String>, PendingQueueItem);
@@ -70,6 +71,7 @@ pub struct Drive {
 
 /// A failed tick is tried again this long after it, never at once for a due already past.
 const TICK_RETRY_MS: u64 = 5_000;
+const TICK_FAILURE_CAP: u32 = 12;
 
 /// Whether the staged pre-key hold policy governs this drive's channel.
 fn staged(drive: &Drive) -> bool {
@@ -86,11 +88,13 @@ pub(super) fn wall_ms(channel: u64) -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
+type HoldBoundCheck = fn(Arc<Drive>) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+
 /// The runtime's hold check, connected by the intake owner.
 pub struct HoldBoundHooks {
     pub sync_front: fn(u64, &ChannelMailboxHandle, Option<&Front>),
     pub due: fn(&Drive) -> Option<Instant>,
-    pub check: fn(Arc<Drive>) -> Pin<Box<dyn Future<Output = ()> + Send>>,
+    pub check: HoldBoundCheck,
 }
 
 static HOLD_BOUND: OnceLock<HoldBoundHooks> = OnceLock::new();
@@ -246,12 +250,45 @@ impl Recheck {
     }
 }
 
+struct DeadlineRetry {
+    due_ms: u64,
+    failures: u32,
+    wake: Option<Instant>,
+}
+
+impl DeadlineRetry {
+    fn failed(due_ms: u64, previous_failures: u32, alarm: impl FnOnce(Alarm)) -> Self {
+        let failures = previous_failures + 1;
+        let disposition = resolve(
+            Failure::Transient(RetryBudget::Attempts {
+                used: failures,
+                cap: TICK_FAILURE_CAP,
+            }),
+            alarm,
+        );
+        Self {
+            due_ms,
+            failures,
+            wake: (disposition == Disposition::RetryWithCap)
+                .then(|| Instant::now() + Duration::from_millis(TICK_RETRY_MS)),
+        }
+    }
+
+    fn next_at(&self, due_ms: u64, delivery_due: Instant) -> Option<Instant> {
+        if self.due_ms == due_ms {
+            self.wake.map(|retry| delivery_due.max(retry))
+        } else {
+            Some(delivery_due)
+        }
+    }
+}
+
 async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
     let mut recheck = Recheck::default();
     let mut held: Option<Held> = None;
     let mut pass: Option<RunningPass> = None;
     let mut next_pass = None;
-    let mut deadline_retry: Option<(u64, Instant)> = None;
+    let mut deadline_retry: Option<DeadlineRetry> = None;
     let mut armed_during_pass = false;
     let mut bound_check = None;
 
@@ -372,12 +409,12 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             .as_ref()
             .filter(|_| pass.is_none() || armed_during_pass)
             .and_then(|state| state.due);
-        let due = due_ms.map(|ms| {
+        let due = due_ms.and_then(|ms| {
             let at =
                 Instant::now() + Duration::from_millis(ms.saturating_sub(wall_ms(drive.channel)));
             deadline_retry
-                .filter(|(previous, _)| *previous == ms)
-                .map_or(at, |(_, retry)| at.max(retry))
+                .as_ref()
+                .map_or(Some(at), |retry| retry.next_at(ms, at))
         });
         let bound_due = hooks
             .filter(|_| source.is_some() && bound_check.is_none())
@@ -415,10 +452,25 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 }
             } => {
                 if let Some(ms) = due_ms.filter(|_| due == next_timer) {
-                    let retried = deadline_retry.is_some_and(|(previous, _)| previous == ms);
-                    deadline_retry = settle_due(&drive, notices, retried).await.map(|at| (ms, at));
-                    if deadline_retry.is_none() {
-                        next_pass = next_pass.max(Some(Pass::Due));
+                    match settle_due(&drive, notices).await {
+                        Ok(()) => {
+                            deadline_retry = None;
+                            next_pass = next_pass.max(Some(Pass::Due));
+                        }
+                        Err(error) => {
+                            let previous_failures = deadline_retry.as_ref()
+                                .filter(|retry| retry.due_ms == ms)
+                                .map_or(0, |retry| retry.failures);
+                            if previous_failures == 0 {
+                                tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled");
+                            }
+                            deadline_retry = Some(DeadlineRetry::failed(ms, previous_failures, |alarm| {
+                                tracing::error!(
+                                    channel_id = drive.channel, due_ms = ms, %error, ?alarm,
+                                    "owner deadline settlement retry cap reached; custody retained"
+                                );
+                            }));
+                        }
                     }
                 } else if let Some(hooks) = hooks.filter(|_| bound_due == next_timer) {
                     bound_check = Some((hooks.check)(drive.clone()));
@@ -530,35 +582,28 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
     held_front
 }
 
-async fn settle_due(drive: &Arc<Drive>, notices: bool, retried: bool) -> Option<Instant> {
+async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<(), String> {
     let now = wall_ms(drive.channel);
-    let ticked = drive.mailbox.v2_request(move |slot| {
-        let owner = slot.as_mut().ok_or("V2 not adopted")?;
-        if owner.drive_due(notices).is_none_or(|due| now < due) {
-            return Ok(None);
-        }
-        owner.tick(now)?;
-        if notices {
-            owner.claim_hold_notice(now)
-        } else {
-            Ok(None)
-        }
-    });
-    match ticked.await {
-        Ok(claimed) => {
-            if let Some(claimed) = claimed {
-                super::delay_notice::spawn(drive.clone(), claimed);
+    let claimed = drive
+        .mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            if owner.drive_due(notices).is_none_or(|due| now < due) {
+                return Ok(None);
             }
-            crate::services::tui_o::store::wake_writer(drive.channel);
-            None
-        }
-        Err(error) => {
-            if !retried {
-                tracing::warn!(channel_id = drive.channel, %error, "owner deadline unsettled");
+            owner.tick(now)?;
+            if notices {
+                owner.claim_hold_notice(now)
+            } else {
+                Ok(None)
             }
-            Some(Instant::now() + Duration::from_millis(TICK_RETRY_MS))
-        }
+        })
+        .await?;
+    if let Some(claimed) = claimed {
+        super::delay_notice::spawn(drive.clone(), claimed);
     }
+    crate::services::tui_o::store::wake_writer(drive.channel);
+    Ok(())
 }
 
 /// Whether the owner held `message` at the front after its handoff refused before any key.

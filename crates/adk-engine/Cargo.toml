@@ -19,6 +19,7 @@ test-support = ["dep:adk-test-support", "dep:filetime", "adk-base/test-support",
 
 [dependencies]
 adk-base = { path = "../adk-base", optional = true }
+adk-failure-policy = { path = "../adk-failure-policy" }
 adk-runtime = { path = "../adk-runtime" }
 adk-test-support = { path = "../adk-test-support", optional = true }
 filetime = { version = "0.2", optional = true }

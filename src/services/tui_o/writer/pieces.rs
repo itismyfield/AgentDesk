@@ -49,6 +49,9 @@ pub struct ImageAttachment {
 pub enum Derived {
     Piece(PieceWork),
     Image(PieceWork, Arc<ImageAttachment>),
+    SkipResumeChrome {
+        at: u64,
+    },
     Excluded {
         unit_key: UnitKey,
         reason: String,
@@ -417,6 +420,9 @@ impl UnitDeriver {
                     ));
                 }
                 RecordFact::Blocked(reason) => out.push(Derived::Blocked { reason }),
+                RecordFact::UnplacedResumeChrome => {
+                    out.push(Derived::SkipResumeChrome { at: record.start });
+                }
                 RecordFact::Announced(native_key, kind) => {
                     if self.provider == ShadowProvider::Codex && codex_async_question(&value) {
                         continue;
