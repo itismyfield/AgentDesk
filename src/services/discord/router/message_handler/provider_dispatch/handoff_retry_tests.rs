@@ -5,6 +5,7 @@ mod held_once_tests {
     use super::super::super::super::owner_input::held_effects::spy;
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
     use crate::services::discord::queue_io::input_owner::drive::{self, Front, Handoff};
+    use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext};
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -84,15 +85,15 @@ mod held_once_tests {
 
         // Five looks under one Modal hold whose detail changes, CopyMode, Modal and a repeat; a
         // ninth look's reach proves the eighth settled, and it waits until all is observed.
-        const HOLDS: [&str; 8] = [
-            "Modal: /tmp/pane-a 1",
-            "Modal: /tmp/pane-b 2",
-            "Modal: /tmp/pane-c 3",
-            "Modal: /tmp/pane-d 4",
-            "Modal: /tmp/pane-e 5",
-            "CopyMode",
-            "Modal",
-            "Modal: /tmp/pane-f 6",
+        const HOLDS: [(Cause, &str); 8] = [
+            (Cause::Modal, "Modal: /tmp/pane-a 1"),
+            (Cause::Modal, "Modal: /tmp/pane-b 2"),
+            (Cause::Modal, "Modal: /tmp/pane-c 3"),
+            (Cause::Modal, "Modal: /tmp/pane-d 4"),
+            (Cause::Modal, "Modal: /tmp/pane-e 5"),
+            (Cause::CopyMode, "CopyMode"),
+            (Cause::Modal, "Modal"),
+            (Cause::Modal, "Modal: /tmp/pane-f 6"),
         ];
         let (look, mut looks) = tokio::sync::mpsc::unbounded_channel();
         let observed = Arc::new(Notify::new());
@@ -105,7 +106,7 @@ mod held_once_tests {
             Box::pin(async move {
                 let _ = look.send(index);
                 await_within(release.notified(), WAIT_CAP).await;
-                let Some(hold) = HOLDS.get(index) else {
+                let Some(&(cause, detail)) = HOLDS.get(index) else {
                     let ctx = QueuePersistenceContext::new(&ProviderKind::Codex, "held", None);
                     let id = MessageId::new(front.1.message_id);
                     held.cancel_queued_primary_message(id, ctx).await;
@@ -113,7 +114,7 @@ mod held_once_tests {
                 };
                 let held = held.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
                 held.await.unwrap();
-                Err(format!("NotSent({hold:?})"))
+                Err(Failure::veto(NoKey::new(cause, detail)))
             })
         });
         let at = (ProviderKind::Codex, channel);

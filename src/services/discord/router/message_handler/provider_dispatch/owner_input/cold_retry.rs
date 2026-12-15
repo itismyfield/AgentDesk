@@ -26,7 +26,7 @@ pub(super) fn take(
     match held {
         Ok(Some(held)) => Some(Taken::Done(resume(turn, sender, claim, owner, reply, held))),
         Ok(None) => take_owned(turn, Some(claim), owner, reply),
-        Err(error) => Some(Taken::Done(Err(effect::unsent(error)))),
+        Err(error) => Some(Taken::Done(Err(Failure::before_key(error)))),
     }
 }
 
@@ -37,14 +37,17 @@ fn resume(
     owner: Registration,
     reply: Reply,
     held: ColdPaneHold,
-) -> Result<(), String> {
+) -> Attempt {
     let AttemptSource::PreSource {
         expected_session_id: Some(sid),
         expected_transcript: Some(transcript),
         ..
     } = &held.attempt.source
     else {
-        return Err(effect::unsent("cold pane source unavailable".into()));
+        return Err(Failure::veto(NoKey::new(
+            Cause::PaneUnavailable,
+            "cold pane source unavailable",
+        )));
     };
     let execution_mismatch = owner.attempt["target"] != json!(held.attempt.target);
     if execution_mismatch || owner.phase != target::Phase::Idle {
@@ -57,7 +60,10 @@ fn resume(
                 owner.hold_front(&front)
             }
         }))?;
-        return Err(effect::unsent("cold pane execution unavailable".into()));
+        return Err(Failure::veto(NoKey::new(
+            Cause::PaneUnavailable,
+            "cold pane execution unavailable",
+        )));
     }
     let cancel = turn.cancel.clone();
     let _capacity = crate::services::cluster::execution_capacity::acquire(
@@ -66,7 +72,7 @@ fn resume(
         turn.channel_id,
         cancel.clone(),
     )
-    .map_err(effect::unsent)?;
+    .map_err(Failure::before_key)?;
     let session = held.attempt.target.owner.as_str();
     cancel.bind_claude_tmux_session(session);
     let at = (session.to_owned(), sid.clone(), transcript.clone());
@@ -105,4 +111,5 @@ fn resume(
         .take()
         .ok_or("owner submitted without the first prompt's ticket")?;
     first_input::observe_recovered_prompt((session, sid, transcript), sender.clone(), cancel, sent)
+        .map_err(Failure::from)
 }

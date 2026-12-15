@@ -262,21 +262,14 @@ pub(crate) fn checked_snapshot(
 }
 
 fn verify_source_eof(witness: &RestartEnd, observed: Option<&Fingerprint>) -> Result<(), String> {
-    let exact = match observed {
-        Some(seen) => {
-            seen.len == witness.cutoff
-                && Fingerprint::path(&witness.source).as_ref().ok() == Some(seen)
-        }
-        None => {
-            let (stamp, tail) = checked_snapshot(witness, 0).map_err(|e| e.to_string())?;
-            tail.is_none()
-                && stamp.len == witness.cutoff
-                && (stamp.dev, stamp.ino) == (witness.source.dev, witness.source.ino)
-        }
-    };
-    exact
-        .then_some(())
-        .ok_or_else(|| "restart end source or EOF differs".into())
+    let (stamp, tail) = checked_snapshot(witness, 0).map_err(|e| e.to_string())?;
+    (stamp.len == witness.cutoff
+        && observed.map_or(
+            tail.is_none() && (stamp.dev, stamp.ino) == (witness.source.dev, witness.source.ino),
+            |seen| *seen == stamp,
+        ))
+    .then_some(())
+    .ok_or_else(|| "restart end source or EOF differs".into())
 }
 
 /// Written by the effort restart once it has confirmed the old process ended.
@@ -304,6 +297,9 @@ pub(crate) fn append_observed(
     let target = path(root, witness);
     match fs::symlink_metadata(&target) {
         Ok(_) => {
+            if observed.is_some() {
+                verify_source_eof(witness, observed)?;
+            }
             if read_one(&target, witness.channel)? != *witness {
                 return Err("restart end id already names another record".into());
             }
