@@ -144,6 +144,27 @@ async fn poll(capture: &mut SupplyCapture, port: &NativePort) {
     capture.sources.offer_native(port).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn idle_native_retries_skip_the_mailbox_observation_without_custody() {
+    let shared = b2b_shared(None);
+    let channel = ChannelId::new(73369830);
+    drop(shared.mailbox(channel));
+    let mut barrier = shared.mailboxes.install_health_barrier_for_test(channel);
+    await_within(shared.mailbox(channel).try_snapshot(), WAIT_CAP)
+        .await
+        .unwrap();
+    barrier.first_answered().await;
+
+    let bindings = crate::services::tui_o::writer::binding::ChannelBindingLog::new(
+        channel.get(),
+        ShadowProvider::Claude,
+    );
+    let port = native_supply::port(channel.get(), shared, Arc::new(bindings));
+    for _ in 0..2 {
+        await_within(port.inner.retry(), WAIT_CAP).await;
+    }
+}
+
 /// A registered native turn without custody yet, its capture and the counted real port.
 struct Rig {
     runtime: crate::config::TestRuntimeRootGuard,
