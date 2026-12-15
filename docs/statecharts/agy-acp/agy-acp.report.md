@@ -387,6 +387,8 @@ The Rust regression `only_the_current_acp_prompt_error_step_fails_its_turn` (①
 | `Boot` / `CustodyChecked` | `tui_o/writer/agy_delivery/boot_recovery.rs::recover_pending` discovers the bound source and verifies its owner again before recovery. Already sealed unsent failures can resume their checked local canonical-channel projection even if the relay never became bound. Neither path relaxes the legacy publication fence. |
 | `SixHoursQuiet` / `Retire` | `session_idle_cleanup.rs::retire_idle_agy` (the channel transition lock and PG row CAS) and `agy_acp/relay/idle.rs::State::retire_idle` require no outstanding work and the matching quiet prefix. The existing selector, source, journal and queue stay durable. |
 
+The Pending extension passed all three scoped TLC checks. The base configuration satisfied `NoDuplicateLaunch`, `PendingReleased` and `NextTurnAllowed`. DualPublish broke only `ExclusivePublisher` and RetryUnknown broke only `OneCardPost`, as expected.
+
 Before the Pending extension, TLC explored 1,809 distinct states without error. The existing dual-publish and retry-unknown mutations still violated `ExclusivePublisher` (6 distinct states) and `OneCardPost` (211). An isolated mutation that relabels a written prompt as unsent violated `UnsentNeverDispatched` (27). A reachability check with the permission requested before boot found the expected Boot → CustodyChecked → Reattach → ReplyPermission path (361 distinct states). A force request after the provider's closing answer, before the controller releases its seat, was reachable (64 distinct states). These checks model evidence and custody; they do not execute a provider or Rust test.
 
 ## Recorded cutover S5

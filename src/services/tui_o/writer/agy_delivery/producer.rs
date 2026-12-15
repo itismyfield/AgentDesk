@@ -28,6 +28,7 @@ use crate::services::herdr_launch::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider_cli::ProviderExecutionContext;
+use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
 use crate::services::stream_json_cli::ProviderTurnRequest;
 use crate::services::tui_o::{ownership::OwnershipGate, writer::DeliveryLease};
 use crate::services::turn_host::{self, TurnHost};
@@ -79,6 +80,119 @@ fn resident(execution: &HostedExecution) -> Resident {
     }
 }
 
+fn on_endpoint(record: &HostedExecution, endpoint: &HerdrLaunchEndpoint) -> bool {
+    record.location.as_ref().is_some_and(|at| {
+        at.execution_node == endpoint.execution_node
+            && at.endpoint_config_key == endpoint.config_key
+            && at.socket_addr == endpoint.socket_addr
+            && at.named_session == endpoint.herdr_session
+    })
+}
+
+fn read_pending(record: &HostedExecution, endpoint: &HerdrLaunchEndpoint) -> Option<PaneReading> {
+    let registry = herdr_endpoints();
+    if record.location.is_some() {
+        return Some(registry.view(record)?.read_execution());
+    }
+    let host = registry.launch_host()?;
+    let witness = host
+        .unplaced_witness(endpoint, &record.execution_nonce)
+        .ok()?;
+    host.channel_panes(endpoint, &record.owner.logical_key, &witness)
+        .ok()?
+        .is_empty()
+        .then_some(PaneReading::Missing)
+}
+
+fn pending_resident(record: &HostedExecution, reading: Option<PaneReading>) -> Resident {
+    match reading {
+        Some(PaneReading::Present {
+            provider: PaneProvider::Execution(_),
+            ..
+        }) => Resident::Same,
+        Some(
+            PaneReading::Missing
+            | PaneReading::Present {
+                provider: PaneProvider::Exited,
+                ..
+            },
+        ) if RelayLaunch::inactive(record).unwrap_or(false) => Resident::Ended,
+        _ => Resident::Unknown,
+    }
+}
+
+async fn available(
+    pool: &PgPool,
+    owner: &HostedOwner,
+    endpoint: &HerdrLaunchEndpoint,
+    failed: Option<&str>,
+    read: fn(&HostedExecution, &HerdrLaunchEndpoint) -> Option<PaneReading>,
+) -> Result<HostedObservation, String> {
+    let HostedLookup::Found(current) =
+        load_hosted_execution_pg(pool, lookup(owner, SessionIdentityKind::DiscordChannel)).await
+    else {
+        return Err("agy canonical recorded session unavailable".into());
+    };
+    let HostedRecord::Known(record) = &current.record else {
+        return Ok(current);
+    };
+    if record.owner != *owner || failed.is_some_and(|nonce| nonce != record.execution_nonce) {
+        return Err("agy recorded execution still holds its channel".into());
+    }
+    if record.state != HostedState::Pending {
+        return Ok(current);
+    }
+    if record.source_ref.initial_source.is_none()
+        || record.location.is_some() && !on_endpoint(record, endpoint)
+        || herdr_launch::unplaced::launch_in_flight(&record.execution_nonce)
+    {
+        return Err("agy pending launch is unverified".into());
+    }
+    let pending = record.clone();
+    let target = endpoint.clone();
+    let status = tokio::task::spawn_blocking(move || {
+        if pending.expected.is_some() {
+            resident(&pending)
+        } else {
+            pending_resident(&pending, read(&pending, &target))
+        }
+    })
+    .await
+    .map_err(problem)?;
+    match status {
+        Resident::Ended => retire(pool, &current, record).await,
+        Resident::Same | Resident::Unknown => {
+            Err("agy recorded execution still holds its channel".into())
+        }
+    }
+}
+
+async fn retire(
+    pool: &PgPool,
+    current: &HostedObservation,
+    record: &HostedExecution,
+) -> Result<HostedObservation, String> {
+    let owner = &record.owner;
+    let nonce = &record.execution_nonce;
+    if retire_pg(pool, current, owner, nonce)
+        .await
+        .map_err(problem)?
+        != HostedCasOutcome::Written
+    {
+        return Err("agy ended execution changed before retirement".into());
+    }
+    crate::services::tui_prompt_dedupe::withhold_herdr_execution(&owner.logical_key, Some(nonce));
+    match load_hosted_execution_pg(pool, lookup(owner, SessionIdentityKind::DiscordChannel)).await {
+        HostedLookup::Found(row)
+            if matches!(&row.record, HostedRecord::Known(next)
+            if next.owner == *owner && next.state == HostedState::Retired && next.execution_nonce == *nonce) =>
+        {
+            Ok(row)
+        }
+        _ => Err("agy retired execution changed before approval".into()),
+    }
+}
+
 pub async fn prepare_recorded(
     root: &Path,
     pool: &PgPool,
@@ -101,8 +215,57 @@ pub async fn prepare_recorded(
     let host = crate::services::claude::herdr_turn::boot_launch_host()
         .ok_or("agy recorded launch host is unavailable")?;
     let identity = SessionIdentityKind::DiscordChannel;
-    let (current, execution_nonce, source, selector) =
-        existing(root, pool, channel, &owner, &endpoint, resident).await?;
+    let mut current = available(pool, &owner, &endpoint, None, read_pending).await?;
+    let mut execution_nonce = Uuid::new_v4();
+    let mut source = None;
+    let mut selector = None;
+    if let HostedRecord::Known(record) = &current.record {
+        if record.source_ref.initial_source.is_some() {
+            selector = current
+                .provider_session_ids(pool)
+                .await?
+                .and_then(|row| row.raw_provider_session_id);
+        }
+        if record.state == HostedState::Bound {
+            let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
+            if !on_endpoint(record, &endpoint)
+                || !super::recovery::can_reattach(root, channel, nonce, selector.is_none())
+            {
+                return Err("agy recorded execution is still unsettled".into());
+            }
+            let expected = record.clone();
+            match tokio::task::spawn_blocking(move || resident(&expected))
+                .await
+                .map_err(problem)?
+            {
+                Resident::Same => {
+                    execution_nonce = nonce;
+                    source = Some(
+                        record
+                            .source_ref
+                            .initial_source
+                            .clone()
+                            .ok_or("agy relay source is missing")?,
+                    );
+                }
+                Resident::Ended => {
+                    current = retire(pool, &current, record).await?;
+                }
+                Resident::Unknown => {
+                    return Err("agy recorded server or process is unverified".into());
+                }
+            }
+        }
+    } else if !matches!(current.record, HostedRecord::Legacy) {
+        return Err("agy recorded session is unreadable".into());
+    }
+    if selector
+        .as_deref()
+        .is_some_and(|selector| !agy_acp::session_files::is_native_session_id(selector))
+    {
+        return Err("agy recorded resume selector is invalid".into());
+    }
+
     let check = host.clone();
     let target = endpoint.clone();
     let witness = tokio::task::spawn_blocking(move || check.current_witness(&target))
@@ -161,107 +324,6 @@ pub async fn prepare_recorded(
     ))
 }
 
-async fn existing(
-    root: &Path,
-    pool: &PgPool,
-    channel: u64,
-    owner: &HostedOwner,
-    endpoint: &HerdrLaunchEndpoint,
-    probe: fn(&HostedExecution) -> Resident,
-) -> Result<(HostedObservation, Uuid, Option<String>, Option<String>), String> {
-    let identity = SessionIdentityKind::DiscordChannel;
-    let HostedLookup::Found(mut current) =
-        load_hosted_execution_pg(pool, lookup(owner, identity)).await
-    else {
-        return Err("agy canonical recorded session unavailable".into());
-    };
-    let mut execution_nonce = Uuid::new_v4();
-    let mut source = None;
-    let mut selector = None;
-    let mut retired = false;
-    if let HostedRecord::Known(record) = &current.record {
-        if record.owner != *owner || record.state == HostedState::Pending {
-            return Err("agy recorded execution still holds its channel".into());
-        }
-        if record.source_ref.initial_source.is_some() {
-            selector = current
-                .provider_session_ids(pool)
-                .await?
-                .and_then(|row| row.raw_provider_session_id);
-        }
-        if record.state == HostedState::Bound {
-            let exact = record.location.as_ref().is_some_and(|at| {
-                at.execution_node == endpoint.execution_node
-                    && at.endpoint_config_key == endpoint.config_key
-                    && at.socket_addr == endpoint.socket_addr
-                    && at.named_session == endpoint.herdr_session
-            });
-            let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
-            if !exact || !super::recovery::can_reattach(root, channel, nonce, selector.is_none()) {
-                return Err("agy recorded execution is still unsettled".into());
-            }
-            let expected = record.clone();
-            match tokio::task::spawn_blocking(move || probe(&expected))
-                .await
-                .map_err(problem)?
-            {
-                Resident::Same => {
-                    execution_nonce = nonce;
-                    source = Some(
-                        record
-                            .source_ref
-                            .initial_source
-                            .clone()
-                            .ok_or("agy relay source is missing")?,
-                    );
-                }
-                Resident::Ended => {
-                    if retire_pg(pool, &current, owner, &record.execution_nonce)
-                        .await
-                        .map_err(problem)?
-                        != HostedCasOutcome::Written
-                    {
-                        return Err("agy ended execution changed before retirement".into());
-                    }
-                    crate::services::tui_prompt_dedupe::withhold_herdr_execution(
-                        &owner.logical_key,
-                        Some(&record.execution_nonce),
-                    );
-                    retired = true;
-                }
-                Resident::Unknown => {
-                    return Err("agy recorded server or process is unverified".into());
-                }
-            }
-        }
-    } else if !matches!(current.record, HostedRecord::Legacy) {
-        return Err("agy recorded session is unreadable".into());
-    }
-    if retired {
-        let HostedLookup::Found(fresh) =
-            load_hosted_execution_pg(pool, lookup(owner, identity)).await
-        else {
-            return Err("agy retired execution disappeared before approval".into());
-        };
-        if !matches!((&current.record, &fresh.record),
-            (HostedRecord::Known(previous), HostedRecord::Known(record))
-            if record.owner == *owner && record.state == HostedState::Retired
-                && record.execution_nonce == previous.execution_nonce)
-        {
-            return Err("agy retired execution changed before approval".into());
-        }
-        current = fresh;
-    }
-    if selector
-        .as_deref()
-        .is_some_and(|selector| !agy_acp::session_files::is_native_session_id(selector))
-    {
-        return Err("agy recorded resume selector is invalid".into());
-    }
-
-    Ok((current, execution_nonce, source, selector))
-}
-
 pub struct ApprovedTurn<'a> {
     pub placement: Placement,
     pub request: &'a ProviderTurnRequest,
@@ -315,6 +377,63 @@ pub async fn produce_recorded(
     }
 }
 
+async fn launch_bound(
+    pool: &PgPool,
+    channel: u64,
+    relay: &Arc<RelayLaunch>,
+    host: Arc<dyn HerdrLaunchHost>,
+    gate: &OwnershipGate,
+    epoch: u64,
+) -> Result<(), String> {
+    let plan = relay.plan();
+    let owner = &plan.owner;
+    let create = herdr_launch::launch_herdr_session_as(
+        pool,
+        HerdrLaunch {
+            endpoint: Some(plan.endpoint.clone()),
+            owner: owner.clone(),
+            channel_id: Some(channel),
+            expected_native_session_id: None,
+            resume: false,
+            resume_start: None,
+            provider_root: None,
+            takeover_ended: noop_end,
+        },
+        (plan.identity, Some(relay.clone())),
+        |_| {
+            Ok(HerdrLaunchCommand {
+                cwd: relay.cwd().to_owned(),
+                command: relay.command().to_owned(),
+            })
+        },
+        host,
+    );
+    let result = super::guarded(gate, epoch, create, || Ok(()))
+        .await
+        .map_err(problem)
+        .and_then(|outcome| outcome.map_err(problem));
+    if matches!(&result, Ok(HerdrLaunchOutcome::Launched { execution_nonce, evidence: Ok(()), .. })
+            if *execution_nonce == plan.nonce())
+    {
+        return Ok(());
+    }
+
+    if let Err(why) = available(
+        pool,
+        owner,
+        &plan.endpoint,
+        Some(&plan.nonce()),
+        read_pending,
+    )
+    .await
+    {
+        tracing::warn!(channel, %why, "agy launch remains held");
+    }
+    Err(result
+        .err()
+        .unwrap_or_else(|| "agy launch is not bound to its approved execution".into()))
+}
+
 async fn launch_and_prompt(
     turn: ApprovedTurn<'_>,
     port: &impl LiveTransport,
@@ -328,37 +447,15 @@ async fn launch_and_prompt(
     let plan = turn.placement.launch.plan();
     let owner = &plan.owner;
     if !turn.placement.reattach {
-        let relay = &turn.placement.launch;
-        let create = herdr_launch::launch_herdr_session_as(
+        launch_bound(
             turn.pool,
-            HerdrLaunch {
-                endpoint: Some(plan.endpoint.clone()),
-                owner: owner.clone(),
-                channel_id: Some(turn.lease.key.destination.get()),
-                expected_native_session_id: None,
-                resume: false,
-                resume_start: None,
-                provider_root: None,
-                takeover_ended: noop_end,
-            },
-            (plan.identity, Some(relay.clone())),
-            |_| {
-                Ok(HerdrLaunchCommand {
-                    cwd: relay.cwd().to_owned(),
-                    command: relay.command().to_owned(),
-                })
-            },
+            turn.lease.key.destination.get(),
+            &turn.placement.launch,
             turn.placement.host,
-        );
-        let outcome = super::guarded(turn.gate, turn.epoch.get(), create, || Ok(()))
-            .await
-            .map_err(problem)?
-            .map_err(problem)?;
-        if !matches!(outcome, HerdrLaunchOutcome::Launched { execution_nonce, evidence: Ok(()), .. }
-            if execution_nonce == plan.nonce())
-        {
-            return Err("agy launch is not bound to its approved execution".into());
-        }
+            turn.gate,
+            turn.epoch.get(),
+        )
+        .await?;
     }
     let HostedLookup::Found(row) =
         load_hosted_execution_pg(turn.pool, lookup(owner, plan.identity)).await

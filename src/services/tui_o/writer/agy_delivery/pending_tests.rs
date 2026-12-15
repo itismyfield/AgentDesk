@@ -57,6 +57,8 @@ async fn recorded_failed_bind_holds_until_absence_then_allows_one_successor_pg()
     };
     let host = Arc::new(Host(AtomicUsize::new(0)));
     let identity = SessionIdentityKind::DiscordChannel;
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
     let launch = async |execution_nonce| {
         let plan = RecordedStdio {
             logical_channel: channel,
@@ -77,44 +79,39 @@ async fn recorded_failed_bind_holds_until_absence_then_allows_one_successor_pg()
             )
             .unwrap(),
         );
-        herdr_launch::launch_herdr_session_as(
-            &pool,
-            HerdrLaunch {
-                endpoint: Some(endpoint.clone()),
-                owner: owner.clone(),
-                channel_id: Some(channel),
-                expected_native_session_id: None,
-                resume: false,
-                resume_start: None,
-                provider_root: None,
-                takeover_ended: noop_end,
-            },
-            (identity, Some(relay.clone())),
-            |_| {
-                Ok(HerdrLaunchCommand {
-                    cwd: relay.cwd().to_owned(),
-                    command: relay.command().to_owned(),
-                })
-            },
-            host.clone(),
-        )
-        .await
-        .unwrap()
+        launch_bound(&pool, channel, &relay, host.clone(), &gate, epoch).await
     };
     let first = Uuid::new_v4();
-    assert!(matches!(
-        launch(first).await,
-        HerdrLaunchOutcome::Launched {
-            evidence: Err(EvidenceGap::NoneYet),
-            ..
-        }
-    ));
-    let prepare = |probe: fn(&HostedExecution) -> Resident| {
-        existing(&root, &pool, channel, &owner, &endpoint, probe)
+    assert_eq!(
+        launch(first).await.unwrap_err(),
+        "agy launch is not bound to its approved execution"
+    );
+    let live = |record: &HostedExecution, _: &HerdrLaunchEndpoint| {
+        let seen = test_support::expected(&record.execution_nonce, 100);
+        Some(PaneReading::Present {
+            root: seen.root,
+            provider: PaneProvider::Execution(seen.provider_process),
+        })
     };
-    let holds: [fn(&HostedExecution) -> Resident; 2] = [|_| Resident::Same, |_| Resident::Unknown];
-    for probe in holds {
-        assert!(prepare(probe).await.is_err());
+    let shell = |record: &HostedExecution, _: &HerdrLaunchEndpoint| {
+        Some(PaneReading::Present {
+            root: test_support::expected(&record.execution_nonce, 100).root,
+            provider: PaneProvider::Exited,
+        })
+    };
+    let prepare = |read: fn(&HostedExecution, &HerdrLaunchEndpoint) -> Option<PaneReading>| {
+        available(&pool, &owner, &endpoint, None, read)
+    };
+    assert!(
+        available(&pool, &owner, &endpoint, Some("another"), shell)
+            .await
+            .is_err()
+    );
+    for read in [
+        live as fn(&HostedExecution, &HerdrLaunchEndpoint) -> Option<PaneReading>,
+        |_, _| Some(PaneReading::Unreadable("offline".into())),
+    ] {
+        assert!(prepare(read).await.is_err());
         assert!(
             matches!(load_hosted_execution_pg(&pool, lookup(&owner, identity)).await,
             HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(r)
@@ -122,18 +119,16 @@ async fn recorded_failed_bind_holds_until_absence_then_allows_one_successor_pg()
         );
     }
     assert_eq!(host.0.load(Ordering::SeqCst), 1);
-    let (row, next, source, _) = prepare(|_| Resident::Ended).await.unwrap();
+    let row = prepare(shell).await.unwrap();
     assert!(
         matches!(row.record, HostedRecord::Known(r) if r.state == HostedState::Retired && r.execution_nonce == first.simple().to_string())
     );
-    assert!(source.is_none());
-    assert_ne!(first, next);
-    assert!(matches!(
-        launch(next).await,
-        HerdrLaunchOutcome::Launched {
-            evidence: Ok(()),
-            ..
-        }
-    ));
+    let next = Uuid::new_v4();
+    launch(next).await.unwrap();
+    assert!(
+        matches!(load_hosted_execution_pg(&pool, lookup(&owner, identity)).await,
+        HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(r)
+            if r.state == HostedState::Bound && r.execution_nonce == next.simple().to_string()))
+    );
     assert_eq!(host.0.load(Ordering::SeqCst), 2);
 }
