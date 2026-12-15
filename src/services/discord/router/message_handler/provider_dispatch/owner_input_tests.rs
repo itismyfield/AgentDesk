@@ -769,8 +769,9 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
         cancel_token_claude_interrupt::HerdrSubmission, herdr_before_start,
     };
     use crate::services::turn_host::HerdrTurnPlan;
+    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
 
-    let root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
@@ -801,11 +802,9 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
         }))
         .unwrap();
         let (front, claim) = runtime.block_on(async {
+            let path = pending_queue_file_path(&provider, &shared.token_hash, id).unwrap();
             mailbox
-                .v2_adopt(
-                    root.path().join(format!("cold-{channel}.json")),
-                    "cold-hold".into(),
-                )
+                .v2_adopt(path, shared.token_hash.clone())
                 .await
                 .unwrap();
             mailbox
