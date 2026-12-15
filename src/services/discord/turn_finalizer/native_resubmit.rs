@@ -364,9 +364,28 @@ fn retry_at(next: &mut Option<Instant>, at: Instant) {
 
 impl Port {
     pub(super) async fn retry_held(&self) {
+        let next = self.retry_jobs().await;
+        *self.retry_at.lock().unwrap_or_else(|e| e.into_inner()) = next;
+    }
+
+    async fn retry_jobs(&self) -> Option<Instant> {
         self.retry_source_bindings().await;
         let soon = Instant::now() + crate::services::tui_o::writer::actor::POLL_INTERVAL;
         let custody = self.custody().await;
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        if pending.is_empty()
+            && custody
+                .as_ref()
+                .is_ok_and(|(live, boot)| live.is_empty() && boot.is_empty())
+        {
+            return None;
+        }
         let stamp = match &custody {
             Ok(custody) => self.stamp(custody).await.ok(),
             Err(_) => None,
@@ -383,13 +402,6 @@ impl Port {
                     true
                 })
         };
-        let pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
         let ready = pending
             .into_iter()
             .filter(|id| !held(id, &mut next))
@@ -502,7 +514,7 @@ impl Port {
                 retry_at(&mut next, deadline.unwrap_or(soon));
             }
         }
-        *self.retry_at.lock().unwrap_or_else(|e| e.into_inner()) = next;
+        next
     }
 
     /// Read before the job runs, so a change made during the try is seen as a change.

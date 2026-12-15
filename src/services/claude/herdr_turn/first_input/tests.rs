@@ -99,11 +99,12 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
                     crate::services::claude_tui::owner_input::active(),
                     "actual Claude Herdr submit requires owner scope"
                 );
-                use crate::services::claude_tui::host_input::{HerdrInput, InputTransport};
-                let mut preparation = HerdrInput::new_for_test(attached.target_for_test());
-                InputTransport::load_buffer(&mut preparation, "memory-only", "not submitted")
-                    .unwrap();
-                drop(preparation);
+                crate::services::claude_tui::host_input::prepare_for_test(
+                    attached.target_for_test(),
+                    "memory-only",
+                    "not submitted",
+                )
+                .unwrap();
                 let preparing = tokio::runtime::Handle::current()
                     .block_on(effect_mailbox.v2_request(|slot| slot.as_ref().unwrap().json()))
                     .unwrap();
