@@ -187,7 +187,17 @@ fn candidates(
             return Err(invalid());
         }
     }
-    if matches!(provider, TranscriptProvider::Codex) {
+    let agy = matches!(provider, TranscriptProvider::Agy);
+    let capture = |path: PathBuf, id| {
+        Some(Candidate {
+            ancestors: ancestor_ids(&path, home).ok()?,
+            files: snapshot(&path, now, agy).ok()?,
+            path,
+            id,
+            agy,
+        })
+    };
+    if !agy {
         for entry in fs::read_dir(home)? {
             let entry = entry?;
             if !entry
@@ -225,19 +235,9 @@ fn candidates(
                             stack.push((entry.path(), depth + 1));
                         } else if kind.is_file()
                             && let Some(id) = codex_id(name)
+                            && let Some(candidate) = capture(entry.path(), id)
                         {
-                            let path = entry.path();
-                            if let Ok(ancestors) = ancestor_ids(&path, home)
-                                && let Ok(files) = snapshot(&path, now, false)
-                            {
-                                found.push(Candidate {
-                                    path,
-                                    id,
-                                    agy: false,
-                                    files,
-                                    ancestors,
-                                });
-                            }
+                            found.push(candidate);
                         }
                     }
                 }
@@ -270,19 +270,11 @@ fn candidates(
                 let Some(id) = name.to_str().and_then(|name| agy_artifact_id(kind, name)) else {
                     continue;
                 };
-                let path = entry.path();
                 let is_dir = entry.file_type()?.is_dir();
                 if (kind != "brain" || is_dir)
-                    && let Ok(ancestors) = ancestor_ids(&path, home)
-                    && let Ok(files) = snapshot(&path, now, true)
+                    && let Some(candidate) = capture(entry.path(), id)
                 {
-                    found.push(Candidate {
-                        path,
-                        id,
-                        agy: true,
-                        files,
-                        ancestors,
-                    });
+                    found.push(candidate);
                 } else {
                     held.insert(id);
                 }
@@ -453,10 +445,7 @@ pub fn cleanup(
     let candidates = |provider| candidates(home, now, provider).unwrap_or_default();
     let codex = candidates(TranscriptProvider::Codex);
     let agy = candidates(TranscriptProvider::Agy);
-    if codex.is_empty() && agy.is_empty() {
-        return report;
-    }
-    if stopping() {
+    if (codex.is_empty() && agy.is_empty()) || stopping() {
         return report;
     }
     let (codex_known, agy_known) = protection();
@@ -490,22 +479,16 @@ pub fn cleanup(
                 let expected = path
                     .ancestors()
                     .skip(1)
+                    .take_while(|parent| parent.starts_with(&candidate.path))
                     .map(|parent| {
                         candidate
                             .files
                             .get(parent)
                             .filter(|stamp| stamp.dir)
-                            .map(|stamp| stamp.identity)
-                            .or_else(|| {
-                                candidate
-                                    .ancestors
-                                    .iter()
-                                    .find(|pair| pair.0 == parent)
-                                    .map(|pair| pair.1)
-                            })
-                            .map(|id| (parent.to_path_buf(), id))
+                            .map(|stamp| (parent.to_path_buf(), stamp.identity))
                             .ok_or_else(invalid)
                     })
+                    .chain(candidate.ancestors.iter().cloned().map(Ok))
                     .collect::<io::Result<Vec<_>>>();
                 if !expected.is_ok_and(|ancestors| {
                     unlink_verified(path, home, before, &ancestors, |_| !stopping()).is_ok()
