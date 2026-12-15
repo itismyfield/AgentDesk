@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::hold_bound::{self, Decline, HoldWitness};
-use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::discord::turn_lease::LeaseIdentity;
 use crate::services::turn_orchestrator::QueuePersistenceContext;
 use tokio::sync::Notify;
@@ -23,11 +22,12 @@ async fn hold_bound_closed_proof_does_not_stage_operator_notice_and_legacy_reche
             async move {
                 let id = ChannelId::new(channel);
                 let mailbox = state.mailbox(id);
+                let (state, reads, finish_read) = (&state, &reads, &finish_read);
                 hold_bound::release_with(
-                    &state,
+                    state,
                     channel,
                     &hold,
-                    async |old: &LeaseIdentity| {
+                    |old| async move {
                         assert!(
                             state
                                 .session_transition_locks
@@ -42,11 +42,10 @@ async fn hold_bound_closed_proof_does_not_stage_operator_notice_and_legacy_reche
                         Ok(if swap {
                             HoldWitness::Legacy("herdr")
                         } else {
-                            HoldWitness::Closed(old.clone())
+                            HoldWitness::Closed(old)
                         })
                     },
-                    async |lease: &SessionTransitionLease<'_, SharedData>,
-                           expected: LeaseIdentity| {
+                    |lease, expected: LeaseIdentity| async move {
                         assert!(!swap);
                         assert!(lease.matches(state.as_ref(), id));
                         assert!(

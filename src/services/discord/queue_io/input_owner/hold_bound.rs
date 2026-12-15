@@ -10,7 +10,7 @@ use super::queue_io::input_owner::{
 };
 use crate::services::discord::queue_io::{input_owner::ingress, retained_notice};
 use crate::services::discord::recovery_engine::herdr_stale_turn::{
-    ClosedEpisodeProof, collect_closed_episode_proof, commit_closed_episode_under_transition,
+    collect_closed_episode_proof, commit_closed_episode_under_transition,
 };
 use crate::services::discord::turn_lease;
 use crate::services::discord::{ChannelId, SharedData, session_transition::SessionTransitionLease};
@@ -378,27 +378,31 @@ async fn release(
     let id = ChannelId::new(channel);
     release_with(
         shared, channel, hold,
-        async |expected| -> Result<HoldWitness<ClosedEpisodeProof>, Decline> {
+        |expected| async move {
             match collect_closed_episode_proof(shared, &hold.provider, id).await {
                 Ok(Some(proof)) => Ok(HoldWitness::Closed(proof)),
-                Ok(None) => observe(shared, channel, expected).await.map(HoldWitness::Legacy),
+                Ok(None) => observe(shared, channel, &expected).await.map(HoldWitness::Legacy),
                 Err(error) => {
                     tracing::debug!(channel_id = channel, %error, "closed episode observation held");
                     Err(Retry("closed_episode_unconfirmed", None))
                 }
             }
         },
-        async |lease, proof| commit_closed_episode_under_transition(shared, lease, proof).await,
+        |lease, proof| async move { commit_closed_episode_under_transition(shared, &lease, proof).await },
     ).await
 }
 
-pub(super) async fn release_with<P>(
-    shared: &Arc<SharedData>,
+pub(super) async fn release_with<'a, P, Read, Commit>(
+    shared: &'a Arc<SharedData>,
     channel: u64,
     hold: &Arc<Hold>,
-    read: impl AsyncFn(&turn_lease::LeaseIdentity) -> Result<HoldWitness<P>, Decline>,
-    commit: impl AsyncFnOnce(&SessionTransitionLease<'_, SharedData>, P) -> bool,
-) -> Result<(turn_lease::LeaseIdentity, &'static str, &'static str), Decline> {
+    read: impl Fn(turn_lease::LeaseIdentity) -> Read,
+    commit: impl FnOnce(SessionTransitionLease<'a, SharedData>, P) -> Commit,
+) -> Result<(turn_lease::LeaseIdentity, &'static str, &'static str), Decline>
+where
+    Read: Future<Output = Result<HoldWitness<P>, Decline>> + Send,
+    Commit: Future<Output = bool> + Send,
+{
     let id = ChannelId::new(channel);
     let readiness_since = gate(shared, channel, hold).await?;
     let expected = turn_lease::identity_for_hold_bound(shared, &hold.provider, id, &hold.mailbox)
@@ -413,11 +417,11 @@ pub(super) async fn release_with<P>(
         ));
     }
 
-    let mut sample = read(&expected).await?;
+    let mut sample = read(expected.clone()).await?;
     for _ in 1..3 {
         tokio::time::sleep(LOOK).await;
         check_sample(shared, hold, &expected).await?;
-        let fresh = read(&expected).await?;
+        let fresh = read(expected.clone()).await?;
         if fresh.kind() != sample.kind() {
             return Err(Retry("observation_unknown", Some("host_changed")));
         }
@@ -429,7 +433,7 @@ pub(super) async fn release_with<P>(
     check_sample(shared, hold, &expected).await?;
     match sample {
         HoldWitness::Closed(proof) => {
-            if !commit(&transition, proof).await {
+            if !commit(transition, proof).await {
                 return Err(Retry("closed_episode_commit_refused", None));
             }
             Ok((expected, "herdr", "verified_closed_episode"))
