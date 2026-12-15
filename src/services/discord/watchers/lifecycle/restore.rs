@@ -293,11 +293,14 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             &provider,
             session_name,
             Some(channel_id.get()),
-        ) else {
+        )
+        .await
+        else {
             continue;
         };
         let restored_cwd =
-            load_restored_session_cwd(shared.pg_pool.as_ref(), &session_keys, channel_id.get());
+            load_restored_session_cwd(shared.pg_pool.as_ref(), &session_keys, channel_id.get())
+                .await;
 
         let mut selected_claude_tui_fallback_transcript: Option<std::path::PathBuf> = None;
         let mut codex_direct_resume_fallback = None;
@@ -564,7 +567,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         // ended quickly (session died), removing themselves from the DashMap, but we
         // should not create a second watcher because recovery already processed the turn.
         let recovery_handled =
-            recovery_handled_channel_exists(shared.as_ref(), pw.channel_id.get());
+            recovery_handled_channel_exists(shared.as_ref(), pw.channel_id.get()).await;
         if recovery_handled {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(

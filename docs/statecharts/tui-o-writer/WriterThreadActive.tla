@@ -19,8 +19,7 @@ VARIABLES proc,      \* "new" | "down" | "old": the binary serving the store
           dormant,   \* the parent is dormant; its children inherit that reader mode
           wmode,     \* the running child writer's reader: "active" | "dormant"
           lSending,  \* a Legacy body send is claimed and not finished
-          lateTurn,  \* the open input is the late reservation's own Legacy turn
-          oTurn,     \* the open input arrived after the child's init committed (handoff)
+          oldInput,
           bound,     \* the thread is itself a configured binding, written through its member adoption
           exec,      \* an owner refresh installed a Bound execution view over the child's adoption
           stray,     \* a second, child adoption was recorded for a configured binding
@@ -28,7 +27,7 @@ VARIABLES proc,      \* "new" | "down" | "old": the binary serving the store
           routinePosts, routineRestarted
 vars == <<proc, relation, cand, floor, init, tomb, tombGen, writer, gen, input, knock,
           arrived, oSent, lSent, via, row, retire, deploy, booted, crashes,
-          parentO, dormant, wmode, lSending, lateTurn, oTurn, bound, exec, stray>>
+          parentO, dormant, wmode, lSending, oldInput, bound, exec, stray>>
 routineVars == <<routineCase, routineRelation, routineOwner, routinePhase,
                  routinePosts, routineRestarted>>
 allVars == <<vars, routineVars>>
@@ -40,10 +39,12 @@ Init ==
     /\ bound \in BOOLEAN /\ (bound => (parentO /\ ~dormant /\ Fix = "after"))
     /\ proc = "new" /\ relation = "none" /\ cand = (IF bound THEN "committed" ELSE "none")
     /\ floor = bound /\ init = bound /\ tomb = FALSE /\ tombGen = 0
-    /\ writer = (IF bound THEN "ready" ELSE "none") /\ gen = 1 /\ input = "none" /\ knock = FALSE
+    /\ oldInput \in BOOLEAN /\ (oldInput => (parentO /\ ~bound))
+    /\ writer = (IF bound THEN "ready" ELSE "none") /\ gen = 1 /\ knock = FALSE
+    /\ input = (IF oldInput THEN "waiting" ELSE "none")
     /\ arrived = 0 /\ oSent = FALSE /\ lSent = FALSE /\ via = "none"
     /\ row = "none" /\ retire = 0 /\ deploy = "idle" /\ booted = "ok" /\ crashes = 0
-    /\ wmode = "active" /\ lSending = FALSE /\ lateTurn = FALSE /\ oTurn = FALSE
+    /\ wmode = "active" /\ lSending = FALSE
     /\ exec = FALSE /\ stray = FALSE
 
 Seed == IF ~parentO THEN "legacy"
@@ -55,10 +56,10 @@ Aux == <<exec, stray>>
 
 \* Discord intake, dispatch, routine TUI and terminal input all reach one placement boundary.
 Arrive ==
-    /\ proc = "new" /\ input \in {"none", "posted", "failed"} /\ arrived < 2 /\ ~lSending
+    /\ proc = "new" /\ input \in {"none", "posted", "failed", "retired"} /\ arrived < 2 /\ ~lSending
     /\ input' = "waiting" /\ knock' = TRUE /\ arrived' = arrived + 1
     /\ oSent' = FALSE /\ lSent' = FALSE /\ via' = "none" /\ row' = "live"
-    /\ lateTurn' = FALSE /\ oTurn' = init
+    /\ oldInput' = FALSE
     /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, writer, gen,
                    retire, deploy, booted, crashes, Fixed, Aux, wmode, lSending>>
 
@@ -80,57 +81,48 @@ Admit ==
     /\ tomb' = FALSE
     /\ gen' = IF tomb \/ retire # 0 THEN gen + 1 ELSE gen
     /\ UNCHANGED <<proc, floor, init, tombGen, writer, arrived, oSent, lSent, via,
-                   row, retire, deploy, booted, crashes, Fixed, wmode, lSending, lateTurn,
-                   oTurn, exec>>
+                   row, retire, deploy, booted, crashes, Fixed, wmode, lSending,
+                   oldInput, exec>>
 
-\* The next input's placement can record a boot-reserved child while Legacy still sends its
-\* open turn; that turn stays Legacy's until it ends.
-EarlyPlace ==
-    /\ Fix = "after" /\ proc = "new" /\ relation = "none" /\ lateTurn /\ input = "waiting"
-    /\ ~knock /\ relation' = "verified" /\ cand' = Seed
-    /\ UNCHANGED <<proc, floor, init, tomb, tombGen, writer, gen, input, knock, arrived,
-                   oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed, Aux, wmode,
-                   lSending, lateTurn, oTurn>>
-\* The held placement is tried again until its checked read succeeds. A child of a Legacy
-\* parent becomes Legacy's; the input then goes on as any other.
 Resolve ==
     /\ Mut # "noresolve" /\ proc = "new" /\ relation = "unresolved"
     /\ relation' = "verified" /\ cand' = Seed /\ knock' = FALSE
     /\ UNCHANGED <<proc, floor, init, tomb, tombGen, writer, gen, input, arrived,
                    oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed, Aux, wmode,
-                   lSending, lateTurn, oTurn>>
+                   lSending, oldInput>>
 
-\* Legacy posts a body where the gate reads the thread as a non-member, a Legacy parent's
-\* child, or the late reservation's own turn before the handoff.
-\* An execution view owns the body unless the child's late adoption still waits for that turn.
-LateLegacyOpen(candidate, initialized, ownTurn) ==
-    candidate = "late" /\ ~initialized /\ ownTurn
+ExecOwns == exec
 
-ExecOwns == exec /\ (Mut = "execFirst" \/ cand # "late")
 LegacyOpen ==
     IF bound THEN stray
     ELSE /\ ~ExecOwns
          /\ \/ Fix = "before"
-            \/ (relation = "none" /\ ~knock)
-            \/ cand \in {"pending", "legacy"}
-            \/ LateLegacyOpen(cand, init, lateTurn)
-            \/ (Mut = "direct" /\ relation # "none")
-\* The claim is counted until the send ends; the handoff waits on it.
+             \/ (~parentO /\ cand = "legacy")
+             \/ (Mut = "direct" /\ relation # "none")
+             \/ (Mut = "pending" /\ cand = "pending")
+
+RetireOldInput ==
+    /\ Fix = "after" /\ proc = "new" /\ oldInput /\ ~lSending
+    /\ input' = "retired" /\ oldInput' = FALSE
+    /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, writer, gen, knock,
+                   arrived, oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed,
+                   Aux, wmode, lSending>>
+
 LegacyClaim ==
     /\ proc = "new" /\ input = "waiting" /\ ~lSent /\ ~lSending /\ LegacyOpen
     /\ lSending' = TRUE
     /\ cand' = IF cand = "pending" THEN "held" ELSE cand
     /\ UNCHANGED <<proc, relation, floor, init, tomb, tombGen, writer, gen, input, knock,
                    arrived, oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed, Aux,
-                   wmode, lateTurn, oTurn>>
+                   wmode, oldInput>>
 LegacyDone ==
     /\ proc = "new" /\ lSending
     /\ lSending' = FALSE /\ lSent' = TRUE
-    /\ input' = IF input = "waiting" /\ (relation = "none" \/ cand \in {"held", "legacy", "late"})
+    /\ input' = IF input = "waiting" /\ (relation = "none" \/ cand \in {"held", "legacy"})
                  THEN "posted" ELSE input
     /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, writer, gen, knock,
                    arrived, oSent, via, row, retire, deploy, booted, crashes, Fixed, Aux, wmode,
-                   lateTurn, oTurn>>
+                   oldInput>>
 
 \* A child writer reads in its parent's mode: a dormant parent's child is never active.
 StartWriter ==
@@ -140,39 +132,34 @@ StartWriter ==
     /\ wmode' = IF dormant /\ Mut # "noInherit" THEN "dormant" ELSE "active"
     /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, gen, input, knock,
                    arrived, oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed, Aux,
-                   lSending, lateTurn, oTurn>>
+                   lSending, oldInput>>
 PublishFloor ==
     /\ proc = "new" /\ writer = "starting" /\ ~init /\ ~floor /\ floor' = TRUE
     /\ UNCHANGED <<proc, relation, cand, init, tomb, tombGen, writer, gen, input, knock,
                    arrived, oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed, Aux,
-                   wmode, lSending, lateTurn, oTurn>>
-\* The handoff: init commits only after the late turn's Legacy send settled, so O starts at
-\* the next turn and never re-reads a body Legacy is still sending.
-LegacySettled(sending, waitingOwnTurn) == ~sending /\ ~waitingOwnTurn
-Settled == Mut = "noWait" \/ LegacySettled(lSending, input = "waiting" /\ lateTurn)
+                   wmode, lSending, oldInput>>
 PublishInit ==
     /\ proc = "new" /\ writer = "starting" /\ ~init /\ (floor \/ Mut = "reverse")
-    /\ cand \in {"late", "parent"} /\ Settled
+    /\ cand \in {"late", "parent"}
     /\ init' = TRUE /\ cand' = IF cand = "parent" THEN "parent" ELSE "committed"
     /\ UNCHANGED <<proc, relation, floor, tomb, tombGen, writer, gen, input, knock,
                    arrived, oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed, Aux,
-                   wmode, lSending, lateTurn, oTurn>>
+                   wmode, lSending, oldInput>>
 \* A failed init keeps the floor and is a visible halt, never a silent Legacy fallback.
 InitFail ==
     /\ proc = "new" /\ writer = "starting" /\ floor /\ ~init /\ cand = "late"
-    /\ (Settled \/ Mut = "initNoWait")
     /\ cand' = "held" /\ writer' = "none"
-    /\ input' = IF input = "waiting" /\ ~lateTurn THEN "failed" ELSE input
+    /\ input' = IF input = "waiting" /\ ~oldInput THEN "failed" ELSE input
     /\ UNCHANGED <<proc, relation, floor, init, tomb, tombGen, gen, knock, arrived,
                    oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed, Aux,
-                   wmode, lSending, lateTurn, oTurn>>
+                   wmode, lSending, oldInput>>
 HeldVisible ==
     /\ proc = "new" /\ relation = "verified" /\ cand = "held" /\ input = "waiting" /\ ~knock
     /\ ~lSending
     /\ input' = "failed"
     /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, writer, gen, knock,
                    arrived, oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed, Aux,
-                   wmode, lSending, lateTurn, oTurn>>
+                   wmode, lSending, oldInput>>
 Ready ==
     /\ proc = "new" /\ writer = "starting"
     /\ \/ (init /\ cand \in {"committed", "parent"})
@@ -180,16 +167,16 @@ Ready ==
     /\ writer' = "ready"
     /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, gen, input, knock,
                    arrived, oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed, Aux,
-                   wmode, lSending, lateTurn, oTurn>>
+                   wmode, lSending, oldInput>>
 Post ==
-    /\ proc = "new" /\ input = "waiting" /\ ~oSent /\ ~knock
+    /\ proc = "new" /\ input = "waiting" /\ ~oSent /\ ~knock /\ ~oldInput
     /\ \/ writer = "ready"
        \/ (Mut = "parentReady" /\ relation = "verified")
     /\ oSent' = TRUE /\ input' = "posted"
     /\ via' = IF writer = "ready" /\ cand # "parent" THEN "child" ELSE "parent"
     /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, writer, gen, knock,
                    arrived, lSent, row, retire, deploy, booted, crashes, Fixed, Aux,
-                   wmode, lSending, lateTurn, oTurn>>
+                   wmode, lSending, oldInput>>
 
 Down == /\ relation' = "none" /\ cand' = "none" /\ writer' = "none" /\ retire' = 0
         /\ lSending' = FALSE /\ exec' = FALSE /\ stray' = FALSE
@@ -197,18 +184,15 @@ Crash ==
     /\ proc = "new" /\ crashes < 1 /\ ~bound /\ deploy \in {"idle", "refused"}
     /\ proc' = "down" /\ crashes' = crashes + 1 /\ Down
     /\ UNCHANGED <<floor, init, tomb, tombGen, gen, input, knock, arrived, oSent, lSent,
-                   via, row, deploy, booted, Fixed, wmode, lateTurn, oTurn>>
-\* Boot reads recorded children without REST. A known unrecorded child is reserved late: its
-\* open turn stays Legacy's, and the next placement records it.
+                   via, row, deploy, booted, Fixed, wmode, oldInput>>
 Boot ==
     /\ proc = "down" /\ deploy \in {"idle", "refused"} /\ proc' = "new"
-    /\ relation' = IF init THEN "verified" ELSE "none"
-    /\ cand' = IF init THEN "committed" ELSE "none"
-    /\ lateTurn' = (lateTurn \/ (Fix = "after" /\ Mut # "noBootScan" /\ ~init
-                                   /\ input = "waiting" /\ ~knock))
-    /\ UNCHANGED <<floor, init, tomb, tombGen, writer, gen, input, knock, arrived, oSent,
+    /\ relation' = IF init /\ Mut # "noBootScan" THEN "verified" ELSE "none"
+    /\ cand' = IF init /\ Mut # "noBootScan" THEN "committed" ELSE "none"
+    /\ knock' = (knock \/ (input = "waiting" /\ ~oldInput /\ ~init))
+    /\ UNCHANGED <<floor, init, tomb, tombGen, writer, gen, input, arrived, oSent,
                    lSent, via, row, retire, deploy, booted, crashes, Fixed, Aux, wmode, lSending,
-                   oTurn>>
+                   oldInput>>
 
 \* A rollback to a binary without the child capability, judged before the service stops.
 DeployCheck ==
@@ -216,11 +200,11 @@ DeployCheck ==
     /\ deploy' = IF floor /\ Mut # "noguard" THEN "refused" ELSE "checked"
     /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, writer, gen, input,
                    knock, arrived, oSent, lSent, via, row, retire, booted, crashes, Fixed, Aux,
-                   wmode, lSending, lateTurn, oTurn>>
+                   wmode, lSending, oldInput>>
 DeployStop ==
     /\ deploy = "checked" /\ proc = "new" /\ proc' = "down" /\ deploy' = "stopped" /\ Down
     /\ UNCHANGED <<floor, init, tomb, tombGen, gen, input, knock, arrived, oSent, lSent,
-                   via, row, booted, crashes, Fixed, wmode, lateTurn, oTurn>>
+                   via, row, booted, crashes, Fixed, wmode, oldInput>>
 \* The floor is judged again once no writer can create it, before the binary is replaced.
 DeploySwap ==
     /\ deploy = "stopped"
@@ -230,7 +214,7 @@ DeploySwap ==
             /\ booted' = IF init THEN "aborted" ELSE "ok"
     /\ UNCHANGED <<relation, cand, floor, init, tomb, tombGen, writer, gen, input, knock,
                    arrived, oSent, lSent, via, row, retire, crashes, Fixed, Aux, wmode, lSending,
-                   lateTurn, oTurn>>
+                   oldInput>>
 
 \* thread_gc deleted the exact idle row; the request names the generation it judged.
 GcDelete ==
@@ -239,14 +223,14 @@ GcDelete ==
     /\ row' = "deleted" /\ retire' = gen
     /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, writer, gen, input,
                    knock, arrived, oSent, lSent, via, deploy, booted, crashes, Fixed, Aux, wmode,
-                   lSending, lateTurn, oTurn>>
+                   lSending, oldInput>>
 Exact == retire = gen /\ row = "deleted" /\ input # "waiting" /\ ~knock
 StopWriter ==
     /\ proc = "new" /\ retire # 0 /\ Exact /\ writer \in {"starting", "ready"}
     /\ writer' = "stopped"
     /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, gen, input, knock,
                    arrived, oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed, Aux,
-                   wmode, lSending, lateTurn, oTurn>>
+                   wmode, lSending, oldInput>>
 Retire ==
     /\ proc = "new" /\ retire # 0
     /\ \/ /\ Mut = "lateTomb" \/ (Exact /\ writer \in {"none", "stopped"})
@@ -255,7 +239,7 @@ Retire ==
           /\ retire' = 0 /\ UNCHANGED <<tomb, tombGen>>
     /\ UNCHANGED <<proc, relation, cand, floor, init, writer, gen, input, knock, arrived,
                    oSent, lSent, via, row, deploy, booted, crashes, Fixed, Aux, wmode, lSending,
-                   lateTurn, oTurn>>
+                   oldInput>>
 
 \* The owner refresh installs a Bound execution view for a recorded child, over its own late or
 \* committed adoption.
@@ -264,28 +248,21 @@ InstallExec ==
     /\ exec' = TRUE
     /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, writer, gen, input, knock,
                    arrived, oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed,
-                   wmode, lSending, lateTurn, oTurn, stray>>
-\* Legacy's terminal for a turn the gate calls O's settles it with no body sent.
-LegacyCut ==
-    /\ proc = "new" /\ input = "waiting" /\ lateTurn /\ ExecOwns /\ ~lSending /\ ~lSent
-    /\ input' = "posted"
-    /\ UNCHANGED <<proc, relation, cand, floor, init, tomb, tombGen, writer, gen, knock,
-                   arrived, oSent, lSent, via, row, retire, deploy, booted, crashes, Fixed,
-                   Aux, wmode, lSending, lateTurn, oTurn>>
-
-Next == Arrive \/ Admit \/ EarlyPlace \/ Resolve \/ LegacyClaim \/ LegacyDone \/ StartWriter
+                   wmode, lSending, oldInput, stray>>
+Next == Arrive \/ Admit \/ RetireOldInput \/ Resolve \/ LegacyClaim \/ LegacyDone \/ StartWriter
         \/ PublishFloor
         \/ PublishInit \/ InitFail \/ HeldVisible \/ Ready \/ Post \/ Crash \/ Boot
         \/ DeployCheck \/ DeployStop \/ DeploySwap \/ GcDelete \/ StopWriter \/ Retire
-        \/ InstallExec \/ LegacyCut \/ UNCHANGED vars
+        \/ InstallExec \/ UNCHANGED vars
 Spec == /\ Init /\ RoutineIdle /\ [][Next /\ UNCHANGED routineVars]_allVars
         /\ WF_vars(Admit) /\ WF_vars(Resolve) /\ WF_vars(LegacyClaim) /\ WF_vars(LegacyDone)
         /\ WF_vars(StartWriter)
         /\ WF_vars(PublishFloor) /\ WF_vars(PublishInit) /\ WF_vars(Ready) /\ WF_vars(Post)
-        /\ WF_vars(HeldVisible) /\ WF_vars(Boot) /\ WF_vars(Retire) /\ WF_vars(DeploySwap)
+        /\ WF_vars(HeldVisible) /\ WF_vars(RetireOldInput) /\ WF_vars(Boot) /\ WF_vars(Retire) /\ WF_vars(DeploySwap)
 
-\* An O parent's child body is O's except the late reservation's turn before the handoff.
-NoLegacyBody == lSent => (~parentO \/ (lateTurn /\ ~oTurn))
+NoLegacyBody == lSent => ~parentO
+OldInputNotReplayed == oldInput => (~oSent /\ ~lSent)
+BootKeepsInit == proc = "new" /\ init /\ ~bound => relation = "verified" /\ cand \in {"committed", "parent"}
 ExactlyOnce == ~(oSent /\ lSent)
 OwnAuthority == cand # "parent" /\ via # "parent"
 FloorBeforeInit == init => floor
@@ -294,8 +271,6 @@ OldReaderBoots == booted = "ok"
 TombExact == tomb => tombGen = gen
 \* An input held at placement for an unresolved child is never dropped.
 NoSilentLoss == input # "lost"
-\* The late reservation's own turn ends sent by Legacy exactly once, and never by O.
-LateTurnLegacyOnce == (lateTurn /\ input \in {"posted", "failed"}) => (lSent /\ ~oSent)
 InheritDormant == writer \in {"starting", "ready"} => ((wmode = "dormant") = dormant)
 \* An admitted child input is posted by its own ready writer or fails visibly.
 ChildInputAnswered == [](input = "waiting" => <>(input # "waiting" \/ proc = "old"))
@@ -340,7 +315,7 @@ RoutineProof == routineCase \in RoutineVerifiedCases \/
                  (Mut = "routineNoProof" /\ routineCase = "foreignEpisode")
 RoutineOwnerOpen ==
     /\ routineCase # "blockedPermit"
-    /\ LateLegacyOpen(routineOwner, routineOwner = "committed", TRUE)
+    /\ routineOwner = "late"
 RoutineChecked == routineRelation = "verified" \/
                   (Mut = "routineNoRecheck" /\ routineRestarted)
 
@@ -382,7 +357,7 @@ RoutineAdopt ==
     /\ routineOwner = "late" /\ routineCase = "commitFirst"
     /\ \/ routinePhase = "posted"
        \/ /\ (routinePhase = "peeked" \/ Mut = "routineNoFence")
-          /\ (LegacySettled(RoutineSending, FALSE) \/ Mut = "routineNoFence")
+          /\ (~RoutineSending \/ Mut = "routineNoFence")
     /\ routineOwner' = "committed"
     /\ UNCHANGED <<routineCase, routineRelation, routinePhase, routinePosts, routineRestarted>>
 

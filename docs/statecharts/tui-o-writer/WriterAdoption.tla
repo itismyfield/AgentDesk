@@ -429,12 +429,10 @@ LegacyIdle == LegacyIdleExceptRow /\ rowCleared = 0
 ClaudeFirst == Fix \in {"claudeFirstBefore", "claudeFirstAfter"}
 ClaudeFirstInit ==
     \E entry \in {"boot", "ordinary", "child", "clear"},
-       storePresent, oldDebt, readable, unique, canConfirm, sampled \in BOOLEAN :
+       storePresent, oldDebt, readable, unique, canConfirm \in BOOLEAN :
        lateClaude = [entry |-> entry, storePresent |-> storePresent,
                      oldDebt |-> oldDebt, readable |-> readable, unique |-> unique,
-                     prior |-> "awaiting", canConfirm |-> canConfirm,
-                     takeoverAfter |-> IF entry = "boot" THEN 2 ELSE 1,
-                     owed |-> entry # "boot" /\ ~sampled]
+                     prior |-> "awaiting", canConfirm |-> canConfirm]
 
 LateInit == /\ LegacyIdle /\ agy = 0
             /\ lateModal \in BOOLEAN
@@ -452,10 +450,6 @@ LateClaudeEligible ==
     /\ lateClaude.entry # "child" /\ ~lateClaude.storePresent
     /\ lateClaude.prior = "confirmed" /\ lateClaude.unique
     /\ ~lateClaude.oldDebt /\ lateClaude.readable /\ lateSends = 0
-
-\* The successor binds at seq 2. A coalesced first read freezes it behind the floor.
-\* When seq 2 follows the first read, an undelivered predecessor leaves the rebase owing.
-LateClaudeLegacyCanJudge == 2 > lateClaude.takeoverAfter /\ ~lateClaude.owed
 
 LateClaudeUnchanged ==
     UNCHANGED <<vars, lateModal, lateBound, lateOutput, lateBoundFirst, lateJudge,
@@ -483,8 +477,6 @@ LateAccept == IF Fix = "lateBuffered"
 LateCurrent == lateLife = "live" \/ Mut = "incarnation"
 LateQuiet == lateSends = 0 \/ Mut = "unfenced"
 LateRecheck == ~(Mut = "recheck" \/ (Mut = "bufferedRecheck" /\ lateCheckedOutput))
-LateReserved == Fix = "lateBuffered" /\ lateLife = "live"
-                /\ lateJudge \in {"waiting", "checked"}
 
 LateBind == /\ UNCHANGED vars /\ ~lateModal /\ ~lateBound
             /\ (Fix # "lateBefore" \/ lateOutput)
@@ -518,7 +510,7 @@ LateAppend ==
 \* Separate initial judge and final judgment: output can arrive during intake_fence.await.
 LateJudge == /\ UNCHANGED vars /\ lateBound /\ lateJudge = "waiting" /\ LateCurrent
              /\ (IF ClaudeFirst
-                 THEN LateClaudeEligible /\ (LateClaudeLegacyCanJudge \/ Fix = "claudeFirstAfter")
+                 THEN LateClaudeEligible /\ Fix # "claudeFirstBefore"
                  ELSE TRUE)
              /\ lateJudge' = IF LateAccept THEN "checked" ELSE "skipped"
              /\ lateCheckedOutput' = lateOutput
@@ -563,10 +555,10 @@ LateRestore ==
                     lateSkips, lateEnd, lateKind, lateCheckedOutput, lateLife,
                     lateSends, lateBadCommit, lateRevision, lateCheckedRevision>>
 
-LateLegacySend ==
+LateConflictingSend ==
     /\ UNCHANGED vars /\ (Fix = "lateBuffered" \/ ClaudeFirst) /\ ~lateModal /\ lateSends = 0
     /\ lateJudge # "committed"
-    /\ (~LateReserved \/ Mut \in {"admissionHold", "unfenced"})
+    /\ Mut \in {"admissionHold", "unfenced"}
     /\ lateSends' = 1
     /\ UNCHANGED <<lateModal, lateBound, lateOutput, lateBoundFirst, lateJudge,
                     lateCommits, lateSkips, lateEnd, lateKind, lateCheckedOutput,
@@ -586,7 +578,7 @@ LateNext ==
     /\ \/ LateClaudeEnd \/ LateClaudeFenceChange
        \/ /\ UNCHANGED lateClaude
           /\ (LateBind \/ LateNativeOutput \/ LateAppend \/ LateJudge \/ LateCommit
-              \/ LateStartupEnd \/ LateInvalidate \/ LateRestore \/ LateLegacySend)
+              \/ LateStartupEnd \/ LateInvalidate \/ LateRestore \/ LateConflictingSend)
 LateSpec == LateInit /\ [][LateNext]_<<lateVars, agy>>
             /\ WF_lateVars(LateBind /\ UNCHANGED lateClaude)
             /\ WF_lateVars(LateNativeOutput /\ UNCHANGED lateClaude)
@@ -1539,27 +1531,51 @@ W20AnswerEventuallyPosted == (turn = "running") ~> (lp + op + attempts = 1)
 
 LateFrontierInit ==
     /\ LegacyIdle /\ QuietLate
-    /\ \E frontier \in {0, 2} :
-        agy = [adoption |-> "Deferred", frontier |-> frontier, eof |-> 2,
-               next |-> 0, legacyPosts |-> {0}, oPosts |-> {}]
+    /\ agy = [adoption |-> "Deferred", eof |-> 2, closed |-> FALSE,
+              revision |-> 0, pinned |-> 2, fenced |-> FALSE,
+              next |-> 0, oPosts |-> {}]
+
+LateFrontierUnchanged == UNCHANGED <<vars, lateVars>>
+
+LateFrontierClose ==
+    /\ LateFrontierUnchanged /\ ~agy.closed
+    /\ agy' = [agy EXCEPT !.closed = TRUE]
+
+LateFrontierPin ==
+    /\ LateFrontierUnchanged /\ agy.adoption = "Deferred" /\ agy.closed /\ agy.pinned # agy.revision
+    /\ agy' = [agy EXCEPT !.pinned = agy.revision]
+
+LateFrontierRebind ==
+    /\ LateFrontierUnchanged /\ agy.adoption = "Deferred" /\ agy.revision = 0
+    /\ agy' = [agy EXCEPT !.revision = 1]
+
+LateFrontierFence ==
+    /\ LateFrontierUnchanged /\ ~agy.fenced
+    /\ agy' = [agy EXCEPT !.fenced = TRUE]
 
 LateFrontierAdopt ==
-    /\ UNCHANGED <<vars, lateVars>>
-    /\ agy.adoption = "Deferred"
-    /\ (agy.frontier = agy.eof \/ Fix = "lateFrontierCleared")
+    /\ LateFrontierUnchanged /\ agy.adoption = "Deferred"
+    /\ agy.closed /\ (agy.pinned = agy.revision \/ (Mut = "stalePin" /\ agy.pinned < 2)) /\ agy.fenced
+    /\ Fix # "lateFrontierWait"
     /\ agy' = [agy EXCEPT !.adoption = "Committed", !.next = agy.eof]
 
 LateFrontierOPost ==
-    /\ UNCHANGED <<vars, lateVars>>
-    /\ agy.adoption = "Committed" /\ agy.next <= agy.eof
+    /\ LateFrontierUnchanged
+    /\ agy.adoption = "Committed" /\ agy.next = agy.eof
     /\ agy' = [agy EXCEPT !.oPosts = @ \cup {agy.next}, !.next = @ + 1]
 
-LateFrontierNext == LateFrontierAdopt \/ LateFrontierOPost \/ UNCHANGED <<vars, lateVars, agy>>
+LateFrontierNext ==
+    LateFrontierClose \/ LateFrontierPin \/ LateFrontierRebind \/ LateFrontierFence
+    \/ LateFrontierAdopt \/ LateFrontierOPost \/ UNCHANGED <<vars, lateVars, agy>>
 LateFrontierSpec == LateFrontierInit /\ [][LateFrontierNext]_<<vars, lateVars, agy>>
-    /\ WF_agy(LateFrontierAdopt)
+    /\ WF_agy(LateFrontierClose) /\ WF_agy(LateFrontierPin)
+    /\ WF_agy(LateFrontierFence) /\ WF_agy(LateFrontierAdopt)
+    /\ WF_agy(LateFrontierOPost)
 
-LateFrontierNoRepost == agy.legacyPosts \cap agy.oPosts = {}
+LateFrontierNoRepost == agy.oPosts \subseteq {agy.eof}
+LateFrontierExactPin == agy.adoption = "Committed" => (agy.closed /\ agy.pinned = agy.revision /\ agy.fenced)
 LateFrontierAdopts == (agy.adoption = "Deferred") ~> (agy.adoption = "Committed")
+LateFrontierPostsNext == (agy.adoption = "Committed") ~> (agy.eof \in agy.oPosts)
 
 ChildDeliveryInit ==
     /\ LegacyIdle /\ QuietLate
@@ -1606,55 +1622,34 @@ ChildDeliveryVerifiedSource ==
 ChildDeliveryHeldEventuallyReleased == (agy.state = "Halted") ~> (agy.state = "Owned")
 ChildDeliveryEventuallyAnswered == <>(agy.posted = agy.actual)
 
-AllOFixed == Fix = "allOAfter"
-
 AllOInit ==
     /\ LegacyIdle /\ QuietLate
-    /\ \E provider \in {"claude", "codex"}, log \in {"empty", "source"},
-          legacyIdle \in BOOLEAN :
+    /\ \E provider \in {"claude", "codex"}, log \in {"empty", "source"} :
         agy = [adoption |-> "Deferred", provider |-> provider, log |-> log,
-               legacyIdle |-> legacyIdle, owed |-> (log = "source"), stalled |-> FALSE,
-               newBind |-> FALSE, lost |-> FALSE]
+               settled |-> FALSE, pinned |-> FALSE, startedAtEof |-> FALSE]
 
 AllOUnchanged == UNCHANGED <<vars, lateVars>>
 
-AllOStall ==
-    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.log = "source" /\ ~agy.stalled
-    /\ agy' = [agy EXCEPT !.stalled = TRUE]
+AllORead ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.log = "source" /\ ~agy.settled
+    /\ agy' = [agy EXCEPT !.settled = TRUE]
 
-AllOLegacyDelivers ==
-    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.owed /\ agy.legacyIdle
-    /\ agy' = [agy EXCEPT !.owed = FALSE]
+AllOPin ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.settled /\ ~agy.pinned
+    /\ agy' = [agy EXCEPT !.pinned = TRUE]
 
-AllONewSession ==
-    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ ~agy.newBind
-    /\ agy' = [agy EXCEPT !.newBind = TRUE, !.log = "source"]
+AllOAdopt ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred"
+    /\ Fix # "allOBefore"
+    /\ (agy.log = "empty" \/ agy.pinned)
+    /\ agy' = [agy EXCEPT !.adoption = "Committed", !.startedAtEof = agy.log = "source"]
 
-AllOTakeover ==
-    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.newBind
-    /\ agy' = [agy EXCEPT !.adoption = "Committed"]
-
-AllOCursorPin ==
-    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.provider = "claude"
-    /\ agy.log = "source" /\ agy.legacyIdle /\ ~agy.owed
-    /\ agy' = [agy EXCEPT !.adoption = "Committed"]
-
-AllOUnbound ==
-    /\ AllOFixed /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.log = "empty"
-    /\ agy' = [agy EXCEPT !.adoption = "Committed"]
-
-AllOEof ==
-    /\ AllOFixed /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.stalled
-    /\ agy' = [agy EXCEPT !.adoption = "Committed", !.lost = agy.owed]
-
-AllONext ==
-    AllOStall \/ AllOLegacyDelivers \/ AllONewSession \/ AllOTakeover \/ AllOCursorPin
-    \/ AllOUnbound \/ AllOEof \/ UNCHANGED <<vars, lateVars, agy>>
+AllONext == AllORead \/ AllOPin \/ AllOAdopt \/ UNCHANGED <<vars, lateVars, agy>>
 
 AllOSpec == AllOInit /\ [][AllONext]_<<vars, lateVars, agy>>
-    /\ WF_agy(AllOStall) /\ WF_agy(AllOTakeover) /\ WF_agy(AllOCursorPin)
-    /\ WF_agy(AllOUnbound) /\ WF_agy(AllOEof)
+    /\ WF_agy(AllORead) /\ WF_agy(AllOPin) /\ WF_agy(AllOAdopt)
 
-AllOLossOnlyAfterStall == agy.lost => agy.stalled
+AllOExactStart ==
+    agy.adoption = "Committed" => (agy.log = "empty" \/ (agy.pinned /\ agy.startedAtEof))
 EventuallyOwned == <>(agy.adoption = "Committed")
 ====

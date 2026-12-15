@@ -1,7 +1,7 @@
 <!-- doc-path-refs: removed kanban.rs src/server/routes/kanban.rs -->
 # #8339 antigravity 채널을 중계 + `agy acp`로 옮기는 설계
 
-<!-- doc-path-refs: proposed src/services/agy_acp/steer.rs src/services/discord/router/intake_gate/busy_inject/acp_steer.rs src/services/discord/turn_bridge/receipt_origins.rs -->
+<!-- doc-path-refs: proposed src/services/agy_acp/steer.rs src/services/discord/turn_bridge/receipt_origins.rs -->
 <!-- doc-path-refs: proposed src/services/discord/runtime_bootstrap/recorded_recovery.rs src/services/discord/runtime_bootstrap/recorded_recovery_tests.rs src/services/discord/commands/control/recorded_clear_tests.rs src/services/discord/outbound/o_writer_io/agy_tests.rs -->
 <!-- doc-path-refs: external src/v1/error.rs apps/server/ packages/provider-acp/ AcpSessionRuntime.ts AntigravityAcpSupport.ts AntigravityAdapterV2.ts AntigravityProtocol.ts AntigravitySessionFiles.ts AntigravityTurnOutcome.ts AntigravityEditLocation.ts antigravityAuthSupport.ts adapter.ts acp_agent.rs jsonrpc.rs -->
 
