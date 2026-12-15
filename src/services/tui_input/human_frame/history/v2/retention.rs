@@ -88,17 +88,21 @@ impl Registry {
                 }
                 Some("retained")
             };
+            let retire = |registration, entry, status: &str| {
+                let mut passive = Passive {
+                    registration: Some(registration),
+                    entry,
+                    state: status.into(),
+                    retired_at: None,
+                };
+                passive.compact();
+                passive.into()
+            };
             let mut live = Vec::new();
             for bound in state.live.drain(..) {
                 if let Some(status) = disposition(&bound.registration) {
-                    let mut passive = Passive {
-                        registration: Some(bound.registration),
-                        entry: Some(bound.entry),
-                        state: status.into(),
-                        retired_at: None,
-                    };
-                    passive.compact();
-                    state.passive.push(passive.into());
+                    let retired = retire(bound.registration, Some(bound.entry), status);
+                    state.passive.push(retired);
                 } else {
                     live.push(bound);
                 }
@@ -107,14 +111,7 @@ impl Registry {
             let mut planned = Vec::new();
             for registration in state.planned.drain(..) {
                 if let Some(status) = disposition(&registration) {
-                    let mut passive = Passive {
-                        registration: Some(registration),
-                        entry: None,
-                        state: status.into(),
-                        retired_at: None,
-                    };
-                    passive.compact();
-                    state.passive.push(passive.into());
+                    state.passive.push(retire(registration, None, status));
                 } else {
                     planned.push(registration);
                 }
