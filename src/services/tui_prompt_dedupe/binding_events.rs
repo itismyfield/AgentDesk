@@ -320,7 +320,7 @@ struct LogRead<T = BindingEvent> {
 fn read_log<T: DeserializeOwned + Send + Sync + 'static>(
     path: &Path,
 ) -> io::Result<std::sync::Arc<LogRead<T>>> {
-    read_cache::read(path, || parse_log(path))
+    read_cache::read(path, parse_log::<T>)
 }
 
 fn parse_log<T: DeserializeOwned>(path: &Path) -> io::Result<LogRead<T>> {

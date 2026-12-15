@@ -141,6 +141,37 @@ pub trait BindingEvents: Send + Sync + 'static {
     fn subscribe(&self, channel: u64) -> watch::Receiver<u64>;
 }
 
+#[cfg(unix)]
+#[derive(Default)]
+pub(super) struct OfferLog {
+    index: Option<(u64, Arc<NativeBindings>)>,
+}
+
+#[cfg(unix)]
+impl OfferLog {
+    pub(super) fn origins(
+        &mut self,
+        channel: u64,
+        tail: u64,
+        bindings: &impl BindingEvents,
+    ) -> Result<Arc<NativeBindings>, String> {
+        if let Some((at, index)) = &self.index
+            && *at == tail
+            && tail != u64::MAX
+        {
+            return Ok(index.clone());
+        }
+        self.index = None;
+        let index = bindings.native_bindings(channel)?;
+        self.index = Some((tail, index.clone()));
+        Ok(index)
+    }
+
+    pub(super) fn current(&self) -> Option<&NativeBindings> {
+        self.index.as_ref().map(|(_, index)| index.as_ref())
+    }
+}
+
 /// The P5 binding event log read as O's port; a corrupt or unreadable log is an error, never a
 /// shorter list, so the actor alarms instead of acting on a partial history.
 pub struct BindingLog;
@@ -530,15 +561,24 @@ impl NativeBindings {
         source: &SourceId,
         target: Option<&serde_json::Value>,
     ) -> Option<&BindingEvent> {
-        let origins = self.sources.get(source)?;
-        let index = match target {
-            Some(target) => *origins
-                .targeted
-                .get(target["owner"].as_str()?)?
-                .get(target["execution_nonce"].as_str()?)?,
-            None => origins.first?,
-        };
-        Some(&self.events[index])
+        match target {
+            Some(target) => self.for_execution(
+                source,
+                target["owner"].as_str()?,
+                target["execution_nonce"].as_str()?,
+            ),
+            None => Some(&self.events[self.sources.get(source)?.first?]),
+        }
+    }
+
+    pub(super) fn for_execution(
+        &self,
+        source: &SourceId,
+        owner: &str,
+        nonce: &str,
+    ) -> Option<&BindingEvent> {
+        let index = self.sources.get(source)?.targeted.get(owner)?.get(nonce)?;
+        Some(&self.events[*index])
     }
 
     fn refreshed_after(&self, session: &str, source: &SourceId, after: u64) -> Option<&SourceId> {

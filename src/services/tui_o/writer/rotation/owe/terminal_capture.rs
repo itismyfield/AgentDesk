@@ -1,4 +1,4 @@
-use super::{BindingEvents, CapturedRecord, NativeBindings, SourceId, Sources};
+use super::{BindingEvents, CapturedRecord, Lookup, OfferLog, SourceId, Sources};
 use crate::services::tui_o::writer::{
     actor::native_input::NativePort,
     input_facts::native::{
@@ -20,7 +20,7 @@ impl<B: BindingEvents> Sources<B> {
             .capture
             .as_ref()
             .filter(|_| reader.pending.is_none())?;
-        let seed = self.native.as_ref()?.seeds.get(source)?.projection().ok()?;
+        let seed = self.native_seed(source)?.projection().ok()?;
         let fingerprint = capture.fingerprint().ok()?;
         let buffered = !capture.tail().is_empty() && fingerprint.len == capture.read_through();
         (buffered && seed.through() == capture.captured_through()).then(|| Tail {
@@ -41,8 +41,8 @@ impl<B: BindingEvents> Sources<B> {
 
     pub(super) async fn raw_closer(
         &mut self,
+        log: &mut OfferLog,
         port: &NativePort,
-        bindings: &NativeBindings,
         source: &SourceId,
         record: &CapturedRecord,
         observed: &Observation,
@@ -51,7 +51,9 @@ impl<B: BindingEvents> Sources<B> {
         let reader = self.readers.iter().find(|r| &r.source == source)?;
         terminal::raw_closer(&observed.binding, reader.capture.as_ref()?.tail()).ok()?;
         let native = self.native.as_ref()?;
-        let origin = self.native_origin(bindings, source, record, None).ok()?;
+        let origin = self
+            .native_origin(log, source, record, Lookup::First)
+            .ok()?;
         let snapshot = port.inner.snapshot(origin).await.ok()?;
         for ticket in snapshot.registrations {
             let ticket = with_devices(ticket, &observed.devices);
@@ -62,7 +64,7 @@ impl<B: BindingEvents> Sources<B> {
             if !ticket.matches(&observed.binding) {
                 continue;
             }
-            let Ok(origin) = self.native_origin(bindings, source, record, Some(&held.target))
+            let Ok(origin) = self.native_origin(log, source, record, Lookup::Ticket(&held.target))
             else {
                 continue;
             };

@@ -2,7 +2,7 @@
 //! the collector that receives the derived work differs.
 
 #[cfg(unix)]
-use super::super::binding::NativeBindings;
+use super::super::binding::{NativeBindings, OfferLog};
 use std::collections::VecDeque;
 
 use super::{
@@ -11,7 +11,7 @@ use super::{
     SystemTime, UnitDeriver, claude_boundary,
     fork_lineage::{Class, RowIds},
 };
-use crate::services::tui_o::shadow::{CapturedRecord, SourceId};
+use crate::services::tui_o::shadow::{CapturedRecord, SourceId, SourceRange};
 use crate::services::tui_o::store::rotation::SourceLink;
 use crate::services::tui_o::store::spool::source_key;
 
@@ -21,6 +21,26 @@ mod observe_memo;
 mod terminal_capture;
 #[cfg(unix)]
 use super::super::input_facts::native::receipt_note::{held, held_pending, unbound};
+use super::super::input_notices::NoticeOrigin;
+#[cfg(unix)]
+use observe_memo::Lookup;
+
+fn origin_record(
+    source: &SourceId,
+    record: &CapturedRecord,
+    (logical_session, execution_nonce, binding_seq): (String, String, u64),
+) -> NoticeOrigin {
+    NoticeOrigin {
+        record: SourceRange {
+            source: source.clone(),
+            start: record.start,
+            end: record.end,
+        },
+        logical_session,
+        binding_seq,
+        execution_nonce,
+    }
+}
 
 /// Receives every owed record with its stored source, even when derivation yields nothing.
 pub trait Owe {
@@ -75,7 +95,7 @@ impl<B: BindingEvents> Sources<B> {
         (source, key): (&SourceId, &str),
         record: &CapturedRecord,
         (identity_version, bindings): (u32, Option<&[BindingEvent]>),
-        physical: Option<super::super::input_notices::NoticeOrigin>,
+        physical: Option<NoticeOrigin>,
     ) {
         let mut derive = || {
             deriver.derive_owed((source, key), record, identity_version, || {
@@ -131,7 +151,7 @@ impl<B: BindingEvents> Sources<B> {
         &self,
         source: &SourceId,
         record: &CapturedRecord,
-    ) -> Result<super::super::input_notices::NoticeOrigin, String> {
+    ) -> Result<NoticeOrigin, String> {
         let events = self.bindings.binding_events_since(self.channel, 0)?;
         self.notice_origin_from(source, record, &events)
     }
@@ -141,7 +161,7 @@ impl<B: BindingEvents> Sources<B> {
         source: &SourceId,
         record: &CapturedRecord,
         events: &[BindingEvent],
-    ) -> Result<super::super::input_notices::NoticeOrigin, String> {
+    ) -> Result<NoticeOrigin, String> {
         let refreshed = events.iter().any(|event| {
             self.checkpoint.is_some_and(|seq| event.seq <= seq)
                 && event.source_refresh().is_some_and(|(_, new)| new == source)
@@ -179,16 +199,15 @@ impl<B: BindingEvents> Sources<B> {
         {
             return Err("input notice binding belongs to another owner".into());
         }
-        Ok(super::super::input_notices::NoticeOrigin {
-            record: crate::services::tui_o::shadow::SourceRange {
-                source: source.clone(),
-                start: record.start,
-                end: record.end,
-            },
-            logical_session: event.tmux_session.clone(),
-            binding_seq: event.seq,
-            execution_nonce: event.execution_nonce.clone(),
-        })
+        Ok(origin_record(
+            source,
+            record,
+            (
+                event.tmux_session.clone(),
+                event.execution_nonce.clone(),
+                event.seq,
+            ),
+        ))
     }
 
     /// Masks only identities consumed within the parent's publishing responsibility.
@@ -288,7 +307,6 @@ impl Reader {
 
 #[cfg(unix)]
 struct QuietOffer {
-    origin: super::super::input_notices::NoticeOrigin,
     binding_tail: u64,
     binding_version: Option<u64>,
     capture: Fingerprint,
@@ -434,7 +452,7 @@ impl NativeSources {
         &self,
         (channel, devices): (u64, &[u64]),
         source: &SourceId,
-        origin: &super::super::input_notices::NoticeOrigin,
+        origin: &NoticeOrigin,
         snapshot: impl std::borrow::Borrow<super::super::actor::native_input::Snapshot>,
         raw: Option<&super::super::input_facts::native::terminal::RawWitness>,
     ) -> Result<
@@ -537,42 +555,39 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     #[cfg(unix)]
+    fn native_seed(&self, source: &SourceId) -> Option<&observe_memo::Seed> {
+        self.native.as_ref()?.seeds.get(source)
+    }
+
+    #[cfg(unix)]
+    fn native_tail(&self) -> u64 {
+        self.notice
+            .has_changed()
+            .map_or(u64::MAX, |_| *self.notice.borrow())
+    }
+
+    #[cfg(unix)]
     fn native_origin(
         &self,
-        bindings: &NativeBindings,
+        log: &mut OfferLog,
         source: &SourceId,
         record: &CapturedRecord,
-        target: Option<&serde_json::Value>,
-    ) -> Result<super::super::input_notices::NoticeOrigin, String> {
-        let event = bindings
-            .for_source(source, target)
-            .ok_or("native ticket binding is missing")?;
-        Ok(super::super::input_notices::NoticeOrigin {
-            record: crate::services::tui_o::shadow::SourceRange {
-                source: source.clone(),
-                start: record.start,
-                end: record.end,
-            },
-            logical_session: event.tmux_session.clone(),
-            binding_seq: event.seq,
-            execution_nonce: event.execution_nonce.clone(),
-        })
+        lookup: Lookup<'_>,
+    ) -> Result<NoticeOrigin, String> {
+        let seed = self.native_seed(source).ok_or("native prefix absent")?;
+        let fold = |tail| log.origins(self.channel, tail, self.bindings.as_ref());
+        let attach = |identity| origin_record(source, record, identity);
+        seed.origin(source, lookup, || self.native_tail(), fold, attach)
     }
 
     #[cfg(unix)]
     fn native_idle(&self, source: &SourceId) -> bool {
         // The typed port rechecks the latest binding; Current is a resume-time history hint.
-        self.native
-            .as_ref()
-            .and_then(|native| native.seeds.get(source))
-            .is_some_and(|seed| {
-                seed.projection().is_ok_and(|seed| {
-                    seed.idle()
-                        && self
-                            .complete_native_capture(source, seed.through())
-                            .is_some()
-                })
-            })
+        self.native_seed(source)
+            .and_then(|seed| seed.projection().ok())
+            .filter(|seed| seed.idle())
+            .and_then(|seed| self.complete_native_capture(source, seed.through()))
+            .is_some()
     }
 
     /// An unread or partial tail can become terminal evidence without advancing the seed.
@@ -611,16 +626,7 @@ impl<B: BindingEvents> Sources<B> {
     pub async fn offer_native(&mut self, port: &super::super::actor::native_input::NativePort) {
         let channel = self.channel;
         port.inner.retry().await;
-        let Ok(bindings) = self
-            .bindings
-            .native_bindings(channel)
-            .inspect_err(|e| held(channel, (None, 0), "origin", e))
-        else {
-            if let Some(native) = &mut self.native {
-                native.in_progress = true;
-            }
-            return;
-        };
+        let mut log = OfferLog::default();
         let mut in_progress = false;
         let sources: Vec<_> = self
             .readers
@@ -647,36 +653,29 @@ impl<B: BindingEvents> Sources<B> {
                 end: through,
                 line: Vec::new(),
             };
-            let binding_tail = *self.notice.borrow();
+            let binding_tail = self.native_tail();
+            let Ok(origin) = self
+                .native_origin(&mut log, &source, &record, Lookup::First)
+                .inspect_err(|e| held(channel, (None, 0), "origin", e))
+            else {
+                in_progress |= log.current().is_none();
+                continue;
+            };
+            let binding_version = log.current().and_then(NativeBindings::version);
             let capture = self.complete_native_capture(&source, through);
             let incomplete_capture = capture.is_none();
-            let quiet = self
-                .native
-                .as_ref()
-                .and_then(|native| native.seeds.get(&source))
+            let known = self
+                .native_seed(&source)
                 .and_then(|seed| seed.quiet.as_ref())
                 .filter(|quiet| {
-                    quiet.origin.record.end == through
+                    quiet.capture.len == through
                         && quiet.binding_tail == binding_tail
-                        && quiet.binding_version == bindings.version()
+                        && quiet.binding_version == binding_version
                         && capture.as_ref() == Some(&quiet.capture)
                         && quiet.devices == devices
-                });
-            let (origin, known) = match quiet {
-                Some(quiet) => (
-                    quiet.origin.clone(),
-                    Some(quiet.registry_revisions.as_slice()),
-                ),
-                None => {
-                    let Ok(origin) = self
-                        .native_origin(&bindings, &source, &record, None)
-                        .inspect_err(|e| held(channel, (None, 0), "origin", e))
-                    else {
-                        continue;
-                    };
-                    (origin, None)
-                }
-            };
+                        && self.native_tail() == binding_tail
+                })
+                .map(|quiet| quiet.registry_revisions.as_slice());
             let mut kept = match port.inner.snapshot_since(origin.clone(), known).await {
                 Ok(Some(snapshot)) => snapshot,
                 // An unchanged snapshot does not advance the anchors' view, so its pieces can go stale.
@@ -689,7 +688,7 @@ impl<B: BindingEvents> Sources<B> {
                         .as_mut()
                         .and_then(|native| native.seeds.get_mut(&source))
                     {
-                        seed.quiet = None;
+                        seed.invalidate_offer();
                     }
                     continue;
                 }
@@ -712,6 +711,7 @@ impl<B: BindingEvents> Sources<B> {
                 && barriers.is_empty()
                 && let Some(capture) = capture
                 && binding_tail != u64::MAX
+                && self.native_tail() == binding_tail
             {
                 native.settle_anchors(
                     scope,
@@ -726,9 +726,8 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 };
                 seed.quiet = Some(QuietOffer {
-                    origin,
                     binding_tail,
-                    binding_version: bindings.version(),
+                    binding_version,
                     capture,
                     devices,
                     registry_revisions: kept.registry_revisions,
@@ -747,7 +746,12 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 };
                 let Ok(origin) = self
-                    .native_origin(&bindings, &source, &record, Some(&source_ticket.target))
+                    .native_origin(
+                        &mut log,
+                        &source,
+                        &record,
+                        Lookup::Ticket(&source_ticket.target),
+                    )
                     .inspect_err(note(0, "receipt_origin"))
                 else {
                     continue;
@@ -805,7 +809,8 @@ impl<B: BindingEvents> Sources<B> {
                 let Some(target) = proof.ticket.source.as_ref().map(|s| &s.target) else {
                     continue;
                 };
-                let Ok(origin) = self.native_origin(&bindings, &source, &record, Some(target))
+                let Ok(origin) =
+                    self.native_origin(&mut log, &source, &record, Lookup::Ticket(target))
                 else {
                     continue;
                 };
@@ -838,7 +843,7 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
             let raw = self
-                .raw_closer(port, &bindings, &source, &record, &observed)
+                .raw_closer(&mut log, port, &source, &record, &observed)
                 .await;
             if let Some((closed, _)) = &raw {
                 observed = closed.clone();
@@ -855,7 +860,8 @@ impl<B: BindingEvents> Sources<B> {
                 else {
                     continue;
                 };
-                let Ok(origin) = self.native_origin(&bindings, &source, &record, Some(target))
+                let Ok(origin) =
+                    self.native_origin(&mut log, &source, &record, Lookup::Ticket(target))
                 else {
                     continue;
                 };
@@ -881,11 +887,7 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
             if self.native_idle(&source) {
-                let Some(binding) = bindings.latest_bound() else {
-                    continue;
-                };
-                let target = serde_json::json!({"owner":binding.tmux_session,"execution_nonce":binding.execution_nonce});
-                let Ok(origin) = self.native_origin(&bindings, &source, &record, Some(&target))
+                let Ok(origin) = self.native_origin(&mut log, &source, &record, Lookup::Latest)
                 else {
                     continue;
                 };

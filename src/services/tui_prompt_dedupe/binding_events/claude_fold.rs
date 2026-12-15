@@ -181,21 +181,27 @@ pub(super) fn step(
 pub(crate) struct JudgedHistory {
     read: Arc<LogRead<Logged>>,
     reclaimed: Vec<bool>,
+    ordered: bool,
 }
 
 impl JudgedHistory {
     pub(crate) fn since(&self, after: u64) -> impl Iterator<Item = (&BindingEvent, bool)> {
-        self.read
-            .records
+        let records = &self.read.records;
+        let start = if self.ordered {
+            records.partition_point(|line| line.event.seq <= after)
+        } else {
+            0
+        };
+        records[start..]
             .iter()
-            .zip(self.reclaimed.iter().copied())
+            .zip(self.reclaimed[start..].iter().copied())
             .filter(move |(line, _)| line.event.seq > after)
             .map(|(line, reclaimed)| (&line.event, reclaimed))
     }
 }
 
-fn judged(path: &Path) -> io::Result<Arc<JudgedHistory>> {
-    read_cache::read(path, || {
+fn judged(path: &Path, mut on_apply: impl FnMut()) -> io::Result<Arc<JudgedHistory>> {
+    read_cache::read(path, |path| {
         let read = read_log::<Logged>(path)?;
         if read.lines != read.records.len() as u64 {
             let unreadable = read.lines - read.records.len() as u64;
@@ -205,12 +211,20 @@ fn judged(path: &Path) -> io::Result<Arc<JudgedHistory>> {
             )));
         }
         let mut replay = Writer::default();
+        let ordered = read.records.iter().is_sorted_by_key(|line| line.event.seq);
         let reclaimed = read
             .records
             .iter()
-            .map(|line| replay.apply(&line.event, line.verified, line.published_at))
+            .map(|line| {
+                on_apply();
+                replay.apply(&line.event, line.verified, line.published_at)
+            })
             .collect();
-        Ok(JudgedHistory { read, reclaimed })
+        Ok(JudgedHistory {
+            read,
+            reclaimed,
+            ordered,
+        })
     })
 }
 
@@ -219,7 +233,7 @@ pub(crate) fn binding_judgments(channel: u64) -> io::Result<Option<Arc<JudgedHis
         return Ok(None);
     };
     let _logs = lock_logs();
-    judged(&path).map(Some)
+    judged(&path, || {}).map(Some)
 }
 
 #[cfg(unix)]
@@ -231,17 +245,27 @@ pub(crate) fn project_binding_history<T: Send + Sync + 'static>(
         return project(None).map(Arc::new);
     };
     let _logs = lock_logs();
-    read_cache::read(&path, || project(Some(&*judged(&path)?)))
+    read_cache::read(&path, |path| project(Some(&*judged(path, || {})?)))
 }
 
 pub(crate) fn binding_events_judged_since(
     channel: u64,
     after: u64,
 ) -> io::Result<Vec<(BindingEvent, bool)>> {
-    let history = binding_judgments(channel)?;
-    Ok(history
-        .iter()
-        .flat_map(|h| h.since(after))
+    let Some(path) = log_path(channel)? else {
+        return Ok(Vec::new());
+    };
+    judged_since_at(&path, after, || {})
+}
+
+pub(super) fn judged_since_at(
+    path: &Path,
+    after: u64,
+    on_apply: impl FnMut(),
+) -> io::Result<Vec<(BindingEvent, bool)>> {
+    let _logs = lock_logs();
+    Ok(judged(path, on_apply)?
+        .since(after)
         .map(|(event, reclaimed)| (event.clone(), reclaimed))
         .collect())
 }

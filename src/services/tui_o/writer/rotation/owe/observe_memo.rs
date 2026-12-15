@@ -4,7 +4,8 @@ use super::super::super::input_facts::native::{
     Barrier, Evidence, MembershipReceipt, Projection, Registration, registrations_fingerprint,
     terminal::RawWitness,
 };
-use crate::services::tui_o::shadow::CapturedRecord;
+use super::NativeBindings;
+use crate::services::tui_o::shadow::{CapturedRecord, SourceId};
 use std::sync::{Arc, Mutex};
 
 pub(super) type Analyzed = Result<(Vec<Evidence>, Vec<Barrier>, Vec<MembershipReceipt>), String>;
@@ -43,6 +44,7 @@ pub(super) struct Stamp {
 
 #[derive(Default)]
 struct Memo {
+    origins: Option<(u64, Arc<NativeBindings>)>,
     kept: Option<(Key, Analyzed)>,
     stamped: [Option<(Generation, Stamp)>; 2],
     /// Inputs reduced through this seed, for the cost tests.
@@ -65,6 +67,14 @@ impl Seed {
         }
     }
 
+    pub(super) fn invalidate_offer(&mut self) {
+        self.quiet = None;
+        self.memo
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .origins = None;
+    }
+
     pub(super) fn projection(&self) -> Result<&Projection, String> {
         self.projection.as_ref().map_err(Clone::clone)
     }
@@ -74,6 +84,7 @@ impl Seed {
         if let Ok(projection) = &mut self.projection
             && let Err(error) = projection.append(record)
         {
+            self.invalidate_offer();
             self.projection = Err(error);
         }
     }
@@ -153,10 +164,64 @@ impl Seed {
         analyzed
     }
 
+    pub(super) fn origin<T>(
+        &self,
+        source: &SourceId,
+        lookup: Lookup<'_>,
+        tail: impl Fn() -> u64,
+        fold: impl FnOnce(u64) -> Result<Arc<NativeBindings>, String>,
+        attach: impl FnOnce((String, String, u64)) -> T,
+    ) -> Result<T, String> {
+        let at = tail();
+        let missing = "native ticket binding is missing";
+        let project =
+            |origins: &Arc<NativeBindings>| binding_identity(origins, source, lookup).map(attach);
+        let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((kept, origins)) = &memo.origins
+            && *kept == at
+        {
+            return project(origins).ok_or_else(|| missing.into());
+        }
+        memo.origins = None;
+        drop(memo);
+        let origins = fold(at)?;
+        let origin = project(&origins).ok_or(missing)?;
+        if origins.version().is_none() && at != u64::MAX && tail() == at {
+            self.memo.lock().unwrap_or_else(|e| e.into_inner()).origins = Some((at, origins));
+        }
+        Ok(origin)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn reduced(&self) -> usize {
         self.memo.lock().unwrap_or_else(|e| e.into_inner()).reduced
     }
+}
+
+pub(super) enum Lookup<'a> {
+    First,
+    Ticket(&'a serde_json::Value),
+    Latest,
+}
+
+fn binding_identity(
+    origins: &NativeBindings,
+    source: &SourceId,
+    lookup: Lookup<'_>,
+) -> Option<(String, String, u64)> {
+    let event = match lookup {
+        Lookup::First => origins.for_source(source, None),
+        Lookup::Ticket(target) => origins.for_source(source, Some(target)),
+        Lookup::Latest => {
+            let latest = origins.latest_bound()?;
+            origins.for_execution(source, &latest.tmux_session, &latest.execution_nonce)
+        }
+    }?;
+    Some((
+        event.tmux_session.clone(),
+        event.execution_nonce.clone(),
+        event.seq,
+    ))
 }
 
 /// Every field of every registration in order, as it is stored. Derived equality would fold
