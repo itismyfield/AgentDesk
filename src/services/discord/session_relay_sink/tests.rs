@@ -1048,7 +1048,6 @@ async fn deliver_short_test(
     short_controller::deliver_short_replace_via_controller(
         gateway,
         short_controller::SinkShortReplaceCtx {
-            census_source: crate::services::discord::outbound::body_census::BodySource::inherited(),
             shared,
             provider: &delivery.provider,
             channel,

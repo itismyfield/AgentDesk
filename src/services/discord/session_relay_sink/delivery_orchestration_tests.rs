@@ -190,16 +190,15 @@ async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
 
     use crate::services::discord::outbound::raw_output::test_support as recording;
     use crate::services::discord::shared_state::test_rest;
-    use serde_json::{Value, json};
+    use serde_json::json;
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let log = recording::journal().await;
-    for (index, (case, site)) in [
-        ("sink_legacy", "W20"),
-        ("sink_controller", "W20a"),
-        ("sink_chunks", "W20b"),
-        ("sink_new", "W20d"),
-        ("sink_task", "W20d"),
+    for (index, case) in [
+        "sink_legacy",
+        "sink_controller",
+        "sink_chunks",
+        "sink_new",
+        "sink_task",
     ]
     .into_iter()
     .enumerate()
@@ -261,14 +260,6 @@ async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
         registry
             .register(ProviderKind::Claude.as_str().into(), shared.clone())
             .await;
-        let blocker = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(log.with_file_name("writer.lock"))
-            .unwrap();
-        blocker.lock().unwrap();
         tokio::time::timeout(
             Duration::from_secs(3),
             Box::pin(async {
@@ -291,9 +282,7 @@ async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
             }),
         )
         .await
-        .expect("actual entry transport must not await the journal writer");
-        blocker.unlock().unwrap();
-        recording::flushed().await;
+        .expect("relay entry delivery finishes within the test deadline");
         let wire: Vec<_> = mock
             .requests()
             .into_iter()
@@ -304,27 +293,10 @@ async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
             "actual body wire: {case}: {:?}",
             mock.requests()
         );
-        let rows: Vec<Value> = std::fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|r| r["kind"] == "target" && r["channel"] == channel)
-            .collect();
         let body_wire = wire.len() - usize::from(case == "sink_task");
-        assert_eq!(
-            rows.len(),
-            2 * body_wire,
-            "every body wire, excluding the notice card: {case}: {rows:?}"
-        );
         if case.ends_with("chunks") {
             assert!(body_wire > 1, "first and later chunks: {case}");
         }
-        assert!(
-            rows.iter().all(|r| r["census"]["site"] == site
-                && r["census"]["binding_mode"] == "TUI"
-                && r["census"]["output_class"] == "LegacyBody"),
-            "{case}: {rows:?}"
-        );
         crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, channel);
     }
 }
