@@ -71,6 +71,19 @@ fn append_mixed_prompt_is_deferred_until_its_completion_row_and_then_known() {
         "mixed suffix never broadens plain classification"
     );
     let response = json!({"type":"response_item", "payload":{"type":"message", "role":"user", "id":"response-a", "content":[{"type":"input_text","text":prompt}]}});
+    for invalid in [
+        format!("draft\n{}\n", f.frame),
+        format!("draft\n{} more", f.frame),
+        format!("{}\ndraft\n{}", f.frame, f.frame),
+        format!("draft{}", f.frame),
+        format!("draft\n{}", f.frame.replace("same words", "else words")),
+    ] {
+        let (start, record) = f.record("wrong", &invalid);
+        assert!(
+            bind_record(&f.session, &f.path, start, &record).is_none(),
+            "{invalid}"
+        );
+    }
     let (start, record) = f.record("row-a", &prompt);
     assert!(bind_record(&f.session, &f.path, start, &response).is_none());
     assert!(!projection("codex", &f.session, "A").unwrap().bound);
@@ -133,28 +146,6 @@ fn append_distinct_same_body_attempts_cannot_take_each_others_completed_row() {
         bind_record(&f.session, &f.path, start_b, &row_a).is_none(),
         "same id at another physical row is not a new receipt"
     );
-}
-
-#[test]
-fn append_suffix_is_exact_and_does_not_accept_middle_repeated_or_transformed_text() {
-    let f = Fixture::new();
-    f.register("A", Some(1), true);
-    for prompt in [
-        format!("draft\n{}\n", f.frame),
-        format!("draft\n{} more", f.frame),
-        format!("{}\ndraft\n{}", f.frame, f.frame),
-        format!("draft{}", f.frame),
-        format!("draft\n{}", f.frame.replace("same words", "else words")),
-    ] {
-        let (start, record) = f.record("wrong", &prompt);
-        assert!(
-            bind_record(&f.session, &f.path, start, &record).is_none(),
-            "{prompt}"
-        );
-    }
-    assert!(!projection("codex", &f.session, "A").unwrap().bound);
-    let (start, record) = f.record("right", &format!("draft\n{}", f.frame));
-    assert_eq!(f.bind(start, &record).attempt.id, "A");
 }
 
 #[test]
