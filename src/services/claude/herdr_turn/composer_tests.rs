@@ -981,7 +981,10 @@ Sonnet 5.5's safeguards flagged this session.
                 "{name}"
             );
             assert_eq!(sends.len(), 2, "{name}");
-            assert_eq!(sends[0]["text"], "queued input", "{name}");
+            assert_eq!(
+                sends[0]["text"], "\u{1b}[200~queued input\u{1b}[201~",
+                "{name}"
+            );
             assert_eq!(sends[1]["keys"], json!(["enter"]), "{name}");
         }
         let requests = rig.requests();
