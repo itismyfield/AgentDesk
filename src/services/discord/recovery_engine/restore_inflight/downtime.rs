@@ -141,37 +141,34 @@ pub(super) async fn settle(
     };
 
     let shadow = matches!(drained, Restart(Some(_), ..));
-    if owned || shadow {
+    let handoff = owned || shadow;
+    if handoff {
         completion_delivery::mark_handoff(boot, state);
-        let cleared = if shadow
-            || (state.restart_mode.is_some() && matches!(drained, Restart(_, (_, true), _)))
-        {
-            inflight::GuardedClearOutcome::for_downtime(provider, state, |row| {
-                let current = runtime_store::process_generation();
-                if owned {
-                    row.downtime_attempt_before(current)
-                        && completion_delivery::captured_o_body(row) == Ok(true)
-                } else {
-                    row.resumable_downtime(current)
-                }
-            }) == inflight::GuardedClearOutcome::Cleared
-        } else {
-            inflight::clear_inflight_state_for_reconcile(provider, state)
-                == inflight::ReconcileClearOutcome::Delegated(
-                    inflight::GuardedClearOutcome::Cleared,
-                )
-        };
-        if !cleared {
-            return;
-        }
+    }
+    let cleared = if shadow
+        || (owned && state.restart_mode.is_some() && matches!(drained, Restart(_, (_, true), _)))
+    {
+        inflight::GuardedClearOutcome::for_downtime(provider, state, |row| {
+            let current = runtime_store::process_generation();
+            if owned {
+                row.downtime_attempt_before(current)
+                    && completion_delivery::captured_o_body(row) == Ok(true)
+            } else {
+                row.resumable_downtime(current)
+            }
+        }) == inflight::GuardedClearOutcome::Cleared
     } else {
-        inflight::clear_inflight_state_for_reconcile(provider, state);
+        inflight::clear_inflight_state_for_reconcile(provider, state)
+            == inflight::ReconcileClearOutcome::Delegated(inflight::GuardedClearOutcome::Cleared)
+    };
+    if handoff && !cleared {
+        return;
     }
     finish_recovered_turn_mailbox(shared, provider, channel, reason).await;
     if let Restart(_, (report, _), _) = drained {
         (shared.runtime_ports.clear_loaded_restart_report)(report);
     }
-    if owned || shadow {
+    if handoff {
         crate::services::discord::queue_io::input_owner::closed::closed(
             shared, provider, channel, reason,
         );
