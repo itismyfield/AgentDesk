@@ -216,6 +216,13 @@ impl HostIo for GatewayHost {
         }
     }
 
+    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str)> {
+        (self.shared.provider == ProviderKind::Claude).then_some((
+            self.shared.pg_pool.as_ref()?,
+            self.shared.token_hash.as_str(),
+        ))
+    }
+
     async fn producer_observation(
         &self,
         channel: u64,
