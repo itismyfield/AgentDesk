@@ -230,9 +230,9 @@ if rc == 0 and sys.argv[1] == '--release-source':
 sys.exit(rc)
 PY
 cp "$ROOT/scripts/release_source.py" "$WORK/repo/scripts/"
-mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/scripts/e2e" "$WORK/repo/skills" "$WORK/repo/dashboard"
+mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/skills" "$WORK/repo/dashboard"
 cp "$ROOT/scripts/lib/"*.sh "$WORK/repo/scripts/lib/"
-cp "$ROOT/scripts/e2e/post_deploy_smoke.sh" "$ROOT/scripts/e2e/post_deploy_smoke_log.sh" "$WORK/repo/scripts/e2e/"
+bash "$ROOT/tests/fixtures/copy_deploy_smoke.sh" "$WORK/repo/scripts"
 cp "$WORK/entry.sh" "$WORK/repo/scripts/entry.sh"
 cat >"$WORK/entry-stubs.sh" <<'STUB'
 . "$ROOT/scripts/_defaults.sh"

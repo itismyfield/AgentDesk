@@ -15,14 +15,9 @@ ADK_REL="$TMP_ROOT/release"
 POST_DEPLOY_SMOKE_TMP_DIR="$TMP_ROOT/smoke"
 POST_DEPLOY_SMOKE_EVIDENCE="$TMP_ROOT/evidence.log"
 POST_DEPLOY_SMOKE_LOG_PATH="$ADK_REL/logs/dcserver.stdout.log"
-POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096
 POST_DEPLOY_SMOKE_LOG_LINES=500
 POST_DEPLOY_SMOKE_WARN_LIMIT=5
-POST_DEPLOY_SMOKE_FAILURES=()
-# The production functions loaded through eval consume these test globals;
-# explicit exports/references make that dynamic use visible to ShellCheck.
 export POST_DEPLOY_SMOKE_LOG_LINES POST_DEPLOY_SMOKE_WARN_LIMIT
-: "${POST_DEPLOY_SMOKE_FAILURES[*]-}"
 mkdir -p "$ADK_REL/logs" "$POST_DEPLOY_SMOKE_TMP_DIR"
 : > "$POST_DEPLOY_SMOKE_EVIDENCE"
 
@@ -45,7 +40,7 @@ if _post_deploy_smoke_check_fail_closed_warn_rate; then
     echo "FAIL: WARN spike after an absent-log watermark did not trip the threshold" >&2
     exit 1
 fi
-if ! grep -q 'sample=5 warn_lines=5 fail_closed_warns=5 threshold=5' "$POST_DEPLOY_SMOKE_EVIDENCE"; then
+if [ "${#POST_DEPLOY_SMOKE_FAILURES[@]}" -ne 1 ] || ! grep -q 'sample=5 warn_lines=5 fail_closed_warns=5 threshold=5' "$POST_DEPLOY_SMOKE_EVIDENCE"; then
     echo "FAIL: offset-zero sampler did not read the full new log" >&2
     exit 1
 fi

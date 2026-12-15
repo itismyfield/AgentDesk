@@ -9,15 +9,15 @@ unset AGENTDESK_CONFIG
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SMOKE_SH="${SMOKE_SH_OVERRIDE:-$REPO_ROOT/scripts/e2e/post_deploy_smoke.sh}"
 SCRIPT_DIR="$REPO_ROOT/scripts"
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-smoke-turns-test.XXXXXX")
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
-. "$SMOKE_SH"
+bash "$REPO_ROOT/tests/fixtures/copy_deploy_smoke.sh" "$TMP_ROOT" "${SMOKE_SH_OVERRIDE:-}"
+. "$TMP_ROOT/e2e/post_deploy_smoke.sh"
 _release_config_path() { printf '%s\n' "$ADK_REL/config/agentdesk.yaml"; }
 
-DISPOSITION=$(sed -n '/^# >>> BEGIN smoke-disposition region/,/^# <<< END smoke-disposition region/p' "$SMOKE_SH")
+DISPOSITION=$(sed -n '/^# >>> BEGIN smoke-disposition region/,/^# <<< END smoke-disposition region/p' "$TMP_ROOT/e2e/post_deploy_smoke.sh")
 
 FIXTURES="$REPO_ROOT/tests/e2e/tui_relay/fixtures/turn_smoke"
 FAKE_DRIVER="$TMP_ROOT/fake_driver.py"

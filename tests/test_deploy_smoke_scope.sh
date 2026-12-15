@@ -63,11 +63,9 @@ for health in '{"providers":[{"name":"claude"}]}' '{"providers":[{"name":"CLAUDE
 done
 echo 'PASS: absent optional Claude accounts do not hide configured providers or other API failures'
 
-REPO="$root"
-POST_DEPLOY_SMOKE_CREATE_ISSUE=off
-POST_DEPLOY_SMOKE_FAILURES=()
+test "${#POST_DEPLOY_SMOKE_FAILURES[@]}" -eq 0
 _notify_channel() { printf '%s\n' "$1" > "$scratch/alert"; }
-_report_post_deploy_smoke_failure
+REPO="$root" POST_DEPLOY_SMOKE_CREATE_ISSUE=off _report_post_deploy_smoke_failure
 test -s "$scratch/alert"
 test -f "$ADK_REL/logs/post-deploy-smoke-issue-draft-fixture.md"
 echo 'PASS: nounset handles an empty findings array'

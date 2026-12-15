@@ -122,35 +122,6 @@ fi
 #                                          escape hatch — proceed past a failed
 #                                          resource pre-flight (findings are still
 #                                          printed, downgraded to warnings).
-# Post-deploy functional smoke (#4262 — always fail-open after DEPLOY_OK):
-#   AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL  configured TUI E2E cell for the
-#                                          single E-1 relay round-trip
-#                                          (default: claude-tui). A Claude
-#                                          cell here also runs E-50.
-#   AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL  Codex E2E cell for E-51 (default:
-#                                          codex-tui; unconfigured = skipped).
-#   AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S
-#                                          hard cap for the E-51 turn + !clear
-#                                          run (default: 150 s). E-50 is capped
-#                                          at 60 s per scenario prompt turn.
-#   AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S
-#                                          bounded wait for startup recovery to
-#                                          report fully_recovered before wedge
-#                                          evaluation and relay injection
-#                                          (default: 600 seconds; a
-#                                          timeout records a not-evaluated
-#                                          coverage note, never a FAIL).
-#   AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES   recent dcserver log sample size
-#                                          (default: 500 lines).
-#   AGENTDESK_POST_DEPLOY_SMOKE_WARN_LIMIT  fail-closed WARN count considered
-#                                          abnormal (default: 5 in the bounded
-#                                          sample; one WARN never flags).
-#   AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE
-#                                          default: off. Set to literal
-#                                          "confirmed" only when an operator
-#                                          accepts live issue creation for a
-#                                          confirmed regression. Failures always
-#                                          write a local draft regardless.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=_defaults.sh

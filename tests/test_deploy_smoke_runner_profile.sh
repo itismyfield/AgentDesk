@@ -13,7 +13,8 @@ SCRIPT_DIR="$REPO_ROOT/scripts"
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-smoke-runner-profile.XXXXXX")
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
-. "${SMOKE_SH_OVERRIDE:-$REPO_ROOT/scripts/e2e/post_deploy_smoke.sh}"
+bash "$REPO_ROOT/tests/fixtures/copy_deploy_smoke.sh" "$TMP_ROOT" "${SMOKE_SH_OVERRIDE:-}"
+. "$TMP_ROOT/e2e/post_deploy_smoke.sh"
 _release_config_path() { printf '%s\n' "$ADK_REL/config/agentdesk.yaml"; }
 
 POST_DEPLOY_SMOKE_EVIDENCE="$TMP_ROOT/evidence.log"
