@@ -751,6 +751,46 @@ fn is_recent_age(age_secs: Option<u64>, freshness_secs: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn productive_turns_older_than_four_and_six_hours_defer_cleanup() {
+        let _root = isolated_runtime_root();
+        let provider = ProviderKind::Codex;
+        let channel = ChannelId::new(6_068_001);
+        let session = "AgentDesk-codex-long-active";
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let inflight = inflight_with_output(
+            channel.get(),
+            session,
+            Some(file.path().display().to_string()),
+        );
+        let now = chrono::Utc::now().timestamp();
+        for age in [4 * 3600 + 1, 6 * 3600 + 1, 24 * 3600] {
+            let mut snap = snapshot(channel.get(), session, Some(20));
+            snap.inflight_started_at = Some(
+                chrono::Local
+                    .timestamp_opt(now - age, 0)
+                    .single()
+                    .unwrap()
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string(),
+            );
+            let basis = StallWatchdogJudgmentBasis::from_snapshot(&snap, now, now - age);
+            assert_eq!(basis.turn_age_secs, Some(age as u64));
+            let decision = evaluate_stall_watchdog_liveness(
+                &provider,
+                channel,
+                &snap,
+                Some(&inflight),
+                now,
+                STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
+                STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
+            );
+            assert!(
+                decision.should_defer(),
+                "positive liveness at age {age}: {decision:?}"
+            );
+        }
+    }
 
     use crate::services::discord::health::test_support::isolated_runtime_root;
     use chrono::TimeZone;
