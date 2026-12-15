@@ -152,25 +152,13 @@ fn binding_for_session_or_thread<'a>(
         return Some((binding, binding.channel_id.clone()));
     }
 
-    let parsed = parse_provider_and_channel_from_tmux_name(session_name);
-    let segment = parsed
-        .as_ref()
-        .map_or(session_name, |(_, name)| name.as_str());
-    let lookup = |name: &str| match &parsed {
-        Some((provider, _)) => channels
-            .binding_for_session_name(&provider.build_tmux_session_name(name))
-            .or_else(|| channels.binding_for_session_name(name))
-            .filter(|binding| binding.provider == *provider),
-        None => channels.binding_for_session_name(name),
-    };
-    if let Some(binding) = lookup(segment) {
-        return Some((binding, binding.channel_id.clone()));
-    }
-    let (parent, id) = crate::domain::provider::naming::split_thread_name(segment)?;
-    if parsed.is_some() && !segment[parent.len()..].starts_with("-t") {
+    let (parent, id) = crate::domain::provider::naming::legacy_thread_parts(session_name)?;
+    let binding = channels.binding_for_session_name(parent)?;
+    let (_, segment) = parse_provider_and_channel_from_tmux_name(parent)?;
+    if segment.is_empty() || binding.provider.build_tmux_session_name(&segment) != parent {
         return None;
     }
-    Some((lookup(parent)?, id.to_string()))
+    Some((binding, id.to_string()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

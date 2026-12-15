@@ -532,20 +532,11 @@ pub(super) fn rehydrated_channel_id_for_segment(
     parent_channel_id: u64,
 ) -> Option<u64> {
     let base = provider.build_tmux_session_name(segment);
-    let (_, base_segment) =
-        crate::services::provider::parse_provider_and_channel_from_tmux_name(&base)?;
-    let parsed =
-        crate::services::provider::parse_provider_and_channel_from_tmux_name(tmux_session_name);
-    let name = match &parsed {
-        Some((kind, _)) if kind != provider => return None,
-        Some((_, name)) => name.as_str(),
-        None => tmux_session_name,
-    };
-    if base == tmux_session_name || base_segment == name {
+    if base == tmux_session_name {
         return Some(parent_channel_id);
     }
-    let (parent, id) = crate::domain::provider::naming::split_thread_name(name)?;
-    if parent != base_segment || parsed.is_some() && !name[parent.len()..].starts_with("-t") {
+    let (parent, id) = crate::domain::provider::naming::legacy_thread_parts(tmux_session_name)?;
+    if parent != base {
         return None;
     }
     id.parse().ok()

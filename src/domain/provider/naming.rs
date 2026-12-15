@@ -27,7 +27,8 @@ pub fn tmux_session_prefix() -> &'static str {
         .map_or(TMUX_SESSION_PREFIX, String::as_str)
 }
 
-fn thread_parts<'a>(parent: &'a str, id: &'a str) -> Option<(&'a str, &'a str)> {
+pub fn legacy_thread_parts(name: &str) -> Option<(&str, &str)> {
+    let (parent, id) = name.rsplit_once("-t")?;
     if parent.is_empty()
         || id.len() > 20
         || !id.bytes().all(|b| b.is_ascii_digit())
@@ -38,14 +39,8 @@ fn thread_parts<'a>(parent: &'a str, id: &'a str) -> Option<(&'a str, &'a str)> 
     Some((parent, id))
 }
 
-pub fn split_thread_name(name: &str) -> Option<(&str, &str)> {
-    let (parent, suffix) = name.rsplit_once('-')?;
-    thread_parts(parent, suffix.strip_prefix('t').unwrap_or(suffix))
-}
-
 pub fn parse_thread_channel_name(channel_name: &str) -> Option<(&str, &str)> {
-    let (parent, id) = channel_name.rsplit_once("-t")?;
-    let (parent, id) = thread_parts(parent, id)?;
+    let (parent, id) = legacy_thread_parts(channel_name)?;
     (parent != "dm" && id.len() >= 15).then_some((parent, id))
 }
 
