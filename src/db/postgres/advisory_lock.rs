@@ -193,7 +193,7 @@ impl AdvisoryLockLease {
                     NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |epoch| {
                         epoch.checked_add(1)
                     })
-                    .expect("lease epoch exhausted")
+                    .map_err(|_| format!("{label} lease epoch exhausted"))?
                 }
             };
             #[cfg(test)]
