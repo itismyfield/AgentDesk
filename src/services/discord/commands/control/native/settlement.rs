@@ -12,12 +12,11 @@ use crate::services::turn_orchestrator::native_settlement::{
     ClearProgress, ClearTargets, Control, SelectorExpectation, SelectorResult,
 };
 use adk_discord::services::discord::{
-    herdr_terminate::{OperatorTerminate, TerminationResult, terminate_explicit_herdr},
+    inflight,
+    native_owners::ChannelOwner,
     shared_data::SharedData,
+    shared_state::PortFuture,
     turn_finalizer::{native_control::cancel_owned, native_effects::NativeEffectPorts},
-};
-use adk_discord::services::discord::{
-    inflight, native_owners::ChannelOwner, shared_state::PortFuture,
 };
 use poise::serenity_prelude::ChannelId;
 
@@ -28,13 +27,22 @@ pub(in super::super) trait Checkpoint: Send {
 pub(in super::super) type ApplyMemory =
     for<'a> fn(&'a Arc<SharedData>, ChannelId, BTreeSet<u64>, bool) -> PortFuture<'a, ()>;
 
+pub(in super::super) struct ClearActions {
+    pub(super) apply_memory: ApplyMemory,
+    pub(super) retire: for<'a> fn(
+        &'a Arc<SharedData>,
+        &'a sqlx::PgPool,
+        ClearHostTarget,
+    ) -> PortFuture<'a, Result<(), String>>,
+}
+
 pub(in super::super) async fn route_clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     existing_only: bool,
     command: (Option<&str>, Option<&mut dyn Checkpoint>),
-    apply_memory: ApplyMemory,
+    actions: ClearActions,
 ) -> Option<Result<ClearProgress, String>> {
     if *provider != ProviderKind::Claude {
         return None;
@@ -75,7 +83,7 @@ pub(in super::super) async fn route_clear(
             &owner,
             existing_only,
             command,
-            apply_memory,
+            actions,
         )
         .await,
     )
@@ -173,7 +181,10 @@ async fn settle(
     owner: &ChannelOwner,
     existing_only: bool,
     (explicit_key, mut audit): (Option<&str>, Option<&mut dyn Checkpoint>),
-    apply_memory: ApplyMemory,
+    ClearActions {
+        apply_memory,
+        retire,
+    }: ClearActions,
 ) -> Result<ClearProgress, String> {
     let boot = crate::services::herdr_launch::clear_epoch::begin_clear(
         provider.as_str(),
@@ -481,16 +492,7 @@ async fn settle(
         drop(transition);
     } else if let Some(host) = fence.host {
         drop(transition);
-        let request = OperatorTerminate {
-            session_key: host.locator,
-            execution_nonce: host.execution.execution_nonce,
-        }
-        .after_retire(|_| async { TerminationResult::Retired })
-        .for_clear();
-        let result = terminate_explicit_herdr(request, shared.clone(), pool).await;
-        if result != TerminationResult::Retired {
-            return Err(result.outcome().1);
-        }
+        retire(shared, pool, host).await?;
     }
     if let Some(episode) = &fence.episode {
         NativeEffectPorts::new(shared)

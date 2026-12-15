@@ -661,16 +661,12 @@ impl<'a> NativeEffectPorts<'a> {
                     super::native_control::release_lease(self.shared, claim, &row).await?;
                 if claim.outcome().disposition == Disposition::OperatorReleased
                     && let Some(pool) = &self.shared.pg_pool
-                    && let Some(session) =
-                        row.session_key.as_deref().map(str::to_owned).or_else(|| {
-                            row.tmux_session_name.as_deref().map(|session| {
-                                crate::services::discord::adk_session::build_namespaced_session_key(
-                                    &self.shared.token_hash,
-                                    &crate::domain::provider::ProviderKind::Claude,
-                                    session,
-                                )
-                            })
-                        })
+                    && let Some(session) = super::operator_release::release_session_key(
+                        &self.shared.token_hash,
+                        &ProviderKind::Claude,
+                        Some(&row),
+                        row.tmux_session_name.as_deref(),
+                    )
                 {
                     let episode = claim.episode().ok_or("native release without a primary")?;
                     crate::db::dispatched_sessions::idle_released_turn_pg(

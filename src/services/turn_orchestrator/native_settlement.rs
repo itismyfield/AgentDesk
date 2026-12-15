@@ -312,12 +312,7 @@ impl ChannelSettlement {
                     self.transition(&mut next, &attempt, &Command::MarkNotSent, Origin::Live)?
                 };
                 if changed {
-                    let live = next
-                        .attempts
-                        .get_mut(&attempt)
-                        .and_then(|a| a.attribution.as_mut())
-                        .and_then(|a| a.live.as_mut())
-                        .ok_or(Refusal::UnknownAttempt)?;
+                    let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
                     live.queue_refusal = Some(reason);
                 }
                 changed
@@ -346,12 +341,7 @@ impl ChannelSettlement {
                 let changed =
                     self.transition(&mut next, &attempt, &Command::MarkAbandoned, Origin::Live)?;
                 if changed {
-                    let live = next
-                        .attempts
-                        .get_mut(&attempt)
-                        .and_then(|a| a.attribution.as_mut())
-                        .and_then(|a| a.live.as_mut())
-                        .ok_or(Refusal::UnknownAttempt)?;
+                    let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
                     live.queue_refusal = Some(phase::NoKeyQueueDebt::Interrupted);
                 }
                 changed
@@ -482,12 +472,7 @@ impl ChannelSettlement {
                     }
                     Self::advance_source(&mut next, &attempt, handle.range[1])? || authority_changed
                 } else if closed_unissued_grant {
-                    let live = next
-                        .attempts
-                        .get_mut(&attempt)
-                        .and_then(|row| row.attribution.as_mut())
-                        .and_then(|attr| attr.live.as_mut())
-                        .ok_or(Refusal::ForeignSource)?;
+                    let live = next.live_mut(&attempt).ok_or(Refusal::ForeignSource)?;
                     live.source_grant = None;
                     true
                 } else {
@@ -497,12 +482,7 @@ impl ChannelSettlement {
                         &Command::BindSource(handle),
                         Origin::Live,
                     )?;
-                    let live = next
-                        .attempts
-                        .get_mut(&attempt)
-                        .and_then(|a| a.attribution.as_mut())
-                        .and_then(|a| a.live.as_mut())
-                        .ok_or(Refusal::UnknownAttempt)?;
+                    let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
                     live.ticket.source = Some(source);
                     live.source_grant = None;
                     changed
@@ -553,12 +533,7 @@ impl ChannelSettlement {
                     Origin::Live,
                 )?;
                 if changed {
-                    let live = next
-                        .attempts
-                        .get_mut(&attempt)
-                        .and_then(|a| a.attribution.as_mut())
-                        .and_then(|a| a.live.as_mut())
-                        .ok_or(Refusal::UnknownAttempt)?;
+                    let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
                     live.receipts.push((uuid, receipt));
                 }
                 changed || advanced
@@ -893,6 +868,12 @@ impl Attempt {
 }
 
 impl State {
+    #[cfg(unix)]
+    fn live_mut(&mut self, id: &AttemptId) -> Option<&mut phase::LiveRegistration> {
+        let attribution = self.attempts.get_mut(id)?.attribution.as_mut()?;
+        attribution.live.as_deref_mut()
+    }
+
     fn validate_boot(
         &self,
         namespace: &str,

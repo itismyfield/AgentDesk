@@ -21,7 +21,7 @@ use serenity::model::id::{ChannelId, MessageId};
 use crate::services::discord::turn_finalizer::{
     FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey,
 };
-use crate::services::discord::{SharedData, inflight};
+use crate::services::discord::{SharedData, adk_session::build_namespaced_session_key, inflight};
 use crate::services::{
     provider::{CancelToken, ProviderKind},
     turn_orchestrator::{ChannelMailboxHandle, FinishTurnResult},
@@ -290,6 +290,16 @@ pub async fn release_for_hold_bound(
     Ok(response["released"].as_bool() == Some(true))
 }
 
+pub(super) fn release_session_key(
+    token_hash: &str,
+    provider: &ProviderKind,
+    row: Option<&inflight::InflightTurnState>,
+    session: Option<&str>,
+) -> Option<String> {
+    row.and_then(|row| row.session_key.clone())
+        .or_else(|| session.map(|name| build_namespaced_session_key(token_hash, provider, name)))
+}
+
 async fn release_on_actor(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -327,18 +337,12 @@ async fn release_on_actor(
             channel, session,
         )
     });
-    let session_key = row
-        .as_ref()
-        .and_then(|row| row.session_key.clone())
-        .or_else(|| {
-            session.as_deref().map(|session| {
-                crate::services::discord::adk_session::build_namespaced_session_key(
-                    &shared.token_hash,
-                    provider,
-                    session,
-                )
-            })
-        });
+    let session_key = release_session_key(
+        &shared.token_hash,
+        provider,
+        row.as_ref(),
+        session.as_deref(),
+    );
     let provider_preserved = token.turn_nonce() == Some(current.turn_nonce.as_str())
         && (token.herdr_interrupt_state().is_some()
             || token.tmux_session_name().is_some_and(|name| {

@@ -640,7 +640,7 @@ async fn clear_channel_session_state_with_audit(
                 .as_deref_mut()
                 .map(|audit| audit as &mut dyn native::settlement::Checkpoint),
         ),
-        native::apply_clear_memory,
+        native::CLEAR_ACTIONS,
     )
     .await
     {
