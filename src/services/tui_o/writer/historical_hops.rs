@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::binding::{BindingEvent, BindingRecord, BindingTarget};
+use super::binding::{BindingEvent, BindingRecord};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::rotation::Successor;
 use crate::services::tui_o::store::spool::source_key;
@@ -38,7 +38,7 @@ pub(super) fn fold(
         let BindingRecord::Bound { old, .. } = &event.record else {
             continue;
         };
-        let Ok(Some((new, _))) = resolved(event, applied) else {
+        let Ok(Some((new, _))) = event.resolved_source(applied) else {
             continue;
         };
         hops.remove(&source_key(new));
@@ -57,35 +57,4 @@ pub(super) fn fold(
         }
     }
     hops
-}
-
-pub(super) fn resolved<'a>(
-    event: &'a BindingEvent,
-    events: &'a [BindingEvent],
-) -> Result<Option<(&'a SourceId, u64)>, &'static str> {
-    let BindingRecord::Bound { new, .. } = &event.record else {
-        return Ok(None);
-    };
-    if let BindingTarget::Source(source) = new {
-        return Ok(Some((source, event.seq)));
-    }
-    let mut settled = events.iter().filter(|later| match &later.record {
-        BindingRecord::Resolved { resolves_seq, .. } => *resolves_seq == event.seq,
-        BindingRecord::Rejected { closes, .. } => *closes == Some(event.seq),
-        _ => false,
-    });
-    let later = settled.next().ok_or("binding resolution missing")?;
-    if settled.next().is_some() || later.seq <= event.seq {
-        return Err("binding resolution ambiguous");
-    }
-    match &later.record {
-        BindingRecord::Resolved { source, .. }
-            if later.tmux_session == event.tmux_session
-                && later.execution_nonce == event.execution_nonce =>
-        {
-            Ok(Some((source, later.seq)))
-        }
-        BindingRecord::Rejected { .. } => Ok(None),
-        _ => Err("binding resolution ambiguous"),
-    }
 }

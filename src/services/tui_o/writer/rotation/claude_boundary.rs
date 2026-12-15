@@ -138,7 +138,7 @@ impl<B: BindingEvents> Sources<B> {
                     && event.execution_nonce == candidate.nonce
                     && matches!(&event.record, BindingRecord::Bound { old: Some(old), cause: BindingCause::Unknown, .. }
                         if *old == candidate.parent && *old != link.source)
-                    && super::super::historical_hops::resolved(event, events)
+                    && event.resolved_source(events)
                         .is_ok_and(|bound| bound.is_some_and(|(source, _)| *source == link.source))
             });
         let superseded = events.iter().any(|event| {

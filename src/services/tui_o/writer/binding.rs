@@ -79,6 +79,36 @@ pub struct BindingEvent {
     pub committed_at: DateTime<Utc>,
 }
 
+impl BindingEvent {
+    pub(super) fn resolved_source<'a>(
+        &'a self,
+        events: &'a [BindingEvent],
+    ) -> Result<Option<(&'a SourceId, u64)>, &'static str> {
+        let BindingRecord::Bound { new, .. } = &self.record else {
+            return Ok(None);
+        };
+        if let BindingTarget::Source(source) = new {
+            return Ok(Some((source, self.seq)));
+        }
+        let mut settled = events.iter().filter(|later| match &later.record {
+            BindingRecord::Resolved { resolves_seq, .. } => *resolves_seq == self.seq,
+            BindingRecord::Rejected { closes, .. } => *closes == Some(self.seq),
+            _ => false,
+        });
+        let later = settled.next().ok_or("binding resolution missing")?;
+        let same_run = later.tmux_session == self.tmux_session
+            && later.execution_nonce == self.execution_nonce;
+        if settled.next().is_some() || later.seq <= self.seq {
+            return Err("binding resolution ambiguous");
+        }
+        match &later.record {
+            BindingRecord::Resolved { source, .. } if same_run => Ok(Some((source, later.seq))),
+            BindingRecord::Rejected { .. } => Ok(None),
+            _ => Err("binding resolution ambiguous"),
+        }
+    }
+}
+
 pub trait BindingEvents: Send + Sync + 'static {
     /// The channel's events with a seq above `after`, in seq order.
     fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String>;

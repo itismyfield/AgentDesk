@@ -215,8 +215,9 @@ fn replacement(events: &[BindingEvent], key: &str, seq: u64, pane: &str) -> Opti
         .iter()
         .rev()
         .find(|event| event.tmux_session == pane && !event.execution_nonce.trim().is_empty())?;
-    let binds = events.iter().filter_map(|event| {
-        match super::super::historical_hops::resolved(event, events) {
+    let binds = events
+        .iter()
+        .filter_map(|event| match event.resolved_source(events) {
             Ok(Some((source, binder_seq))) if source_key(source) == key => Some(Ok(Bind {
                 seq: event.seq,
                 binder_seq,
@@ -225,8 +226,7 @@ fn replacement(events: &[BindingEvent], key: &str, seq: u64, pane: &str) -> Opti
             })),
             Ok(_) => None,
             Err(error) => Some(Err(error)),
-        }
-    });
+        });
     let last = last_bind(binds, seq, pane).ok()?;
     (superseded(&last, &now.tmux_session, &now.execution_nonce) == Some(true)
         && now.seq > last.binder_seq)
