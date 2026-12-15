@@ -14,9 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN = """set -o pipefail
 mkdir -p target/clippy-observation
 cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1
+python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1 --diff-base HEAD^1
 """
-PR_RUN = RUN.replace("--base-ref HEAD^1", '--base-ref "$CLIPPY_BASE_REF"')
+PR_RUN = RUN.replace("HEAD^1", '"$CLIPPY_BASE_REF"')
 
 
 def valid(document):
@@ -79,8 +79,11 @@ class QualityWiringTest(unittest.TestCase):
     def test_main_step_executes_same_argv_and_preserves_failures(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "scripts").mkdir()
-            shutil.copyfile(ROOT / "scripts/check_clippy_warning_count.py", root / "scripts/check_clippy_warning_count.py")
+            for helper in ("check_clippy_warning_count.py", "ci/clippy_diff.py", "ci/rust_test_sources.py",
+                           "rust_cfg.py", "rust_lex.py", "rust_production.py", "generate_inventory_docs.py"):
+                target = root / "scripts" / helper
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / "scripts" / helper, target)
             shutil.copyfile(ROOT / "scripts/clippy_warning_baseline.json", root / "scripts/clippy_warning_baseline.json")
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             for value in ("parent", "head"):
@@ -96,7 +99,7 @@ class QualityWiringTest(unittest.TestCase):
             env = dict(os.environ, PATH=str(root / "bin") + ":" + os.environ["PATH"], RUSTC_VERSION=RUSTC, RUNNER_OS="Linux")
             env.pop("ADK_CARGO_SLOT_HELD", None)
             from tests.test_clippy_warning_count import stream
-            warning = {"reason": "compiler-message", "message": {"level": "warning"}}
+            warning = {"reason": "compiler-message", "message": {"level": "warning", "code": None}}
             finished = {"reason": "build-finished", "success": True}
             env["CLIPPY_BASE_REF"] = "HEAD^1"
             limit = json.loads((ROOT / "scripts/clippy_warning_baseline.json").read_text())["warnings"]
