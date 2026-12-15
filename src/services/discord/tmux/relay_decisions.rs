@@ -17,6 +17,7 @@ use super::{
 const BACKGROUND_AGENT_PENDING_SNIFF_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(in crate::services::discord) async fn sniff_background_agent_pending_for_completion(
+    provider: &ProviderKind,
     tmux_session_name: Option<&str>,
     pane_readable: bool,
 ) -> bool {
@@ -27,7 +28,7 @@ pub(in crate::services::discord) async fn sniff_background_agent_pending_for_com
         return false;
     };
     let tmux_session_name = tmux_session_name.to_string();
-    let claude = !matches!(crate::services::provider::parse_provider_and_channel_from_tmux_name(&tmux_session_name), Some((provider,_)) if provider != ProviderKind::Claude);
+    let claude = *provider == ProviderKind::Claude;
     if !claude && !pane_readable {
         return false;
     }

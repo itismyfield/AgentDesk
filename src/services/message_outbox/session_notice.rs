@@ -4,7 +4,7 @@ use super::{OutboxEnqueueError, OutboxMessage};
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::session_identity::SessionIdentity;
 use crate::services::discord::session_notice;
-use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
+use crate::services::provider::ProviderKind;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 
@@ -55,20 +55,20 @@ fn locator_hint(session_key: Option<&str>) -> Option<ProviderKind> {
             .flatten();
     }
     let identity = SessionIdentity::parse(key)?;
-    let (provider, channel) = parse_provider_and_channel_from_tmux_name(&identity.tmux_name)?;
-    if channel.is_empty()
-        || channel.starts_with("scheduled-")
-        || !identity
-            .tmux_name
-            .starts_with(&format!("AgentDesk-{}-", provider.as_str()))
-        || identity
-            .provider_from_key
-            .as_deref()
-            .is_some_and(|named| named != provider.as_str())
-    {
-        return None;
-    }
-    Some(provider)
+    let named = identity.provider_from_key.as_deref();
+    let (provider, channel) = match identity.provider_and_channel() {
+        Some((provider, channel))
+            if identity.tmux_name.starts_with(&format!("AgentDesk-{}-", provider.as_str())) =>
+        {
+            (provider, channel)
+        }
+        Some(_) => return None,
+        None => (ProviderKind::from_str_or_retired(named?)?, identity.tmux_name),
+    };
+    (!channel.is_empty()
+        && !channel.starts_with("scheduled-")
+        && named.is_none_or(|name| name == provider.as_str()))
+    .then_some(provider)
 }
 
 async fn provider_hint(

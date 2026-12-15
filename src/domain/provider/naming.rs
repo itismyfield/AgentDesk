@@ -44,7 +44,8 @@ pub fn split_thread_name(name: &str) -> Option<(&str, &str)> {
 }
 
 pub fn parse_thread_channel_name(channel_name: &str) -> Option<(&str, &str)> {
-    let (parent, id) = split_thread_name(channel_name)?;
+    let (parent, id) = channel_name.rsplit_once("-t")?;
+    let (parent, id) = thread_parts(parent, id)?;
     (parent != "dm" && id.len() >= 15).then_some((parent, id))
 }
 
@@ -60,24 +61,16 @@ impl ProviderKind {
                 }
             })
             .collect();
-        let name = match sanitized
-            .rsplit_once("-t")
-            .and_then(|(parent, id)| thread_parts(parent, id))
+        let name = if let Some((parent, id)) = sanitized.rsplit_once("-t")
+            && sanitized.len() > 44
+            && !id.is_empty()
+            && id.bytes().all(|byte| byte.is_ascii_digit())
         {
-            Some((parent, id)) => {
-                let separator = if TEST_PREFIX.get().is_some() {
-                    "-t"
-                } else {
-                    "-"
-                };
-                let parent = safe_prefix(parent, 44 - separator.len() - id.len());
-                format!("{parent}{separator}{id}")
-            }
-            None => safe_prefix(&sanitized, 44).to_string(),
+            let parent = safe_prefix(parent, 42_usize.saturating_sub(id.len()));
+            format!("{parent}-t{id}")
+        } else {
+            safe_prefix(&sanitized, 44).to_string()
         };
-        match TEST_PREFIX.get() {
-            Some(prefix) => format!("{prefix}-{}-{name}", self.as_str()),
-            None => name,
-        }
+        format!("{}-{}-{name}", tmux_session_prefix(), self.as_str())
     }
 }

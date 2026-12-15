@@ -417,6 +417,19 @@ mod tests {
              session rotation strands"
         );
     }
+
+    #[test]
+    fn rehydration_compares_the_parent_segment_of_prefixed_sessions() {
+        let provider = ProviderKind::Claude;
+        let parent = "adk-cc";
+        let source = provider.build_tmux_session_name("adk-cc-t1504455726595051591");
+        assert_eq!(
+            rehydrated_channel_id_for_segment(&provider, &source, parent, 42),
+            Some(1504455726595051591)
+        );
+        let source = provider.build_tmux_session_name("adk-cc-1504455726595051591");
+        assert_eq!(rehydrated_channel_id_for_segment(&provider, &source, parent, 42), None);
+    }
 }
 
 #[cfg(unix)]
@@ -442,10 +455,8 @@ pub(in crate::services::discord) fn resolve_known_tmux_channel_id(
                 .map(|channel| channel.get())
         })
         .or_else(|| {
-            let (provider, _) =
-                crate::services::provider::parse_provider_and_channel_from_tmux_name(
-                    tmux_session_name,
-                )?;
+            let provider =
+                crate::services::provider::session_source::tmux_session_provider(tmux_session_name)?;
             resolve_rehydrated_tmux_channel_id(&provider, tmux_session_name)
         })
         .or_else(|| {
@@ -507,6 +518,8 @@ pub(super) fn rehydrated_channel_id_for_segment(
     parent_channel_id: u64,
 ) -> Option<u64> {
     let base = provider.build_tmux_session_name(segment);
+    let (_, base_segment) =
+        crate::services::provider::parse_provider_and_channel_from_tmux_name(&base)?;
     let parsed =
         crate::services::provider::parse_provider_and_channel_from_tmux_name(tmux_session_name);
     let name = match &parsed {
@@ -514,11 +527,14 @@ pub(super) fn rehydrated_channel_id_for_segment(
         Some((_, name)) => name.as_str(),
         None => tmux_session_name,
     };
-    if base == tmux_session_name || base == name {
+    if base == tmux_session_name || base_segment == name {
         return Some(parent_channel_id);
     }
     let (parent, id) = crate::domain::provider::naming::split_thread_name(name)?;
-    (parent == base).then(|| id.parse().ok())?
+    if parent != base_segment || parsed.is_some() && !name[parent.len()..].starts_with("-t") {
+        return None;
+    }
+    id.parse().ok()
 }
 
 #[cfg(unix)]

@@ -157,16 +157,21 @@ fn binding_for_session_or_thread<'a>(
         .as_ref()
         .map_or(session_name, |(_, name)| name.as_str());
     let lookup = |name: &str| {
-        channels.binding_for_session_name(name).filter(|binding| {
-            parsed
-                .as_ref()
-                .is_none_or(|(provider, _)| *provider == binding.provider)
-        })
+        match &parsed {
+            Some((provider, _)) => channels
+                .binding_for_session_name(&provider.build_tmux_session_name(name))
+                .or_else(|| channels.binding_for_session_name(name))
+                .filter(|binding| binding.provider == *provider),
+            None => channels.binding_for_session_name(name),
+        }
     };
     if let Some(binding) = lookup(segment) {
         return Some((binding, binding.channel_id.clone()));
     }
     let (parent, id) = crate::domain::provider::naming::split_thread_name(segment)?;
+    if parsed.is_some() && !segment[parent.len()..].starts_with("-t") {
+        return None;
+    }
     Some((lookup(parent)?, id.to_string()))
 }
 
@@ -470,7 +475,7 @@ mod tests {
         let parent_session = ProviderKind::Claude.build_tmux_session_name(parent);
         assert_eq!(
             (parent_session.as_str(), session.as_str()),
-            ("adk-cc", "adk-cc-1504455726595051591")
+            ("AgentDesk-claude-adk-cc", "AgentDesk-claude-adk-cc-t1504455726595051591")
         );
         let parent_match =
             match_session(&parent_session, "claude", &directory).expect("parent match");
@@ -488,6 +493,7 @@ mod tests {
             assert_eq!(legacy.expected_session_name, name);
         }
         assert!(match_session("AgentDesk-codex-adk-cc", "agentdesk", &directory).is_none());
+        assert!(match_session("AgentDesk-claude-adk-cc-1504455726595051591", "claude", &directory).is_none());
         let matched = match_session(&session, "claude", &directory).expect("thread match");
 
         assert!(

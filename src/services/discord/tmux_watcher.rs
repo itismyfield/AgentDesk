@@ -244,7 +244,8 @@ pub async fn tmux_output_watcher_with_restore(
     };
     let host = HostSnapshot::read(&shared, &watcher_provider, channel_id, &tmux_session_name).await;
     let watcher_thread_channel_id =
-        crate::services::discord::adk_session::parse_thread_channel_id_from_name(
+        provider_session_persistence::thread_channel_id_for_watched_session(
+            &watcher_provider,
             &tmux_session_name,
         );
     let mut current_offset = initial_offset;
@@ -1756,7 +1757,7 @@ pub async fn tmux_output_watcher_with_restore(
                         &mut last_status_panel_text,
                         task_notification_kind,
                         Some(tmux_session_name.clone()),
-                        |name| host_gate::background_agent_pending(&host, name),
+                        |name| host_gate::background_agent_pending(&watcher_provider, &host, name),
                         status_panel_completion_user_msg_id,
                         turn_is_external_input_for_session,
                         turn_is_non_managed_tui_mirror,

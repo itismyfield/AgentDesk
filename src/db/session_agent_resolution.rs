@@ -399,7 +399,7 @@ mod tests {
             "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t100000000000000081",
         );
         assert!(parsed.as_deref() == Some("100000000000000081"));
-        let key = "codex/hash123/mac-mini:점박이-100000000000000081";
+        let key = "codex/hash123/mac-mini:점박이-t100000000000000081";
         assert_eq!(parse_thread_channel_id_from_session_key(key), parsed);
         assert_eq!(
             super::parent_session_key_for_thread(key).as_deref(),

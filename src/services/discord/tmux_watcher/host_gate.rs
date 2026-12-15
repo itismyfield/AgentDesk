@@ -72,6 +72,7 @@ pub(in crate::services::discord::tmux::tmux_watcher) async fn marker_alive(
 }
 
 pub(in crate::services::discord::tmux::tmux_watcher) async fn background_agent_pending(
+    provider: &ProviderKind,
     host: &HostSnapshot,
     name: Option<String>,
 ) -> bool {
@@ -79,7 +80,7 @@ pub(in crate::services::discord::tmux::tmux_watcher) async fn background_agent_p
         .as_deref()
         .is_none_or(|n| host.refresh_sync(n) != WatchHost::Herdr);
     let sniff = crate::services::discord::tmux::sniff_background_agent_pending_for_completion;
-    sniff(name.as_deref(), pane_readable).await
+    sniff(provider, name.as_deref(), pane_readable).await
 }
 
 /// `probe` decides only off Herdr, which is never probed as tmux; a death it reports stands

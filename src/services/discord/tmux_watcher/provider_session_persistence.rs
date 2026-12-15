@@ -7,6 +7,17 @@
 
 use super::*;
 
+pub(super) fn thread_channel_id_for_watched_session(
+    provider: &ProviderKind,
+    tmux_session_name: &str,
+) -> Option<u64> {
+    let (observed_provider, channel) = parse_provider_and_channel_from_tmux_name(tmux_session_name)?;
+    if &observed_provider != provider {
+        return None;
+    }
+    crate::services::discord::adk_session::parse_thread_channel_id_from_name(&channel)
+}
+
 /// Resolve the provider session selector to durably persist at turn end.
 ///
 /// #3095: a TUI resume turn frequently does NOT re-emit the provider session id
@@ -85,7 +96,7 @@ pub(super) async fn persist_watcher_provider_session_id(
         &shared.token_hash,
         provider,
         tmux_session_name,
-        crate::services::discord::adk_session::parse_thread_channel_id_from_name(tmux_session_name),
+        thread_channel_id_for_watched_session(provider, tmux_session_name),
         "provider_selector_persisted",
         "tmux_watcher.rs:persist_provider_session_selector",
     )
@@ -117,5 +128,22 @@ mod tests {
             resolve_persistable_provider_session_id(None, Some("cached-sid")),
             Some("cached-sid".to_string())
         );
+    }
+
+    #[test]
+    fn watcher_thread_id_requires_a_provider_matched_legacy_thread_segment() {
+        let codex = super::ProviderKind::Codex;
+        for (name, expected) in [
+            ("dm-100000000000000081", None),
+            ("lane-100000000000000081", None),
+            ("lane-t100000000000000081", Some(100000000000000081)),
+        ] {
+            let session = codex.build_tmux_session_name(name);
+            assert_eq!(super::thread_channel_id_for_watched_session(&codex, &session), expected);
+            assert_eq!(
+                super::thread_channel_id_for_watched_session(&super::ProviderKind::Claude, &session),
+                None
+            );
+        }
     }
 }
