@@ -15,6 +15,17 @@ session-lifecycle/HerdrMissingBoundBeforeReobserveDue.cfg	HerdrMissingBound	Regi
 session-lifecycle/HerdrMissingBoundBeforeRestart.cfg	HerdrMissingBound	MissingRetired,NoIdleHeld	InputResolves
 session-lifecycle/HerdrMissingBoundBeforeRestored.cfg	HerdrMissingBound	MissingRetired,NoIdleHeld	InputResolves
 session-lifecycle/HerdrMissingBoundBeforeUnknown.cfg	HerdrMissingBound	NoIdleHeld	InputResolves
+session-lifecycle/HerdrMissingBoundBootBusyAsIdle.cfg	HerdrMissingBound	NoUnsteerableBusyInput	-
+session-lifecycle/HerdrMissingBoundBootIncarnationAfter.cfg	HerdrMissingBound	-	-
+session-lifecycle/HerdrMissingBoundBootLogicalOnly.cfg	HerdrMissingBound	NeverAttachStaleIncarnation	-
+session-lifecycle/HerdrMissingBoundBootMissingWake.cfg	HerdrMissingBound	-	EligibleFrontSettles
+session-lifecycle/HerdrMissingBoundBootOpenOnly.cfg	HerdrMissingBound	NoInputBeforeExactReady	-
+session-lifecycle/HerdrMissingBoundBootRedriveUncertain.cfg	HerdrMissingBound	OwnerExactlyOnce	-
+session-lifecycle/HerdrMissingBoundBootStaleClear.cfg	HerdrMissingBound	NeverAttachStaleIncarnation	-
+session-lifecycle/HerdrMissingBoundBootStaleDaemon.cfg	HerdrMissingBound	NeverAttachStaleIncarnation	-
+session-lifecycle/HerdrMissingBoundBootStaleNonce.cfg	HerdrMissingBound	NeverAttachStaleIncarnation	-
+session-lifecycle/HerdrMissingBoundBootStalePeer.cfg	HerdrMissingBound	NeverAttachStaleIncarnation	-
+session-lifecycle/HerdrMissingBoundBootStaleSource.cfg	HerdrMissingBound	NeverAttachStaleIncarnation	-
 session-lifecycle/HerdrMissingBoundFixedAlive.cfg	HerdrMissingBound	-	-
 session-lifecycle/HerdrMissingBoundFixedCancel.cfg	HerdrMissingBound	-	-
 session-lifecycle/HerdrMissingBoundFixedClear.cfg	HerdrMissingBound	-	-
