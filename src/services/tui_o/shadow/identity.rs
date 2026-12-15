@@ -9,8 +9,6 @@ use crate::services::discord::response_sanitizer::is_standalone_tui_response_chr
 use crate::services::provider::ProviderKind::{Claude as ClaudeKind, Codex as CodexKind};
 use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
 
-pub const THINKING_LABEL: &str = "-# 💭 생각\n";
-
 /// Visible assistant prose, preserving the block's text and excluding signatures and blank thinking.
 pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
     match block.get("type").and_then(serde_json::Value::as_str) {
@@ -74,9 +72,13 @@ pub fn row_key(record: &Value) -> Option<String> {
     str_at(record, "uuid").map(str::to_owned)
 }
 
+pub(crate) fn claude_turn_end(record: &Value) -> bool {
+    envelope_is_turn_end_terminator(&ClaudeKind, record)
+}
+
 fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     // Strict E wins over any other reading of the row, e.g. an interrupt marker user row.
-    if envelope_is_turn_end_terminator(&ClaudeKind, record) {
+    if claude_turn_end(record) {
         return vec![RecordFact::Idle(None)];
     }
     match str_at(record, "type") {
@@ -331,10 +333,16 @@ fn codex_item(item: &Value, item_type: &str) -> Option<RecordFact> {
     })
 }
 
+pub(crate) fn codex_announced_body(record: &Value) -> Option<String> {
+    let item = record.pointer("/payload/item")?;
+    codex_text(item).filter(|text| !text.trim().is_empty())
+}
+
 fn codex_text(item: &Value) -> Option<String> {
     let parts = item.get("content")?.as_array()?;
     let texts = parts.iter().map(|part| match str_at(part, "type") {
         Some("output_text" | "input_text" | "text") => str_at(part, "text"),
+        Some("Text") if str_at(item, "type") == Some("AgentMessage") => str_at(part, "text"),
         _ => None,
     });
     texts
