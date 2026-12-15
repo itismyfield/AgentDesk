@@ -903,7 +903,8 @@ Sonnet 5.5's safeguards flagged this session.
                 relay_last_offset: None,
             },
         );
-        if name == "workspace trust" {
+        let settled = name == "workspace trust";
+        if settled {
             use std::os::unix::fs::MetadataExt;
             let meta = std::fs::metadata(&path).unwrap();
             crate::services::claude::herdr_unanswered_stop::record_settled(
@@ -914,8 +915,9 @@ Sonnet 5.5's safeguards flagged this session.
             );
         }
         let (_, target) = bound_target(&rig, &logical);
-        assert!(
-            readiness::observe_restored(&logical, Some(&path)).is_some_and(|proof| proof.restart()),
+        assert_eq!(
+            readiness::observe_restored(&logical, Some(&path)).map(|proof| proof.restart()),
+            Some(!settled),
             "{name}"
         );
         if measured {
@@ -968,7 +970,7 @@ Sonnet 5.5's safeguards flagged this session.
             None,
         );
         let sends = rig.sends();
-        if kind.is_some() || name == "workspace trust" {
+        if kind.is_some() || settled {
             let held = InputRun::Refused(InputRefusal::Waits(WaitCause::Modal));
             assert_eq!((result, recheck), (held, Screen::Unknown), "{name}");
             assert!(sends.is_empty(), "{name}");
