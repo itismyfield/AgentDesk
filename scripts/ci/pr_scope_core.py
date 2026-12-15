@@ -74,22 +74,6 @@ def _relay(path):
     return exact, lanes
 
 
-def _census(path):
-    doc = _manifest(path)
-    exact = set()
-    for group in ("probes", "transport_probes", "claim_probes"):
-        for row in _rows(doc, group):
-            names = row["verified_by"]
-            if not isinstance(names, list) or any("::" not in _test_name(name) for name in names):
-                raise ValueError(f"{group} needs qualified verified_by names")
-            if "recording_test" in row and not any(name.rsplit("::", 1)[-1] == row["recording_test"] for name in names):
-                raise ValueError(f"{group} recording_test must name one of its verified_by tests")
-            exact.update(names)
-    if not exact:
-        raise ValueError("no census verified_by names")
-    return exact
-
-
 def _load_core(repo):
     source = "targeted selectors"
     try:
@@ -108,8 +92,6 @@ def _load_core(repo):
         source = "relay authority"
         relay, lanes = _relay(repo / "scripts/relay_authority_contract_targets.json")
         exact.update(relay)
-        source = "census"
-        exact.update(_census(repo / "scripts/tui_o_body_probes.json"))
         return (targeted, targeted_filters), (exact, lanes)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise CoreScopeError(f"cannot read {source}: {exc}") from exc

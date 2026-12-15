@@ -366,8 +366,6 @@ pub struct SessionOverrideState {
     /// Provider-scoped pending native fast-mode resets, encoded as
     /// `provider:channel_id` strings for mixed-provider dispatch safety.
     pub fast_mode_session_reset_pending: dashmap::DashSet<String>,
-    /// Per-channel Codex goals feature enablement.
-    pub codex_goals_channels: dashmap::DashSet<ChannelId>,
     /// Channels that must restart Codex before the next turn because goals changed.
     pub codex_goals_session_reset_pending: dashmap::DashSet<ChannelId>,
     /// Per-channel selected cluster node instance for Discord intake routing.
@@ -402,11 +400,6 @@ pub struct DispatchRoutingState {
     /// Cleared when the turn completes.
     pub role_overrides: dashmap::DashMap<ChannelId, ChannelId>,
 }
-
-// Free-function helpers over `SessionOverrideState`. The settings-coupled
-// writers (`update_channel_fast_mode` / `update_channel_codex_goals` /
-// `update_channel_model_override`) intentionally stay in config.rs since they
-// mix this cluster with `settings` persistence (`save_bot_settings`).
 
 pub fn fast_mode_reset_pending_key(
     channel_id: serenity::ChannelId,
@@ -536,13 +529,6 @@ pub fn channel_fast_mode_enabled(
     channel_id: serenity::ChannelId,
 ) -> bool {
     shared.overrides.fast_mode_channels.contains(&channel_id)
-}
-
-pub fn channel_codex_goals_enabled(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> bool {
-    shared.overrides.codex_goals_channels.contains(&channel_id)
 }
 
 pub fn clear_codex_goals_reset_pending_for_channel(
