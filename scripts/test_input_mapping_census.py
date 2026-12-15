@@ -220,30 +220,51 @@ class Census(unittest.TestCase):
     def test_writer_target_admission_and_claimed_route_order_remain(self):
         writer = self.sources[D + "router/message_handler/intake_turn/adk_thread.rs"]
         compact = re.sub(r"\s+", "", writer)
-        # The one writer publishes a resolved route; each route names its parent only after its
-        # target is admitted and bootstrapped, and intake publishes it only once the claim succeeded.
         writes = [m.start() for m in re.finditer(r"thread_parents\.insert\(", compact)]
         self.assertEqual(len(writes), 1)
-        self.assertLess(compact.index("fnpublish(route:&Route,shared:&Arc<SharedData>,provider:&ProviderKind)"), writes[0])
-        # A replaced parent edge is released with its queue kick, like every other edge removal.
+        publish = compact.index("fnpublish(route:&Route,shared:&Arc<SharedData>,provider:&ProviderKind){")
+        _, end = inventory.scan_balanced(compact, compact.index("{", publish), "{", "}")
         kick = compact.index("cleanup::kickoff_thread_parents_after_finalize(shared,provider,replaced);")
+        self.assertLess(publish, writes[0])
         self.assertLess(writes[0], kick)
-        self.assertLess(writes[0], compact.index("asyncfnredirect_dispatch("))
-        inserts = [m.start() for m in re.finditer(r"parent=Some\(channel_id\);", compact)]
-        self.assertEqual(len(inserts), 2)
-        # A reused thread passes its host judgment before it is bootstrapped.
-        start = compact.index("host_refusal::admitted_uploads(http,shared,provider,target,input)")
-        for index, target in enumerate(["tid", "thread.id"]):
-            bootstrap = compact.index("bootstrap_thread_session(shared," + target + ",", start)
-            self.assertLess(bootstrap, inserts[index])
+        self.assertLess(kick, end)
+
+        resolver = compact.index("fnresolve(shared:&SharedData,channel_id:ChannelId,queued:Option<Route>)->Route{")
+        resolved, _ = inventory.scan_balanced(compact, compact.index("{", resolver), "{", "}")
+        self.assertEqual(
+            resolved,
+            "matchqueued{Some(queued)ifqueued.target==channel_id=>queued,_=>Route{"
+            "target:channel_id,parent:parent_of(shared,channel_id),role:inherited_role(shared,channel_id),},}",
+        )
+
         root = re.sub(r"\s+", "", self.sources[D + "router/message_handler/intake_turn.rs"])
-        claim = root.index(".complete_mailbox_claim(")
-        self.assertEqual(root.count("adk_thread::publish(&route,shared,&provider);"), 1)
-        self.assertLess(claim, root.index("ifstarted{adk_thread::publish(&route,shared,&provider);}"))
         body = root.index("pub(super)asyncfnhandle_text_message(")
-        redirect = root.index("adk_thread::redirect_dispatch(", body)
-        self.assertIn("letIntakeRequest{intake_outbox_id,channel_id,", root[body:redirect])
-        self.assertIn("letoriginal_channel_id=channel_id;", root[body:redirect])
+        admitted = root.index(
+            "letinbound=(channel_id,channel_id,_queued_drain);letinput=(preloaded_uploads,None);"
+            "letadmitted=host_refusal::admitted_owner_uploads(http,shared,&settings_provider,inbound,owner.as_ref(),input);"
+            "letSome(preloaded_uploads)=admitted.await?else{returnOk(IntakeExecution::Executed);};",
+            body,
+        )
+        resolve = root.index("letroute=adk_thread::resolve(shared,channel_id,queued);letchannel_id=route.target;", body)
+        binding = root.index(
+            "letSome(mutresolved_role_binding)=adk_thread::turn_binding(deps,route,final_thread_parent.as_ref(),"
+            "(original_channel_id,&mutpending_uploads,taken),).awaitelse{"
+            "returnpre_admission_control::handled_locally(owner).await;};",
+            body,
+        )
+        claim = root.index(
+            "letstarted=intake_runtime_transition.complete_mailbox_claim(try_start_intake_turn("
+            "shared,channel_id,",
+            body,
+        )
+        publication = "adk_thread::publish(&route,shared,&provider);"
+        self.assertEqual(root.count(publication), 1)
+        published = root.index("ifstarted{" + publication + "}", body)
+        observed = root.index("claim_bootstrap::bootstrap_claimed_turn(", body)
+        order = (admitted, resolve, binding, claim, published, observed)
+        self.assertEqual(order, tuple(sorted(order)))
+        self.assertIn("letIntakeRequest{intake_outbox_id,channel_id,", root[body:admitted])
+        self.assertIn("letoriginal_channel_id=channel_id;", root[body:admitted])
         self.assertNotIn("handle_text_message_" + "admitted", root)
         self.assertNotIn("intake_gate::" + "ledger", root)
 

@@ -140,8 +140,6 @@ mod terminal_readiness;
 
 #[path = "tmux_watcher/path_b_record.rs"]
 mod path_b_record;
-#[cfg(any(test, feature = "test-support"))]
-pub use path_b_record::{WatcherDispatch, finalize_dispatch};
 
 #[path = "tmux_watcher/utf8_chunk_decoder.rs"]
 pub mod utf8_chunk_decoder;
@@ -197,7 +195,6 @@ use self::post_stream_exit::*;
 use self::pre_emit_guard::*;
 use self::session_bound_ack::*;
 use self::single_message_footer::*;
-use self::stall_exit::*;
 use self::streaming_status_tick::*;
 use self::supervisor_relay::*;
 use self::terminal_abort_exits::*;
@@ -1259,7 +1256,6 @@ pub async fn tmux_output_watcher_with_restore(
                 has_active_turn: false,
                 tmux_session_name: &tmux_session_name,
                 task_notification_kind,
-                reattach_offset_match: false,
             };
             let decision = decide_placeholder_suppression(&ctx);
             apply_placeholder_suppression(
@@ -2223,31 +2219,18 @@ pub async fn tmux_output_watcher_with_restore(
             if has_assistant_response && shared.pg_pool.is_some() {
                 let role_binding = resolve_role_binding(channel_id, state.channel_name.as_deref());
                 let dispatch_id = record
-                    .persist_transcript(
-                        path_b_record::PathBTranscript {
-                            pool: shared.pg_pool.as_ref(),
-                            channel_id,
-                            provider: &provider_kind,
-                            agent_id: role_binding.as_ref().map(|binding| binding.role_id.as_str()),
-                            assistant_message: &full_response,
-                            events: &tool_state.transcript_events,
-                            channel_effects,
-                            native_held: (pin_held, late_held),
-                        },
-                        || async {
-                            crate::services::discord::adk_session::lookup_pending_dispatch_for_thread(
-                                shared.api_port,
-                                channel_id.get(),
-                            )
-                            .await
-                            .or_else(|| {
-                                resolve_dispatched_thread_dispatch_from_db(
-                                    shared.pg_pool.as_ref(),
-                                    channel_id.get(),
-                                )
-                            })
-                        },
-                    )
+                    .persist_transcript(path_b_record::PathBTranscript {
+                        pool: shared.pg_pool.as_ref(),
+                        channel_id,
+                        provider: &provider_kind,
+                        agent_id: role_binding
+                            .as_ref()
+                            .map(|binding| binding.role_id.as_str()),
+                        assistant_message: &full_response,
+                        events: &tool_state.transcript_events,
+                        channel_effects,
+                        native_held: (pin_held, late_held),
+                    })
                     .await;
 
                 crate::services::discord::turn_bridge::persist_turn_analytics_row_with_handles(
@@ -2267,21 +2250,6 @@ pub async fn tmux_output_watcher_with_restore(
                 );
             }
         }
-
-        let (resolved_did, dispatch_ok) =
-            path_b_record::finalize_dispatch(path_b_record::WatcherDispatch {
-                shared: &shared,
-                channel_id,
-                watcher_provider: &watcher_provider,
-                tmux_session_name: &tmux_session_name,
-                pin: (pin_held, inflight_before_relay.as_ref()),
-                late: (late_held, inflight_state.as_ref()),
-                full_response: &full_response,
-                has_assistant_response,
-                lifecycle_stage_paused,
-                completion_is_stale_for_newer_turn,
-            })
-            .await;
 
         // #4229 S7: committed-completion finalize tail moved verbatim to
         // tmux_watcher/terminal_commit_epilogue.rs (TUI history push / tombstone+drain /
@@ -2311,8 +2279,6 @@ pub async fn tmux_output_watcher_with_restore(
             full_response: &full_response,
             channel_effects,
             watcher_turn_nonce: &watcher_turn_nonce,
-            resolved_did: &resolved_did,
-            dispatch_ok,
             terminal_delivery_committed,
             watcher_tui_gate_outcome,
             tui_direct_anchor_terminal_body_visible,
@@ -2346,9 +2312,9 @@ pub async fn tmux_output_watcher_with_restore(
             inflight_state.is_none(),
             session_bound_relay_owns_terminal_delivery,
         );
-        let tmux_alive_for_missing_inflight =
-            !(inflight_missing_for_fallback && resolved_did.is_none() && terminal_output_committed)
-                || host_gate::marker_alive(&shared, &tmux_session_name, channel_id, &host).await;
+        let tmux_alive_for_missing_inflight = !(inflight_missing_for_fallback
+            && terminal_output_committed)
+            || host_gate::marker_alive(&shared, &tmux_session_name, channel_id, &host).await;
         let recent_turn_stop =
             recent_turn_stop_for_watcher_range(channel_id, &tmux_session_name, data_start_offset);
         let placeholder_cleanup_committed = placeholder_msg_id.is_some_and(|msg_id| {
@@ -2360,7 +2326,6 @@ pub async fn tmux_output_watcher_with_restore(
         });
         let missing_inflight_plan = missing_inflight_fallback_observation(
             inflight_missing_for_fallback,
-            resolved_did.is_some(),
             terminal_output_committed,
             recent_turn_stop.is_some(),
             tmux_alive_for_missing_inflight,

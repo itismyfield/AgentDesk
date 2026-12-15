@@ -8,7 +8,6 @@ use crate::db::turns::TurnTokenUsage;
 use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::provider::ProviderKind;
 use crate::services::session_backend::StreamLineState;
-use crate::services::tmux_diagnostics::tmux_exit_reason_is_normal_completion;
 
 use super::{
     TerminalRelayDecision, WATCHER_POST_TERMINAL_IDLE_WINDOW, WatcherStopDecision,
@@ -75,13 +74,6 @@ pub(super) fn record_watcher_invariant(
     )
 }
 
-pub(super) fn tmux_death_is_normal_completion(
-    reason: Option<&str>,
-    _diagnostic: Option<&str>,
-) -> bool {
-    reason.is_some_and(tmux_exit_reason_is_normal_completion)
-}
-
 pub(super) fn stream_line_state_token_usage(state: &StreamLineState) -> Option<TurnTokenUsage> {
     let usage = TurnTokenUsage {
         input_tokens: state.accum_input_tokens,
@@ -134,7 +126,6 @@ pub(super) fn terminal_relay_decision(
             task_notification_kind,
             Some(TaskNotificationKind::MonitorAutoTurn)
         ) && has_user_visible_assistant_text,
-        should_enqueue_notify_outbox: false,
         suppressed: is_task_notification && !has_user_visible_assistant_text,
     }
 }
@@ -160,10 +151,9 @@ pub(super) fn should_suppress_relay_before_emit(
 #[inline]
 pub(super) fn is_terminal_finalize_stop_candidate(
     terminal_output_committed: bool,
-    dispatch_ok: bool,
     watcher_handled_mailbox_finish: bool,
 ) -> bool {
-    terminal_output_committed && dispatch_ok && watcher_handled_mailbox_finish
+    terminal_output_committed && watcher_handled_mailbox_finish
 }
 
 /// #2161/#4047 TUI completion observation — decide whether the terminal path
@@ -204,7 +194,6 @@ pub fn should_gate_completion_for_tui_quiescence(
 #[inline]
 pub(super) fn watcher_stop_decision_after_terminal_finalize(
     terminal_output_committed: bool,
-    dispatch_ok: bool,
     watcher_handled_mailbox_finish: bool,
     tmux_alive: bool,
     confirmed_end: u64,
@@ -213,7 +202,6 @@ pub(super) fn watcher_stop_decision_after_terminal_finalize(
 ) -> WatcherStopDecision {
     if !is_terminal_finalize_stop_candidate(
         terminal_output_committed,
-        dispatch_ok,
         watcher_handled_mailbox_finish,
     ) {
         return WatcherStopDecision::Continue;

@@ -7,7 +7,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
 . "$REPO_ROOT/scripts/_defaults.sh"
 # shellcheck source=/dev/null
-. "$REPO_ROOT/scripts/_deploy_policy_generation.sh"
 # shellcheck source=/dev/null
 . "$REPO_ROOT/scripts/lib/deploy_preexisting_degraded.sh"
 # shellcheck source=/dev/null
@@ -222,6 +221,7 @@ rollback_with_body() {
         _rollback_would_revert_o_writer() { return 1; }
         _rollback_would_revert_o_child_store() { return 1; }
         _rollback_would_revert_o_spool() { return 1; }
+        _rollback_would_revert_agy_acp() { return 1; }
         _rollback_would_revert_o_ledger() { return 1; }
         _launchd_domain() { printf 'fixture/domain'; }
         _wait_release_stopped() { return 0; }

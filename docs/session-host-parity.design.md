@@ -1,4 +1,7 @@
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs src/services/scheduled_messages.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs -->
+<!-- doc-path-refs: removed src/services/auto_queue/runtime.rs src/services/auto_queue/runtime/slot_reset_host_pg_tests.rs src/services/auto_queue/runtime/verified_reset_pg_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs -->
 # 세션 호스트·표면·진입점 통합 설계 — #8118·#8125·#8128·#8122
 
 조사 기준은 main `4e0db0cccd59169a09f25fe162d8cc1b2755e96e`, 작성·r2 개정일은 2026-11-12 KST다. 코드 좌표는 별도 표기가 없으면 이 SHA의 좌표다. 코드·이슈를 읽은 설계이며 운영 상태 재측정, Rust 변경, cargo/build/test/clippy, TLC 실행은 하지 않았다. 이슈에 적힌 실측은 이슈 작성자의 관측이지 이 레인의 실행 증거가 아니다.
@@ -46,7 +49,7 @@
 | `!clear`·`/clear` 세션 종료 | stop·기록·selector clear, 다음 입력에서 새 실행 | end_herdr 전용 경로 이미 있음 | child 기록·locator | child가 부모 pane에 매핑되면 안 됨 | 현재 clear 의미 유지, child exact 실행 종료 | #8118 H2, #8128 E | #8119 뒤. `D=commands/control/clear_teardown.rs:70,81,115`, `commands/control/herdr_recovery.rs:28` |
 | `!clear` 이전 세션 종료 기록 | Claude/Codex tmux capture/기록 | 일부 기록 수집·Codex capture skip | tmux 기록 | host 판정 불일치 | 이미 보유한 native history/usage로 같은 결과 기록 | #8128 E | tmux 화면을 Herdr로 합성하지 않음. `D=commands/control/clear_teardown/clear_end_record.rs:45`, `codex_end_record.rs:15` |
 | 부팅·restore·cleanup·reaper·turn_presence | row/inflight/marker 실제 대상 | configured guard+hosted record | 복원마다 parent lookup 코드 있음 | raw child endpoint는 H 누락 | 정책 상속 복원 후 actual child locator 검증 | #8118 H2/H3, #8119 S8b2 뒤 | `D=recovery_engine/restore_inflight.rs:677,722,949`, `watchers/lifecycle/restore.rs:198`, `session_idle_cleanup.rs:75`, `turn_presence/activity/unbound.rs:305` |
-| selector clear SQL | configured T는 기존 clear | configured H 부모 행은 목록으로 보호 | child ID가 부모 목록에 없어 보호 누락 | H 부모 child의 selector clear 가능 | child의 검증된 policy parent가 configured인지 공통 SQL/bind에서 판정 | #8118 H2 | `src/config/session_hosts.rs:354`, `src/db/dispatched_sessions.rs:1924,1958`; H child clear0, unknown도 no-clear |
+| selector clear SQL | configured T는 기존 clear | configured H 부모 행은 목록으로 보호 | child ID가 부모 목록에 없어 보호 누락 | H 부모 child의 selector clear 가능 | child의 검증된 policy parent가 configured인지 공통 SQL/bind에서 판정 | #8118 H2 | `src/config/session_hosts.rs:354`, `src/db/dispatched_sessions.rs:1457,1491`; H child clear0, unknown도 no-clear |
 | thread_gc DB 행·child store 은퇴 | occupancy+tmux owner/probe+조건부 delete | Bound/unknown은 hosted SQL 보호 | thread 자신의 exact row만 delete | 현재 tmux ProbeFailed/hosted predicate로 보호 | 같은 GC 성공 증거로 child store 은퇴 요청; O 부채 정산·writer 종료 뒤 논리 은퇴, 물리 삭제0 | O-a 계약/O-b lifecycle, H2/H3 host 적응 | `S=dispatched_sessions/hosted_cleanup/thread_gc.rs:13,54,63`, `src/db/dispatched_sessions/thread_gc.rs:80`, `migrations/postgres/0131_sessions_hosted_execution.sql:7` |
 | 배포·외부 artifact·자동 롤백 | 기존 writer/ledger/spool 가드 | 동일 | 옛 바이너리는 child init을 등록 오류로 봄 | 동일 전체 boot 중단 위험 | child 첫 init 전 floor, 대상 binary capability가 true일 때만 downgrade/교체 허용 | #8118 O-a 가드/O-b capability·floor 활성 | `src/cli/build_info.rs:7`, `scripts/deploy-release.sh:1016,1050,1067,1240,2771`; floor 뒤 O-a/old target 거절 |
 | CLI guard·auth login·agent 수정·dispatched output | marker/row 가드 후 tmux IO | guard 거절 또는 host_unsupported | key/name 기반 | actual child 증거 의존 | 사용자 행위의 host-neutral operation 또는 기존 거절 보존 | #8128 D/R2·#8118 H3 | #8119 해당 조각 뒤. `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전), `R=provider_auth_profiles.rs:511`, `R=agents_crud.rs:1037`, `S=dispatched_sessions/output.rs:171` |
@@ -139,8 +142,8 @@ GC의 **실제 row delete 성공** 뒤 같은 child/init provenance·row/nonce/g
 | 명령 설정·clear | `discord/commands/config/provider_settings.rs:117,190,326`, `control.rs:466`, `control/clear_teardown.rs:70,81,115`, `clear_end_record.rs:45`, `codex_end_record.rs:15`, `control/herdr_recovery.rs:28`, `fast_mode.rs:108`, `tui_passthrough.rs:128` | H2 판정만, 기능 차이는 #8128 R/M/C/E; #8119 뒤 |
 | consent·exact recovery | `discord/router/herdr_consent.rs:34`, `herdr_consent/return_input.rs:14`, `herdr_terminate/root_replaced.rs:249`, `root_replaced/preclaim.rs:22`, `admin_host_guard.rs:95` | H3; stored exact endpoint와 current policy를 혼동하지 않음 |
 | admin guard 소비자 | 부록의 `admin_host_guard` 전부: cli·agents API·auth·auto_queue·restart·tmux_recreate·diagnostics·health/recovery·inflight·stale_turn·idle_cleanup·tmux_watcher·dispatched output·provider guard·routines·session_activity/resume | 설정/실행 판정 중복은 H3로, 관리 기능 개방은 R/R2/D. guard 호출 자체가 저수준 endpoint 직접 사용인 것은 아님 |
-| SQL selector 정책 | `config/session_hosts.rs:354`, `src/db/dispatched_sessions.rs:1924,1958` | **H2**: configured 부모+검증된 child 관계를 공통 SQL/bind로 전달. H child selector clear0·unknown no-clear, child predicate 제거 mutant RED |
-| raw boot inventory·consent | `discord/router/herdr_consent.rs:32,395`, `herdr_consent/return_input.rs:171`, `herdr_consent/startup.rs:27`, `src/cli/doctor/orchestrator/managed_herdr_config.rs:19,30`, `src/server/routes/health_api/runtime_profile.rs:20,61` | H3: child 정책은 shared view, 전역 endpoint inventory는 boot owner 안. registry/maintenance/policy diagnostics 내부 원천은 허용 owner(부록 A2) |
+| SQL selector 정책 | `config/session_hosts.rs:354`, `src/db/dispatched_sessions.rs:1457,1491` | **H2**: configured 부모+검증된 child 관계를 공통 SQL/bind로 전달. H child selector clear0·unknown no-clear, child predicate 제거 mutant RED |
+| raw boot inventory·consent | `discord/router/herdr_consent.rs:32,395`, `herdr_consent/return_input.rs:171`, `herdr_consent/startup.rs:27`, [은퇴한 doctor 접근](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/cli/doctor/orchestrator/managed_herdr_config.rs#L19-L30), `src/server/routes/health_api/runtime_profile.rs:20,61` | H3: child 정책은 shared view, 전역 endpoint inventory는 boot owner 안. registry/maintenance/policy diagnostics 내부 원천은 허용 owner(부록 A2) |
 | O 직접 membership 5파일 | `tui_o/topology.rs:35`, `discord/runtime_bootstrap/owner_execution.rs:80,157`, `discord/runtime_bootstrap/o_writer_host.rs:447`, `tui_o/cutover/channel_gate.rs:442,449`, `tui_o/cutover.rs:35,59,73,132,136` | O-a shared enumeration 준비/O-b gate 활성. 값 clone의 직접 channels() 대신 shared child view. CENSUS·EXPECTED_GATES site×child fixture |
 | thread GC·store lifecycle | `dispatched_sessions/hosted_cleanup/thread_gc.rs:13,54,63`, `src/db/dispatched_sessions/thread_gc.rs:80`, `tui_o/store/mod.rs:162`, `writer/host.rs:493,499` | H2/H3 host 판정·기존 delete 보호, O-a/O-b 은퇴 계약/실행. directory 삭제0·exact child만 tombstone |
 | legacy 삭제 예정 | `discord/relay_recovery/apply.rs:100`, `tmux_watcher/host_gate.rs:153` 등 부록의 legacy caller | #7651 삭제 쪽에 귀속. 동작 수리 금지; 살아 있는 O 경계가 이 좌표를 우회하는지는 O 시험으로 검증 |
@@ -229,7 +232,7 @@ B는 if/else-if·match guard·bool let/closure의 조건을 lexical token으로 
 
 부록 A/A2에서 확인한 host 중복(예: intake_turn:1110,1754·queue_dispatch:253·inject:312)과 이름/반응 정책의 positive·negative 군집을 고정 seed 정답표로 둔다. main hit 군집 TP/FP/불명으로 **precision=TP/(TP+FP)**와 **seed recall=검출 positive/전체 seed positive**를 mode별로 함께 보고한다. 단일 accessor·macro 등 놓친 seed는 FN/미지원으로 표시하고 분모를 줄이지 않는다. 그 결과로 B 기본 정규화 범위와 hard gate 채택 여부를 판단한다. r2는 scanner 미실행이라 수치는 없음이다. threshold4·alpha/receiver 옵션 제거·&& 순서 정렬·seed 누락 뮤턴트가 해당 fixture/recall 계약에서 RED여야 한다.
 
-첫 묶음 순서는 ① **host 판정**(§2·부록 A, H1/H2/H3) ② **이름 의미 해석**(#8119 뒤) ③ **반응 표시 정책**(#8113 뒤)다. 이름 접근자 후보는 `domain/provider/naming.rs:7,44`(owner), `domain/session_identity/naming.rs:4,10`(owner), `cli/doctor/orchestrator.rs`, `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역), `services/cluster/session_matcher.rs:49,365,519`, `discord/health/o_transition/codex_census.rs:47`, `health/watcher_respawn.rs:167`, `recovery_engine/state_extractors.rs:139`, `relay_recovery/decision.rs:252`(삭제 대상), `tmux_reaper/host_guard.rs:155`, `turn_presence/activity/unbound.rs:463`, `unbound/completed_scheduled.rs:116`, `unbound/hold_leaf.rs:70`, `maintenance/jobs/worktree_orphan_sweep.rs:634`다. 정의/import/inline 시험을 뺀 최종 baseline은 #8119 후 생성한다.
+첫 묶음 순서는 ① **host 판정**(§2·부록 A, H1/H2/H3) ② **이름 의미 해석**(#8119 뒤) ③ **반응 표시 정책**(#8113 뒤)다. 이름 접근자 후보는 `domain/provider/naming.rs:7,44`(owner), `domain/session_identity/naming.rs:4,10`(owner), `cli/doctor/orchestrator.rs`, `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역), `services/cluster/session_matcher.rs:49,365,519`, `discord/health/o_transition/codex_census.rs:47`, `health/watcher_respawn.rs:167`, `recovery_engine/state_extractors.rs:139`, `relay_recovery/decision.rs:252`(삭제 대상), `turn_presence/activity/unbound.rs:463`, `unbound/completed_scheduled.rs:116`, `unbound/hold_leaf.rs:70`, `maintenance/jobs/worktree_orphan_sweep.rs:634`다. 정의/import/inline 시험을 뺀 최종 baseline은 #8119 후 생성한다.
 
 직접 reaction 호출은 main에서 이미 `discord/reaction_lifecycle.rs:145,149`, `turn_view_reconciler/apply.rs:230,235` owner에 모여 있다. 이를 다시 고치지 않는다. #8113 이후에는 표시 정책의 인라인 복사를 모은다. **정책 호출 자체가 빠진 경로는 A/B 모두 잡지 못한다.** 진입점 표·공통 정책·E2E가 담당한다.
 
@@ -323,8 +326,8 @@ src/services/codex/tui_session_launch/first_input.rs:214:    use crate::services
 src/services/codex/tui_session_launch/first_input.rs:216:    if herdr_configured_for_tui_launch(report_channel_id) {
 src/services/codex/tui_session_launch/launch_policy.rs:70:    if crate::services::herdr_launch::herdr_configured_for_tui_launch(channel) {
 src/services/discord/admin_host_guard.rs:95:    let endpoint = crate::config::session_hosts::herdr_endpoint(channel_id)?;
-src/services/discord/admin_host_guard.rs:422:#[path = "admin_host_guard_tests.rs"]
-src/services/discord/admin_host_guard.rs:427:#[path = "admin_host_guard_verified_reset_tests.rs"]
+src/services/discord/admin_host_guard.rs:298:#[path = "admin_host_guard_tests.rs"]
+src/services/discord/admin_host_guard.rs:303:#[path = "admin_host_guard_verified_reset_tests.rs"]
 src/services/discord/admin_host_guard_tests.rs:13:use crate::services::discord::admin_host_guard::ManagedReset;
 src/services/discord/admin_host_guard_tests.rs:306:    let test = "services::discord::admin_host_guard::tests::a_refused_dispatch_reset_stops_before_the_turn_pg";
 src/services/discord/admin_host_guard_tests.rs:617:    let test = "services::discord::admin_host_guard::tests::intake_refuses_a_configured_turn_before_its_runtime_recreate_pg";
@@ -332,7 +335,7 @@ src/services/discord/admin_host_guard_tests.rs:640:        (ready, Some("executo
 src/services/discord/admin_host_guard_tests.rs:692:    let test = "services::discord::admin_host_guard::tests::a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg";
 src/services/discord/admin_host_guard_tests.rs:764:    let test = "services::discord::admin_host_guard::tests::headless_refuses_a_configured_turn_before_its_runtime_recreate_pg";
 src/services/discord/admin_host_guard_tests.rs:960:    let test = "services::discord::admin_host_guard::tests::a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_pg";
-src/services/discord/admin_host_guard_tests.rs:1040:    let test = "services::discord::admin_host_guard::tests::an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tmux_pg";
+src/services/discord/admin_host_guard_tests.rs:902:    let test = "services::discord::admin_host_guard::tests::an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tmux_pg";
 src/services/discord/codex_absence.rs:30:        && !crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(channel))
 src/services/discord/commands/config/provider_settings.rs:117:        if let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(channel_id.get()) {
 src/services/discord/commands/config/provider_settings.rs:190:        && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
@@ -422,8 +425,8 @@ src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs:   
 src/services/discord/router/message_handler/intake_turn/start_placeholder_tests.rs:6:use crate::services::discord::admin_host_guard::tests::api_child;
 system_prompt_tests (시험 정리로 삭제됨):    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
 src/services/discord/router/message_handler/intake_turn/worker_entry/goal_fresh_pg_tests.rs:21:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-src/services/discord/router/message_handler/intake_turn/worker_entry/preserve_cancel_tests.rs:5:use crate::services::discord::admin_host_guard::tests::api_child;
-src/services/discord/router/message_handler/provider_dispatch.rs (configured_herdr_turn_reaches_no_tmux_or_process_driver_until_an_executor_is_wired_pg):            "herdr turn refused: executor_not_wired"
+preserve_cancel_tests (시험 정리로 삭제됨): use crate::services::discord::admin_host_guard::tests::api_child;
+provider_dispatch::tests (시험 정리로 삭제됨): "herdr turn refused: executor_not_wired"
 src/services/discord/router/message_handler/provider_dispatch/owner_input_codex_tests.rs:    crate::services::discord::admin_host_guard::tests::api_child(test)
 src/services/discord/router/message_handler/provider_dispatch/owner_input_rollback_tests.rs:54:    _api: discord::admin_host_guard::tests::Recorder,
 src/services/discord/router/message_handler/provider_dispatch/owner_input_rollback_tests.rs:183:        let api = discord::admin_host_guard::tests::Recorder::start().await;
@@ -440,7 +443,7 @@ src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:    
 legacy_clear_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL);
 legacy_clear_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 legacy_clear_tests (시험 정리로 삭제됨):    assert!(crate::config::session_hosts::herdr_endpoint(CHANNEL).is_none());
-src/services/discord/router/message_handler/root_replaced_recovery_tests/policy_tests.rs:97:        let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:        let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs:108:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 recheck_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
@@ -521,8 +524,8 @@ r1의 네 패턴 254줄은 바이트 동일하게 보존한다. 아래 첫 블�
 추가 host/boot 접근자 (`logs/r2-extra-host-accessors.txt`):
 
 ```text
-src/cli/doctor/orchestrator/managed_herdr_config.rs:19:    with_boot(|boot| boot.is_some())
-src/cli/doctor/orchestrator/managed_herdr_config.rs:30:    if let Some(boot) = config::session_hosts::with_boot(|boot| boot.cloned()) {
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/cli/doctor/orchestrator/managed_herdr_config.rs#L19    with_boot(|boot| boot.is_some())
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/cli/doctor/orchestrator/managed_herdr_config.rs#L30    if let Some(boot) = config::session_hosts::with_boot(|boot| boot.cloned()) {
 src/config/session_hosts.rs:350:    with_boot(|boot| boot.and_then(|boot| boot.herdr_endpoint(channel)).cloned())
 src/config/session_hosts.rs:354:pub(crate) fn configured_channel_ids() -> Vec<String> {
 src/config/session_hosts.rs:355:    let ids = |boot: &BootSessionHosts| boot.channels().keys().map(u64::to_string).collect();
@@ -537,13 +540,13 @@ src/config/session_hosts_tests.rs:45:        boot.channels().keys().copied().col
 src/config/session_hosts_tests.rs:94:    assert!(boot.channels().is_empty());
  src/config/writer_channels_tests.rs:128:        boot.channels().iter().copied().collect::<Vec<_>>(),
  src/config/writer_channels_tests.rs:233:    let channels: Vec<u64> = boot.channels().iter().copied().collect();
-src/db/dispatched_sessions.rs:1924:    .bind(crate::config::session_hosts::configured_channel_ids())
-src/db/dispatched_sessions.rs:1958:        .bind(crate::config::session_hosts::configured_channel_ids())
+src/db/dispatched_sessions.rs:1457:    .bind(crate::config::session_hosts::configured_channel_ids())
+src/db/dispatched_sessions.rs:1491:        .bind(crate::config::session_hosts::configured_channel_ids())
 src/server/routes/health_api/runtime_profile.rs:20:            let channels: Vec<String> = boot.channels().keys().map(u64::to_string).collect();
 src/server/routes/health_api/runtime_profile.rs:61:        with_boot(|boot| match boot {
 src/server/routes/health_api/runtime_profile.rs:143:        live.session_hosts = with_boot(|b| b.unwrap().config().clone());
 src/server/routes/health_api/runtime_profile.rs:173:        booted.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
-src/server/routes/health_api/runtime_profile/managed_herdr_tests.rs:94:    live.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/server/routes/health_api/runtime_profile/managed_herdr_tests.rs#L94    live.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/commands/control/codex_clear_relaunch_tests.rs:182:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/commands/control/codex_clear_retirement_tests.rs:372:                crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/router/herdr_consent.rs:32:    session_hosts::with_boot(|boot| {
@@ -561,9 +564,9 @@ src/services/discord/turn_presence/activity/unbound/herdr_bound_tests.rs:117:   
 src/services/discord/turn_presence/activity/unbound/stale_binding_tests.rs:54:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/turn_presence/activity/unbound/stale_binding_tests.rs:655:                    crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/discord/watchers/lifecycle/resume_companion_restore_tests.rs:719:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/session_host/herdr/managed_config/maintenance.rs:279:    if let Some(boot) = with_boot(|boot| boot.cloned()) {
-src/services/session_host/herdr/managed_config/maintenance.rs:286:    let Some(boot) = with_boot(|boot| boot.cloned()) else {
-src/services/session_host/herdr/managed_config_real_tests.rs:157:    crate::config::session_hosts::with_boot(|boot| {
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/maintenance.rs#L279    if let Some(boot) = with_boot(|boot| boot.cloned()) {
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/maintenance.rs#L286    let Some(boot) = with_boot(|boot| boot.cloned()) else {
+https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config_real_tests.rs#L157    crate::config::session_hosts::with_boot(|boot| {
 src/services/session_host/herdr/policy/diagnostics.rs:213:    with_boot(|boot| checker_evidence(boot.map_or(&config.session_hosts, |boot| boot.config())))
 src/services/session_host/herdr/policy/diagnostics_tests.rs:    config.session_hosts = session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 src/services/session_host/herdr_gate/missing_marker_rig_tests.rs:107:                crate::config::session_hosts::with_boot(|boot| HerdrRegistry::build(boot.unwrap()));

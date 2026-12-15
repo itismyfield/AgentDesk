@@ -36,6 +36,7 @@ use super::herdr::policy::Unverified;
 use super::herdr::policy::permit::{ExistingMutationEvidence, ExistingMutationPermit};
 use super::herdr::provenance;
 use super::model::{HostError, HostKey, HostKind, HostMutation, HostPresence, HostRefusal};
+use super::termination::CloseAuthority;
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedState, ProcessStamp,
 };
@@ -560,11 +561,10 @@ impl HerdrTarget {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn send_close_pinned_for_test(&self) -> CloseEffect {
-        self.send_close_pinned()
+        self.send_close_pinned(CloseAuthority::Operator)
     }
 
-    /// Consumes a termination judgment, reading the live switch immediately before the write.
-    pub(crate) fn send_close_pinned(&self) -> CloseEffect {
+    pub(crate) fn send_close_pinned(&self, authority: CloseAuthority) -> CloseEffect {
         let judged = self
             .0
             .pinned
@@ -578,9 +578,7 @@ impl HerdrTarget {
         if !request_matches(judged.mutation, &call.request) {
             return CloseEffect::NotSent("herdr_close_without_terminate_judgment".into());
         }
-        if !crate::config_live_reload::current()
-            .is_some_and(|config| config.runtime.herdr_terminate_enabled == Some(true))
-        {
+        if !authority.permits(self) {
             return CloseEffect::NotSent("herdr_terminate_disabled".into());
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -617,11 +615,6 @@ impl HerdrTarget {
         let pane_id = self.0.pane.clone();
         let text = text.to_string();
         self.send_content(HerdrRequest::PaneSendText { pane_id, text })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn send_paste_for_test(&self, text: &str) -> Result<HostMutation, HostError> {
-        self.send_paste(text)
     }
 
     /// One bracketed paste, as tmux `paste-buffer -p` delivers it; a body holding the end
@@ -890,12 +883,15 @@ impl HerdrPaneView {
 
     /// The pane's presence, root shell and provider, every answer from one server; no input.
     pub fn read_execution(&self) -> PaneReading {
-        let unreadable = |why: &dyn std::fmt::Debug| PaneReading::Unreadable(format!("{why:?}"));
+        self.read_execution_with_peer().0
+    }
+
+    pub(super) fn read_execution_with_peer(&self) -> (PaneReading, Option<ServerWitness>) {
         let witness = match self.transport.server_witness() {
             Ok(witness) => witness,
-            Err(why) => return unreadable(&why),
+            Err(why) => return (PaneReading::Unreadable(format!("{why:?}")), None),
         };
-        self.read_execution_on(&witness)
+        (self.read_execution_on(&witness), Some(witness))
     }
 
     fn read_execution_on(&self, witness: &ServerWitness) -> PaneReading {

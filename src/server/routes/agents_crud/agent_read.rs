@@ -58,7 +58,6 @@ fn agent_row_json(row: &PgRow, request_id: Option<&str>) -> Value {
         "personality": Value::Null,
         "current_task_id": text("current_task"),
         "current_thread_channel_id": text("current_thread_channel_id"),
-        "pipeline_config": parse_pipeline_config_json(text("pipeline_config")),
     });
     match request_id {
         Some(id) => {

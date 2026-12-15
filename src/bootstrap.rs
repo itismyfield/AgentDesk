@@ -57,7 +57,6 @@ pub(crate) fn initialize() -> Result<BootstrapState> {
     Ok(BootstrapState { config })
 }
 
-/// Installs the process-lifetime snapshots, then ensures the installed dedicated Herdr configs.
 /// Static config errors abort boot; migration refusal is carried by the selected hosts.
 pub(crate) fn install_boot_snapshots(
     config: &crate::config::Config,
@@ -70,9 +69,7 @@ pub(crate) fn install_boot_snapshots(
         boot.reserve_boot_children(&crate::services::discord::open_tui_thread_hints());
     }
     crate::services::provider_hosting::install_provider_hosting_config(config);
-    crate::config::session_hosts::install_selected(selection);
-    #[cfg(unix)]
-    crate::services::session_host::managed_config::maintenance::boot();
+    crate::config::session_hosts::install_selected(selection)?;
     crate::services::agy_acp::install(config);
     crate::config_live_reload::install(config.clone());
     Ok(())
@@ -102,6 +99,7 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
         crate::config::retired_providers::warn_retired_provider_refs(config);
         let candidate = crate::config::session_hosts::BootSessionHosts::from_config(config)?;
         let selection = prepare_session_hosts_boot(candidate, pool).await;
+        selection.check_installable()?;
         crate::services::session_host::policy::boot_grants::prepare(selection.hosts()).await;
         install_boot_snapshots(config, selection)?;
         crate::cli::dcserver::decision_boot::initialize_staged()

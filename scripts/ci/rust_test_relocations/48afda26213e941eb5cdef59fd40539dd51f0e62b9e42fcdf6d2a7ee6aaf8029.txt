@@ -1,0 +1,1 @@
+adk-runtime src/services/dispatch_gate.rs services::dispatch_gate::tests::pressure_snapshot_ignores_antigravity_usage adk-runtime src/services/provider_usage/mod.rs services::provider_usage::tests::pressure_snapshot_ignores_antigravity_usage

@@ -10,8 +10,8 @@ use anyhow::{Context, bail};
 use sqlx::PgPool;
 
 use crate::domain::provider::ProviderKind;
-use crate::services::dispatch_gate;
 use crate::services::platform::apply_binary_resolution;
+use crate::services::provider_usage::{policy, snapshots};
 
 pub(crate) mod backoff;
 mod codex_usage;
@@ -53,8 +53,8 @@ async fn claude_tick_should_attempt(
     pg_pool: &PgPool,
     now_unix: i64,
 ) -> (bool, Option<u64>) {
-    let danger = dispatch_gate::effective_danger_pct_pg(pg_pool).await;
-    if dispatch_gate::is_deferring("claude", danger, now_unix) {
+    let danger = policy::effective_danger_pct_pg(pg_pool).await;
+    if snapshots::is_deferring("claude", danger, now_unix) {
         backoff.release_hold();
     }
     (backoff.should_attempt(now), danger)
@@ -295,6 +295,12 @@ async fn cache_antigravity_usage(
     pg_pool: &PgPool,
     result: anyhow::Result<Buckets>,
 ) -> anyhow::Result<()> {
+    let fetched = chrono::Utc::now();
+    crate::services::turn_summary_line::quota::antigravity::publish(
+        None,
+        result.as_deref().ok(),
+        fetched,
+    );
     let buckets = result?;
     let data = serde_json::json!({ "buckets": buckets }).to_string();
     upsert_rate_limit_cache_entry(
@@ -302,7 +308,7 @@ async fn cache_antigravity_usage(
         ProviderKind::Antigravity.as_str(),
         "default",
         &data,
-        chrono::Utc::now().timestamp(),
+        fetched.timestamp(),
     )
     .await;
     Ok(())
@@ -477,7 +483,7 @@ mod tests {
         anthropic_rate_limit_response, classify_claude_sync_result, claude_tick_should_attempt,
         claude_usage_rate_limited_error, config_uses_antigravity, parse_antigravity_usage,
     };
-    use crate::services::dispatch_gate as gate;
+    use crate::services::provider_usage::{policy, pressure, snapshots};
     use reqwest::{StatusCode, header::HeaderMap};
     use std::time::{Duration, Instant};
 
@@ -894,6 +900,197 @@ mod tests {
         db.drop().await;
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_footer_recovers_bound_profile_after_writer_restart_pg() {
+        use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::provider::ProviderKind;
+        use crate::services::provider_auth_profile::{extra_account_home, queries};
+        use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
+        use crate::services::tui_o::store::InitSource;
+        use crate::services::tui_o::writer::{
+            binding::BindingLog,
+            deliver::Step,
+            pieces::{SummaryInputs, UnitDeriver},
+            rotation::Sources,
+            test_support::Harness,
+        };
+        use crate::services::tui_prompt_dedupe::{
+            binding_context::PreparedIncarnation, binding_events as p5,
+        };
+        use crate::services::turn_summary_line::quota::publish;
+        use serde_json::json;
+        use sha2::{Digest, Sha256};
+        use std::{collections::VecDeque, fs, sync::Arc};
+
+        const CHANNEL: u64 = 8_734_200;
+        const A: &str = "footer-restart-bound";
+        const B: &str = "footer-restart-configured";
+        const EXPIRED: &str = "footer-restart-expired";
+        let root = TestRuntimeRootGuard::new();
+        let _config = TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
+        let home = root.path().canonicalize().unwrap();
+        let _home = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        struct RestoreBindingRoot;
+        impl Drop for RestoreBindingRoot {
+            fn drop(&mut self) {
+                p5::set_test_root(None);
+            }
+        }
+        let _binding_root = RestoreBindingRoot;
+        p5::set_test_root(Some(root.path()));
+        let current_home = extra_account_home(&ProviderKind::Codex, B).unwrap();
+        fs::create_dir_all(&current_home).unwrap();
+        let org = crate::runtime_layout::org_schema_path(root.path());
+        fs::create_dir_all(org.parent().unwrap()).unwrap();
+        let schema = json!({"version":1, "agents":{"cx":{"display_name":"CX","provider":"codex"}},
+            "channels":{"by_id":{(CHANNEL.to_string()):{"agent":"cx","auth_profile":B}}},
+            "provider_auth_profiles":{(B):{"provider":"codex","home":current_home}}});
+        fs::write(org, serde_yaml::to_string(&schema).unwrap()).unwrap();
+        assert!(queries::list_profile_bindings().iter().any(|binding| {
+            binding.channel_id.as_deref() == Some(CHANNEL.to_string().as_str())
+                && binding.profile_id == B
+        }));
+        let now = chrono::Utc::now();
+        for (profile, used, age) in [
+            (A, 13, 0),
+            (B, 82, 0),
+            (EXPIRED, 34, 960),
+            ("default", 91, 0),
+        ] {
+            let data = json!({"buckets":[
+                {"name":"5h","used":used,"limit":100,"reset":now.timestamp()+18_000},
+                {"name":"7d","used":used+1,"limit":100,"reset":now.timestamp()+604_800}
+            ]});
+            sqlx::query("INSERT INTO rate_limit_cache (provider,profile_id,data,fetched_at) VALUES ('codex',$1,$2,$3)")
+                .bind(profile).bind(data.to_string()).bind(now.timestamp()-age).execute(&pool).await.unwrap();
+        }
+        struct ClearDefaultQuota(i64);
+        impl Drop for ClearDefaultQuota {
+            fn drop(&mut self) {
+                publish("codex", "default", "{}", self.0);
+            }
+        }
+        let _clear_default_quota = ClearDefaultQuota(now.timestamp());
+        super::super::rate_limit_profiles::publish_shared_codex_quotas(&pool)
+            .await
+            .unwrap();
+        for (index, (case, profile, expected)) in [
+            ("bound", A, Some((13, 14))),
+            ("default-home", "default", Some((91, 92))),
+            ("other-nonce", A, None),
+            ("foreign-root", A, None),
+            ("ambiguous", A, None),
+            ("expired", EXPIRED, None),
+            ("missing-row", "footer-restart-missing", None),
+            ("custom-codex-home", "", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let channel = CHANNEL + index as u64;
+            let home = match profile {
+                "" => home.join("custom"),
+                "default" => home.join(".codex"),
+                _ => extra_account_home(&ProviderKind::Codex, profile).unwrap(),
+            };
+            let sessions = home.join("sessions");
+            fs::create_dir_all(&sessions).unwrap();
+            let id = uuid::Uuid::new_v4().to_string();
+            let path = sessions.join(format!("rollout-{id}.jsonl"));
+            let bound_root = if case == "foreign-root" {
+                current_home.join("sessions")
+            } else {
+                sessions
+            };
+            let context = PreparedIncarnation::prepare_at(
+                "codex",
+                &id,
+                Some(channel),
+                None,
+                false,
+                Some(bound_root),
+            )
+            .unwrap()
+            .context;
+            let at = chrono::Utc::now();
+            let rows = [
+                json!({"type":"session_meta","payload":{"id":id,"source":"cli"}}),
+                json!({"type":"event_msg","timestamp":at,"payload":{"type":"task_started","turn_id":"turn-one"}}),
+                json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":"answer1","content":[{"type":"output_text","text":"answer"}]}}),
+                json!({"type":"event_msg","timestamp":at+chrono::Duration::seconds(1),"payload":{"type":"task_complete","turn_id":"turn-one"}}),
+            ];
+            fs::write(&path, rows.map(|row| format!("{row}\n")).concat()).unwrap();
+            let source = source_id_for(&id, &path).unwrap();
+            let mut event = json!({"seq":1, "channel_id":channel, "provider":"codex",
+                "tmux_session":context.tmux_session, "execution_nonce":context.execution_nonce,
+                "new":{"source":source}, "cause":"startup",
+                "evidence":{"hook_event":"session_start","received_at":at}, "committed_at":at});
+            let other_nonce = || uuid::Uuid::new_v4().simple().to_string();
+            if case == "other-nonce" {
+                event["execution_nonce"] = json!(other_nonce());
+            }
+            let mut log = format!("{event}\n");
+            if case == "ambiguous" {
+                event["seq"] = json!(2);
+                event["execution_nonce"] = json!(other_nonce());
+                event["cause"] = json!("resume");
+                log.push_str(&format!("{event}\n"));
+            }
+            let log_path = p5::log_path(channel).unwrap().unwrap();
+            fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+            fs::write(log_path, log).unwrap();
+            let harness = Harness::build_channel(channel, |_| {
+                vec![InitSource {
+                    source_id: source,
+                    delivery_start: 0,
+                    prefix_hash: hex::encode(Sha256::digest([])),
+                }]
+            });
+            harness.gate.acquired();
+            harness
+                .channel()
+                .set_binding_checkpoint(if case == "ambiguous" { 2 } else { 1 })
+                .unwrap();
+            let mut writer = harness.writer();
+            let provider = ShadowProvider::Codex;
+            let mut sources = Sources::new(channel, provider, Arc::new(BindingLog));
+            let mut deriver =
+                UnitDeriver::new(channel, provider).with_turn_summary(SummaryInputs {
+                    turn_marks: Default::default(),
+                    disposed: Default::default(),
+                    context_window: None,
+                });
+            let mut owed = VecDeque::new();
+            sources
+                .resume(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            for work in owed {
+                assert_eq!(writer.deliver(&work).await, Step::Done, "{case}");
+            }
+            let posts = harness.port.posts();
+            assert_eq!(posts.len(), 2, "{case}: {posts:?}");
+            let quota = posts[1].split_once("\n-# ").map(|(_, windows)| windows);
+            assert_eq!(quota.is_some(), expected.is_some(), "{case}: {posts:?}");
+            if let Some((five, seven)) = expected {
+                let windows = quota.unwrap();
+                assert!(
+                    windows.starts_with(&format!("5h {five}% ("))
+                        && windows.contains(&format!(" · 7d {seven}% (")),
+                    "{case}: {windows}"
+                );
+            }
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
     fn rate_limited(retry_after: Option<Duration>) -> anyhow::Error {
         let buckets = Vec::new();
         anyhow::Error::new(ClaudeUsageRateLimited {
@@ -958,13 +1155,13 @@ mod tests {
     }
 
     /// One cached Claude row, as the gate parses it (`used` is the percent).
-    fn cached(used: i64, reset: i64, fetched_at: i64) -> gate::ProviderPressureSnapshot {
+    fn cached(used: i64, reset: i64, fetched_at: i64) -> pressure::ProviderPressureSnapshot {
         let payload = serde_json::json!({
             "provider": "claude",
             "buckets": [{"name": "5h", "limit": 100, "used": used, "reset": reset}],
             "fetched_at": fetched_at,
         });
-        let parsed = gate::snapshot_from_provider_payload(&payload);
+        let parsed = pressure::snapshot_from_provider_payload(&payload);
         parsed.expect("claude row").1
     }
 
@@ -978,8 +1175,8 @@ mod tests {
         let limited = |after: Option<u64>| ClaudeSyncOutcome::RateLimited {
             retry_after: after.map(secs),
         };
-        let defers = |row: &gate::ProviderPressureSnapshot, danger, at| {
-            gate::is_deferring_snapshot("claude", Some(row), danger, at)
+        let defers = |row: &pressure::ProviderPressureSnapshot, danger, at| {
+            snapshots::is_deferring_snapshot("claude", Some(row), danger, at)
         };
         // Wake-ups are irregular (the loop sleeps `base` *after* the other providers' fetches),
         // so 310 and 620 outrun any fixed slack; the OAuth row caches nothing, so it ages past
@@ -1040,10 +1237,10 @@ mod tests {
         let now = 1_000_000_i64;
         let persisted = |raw: &str| {
             let value: serde_json::Value = serde_json::from_str(raw).expect("runtime-config");
-            gate::persisted_runtime_overrides(Some(&value))
+            policy::persisted_runtime_overrides(Some(&value))
         };
-        let defers = |row: &gate::ProviderPressureSnapshot, danger| {
-            gate::is_deferring_snapshot("claude", Some(row), danger, now)
+        let defers = |row: &pressure::ProviderPressureSnapshot, danger| {
+            snapshots::is_deferring_snapshot("claude", Some(row), danger, now)
         };
         // Persisting danger 95 makes 97 % pressure; the YAML default of 100
         // does not, so reading the persisted row is what keeps the floor alive.
@@ -1089,10 +1286,10 @@ mod tests {
             .acquire_timeout(secs(2))
             .connect_lazy("postgres://agentdesk:agentdesk@127.0.0.1:1/agentdesk")
             .expect("a lazy pool never dials on construction");
-        let resolved = gate::effective_danger_pct_pg(&unusable).await;
+        let resolved = policy::effective_danger_pct_pg(&unusable).await;
         assert_eq!(resolved, None);
         // And `None` is pressure, so the loop keeps the base cadence rather than failing open.
-        assert!(gate::is_deferring_snapshot(
+        assert!(snapshots::is_deferring_snapshot(
             "claude",
             Some(&cached(40, 1_000_000 + 3600, 1_000_000)),
             None,

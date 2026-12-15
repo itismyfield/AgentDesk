@@ -69,18 +69,40 @@ pub fn stale_nodes(
     campaign
         .nodes
         .iter()
-        .map(|node| &node.input)
-        .filter(|node| !matches!(node.status, NodeStatus::Completed | NodeStatus::Skipped))
-        .filter_map(|node| {
+        .filter(|node| {
+            !matches!(
+                node.input.status,
+                NodeStatus::Completed | NodeStatus::Skipped
+            )
+        })
+        .filter_map(|stored| {
+            let node = &stored.input;
+            let deploy_wait = |wait: &NodeWait| {
+                stored.deploy_verification.as_ref().is_some_and(|planned| {
+                    wait.kind == WaitKind::Deploy
+                        && wait.reference == planned.merge_sha
+                        && campaign
+                            .nodes
+                            .iter()
+                            .filter_map(|peer| peer.deploy_verification.as_ref())
+                            .any(|peer| {
+                                peer.merge_sha == planned.merge_sha
+                                    && peer.deploy_target == planned.deploy_target
+                                    && peer.targets == planned.targets
+                                    && peer.observation.as_ref().is_some_and(|witness| {
+                                        witness.rollout.started_at >= planned.armed_at
+                                            && witness.verified_at < planned.deployment_deadline
+                                    })
+                            })
+                })
+            };
             let blocked = node.status == NodeStatus::Blocked;
             let reasons: Vec<StaleReason> = [
                 (
                     blocked
-                        && (node
-                            .wait
-                            .as_ref()
-                            .is_some_and(|wait| wait_satisfied(wait, &statuses, now))
-                            || closed_issues.is_some_and(|ids| ids.contains(&node.id))),
+                        && (node.wait.as_ref().is_some_and(|wait| {
+                            wait_satisfied(wait, &statuses, now) || deploy_wait(wait)
+                        }) || closed_issues.is_some_and(|ids| ids.contains(&node.id))),
                     StaleReason::WaitSatisfied,
                 ),
                 (

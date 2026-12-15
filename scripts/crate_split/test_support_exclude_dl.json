@@ -24,7 +24,6 @@
   {"file": "src/services/discord/tmux_watcher.rs", "item": "mod o_evidence_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/tmux_watcher/streaming_status_tick.rs", "item": "mod committed_progress_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/tmux_watcher/terminal_commit_epilogue.rs", "item": "mod continuation_marker_tests", "reason": "test_module", "cfg": ["test"]},
-  {"file": "src/services/discord/turn_bridge/completion_guard/completion_postgres.rs", "item": "mod terminal_sync_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_bridge/runtime_handoff_loop.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_bridge/stream_tick.rs", "item": "mod provider_output_guard_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_bridge/terminal_outcome_delivery.rs", "item": "mod delivery_epilogue_tests", "reason": "test_module", "cfg": ["test"]},
@@ -32,7 +31,6 @@
   {"file": "src/services/discord/turn_end_summary.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_finalizer.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_presence/activity.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
-  {"file": "src/services/discord/turn_presence/operator_notice.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_presence/supervisor.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_stop/mod.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]}
  ]

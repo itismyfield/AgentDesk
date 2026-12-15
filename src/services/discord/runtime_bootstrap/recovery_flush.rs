@@ -73,7 +73,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                     &provider_for_restore,
                 )
                 .await;
-                cleanup_orphan_tmux_sessions(&shared_for_tmux2).await;
 
                 // Clean up recovery markers
                 super::tmux::clear_recovery_handled_channels(&shared_for_tmux2).await;
@@ -82,9 +81,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             // Remove retired durable handoffs so stale legacy JSON cannot
             // influence startup.
             purge_legacy_durable_handoffs();
-
-            // #164: Re-deliver orphan pending dispatches from before restart
-            recover_orphan_pending_dispatches(&shared_for_restart_reports).await;
 
             // Kick off turns for channels that have queued messages but no
             // active turn. Without this, restored pending queues and handoff
@@ -118,6 +114,9 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 &shared_for_restart_reports,
             )
             .await;
+            #[cfg(unix)]
+            super::super::inflight::removal::recover_pending(&http_for_tmux, &shared_for_tmux2)
+                .await;
             let ts = chrono::Local::now().format("%H:%M:%S");
             // #5462 S5 §7.2-4: every provider bot prints this line, so untagged
             // it cannot say WHICH intake opened — and the reconcile-window
@@ -138,22 +137,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             &provider_for_restore,
         )
         .await;
-
-        // Thread-map validation is best-effort hygiene and can spend
-        // multiple REST round-trips on startup. Do not block intake
-        // reopening or queued-turn kickoff on it.
-        if shared_for_tmux2.pg_pool.is_some()
-            && STARTUP_THREAD_MAP_VALIDATION_STARTED
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!("  [{ts}] 🧹 THREAD-MAP: continuing validation in background");
-            spawn_startup_thread_map_validation(
-                shared_for_tmux2.pg_pool.clone(),
-                token_for_kickoff.clone(),
-            );
-        }
 
         // §7.2-4: the one arrival that IS a provider reconcile completing.
         run_startup_diagnostic_after_reconcile_barrier_for_provider(

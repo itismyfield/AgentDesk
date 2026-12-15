@@ -1,6 +1,11 @@
 //! The host pane runs the recorded relay, which owns the provider's pipes and lifetime.
 //! AgentDesk connects as a client. The relay and provider survive its exit, crash, or redeploy.
 
+#[path = "recorded_turn.rs"]
+mod recorded_turn;
+pub(crate) use recorded_turn::recover_prompt;
+pub use recorded_turn::{PromptFailure, RecordedObserver, RecordedRequest, prompt_recorded};
+
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -127,6 +132,53 @@ impl RelayLaunch {
         })
     }
 
+    pub fn reopen(
+        root: &Path,
+        plan: RecordedStdio,
+        source: &str,
+        provider: &Launch,
+    ) -> io::Result<Self> {
+        let (id, source) = source
+            .split_once(':')
+            .ok_or_else(|| invalid("invalid relay source"))?;
+        let id = uuid::Uuid::parse_str(id).map_err(|_| invalid("invalid relay log id"))?;
+        let base = root.join(plan.nonce());
+        let dir = base.join(RELAY);
+        if dir != Path::new(source) || !dir.canonicalize()?.starts_with(root.canonicalize()?) {
+            return Err(invalid("relay source belongs to another runtime"));
+        }
+        let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
+        let header = super::Prefix::header(&dir, id)?;
+        if header != spec.header
+            || spec.dir != dir
+            || spec.cwd != provider.cwd
+            || spec.program != provider.program
+            || spec.args != provider.args
+            || spec.env != resolved_env(provider)
+            || !spec.unset_env.iter().map(String::as_str).eq(provider
+                .unset_env
+                .iter()
+                .map(String::as_str)
+                .chain(HERDR_PANE_ENV))
+            || header.destination.to_string() != plan.owner.channel_id
+            || header.owner_node.as_deref() != Some(plan.owner.owner_node.as_str())
+            || header.execution_nonce != plan.execution_nonce
+        {
+            return Err(invalid("relay source differs from the launch"));
+        }
+        Ok(Self {
+            plan,
+            header,
+            dir,
+            cwd: spec.cwd,
+            command: String::new(),
+        })
+    }
+
+    pub(super) fn reattached(&self) -> bool {
+        self.command.is_empty()
+    }
+
     pub fn plan(&self) -> &RecordedStdio {
         &self.plan
     }
@@ -174,6 +226,10 @@ impl RelayLaunch {
     /// Attaches to this execution's endpoint with its own header. An endpoint that serves another
     /// execution holds the attach. A ready socket is not a ready ACP session.
     pub async fn attach(&self, within: Duration) -> io::Result<Controller> {
+        self.attach_for_turn(within, true).await
+    }
+
+    async fn attach_for_turn(&self, within: Duration, steering: bool) -> io::Result<Controller> {
         let deadline = Instant::now() + within;
         while let Err(error) = check_socket(&self.dir) {
             if Instant::now() >= deadline {
@@ -182,9 +238,12 @@ impl RelayLaunch {
             let retry = Instant::now() + Duration::from_millis(20);
             tokio::time::sleep_until(retry.min(deadline)).await;
         }
-        tokio::time::timeout_at(deadline, Controller::attach(&self.dir, &self.header))
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "relay attach timed out"))?
+        tokio::time::timeout_at(
+            deadline,
+            Controller::attach_for_turn(&self.dir, &self.header, steering),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "relay attach timed out"))?
     }
 }
 

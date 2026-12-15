@@ -160,7 +160,25 @@ async fn start_reserved_headless_turn_admitted(
     );
     let pool = shared.pg_pool.as_ref();
     let standing = admission::observe_standing(kept, label, owner.is_some());
-    if !prepared_herdr && let Some(refusal) = start_key.refusal(&replay_request, standing).await {
+    #[cfg(unix)]
+    let recorded_ready = replay_request
+        .recorded_imessage_candidate(
+            owner.is_none() && label.is_none() && headless_session_basis(kept, label).is_none(),
+        )
+        .is_some();
+    #[cfg(not(unix))]
+    let recorded_ready = false;
+    let blocks = |refusal: &crate::services::turn_host::HerdrRefusal| {
+        !recorded_ready
+            || !matches!(
+                refusal,
+                crate::services::turn_host::HerdrRefusal::ProviderUnsupported { .. }
+            )
+    };
+    if !prepared_herdr
+        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
+        && blocks(&refusal)
+    {
         #[cfg(unix)]
         if let Some(owner) = owner.as_ref() {
             owner.refused(refusal.clone());
@@ -242,7 +260,10 @@ async fn start_reserved_headless_turn_admitted(
     {
         return outcome;
     }
-    if prepared_herdr && let Some(refusal) = start_key.refusal(&replay_request, standing).await {
+    if prepared_herdr
+        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
+        && blocks(&refusal)
+    {
         admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
@@ -429,10 +450,8 @@ async fn start_reserved_headless_turn_admitted(
             .sessions
             .get(&channel_id)
             .and_then(|session| session.channel_name.as_deref());
-        DispatchProfile::for_turn(
-            None,
-            settings::resolve_dispatch_profile(channel_id, channel_name),
-        )
+        settings::resolve_dispatch_profile(channel_id, channel_name)
+            .unwrap_or(DispatchProfile::Full)
     };
 
     let fast_mode_channel_id =
@@ -532,9 +551,11 @@ async fn start_reserved_headless_turn_admitted(
             reservation.turn_id(channel_id),
         ));
     }
-    let session_retry_context = shares_channel_session
-        .then(|| take_session_retry_context(shared, channel_id, Some(&turn_id)))
-        .flatten();
+    let session_retry_context = if shares_channel_session {
+        take_session_retry_context(shared, channel_id, Some(&turn_id)).await
+    } else {
+        None
+    };
     let retry_context = session_retry_context.as_ref();
     let reply_context = retry_context.map(|c| c.formatted_context.clone());
     let lead = crate::services::imsg_reply::with_started_contract;
@@ -816,8 +837,6 @@ async fn start_reserved_headless_turn_admitted(
         role_binding.as_ref(),
         false,
         PromptProfiles::headless(dispatch_profile),
-        None,
-        None,
         sak_for_system,
         None,
         Some(&memory_settings),
@@ -900,7 +919,11 @@ async fn start_reserved_headless_turn_admitted(
         adk_session_key.as_deref(),
         adk_session_name.as_deref(),
         model_for_status.as_deref(),
-        "working",
+        if cfg!(unix) && crate::services::imsg_reply::agy_input::claimed().is_some() {
+            "idle"
+        } else {
+            "working"
+        },
         &provider,
         Some(&adk_session_info),
         None,
@@ -998,8 +1021,49 @@ async fn start_reserved_headless_turn_admitted(
     };
     let key = adk_session_key.as_deref();
     let channel_key = headless_session_basis(metadata.as_ref(), label).is_none();
+    let mut provider_execution_context = super::provider_isolation::execution_context(
+        &provider,
+        role_binding.as_ref(),
+        channel_id.get(),
+        adk_session_key.clone(),
+        tmux_session_name.clone(),
+        channel_name.clone(),
+    );
+    routine_metadata::mark_agy_routine(&mut provider_execution_context, source, metadata.as_ref());
     let host = crate::services::turn_host::for_key;
-    let turn_host = host(pool, &provider, channel_id.get(), key, channel_key).await;
+    let existing = || host(pool, &provider, channel_id.get(), key, channel_key);
+    #[cfg(unix)]
+    let recorded = match replay_request
+        .recorded_imessage(
+            &ctx.http,
+            &mut inflight_state,
+            super::agy_recorded::Input {
+                prompt: &context_prompt,
+                system: &system_prompt_owned,
+                model: model_for_turn.as_deref(),
+                cwd: &current_path,
+                allowed_tools: &allowed_tools,
+                cancel: &cancel_token,
+                context: &provider_execution_context,
+            },
+            &replay_start,
+            canonical_registration && owner.is_none() && channel_key && label.is_none(),
+        )
+        .await
+    {
+        Ok(recorded) => recorded,
+        Err(error) => {
+            unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+            return Err(error);
+        }
+    };
+    #[cfg(unix)]
+    let (recorded, turn_host) = match recorded {
+        Some((recorded, host)) => (Some(recorded), host),
+        None => (None, existing().await),
+    };
+    #[cfg(not(unix))]
+    let turn_host = existing().await;
     emit_planned_session_strategy(
         shared,
         channel_id,
@@ -1050,6 +1114,19 @@ async fn start_reserved_headless_turn_admitted(
             early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
         )
         .await?;
+
+    #[cfg(unix)]
+    if let Some(recorded) = recorded {
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let _registration = original_registration;
+            let _uploads = materialized_uploads;
+            if let Err(error) = recorded.run(shared, replay_start).await {
+                tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded iMessage custody held");
+            }
+        });
+        return Ok(HeadlessTurnStartOutcome::started(turn_id, receipt));
+    }
 
     let _ = attach_paused_turn_watcher_for_inflight(
         shared,
@@ -1123,15 +1200,6 @@ async fn start_reserved_headless_turn_admitted(
             .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
     };
     // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
-    let mut provider_execution_context = super::provider_isolation::execution_context(
-        &provider,
-        role_binding.as_ref(),
-        channel_id.get(),
-        adk_session_key.clone(),
-        tmux_session_name.clone(),
-        channel_name.clone(),
-    );
-    routine_metadata::mark_agy_routine(&mut provider_execution_context, source, metadata.as_ref());
     #[cfg(any(test, feature = "test-support"))]
     let seen = (&provider_execution_context, &current_path, source);
     #[cfg(any(test, feature = "test-support"))]
@@ -1273,28 +1341,7 @@ async fn start_reserved_headless_turn_admitted(
 
 #[cfg(test)]
 mod fresh_routine_tests {
-    use super::{fresh_routine_turn, persist_boundary_before_provider_clear};
     use crate::services::provider::ProviderKind;
-    use serde_json::json;
-    use std::cell::RefCell;
-
-    #[test]
-    fn explicit_fresh_routine_is_fresh_for_every_channel_path() {
-        assert!(fresh_routine_turn(Some(&json!({
-            "routine_id": "routine-1",
-            "is_dm": true,
-            "execution_strategy": "fresh"
-        }))));
-        assert!(fresh_routine_turn(Some(&json!({
-            "routine_id": "routine-1",
-            "is_dm": false,
-            "execution_strategy": "fresh"
-        }))));
-        assert!(fresh_routine_turn(Some(&json!({
-            "routine_id": "routine-1",
-            "execution_strategy": "fresh"
-        }))));
-    }
 
     // #3463's routine-name-first ordering is what keeps two routines on ONE
     // agent apart after truncation. A DM routine inherits that ordering, so pin
@@ -1312,27 +1359,6 @@ mod fresh_routine_tests {
             first, second,
             "routine-name-first labels must survive the 44-char tmux truncation"
         );
-    }
-
-    #[tokio::test]
-    async fn fresh_routine_path_does_not_clear_provider_when_boundary_fails() {
-        let events = RefCell::new(Vec::new());
-
-        let result = persist_boundary_before_provider_clear(
-            true,
-            true,
-            || async {
-                events.borrow_mut().push("boundary");
-                Err::<(), _>("persistence failed")
-            },
-            || async {
-                events.borrow_mut().push("clear");
-            },
-        )
-        .await;
-
-        assert_eq!(result, Err("persistence failed"));
-        assert_eq!(events.into_inner(), vec!["boundary"]);
     }
 }
 

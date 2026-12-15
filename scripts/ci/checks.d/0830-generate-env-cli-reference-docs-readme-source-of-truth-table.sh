@@ -1,4 +1,4 @@
-if run_check cargo "Generate env + CLI reference docs (README source-of-truth tables)"; then
+if run_check e2e "Generate env + CLI reference docs (README source-of-truth tables)"; then
 "$PYTHON" scripts/generate_env_reference.py
 "$PYTHON" scripts/generate_cli_reference.py
 "$PYTHON" -m unittest tests.test_generate_env_reference tests.test_generate_cli_reference

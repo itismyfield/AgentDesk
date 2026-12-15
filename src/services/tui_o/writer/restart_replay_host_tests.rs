@@ -373,26 +373,32 @@ fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
     (owed, sources.owe_key_builds, event)
 }
 
-#[tokio::test]
-async fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order() {
-    let sources = 16;
-    let bodies: Vec<_> = (0..128).map(|i| format!("body {i:03}")).collect();
+async fn check_linked_replay(sources: usize, count: usize, prefix: usize) -> Vec<String> {
+    let bodies: Vec<_> = (0..count).map(|i| format!("body {i:03}")).collect();
     let harness = linked_spools(sources, &bodies);
     harness.gate.acquired();
     let (mut expected, _, _) = replay_linked(&harness);
+    assert_eq!(expected.len(), count + sources);
+    let keys = expected.iter().filter_map(|item| match item {
+        Derived::Piece(piece) => Some((piece.unit_key.clone(), piece.index)),
+        _ => None,
+    });
+    assert!(keys.eq(bodies.iter().map(|body| (unit(&format!("{body}:0")), 0))));
     let mut writer = harness.writer();
-    for item in expected.drain(..2) {
+    let mut posted = 0;
+    for item in expected.drain(..prefix) {
+        posted += usize::from(matches!(item, Derived::Piece(_)));
         assert_eq!(writer.deliver(&item).await, Step::Done);
     }
     drop(writer);
-    assert_eq!(harness.port.posts(), ["body 000"]);
+    assert_eq!(harness.port.posts(), bodies[..posted]);
     let (owed, builds, event) = replay_linked(&harness);
     let summary = event.details.replay;
     assert_eq!(event.details.records, bodies.len() as u64);
     assert_eq!(summary.before, bodies.len() + sources);
     assert_eq!(
         (summary.posted, summary.excluded, summary.kept),
-        (1, 1, expected.len())
+        (posted, prefix - posted, expected.len())
     );
     assert!(!summary.deferred);
     assert_eq!(owed, expected);
@@ -403,12 +409,43 @@ async fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order()
                 _ => None,
             })
             .collect::<Vec<_>>(),
-        bodies[1..].iter().collect::<Vec<_>>()
+        bodies[posted..].iter().collect::<Vec<_>>()
     );
     assert!(
         (1..=sources).contains(&builds),
         "{builds} source keys for {sources} sources"
     );
+    harness.port.posts()
+}
+
+#[test]
+fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{RngSeed, TestRunner};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert_eq!(
+        runtime.block_on(check_linked_replay(16, 128, 2)),
+        ["body 000"]
+    );
+    let cases = (1usize..=4)
+        .prop_map(|depth| depth * 2)
+        .prop_flat_map(|sources| (Just(sources), sources..=24))
+        .prop_flat_map(|(sources, count)| (Just(sources), Just(count), 0..=count + sources));
+    TestRunner::new(ProptestConfig {
+        cases: 20,
+        rng_seed: RngSeed::Fixed(8803),
+        failure_persistence: None,
+        ..Default::default()
+    })
+    .run(&cases, |(sources, count, prefix)| {
+        runtime.block_on(check_linked_replay(sources, count, prefix));
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("seed=8803 {error}"));
 }
 
 #[tokio::test]

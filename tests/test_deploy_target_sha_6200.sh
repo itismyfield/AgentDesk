@@ -375,7 +375,7 @@ check_runtime_guide_deploy() (
     export AGENTDESK_ROOT_DIR="$leader_root" AGENTDESK_REPO_DIR="$LEADER"
     unset TMUX AGENTDESK_PEER_REPO_DIR AGENTDESK_DEPLOY_LOCK_HELD AGENTDESK_DEPLOY_LOCK_FILE \
         AGENTDESK_DEPLOY_PEER_INVOCATION
-    mkdir -p "$LEADER/skills" "$LEADER/policies" "$SEED/prompts"
+    mkdir -p "$LEADER/skills" "$SEED/prompts"
     ln -s "$(dirname "$DEPLOY_SH")" "$PEER/scripts"
     printf 'old guide\n' >"$SEED/$guide"
     git -C "$SEED" add -- "$guide"

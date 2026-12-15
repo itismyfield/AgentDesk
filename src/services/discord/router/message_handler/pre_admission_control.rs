@@ -168,13 +168,14 @@ async fn send_pre_admission_notice(
         let target = format!("channel:{}", channel_id.get());
         let session_key =
             build_adk_session_key(shared, channel_id, &ProviderKind::Codex, None).await;
-        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort(
+        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async(
             shared.pg_pool.as_ref(),
             &target,
             session_key.as_deref(),
             reason_code,
             &notice,
-        );
+        )
+        .await;
     }
 }
 
@@ -294,32 +295,5 @@ pub(super) mod pre_admission_control_tests {
         assert_eq!(carried("/model"), cont());
         assert_eq!(carried("/frobnicate"), cont());
         assert_eq!(carried("/goal clear"), clear);
-    }
-
-    pub(crate) fn session_with(uploads: &[&str], cleared: bool) -> DiscordSession {
-        DiscordSession {
-            session_id: None,
-            memento_context_loaded: false,
-            memento_reflected: false,
-            current_path: None,
-            history: Vec::new(),
-            pending_uploads: uploads.iter().map(|u| (*u).into()).collect(),
-            cleared,
-            channel_id: None,
-            channel_name: None,
-            category_name: None,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: 0,
-        }
-    }
-
-    pub(crate) async fn fixture(session: Option<DiscordSession>) -> (Arc<SharedData>, ChannelId) {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = ChannelId::new(5_660_003);
-        if let Some(session) = session {
-            shared.core.lock().await.sessions.insert(channel, session);
-        }
-        (shared, channel)
     }
 }

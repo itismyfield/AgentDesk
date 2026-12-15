@@ -88,7 +88,6 @@ fn identity_gate_refuses_foreign_send_paste_and_kill_without_mutation() {
     );
     let refused = [
         send_keys(&name, &["unexpected"]),
-        send_keys_timeout(&name, &["Enter"], Duration::from_secs(1)),
         send_literal(&name, "unexpected"),
         paste_buffer(&name, "s1-foreign", true),
     ];
@@ -327,17 +326,12 @@ fn identity_checked_panes_refuse_unmarked_submission_target() {
         crate::services::claude_tui::host_input::BusyOperation::for_session(
             &name,
             None,
-            program.clone(),
+            program,
             &crate::services::claude_tui::busy_inject::TIMING,
             false,
             std::sync::Arc::new(crate::services::provider::CancelToken::new()),
         )
     });
-    let actor = crate::services::tui_input::actor::pane::TmuxPane::with_program(
-        &name,
-        program,
-        Duration::from_secs(1),
-    );
     use crate::services::claude_tui::host_input::InputTransport;
     let submit = crate::services::tui_input::submission_tmux::SubmissionTmux
         .send_literal(&name, "unexpected");
@@ -364,10 +358,9 @@ fn identity_checked_panes_refuse_unmarked_submission_target() {
             InputRefusal::IdentityMismatch
         )))
     );
-    assert_eq!(
-        (busy.is_err(), actor.is_err()),
-        (true, true),
-        "both direct Pane constructors must check ownership"
+    assert!(
+        busy.is_err(),
+        "the direct Pane constructor must check ownership"
     );
     assert!(
         submit.is_err(),

@@ -228,11 +228,48 @@ pub async fn mailbox_take_next_soft_intervention(
     .await
 }
 
+pub struct AutomaticQueueTarget {
+    channel: ChannelId,
+    #[cfg(unix)]
+    transition: Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
+}
+
+impl From<ChannelId> for AutomaticQueueTarget {
+    fn from(channel: ChannelId) -> Self {
+        Self {
+            channel,
+            #[cfg(unix)]
+            transition: None,
+        }
+    }
+}
+
+pub(super) async fn mailbox_take_next_automatic_under_transition(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    transition: tokio::sync::OwnedMutexGuard<()>,
+) -> MailboxTakeNextSoftOutcome {
+    #[cfg(unix)]
+    let target = AutomaticQueueTarget {
+        channel,
+        transition: Some(Arc::new(transition)),
+    };
+    #[cfg(not(unix))]
+    let target = channel;
+    let outcome = mailbox_take_next_automatic_intervention(shared, provider, target).await;
+    #[cfg(not(unix))]
+    drop(transition);
+    outcome
+}
+
 pub async fn mailbox_take_next_automatic_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel_id: ChannelId,
+    target: impl Into<AutomaticQueueTarget>,
 ) -> MailboxTakeNextSoftOutcome {
+    let target = target.into();
+    let channel_id = target.channel;
     // Recover a known replaced root before dequeue; prior-process inflight stays with its owner.
     #[cfg(unix)]
     {
@@ -253,6 +290,24 @@ pub async fn mailbox_take_next_automatic_intervention(
         {
             return MailboxTakeNextSoftOutcome::default();
         }
+    }
+    #[cfg(unix)]
+    if super::recovery_engine::herdr_reader::first_input_waits_with_transition(
+        shared,
+        provider,
+        channel_id,
+        target.transition.as_ref(),
+    )
+    .await
+    {
+        super::arm_slow_idle_queue_backstop_if_queue_nonempty(
+            shared,
+            provider,
+            channel_id,
+            "herdr_reattach_pending",
+        )
+        .await;
+        return MailboxTakeNextSoftOutcome::default();
     }
     // A turn-mode direct turn holds no token; a busy or unreadable transcript keeps the queue whole.
     if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
@@ -382,104 +437,63 @@ async fn mailbox_take_soft_intervention(
     primary_message_id: Option<MessageId>,
     head_condition: TakeHeadCondition,
 ) -> MailboxTakeNextSoftOutcome {
-    loop {
-        // A closed actor's refusal spends no catch-up retry.
-        let Ok(result) = shared
-            .mailbox(channel_id)
-            .take_soft_matching_or_refused(
-                super::queue_persistence_context(shared, provider, channel_id),
-                primary_message_id,
-                head_condition.clone(),
-            )
-            .await
-        else {
-            return MailboxTakeNextSoftOutcome::default();
-        };
-        if result.selection_stale {
-            return MailboxTakeNextSoftOutcome {
-                selection_stale: true,
-                has_more: result.has_more,
-                ..Default::default()
-            };
-        }
-        let queue_len_after = result.queue_len_after;
-        super::apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-        if let Some(error) = result.persistence_error {
-            tracing::error!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                error = %error,
-                "mailbox dequeue failed durable pending-queue persistence"
-            );
-            return MailboxTakeNextSoftOutcome {
-                selection_stale: false,
-                intervention: None,
-                dispatch_lease: None,
-                has_more: result.has_more,
-                persistence_error: Some(error),
-            };
-        }
-        super::maybe_schedule_catch_up_retry_after_queue_drain(
-            shared,
-            provider,
-            channel_id,
-            queue_len_after,
-        );
-        let Some(intervention) = result.intervention else {
-            return MailboxTakeNextSoftOutcome {
-                selection_stale: false,
-                intervention: None,
-                dispatch_lease: None,
-                has_more: result.has_more,
-                persistence_error: None,
-            };
-        };
-
-        if let Some(stale) = super::stale_dispatch_turn_for_queued_intervention(
-            shared.pg_pool.as_ref(),
-            &intervention,
+    let Ok(result) = shared
+        .mailbox(channel_id)
+        .take_soft_matching_or_refused(
+            super::queue_persistence_context(shared, provider, channel_id),
+            primary_message_id,
+            head_condition.clone(),
         )
         .await
-        {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ⏭ DISPATCH-GUARD: dropped queued terminal dispatch {} in channel {} (status={})",
-                stale.dispatch_id,
-                channel_id,
-                stale.status
-            );
-            let queue_exit_events = [QueueExitEvent {
-                intervention: intervention.clone(),
-                kind: stale.queue_exit_kind,
-            }];
-            super::apply_queue_exit_feedback(shared, channel_id, &queue_exit_events).await;
-            let _ = super::mailbox_abandon_pending_dispatch(
-                shared,
-                provider,
-                channel_id,
-                intervention.message_id,
-            )
-            .await;
-            drop(result.dispatch_lease);
-            if primary_message_id.is_some() {
-                return MailboxTakeNextSoftOutcome {
-                    selection_stale: false,
-                    intervention: None,
-                    dispatch_lease: None,
-                    has_more: result.has_more,
-                    persistence_error: None,
-                };
-            }
-            continue;
-        }
-
+    else {
+        return MailboxTakeNextSoftOutcome::default();
+    };
+    if result.selection_stale {
+        return MailboxTakeNextSoftOutcome {
+            selection_stale: true,
+            has_more: result.has_more,
+            ..Default::default()
+        };
+    }
+    let queue_len_after = result.queue_len_after;
+    super::apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
+    if let Some(error) = result.persistence_error {
+        tracing::error!(
+            provider = provider.as_str(),
+            channel_id = channel_id.get(),
+            error = %error,
+            "mailbox dequeue failed durable pending-queue persistence"
+        );
         return MailboxTakeNextSoftOutcome {
             selection_stale: false,
-            intervention: Some(intervention),
-            dispatch_lease: result.dispatch_lease,
+            intervention: None,
+            dispatch_lease: None,
+            has_more: result.has_more,
+            persistence_error: Some(error),
+        };
+    }
+    super::maybe_schedule_catch_up_retry_after_queue_drain(
+        shared,
+        provider,
+        channel_id,
+        queue_len_after,
+    );
+    let Some(intervention) = result.intervention else {
+        return MailboxTakeNextSoftOutcome {
+            selection_stale: false,
+            intervention: None,
+            dispatch_lease: None,
             has_more: result.has_more,
             persistence_error: None,
         };
+    };
+
+    MailboxTakeNextSoftOutcome {
+        selection_stale: false,
+        intervention: Some(intervention),
+        dispatch_lease: result.dispatch_lease,
+        has_more: result.has_more,
+        persistence_error: None,
     }
 }
 

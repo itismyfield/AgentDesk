@@ -29,10 +29,8 @@ pub(super) async fn build(
         .unwrap_or(channel);
     let role = settings::resolve_role_binding(role_channel, name.as_deref());
     let memory = settings::memory_settings_for_binding(role.as_ref());
-    let profile = DispatchProfile::for_turn(
-        None,
-        settings::resolve_dispatch_profile(channel, name.as_deref()),
-    );
+    let profile = settings::resolve_dispatch_profile(channel, name.as_deref())
+        .unwrap_or(DispatchProfile::Full);
     let shared_knowledge =
         if profile == DispatchProfile::Full && matches!(provider, ProviderKind::Claude) {
             super::super::super::shared_memory::load_shared_knowledge()
@@ -61,8 +59,6 @@ pub(super) async fn build(
         role.as_ref(),
         false,
         PromptProfiles::inspection(profile),
-        None,
-        None,
         shared_knowledge.as_deref(),
         None,
         Some(&memory),

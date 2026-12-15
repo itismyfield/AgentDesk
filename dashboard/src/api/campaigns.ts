@@ -9,6 +9,8 @@ const idSchema = z
   .max(128)
   .regex(/^[A-Za-z0-9_.-]+$/);
 const roundSchema = z.number().int().positive().max(4_294_967_295);
+const prioritySlotSchema = z.enum(["0", "0'", "1", "2"]);
+const roiSchema = z.number().int().min(0).max(100);
 const timestampSchema = z.iso.datetime({ offset: true });
 const nullableText = z.string().nullable().default(null);
 const textList = z.array(z.string()).default([]);
@@ -53,6 +55,8 @@ export const campaignNodeSchema = z.looseObject({
   summary: nullableText,
   benefit: nullableText,
   post_merge_hold: nullableText,
+  priority: prioritySlotSchema.nullable().optional(),
+  roi: roiSchema.nullable().optional(),
   // Server-owned; PUT ignores them and keeps the stored values.
   auto_closed_from: z.looseObject({}).optional(),
   issue_drift: z.looseObject({ reason: z.string() }).optional(),
@@ -107,15 +111,32 @@ const campaignListResponseSchema = z.looseObject({
   limit: z.number().int().positive().max(500),
   offset: z.number().int().nonnegative(),
 });
-const campaignHandoffSchema = z.looseObject({
-  queued: z.array(z.looseObject({ node_id: z.string(), card_id: z.string(), run_id: z.string() })).default([]),
-  waiting: z.array(z.looseObject({ node_id: z.string(), reason: z.string(), detail: z.string().nullable().optional() })).default([]),
+const launchOrderEntrySchema = z.looseObject({
+  node_id: idSchema,
+  priority: prioritySlotSchema.nullable(),
+  roi: roiSchema.nullable(),
+  newly_unblocked: z.number().int().nonnegative(),
 });
-const campaignGetResponseSchema = z.looseObject({ campaign: campaignSchema, live: nodeLiveMapSchema.default({}) });
+const priorityStallEntrySchema = launchOrderEntrySchema.extend({
+  priority: prioritySlotSchema,
+  issue_url: nullableText,
+  status: campaignNodeStatusSchema,
+  phase: nullableText,
+  due_at: timestampSchema.nullable(),
+  wait: z.looseObject({
+    kind: z.enum(["node", "issue", "deploy", "decision", "time", "human"]),
+    ref: z.string(),
+  }).nullable(),
+  reasons: z.array(z.enum(["wait_satisfied", "overdue", "blocked_without_wait"])).min(1),
+});
+const campaignGetResponseSchema = z.looseObject({
+  campaign: campaignSchema,
+  live: nodeLiveMapSchema.default({}),
+  launch_order: z.array(launchOrderEntrySchema).default([]),
+  priority_stall: z.array(priorityStallEntrySchema).default([]),
+});
 const campaignSaveResponseSchema = z.looseObject({
   campaign: campaignSchema,
-  handoff: campaignHandoffSchema.optional(),
-  handoff_error: z.string().optional(),
 });
 const campaignDeleteResponseSchema = z.looseObject({
   deleted: z.string(),
@@ -127,6 +148,8 @@ export type CampaignNodeStatus = z.infer<typeof campaignNodeStatusSchema>;
 export type CampaignNode = z.infer<typeof campaignNodeSchema>;
 export type Campaign = z.infer<typeof campaignSchema>;
 export type CampaignNodeLive = z.infer<typeof campaignNodeLiveSchema>;
+export type CampaignLaunchEntry = z.infer<typeof launchOrderEntrySchema>;
+export type CampaignPriorityStall = z.infer<typeof priorityStallEntrySchema>;
 
 export interface HomeCampaignNodeSummary {
   id: string;
@@ -181,33 +204,21 @@ const campaignListParser = {
     return parsed;
   },
 };
-export type CampaignHandoff = z.infer<typeof campaignHandoffSchema>;
 /** Campaign id, then node id. */
 export type CampaignLive = Record<string, Record<string, CampaignNodeLive>>;
 
-let readsStarted = 0;
-/** Number of campaign reads started so far; a read numbered above it starts later. */
-export function campaignReadMark(): number {
-  return readsStarted;
-}
-
-// Reads never join a GET already in flight, so a read's number says when its data was fetched.
 export async function getCampaigns(options: { view: "home" }): Promise<{
   campaigns: HomeLegacyCampaignSummary[];
   live: CampaignLive;
-  read: number;
 }>;
 export async function getCampaigns(options?: { view?: "summary" }): Promise<{
   campaigns: Campaign[];
   live: CampaignLive;
-  read: number;
 }>;
 export async function getCampaigns(options?: { view?: "summary" | "home" }): Promise<{
   campaigns: Campaign[] | HomeLegacyCampaignSummary[];
   live: CampaignLive;
-  read: number;
 }> {
-  const read = ++readsStarted;
   if (options?.view === "home") {
     const campaigns = new Map<string, HomeLegacyCampaignSummary>();
     const limit = 100;
@@ -218,7 +229,7 @@ export async function getCampaigns(options?: { view?: "summary" | "home" }): Pro
         homeCampaignListResponseSchema,
       );
       for (const campaign of result.campaigns) campaigns.set(campaign.id, campaign);
-      if (result.campaigns.length < limit) return { campaigns: Array.from(campaigns.values()), live: {}, read };
+      if (result.campaigns.length < limit) return { campaigns: Array.from(campaigns.values()), live: {} };
     }
   }
   const campaigns = new Map<string, Campaign>();
@@ -230,7 +241,7 @@ export async function getCampaigns(options?: { view?: "summary" | "home" }): Pro
     const result = parsedListPages.has(raw) ? raw : campaignListParser.parse(raw);
     for (const campaign of result.campaigns) campaigns.set(campaign.id, campaign);
     Object.assign(live, result.live);
-    if (result.campaigns.length < limit) return { campaigns: Array.from(campaigns.values()), live, read };
+    if (result.campaigns.length < limit) return { campaigns: Array.from(campaigns.values()), live };
   }
 }
 
@@ -238,11 +249,19 @@ export async function getCampaign(id: string): Promise<Campaign> {
   return (await getCampaignDetail(id)).campaign;
 }
 
-/** One campaign with its nodes' live card state; numbered like list reads (see campaignReadMark). */
-export async function getCampaignDetail(id: string): Promise<{ campaign: Campaign; live: Record<string, CampaignNodeLive>; read: number }> {
-  const read = ++readsStarted;
+export async function getCampaignDetail(id: string): Promise<{
+  campaign: Campaign;
+  live: Record<string, CampaignNodeLive>;
+  launch_order?: CampaignLaunchEntry[];
+  priority_stall?: CampaignPriorityStall[];
+}> {
   const result = await request(`/api/campaigns/${encodeURIComponent(id)}`, { suppressErrorToast: true, shareInflight: false }, campaignGetResponseSchema);
-  return { campaign: result.campaign, live: result.live, read };
+  return {
+    campaign: result.campaign,
+    live: result.live,
+    launch_order: result.launch_order,
+    priority_stall: result.priority_stall,
+  };
 }
 
 /** A save that stopped before its PUT went out, so the server is unchanged. */
@@ -269,9 +288,8 @@ async function withStoredNodeDetails(campaign: Campaign, nodes: CampaignNode[]):
   });
 }
 
-// Omitting auto_queue keeps the stored value, so node edits never switch it.
-async function saveCampaign(campaign: Campaign, patch: Partial<Pick<Campaign, "nodes" | "auto_queue">>, timeoutMs?: number) {
-  const nodes = await withStoredNodeDetails(campaign, patch.nodes ?? campaign.nodes).catch((cause: unknown) => {
+async function saveCampaign(campaign: Campaign, patch: Pick<Campaign, "nodes">) {
+  const nodes = await withStoredNodeDetails(campaign, patch.nodes).catch((cause: unknown) => {
     throw new CampaignSaveNotSentError(cause);
   });
   return request(
@@ -279,14 +297,12 @@ async function saveCampaign(campaign: Campaign, patch: Partial<Pick<Campaign, "n
     {
       method: "PUT",
       suppressErrorToast: true,
-      timeoutMs,
       body: JSON.stringify({
         expected_revision: campaign.revision,
         title: campaign.title,
         description: campaign.description,
         status: campaign.status,
         round: campaign.round,
-        ...patch,
         nodes,
       }),
     },
@@ -304,18 +320,6 @@ export async function updateCampaignNode(campaign: Campaign, updated: CampaignNo
   return result.campaign;
 }
 
-export async function addCampaignNode(campaign: Campaign, added: CampaignNode): Promise<Campaign> {
-  const result = await saveCampaign(campaign, { nodes: [...campaign.nodes, added] });
-  return result.campaign;
-}
-
-/** Turning it on also queues the tasks that are ready now, so the save waits longer than the default. */
-export async function setCampaignAutoQueue(campaign: Campaign, enabled: boolean) {
-  const result = await saveCampaign(campaign, { auto_queue: enabled }, 60_000);
-  return { campaign: result.campaign, handoff: result.handoff ?? null, handoffError: result.handoff_error ?? null };
-}
-
-/** Deletes a non-active ledger campaign (`active` returns 409; linked Kanban cards stay untouched). */
 export async function deleteCampaign(id: string): Promise<{ deleted: string; deleted_revisions: number }> {
   return request(
     `/api/campaigns/${encodeURIComponent(id)}`,

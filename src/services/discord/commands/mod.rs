@@ -66,8 +66,6 @@ pub(in crate::services::discord) use super::model_catalog::{
     provider_supports_model_override, validate_model_input,
 };
 pub(super) use config::cmd_allowall;
-#[cfg(unix)]
-pub(in crate::services::discord) use config::effective_provider_for_channel;
 pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
     ModelPickerAction, build_model_picker_components_from_snapshot,
@@ -167,6 +165,8 @@ pub(super) mod effort_capability;
 #[cfg(unix)]
 pub(in crate::services::discord) mod effort_restart;
 
+#[cfg(unix)]
+pub(in crate::services::discord) use restart::herdr::resume as resume_herdr;
 #[cfg(unix)]
 pub(in crate::services::discord) use restart::herdr_seed_permit;
 #[cfg(all(test, unix))]

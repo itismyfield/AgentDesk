@@ -36,34 +36,14 @@ fn assert_boot_snapshot() {
     assert_eq!(
         expiry(),
         Some(BOOT_EXPIRY),
-        "the validated boot config must be installed before HTTP or policy engine startup"
-    );
-}
-
-fn assert_policy_engine_failure(config: &Config, pool: &sqlx::PgPool) {
-    let error = match crate::engine::PolicyEngine::new_with_pg(
-        config,
-        Some(pool.clone()),
-        crate::services::discord::health::slot_row_host_refusal,
-    ) {
-        Ok(_) => panic!("a policies path that names a file must fail engine startup"),
-        Err(error) => error,
-    };
-    assert!(
-        error.chain().any(|cause| {
-            cause
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotADirectory)
-        }),
-        "{error:#}"
+        "the validated boot config must be installed before HTTP startup"
     );
 }
 
 async fn assert_http_startup_failure(config: &Config) {
-    let engine = crate::ke_engine_test_host::policy_engine(config).unwrap();
     let error = tokio::time::timeout(
         Duration::from_secs(5),
-        crate::server::run(config.clone(), engine, None, None),
+        crate::server::run(config.clone(), None, None),
     )
     .await
     .expect("the HTTP startup future must return")
@@ -74,26 +54,21 @@ async fn assert_http_startup_failure(config: &Config) {
     );
 }
 
-async fn dcserver_scenario(scenario: &str, config: &Config, path: &Path, pool: &sqlx::PgPool) {
+async fn dcserver_scenario(config: &Config, path: &Path, pool: &sqlx::PgPool) {
     let _guard = crate::bootstrap::prepare_dcserver_boot(config, pool).await;
     assert_boot_snapshot();
     let mut edited = config.clone();
     edited.cluster.gateway_lease_idle_expiry_secs = EDIT_EXPIRY;
 
-    if scenario == "engine-init-failure" {
-        assert_policy_engine_failure(config, pool);
-        assert_boot_snapshot();
-    } else {
-        edit_and_observe(path, &edited).await;
-        assert_http_startup_failure(config).await;
-        assert_eq!(
-            expiry(),
-            Some(EDIT_EXPIRY),
-            "the HTTP startup future must not reinstall its old boot config"
-        );
-        tokio::time::sleep(DEBOUNCE + Duration::from_millis(50)).await;
-        edited.cluster.gateway_lease_idle_expiry_secs = 97;
-    }
+    edit_and_observe(path, &edited).await;
+    assert_http_startup_failure(config).await;
+    assert_eq!(
+        expiry(),
+        Some(EDIT_EXPIRY),
+        "the HTTP startup future must not reinstall its old boot config"
+    );
+    tokio::time::sleep(DEBOUNCE + Duration::from_millis(50)).await;
+    edited.cluster.gateway_lease_idle_expiry_secs = 97;
 
     edit_and_observe(path, &edited).await;
     assert_eq!(
@@ -130,8 +105,6 @@ async fn producer_scenario(scenario: &str, config: &Config, path: &Path, pool: &
     let _guard = crate::bootstrap::prepare_dcserver_boot(config, pool).await;
     assert_boot_snapshot();
     if scenario == "boot-producer" {
-        assert_policy_engine_failure(config, pool);
-        assert_boot_snapshot();
         return;
     }
     let mut edited = config.clone();
@@ -183,18 +156,7 @@ fn run_scenario(scenario: &str) {
     let mut config = Config::default();
     config.data.dir = root.join("data");
     config.config_hot_reload = !matches!(scenario, "boot-producer" | "http-producer");
-    config.policies.dir = root.join("policies");
-    config.policies.hot_reload = false;
     config.cluster.gateway_lease_idle_expiry_secs = BOOT_EXPIRY;
-    if matches!(scenario, "engine-init-failure" | "boot-producer") {
-        std::fs::write(
-            &config.policies.dir,
-            "a file cannot be a policies directory",
-        )
-        .unwrap();
-    } else {
-        std::fs::create_dir(&config.policies.dir).unwrap();
-    }
     let mut disk = config.clone();
     disk.cluster.gateway_lease_idle_expiry_secs = 59;
     write_config(&path, &disk);
@@ -207,8 +169,8 @@ fn run_scenario(scenario: &str) {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             match scenario {
-                "engine-init-failure" | "http-future-exit" => {
-                    dcserver_scenario(scenario, &config, &path, &pool).await;
+                "http-future-exit" => {
+                    dcserver_scenario(&config, &path, &pool).await;
                 }
                 "standalone-watch-scope" => standalone_scenario(&config, &path, &pool).await,
                 "boot-producer" | "http-producer" => {
@@ -245,11 +207,7 @@ fn daemon_snapshot_and_watcher_outlive_http_pg() {
     if let Ok(scenario) = std::env::var(CHILD) {
         run_scenario(&scenario);
     } else {
-        for scenario in [
-            "engine-init-failure",
-            "http-future-exit",
-            "standalone-watch-scope",
-        ] {
+        for scenario in ["http-future-exit", "standalone-watch-scope"] {
             run_child(scenario);
         }
     }

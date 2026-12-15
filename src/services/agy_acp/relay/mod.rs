@@ -2,11 +2,13 @@
 //! with piped stdio. No admission route starts this service by default.
 
 mod cancel;
+mod idle;
 mod journal;
 pub mod launch;
 #[cfg(test)]
 mod normalization_tests;
 pub mod output;
+mod steering;
 mod transport;
 
 use std::collections::HashSet;
@@ -28,9 +30,13 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 pub(crate) use cancel::CancelExecution;
-pub use journal::{Action, Direction, Entry, Header, LOG, Prefix, Record, SOCKET, Span};
+pub(super) use idle::sealed_quiet;
+pub use journal::{
+    Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
+};
+pub(crate) use steering::{SteerRequest, observe_steering_at_barrier};
 pub use transport::Controller;
-pub(crate) use transport::cancel_execution;
+pub(crate) use transport::{cancel_execution, fence_steering, retire_idle, submit_steering};
 
 use journal::{Journal, invalid};
 
@@ -39,29 +45,36 @@ struct Grant {
     epoch: u64,
     barrier: Span,
     digest: [u8; 32],
+    #[serde(default)]
+    steering: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Progress {
     end: u64,
     exited: bool,
+    retiring: bool,
 }
 
 struct State {
     header: Header,
     log: Journal,
     seat: watch::Sender<u64>,
+    steering: bool,
     progress: watch::Sender<Progress>,
     causes: HashSet<u64>,
     accepted: HashSet<String>,
     input_failed: bool,
     prompts: cancel::Prompts,
+    idle: idle::Activity,
 }
 
 impl State {
     fn append(&mut self, record: Record) -> io::Result<Span> {
         let pos = self.log.append(&record)?;
         cancel::observe(&mut self.prompts, &record);
+        self.idle
+            .record(&record, pos.start, std::time::Instant::now());
         if matches!(record, Record::Inbound { .. } | Record::Intent { .. }) {
             self.causes.insert(pos.start);
         }
@@ -72,8 +85,13 @@ impl State {
         Ok(pos)
     }
 
-    fn attach(&mut self, header: Header) -> io::Result<(Grant, watch::Receiver<u64>)> {
-        if header != self.header || self.progress.borrow().exited {
+    fn attach(
+        &mut self,
+        header: Header,
+        steering: bool,
+    ) -> io::Result<(Grant, watch::Receiver<u64>)> {
+        if header != self.header || self.progress.borrow().exited || self.progress.borrow().retiring
+        {
             return Err(invalid("relay attachment held"));
         }
         let frozen_epoch = *self.seat.borrow();
@@ -85,16 +103,21 @@ impl State {
             epoch,
         })?;
         self.seat.send_replace(epoch);
+        self.steering = steering;
         let grant = Grant {
             epoch,
             barrier: span,
             digest: self.log.digest(),
+            steering,
         };
         Ok((grant, self.seat.subscribe()))
     }
 
     fn check_epoch(&self, epoch: u64) -> io::Result<()> {
-        if *self.seat.borrow() != epoch || self.progress.borrow().exited {
+        if *self.seat.borrow() != epoch
+            || self.progress.borrow().exited
+            || self.progress.borrow().retiring
+        {
             return Err(invalid("relay controller fenced"));
         }
         Ok(())
@@ -173,22 +196,25 @@ impl Relay {
     pub fn create(dir: &Path, header: Header) -> io::Result<Self> {
         let log = Journal::create(dir, &header)?;
         let path = dir.join(SOCKET);
-        let listener = StdListener::bind(&path)?;
+        let listener = StdListener::bind(journal::socket_address(dir)?)?;
         listener.set_nonblocking(true)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         let (notify, progress) = watch::channel(Progress {
             end: log.end(),
             exited: false,
+            retiring: false,
         });
         let state = State {
             header: header.clone(),
             log,
             seat: watch::channel(0).0,
+            steering: false,
             progress: notify,
             causes: HashSet::new(),
             accepted: HashSet::new(),
             input_failed: false,
             prompts: cancel::Prompts::default(),
+            idle: idle::Activity::new(std::time::Instant::now()),
         };
         Ok(Self {
             dir: dir.to_path_buf(),
@@ -200,7 +226,7 @@ impl Relay {
     }
 
     pub async fn run(self, mut child: Child) -> io::Result<()> {
-        let mut stdin = child
+        let stdin = child
             .stdin
             .take()
             .ok_or_else(|| invalid("missing relay stdin"))?;
@@ -209,8 +235,23 @@ impl Relay {
             .stdout
             .take()
             .ok_or_else(|| invalid("missing relay stdout"))?;
+        let mut retire = self.progress.clone();
         let wait = async {
-            match child.wait().await {
+            let status = tokio::select! {
+                status = child.wait() => status,
+                Ok(()) = async { retire.wait_for(|progress| progress.retiring).await.map(drop) } => {
+                    match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
+                        Ok(status) => status,
+                        Err(_) => {
+                            match child.kill().await {
+                                Ok(()) => child.wait().await,
+                                Err(error) => Err(error),
+                            }
+                        }
+                    }
+                }
+            };
+            match status {
                 Ok(status) => record_exit(&self.state, status).await,
                 Err(error) => {
                     self.state
@@ -230,7 +271,7 @@ impl Relay {
                 self.state.hold_on_error(pump(
                     &self.dir,
                     &self.header,
-                    &mut stdin,
+                    stdin,
                     &self.state,
                     self.progress
                 )),
@@ -294,7 +335,7 @@ async fn capture(stdout: &mut ChildStdout, shared: &Shared) -> io::Result<()> {
 async fn pump(
     dir: &Path,
     header: &Header,
-    stdin: &mut ChildStdin,
+    mut stdin: ChildStdin,
     shared: &Shared,
     mut progress: watch::Receiver<Progress>,
 ) -> io::Result<()> {
@@ -304,6 +345,9 @@ async fn pump(
     let mut writable = true;
     loop {
         let frontier = *progress.borrow_and_update();
+        if frontier.retiring {
+            return Ok(());
+        }
         // Only this pump advances this cursor. A wake can coalesce arbitrarily many appends.
         let (next, pending) = tokio::task::spawn_blocking(move || -> io::Result<_> {
             while let Some(entry) = reader.next_until(frontier.end)? {

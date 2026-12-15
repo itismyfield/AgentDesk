@@ -10,7 +10,6 @@ enum StaticSendSource {
     LifecycleNotifier,
     RoutingTransition,
     RoutineRuntime,
-    ScheduledMessage,
     HeadlessTurn,
     SloAlerter,
     AutoQueueMonitor,
@@ -65,7 +64,6 @@ const POLICIES: &[SourcePolicy] = &[
     policy!(LifecycleNotifier, "lifecycle_notifier", LOOPBACK),
     policy!(RoutingTransition, "routing_transition", LOOPBACK),
     policy!(RoutineRuntime, "routine-runtime", LOOPBACK),
-    policy!(ScheduledMessage, "scheduled_message", LOOPBACK),
     policy!(HeadlessTurn, "headless_turn", LOOPBACK),
     policy!(SloAlerter, "slo_alerter", LOOPBACK),
     policy!(AutoQueueMonitor, "auto-queue-monitor", LOOPBACK),
@@ -92,7 +90,7 @@ const POLICIES: &[SourcePolicy] = &[
     policy!(Dashboard, "dashboard", DASHBOARD),
 ];
 
-pub const RETIRED_SEND_SOURCES: &[&str] = &["merge-automation"];
+pub const RETIRED_SEND_SOURCES: &[&str] = &["merge-automation", "scheduled_message"];
 
 pub(crate) fn is_static_notice_kind(source: &str) -> bool {
     let Some(policy) = POLICIES
@@ -114,7 +112,6 @@ pub(crate) fn is_static_notice_kind(source: &str) -> bool {
             | LifecycleNotifier
             | RoutingTransition
             | RoutineRuntime
-            | ScheduledMessage
             | SloAlerter
             | AutoQueueMonitor
             | Inventory
@@ -144,10 +141,12 @@ pub(crate) fn is_static_loopback_source(source: &str) -> bool {
     is_allowed_static_source(source, LOOPBACK)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn static_source_count(caller_mask: u8) -> usize {
-    POLICIES
-        .iter()
-        .filter(|policy| policy.caller_mask == caller_mask)
-        .count()
+#[cfg(test)]
+pub(crate) mod tests {
+    pub(crate) fn static_source_count(caller_mask: u8) -> usize {
+        super::POLICIES
+            .iter()
+            .filter(|policy| policy.caller_mask == caller_mask)
+            .count()
+    }
 }

@@ -142,7 +142,7 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 | dcserver 재시작 | 래치 `input.rs:303`(메모리), 훅 버퍼 `claude_tui/hook_registry.rs:52`(TTL 30초, 메모리) | 래치·훅 증거 소실. rollout·binding log·spawn nonce marker는 남는다 |
 | 새 Codex 실행(tmux) | `codex/tui_session_launch/first_input.rs:225`~`:340`, `launch_policy.rs:147` | 새 execution nonce, 새 rollout 또는 resume. SessionStart 훅과 rollout 헤더는 첫 프롬프트 때 온다 [F] |
 | 새 Codex 실행(herdr) | `codex/herdr_turn.rs:217` `fresh_launch`, `:242` `pending_launch`, `:300` `hook_logged`, `:311` `logged_source` | 실행 nonce 자신의 Startup binding event가 source |
-| 프로세스 종료 | tmux `platform/tmux.rs:1005` `pane_liveness`, herdr `session_host/herdr_gate.rs:758` `read_execution` → `PaneProvider::Exited` `:78` | 턴은 끊기고 rollout에는 종료 기록이 없다 |
+| 프로세스 종료 | tmux `platform/tmux.rs`의 `pane_liveness`, herdr `session_host/herdr_gate.rs:758` `read_execution` → `PaneProvider::Exited` `:78` | 턴은 끊기고 rollout에는 종료 기록이 없다 |
 
 ### 1.5 입력 출처 분류표
 
@@ -185,7 +185,7 @@ Enter 뒤 확인을 rollout 영수증(`busy_inject/rollout.rs:419` `submitted`)�
 
 ### 1.7 기존 tmux pane을 끝내는 모든 길 (사유 × 호출자)
 
-교체 전 판정 확인을 어디에 거는지는 이 표 하나로 정한다. 1.6·2절·3절은 이 표를 가리킨다. `git grep`으로 확인한 범위: `Replacement::begin`의 생산 호출자는 둘(`codex/absence_launch.rs:274`, `codex_tui/warm_followup/submit.rs:68`), `CodexWarmFallbackReason`은 여섯(`warm_followup.rs:25`~`:32`), `cleanup_existing_codex_tui_session`의 호출자는 하나(`absence_launch.rs:280`), `kill_legacy_pane`의 생산 호출자는 하나(`submit.rs:72`), `try_codex_tui_warm_followup`의 생산 호출자는 하나(`absence_launch.rs:235`. `codex.rs:2155`는 시험), `settle_submit`의 생산 호출자는 하나(`warm_followup.rs:605`)다. `codex_tui/warm_followup.rs`의 `verified_warm`은 검증에 실패하면 기존 pane을 보존한다.
+교체 전 판정 확인을 어디에 거는지는 이 표 하나로 정한다. 1.6·2절·3절은 이 표를 가리킨다. `git grep`으로 확인한 범위: `Replacement::begin`의 생산 호출자는 둘(`codex/absence_launch.rs:274`, `codex_tui/warm_followup/submit.rs:68`), `CodexWarmFallbackReason`은 여섯(`warm_followup.rs:25`~`:32`), `cleanup_existing_codex_tui_session`의 호출자는 하나(`absence_launch.rs:280`), `kill_legacy_pane`의 생산 호출자는 하나(`submit.rs:72`), `try_codex_tui_warm_followup`의 생산 호출자는 하나(`absence_launch.rs:235`. `src/services/codex.rs`의 `verified_warm_reuse_holds_instead_of_returning_legacy_or_destructive_fallback`은 시험), `settle_submit`의 생산 호출자는 하나(`warm_followup.rs:605`)다. `codex_tui/warm_followup.rs`의 `verified_warm`은 검증에 실패하면 기존 pane을 보존한다.
 
 | 사유 | 생기는 곳 | pane을 끝내는 곳 | 지금 | d3의 교체 전 확인 |
 |---|---|---|---|---|

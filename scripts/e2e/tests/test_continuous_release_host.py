@@ -244,7 +244,7 @@ class Driver(Fixture):
             for index, marker in enumerate(markers[:prompts]):
                 try:
                     if index == 2:
-                        client.send("20", "!clear now")
+                        client.send("20", "!clear")
                         session.append(self.root / f"session-{len(posted.sent)}.jsonl")
                     client.send("20", f"say {marker}")
                     row["marker_counts"][marker] = 1
@@ -432,9 +432,9 @@ class Driver(Fixture):
         self.assertEqual((len(prompts), report["status"], report["reason"], report["tokens"]), (3, "UNEVALUABLE", "TURN_OVER_BUDGET", 519))
         report, prompts, _ = self.drive(budget_left={"turns": 3, "tokens": 300, "time_s": 10, "deadline": self.now - 1})
         self.assertEqual((prompts, report["reason"], report["native_turns"]), ([], "TURN_BUDGET_EXHAUSTED", 0))
-        for stray in ("an unplanned prompt", "!stop"):
+        for stray in ("an unplanned prompt", "!stop", "!clear now"):
             report, prompts, _ = self.drive(stray=stray)
-            self.assertEqual((len(prompts), report["reason"], report["native_turns"]), (1, "UNPLANNED_PROVIDER_INPUT", 1))
+            self.assertEqual((len(prompts), report.get("reason"), report["native_turns"]), (1, "UNPLANNED_PROVIDER_INPUT", 1))
 
     def gated(self, provider, lookup, deadline, *sends):
         """Post through the real Discord client behind a fresh gate; a send may write the transcript after it."""
@@ -456,7 +456,7 @@ class Driver(Fixture):
             return log
 
         late = self.gated("claude", lookup, deadline, ("say M1", lambda: None))
-        expired = self.gated("claude", lambda: log, deadline - 1, ("!clear now", lambda: None))
+        expired = self.gated("claude", lambda: log, deadline - 1, ("  !clear  ", lambda: None))
         self.assertEqual((late, expired), (([], "TURN_BUDGET_EXHAUSTED"), ([], "TURN_BUDGET_EXHAUSTED")))
 
     def test_a_codex_turn_missing_its_final_usage_or_over_its_limit_stops_the_next_prompt(self):

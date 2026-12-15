@@ -20,23 +20,16 @@ async fn a_renumbered_source_legacy_stays_behind_is_given_up_only_after_the_stal
     harness.gate.acquired();
     let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-    let legacy = Cursor {
-        path: path.clone(),
-        cursor: debt.len() as u64,
-        frontier: 0,
-    };
-    *io.legacy.lock().unwrap() = Some(Arc::new(legacy));
     let tasks = start_host(&harness, &io, &ready);
     polls(3).await;
-    assert_eq!(adoption(CHANNEL), Adoption::Deferred);
-    let minutes = |n: u64| std::time::Duration::from_secs(n * 60);
-    tokio::time::sleep(minutes(39)).await;
-    assert_eq!(adoption(CHANNEL), Adoption::Deferred);
-    // A renumbered file that stays still keeps the stall clock running to its end.
-    tokio::time::sleep(minutes(3)).await;
     assert_eq!(adoption(CHANNEL), Adoption::Committed);
     let init = harness.store.read_init(CHANNEL).unwrap().unwrap();
     assert_eq!(init.sources[0].source_id, logged);
+    assert_eq!(
+        init.sources[0].delivery_start,
+        std::fs::metadata(path).unwrap().len()
+    );
+    assert!(harness.port.posts().is_empty());
     assert_eq!(io.alarms.halted(), []);
     abort(tasks);
 }

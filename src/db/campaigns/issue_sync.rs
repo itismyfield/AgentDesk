@@ -109,8 +109,18 @@ fn is_finished(status: NodeStatus) -> bool {
     matches!(status, NodeStatus::Completed | NodeStatus::Skipped)
 }
 
-fn held_after_merge(node: &Node) -> bool {
-    node.input.post_merge_hold.is_some() || node.input.phase == Some(NodePhase::DeployCheck)
+fn can_auto_close(node: &Node, fact: &IssueFact) -> bool {
+    !is_finished(node.input.status)
+        && node.input.post_merge_hold.is_none()
+        && node.input.phase != Some(NodePhase::DeployCheck)
+        && !node
+            .deploy_verification
+            .as_ref()
+            .is_some_and(super::deploy_checks::Verification::outstanding)
+        && node
+            .auto_closed_from
+            .as_ref()
+            .is_none_or(|auto| auto.issue_closed_at != fact.closed_at)
 }
 
 /// Issue number of a node linked to an issue of `repo`.
@@ -146,14 +156,7 @@ pub fn fetch_targets(
             let may_change = if fact.open {
                 node.auto_closed_from.is_some()
             } else {
-                // Only a fresh read may clear a drift report.
-                node.issue_drift.is_some()
-                    || !is_finished(node.input.status)
-                        && !held_after_merge(node)
-                        && node
-                            .auto_closed_from
-                            .as_ref()
-                            .is_none_or(|auto| auto.issue_closed_at != fact.closed_at)
+                node.issue_drift.is_some() || can_auto_close(node, fact)
             };
             may_change.then_some(number)
         })
@@ -285,21 +288,12 @@ fn on_closed(
         .issue_drift
         .take_if(|drift| fact.fetched_at.is_some_and(|at| at > drift.observed_at))
         .is_some();
-    let unchanged = if cleared {
-        Decision::Changed
-    } else {
-        Decision::Unchanged
-    };
-    if is_finished(node.input.status) || held_after_merge(node) {
-        return unchanged;
-    }
-    // A node a person reopened after the automatic close stays open for that closing.
-    if node
-        .auto_closed_from
-        .as_ref()
-        .is_some_and(|auto| auto.issue_closed_at == fact.closed_at)
-    {
-        return unchanged;
+    if !can_auto_close(node, fact) {
+        return if cleared {
+            Decision::Changed
+        } else {
+            Decision::Unchanged
+        };
     }
     let (true, Some(closing)) = (fresh, fact.closing.as_ref()) else {
         return Decision::Deferred;
@@ -321,6 +315,7 @@ fn on_closed(
         synced_at: now,
         manually_changed: false,
         wait: node.input.wait.take(),
+        due_at: node.input.due_at,
     });
     node.input.status = to_status;
     node.input.stage = to_stage.to_owned();
@@ -338,24 +333,24 @@ fn on_open(
     fresh: bool,
     now: DateTime<Utc>,
 ) -> Decision {
-    if let Some(auto) = node.auto_closed_from.clone() {
-        // The record also stops a second close, so only a read newer than the node consumes it.
-        if !fresh {
-            return Decision::Deferred;
-        }
-        // Consuming the record is a write, so older reads must not act on this node any more.
-        node.auto_closed_from = None;
+    if !fresh && node.auto_closed_from.is_some() {
+        return Decision::Deferred;
+    }
+    if let Some(auto) = node.auto_closed_from.take() {
         node.updated_at = now;
         if auto.can_restore(&node.input) {
             node.input.status = auto.status;
-            node.input.stage = auto.stage.clone();
-            node.input.wait = auto.wait.clone();
+            node.input.stage = auto.stage;
+            if auto.status == NodeStatus::Blocked {
+                node.input.wait = auto.wait;
+                node.input.due_at = auto.due_at.or(node.input.due_at);
+            }
             node.issue_drift = None;
             node.input.evidence_records.push(EvidenceRecord {
                 summary: format!(
                     "GitHub issue #{number} reopened; node restored to {}/{} by github-sync",
                     status_label(auto.status),
-                    auto.stage
+                    node.input.stage
                 ),
                 command: None,
                 result: Some("restored".into()),

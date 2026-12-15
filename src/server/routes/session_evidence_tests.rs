@@ -14,7 +14,6 @@ fn state(pool: sqlx::PgPool) -> AppState {
     let broadcast_tx = crate::eventbus::new_broadcast();
     AppState {
         pg_pool: Some(pool),
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
@@ -171,6 +170,7 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     let pane = "AgentDesk-claude-evidence-cc";
     let [key, _] =
         session_locator::candidates(None, &shared.token_hash, &ProviderKind::Claude, pane, None)
+            .await
             .expect("local rebind key");
     sqlx::query("UPDATE sessions SET session_key = $1, last_heartbeat = NOW()")
         .bind(&key)

@@ -19,6 +19,12 @@ pub struct AgyTarget {
     pub(crate) logical_channel: u64,
 }
 
+impl AgyTarget {
+    pub fn logical_channel(self) -> u64 {
+        self.logical_channel
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub(crate) struct AgyTurnKey {
     pub(crate) id: u64,

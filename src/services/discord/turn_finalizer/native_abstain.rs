@@ -213,8 +213,10 @@ pub(in crate::services::discord::turn_finalizer) fn handle(
     {
         return Err("abstain row custody changed".into());
     }
-    if registered.row_witness.is_none() {
-        registered.row_witness = input.row_witness.clone();
+    if registered.row_witness.is_none()
+        && let Some(row) = &input.row_witness
+    {
+        Arc::make_mut(registered).row_witness = Some(row.clone());
     }
     if input.actor.is_none() {
         if finish.is_some() {

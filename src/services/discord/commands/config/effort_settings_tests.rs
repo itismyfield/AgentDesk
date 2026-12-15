@@ -9,6 +9,90 @@ const ASTRA: &str = "gpt-6-astra";
 const SOL: &str = "gpt-6.1-sol";
 const LUNA: &str = "gpt-6-luna";
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
+    use crate::services::discord::host_defer_gate::tests::map_channel;
+    use crate::services::discord::internal_api::with_scoped_for_tests;
+    use crate::services::discord::make_shared_data_for_tests_with_storage;
+
+    let _root = TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let public = db.connect_and_migrate().await;
+    let local = db.connect_and_migrate_with_max_connections(1).await;
+    let shared = make_shared_data_for_tests_with_storage(Some(public.clone()));
+    let fallback = make_shared_data_for_tests_with_storage(Some(local.clone()));
+    let [path, missing, blank, stale] =
+        [819101, 819102, 819103, 819104].map(serenity::ChannelId::new);
+    let key = |channel: serenity::ChannelId| {
+        format!(
+            "discord:last_session:{}:{}",
+            shared.token_hash,
+            channel.get()
+        )
+    };
+    sqlx::query(
+        "INSERT INTO public.kv_meta (key, value)
+         VALUES ($1, '/public'), ($2, '/public'), ($3, '/public'), ($4, '/public')",
+    )
+    .bind(key(path))
+    .bind(key(missing))
+    .bind(key(blank))
+    .bind(key(stale))
+    .execute(&public)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TEMP TABLE kv_meta (LIKE public.kv_meta INCLUDING ALL)")
+        .execute(&local)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value, expires_at)
+         VALUES ($1, ' /local ', NULL), ($2, '   ', NULL), ($3, '/stale', NOW())",
+    )
+    .bind(key(path))
+    .bind(key(blank))
+    .bind(key(stale))
+    .execute(&local)
+    .await
+    .unwrap();
+
+    let read = |channel| {
+        with_scoped_for_tests(
+            0,
+            Some(local.clone()),
+            current_working_dir(&shared, channel),
+        )
+    };
+    let scoped = read(path).await;
+    let absent = [read(missing).await, read(blank).await, read(stale).await];
+    let explicit = with_scoped_for_tests(0, None, current_working_dir(&fallback, stale)).await;
+    let expired = {
+        let _deadline =
+            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(Instant::now());
+        read(path).await
+    };
+    map_channel(&shared, path, "saved-path").await;
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&path)
+        .unwrap()
+        .current_path = Some("/memory".into());
+    let memory = read(path).await;
+    local.close().await;
+    public.close().await;
+    db.drop().await;
+
+    assert_eq!(scoped.as_deref(), Some(" /local "));
+    assert_eq!(absent, [None, None, None]);
+    assert_eq!(explicit.as_deref(), Some("/stale"));
+    assert_eq!(expired, None);
+    assert_eq!(memory.as_deref(), Some("/memory"));
+}
+
 fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
     let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
         .lock()

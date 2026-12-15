@@ -23,8 +23,7 @@ from scripts.ci.script_check_registry import registry_text
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
 # PG15 exact-proof ids file -> the workspace package whose lib binary runs it (None: the root package).
-PG15_LANES = {"scripts/ci/pg15_required_ids.txt": None, "scripts/ci/pg15_required_engine_ids.txt": "adk-engine",
-              "scripts/ci/pg15_required_runtime_ids.txt": "adk-runtime"}
+PG15_LANES = {"scripts/ci/pg15_required_runtime_ids.txt": "adk-runtime"}
 # The gate pin as the workflow holds it; fixtures that edit the gate swap this value for the edited hash.
 CI_RUNNER_HARDENING_SHA256 = re.search(
     r"pin scripts/check-ci-runner-hardening\.sh ([0-9a-f]{64})", PR_WORKFLOW.read_text(encoding="utf-8")
@@ -61,12 +60,6 @@ CFG_SHIM_CONSUMERS = (
     "src/services/discord/tui_prompt_relay/synthetic_start/claim.rs",
 )
 UNREACHABLE_RUST_FILES = (
-    ("src/dispatch/dispatch_context/completed_work.rs",
-     "src/dispatch/dispatch_context.rs"),
-    ("src/dispatch/dispatch_context/fallback_targets.rs",
-     "src/dispatch/dispatch_context.rs"),
-    ("src/dispatch/dispatch_context/issue_scope.rs",
-     "src/dispatch/dispatch_context.rs"),
     ("src/services/discord/tmux/monitor_auto_turn_inflight_tests.rs",
      "src/services/discord/tmux/monitor_auto_turn_inflight.rs"),
     ("src/services/discord/tmux/task_notification_kind_restart_roundtrip_tests.rs",
@@ -490,7 +483,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
              for line in str(step.get("run", "")).splitlines() if line.strip()],
             [
                 "just fmt-check",
-                "npm run test:policies",
                 "set -o pipefail",
                 "mkdir -p target/clippy-observation",
                 "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
@@ -822,6 +814,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "src/services/discord/health/relay_state.rs",
             "src/services/discord/health/relay_state/coord.rs",
             "src/services/discord/health/relay_state/lease.rs",
+            "src/services/provider_usage/pressure.rs",
         ):
             with self.subTest(path=path):
                 context = {"github.event.pull_request.draft": False}
@@ -1038,7 +1031,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 if line.strip()
             ],
             [
-                "npm run test:policies",
                 "just fmt-check",
                 "set -o pipefail",
                 "mkdir -p target/clippy-observation",
@@ -1703,10 +1695,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "step after protected pair": workflow.replace(
                 scripts,
                 scripts.replace(
-                    "      - name: Upload maintainability audit artifact\n",
+                    "      - name: Upload giant-file progress evidence\n",
                     "      - name: Harmless post-protection setup\n"
                     "        run: true\n\n"
-                    "      - name: Upload maintainability audit artifact\n",
+                    "      - name: Upload giant-file progress evidence\n",
                     1,
                 ),
                 1,
@@ -2361,7 +2353,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (scripts, None, "    needs: changes\n", "    needs: [changes]\n", "Script checks runner job must retain exact needs"),
             ("changes", None, "    if: ${{ !github.event.pull_request.draft }}", "    if: always()", 'required needs closure job "changes" must exist with its exact if'),
             ("rust_build", None, "    needs: changes\n", "    needs: {job: changes}\n", "required needs closure job rust_build has unsupported needs shape"),
-            ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
+            ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'gcp'", "ADK_CI_BUILD_RUNNER != 'hosted'", "hosted runner policy"),
             ("required_contexts", None, "      - check_fast_cross_os_targets\n", "", "required needs closure changed"),
             ("required_contexts", "Reject draft PR", "          exit 1\n", "          exit 0\n", "required_contexts must retain its exact judge, pins and needs"),
             ("required_contexts", "Reject draft PR", "        shell: bash\n", '        shell: "bash"\n', "required_contexts source bytes changed"),
@@ -2465,7 +2457,6 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (test_non_lib, None, "    needs: reuse_pr_sweep\n", "    needs: lint\n", "job test_non_lib must run when no PR sweep was reused"),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        continue-on-error: false\n", 'job lint step "just fmt-check" must not set continue-on-error'),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        if: false\n", 'job lint step "just fmt-check" must retain if'),
-            ("lint", "Policy JS unit tests", None, "", 'job lint must have exactly one "Policy JS unit tests" step'),
             ("lint", "just lint", "          set -o pipefail\n", "", "main Clippy observation must retain exact argv and fail-closed compilation"),
             ("lint", "Upload Clippy observation", None, "", "main Clippy observation upload must remain exact"),
             ("lint", None, "    runs-on: ubuntu-24.04\n", "    runs-on: macos-latest\n", "main lint must run on ubuntu-24.04"),
@@ -2480,7 +2471,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_rejection_catalog_main_and_nightly_tests(self) -> None:
         test_non_lib = "test_non_lib"
         cases = (
-            ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
+            ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'gcp'", "ADK_CI_BUILD_RUNNER != 'hosted'", "hosted runner policy"),
             (test_non_lib, "Non-lib tests and doctests", "        shell: bash\n", "        shell: sh\n", "job test_non_lib must retain the exact non-lib tests and doctests step"),
             (test_non_lib, None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "job test_non_lib must cap concurrent Cargo builds at two"),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in the dedicated job"),

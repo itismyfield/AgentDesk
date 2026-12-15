@@ -136,7 +136,7 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 | `Arrive` | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:188` `execute_request` |
 | `Boot` (path pick) | `src/bootstrap.rs:86` `agy_acp::install` → `src/services/agy_acp/mod.rs:43`; read at `stream_json_turn.rs:226` |
 | `Boot` (open turn settled) | `src/services/discord/recovery_engine/restore_inflight.rs:120` `restore_inflight_states` (existing boot restore) |
-| `Reload` | `src/config_live_reload.rs:146` `reload_from_path`; restart warning `:115`; row `src/config/reload_classes/table.rs:187` |
+| `Reload` | `src/config_live_reload.rs:146` `reload_from_path`; restart warning `:115`; row `src/config/reload_classes/table.rs:175` |
 | `PrintTurn` | `stream_json_turn.rs:215-221` (`execute_recorded` / `execute_streaming`) |
 | `Spawn` | `src/services/agy_acp/mod.rs:110` `actor_for` → `actor.rs:229` `start` → `child.rs:53` `spawn`, record `child.rs:107` |
 | `SweepOrphan` | `actor.rs:251` → `child.rs:133` `sweep_recorded` |
@@ -185,11 +185,11 @@ The kept check runs before the owed-origin failed receipt at both removal bounda
 
 | Transition | Code |
 |---|---|
-| `Find` | `src/services/discord/inflight/removal/boot_reaper.rs:90` → `boot_reaper/recorded_recovery.rs:102` `discover_before_reap`; failure published as held `:124`; header `:212` → `src/services/agy_acp/relay/journal.rs:309` `Prefix::header`; host read `recorded_recovery.rs:240` `InteractiveSessionHost::recover`; kept `:221`, held `:227` |
-| `Reap` (loader verdict) | `src/services/discord/inflight/removal.rs:637` → `recorded_recovery.rs:77` `mark_owed`: kept check before `keep_owed_row_marked` |
-| `Reap` (boot reaper) | `boot_reaper.rs:279`/`:283` under the row lock, before unlink `:313` |
+| `Find` | `src/services/discord/inflight/removal/boot_reaper.rs:90` → `src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs:58` → `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:107` `discover_before_reap`; a failed scan publishes a held verdict. The owner's `classify` validates `Prefix::header` (`src/services/agy_acp/relay/journal.rs:309`) and calls `InteractiveSessionHost::recover` before preserving a matching execution; unreadable evidence is held. |
+| `Reap` (loader verdict) | `src/services/discord/inflight/removal.rs:632` → `src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs:33` `mark_owed`: kept check before `keep_owed_row_marked` |
+| `Reap` (boot reaper) | `src/services/discord/inflight/removal/boot_reaper.rs:278` checks `recorded_recovery::verdict` under the row lock, before unlink at `:313` |
 | `Reap` (generation invalidation) | `removal.rs:351` `recorded_recovery::keeps` under the row lock, before the failed receipt `:352` and unlink `:363` |
-| `Restore` | `src/services/discord/receipt_settle.rs:362` → `recorded_recovery.rs:89` `without_recorded` |
+| `Restore` | `src/services/discord/receipt_settle.rs:361` → `src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs:45` `without_recorded` |
 | `Boot` | `src/services/discord/runtime_bootstrap/native_input.rs:51,75` → `reap_inflight_rows_at_boot_blocking` |
 | `Crash` | Process exit (no code) |
 
@@ -257,7 +257,7 @@ identity agree. The waiting input remains queued.
 
 | Transition | Code coordinates |
 |---|---|
-| `HttpExpire` | `src/db/dispatched_sessions.rs:1674` |
+| `HttpExpire` | `src/db/dispatched_sessions.rs:1207` |
 | `HttpForward` | `src/services/session_forwarding/acp_cancel.rs:34` and `src/services/session_forwarding/acp_cancel.rs:77` |
 | `HttpOwnerMoves` | The receiver fence compares the advertised owner, current row owner and receiving node at `src/services/session_forwarding.rs:86`. |
 | `HttpSocketReused` | The relay compares the destination, nonce, log ID and owner at `src/services/agy_acp/relay/cancel.rs:44`. |
@@ -268,7 +268,7 @@ identity agree. The waiting input remains queued.
 | Direct HTTP Cancel | `src/server/routes/queue_api.rs:210` → `src/services/queue.rs:364` → `src/services/session_forwarding/acp_cancel.rs:17` |
 | HTTP forwarding | `src/services/session_forwarding/acp_cancel.rs:77` uses the trusted owner route and pins the nonce and log ID at `src/services/session_forwarding/acp_cancel.rs:88`. |
 | Owner revalidation | `src/services/session_forwarding/acp_cancel.rs:34` locks and selects the row. `src/services/session_forwarding/acp_cancel.rs:70` checks the forwarded identity, then `src/services/agy_acp/relay/transport.rs:76` admits the request against live relay state. |
-| Active HTTP Cancel and force | `src/services/queue.rs:375` enters the existing forwarder and `src/services/queue.rs:471` revalidates the selected owner. |
+| Active HTTP Cancel and force | `src/services/queue.rs:375` enters the existing forwarder and `src/services/queue.rs:185` revalidates the selected owner. |
 | Discord `!stop` | `src/services/discord/commands/text_commands.rs:99` → `src/services/discord/commands/text_commands/native_stop.rs:11` → `src/services/discord/commands/text_commands.rs:20`. The direct ACP driver sends its turn-scoped event at `src/services/agy_acp/turn.rs:48`, and `src/services/agy_acp/actor.rs:476` uses the same notification builder as the relay. |
 
 The HTTP regression `http_cancel_reaches_disconnected_live_acp_pg` exercises the
@@ -370,3 +370,47 @@ covers an ignored cancel, a normal cancel acknowledgement and force teardown.
 | After, reply uses the current step when verified | rc 0, 2,439 distinct states and depth 18. Safety and both settling properties passed. |
 
 The Rust regression `only_the_current_acp_prompt_error_step_fails_its_turn` (①, ⑤) checks the failure record and one stream error for the first prompt, followed by a normal `Done` and success record on the same child with the earlier error still in its transcript.
+
+### Recorded handoff, live activity, and idle retirement
+
+| Action | Runtime boundary |
+|---|---|
+| `LegacyPost` / `Prepare` | `discord/router/message_handler/intake_turn.rs` transfers only an opted-in, original foreground human Discord turn before the bridge can start. `intake_turn/agy_recorded.rs::Candidate::prepare` requires the selected scope, settled legacy output, current gateway epoch, canonical PG placement and matching create witness. The saved marker rules out a later legacy bridge even if no relay exists yet. |
+| `Reserve` / `PromptHandoff` / `ProviderWrote` | `tui_o/writer/agy_delivery/producer.rs::produce_recorded` reserves the original in `agy-delivery` before the physical launch. `agy_acp/relay/recorded_turn.rs::prompt_recorded` binds the raw selector and crosses into possibly sent immediately before the first authorized poll of relay prompt acceptance, not when the acknowledgement comes back. |
+| `SetupFailed` / `ExactTerminal` / `ExactExit` | A proven pre-handoff failure seals the failure plan without a provider record; never promote a lost accept acknowledgement to unsent. `agy_acp/relay/recorded_output.rs::recorded_prompt` requires the exact prompt and confirmed write for success. A durable seal without a response, or an exit plus verified relay disappearance, closes the exact admitted prompt as failed rather than retrying it. An exit in a still-draining stream is not an end. |
+| `ControllerLost` / `Reattach` / `AskPermission` / `ReplyPermission` | `agy_delivery/recovery.rs::recover_custody` holds the turn's journal while reconnecting a verified live execution. `agy_acp/relay/recorded_turn.rs::recover_prompt` only acquires a vacant controller seat, replays unanswered request causes from the verified attachment barrier, keeps the original session and cancellation permission policy, and never resends the prompt. A controller disconnected during `After` releases its seat even when the provider is parked on permission. |
+| `StopPrompt` / `ForcePrompt` | `agy_acp/relay/recorded_turn.rs::watch_cancel` observes the existing token while the controller awaits a frontier. The private relay checks the same header and live prompt at the original controller epoch. Force starts the existing child termination path after the cancel's write result or the existing stop-poll interval; a stop request alone is not a terminal proof. |
+| `PrepareCard` / `SendCard` / `ConfirmCard` | `tui_o/writer/agy_delivery/live.rs::LiveReplay::advance` records an immutable handoff before Discord POST/edit. Unknown is reconciled against exact evidence, never automatically resent. |
+| `Seal` / `Complete` | `LiveReplay::seal` freezes the first footer and terminal body. The full body plan precedes the footer, then `Replay::advance` projects PG idle and inflight clear, releases the mailbox, and wakes the next input only after delivery evidence. A held plan does not report completion. |
+| `Boot` / `CustodyChecked` | `tui_o/writer/agy_delivery/boot_recovery.rs::recover_pending` discovers the bound source and verifies its owner again before recovery. Already sealed unsent failures can resume their checked local canonical-channel projection even if the relay never became bound. Neither path relaxes the legacy publication fence. |
+| `SixHoursQuiet` / `Retire` | `session_idle_cleanup.rs::retire_idle_agy` (the channel transition lock and PG row CAS) and `agy_acp/relay/idle.rs::State::retire_idle` require no outstanding work and the matching quiet prefix. The existing selector, source, journal and queue stay durable. |
+
+TLC explored 1,809 distinct states without error. The existing dual-publish and retry-unknown mutations still violated `ExclusivePublisher` (6 distinct states) and `OneCardPost` (211). An isolated mutation that relabels a written prompt as unsent violated `UnsentNeverDispatched` (27). A reachability check with the permission requested before boot found the expected Boot → CustodyChecked → Reattach → ReplyPermission path (361 distinct states). A force request after the provider's closing answer, before the controller releases its seat, was reachable (64 distinct states). These checks model evidence and custody; they do not execute a provider or Rust test.
+
+## Recorded cutover S5
+
+The configurations `AgyAcpCutoverSession.cfg`, `AgyAcpCutoverRelay.cfg`, and
+`AgyAcpCutoverQueueCompletion.cfg` verify the recorded path, separately from the
+historical direct-child design above.
+
+| Configuration | Distinct states | Verified boundary |
+|---|---:|---|
+| `AgyAcpCutoverSession.cfg` | 11 | A's response does not close unresolved B; refused B is covered by the same terminal with a notice. |
+| `AgyAcpCutoverRelay.cfg` | 12 | Planned detach preserves the recorded row and relay; a new Barrier resolves the old attempt once even with new admission disabled. |
+| `AgyAcpCutoverQueueCompletion.cfg` | 16 | Waiting removal and joining B are mutually exclusive; replay keeps B's membership until the episode receipt. |
+
+TLC 1.7.4 checked these three configurations without errors. These checks are
+model evidence, not Rust or production runs.
+
+The Discord offer enters `src/services/discord/router/intake_gate/busy_inject/acp_steer.rs`
+before the native pane gate. `src/services/agy_acp/actor/recorded_steering.rs`
+serializes live closure with its offer. `src/services/agy_acp/steering.rs`
+persists B before any relay write under the same channel fence used by
+`src/services/queue/cancel_effects.rs` for waiting receipts. The bounded relay
+operation in `src/services/agy_acp/relay/steering.rs` checks the foreground
+episode and exact epoch; an ambiguous ACK freezes that epoch and inspects the
+verified prefix, never resending B. The delivery receipt names B only after
+the recorded terminal has confirmed its Discord output; it then releases
+the durable membership. `src/services/discord/recovery_engine/restart_notice.rs`
+leaves these recorded turns to boot custody instead of settling them as a
+pathless print interruption.

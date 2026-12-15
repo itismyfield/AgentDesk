@@ -12,11 +12,13 @@ import sys
 import time
 import uuid
 
-from . import discord_rest, driver_dispatch
+from . import discord_rest
+from .agy_acp_evidence import inflight_marker, pending, steering_prefix, turn_state
 from .driver_admission import IdentityRefused, admit
 from .files import InstanceError, safe_absolute, _open_parent
 from .manifest import child_environment
 from .manifest import read_json
+from .profile import AGY_ACP_PROFILE, snowflake
 
 MAX_OBSERVE_SECONDS = 600
 
@@ -88,7 +90,7 @@ def preserve_instance_log(manifest):
     return {'status': 'SAVED', 'path': relative, 'source_bytes': len(data), 'limit_bytes': limit, 'redacted': True}
 
 
-def run(base, instance_id, provider, timeout, *, identity_request=None, rest_factory=None, dispatch_request=None):
+def run(base, instance_id, provider, timeout, *, identity_request=None, rest_factory=None):
     if provider not in ('claude','codex') or type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=600:
         return {'status':'UNEVALUABLE(identity)','transmissions':0}
     deadline = time.monotonic()+timeout
@@ -101,27 +103,16 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
     summary = {'status':'UNEVALUABLE(admission)','input_source':'allowed_bot','human_input_coverage':False,
                'instance_id':instance_id,'nonce':admitted.run['nonce'],'head':manifest['head'],
                'authors':manifest['profile']['bots'],'transmissions':0,'transmission_attempts':0}
-    registrar = None
-    try:
-        registrar = driver_dispatch.Client(admitted, deadline, request=dispatch_request)
-        registration = registrar.create(provider)
-        summary.update(registration, registration_confirmed=True,
-                       registration_requests_started=registrar.requests_started)
-    except (InstanceError, OSError, ValueError, TypeError, KeyError):
-        summary.update(status='UNEVALUABLE(registration)', registration_confirmed=False,
-                       registration_requests_started=registrar.requests_started if registrar else 0)
-        return summary
     try:
         with load_assertions(manifest['profile']['bots']) as assertions:
             client = (rest_factory or discord_rest.Client)(admitted,deadline)
             parent = manifest['profile']['channels'][('claude','codex').index(provider)]
-            run_id = registration['dispatch_id']
             summary['transmission_attempts']=1
-            thread = client.create_thread(parent,'adk-test-'+run_id)
+            thread = client.create_thread(parent,'adk-test-'+instance_id)
             summary.update(thread_id=thread,transmissions=1)
             marker = 'ADK_INSTANCE_'+uuid.uuid4().hex
             summary['transmission_attempts']=2
-            message = client.send_prompt(thread,f'DISPATCH:{run_id}\nReply with exactly: {marker}')
+            message = client.send_prompt(thread,f'DISPATCH:{instance_id}\nReply with exactly: {marker}')
             summary.update(message_id=message,transmissions=2)
             window = assertions.Window(setup_marker_id=message)
             witness = None
@@ -147,6 +138,95 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
                 summary['log_capture'] = {'status': 'REFUSED'}
     # No DELETE/archive: public threads auto-archive without broader bot permissions.
     return summary
+
+
+def observe_agy_acp(base, instance_id, original, steering, marker, timeout, *, ready, identity_request=None, rest_factory=None):
+    result = {"status": "UNEVALUABLE(identity)", "transmissions": 0}
+    try:
+        original, steering = int(snowflake(original)), int(snowflake(steering))
+        if (not 1 < original < steering or not re.fullmatch(r"ADK_ACP_[A-Za-z0-9_]{8,64}", marker)
+                or type(timeout) not in (int, float) or not math.isfinite(timeout)
+                or not 0 < timeout <= MAX_OBSERVE_SECONDS):
+            return result
+        deadline = time.monotonic() + timeout
+        admitted = admit(base, instance_id, deadline, request=identity_request)
+        manifest, before = admitted.manifest, admitted.run
+        profile = manifest["profile"]
+        if profile["name"] != AGY_ACP_PROFILE or not profile.get("human_user") or "restarted_from" in before:
+            return result
+        channel, human, bot = profile["channels"][0], profile["human_user"], profile["bots"]["antigravity"]
+        client = (rest_factory or discord_rest.Client)(admitted, deadline)
+        result["status"] = "UNEVALUABLE(steering)"
+        while time.monotonic() < deadline:
+            current = turn_state(manifest, original)
+            if current is not None:
+                _, proof = current
+                if not pending(manifest, proof):
+                    return result
+                try:
+                    log, written = steering_prefix(manifest, proof, steering)
+                except FileNotFoundError:
+                    written = False
+                if written:
+                    rows = client.channel_messages(channel, str(original - 1))
+                    authentic = {row["id"] for row in rows if row.get("author", {}).get("id") == human
+                                   and row["author"].get("bot", False) is False}
+                    if {str(original), str(steering)}.issubset(authentic):
+                        break
+            time.sleep(min(0.25, max(0, deadline-time.monotonic())))
+        else:
+            return result
+        ready({"status": "RESTART_READY", "frame": {"root": manifest["root"], "nonce": before["nonce"],
+               "pid": before["pid"], "action": "agy-acp-restart", "turn": proof}})
+        result["status"] = "UNEVALUABLE(restart)"
+        root = Path(manifest["root"])
+        while time.monotonic() < deadline:
+            try:
+                receipt = read_json(root / "runtime/instance-run.json")
+                if receipt.get("restarted_from") == before["pid"]:
+                    restarted = admit(base, instance_id, deadline, request=identity_request)
+                    after = restarted.run
+                    if (after["pid"] == before["pid"] or after["nonce"] != before["nonce"]
+                            or after["binary_sha256"] != before["binary_sha256"]
+                            or after["restarted_from"] != before["pid"] or after["restart_custody"] != proof
+                            or restarted.manifest != manifest):
+                        return result
+                    break
+            except InstanceError:
+                pass
+            time.sleep(min(0.25, max(0, deadline-time.monotonic())))
+        else:
+            return result
+        result["status"] = "UNEVALUABLE(completion)"
+        client = (rest_factory or discord_rest.Client)(restarted, deadline)
+        while time.monotonic() < deadline:
+            state, _ = turn_state(manifest, original, proof)
+            if (state["ended"] == "Complete"
+                    and all(card["pending"] is None for card in state["live"]["cards"])
+                    and (inflight_marker(manifest) or {}).get("user_msg_id") != original):
+                after_log, written = steering_prefix(manifest, proof, steering)
+                if after_log != log or not written or marker not in state["recorded"]["terminal"]["Done"]["body"]:
+                    return result
+                rows = client.channel_messages(channel, str(original - 1))
+                if len(rows) >= 100:
+                    return result
+                posted = [row for row in rows if row.get("author", {}).get("id") == bot and row["author"].get("bot") is True]
+                replies = [row["id"] for row in posted if marker in (row.get("content") or "")]
+                if len(replies) > 1:
+                    return {**result, "status": "FAIL(duplicate_post)", "duplicate_posts": len(replies) - 1}
+                receipts = [*state["receipts"], state["footer"]]
+                receipts.extend(card["receipt"] for card in state["live"]["cards"] if card["receipt"] is not None)
+                owned = {str(row["message"]) for row in receipts if str(row["bot"]) == bot}
+                if len(owned) != len(receipts) or any(row["id"] not in owned for row in posted):
+                    return {**result, "status": "FAIL(unmatched_post)"}
+                if replies and {row["id"] for row in posted} == owned:
+                    return {**result, "status": "OBSERVED", "input_source": "human_discord",
+                            "restart_survived": True, "busy_steering": True, "duplicate_posts": 0,
+                            "original": str(original), "steering": str(steering), "response_ids": replies}
+            time.sleep(min(0.25, max(0, deadline-time.monotonic())))
+    except (InstanceError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return result
 
 
 class Parser(argparse.ArgumentParser):

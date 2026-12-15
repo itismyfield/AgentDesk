@@ -1,48 +1,5 @@
-import type { DispatchedSession, DispatchDeliveryEvent, TaskDispatch } from "../types";
+import type { DispatchedSession } from "../types";
 import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
-
-export async function getCardTranscripts(
-  cardId: string,
-  limit = 10,
-): Promise<SessionTranscript[]> {
-  const data = await request<{ transcripts: SessionTranscript[] }>(
-    `/api/pipeline/cards/${cardId}/transcripts?limit=${limit}`,
-  );
-  return data.transcripts;
-}
-
-export async function getTaskDispatches(filters?: {
-  status?: string;
-  from_agent_id?: string;
-  to_agent_id?: string;
-  limit?: number;
-}, opts?: RequestOptions): Promise<TaskDispatch[]> {
-  const params = new URLSearchParams();
-  if (filters?.status) params.set("status", filters.status);
-  if (filters?.from_agent_id)
-    params.set("from_agent_id", filters.from_agent_id);
-  if (filters?.to_agent_id) params.set("to_agent_id", filters.to_agent_id);
-  if (filters?.limit) params.set("limit", String(filters.limit));
-  const q = params.toString();
-  const data = await request<{ dispatches: TaskDispatch[] }>(
-    `/api/dispatches${q ? `?${q}` : ""}`,
-    opts,
-  );
-  return data.dispatches;
-}
-
-export interface DispatchDeliveryEventsResponse {
-  dispatch_id: string;
-  events: DispatchDeliveryEvent[];
-}
-
-export async function getDispatchDeliveryEvents(
-  dispatchId: string,
-): Promise<DispatchDeliveryEventsResponse> {
-  return request(`/api/dispatches/${encodeURIComponent(dispatchId)}/events`);
-}
-
-// ── Dispatched Sessions ──
 
 export async function getDispatchedSessions(
   view: boolean | "live" = false,
@@ -217,7 +174,7 @@ export async function getAgentSkills(
 
 export interface TimelineEvent {
   id: string;
-  source: "dispatch" | "session" | "kanban";
+  source: "session";
   type: string;
   title: string;
   status: string;

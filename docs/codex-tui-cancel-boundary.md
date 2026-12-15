@@ -209,10 +209,8 @@ stoppable Codex TUI.
 
 When `/stop` is received while Codex TUI is running:
 
-1. `interrupt_provider_cli_turn` sends `Escape` via `tmux send-keys`
-   (Codex TUI advertises `Esc to interrupt`, and this matches
-   `codex_tui::input::plan_cancel()`; unlike Claude, no wrapper is in
-   the way — `ProviderTurnInterruptPlan { keys: &["Escape"] }`).
+1. `interrupt_on` sends `Escape` through `TmuxHost::interrupt_keys`,
+   as specified by `provider_turn_interrupt_plan` for Codex.
 2. The SIGINT fallback also fires on the resolved provider PID as
    defense-in-depth (`fallback_sigint_pid_for_provider` returns
    `provider_pid` for `ProviderKind::Codex`).

@@ -213,7 +213,7 @@ pub async fn clear_provider_channel_runtime(
         return Some(ManagedReset::Refused(reason));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     discord::admin_host_guard::run_before_verified_clear_recheck_for_tests(channel_id.get());
     if let Some(reason) = discord::commands::control::verified_codex_reset_refusal_for_target(
         &shared,
@@ -2817,6 +2817,3 @@ mod o_stale_leak_cut_tests {
 
 #[cfg(test)]
 mod legacy_send_tests;
-
-#[cfg(all(test, unix))]
-pub(crate) use carried_turn_close::before_carried_archive_for_tests;

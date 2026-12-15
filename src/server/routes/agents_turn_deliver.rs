@@ -231,6 +231,14 @@ pub async fn deliver_turn_input(
         }
     };
     let channel_id = target.channel_id;
+    let agy = if let Some(gate) = imsg_reply::agy_input::selected(&target.provider, channel_id) {
+        match agy_input::validate_origin(&source, raw_origin.as_deref()) {
+            Ok(origin) => Some((gate, origin)),
+            Err(response) => return response,
+        }
+    } else {
+        None
+    };
     let thread = &target.thread;
     let Some(registry) = state.health_registry.as_deref() else {
         super::imessage_input_notice::not_echoed(
@@ -256,12 +264,12 @@ pub async fn deliver_turn_input(
     };
     imsg_reply::audit_receipts::flush_originless(pool).await;
     let audit = audit::DeliveryAudit::new(pool, registry, &target, caller.auth_strength());
-    if let Some(selection) = imsg_reply::agy_input::selected(&target.provider, channel_id) {
+    if let Some((gate, origin)) = agy {
         return agy_input::deliver(
             &audit,
-            selection,
+            gate,
             request,
-            (&id, raw_origin.as_deref(), notice.as_deref()),
+            (&id, origin, notice.as_deref()),
             obligations_enabled,
         )
         .await;
@@ -454,12 +462,10 @@ mod tests {
         pg_pool: Option<sqlx::PgPool>,
         health_registry: Option<Arc<HealthRegistry>>,
     ) -> Router {
-        let engine = crate::ke_engine_test_host::policy_engine(&config).expect("policy engine");
         let broadcast_tx = crate::eventbus::new_broadcast();
         let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
         let state = AppState {
             pg_pool,
-            engine,
             config: Arc::new(config),
             broadcast_tx,
             batch_buffer,

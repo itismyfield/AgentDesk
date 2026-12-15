@@ -216,12 +216,12 @@ tmux() { return 0; }
 xattr() { return 0; }
 _launchd_domain() { echo "gui/501"; }
 _wait_release_stopped() { return 0; }
-_restore_policy_generation() { return 0; }
 _rollback_would_brick_on_migration() { return 1; }
 _rollback_would_revert_o_writer() { return 1; }
 _rollback_would_revert_o_ledger() { return 1; }
 _rollback_would_revert_o_child_store() { return 1; }
 _rollback_would_revert_o_spool() { return 1; }
+_rollback_would_revert_agy_acp() { return 1; }
 start_release_tmux_fallback() { return 0; }
 wait_for_http_service_health() { return 0; }
 export PLIST_REL=com.agentdesk.release REL_PORT=1 DEPLOY_HEALTH_RETRIES=1 DEPLOY_HEALTH_DELAY_SECS=0

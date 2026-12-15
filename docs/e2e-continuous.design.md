@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
 # Discord 테스트 채널 E2E 상시 실행 설계
 
 기준 main: `79bebdd4eaa29b289bf88412825baa7d70a6ac77` (2026-11-13).

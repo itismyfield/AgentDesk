@@ -4,7 +4,7 @@ use super::inflight::optional_message_id;
 use super::recovery_paths::restart::dispose_recovery_relay_outcome;
 use super::recovery_paths::shared::RecoveryRelayOutcome;
 use super::settings::{
-    load_last_session_path, resolve_role_binding,
+    load_last_session_path_async, resolve_role_binding,
     validate_bot_channel_routing_with_provider_channel,
 };
 use super::turn_stop::stale_inflight_message;
@@ -248,8 +248,7 @@ pub use self::terminal_text_idempotency::RecoveryDeliveryContext;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::analytics_transcript::recovered_transcript_turn_id;
 use self::analytics_transcript::{
-    extract_turn_analytics_from_output, lookup_turn_finished_dispatch_kind,
-    persist_recovered_transcript, recovered_turn_duration_ms,
+    extract_turn_analytics_from_output, persist_recovered_transcript, recovered_turn_duration_ms,
 };
 
 /// #2428 H5: exponential backoff (+ jitter) for the 3-attempt recovery retry

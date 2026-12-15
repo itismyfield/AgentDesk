@@ -662,4 +662,39 @@ ReleaseSameStopSettles ==
     (history.phase = "settled" /\ ReleaseSameBoundary /\ ReleaseSameStop) => history.published = "idle"
 ReleaseProtectsSuccessor ==
     (history.phase = "settled" /\ history.change = "successor") => history.published = "busy"
+
+TprPeriodicInit ==
+    /\ CoreInit
+    /\ \E origin \in {"fresh", "retained-unpublished", "retained-pinned"}, exact \in BOOLEAN:
+        history = [origin |-> origin, exact |-> exact, phase |-> "scan",
+                   checkedAgain |-> FALSE, tailStarts |-> 0, recovery |-> FALSE]
+
+TprPeriodicScan ==
+    /\ history.phase = "scan"
+    /\ LET retained == history.origin = "retained-unpublished" /\ history.exact
+           fresh == history.origin = "fresh" /\ AdmissionMode = "legacy-periodic-tail"
+       IN history' = [history EXCEPT !.phase = "observed",
+               !.tailStarts = IF (retained \/ fresh) /\ @ = 0 THEN 1 ELSE @,
+               !.recovery = history.origin = "retained-pinned" /\ history.exact]
+
+TprPeriodicRecheck ==
+    /\ history.phase = "observed" /\ ~history.checkedAgain
+    /\ history' = [history EXCEPT !.phase = "scan", !.checkedAgain = TRUE]
+
+TprPeriodicDone == history.phase = "observed" /\ history.checkedAgain /\ UNCHANGED history
+
+TprPeriodicNext ==
+    /\ UNCHANGED coreVars
+    /\ (TprPeriodicScan \/ TprPeriodicRecheck \/ TprPeriodicDone)
+
+TprPeriodicSpec == TprPeriodicInit /\ [][TprPeriodicNext]_vars
+
+TprPeriodicNoFreshTail == history.origin = "fresh" => history.tailStarts = 0
+TprPeriodicOnlyExactResumes ==
+    /\ history.tailStarts > 0 => history.origin = "retained-unpublished" /\ history.exact
+    /\ history.recovery => history.origin = "retained-pinned" /\ history.exact
+TprPeriodicKeepsRetained ==
+    (history.phase = "observed" /\ history.exact) =>
+       /\ (history.origin = "retained-unpublished" => history.tailStarts = 1)
+       /\ (history.origin = "retained-pinned" => history.recovery)
 =============================================================================

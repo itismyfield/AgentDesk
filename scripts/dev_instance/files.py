@@ -19,7 +19,7 @@ AGY_PROVIDER_CREDENTIAL_NAMES = frozenset({"gemini_api_key"})
 ADMISSION_NAME_SETS = (LIVE_CREDENTIAL_NAMES, AGY_CREDENTIAL_NAMES)
 STORED_CREDENTIAL_NAMES = LIVE_CREDENTIAL_NAMES | AGY_CREDENTIAL_NAMES | AGY_PROVIDER_CREDENTIAL_NAMES
 LAYOUT_DIRS = (
-    "config", "runtime", "data", "logs", "outputs", "policies", "workspaces",
+    "config", "runtime", "data", "logs", "outputs", "workspaces",
     "credential", "postgres", "postgres/data", "postgres/socket",
     "routines", "config/agents", "workspaces/claude", "workspaces/codex",
     "data/memory", "data/memory/shared", "data/memory/long-term", "data/memory/auto",
@@ -211,6 +211,32 @@ def require_profile_credentials(root: str | Path, names) -> None:
         os.close(credentials)
 
 
+def recorded_relay_socket(root, relative, descriptor, metadata):
+    if (len(relative) != 4 or relative[0] != "ar"
+            or relative[2:] != ("relay", "control.sock")
+            or not re.fullmatch(r"[0-9a-f]{32}", relative[1]) or not stat.S_ISSOCK(metadata.st_mode)):
+        return False
+    from ..agy_acp_rollback import nonce, relay_header
+    from .profile import AGY_ACP_PROFILE, snowflake
+    try:
+        declaration = json.loads(read_regular_text(root / "manifest.json"))
+        profile = declaration["profile"]
+        owned = os.fstat(descriptor)
+        directory = root.joinpath(*relative[:-1])
+        token = lambda entry: (entry.st_dev, entry.st_ino)
+        if (profile["name"] != AGY_ACP_PROFILE or declaration["root"] != str(root)
+                or len(profile["channels"]) != 1 or metadata.st_uid != os.geteuid()
+                or stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_nlink != 1
+                or owned.st_uid != os.geteuid() or stat.S_IMODE(owned.st_mode) != 0o700
+                or token(directory.lstat()) != token(owned)):
+            return False
+        relay_header(directory, nonce(relative[1]), int(snowflake(profile["channels"][0])))
+        current = os.stat(relative[-1], dir_fd=descriptor, follow_symlinks=False)
+        return token(current) == token(metadata)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, root) -> None:
     for name in os.listdir(descriptor):
         child = relative + (name,)
@@ -238,7 +264,7 @@ def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, roo
                 _validate_directory(nested, child, sockets, root)
             finally:
                 os.close(nested)
-        elif not stat.S_ISREG(metadata.st_mode):
+        elif not stat.S_ISREG(metadata.st_mode) and not recorded_relay_socket(root, child, descriptor, metadata):
             raise InstanceError("instance tree contains a non-regular entry")
         elif child == ("credential",):
             raise InstanceError("credential directory is not a directory")

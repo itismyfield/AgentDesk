@@ -108,12 +108,11 @@ jobs:
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Rust tests build and plan
     runs-on: >-
-      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
-      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
+      vars.ADK_CI_BUILD_RUNNER == 'gcp' && '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
     timeout-minutes: 100
     permissions:
       actions: read
@@ -134,6 +133,7 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
+          GCP_RUST_BUILD: ${{ runner.environment == 'self-hosted' && vars.ADK_CI_BUILD_RUNNER == 'gcp' }}
         run: bash scripts/ci/runner-memory.sh start
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -220,6 +220,11 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
+      - name: sccache stats
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: if command -v sccache >/dev/null; then sccache --show-stats; fi
       - name: Record cold build evidence
         if: always() && env.ADK_CI_COLD_BUILD == '1'
         timeout-minutes: 2
@@ -506,8 +511,6 @@ jobs:
         with:
           node-version-file: ".nvmrc"
 
-      - name: Policy JS unit tests
-        run: npm run test:policies
 
       - name: just fmt-check
         run: just fmt-check
@@ -748,15 +751,6 @@ jobs:
         with:
           path: target/giant-file-progress/evidence.json
 
-      - name: Upload maintainability audit artifact
-        if: always()
-        timeout-minutes: 10
-        uses: actions/upload-artifact@v4
-        with:
-          name: maintainability-audit-main
-          path: target/maintainability-audit.yaml
-          if-no-files-found: ignore
-          retention-days: 14
       - name: Summarize runner memory
         if: always()
         continue-on-error: true
@@ -953,6 +947,15 @@ jobs:
           GFP_CANDIDATE_SHA: ${{ github.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts2
+      - name: Upload maintainability audit artifact
+        if: always()
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: maintainability-audit-main
+          path: target/maintainability-audit.yaml
+          if-no-files-found: ignore
+          retention-days: 14
 
   scripts_contracts3:
     needs: reuse_pr_sweep

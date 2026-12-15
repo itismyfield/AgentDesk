@@ -88,7 +88,9 @@ fn body(value: &Value) -> Option<String> {
 
 #[cfg(unix)]
 pub use crate::services::tui_input::human_frame::history::v2::native::{
-    EvidenceRegistration, Shared as Registration, registrations_fingerprint,
+    EvidenceRegistration, Shared as Registration,
+    proof::{Evidence, Run},
+    registrations_fingerprint,
 };
 
 #[cfg(unix)]
@@ -158,30 +160,6 @@ pub(super) struct Record {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Run {
-    pub start: u64,
-    pub(crate) native_id: Option<String>,
-}
-
-#[cfg(unix)]
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Evidence {
-    pub namespace: String,
-    pub ticket: Ticket,
-    pub run: Option<Run>,
-    pub range: (u64, u64),
-    pub membership_range: Option<(u64, u64)>,
-    pub membership_row: Option<String>,
-    pub closer_range: Option<(u64, u64)>,
-    pub disposition: Disposition,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) supersedes: Option<terminal::Supersession>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub raw: Option<terminal::RawWitness>,
-}
-
-#[cfg(unix)]
 pub use crate::services::tui_input::human_frame::history::v2::native::barrier::Barrier;
 #[cfg(unix)]
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -228,7 +206,10 @@ mod projection {
         Absorbed(Vec<String>),
         Human(Vec<String>),
         Command(Vec<String>),
-        Prompt(Vec<String>),
+        Prompt {
+            hashes: Vec<String>,
+            followed_by_reply: bool,
+        },
     }
     enum Edge {
         Opened {
@@ -255,6 +236,7 @@ mod projection {
         binding: SourceBinding,
         facts: Vec<Fact>,
         tracker: TurnTracker,
+        awaiting_first_reply: Option<usize>,
         state: super::super::TurnState,
         through: u64,
     }
@@ -285,6 +267,7 @@ mod projection {
                     binding: binding.clone(),
                     facts: Vec::new(),
                     tracker: TurnTracker::starting_at(0),
+                    awaiting_first_reply: None,
                     state: super::super::TurnState::Unknown,
                     through: 0,
                 },
@@ -320,6 +303,16 @@ mod projection {
             raw: Option<&terminal::RawWitness>,
         ) -> Result<Analysis, String> {
             let mut analysis = self.analyze_closed(registrations, raw)?;
+            analysis.evidence.retain(|e| {
+                e.disposition != Disposition::Executed
+                    || e.membership_row.as_ref().is_some_and(|row| {
+                        registrations.iter().any(|r| {
+                            r.namespace == e.namespace
+                                && r.ticket == e.ticket
+                                && r.receipts.contains(row)
+                        })
+                    })
+            });
             // A bare remove at the prefix edge can still acquire its command row.
             if self.raw_closer(raw).is_none()
                 && let Some(last) = self.facts.last()
@@ -524,8 +517,37 @@ mod projection {
                 QueueRecord::Absorbed(b) => Event::Absorbed(frame_hashes(&b)),
                 QueueRecord::Human(b) => Event::Human(frame_hashes(&b)),
                 QueueRecord::Command(b) => Event::Command(frame_hashes(&b)),
-                QueueRecord::Prompt(b) => Event::Prompt(frame_hashes(&b)),
+                QueueRecord::Prompt(b) => Event::Prompt {
+                    hashes: frame_hashes(&b),
+                    followed_by_reply: false,
+                },
             });
+            if ((value["type"] == "assistant" && value["isMeta"] != true)
+                || (strict && value["type"] == "system" && value["subtype"] == "turn_duration"))
+                && let Some(start) = self.awaiting_first_reply.take()
+            {
+                for fact in &mut self.facts[start + 1..] {
+                    if !fact.meta
+                        && let Some(Event::Prompt {
+                            followed_by_reply, ..
+                        }) = &mut fact.event
+                    {
+                        *followed_by_reply = true;
+                    }
+                }
+            }
+            if !boundaries.is_empty()
+                || value["type"] == "Stop"
+                || value["data"]["hookEvent"] == "Stop"
+                || value["attachment"]["hookEvent"] == "Stop"
+            {
+                self.awaiting_first_reply = None;
+            }
+            if matches!(event, Some(Event::Prompt { .. }))
+                && matches!(boundaries.as_slice(), [Edge::Opened { .. }])
+            {
+                self.awaiting_first_reply = Some(self.facts.len());
+            }
             if event.is_some() || !boundaries.is_empty() {
                 self.facts.push(Fact {
                     range,

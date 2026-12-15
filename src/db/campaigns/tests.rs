@@ -1,5 +1,9 @@
 use super::*;
 
+fn checkpoint(id: String, input: CampaignInput, previous: Option<&Campaign>) -> Campaign {
+    checkpoint_with_deploy_plan(id, input, previous, Default::default())
+}
+
 fn input() -> CampaignInput {
     serde_json::from_value(serde_json::json!({
         "title": "Session continuity", "status": "active", "round": 2,

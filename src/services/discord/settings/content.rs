@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::memory::ResolvedMemorySettings;
 use crate::services::discord::prompt_builder::runtime_guide::{Bindings, Rendered, render_section};
 use crate::services::discord::response_sanitizer::PromptSection;
 use std::collections::HashMap;
@@ -133,6 +132,7 @@ pub(super) fn legacy_prompt_fallback_path(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod role_prompt_cache_tests {
     use super::*;
+    use crate::domain::memory::ResolvedMemorySettings;
 
     fn binding(path: &Path) -> RoleBinding {
         RoleBinding {

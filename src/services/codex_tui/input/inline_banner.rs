@@ -1,44 +1,5 @@
 use super::*;
 
-/// Hint of Codex's dismissible inline banner with actions. While the composer is
-/// empty it takes Esc and digits 1-9, so a digit-first literal prompt would pick an action.
-const DISMISSIBLE_ACTION_BANNER_HINT: &str =
-    "Press a number to choose · esc to dismiss · type to continue";
-
-pub(super) fn pane_has_dismissible_action_banner(pane: &str) -> bool {
-    pane_has_action_hint(pane, &[DISMISSIBLE_ACTION_BANNER_HINT])
-}
-
-pub(crate) fn pane_has_blocking_action_menu(pane: &str) -> bool {
-    pane_has_action_hint(
-        pane,
-        &[
-            "Press a number to choose",
-            "Press enter to confirm or esc to cancel",
-        ],
-    )
-}
-
-fn pane_has_action_hint(pane: &str, hints: &[&str]) -> bool {
-    let recent: Vec<&str> = pane
-        .lines()
-        .rev()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .take(4)
-        .collect();
-    let [status, composer, hint, ..] = recent[..] else {
-        return false;
-    };
-    // The hint wraps onto two rows on narrow panes.
-    let wrapped = recent.get(3).map(|first| format!("{first} {hint}"));
-    (line_is_codex_compact_status_line(status) || line_is_codex_fast_context_status(status))
-        && line_is_codex_compact_prompt_marker(composer)
-        && hints
-            .iter()
-            .any(|expected| hint == *expected || wrapped.as_deref() == Some(*expected))
-}
-
 /// Sends a single Esc, which the banner consumes (Codex disables Esc-Esc backtrack
 /// while it is dismissible), then re-reads the pane. Callers never repeat it.
 pub(super) fn dismiss_action_banner_once(session_name: &str) -> PromptReadinessSnapshot {
