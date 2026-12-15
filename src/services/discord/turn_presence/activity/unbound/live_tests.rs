@@ -201,19 +201,25 @@ fn unbound_registration_cache_shares_immutable_bindings_but_revalidates_profile_
     });
 }
 
+use crate::services::session_host::surface_policy::{self, Relation, VerifiedSurface};
+use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+use crate::services::tui_o::cutover::test_override::force_boot;
+use crate::services::tui_o::store::{
+    InitOrigin, Initialized, LEDGER_FILE, OStore, STORE_DIR_NAME, StoreConfig,
+};
+use crate::services::tui_o::turn_mode::TestConfirmation;
+
+fn thread_boot(config: &Config) -> BootChannels {
+    BootChannels::validate(config)
+        .unwrap()
+        .adopted(Adoption::Committed)
+}
+
 async fn pristine_thread(
     parent: u64,
     child: u64,
-) -> (
-    fixture_tests::Rig,
-    Config,
-    crate::services::tui_o::store::Initialized,
-    serde_json::Value,
-) {
+) -> (fixture_tests::Rig, Config, Initialized, serde_json::Value) {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::session_host::surface_policy::VerifiedSurface;
-    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
-    use crate::services::tui_o::store::{InitOrigin, Initialized, OStore, StoreConfig};
     use serde_json::json;
 
     let rig = fixture_tests::Rig::new(parent, true, false).await;
@@ -225,11 +231,6 @@ async fn pristine_thread(
         "tui_o": {"writer":{"channels":[parent]}}
     }))
     .unwrap();
-    let new_boot = || {
-        BootChannels::validate(&config)
-            .unwrap()
-            .adopted(Adoption::Committed)
-    };
     let thread = serde_json::from_value(json!({
         "id":child.to_string(),"parent_id":parent.to_string(),"type":11,"name":"fixture"
     }))
@@ -250,7 +251,7 @@ async fn pristine_thread(
         .begin_era_as_for_test(
             &init,
             InitOrigin::Fresh,
-            &new_boot().init_scope_view_for_test(),
+            &thread_boot(&config).init_scope_view_for_test(),
             Some(&surface),
         )
         .unwrap();
@@ -273,11 +274,6 @@ async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg
     use crate::services::discord::session_runtime::{
         known_thread_parent, remember_thread_parent_for_tests,
     };
-    use crate::services::session_host::surface_policy::{self, Relation};
-    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
-    use crate::services::tui_o::cutover::test_override::force_boot;
-    use crate::services::tui_o::store::{LEDGER_FILE, OStore, STORE_DIR_NAME};
-    use crate::services::tui_o::turn_mode::TestConfirmation;
 
     let (parent, child) = (69_185_425, 69_185_426);
     let (rig, config, _, migration) = pristine_thread(parent, child).await;
@@ -289,9 +285,7 @@ async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg
     child_store.set_binding_checkpoint(0).unwrap();
     let dir = rig.root.path().join(STORE_DIR_NAME).join(child.to_string());
     std::fs::write(dir.join(LEDGER_FILE), format!("{migration}\n")).unwrap();
-    let boot = BootChannels::validate(&config)
-        .unwrap()
-        .adopted(Adoption::Committed);
+    let boot = thread_boot(&config);
     boot.record_child_fixture(&store.read_init(child).unwrap().unwrap());
     let _boot = force_boot(boot);
     let _confirmation = TestConfirmation::new(child);
@@ -333,11 +327,6 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
     use crate::services::discord::turn_presence::supervisor::{
         tests::LiveSupervisor, unknown_snapshots,
     };
-    use crate::services::session_host::surface_policy::{self, Relation};
-    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
-    use crate::services::tui_o::cutover::test_override::force_boot;
-    use crate::services::tui_o::store::{InitOrigin, LEDGER_FILE, OStore, STORE_DIR_NAME};
-    use crate::services::tui_o::turn_mode::TestConfirmation;
     use serde_json::json;
 
     let (parent, child) = (69_185_423, 69_185_424);
@@ -345,11 +334,6 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
     let channel = ChannelId::new(child);
     let provider = ProviderKind::Claude;
     remember_thread_parent_for_tests(channel, rig.channel);
-    let new_boot = || {
-        BootChannels::validate(&config)
-            .unwrap()
-            .adopted(Adoption::Committed)
-    };
     let dir = rig.root.path().join(STORE_DIR_NAME).join(child.to_string());
     let original = std::fs::read(dir.join("init")).unwrap();
     let init_json: serde_json::Value = serde_json::from_slice(&original).unwrap();
@@ -362,7 +346,7 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
             .read_init(child)
             .unwrap()
             .unwrap();
-        let boot = new_boot();
+        let boot = thread_boot(&config);
         boot.record_child_fixture(&stored);
         force_boot(boot)
     };
