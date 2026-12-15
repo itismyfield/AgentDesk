@@ -86,6 +86,27 @@ impl<B: BindingEvents> Sources<B> {
         );
     }
 
+    pub(super) fn owe_tail(
+        &mut self,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: (&SourceId, &str),
+        tail: &CapturedRecord,
+        (context, origin): ((u32, Option<&[BindingEvent]>), Option<NoticeOrigin>),
+    ) {
+        let projection = deriver.restart_projection();
+        if projection.consumed(source.1, tail.end) {
+            return;
+        }
+        if serde_json::from_slice::<serde_json::Value>(&tail.line)
+            .is_err_and(|error| error.is_eof())
+        {
+            projection.advance_bytes(source.1, tail);
+        } else {
+            self.owe_with_binding_log(deriver, owed, source, tail, context, origin);
+        }
+    }
+
     pub(super) fn owe_with_binding_log(
         &mut self,
         deriver: &mut UnitDeriver,

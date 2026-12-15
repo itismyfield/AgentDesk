@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 
 use super::input_notices::NoticeOrigin;
 use super::{LocalRetryMark, PieceOutcome};
-use crate::services::tui_o::shadow::UnitKey;
+use crate::services::tui_o::shadow::{THINKING_LABEL, UnitKey};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceRecord {
@@ -24,8 +24,6 @@ pub struct PieceRecord {
 
 impl PieceRecord {
     pub fn matches_posted_payload(&self, payload: &str, thinking_label: bool) -> bool {
-        use crate::services::tui_o::shadow::identity::THINKING_LABEL;
-
         matches!(self.outcome, Some(PieceOutcome::Posted(id)) if id != 0)
             && (self.payload == payload
                 || (thinking_label

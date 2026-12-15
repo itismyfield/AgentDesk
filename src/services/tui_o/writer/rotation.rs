@@ -70,7 +70,7 @@ mod readers;
 mod replay_order;
 mod scoped;
 pub(crate) mod transition;
-pub use super::binding::bound_source;
+pub(super) use super::binding::bound_source;
 use fork_lineage::Lineage;
 pub use owe::Owe;
 use owe::Reader;
@@ -970,6 +970,4 @@ pub mod probe {
 }
 
 mod archive_eof;
-mod retained_capture;
-#[cfg(unix)]
-pub use retained_capture::replay_ended_body;
+pub mod retained_capture;

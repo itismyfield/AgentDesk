@@ -40,7 +40,7 @@ pub struct HerdrInterruptState {
 }
 
 /// Writes a recorded turn start to that turn's durable row; the Discord layer installs it.
-pub type TurnStartSink =
+type TurnStartSink =
     fn(&crate::db::dispatched_sessions::hosted_execution::HostedOwner, &str, &HerdrTurnStart);
 static TURN_START_SINK: std::sync::OnceLock<TurnStartSink> = std::sync::OnceLock::new();
 
