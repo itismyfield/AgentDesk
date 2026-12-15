@@ -3,16 +3,46 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{Header, Prefix, Record, State};
+use super::{Action, Direction, Header, Prefix, Record, State};
 
 const MIN_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
+const STARTUP_GRACE: Duration = Duration::from_secs(90);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SetupDeadline {
+    pub(super) epoch: u64,
+    pub(super) at: tokio::time::Instant,
+}
+
+enum Outgoing {
+    Other,
+    Setup,
+    Prompt(String),
+}
+
+fn recorded_setup(action: &Action, frame: &Value) -> bool {
+    action.direction == Direction::Request
+        && action.rpc_id.as_ref() == frame.get("id")
+        && frame["id"]
+            .as_u64()
+            .is_some_and(|id| action.key == format!("setup:{id}"))
+        && frame.get("result").is_none()
+        && frame.get("error").is_none()
+        && matches!(
+            frame["method"].as_str(),
+            Some("initialize" | "session/new" | "session/resume" | "session/set_config_option")
+        )
+}
 
 pub(super) struct Activity {
     since: Instant,
-    outgoing: HashMap<String, Option<String>>,
+    outgoing: HashMap<String, Outgoing>,
     incoming: HashSet<String>,
-    writes: HashSet<u64>,
+    writes: HashMap<u64, bool>,
+    setup_write_failed: bool,
     tools: HashSet<(String, String)>,
+    setup: Option<SetupDeadline>,
+    prompt_admitted: bool,
     unreadable: bool,
 }
 
@@ -22,8 +52,11 @@ impl Activity {
             since: now,
             outgoing: HashMap::new(),
             incoming: HashSet::new(),
-            writes: HashSet::new(),
+            writes: HashMap::new(),
+            setup_write_failed: false,
             tools: HashSet::new(),
+            setup: None,
+            prompt_admitted: false,
             unreadable: false,
         }
     }
@@ -31,68 +64,94 @@ impl Activity {
     pub(super) fn record(&mut self, record: &Record, start: u64, now: Instant) {
         match record {
             Record::Intent { .. } => self.since = now,
-            Record::Accepted { action, .. } => {
+            Record::Accepted { action, epoch } => {
                 self.since = now;
-                self.writes.insert(start);
-                self.rpc(&action.raw, true);
+                if action.key.starts_with("foreground-prompt:") {
+                    self.prompt_admitted = true;
+                    self.setup = None;
+                } else if !self.prompt_admitted
+                    && action.direction == Direction::Request
+                    && action.key.starts_with("setup:")
+                {
+                    self.setup.get_or_insert_with(|| SetupDeadline {
+                        epoch: *epoch,
+                        at: tokio::time::Instant::now() + STARTUP_GRACE,
+                    });
+                }
+                let setup = self.rpc(&action.raw, true, Some(action));
+                self.writes.insert(start, setup);
             }
             Record::Inbound { raw } => {
                 self.since = now;
-                self.rpc(raw, false);
+                self.rpc(raw, false, None);
             }
             Record::WriteResult {
                 accepted_start,
                 complete,
             } => {
                 self.since = now;
-                let known = self.writes.remove(accepted_start);
-                self.unreadable |= !known || !complete;
+                match self.writes.remove(accepted_start) {
+                    None => self.unreadable = true,
+                    Some(true) => self.setup_write_failed |= !complete,
+                    Some(false) => self.unreadable |= !complete,
+                }
             }
             Record::Barrier { .. } | Record::Exit { .. } | Record::Seal | Record::Header { .. } => {
             }
         }
     }
 
-    fn rpc(&mut self, raw: &[u8], outgoing: bool) {
+    fn rpc(&mut self, raw: &[u8], outgoing: bool, action: Option<&Action>) -> bool {
         let Ok(frame) = serde_json::from_slice::<Value>(raw) else {
             self.unreadable |= outgoing;
-            return;
+            return false;
         };
         if frame["jsonrpc"] != "2.0" {
             self.unreadable |= outgoing || frame.get("id").is_some();
-            return;
+            return false;
         }
+        let setup =
+            !self.prompt_admitted && action.is_some_and(|action| recorded_setup(action, &frame));
         if let Some(id) = frame.get("id") {
             let key = match (id.as_u64(), id.as_str()) {
                 (Some(number), None) => number.to_string(),
                 (None, Some(text)) => format!("s:{text}"),
                 _ => {
                     self.unreadable = true;
-                    return;
+                    return false;
                 }
             };
             let request = frame["method"].is_string();
+            if outgoing && frame["method"] == "session/prompt" {
+                self.prompt_admitted = true;
+                self.setup = None;
+            }
             if !request && (frame.get("result").is_some() == frame.get("error").is_some()) {
                 self.unreadable = true;
-                return;
+                return false;
             }
             match (outgoing, request) {
                 (true, true) => {
-                    let prompt = (frame["method"] == "session/prompt")
-                        .then(|| frame["params"]["sessionId"].as_str().map(str::to_owned))
-                        .flatten();
-                    self.unreadable |= self.outgoing.insert(key, prompt).is_some();
+                    let kind = if setup {
+                        Outgoing::Setup
+                    } else if frame["method"] == "session/prompt"
+                        && let Some(session) = frame["params"]["sessionId"].as_str()
+                    {
+                        Outgoing::Prompt(session.to_owned())
+                    } else {
+                        Outgoing::Other
+                    };
+                    self.unreadable |= self.outgoing.insert(key, kind).is_some();
                 }
                 (false, true) => self.unreadable |= !self.incoming.insert(key),
                 (true, false) => {
                     self.incoming.remove(&key);
                 }
                 (false, false) => {
-                    if let Some(Some(session)) = self.outgoing.remove(&key)
-                        && !self
-                            .outgoing
-                            .values()
-                            .any(|prompt| prompt.as_ref() == Some(&session))
+                    if let Some(Outgoing::Prompt(session)) = self.outgoing.remove(&key)
+                        && !self.outgoing.values().any(
+                            |kind| matches!(kind, Outgoing::Prompt(owner) if owner == &session),
+                        )
                     {
                         self.tools.retain(|(owner, _)| owner != &session);
                     }
@@ -110,7 +169,7 @@ impl Activity {
                     (params["sessionId"].as_str(), update["toolCallId"].as_str())
                 else {
                     self.unreadable = true;
-                    return;
+                    return false;
                 };
                 let key = (session.to_owned(), tool.to_owned());
                 match update["status"].as_str() {
@@ -127,14 +186,29 @@ impl Activity {
                 }
             }
         }
+        setup
+    }
+
+    pub(super) fn setup_deadline(&self) -> Option<SetupDeadline> {
+        self.setup
     }
 
     pub(super) fn quiet(&self) -> bool {
+        self.quiet_with_setup_debt(false)
+    }
+
+    fn quiet_with_setup_debt(&self, allow_setup_debt: bool) -> bool {
         !self.unreadable
-            && self.outgoing.is_empty()
             && self.incoming.is_empty()
-            && self.writes.is_empty()
             && self.tools.is_empty()
+            && if allow_setup_debt {
+                self.outgoing
+                    .values()
+                    .all(|kind| matches!(kind, Outgoing::Setup))
+                    && self.writes.values().all(|setup| *setup)
+            } else {
+                !self.setup_write_failed && self.outgoing.is_empty() && self.writes.is_empty()
+            }
     }
 
     fn expired(&self, now: Instant) -> bool {
@@ -161,18 +235,36 @@ impl State {
 }
 
 pub(in crate::services::agy_acp) fn sealed_quiet(
-    mut prefix: Prefix,
+    prefix: Prefix,
     end: u64,
 ) -> std::io::Result<bool> {
+    sealed_inactive(prefix, end, false)
+}
+
+pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> std::io::Result<bool> {
+    sealed_inactive(prefix, end, true)
+}
+
+fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std::io::Result<bool> {
+    let first = prefix.position();
+    let mut never_started = false;
     let mut exited = false;
     let mut activity = Activity::new(Instant::now());
     while let Some(entry) = prefix.next_until(end)? {
         match &entry.record {
             Record::Seal => {
-                return Ok(exited
-                    && activity.quiet()
+                return Ok((never_started
+                    || exited && activity.quiet_with_setup_debt(!activity.prompt_admitted))
+                    && !(require_no_prompt && activity.prompt_admitted)
                     && entry.span.end == end
                     && prefix.durable_end()? == end);
+            }
+            _ if never_started || exited => return Ok(false),
+            Record::Intent { epoch: 0, body }
+                if entry.span.start == first
+                    && *body == serde_json::json!({"kind": super::SPAWN_FAILED}) =>
+            {
+                never_started = true;
             }
             Record::Exit { .. } => exited = true,
             record => activity.record(record, entry.span.start, Instant::now()),
@@ -184,7 +276,6 @@ pub(in crate::services::agy_acp) fn sealed_quiet(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::agy_acp::relay::{Action, Direction};
 
     #[test]
     fn idle_retire_fences_only_the_exact_relay_at_its_latest_frontier() {
@@ -262,17 +353,22 @@ mod tests {
         idle.rpc(
             br#"{"jsonrpc":"2.0","id":"server","method":"session/request_permission"}"#,
             false,
+            None,
         );
         assert!(!idle.expired(later + MIN_IDLE));
-        idle.rpc(br#"{"jsonrpc":"2.0","id":"server","result":{}}"#, true);
+        idle.rpc(
+            br#"{"jsonrpc":"2.0","id":"server","result":{}}"#,
+            true,
+            None,
+        );
         assert!(idle.expired(later + MIN_IDLE));
     }
 
     #[test]
     fn cancelled_prompt_clears_only_its_session_tools_after_the_last_response() {
         let mut idle = Activity::new(Instant::now());
-        idle.rpc(br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"target"}}"#, true);
-        idle.rpc(br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"target"}}"#, true);
+        idle.rpc(br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"target"}}"#, true, None);
+        idle.rpc(br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"target"}}"#, true, None);
         idle.tools.extend([
             ("target".into(), "one".into()),
             ("foreign".into(), "two".into()),
@@ -280,16 +376,122 @@ mod tests {
         idle.rpc(
             br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}"#,
             false,
+            None,
         );
         assert_eq!(idle.tools.len(), 2);
         idle.rpc(
             br#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}"#,
             false,
+            None,
         );
         assert_eq!(
             idle.tools,
             HashSet::from([("foreign".into(), "two".into())])
         );
+    }
+
+    #[test]
+    fn sealed_setup_write_debt_releases_only_a_proven_unadmitted_relay() {
+        use crate::services::agy_acp::relay::Relay;
+        use serde_json::json;
+
+        for (complete, prompt, unknown, impostor, sealed, quiet) in [
+            (None, false, false, false, true, true),
+            (Some(false), false, false, false, true, true),
+            (None, true, false, false, true, false),
+            (Some(false), true, false, false, true, false),
+            (None, false, true, false, true, false),
+            (Some(false), false, false, true, true, false),
+            (None, false, false, false, false, false),
+        ] {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = root.path().join("relay");
+            let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
+            let relay = Relay::create(&dir, header.clone()).unwrap();
+            let mut state = relay.state.0.lock().unwrap();
+            let setup = state
+                .append(Record::Accepted {
+                    epoch: 1,
+                    action: Action {
+                        key: "setup:1".into(),
+                        cause: 0,
+                        members: Vec::new(),
+                        direction: Direction::Request,
+                        rpc_id: Some(json!(1)),
+                        raw: serde_json::to_vec(&json!({
+                            "jsonrpc":"2.0","id":1,
+                            "method": if impostor { "unrelated" } else { "initialize" }
+                        }))
+                        .unwrap(),
+                    },
+                })
+                .unwrap();
+            if let Some(complete) = complete {
+                state
+                    .append(Record::WriteResult {
+                        accepted_start: setup.start,
+                        complete,
+                    })
+                    .unwrap();
+            }
+            if unknown {
+                state
+                    .append(Record::WriteResult {
+                        accepted_start: setup.start - 1,
+                        complete: false,
+                    })
+                    .unwrap();
+            }
+            if prompt {
+                state
+                    .append(Record::Inbound {
+                        raw: br#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_vec(),
+                    })
+                    .unwrap();
+                let admitted = state.append(Record::Accepted {
+                    epoch: 1,
+                    action: Action {
+                        key: "foreground-prompt:fixture".into(),
+                        cause: 0,
+                        members: Vec::new(),
+                        direction: Direction::Request,
+                        rpc_id: Some(json!(2)),
+                        raw: br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s"}}"#.to_vec(),
+                    },
+                }).unwrap();
+                state
+                    .append(Record::WriteResult {
+                        accepted_start: admitted.start,
+                        complete: true,
+                    })
+                    .unwrap();
+                state
+                    .append(Record::Inbound {
+                        raw: br#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#
+                            .to_vec(),
+                    })
+                    .unwrap();
+            }
+            state
+                .append(Record::Exit {
+                    code: Some(0),
+                    signal: None,
+                })
+                .unwrap();
+            if sealed {
+                state.append(Record::Seal).unwrap();
+            }
+            let end = state.log.end();
+            drop(state);
+            assert_eq!(
+                sealed_quiet(Prefix::open(&dir, &header).unwrap(), end).unwrap(),
+                quiet
+            );
+            assert_eq!(
+                sealed_unadmitted(Prefix::open(&dir, &header).unwrap(), end).unwrap(),
+                quiet
+            );
+        }
     }
 
     #[test]

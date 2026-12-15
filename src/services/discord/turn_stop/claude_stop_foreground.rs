@@ -44,6 +44,10 @@ impl ForegroundEvidence {
         }
     }
 
+    pub(super) fn foreground(&self) -> Foreground {
+        self.snapshot.foreground
+    }
+
     pub(super) fn phase(&self, screen: Option<&str>) -> ClaudeTuiInterruptPhase {
         use ClaudeTuiInterruptPhase::*;
         match self.snapshot.foreground {

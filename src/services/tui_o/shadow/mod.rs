@@ -10,8 +10,6 @@ pub mod unit_plan;
 
 pub mod tap;
 
-#[cfg(unix)]
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
@@ -22,8 +20,9 @@ pub const THINKING_LABEL: &str = "-# 💭 생각\n";
 pub const THINKING_LABEL_VERSION: u32 = 9;
 pub const THINKING_FENCE_REPAIR_VERSION: u32 = 10;
 pub const SAFETY_CLASSIFIER_VERSION: u32 = 11;
+pub(crate) const CODEX_TERMINAL_ERROR_VERSION: u32 = 12;
 /// Raised when unit identity, turn extraction or historical rules change; old samples do not mix.
-pub const IDENTITY_VERSION: u32 = SAFETY_CLASSIFIER_VERSION;
+pub const IDENTITY_VERSION: u32 = CODEX_TERMINAL_ERROR_VERSION;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,14 +112,6 @@ pub struct SourceRange {
     pub source: SourceId,
     pub start: u64,
     pub end: u64,
-}
-
-#[cfg(unix)]
-#[derive(Default)]
-pub(super) struct BindingOrigins {
-    pub(super) first: Option<(String, String)>,
-    pub(super) latest: Option<(String, String)>,
-    pub(super) targets: HashMap<String, HashMap<String, u64>>,
 }
 
 /// One split piece of a sealed unit; `units` counts UTF-16 code units.

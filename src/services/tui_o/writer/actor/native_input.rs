@@ -65,6 +65,12 @@ pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitne
 
 #[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        std::task::Poll::Ready(None)
+    }
+    fn retry_pending(&self) -> bool {
+        false
+    }
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,

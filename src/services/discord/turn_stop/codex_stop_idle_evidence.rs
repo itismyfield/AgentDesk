@@ -2,10 +2,10 @@ use sha2::{Digest, Sha256};
 
 use super::super::claude_stop_pane as pane;
 use super::ClaudeTuiInterruptPhase;
+use crate::services::claude_tui::activity::Foreground;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tmux_common as screen_state;
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
-use crate::services::tui_turn_state::TuiTurnState;
 
 const TAIL_ABOVE: usize = 8;
 const TAIL_BELOW: usize = 3;
@@ -14,7 +14,7 @@ const LINE_CHARS: usize = 160;
 const TAIL_BYTES: usize = 2048;
 const RUN_COLLAPSE: usize = 8;
 
-pub(super) type Judged = (Option<TuiTurnState>, bool, bool, bool);
+pub(super) type Judged = (Foreground, bool, bool, bool);
 
 pub(super) struct IdleEvidence {
     channel: u64,

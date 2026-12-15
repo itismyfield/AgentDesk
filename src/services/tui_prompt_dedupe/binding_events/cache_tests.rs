@@ -187,25 +187,44 @@ fn repeated_reads_of_an_unchanged_log_neither_parse_nor_copy_it() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut writer = Writer::default();
     (1..=3).for_each(|seq| append(&mut writer, &path, seq));
-    let judged = binding_events_judged_since(7572, 0).unwrap();
+    let judged = binding_judgments(7572).unwrap().unwrap();
     let cached = read_log::<Logged>(&path).unwrap();
     LOGGED_CLONES.with(|count| count.set(0));
     for _ in 0..20 {
+        let repeated = binding_judgments(7572).unwrap().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&judged, &repeated));
         assert_eq!(
-            binding_events_judged_since(7572, 0).unwrap(),
-            judged,
-            "no file read"
+            repeated.since(2).map(|(e, _)| e.seq).collect::<Vec<_>>(),
+            [3]
         );
     }
     assert_eq!(LOGGED_CLONES.with(Cell::get), 0, "no log row copied");
     let again = read_log::<Logged>(&path).unwrap();
     assert!(std::sync::Arc::ptr_eq(&cached, &again));
     append(&mut writer, &path, 4);
-    let grown = binding_events_judged_since(7572, 0).unwrap();
+    let grown = binding_judgments(7572).unwrap().unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&judged, &grown));
     assert_eq!(
-        grown.iter().map(|(e, _)| e.seq).collect::<Vec<_>>(),
+        grown.since(0).map(|(e, _)| e.seq).collect::<Vec<_>>(),
         [1, 2, 3, 4]
     );
+    #[cfg(unix)]
+    {
+        let before = fs::metadata(&path).unwrap();
+        let bytes = fs::read_to_string(&path).unwrap();
+        fs::write(&path, bytes.replace("session-2", "session-9")).unwrap();
+        filetime::set_file_mtime(
+            &path,
+            filetime::FileTime::from_last_modification_time(&before),
+        )
+        .unwrap();
+        let rewritten = binding_judgments(7572).unwrap().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&grown, &rewritten));
+        assert!(matches!(
+            &rewritten.since(1).next().unwrap().0.new,
+            BindingTarget::Pending { payload_session_id, .. } if payload_session_id == "session-9"
+        ));
+    }
     set_test_root(None);
 }
 

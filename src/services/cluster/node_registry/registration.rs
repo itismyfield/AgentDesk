@@ -1,12 +1,57 @@
 use sqlx::PgPool;
 
 use super::super::intake_worker_capabilities::registration_capabilities;
-use crate::config::ClusterRole;
+use crate::config::{ClusterRole, Config};
 
 /// TIMESTAMPTZ start of this process; the column does not accept epoch milliseconds.
 fn process_started_at() -> chrono::DateTime<chrono::Utc> {
     let started_at_ms = crate::services::process_boot::initialize().started_at_ms;
     chrono::DateTime::from_timestamp_millis(started_at_ms).unwrap_or_else(chrono::Utc::now)
+}
+
+pub(super) struct BootRegistration {
+    pub(super) hostname: String,
+    pub(super) pid: i32,
+    pub(super) labels: serde_json::Value,
+    pub(super) base_capabilities: serde_json::Value,
+}
+
+impl BootRegistration {
+    pub(super) fn from_config(config: &Config) -> Self {
+        Self {
+            hostname: crate::services::platform::hostname_short(),
+            pid: std::process::id() as i32,
+            labels: serde_json::json!(&config.cluster.labels),
+            base_capabilities: super::super::session_routing::node_capabilities(config),
+        }
+    }
+
+    pub(super) async fn publish(
+        &self,
+        pool: &PgPool,
+        instance_id: &str,
+        configured_role: ClusterRole,
+        effective_role: ClusterRole,
+    ) -> Result<(), String> {
+        let capabilities =
+            super::super::intake_worker_capabilities::capabilities_with_runtime_state(
+                &self.base_capabilities,
+            );
+        upsert_worker_node(
+            pool,
+            WorkerNodeRegistration {
+                instance_id,
+                hostname: &self.hostname,
+                pid: self.pid,
+                configured_role,
+                effective_role,
+                labels: &self.labels,
+                capabilities: &capabilities,
+                registering: true,
+            },
+        )
+        .await
+    }
 }
 
 pub(super) struct WorkerNodeRegistration<'a> {

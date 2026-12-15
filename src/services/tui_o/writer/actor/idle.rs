@@ -48,8 +48,29 @@ impl Stamp {
     }
 }
 
+#[cfg(unix)]
+#[derive(PartialEq)]
+struct NativeStamp {
+    writer: Option<Arc<Stamp>>,
+    source: u64,
+    binding: Option<u64>,
+    ledger: u64,
+    signal: u64,
+    port: Option<u64>,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct NativeTick {
+    stamp: Option<NativeStamp>,
+    checked_at: Option<tokio::time::Instant>,
+    signal: u64,
+}
+
 pub(super) struct Tick {
-    stamp: Option<Stamp>,
+    stamp: Option<Arc<Stamp>>,
+    #[cfg(unix)]
+    native: NativeTick,
     listener: Listener,
     binding: Option<watch::Receiver<u64>>,
     ownership: Option<watch::Receiver<GatewayOwnership>>,
@@ -60,6 +81,21 @@ pub(super) enum Wake {
     Stop,
     Timer,
     Signal,
+}
+
+#[derive(PartialEq)]
+pub(super) enum Offer {
+    Unchanged,
+    Due,
+    #[cfg(unix)]
+    Deferred,
+}
+
+impl Offer {
+    #[cfg(unix)]
+    pub(super) fn permits(self, sources_changed: bool) -> bool {
+        self == Self::Due || (self == Self::Unchanged && sources_changed)
+    }
 }
 
 struct Observations {
@@ -103,10 +139,19 @@ impl Tick {
         let channel = actor.writer.channel();
         Self {
             stamp: None,
+            #[cfg(unix)]
+            native: NativeTick::default(),
             listener: Listener::new(channel),
             binding: Some(actor.bindings.subscribe(channel)),
             ownership: Some(actor.writer.gate.subscribe()),
             observations: Observations::new(),
+        }
+    }
+
+    pub(super) fn native_changed(&mut self) {
+        #[cfg(unix)]
+        {
+            self.native.signal = self.native.signal.wrapping_add(1);
         }
     }
 
@@ -115,13 +160,58 @@ impl Tick {
         store: &ChannelStore,
         provider: ShadowProvider,
         can_skip: bool,
-    ) -> bool {
-        // Sample before work so a write racing with capture still differs on the next tick.
-        let stamp = can_skip.then(|| Stamp::read(store, provider)).flatten();
-        let same = stamp.is_some() && stamp == self.stamp;
-        self.stamp = stamp;
-        self.observations.add(store.init().channel, can_skip, same);
-        !same
+        native: Option<(&native_input::NativePort, (u64, bool))>,
+    ) -> (bool, Offer) {
+        let stamp = (can_skip || native.is_some())
+            .then(|| Stamp::read(store, provider).map(Arc::new))
+            .flatten();
+        let same = can_skip && stamp.is_some() && stamp == self.stamp;
+        #[cfg(unix)]
+        let offer = native.map_or(Offer::Unchanged, |(port, (source, in_progress))| {
+            let work = match port.inner.work_stamp() {
+                std::task::Poll::Ready(work) => work,
+                std::task::Poll::Pending => return Offer::Deferred,
+            };
+            let observed = NativeStamp {
+                writer: stamp.clone(),
+                source,
+                binding: self.binding.as_ref().map(|rx| *rx.borrow()),
+                ledger: store.ledger().next_serial(),
+                signal: self.native.signal,
+                port: work,
+            };
+            let timed = self
+                .native
+                .checked_at
+                .is_none_or(|at| at.elapsed() >= POLL_INTERVAL)
+                && (in_progress || port.inner.retry_pending());
+            let due = timed
+                || observed.writer.is_none()
+                || observed.port.is_none()
+                || self.native.stamp.as_ref() != Some(&observed);
+            if due {
+                self.native.stamp = Some(observed);
+                self.native.checked_at = Some(tokio::time::Instant::now());
+                Offer::Due
+            } else {
+                Offer::Unchanged
+            }
+        });
+        #[cfg(not(unix))]
+        let offer = Offer::Unchanged;
+        self.stamp = can_skip.then_some(stamp).flatten();
+        let needs_work = !same || offer == Offer::Due;
+        self.observations
+            .add(store.init().channel, can_skip, !needs_work);
+        (needs_work, offer)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn native_observed(&mut self, source: u64) {
+        if let Some(stamp) = &mut self.native.stamp {
+            stamp.source = source;
+        }
+        self.native.checked_at = Some(tokio::time::Instant::now());
     }
 
     pub(super) async fn wait<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents>(
@@ -132,22 +222,31 @@ impl Tick {
         stop: &mut watch::Receiver<bool>,
         delay: Duration,
     ) -> Wake {
-        tokio::select! {
+        let native_signal = tokio::select! {
             biased;
-            result = stop.changed() => if result.is_err() || *stop.borrow() { return Wake::Stop; },
-            request = command(commands) => match request {
-                Some(request) => commands.as_ref().unwrap().apply(&mut actor.writer, request),
-                None => *commands = None,
+            result = stop.changed() => {
+                if result.is_err() || *stop.borrow() { return Wake::Stop; }
+                false
             },
-            () = changed(&mut self.binding) => {},
-            () = changed(&mut self.ownership) => {},
-            () = self.listener.notified() => {},
-            () = demand.0.wake.notified() => {},
+            request = command(commands) => {
+                match request {
+                    Some(request) => commands.as_ref().unwrap().apply(&mut actor.writer, request),
+                    None => *commands = None,
+                }
+                false
+            },
+            () = changed(&mut self.binding) => true,
+            () = changed(&mut self.ownership) => true,
+            () = self.listener.notified() => true,
+            () = demand.0.wake.notified() => false,
             () = async {
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }
             } => return Wake::Timer,
+        };
+        if native_signal {
+            self.native_changed();
         }
         self.stamp = None;
         Wake::Signal
