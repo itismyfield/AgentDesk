@@ -16,8 +16,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-#[cfg(unix)]
-use crate::services::tui_o::store::ledger::input_notices::NoticeOrigin;
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,12 +100,13 @@ pub trait BindingEvents: Send + Sync + 'static {
         )))
     }
     #[cfg(unix)]
-    fn verify_native_origin(&self, channel: u64, origin: &NoticeOrigin) -> Result<(), String> {
+    fn verify_native_origin(
+        &self,
+        channel: u64,
+        (seq, session, nonce, source): (u64, &str, &str, &SourceId),
+    ) -> Result<(), String> {
         let index = self.native_bindings(channel)?;
-        let source = &origin.record.source;
-        let event = index
-            .at(origin.binding_seq)
-            .ok_or("native binding missing")?;
+        let event = index.at(seq).ok_or("native binding missing")?;
         let bound = match &event.record {
             BindingRecord::Bound { new, .. } => match new {
                 BindingTarget::Source(source) => Some(source),
@@ -117,16 +116,16 @@ pub trait BindingEvents: Send + Sync + 'static {
         };
         if event.channel_id != channel
             || event.provider != ShadowProvider::Claude
-            || event.tmux_session != origin.logical_session
-            || event.execution_nonce != origin.execution_nonce
-            || origin.binding_seq == 0
-            || origin.execution_nonce.is_empty()
+            || event.tmux_session != session
+            || event.execution_nonce != nonce
+            || seq == 0
+            || nonce.is_empty()
             || bound != Some(source)
         {
             return Err("native source binding superseded".into());
         }
         if index
-            .refreshed_after(&origin.logical_session, source, origin.binding_seq)
+            .refreshed_after(session, source, seq)
             .is_some_and(|new| new != source)
         {
             return Err("native source refresh superseded the proof".into());

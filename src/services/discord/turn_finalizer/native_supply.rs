@@ -96,8 +96,7 @@ impl SourceFence {
         #[cfg(any(test, feature = "test-support"))]
         let _root = source_binding::BindingRoot::enter(self.binding_root.as_deref());
         with_tmux_source_authority(&self.origin.logical_session, |_| {
-            self.bindings
-                .verify_native_origin(self.channel, &self.origin)?;
+            check_origin(self.bindings.as_ref(), self.channel, &self.origin)?;
             write()
         })
     }
@@ -135,7 +134,7 @@ impl Port {
     }
 
     fn origin(&self, origin: &NoticeOrigin) -> Result<(), String> {
-        self.bindings.verify_native_origin(self.channel, origin)
+        check_origin(self.bindings.as_ref(), self.channel, origin)
     }
 
     fn fence(&self, origin: NoticeOrigin) -> SourceFence {
@@ -147,6 +146,22 @@ impl Port {
             binding_root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
         }
     }
+}
+
+fn check_origin(
+    bindings: &dyn BindingEvents,
+    channel: u64,
+    origin: &NoticeOrigin,
+) -> Result<(), String> {
+    bindings.verify_native_origin(
+        channel,
+        (
+            origin.binding_seq,
+            &origin.logical_session,
+            &origin.execution_nonce,
+            &origin.record.source,
+        ),
+    )
 }
 
 fn receipt_registry(

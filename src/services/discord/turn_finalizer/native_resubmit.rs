@@ -56,13 +56,7 @@ fn row_stamp(channel: u64) -> Result<Option<Fingerprint>, String> {
     })
 }
 
-#[derive(PartialEq)]
-struct WorkStamp {
-    retry_epoch: u64,
-    registry: u64,
-    files: [Option<Fingerprint>; 2],
-    pg_ready: Option<bool>,
-}
+type WorkStamp = (u64, u64, [Option<Fingerprint>; 2], Option<bool>);
 
 #[derive(Default)]
 pub(super) struct WorkState {
@@ -118,14 +112,9 @@ impl Port {
             .unwrap_or_else(|e| e.into_inner())
             .is_some();
         let pool = waiting.then(|| self.shared.pg_pool.as_ref()).flatten();
-        Some(WorkStamp {
-            retry_epoch: retry_epoch(self.channel),
-            registry,
-            files,
-            pg_ready: pool.map(|pool| {
-                pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections()
-            }),
-        })
+        let pg_ready = pool
+            .map(|pool| pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections());
+        Some((retry_epoch(self.channel), registry, files, pg_ready))
     }
 }
 
