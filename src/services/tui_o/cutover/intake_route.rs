@@ -44,40 +44,24 @@ pub(crate) fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter
     super::test_override::with_channels(|snapshot| remote_in(snapshot?, provider, channel))
 }
 
-pub fn routed_home(provider: &str, channel: u64) -> Option<(u64, String)> {
+pub(crate) fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
     super::with_boot_channels(|snapshot| {
-        let snapshot = snapshot?;
-        if snapshot.kind(channel)? != provider_kind(provider)? {
+        let boot = snapshot?;
+        if boot.kind(channel)? != provider_kind(provider)? {
             return None;
         }
-        let policy = snapshot.writer_policy_channel(channel);
-        Some((policy, snapshot.routed_home(policy)?.to_owned()))
+        boot.configured_home(channel)
     })
 }
 
-pub fn unstamped_home_owner(
-    provider: &str,
-    channel: &str,
-) -> Result<Option<(String, i64)>, &'static str> {
-    let Ok(raw) = channel.parse() else {
-        return Ok(None);
-    };
-    let Some((_, home)) = routed_home(provider, raw) else {
-        return Ok(None);
-    };
-    let permit = super::with_boot_channels(|boot| boot?.execution(raw)?.permit.ok());
-    let Some(permit) = permit.filter(|p| {
-        p.identity.provider() == provider
-            && p.identity.raw_channel_id() == channel
-            && p.executor == home
-    }) else {
-        return Err("O home has no local execution permit");
-    };
-    Ok(Some((home, permit.generation)))
+pub fn routed_home(provider: &str, channel: u64) -> Option<(u64, String)> {
+    let (policy, home, routed) = configured_home(provider, channel)?;
+    routed.then_some((policy, home))
 }
 
 pub(crate) fn dormant_routed_child(provider: &str, channel: u64, target: &str) -> bool {
-    routed_home(provider, channel).is_some_and(|(parent, home)| parent != channel && home == target)
+    configured_home(provider, channel)
+        .is_some_and(|(parent, home, _)| parent != channel && home == target)
         && super::with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_dormant(channel)))
 }
 
@@ -96,8 +80,8 @@ pub(crate) async fn routed_home_ready(
     {
         return false;
     }
-    if !routed_home(provider, channel)
-        .is_some_and(|(policy, home)| parent == policy && home == target)
+    if !configured_home(provider, channel)
+        .is_some_and(|(policy, home, _)| parent == policy && home == target)
     {
         return false;
     }
@@ -124,9 +108,8 @@ pub fn worker_required(provider: &str) -> bool {
             boot.channels().iter().any(|&channel| {
                 boot.kind(channel)
                     .is_some_and(|kind| Some(kind) == provider_kind(provider))
-                    && boot
-                        .routed_home(channel)
-                        .is_some_and(|node| Some(node) == boot.configured_id())
+                    && boot.configured_id().is_some()
+                    && boot.site(channel) == &super::Site::Home
             })
         })
     })
@@ -146,7 +129,7 @@ pub(super) fn remote_in(
     }
     if let Some(view) = snapshot.execution(channel) {
         return Some(RemoteWriter {
-            owner: view.remote_owner?,
+            owner: view.remote_owner?.0,
             detail: view.permit.err()?,
         });
     }

@@ -114,14 +114,10 @@ pub(in crate::services::discord) async fn prepare(
     for channel in channels {
         let result = match (pool, &local) {
             (Some(pool), Ok(local)) => {
-                let read = execution::read_observation(
-                    pool,
-                    provider.as_str(),
-                    channel,
-                    local,
-                    || cutover::intake_route::routed_home(provider.as_str(), channel),
-                    || legacy_present(provider, channel, shadow),
-                );
+                let read =
+                    execution::read_observation(pool, provider.as_str(), channel, local, || {
+                        legacy_present(provider, channel, shadow)
+                    });
                 read_with_deadline("owner_execution.prepare", read)
                     .await
                     .map_err(|_| {
@@ -191,7 +187,6 @@ async fn read_refresh(
             provider.as_str(),
             channel,
             local,
-            || cutover::intake_route::routed_home(provider.as_str(), channel),
             || legacy_present(provider, channel, shadow),
         )
         .await)
@@ -350,12 +345,12 @@ fn settled(
     authority: &Authority,
 ) -> bool {
     let view = snapshot.execution(channel);
-    let (true, Some((executor, generation))) = (authority.managed, &authority.owner) else {
-        return !authority.managed
-            && view.is_none()
-            && (authority.owner.is_none()
-                || cutover::intake_route::routed_home(provider.as_str(), channel).is_none());
+    let Some((executor, generation)) = &authority.owner else {
+        return !authority.managed && view.is_none();
     };
+    if !authority.managed && executor == local {
+        return view.is_none();
+    }
     let Some(view) = view else {
         return false;
     };

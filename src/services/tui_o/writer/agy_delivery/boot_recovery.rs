@@ -318,7 +318,7 @@ pub struct RecoveryTurn {
 }
 
 #[cfg(unix)]
-async fn recovery_home(snapshot: &BootChannels, channel: u64) -> bool {
+async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
     if snapshot.agy_target(channel).is_some() {
         return true;
     }
@@ -330,18 +330,7 @@ async fn recovery_home(snapshot: &BootChannels, channel: u64) -> bool {
     else {
         return false;
     };
-    match lookup(channel).await {
-        Ok(Some(read)) if read.id.get() == channel => {
-            snapshot.record_agy_thread(&read) && snapshot.agy_target(channel).is_some()
-        }
-        _ => {
-            tracing::warn!(
-                channel,
-                "agy recovery held without a verified thread parent"
-            );
-            false
-        }
-    }
+    matches!(lookup(channel).await, Ok(Some(read)) if read.id.get()==channel && snapshot.record_agy_thread(&read))
 }
 
 #[cfg(unix)]
@@ -372,11 +361,7 @@ pub async fn recover_pending<P, O>(
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
     };
-    if !snapshot
-        .agy_channels()
-        .iter()
-        .any(|&id| snapshot.agy_target(id).is_some())
-    {
+    if !snapshot.agy_home() {
         return;
     }
     let gate = ownership::gate(provider.as_str());
@@ -402,7 +387,9 @@ pub async fn recover_pending<P, O>(
         let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
             continue;
         };
-        if super::idle_clear(root, channel, nonce) || !recovery_home(&snapshot, channel).await {
+        if super::idle_clear(root, channel, nonce)
+            || !selected_destination(&snapshot, channel).await
+        {
             continue;
         }
         let scope_root = root.to_owned();
@@ -537,7 +524,7 @@ pub async fn recover_pending<P, O>(
                 continue;
             }
         };
-        if plans.is_empty() || !recovery_home(&snapshot, channel).await {
+        if plans.is_empty() || !selected_destination(&snapshot, channel).await {
             continue;
         }
         let conflict = sqlx::query_scalar::<_, bool>(
@@ -611,7 +598,7 @@ where
     else {
         return Ok(());
     };
-    if !recovery_home(snapshot, channel).await
+    if !selected_destination(snapshot, channel).await
         || !no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string())?
     {
         return Ok(());

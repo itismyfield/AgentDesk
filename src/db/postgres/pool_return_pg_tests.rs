@@ -99,7 +99,6 @@ async fn dead_letter_timeout_during_begin_does_not_poison_next_borrower_pg() {
         "codex",
         7844,
         "pool-return-test",
-        || None,
         || Ok(false),
     )
     .await;

@@ -86,31 +86,19 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
     assert_eq!(target_instance_id, "mac-b");
     assert!(matches!(
         try_route_intake(&f.pool, &ctx).await,
-        IntakeRouterDecision::SkippedDuplicate { .. }
+        IntakeRouterDecision::Forwarded { outbox_id: same, .. } if same == outbox_id
     ));
     assert!(sqlx::query_scalar::<_,bool>(
-        "SELECT routing_receipt_id IS NULL AND owner_instance_id=target_instance_id AND owner_generation=0 FROM intake_outbox WHERE id=$1"
+        "SELECT routing_receipt_id IS NOT NULL AND owner_instance_id=target_instance_id AND owner_generation=0 FROM intake_outbox WHERE id=$1"
     ).bind(outbox_id).fetch_one(&f.pool).await.unwrap());
     let scope = output::Scope {
         pool: f.pool.clone(),
         provider: "claude".into(),
     };
-    let acquire_output = || {
-        output::acquire(
-            Some(&scope),
-            &f.channel,
-            "body",
-            None,
-            intake_route::unstamped_home_owner,
-        )
-    };
-    let observe_home = || intake_route::routed_home("claude", channel);
+    let acquire_output = || output::acquire(Some(&scope), &f.channel, "body", None);
     gateway.install_execution_observation(
         channel,
-        execution::read_observation(&f.pool, "claude", channel, "mac-a", observe_home, || {
-            Ok(false)
-        })
-        .await,
+        execution::read_observation(&f.pool, "claude", channel, "mac-a", || Ok(false)).await,
     );
     assert!(intake_route::remote_writer("claude", channel).is_some());
     assert!(intake_route::unread_writer("claude", channel).is_none());
@@ -124,10 +112,7 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
     assert_eq!(row.id, outbox_id);
     assert!(!o_home_ready(&row, "claude", channel, "mac-b").await);
     assert!(acquire_output().await.is_err());
-    let permit =
-        execution::read_observation(&f.pool, "claude", channel, "mac-b", observe_home, || {
-            Ok(false)
-        })
+    let permit = execution::read_observation(&f.pool, "claude", channel, "mac-b", || Ok(false))
         .await
         .map_err(|error| error.reason)
         .unwrap()
@@ -164,12 +149,6 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
         .await
         .unwrap()
     );
-    drop(acquire_output().await.unwrap());
-    sqlx::query("UPDATE intake_session_owners SET status='released' WHERE raw_channel_id=$1")
-        .bind(&f.channel)
-        .execute(&f.pool)
-        .await
-        .unwrap();
     assert!(acquire_output().await.is_err());
     let mut stale = row;
     stale.owner_generation = None;

@@ -55,6 +55,10 @@ impl BootChannels {
         }
     }
 
+    pub fn agy_home(&self) -> bool {
+        self.fallback_site == Site::Home && !self.agy.channels.is_empty()
+    }
+
     pub fn agy_channels(&self) -> &BTreeSet<u64> {
         &self.agy.channels
     }
@@ -64,7 +68,7 @@ impl BootChannels {
     }
 
     pub fn agy_target(&self, destination: u64) -> Option<AgyTarget> {
-        if self.provider_conflict(destination) {
+        if !self.agy_home() || self.provider_conflict(destination) {
             return None;
         }
         let logical_channel = if self.agy_selected(destination) {
@@ -79,7 +83,7 @@ impl BootChannels {
                 .flatten()
                 .filter(|parent| self.agy_selected(*parent))?
         };
-        (self.site(logical_channel) == &Site::Home).then_some(AgyTarget {
+        Some(AgyTarget {
             destination,
             logical_channel,
         })
@@ -108,7 +112,9 @@ impl BootChannels {
     }
 
     fn record_agy_parent(&self, destination: u64, parent: Option<u64>) -> bool {
-        let parent = parent.filter(|id| self.site(*id) == &Site::Home);
+        if !self.agy_home() {
+            return false;
+        }
         let mut children = self
             .agy
             .children

@@ -16,12 +16,7 @@ pub(super) async fn observe(http: &Http, provider: &ProviderKind) {
         return;
     };
     let gate = ownership::gate(provider.as_str());
-    if !snapshot
-        .agy_channels()
-        .iter()
-        .any(|&id| snapshot.agy_target(id).is_some())
-        || gate.current().epoch().is_none()
-    {
+    if !snapshot.agy_home() || gate.current().epoch().is_none() {
         return;
     }
     let Some(root) = crate::config::runtime_root() else {

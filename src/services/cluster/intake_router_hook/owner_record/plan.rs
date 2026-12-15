@@ -170,20 +170,17 @@ pub(crate) async fn replan_stale(
     let policy = proof["policy_channel"]
         .as_str()
         .unwrap_or(id.raw_channel_id());
-    let (fallback, _) = crate::services::cluster::input_fallback_config::current();
-    let Some(pair) = fallback.pair_for(id.raw_channel_id(), policy).cloned() else {
-        return release_held(pool, id).await.map(|()| None);
+    let fixed = proof["o_home"].as_str();
+    let pair = if let Some(home) = fixed {
+        [home.into(), home.into()]
+    } else {
+        let (fallback, _) = crate::services::cluster::input_fallback_config::current();
+        let Some(pair) = fallback.pair_for(id.raw_channel_id(), policy).cloned() else {
+            return release_held(pool, id).await.map(|()| None);
+        };
+        pair
     };
-    let context = snapshot::Context {
-        policy_channel: policy.into(),
-        pair,
-        gateway: Some(
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
-        ),
-        auth_profile: proof["auth_profile"].as_str().unwrap_or_default().into(),
-        lease_seconds: i64::try_from(super::super::worker_heartbeat_lease_secs())
-            .unwrap_or(i64::MAX),
-    };
+    let context = snapshot::Context::from_proof(proof, policy, pair);
     replan_held(pool, id, &context).await
 }
 

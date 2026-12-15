@@ -58,8 +58,6 @@ pub enum AcquireError {
 #[must_use]
 pub struct EffectGuard(Option<Transaction<'static, Postgres>>);
 
-type ObserveHomeOwner = fn(&str, &str) -> Result<Option<(String, i64)>, &'static str>;
-
 async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout='65s'")
@@ -76,8 +74,7 @@ impl Scope {
         payload: &str,
         artifact: Option<&Artifact>,
     ) -> Result<EffectGuard, AcquireError> {
-        self.acquire(channel, payload, artifact, |_, _| Ok(None))
-            .await
+        self.acquire(channel, payload, artifact).await
     }
 
     pub(crate) async fn acquire(
@@ -85,7 +82,6 @@ impl Scope {
         channel: &str,
         payload: &str,
         artifact: Option<&Artifact>,
-        observe_home_owner: ObserveHomeOwner,
     ) -> Result<EffectGuard, AcquireError> {
         let id = OwnerIdentity::new(&self.provider, channel);
         if let Some(artifact) = artifact {
@@ -126,18 +122,6 @@ impl Scope {
                     .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?;
                 if managed {
                     return Err(AcquireError::Withheld("managed output has no origin stamp"));
-                }
-                if let Some((home, generation)) =
-                    observe_home_owner(id.provider(), channel).map_err(AcquireError::Withheld)?
-                    && !super::read_latest_owner_in_tx(&mut tx, &id)
-                        .await?
-                        .is_some_and(|owner| {
-                            owner.status == "active"
-                                && owner.owner_instance_id == home
-                                && owner.generation == generation
-                        })
-                {
-                    return Err(AcquireError::Withheld("O home owner changed"));
                 }
             }
         }
@@ -195,14 +179,9 @@ pub async fn acquire(
     channel: &str,
     payload: &str,
     artifact: Option<&Artifact>,
-    observe_home_owner: ObserveHomeOwner,
 ) -> Result<EffectGuard, AcquireError> {
     match scope {
-        Some(scope) => {
-            scope
-                .acquire(channel, payload, artifact, observe_home_owner)
-                .await
-        }
+        Some(scope) => scope.acquire(channel, payload, artifact).await,
         None if artifact.is_some() => Err(AcquireError::Database(sqlx::Error::PoolClosed)),
         None => Ok(EffectGuard(None)),
     }

@@ -758,15 +758,14 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             "server": {},
             "cluster": {"enabled":true,"instance_id":node,"gateway_preferred_instance_id":"gateway"},
             "agents": [
-                {"id":"moved","name":"Moved","o_home":"worker","channels":{"antigravity":{"id":"50","runtime":"tui"}}},
-                {"id":"local","name":"Local","channels":{"antigravity":{"id":"51","runtime":"tui"}}}
+                {"id":"local","name":"Local","channels":{"antigravity":{"id":"50","runtime":"tui"}}}
             ],
-            "tui_o":{"writer":{"channels":[50,51],"all_tui":false}}
+            "tui_o":{"writer":{"channels":[50],"all_tui":false}}
         })).unwrap();
         cutover::test_override::force_boot(BootChannels::validate(&config).unwrap())
     };
     let lookups = cutover::test_override::force_channel_lookups();
-    let gateway = boot("gateway");
+    let worker = boot("worker");
     recover().await;
     assert_eq!(posts.load(Ordering::Relaxed), 1);
     cutover::install_channel_lookup(
@@ -787,14 +786,14 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     assert_eq!(posts.load(Ordering::Relaxed), 1);
     assert_eq!(effects.0.load(Ordering::Relaxed), 2);
     assert!(!idle_clear(root.path(), 55, child));
-    drop(gateway);
-    let worker = boot("worker");
+    drop(worker);
+    let gateway = boot("gateway");
     recover().await;
     recover().await;
     assert_eq!(posts.load(Ordering::Relaxed), 2);
     assert_eq!(effects.0.load(Ordering::Relaxed), 4);
     assert!(idle_clear(root.path(), 55, child));
-    drop(worker);
+    drop(gateway);
     drop(lookups);
     gate.close();
     pool.close().await;

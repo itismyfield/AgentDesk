@@ -506,7 +506,6 @@ async fn assert_startup_custody(f: &mut Fixture, initial_read_timeout: bool) {
         "claude",
         f.channel,
         "mac-a",
-        || None,
         || Ok(false),
     )
     .await;
@@ -942,7 +941,6 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
                         provider.as_str(),
                         f.channel,
                         "mac-b",
-                        || None,
                         || Ok(false),
                     )
                     .await;

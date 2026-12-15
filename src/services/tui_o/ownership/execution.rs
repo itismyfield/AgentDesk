@@ -79,7 +79,7 @@ pub struct View {
     pub(crate) candidate: Candidate,
     pub(crate) retained: Option<Arc<OwnerPermit>>,
     pub(crate) temporary: bool,
-    pub(crate) remote_owner: Option<String>,
+    pub(crate) remote_owner: Option<(String, bool)>,
 }
 
 impl View {
@@ -104,7 +104,7 @@ impl View {
 pub struct ReadError {
     pub reason: String,
     pub temporary: bool,
-    pub(crate) remote_owner: Option<String>,
+    pub(crate) remote_owner: Option<(String, bool)>,
 }
 impl ReadError {
     pub fn temporary(reason: impl ToString) -> Self {
@@ -140,7 +140,7 @@ pub async fn read(
     local: &str,
     legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, String> {
-    read_observation(pool, provider, channel, local, || None, legacy_present)
+    read_observation(pool, provider, channel, local, legacy_present)
         .await
         .map_err(|e| e.reason)
 }
@@ -150,20 +150,10 @@ pub async fn read_observation(
     provider: &str,
     channel: u64,
     local: &str,
-    observe_home: impl FnOnce() -> Option<(u64, String)>,
     legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
     let mut conn = pool.acquire().await.map_err(ReadError::temporary)?;
-    read_observation_on(
-        &mut conn,
-        pool,
-        provider,
-        channel,
-        local,
-        observe_home,
-        legacy_present,
-    )
-    .await
+    read_observation_on(&mut conn, pool, provider, channel, local, legacy_present).await
 }
 
 /// An observation can use a reserved connection; fenced effects borrow from `runtime_pool`.
@@ -173,7 +163,6 @@ pub async fn read_observation_on(
     provider: &str,
     channel: u64,
     local: &str,
-    observe_home: impl FnOnce() -> Option<(u64, String)>,
     legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
     let identity = OwnerIdentity::new(provider, &channel.to_string());
@@ -186,38 +175,21 @@ pub async fn read_observation_on(
         .execute(&mut *tx)
         .await
         .map_err(ReadError::postgres)?;
-    let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)")
-        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_one(&mut *tx).await.map_err(ReadError::postgres)?;
-    let home = observe_home();
-    if !managed && home.is_none() {
-        return Ok(None);
-    }
+    let managed: Option<bool> = sqlx::query_scalar("SELECT (routing_plan #>> '{home_proof,o_home}') IS NOT NULL FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL ORDER BY id DESC LIMIT 1")
+        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     let owner: Option<(String, i64)> = sqlx::query_as("SELECT owner_instance_id,generation FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active'")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
-    if !managed && owner.is_none() {
+    if managed.is_none() && owner.as_ref().is_none_or(|(executor, _)| executor == local) {
         return Ok(None);
     }
     let (executor, generation) = owner
         .ok_or_else(|| ReadError::identity("managed channel has no active execution owner"))?;
-    let activated = if !managed && let Some((parent, target)) = home {
-        let started: Option<bool> = sqlx::query_scalar(
-            "SELECT bool_or(status IN ('accepted','spawned','dispatched','done')) FROM intake_outbox
-             WHERE provider=$1 AND channel_id=$2 AND owner_instance_id=$3 AND owner_generation=$4
-             AND target_instance_id=$3 AND routing_plan #>> '{home_proof,o_home}'=$3
-             AND routing_plan #>> '{home_proof,policy_channel}'=$5"
-        ).bind(identity.provider()).bind(identity.raw_channel_id()).bind(&executor).bind(generation)
-            .bind(parent.to_string()).fetch_one(&mut *tx).await.map_err(ReadError::postgres)?;
-        started
-            .filter(|_| target == executor)
-            .ok_or_else(|| ReadError::identity("O home owner has no matching admission"))?
-    } else {
-        false
-    };
     if executor != local {
         return Err(ReadError {
             reason: format!("channel execution owner is {executor}"),
             temporary: false,
-            remote_owner: (!executor.trim().is_empty()).then_some(executor),
+            remote_owner: (!executor.trim().is_empty())
+                .then_some((executor, managed.unwrap_or(true))),
         });
     }
     let binding: Option<Value> = sqlx::query_scalar("SELECT r.replay_preserved #> '{projection,binding}' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.owner_instance_id=$3 AND d.owner_generation=$4 AND r.replay_preserved #> '{projection,binding}' IS NOT NULL ORDER BY d.id DESC LIMIT 1")
@@ -231,7 +203,7 @@ pub async fn read_observation_on(
             })?;
             SessionRef::Bound(binding)
         }
-        None if !activated && legacy_present().map_err(ReadError::temporary)? => {
+        None if legacy_present().map_err(ReadError::temporary)? => {
             return Err(ReadError::identity(
                 "local live session requires committed adoption",
             ));

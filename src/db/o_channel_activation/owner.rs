@@ -23,8 +23,8 @@ pub async fn facts(
     sqlx::query("LOCK TABLE intake_outbox IN SHARE MODE")
         .execute(&mut *tx)
         .await?;
-    let open_intake = sqlx::query_scalar(AssertSqlSafe(format!("SELECT COUNT(*) FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND NOT replay_only AND routing_receipt_id IS NULL AND (owner_instance_id=$3 AND owner_generation=$4 AND target_instance_id=$3 AND routing_plan #>> '{{home_proof,o_home}}'=$3) IS NOT TRUE AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})")))
-        .bind(provider).bind(channel).bind(executor).bind(generation).fetch_one(&mut *tx).await?;
+    let open_intake = sqlx::query_scalar(AssertSqlSafe(format!("SELECT COUNT(*) FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND NOT replay_only AND routing_receipt_id IS NULL AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})")))
+        .bind(provider).bind(channel).fetch_one(&mut *tx).await?;
     let queued = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE target=$1 AND source='headless_turn' AND status IN ('pending','processing')")
         .bind(format!("channel:{channel}")).fetch_one(&mut *tx).await?;
     Ok((

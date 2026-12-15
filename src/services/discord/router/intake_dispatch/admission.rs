@@ -189,14 +189,6 @@ pub(super) async fn admit_after_remote_check(
     let user_msg_id = submission.request.user_msg_id.get().to_string();
     let authority_channel_opt_in = effective_config.owner_authority_channel_opt_in(&channel_id);
     let Some(pool) = deps.shared.pg_pool.as_ref() else {
-        if intake_route::routed_home(
-            submission.provider.as_str(),
-            submission.request.channel_id.get(),
-        )
-        .is_some()
-        {
-            return IntakeAdmission::Transient(TransientIntake::ExecutionRead);
-        }
         let decision = if matches!(
             mode,
             crate::services::cluster::intake_router_hook::IntakeRoutingMode::Enforce

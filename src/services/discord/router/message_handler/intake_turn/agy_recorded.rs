@@ -263,15 +263,9 @@ impl Candidate {
         .await?;
         let artifact = origin.as_ref().map(|origin| origin.seal(""));
         drop(
-            output::acquire(
-                Some(&scope),
-                &channel.to_string(),
-                "",
-                artifact.as_ref(),
-                cutover::intake_route::unstamped_home_owner,
-            )
-            .await
-            .map_err(|error| error.to_string())?,
+            output::acquire(Some(&scope), &channel.to_string(), "", artifact.as_ref())
+                .await
+                .map_err(|error| error.to_string())?,
         );
         let bot = tokio::time::timeout(Duration::from_secs(5), http.get_current_user())
             .await

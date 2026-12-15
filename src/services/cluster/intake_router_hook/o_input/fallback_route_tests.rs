@@ -307,6 +307,12 @@ async fn finish_switch(f: &Fixture, pending: i64, old: &str, target: &str) {
         .unwrap()
         .pop()
         .unwrap();
+    if old == "mac-a" {
+        assert_eq!(
+            work.routing_cleanup.native.as_ref().unwrap()["owner"],
+            "idle-8486011"
+        );
+    }
     assert_eq!(work.routing_cleanup.pending, pending);
     assert_eq!(work.routing_cleanup.target, target);
     let claim = cleanup::claim(&f.pool, &work).await.unwrap().unwrap();
@@ -404,12 +410,26 @@ async fn o_home_change_removal_fences_worker_before_gateway_return_pg() {
     done(&f, forwarded(&f, &ctx).await).await;
     drop(first);
     let _boot = home_boot(&f.channel, None);
-    let observe = || execution::read(&f.pool, "claude", 8486014, "mac-a", || Ok(false));
-    assert!(observe().await.is_err());
+    let observed =
+        execution::read_observation(&f.pool, "claude", 8486014, "mac-a", || Ok(false)).await;
+    assert!(observed.is_err());
+    use crate::services::tui_o::cutover;
+    cutover::boot_snapshot()
+        .unwrap()
+        .install_execution_observation(8486014, observed);
+    assert!(cutover::intake_route::unread_writer("claude", 8486014).is_none());
+    assert!(cutover::intake_route::worker_required("claude"));
     ctx.user_msg_id = "10003";
     let pending = forwarded(&f, &ctx).await;
     finish_switch(&f, pending, "mac-b", "mac-a").await;
-    assert_eq!(observe().await.unwrap().unwrap().generation, 1);
+    assert_eq!(
+        execution::read(&f.pool, "claude", 8486014, "mac-a", || Ok(false))
+            .await
+            .unwrap()
+            .unwrap()
+            .generation,
+        1
+    );
     f.finish().await;
 }
 

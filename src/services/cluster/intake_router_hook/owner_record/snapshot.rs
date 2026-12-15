@@ -9,10 +9,27 @@ use sqlx::{Postgres, Transaction};
 #[derive(Clone)]
 pub struct Context {
     pub policy_channel: String,
+    pub fixed: bool,
     pub pair: [String; 2],
     pub gateway: Option<String>,
     pub auth_profile: String,
     pub lease_seconds: i64,
+}
+
+impl Context {
+    pub(super) fn from_proof(proof: &Value, policy: &str, pair: [String; 2]) -> Self {
+        Self {
+            fixed: proof["o_home"].is_string(),
+            policy_channel: policy.into(),
+            pair,
+            gateway: Some(
+                crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
+            ),
+            auth_profile: proof["auth_profile"].as_str().unwrap_or_default().into(),
+            lease_seconds: i64::try_from(super::super::worker_heartbeat_lease_secs())
+                .unwrap_or(i64::MAX),
+        }
+    }
 }
 
 pub struct Shared {
@@ -32,6 +49,9 @@ impl Shared {
     }
 
     pub(crate) fn target(&self) -> Target<'_> {
+        if self.context.fixed {
+            return Target::Selected(&self.context.pair[0]);
+        }
         let home = if self.conflict {
             Home::Conflict
         } else {
@@ -77,6 +97,11 @@ pub(crate) async fn proof_holds_on_tx(
     let Some(policy_channel) = proof["policy_channel"].as_str() else {
         return Ok(false);
     };
+    if let Some(target) = proof["o_home"].as_str() {
+        let context = Context::from_proof(proof, policy_channel, [target.into(), target.into()]);
+        let fresh = read_on_tx(tx, id, &context).await?;
+        return Ok(fresh.proof == *proof && fresh.availability[0] == Availability::Available);
+    }
     let home = home_rows(tx, id, policy_channel).await?;
     Ok(["raw", "parent", "agents"]
         .iter()
@@ -169,8 +194,14 @@ pub(crate) async fn read_on_tx(
             Availability::Available
         };
     }
-    let proof = json!({"raw":data["raw"],"parent":data["parent"],"agents":data["agents"],
+    let mut proof = json!({"raw":data["raw"],"parent":data["parent"],"agents":data["agents"],
         "policy_channel":context.policy_channel,"auth_profile":context.auth_profile});
+    let home = if context.fixed {
+        proof["o_home"] = context.pair[0].clone().into();
+        Some(context.pair[0].clone())
+    } else {
+        home
+    };
     Ok(Shared {
         raw_revision: data["raw"]["revision"].as_i64().unwrap_or(0),
         context: context.clone(),

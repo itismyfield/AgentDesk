@@ -334,7 +334,10 @@ fn o_home_routes_channel_before_agent_then_gateway() {
             })
             .unwrap();
         let _boot = test_override::force_boot(snapshot.clone());
-        assert_eq!(intake_route::worker_required("claude"), local == "worker");
+        assert_eq!(
+            intake_route::worker_required("claude"),
+            local == "worker" || local == "gateway"
+        );
         assert_eq!(
             intake_route::worker_required("codex"),
             local == "agent-node"

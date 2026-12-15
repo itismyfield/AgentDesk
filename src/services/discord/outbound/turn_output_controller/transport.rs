@@ -340,7 +340,6 @@ impl<G: TurnGateway + ?Sized> OriginGateway<'_, G> {
             &channel.get().to_string(),
             self.body,
             self.origin,
-            crate::services::tui_o::cutover::intake_route::unstamped_home_owner,
         )
         .await
         .map_err(|error| error.to_string())?;

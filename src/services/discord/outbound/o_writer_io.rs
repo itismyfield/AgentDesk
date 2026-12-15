@@ -127,7 +127,6 @@ async fn owner_guarded(
         &channel.to_string(),
         &content,
         origin.as_ref(),
-        crate::services::tui_o::cutover::intake_route::unstamped_home_owner,
     )
     .await
     {

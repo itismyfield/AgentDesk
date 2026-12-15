@@ -490,16 +490,19 @@ impl BootChannels {
             .unwrap_or(&self.fallback_site)
     }
 
-    pub(super) fn routed_home(&self, policy: u64) -> Option<&str> {
+    pub(super) fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
+        let policy = self.writer_policy_channel(channel);
         let site = self.sites.get(&policy)?;
-        if site == &self.fallback_site {
-            return None;
-        }
-        match site {
-            Site::Home => self.configured_id(),
-            Site::Foreign { home } => Some(home),
-            Site::Unassigned => None,
-        }
+        let home = match site {
+            Site::Home => self.configured_id()?,
+            Site::Foreign { home } => home,
+            Site::Unassigned => return None,
+        };
+        let routed = site != &self.fallback_site
+            || self
+                .execution(channel)
+                .is_some_and(|v| matches!(v.remote_owner, Some((_, true))));
+        Some((policy, home.to_owned(), routed))
     }
 
     pub(super) fn requires_fresh_session(
@@ -609,7 +612,7 @@ impl BootChannels {
         channel: u64,
         permit: Option<Result<Arc<super::ownership::execution::OwnerPermit>, String>>,
         temporary: bool,
-        remote_owner: Option<String>,
+        remote_owner: Option<(String, bool)>,
     ) {
         use super::ownership::execution::View;
         if self.foreign_stores.contains(&channel) && !matches!(&permit, Some(Ok(_))) {
@@ -707,7 +710,7 @@ impl BootChannels {
         channel: u64,
         reason: String,
         temporary: bool,
-        remote_owner: Option<String>,
+        remote_owner: Option<(String, bool)>,
     ) {
         use super::ownership::execution::View;
         let _install = self
@@ -835,7 +838,17 @@ fn sites(
         }
     };
     let mut sites = BTreeMap::new();
-    for (id, _, _, home) in agent_bindings(config) {
+    for (id, provider, channel, home) in agent_bindings(config) {
+        if home.is_some() && home != preferred {
+            let provider = channel.provider().unwrap_or_else(|| provider.to_owned());
+            ensure!(
+                !matches!(
+                    provider.trim().to_ascii_lowercase().as_str(),
+                    "antigravity" | "agy"
+                ),
+                "agy channel {id} does not support non-preferred o_home"
+            );
+        }
         if !selected.contains(&id) {
             continue;
         }
