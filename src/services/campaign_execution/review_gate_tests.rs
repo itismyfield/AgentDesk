@@ -39,7 +39,6 @@ fn record(id: &str, extent: ReviewExtent, base: &str, head: &str) -> ReviewRecor
             findings: Vec::new(),
             unverified: Vec::new(),
             inherited: Vec::new(),
-            webgpt: Vec::new(),
         },
     }
 }
@@ -60,6 +59,19 @@ fn review_binding() -> AttemptBinding {
     binding.role = Role::Review;
     binding.stage = Stage::Review;
     binding
+}
+
+#[test]
+fn review_evidence_rejects_extra_transport_fields() {
+    let review = full().review;
+    let mut payload = serde_json::to_value(&review).unwrap();
+    assert_eq!(payload.as_object().unwrap().len(), 5);
+    assert_eq!(
+        serde_json::from_value::<ReviewEvidence>(payload.clone()).unwrap(),
+        review
+    );
+    payload["transport_receipt"] = serde_json::json!("untrusted");
+    assert!(serde_json::from_value::<ReviewEvidence>(payload).is_err());
 }
 
 #[test]
