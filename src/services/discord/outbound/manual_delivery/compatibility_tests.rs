@@ -139,124 +139,58 @@ async fn manual_reservation_replays_first_receipt_before_dm_retry() {
 
 #[tokio::test]
 async fn manual_same_delivery_id_different_target_channel_does_not_dedupe() {
-    // The dedupe key includes the resolved target channel, so the same delivery id
-    // sent to another channel is a new delivery.
-    let client = MockManualOutboundClient::default();
-    let dedup = OutboundDeduper::new();
-    let delivery_id = ManualOutboundDeliveryId {
-        correlation_id: "manual:9000:utt-cross-target",
-        semantic_event_id: "deliver:1",
-    };
-
-    let to_channel_a = deliver_manual_notification(
-        &client,
-        &dedup,
-        super::ManualNotification {
-            channel_id: "9000",
-            content: "transcript",
-            bot: "announce",
-            source: "manual_test",
-            summary: None,
-            delivery_id: Some(delivery_id),
-            headless_nonce_enabled: false,
-            attachment: None,
-        },
-    )
-    .await;
-    let to_channel_b = deliver_manual_notification(
-        &client,
-        &dedup,
-        super::ManualNotification {
-            channel_id: "9001",
-            content: "transcript",
-            bot: "announce",
-            source: "manual_test",
-            summary: None,
-            delivery_id: Some(delivery_id),
-            headless_nonce_enabled: false,
-            attachment: None,
-        },
-    )
-    .await;
-
-    assert_eq!(
-        to_channel_a,
-        ManualDeliveryOutcome::Sent {
-            message_id: "message-1".to_string(),
-            delivery: None,
+    for (correlation_id, first, second) in [
+        (
+            "manual:9000:utt-cross-target",
+            ("9000", "announce", "transcript"),
+            ("9001", "announce", "transcript"),
+        ),
+        (
+            "manual:9000:utt-cross-bot",
+            ("9000", "notify", "notify payload"),
+            ("9000", "announce", "transcript"),
+        ),
+    ] {
+        let client = MockManualOutboundClient::default();
+        let dedup = OutboundDeduper::new();
+        let delivery_id = ManualOutboundDeliveryId {
+            correlation_id,
+            semantic_event_id: "deliver:1",
+        };
+        for ((channel_id, bot, content), message_id) in
+            [(first, "message-1"), (second, "message-2")]
+        {
+            let outcome = deliver_manual_notification(
+                &client,
+                &dedup,
+                ManualNotification {
+                    channel_id,
+                    content,
+                    bot,
+                    source: "manual_test",
+                    summary: None,
+                    delivery_id: Some(delivery_id),
+                    headless_nonce_enabled: false,
+                    attachment: None,
+                },
+            )
+            .await;
+            assert_eq!(
+                outcome,
+                ManualDeliveryOutcome::Sent {
+                    message_id: message_id.into(),
+                    delivery: None
+                },
+                "{correlation_id}"
+            );
         }
-    );
-    assert_eq!(
-        to_channel_b,
-        ManualDeliveryOutcome::Sent {
-            message_id: "message-2".to_string(),
-            delivery: None,
-        }
-    );
-    assert_eq!(client.posts.lock().unwrap().len(), 2);
-    assert_eq!(
-        client.post_targets.lock().unwrap().clone(),
-        vec!["9000".to_string(), "9001".to_string()]
-    );
-}
-
-#[tokio::test]
-async fn manual_same_delivery_id_different_bot_does_not_dedupe() {
-    // The dedupe key includes the producer bot, so one bot's delivery id cannot
-    // suppress another bot's send.
-    let client = MockManualOutboundClient::default();
-    let dedup = OutboundDeduper::new();
-    let delivery_id = ManualOutboundDeliveryId {
-        correlation_id: "manual:9000:utt-cross-bot",
-        semantic_event_id: "deliver:1",
-    };
-
-    let from_notify = deliver_manual_notification(
-        &client,
-        &dedup,
-        super::ManualNotification {
-            channel_id: "9000",
-            content: "notify payload",
-            bot: "notify",
-            source: "manual_test",
-            summary: None,
-            delivery_id: Some(delivery_id),
-            headless_nonce_enabled: false,
-            attachment: None,
-        },
-    )
-    .await;
-    let from_announce = deliver_manual_notification(
-        &client,
-        &dedup,
-        super::ManualNotification {
-            channel_id: "9000",
-            content: "transcript",
-            bot: "announce",
-            source: "manual_test",
-            summary: None,
-            delivery_id: Some(delivery_id),
-            headless_nonce_enabled: false,
-            attachment: None,
-        },
-    )
-    .await;
-
-    assert_eq!(
-        from_notify,
-        ManualDeliveryOutcome::Sent {
-            message_id: "message-1".to_string(),
-            delivery: None,
-        }
-    );
-    assert_eq!(
-        from_announce,
-        ManualDeliveryOutcome::Sent {
-            message_id: "message-2".to_string(),
-            delivery: None,
-        }
-    );
-    assert_eq!(client.posts.lock().unwrap().len(), 2);
+        assert_eq!(client.posts.lock().unwrap().len(), 2);
+        let targets = client.post_targets.lock().unwrap();
+        assert_eq!(
+            targets.as_slice(),
+            [first.0.to_string(), second.0.to_string()]
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
