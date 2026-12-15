@@ -67,7 +67,6 @@ impl Fixture {
     }
 
     async fn seed_queue(fixture: Self) -> Self {
-        let channel = fixture.channel;
         // The real route must enqueue H, rather than inject it on arrival, and schedule nothing.
         let transition = fixture.hold_transition().await;
         queue_io::with_post_enqueue_idle_queue_kick_suppressed(async {

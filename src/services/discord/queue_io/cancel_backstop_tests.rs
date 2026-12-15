@@ -1095,11 +1095,10 @@ mod waiting_input_cancel {
             let detached = before
                 .shared
                 .mailbox(before.channel)
-                .v2_request(|slot| Ok(slot.take().is_some()));
-            assert!(
-                detached.await.unwrap(),
-                "fixture must leave the V2 file unadopted"
-            );
+                .v2_request(|slot| Ok(slot.take().is_some()))
+                .await
+                .unwrap();
+            assert!(detached, "fixture must leave the V2 file unadopted");
             let after = if restart {
                 Some(restarted(&before, &pool).await)
             } else {

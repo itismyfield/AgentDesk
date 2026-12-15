@@ -113,7 +113,7 @@ async fn adopt_then_wake(
 }
 
 async fn slow_owner_handoff(
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     completion: &cancel_backstop_test_support::KickoffCompletion,
