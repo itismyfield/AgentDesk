@@ -176,13 +176,29 @@ pub async fn read_observation_on(
         .map_err(ReadError::postgres)?;
     let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_one(&mut *tx).await.map_err(ReadError::postgres)?;
-    if !managed {
+    let home = crate::services::tui_o::cutover::intake_route::routed_home(provider,channel);
+    if !managed && home.is_none() {
         return Ok(None);
     }
     let owner: Option<(String, i64)> = sqlx::query_as("SELECT owner_instance_id,generation FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active'")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
+    if !managed && owner.is_none() {
+        return Ok(None);
+    }
     let (executor, generation) = owner
         .ok_or_else(|| ReadError::identity("managed channel has no active execution owner"))?;
+    let activated = if !managed && let Some((parent,target)) = home {
+        let started: Option<bool> = sqlx::query_scalar(
+            "SELECT bool_or(status IN ('accepted','spawned','dispatched','done')) FROM intake_outbox
+             WHERE provider=$1 AND channel_id=$2 AND owner_instance_id=$3 AND owner_generation=$4
+             AND target_instance_id=$3 AND routing_plan #>> '{home_proof,o_home}'=$3
+             AND routing_plan #>> '{home_proof,policy_channel}'=$5"
+        ).bind(identity.provider()).bind(identity.raw_channel_id()).bind(&executor).bind(generation)
+            .bind(parent.to_string()).fetch_one(&mut *tx).await.map_err(ReadError::postgres)?;
+        started.filter(|_| target==executor).ok_or_else(||ReadError::identity("O home owner has no matching admission"))?
+    } else {
+        false
+    };
     if executor != local {
         return Err(ReadError {
             reason: format!("channel execution owner is {executor}"),
@@ -201,7 +217,7 @@ pub async fn read_observation_on(
             })?;
             SessionRef::Bound(binding)
         }
-        None if legacy_present().map_err(ReadError::temporary)? => {
+        None if !activated && legacy_present().map_err(ReadError::temporary)? => {
             return Err(ReadError::identity(
                 "local live session requires committed adoption",
             ));

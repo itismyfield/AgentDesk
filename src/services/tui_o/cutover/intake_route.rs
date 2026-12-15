@@ -6,10 +6,10 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::TransientIntake;
 
 mod input;
+pub(crate) use input::{classify_text_input_placement, selected_codex_input};
 pub use input::{
-    classify_input_placement, classify_text_input_placement, for_claimed_input,
-    for_input_placement, fresh_input_refused, held_input_channels, observe_input_placement,
-    selected_codex_input, text_for_input_placement, transient_placement,
+    classify_input_placement, for_claimed_input, for_input_placement, fresh_input_refused,
+    held_input_channels, observe_input_placement, transient_placement,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,8 +40,34 @@ pub(super) enum PlacementHold {
     Remote(RemoteWriter),
 }
 
-pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
+pub(crate) fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     super::test_override::with_channels(|snapshot| remote_in(snapshot?, provider, channel))
+}
+
+pub fn routed_home(provider: &str, channel: u64) -> Option<(u64, String)> {
+    super::with_boot_channels(|snapshot| {
+        let snapshot = snapshot?;
+        if snapshot.kind(channel)? != provider_kind(provider)? {
+            return None;
+        }
+        let policy = snapshot.writer_policy_channel(channel);
+        Some((policy, snapshot.routed_home(policy)?.to_owned()))
+    })
+}
+
+pub fn worker_required(provider: &str) -> bool {
+    super::with_boot_channels(|snapshot| {
+        snapshot.is_some_and(|boot| {
+            boot.channels().iter().any(|&channel| {
+                boot.kind(channel).is_some_and(|kind| Some(kind) == provider_kind(provider))
+                    && boot.routed_home(channel).is_some_and(|node| Some(node) == boot.configured_id())
+            })
+        })
+    })
+}
+
+pub fn unread_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
+    remote_writer(provider, channel).filter(|_| routed_home(provider, channel).is_none())
 }
 
 pub(super) fn remote_in(

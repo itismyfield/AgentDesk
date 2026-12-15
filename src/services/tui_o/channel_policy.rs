@@ -481,13 +481,25 @@ impl BootChannels {
     /// The boot kind of a member, or of the parent a resolved child inherits its policy from.
     pub fn kind(&self, channel: u64) -> Option<RuntimeHandoffKind> {
         let configured = self.kinds.get(&channel).copied();
-        configured.or_else(|| Some(self.child(channel)?.ok()?.kind))
+        configured.or_else(|| Some(self.execution_child(channel)?.ok()?.kind))
     }
 
     pub fn site(&self, channel: u64) -> &Site {
         self.sites
             .get(&self.writer_policy_channel(channel))
             .unwrap_or(&self.fallback_site)
+    }
+
+    pub(super) fn routed_home(&self, policy: u64) -> Option<&str> {
+        let site = self.sites.get(&policy)?;
+        if site == &self.fallback_site {
+            return None;
+        }
+        match site {
+            Site::Home => self.configured_id(),
+            Site::Foreign { home } => Some(home),
+            Site::Unassigned => None,
+        }
     }
 
     pub(super) fn requires_fresh_session(
@@ -654,7 +666,7 @@ impl BootChannels {
             },
             Some(Ok(permit)) => {
                 // A child keeps its one adoption across permits; only a member is seeded anew.
-                let candidate = match self.child(channel) {
+                let candidate = match self.execution_child(channel) {
                     Some(Ok(child)) => child.candidate,
                     _ => {
                         let selected = BTreeSet::from([channel]);
@@ -842,7 +854,7 @@ fn sites(
         "tui_o.writer.channels needs cluster.instance_id"
     );
     Ok((
-        preferred.map(judge).unwrap_or_default(),
+        preferred.map(judge).unwrap_or(Site::Unassigned),
         local.map(str::to_owned),
         sites,
     ))

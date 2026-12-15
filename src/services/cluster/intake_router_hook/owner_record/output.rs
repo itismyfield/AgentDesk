@@ -123,6 +123,18 @@ impl Scope {
                 if managed {
                     return Err(AcquireError::Withheld("managed output has no origin stamp"));
                 }
+                use crate::services::tui_o::cutover;
+                if let Ok(raw)=channel.parse()
+                    && let Some((_,home))=cutover::intake_route::routed_home(id.provider(),raw) {
+                    let permit=cutover::with_boot_channels(|boot| boot?.execution(raw)?.permit.ok());
+                    let Some(permit) = permit.filter(|p| p.identity == id && p.executor==home) else {
+                        return Err(AcquireError::Withheld("O home has no local execution permit"));
+                    };
+                    if !super::read_latest_owner_in_tx(&mut tx,&id).await?.is_some_and(|owner|
+                        owner.status=="active" && owner.owner_instance_id==home && owner.generation==permit.generation) {
+                        return Err(AcquireError::Withheld("O home owner changed"));
+                    }
+                }
             }
         }
         Ok(EffectGuard(Some(tx)))

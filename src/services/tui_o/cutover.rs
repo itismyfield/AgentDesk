@@ -145,7 +145,7 @@ pub fn install_channel_lookup(provider: &str, lookup: ChannelLookup) {
     });
 }
 
-fn channel_lookup(provider: &str) -> Option<ChannelLookup> {
+pub(super) fn channel_lookup(provider: &str) -> Option<ChannelLookup> {
     test_override::with_lookups(|lookups| lookups.get(provider).cloned())
 }
 
@@ -203,7 +203,7 @@ pub fn record_discord_channel_read(
 
 /// As `record_thread_child` for a channel known by id, read through the checked lookup; only
 /// when `hinted_parent`, which is no evidence, names a channel O selects.
-async fn record_thread_child_by_id(channel: u64, hinted_parent: u64) -> Result<bool, String> {
+pub(crate) async fn record_thread_child_by_id(channel: u64, hinted_parent: u64) -> Result<bool, String> {
     let provider = test_override::with_channels(|snapshot| {
         let snapshot = snapshot?;
         if snapshot.agy_selected(hinted_parent) {
@@ -467,11 +467,15 @@ fn claim_for_placement(
         {
             return view.permit.map(|_| ()).map_err(PlacementHold::Blocked);
         }
-        if let Site::Foreign { home } = snapshot.site(channel.unwrap_or_default()) {
-            let channel = channel.map_or("an unknown channel".into(), |c| c.to_string());
-            return Err(PlacementHold::Blocked(format!(
-                "O channel {channel} is served only on O home {home}"
-            )));
+        match snapshot.site(channel.unwrap_or_default()) {
+            Site::Home => {}
+            Site::Unassigned => return Err(PlacementHold::Blocked("O home is unknown".into())),
+            Site::Foreign { home } => {
+                let channel = channel.map_or("an unknown channel".into(), |c| c.to_string());
+                return Err(PlacementHold::Blocked(format!(
+                    "O channel {channel} is served only on O home {home}"
+                )));
+            }
         }
         // A placement never releases a child's adoption to Legacy.
         if let Some(channel) = channel.filter(|_| child.is_none())

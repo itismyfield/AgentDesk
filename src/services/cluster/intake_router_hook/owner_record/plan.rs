@@ -101,7 +101,7 @@ pub(crate) async fn channel_proof(
     pool: &sqlx::PgPool,
     id: &OwnerIdentity,
 ) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar("SELECT routing_plan->'home_proof' FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_plan IS NOT NULL ORDER BY id DESC LIMIT 1")
+    sqlx::query_scalar("SELECT routing_plan->'home_proof' FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL AND routing_plan IS NOT NULL ORDER BY id DESC LIMIT 1")
         .bind(id.provider()).bind(id.raw_channel_id()).fetch_optional(pool).await
 }
 

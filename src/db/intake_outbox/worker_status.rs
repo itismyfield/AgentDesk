@@ -75,12 +75,24 @@ const HOME_CLAIM_FENCE: &str = "io.home_epoch IS NULL";
 const REPLAY_CLAIM_FENCE: &str = "NOT replay_sources_blocked(io.provider, io.channel_id, COALESCE(io.replay_source_message_ids, ARRAY[io.user_msg_id]))";
 
 /// Claim the oldest eligible row without waiting on row or owner locks.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn claim_pending_for_target_except(
     pool: &PgPool,
     target_instance_id: &str,
     provider: &str,
     claim_owner: &str,
     held_channels: &[String],
+) -> Result<Option<IntakeOutboxRow>, sqlx::Error> {
+    claim_pending_for_worker(pool, target_instance_id, provider, claim_owner, held_channels, false).await
+}
+
+pub(crate) async fn claim_pending_for_worker(
+    pool: &PgPool,
+    target_instance_id: &str,
+    provider: &str,
+    claim_owner: &str,
+    held_channels: &[String],
+    o_home_only: bool,
 ) -> Result<Option<IntakeOutboxRow>, sqlx::Error> {
     let mut rejected = Vec::<i64>::new();
     loop {
@@ -92,6 +104,9 @@ pub async fn claim_pending_for_target_except(
                 .push(" AND io.provider=")
                 .push_bind(provider)
                 .push(" AND io.status='pending'");
+            if o_home_only {
+                sql.push(" AND io.owner_instance_id=io.target_instance_id AND io.routing_plan #>> '{home_proof,o_home}' = io.target_instance_id");
+            }
             if !held_channels.is_empty() {
                 sql.push(" AND NOT (io.channel_id = ANY(")
                     .push_bind(held_channels)

@@ -2,6 +2,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedState, http_force::herdr_execution,
 };
 use crate::services::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::tui_o::channel_policy::BootChannels;
 use serde_json::Value;
 use std::collections::HashMap;
 #[cfg(unix)]
@@ -316,6 +318,30 @@ pub struct RecoveryTurn {
 }
 
 #[cfg(unix)]
+async fn recovery_home(snapshot: &BootChannels, channel: u64) -> bool {
+    if snapshot.agy_target(channel).is_some() {
+        return true;
+    }
+    if channel == 0 || snapshot.configured_binding(channel) {
+        return false;
+    }
+    let Some(lookup) =
+        crate::services::tui_o::cutover::channel_lookup(ProviderKind::Antigravity.as_str())
+    else {
+        return false;
+    };
+    match lookup(channel).await {
+        Ok(Some(read)) if read.id.get() == channel => {
+            snapshot.record_agy_thread(&read) && snapshot.agy_target(channel).is_some()
+        }
+        _ => {
+            tracing::warn!(channel, "agy recovery held without a verified thread parent");
+            false
+        }
+    }
+}
+
+#[cfg(unix)]
 pub async fn recover_pending<P, O>(
     scope: RecoveryScope<'_>,
     connect: impl Future<Output = Option<P>> + Send,
@@ -343,12 +369,13 @@ pub async fn recover_pending<P, O>(
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
     };
-    let local = |channel| {
-        let parent = snapshot
-            .agy_target(channel)
-            .map_or(channel, |target| target.logical_channel);
-        snapshot.site(parent) == &crate::services::tui_o::channel_policy::Site::Home
-    };
+    if !snapshot
+        .agy_channels()
+        .iter()
+        .any(|&id| snapshot.agy_target(id).is_some())
+    {
+        return;
+    }
     let gate = ownership::gate(provider.as_str());
     let Some(epoch) = gate.current().epoch() else {
         return;
@@ -366,13 +393,13 @@ pub async fn recover_pending<P, O>(
         let Some((channel, log_id, dir)) = relay_source(&record) else {
             continue;
         };
-        if !local(channel) || record.owner.discord_token_hash != token_hash {
+        if record.owner.discord_token_hash != token_hash {
             continue;
         }
         let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
             continue;
         };
-        if super::idle_clear(root, channel, nonce) {
+        if super::idle_clear(root, channel, nonce) || !recovery_home(&snapshot, channel).await {
             continue;
         }
         let scope_root = root.to_owned();
@@ -476,10 +503,9 @@ pub async fn recover_pending<P, O>(
         for channel in channels
             .into_iter()
             .filter_map(|value| value.parse::<u64>().ok())
-            .filter(|&channel| local(channel))
         {
             if let Err(error) =
-                finish_unbound(&scope, (&gate, epoch), channel, node, &observe, projection).await
+                finish_unbound(&scope, (&gate, epoch), &snapshot, channel, node, &observe, projection).await
             {
                 tracing::warn!(channel, %error, "agy pre-prompt custody could not be settled");
             }
@@ -492,7 +518,7 @@ pub async fn recover_pending<P, O>(
             return;
         }
     };
-    for channel in channels.into_iter().filter(|&channel| local(channel)) {
+    for channel in channels {
         let plans = match sealed_plans(root, channel) {
             Ok(plans) => plans,
             Err(error) => {
@@ -500,7 +526,7 @@ pub async fn recover_pending<P, O>(
                 continue;
             }
         };
-        if plans.is_empty() {
+        if plans.is_empty() || !recovery_home(&snapshot, channel).await {
             continue;
         }
         let conflict = sqlx::query_scalar::<_, bool>(
@@ -556,6 +582,7 @@ pub async fn recover_pending<P, O>(
 async fn finish_unbound<O>(
     scope: &RecoveryScope<'_>,
     (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    snapshot: &BootChannels,
     channel: u64,
     node: &str,
     observe: &(impl Fn(u64) -> O + Sync),
@@ -573,7 +600,9 @@ where
     else {
         return Ok(());
     };
-    if !no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string())? {
+    if !recovery_home(snapshot, channel).await
+        || !no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string())?
+    {
         return Ok(());
     }
     let mut tx = scope

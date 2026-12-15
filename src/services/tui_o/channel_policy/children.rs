@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{Adoption, BootChannels, Candidate};
+use super::{Adoption, BootChannels, Candidate, Site};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::{Relation, VerifiedSurface};
 use crate::services::tui_o::shadow::capture::Fingerprint;
@@ -348,6 +348,7 @@ pub(super) fn seeded_from_store(
     config: &crate::config::Config,
     root: Option<&Path>,
 ) -> anyhow::Result<BootChannels> {
+    let mut foreign = Vec::new();
     let states = |channels: &std::collections::BTreeSet<u64>, committed: bool| {
         if !committed {
             return Ok(super::adoption::stored(root, channels));
@@ -360,8 +361,11 @@ pub(super) fn seeded_from_store(
                     continue;
                 }
                 if let Ok(Some(init)) = store.read_init(channel)
-                    && init.policy_parent.is_some()
+                    && let Some(parent) = init.policy_parent
                 {
+                    if boot.site(parent) != &Site::Home {
+                        foreign.push(channel);
+                    }
                     boot.children.record(&boot, &init, state, None);
                     boot.children.rehydrate(channel, &store);
                     children.push(channel);
@@ -373,7 +377,8 @@ pub(super) fn seeded_from_store(
         }
         Ok(states)
     };
-    let seeded = boot.clone().seeded(config, states)?;
+    let mut seeded = boot.clone().seeded(config, states)?;
+    seeded.foreign_stores.extend(foreign);
     if let Some(root) = root {
         seeded.report_agy_conflicts(root);
     }
@@ -440,6 +445,19 @@ impl BootChannels {
 
     /// What the shared view holds for `channel`: `None` leaves it to boot membership.
     pub fn child(&self, channel: u64) -> Option<Result<Child, ChildHeld>> {
+        self.execution_child(channel).map(|child| {
+            let child = child?;
+            if self.site(child.parent) == &Site::Home
+                || self.execution(channel).is_some_and(|view| view.permit.is_ok())
+            {
+                Ok(child)
+            } else {
+                Err(ChildHeld)
+            }
+        })
+    }
+
+    pub(super) fn execution_child(&self, channel: u64) -> Option<Result<Child, ChildHeld>> {
         let entries = self
             .children
             .entries
@@ -553,7 +571,7 @@ impl BootChannels {
 
     /// The channel whose boot policy governs `channel`: a child's parent, or the channel itself.
     pub fn writer_policy_channel(&self, channel: u64) -> u64 {
-        match self.child(channel) {
+        match self.execution_child(channel) {
             Some(Ok(child)) => child.parent,
             _ => channel,
         }

@@ -18,7 +18,7 @@
 
 use super::intake_turn::{IntakeExecution, IntakeRequest, TurnKind};
 use crate::db::intake_outbox::{
-    IntakeOutboxRow, claim_pending_for_target_except, mark_accepted, mark_done,
+    IntakeOutboxRow, claim_pending_for_worker, mark_accepted, mark_done,
     mark_failed_post_accept, mark_failed_pre_accept, mark_spawned, return_claimed_to_pending,
 };
 use crate::db::intake_outbox_dispatch_stamp::observe_status;
@@ -305,12 +305,15 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
     let mut held = intake_route::held_input_channels(provider)
         .await
         .map_err(sqlx::Error::Protocol)?;
+    held.retain(|raw| !raw.parse().ok().is_some_and(|channel|
+        intake_route::routed_home(provider,channel).is_some_and(|(parent,home)| parent!=channel && home == target_instance_id)
+            && crate::services::tui_o::cutover::with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_dormant(channel)))));
     held.sort_unstable();
     held.dedup();
     let claim_started = std::time::Instant::now();
-    let claimed =
-        claim_pending_for_target_except(pool, target_instance_id, provider, claim_owner, &held)
-            .await?;
+    let o_home_only = intake_route::worker_required(provider)
+        && !super::intake_router_hook::effective_intake_routing_config().worker_consumer_should_spawn();
+    let claimed = claim_pending_for_worker(pool, target_instance_id, provider, claim_owner, &held, o_home_only).await?;
     if let Some(message) = claimed
         .as_ref()
         .and_then(|row| row.user_msg_id.parse().ok())
@@ -792,6 +795,7 @@ mod tests {
             attempt_no: 1,
             parent_outbox_id: None,
             retry_count: 0,
+            routing_plan: None,
             owner_generation: None,
             owner_instance_id: None,
             admission_kind: "forwarded".to_string(),

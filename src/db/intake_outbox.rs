@@ -65,6 +65,7 @@ pub struct IntakeOutboxRow {
     // not every compile target. See #3034.
     #[allow(dead_code)]
     pub retry_count: i32,
+    pub(crate) routing_plan: Option<Value>,
     pub owner_generation: Option<i64>,
     pub owner_instance_id: Option<String>,
     pub admission_kind: String,
@@ -234,9 +235,10 @@ mod worker_status;
 #[cfg(test)]
 use worker_status::confirm_claim;
 #[cfg(any(test, feature = "test-support"))]
-pub use worker_status::{claim_pending_for_target, sweep_stale_pre_accept_claims};
+pub use worker_status::{claim_pending_for_target, claim_pending_for_target_except, sweep_stale_pre_accept_claims};
+pub(crate) use worker_status::claim_pending_for_worker;
 pub use worker_status::{
-    claim_pending_for_target_except, mark_accepted, mark_done, mark_failed_post_accept,
+    mark_accepted, mark_done, mark_failed_post_accept,
     mark_failed_pre_accept, mark_spawned, return_claimed_to_pending, sweep_stamped_claims,
 };
 

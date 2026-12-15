@@ -10,13 +10,17 @@ pub(super) async fn route(
     pool: &PgPool,
     ctx: &IntakeRouterContext<'_>,
 ) -> Option<IntakeRouterDecision> {
-    let (fallback, _) = crate::services::cluster::input_fallback_config::current();
-    let pair = fallback
-        .pair_for(ctx.channel_id, ctx.policy_channel_id)
-        .cloned();
-    let pair = pair?;
-    let timeout = super::super::switch_timeout();
-    match switch(pool, ctx, pair, timeout).await {
+    let id = OwnerIdentity::new(ctx.provider, ctx.channel_id);
+    let fixed = ctx.channel_id.parse().ok()
+        .and_then(|channel| intake_route::routed_home(ctx.provider, channel));
+    let policy = fixed.as_ref().map(|(parent, _)| parent.to_string());
+    let policy = policy.as_deref().unwrap_or(ctx.policy_channel_id);
+    let pair = match &fixed {
+        Some((_, home)) => [home.clone(), ctx.leader_instance_id.into()],
+        None => crate::services::cluster::input_fallback_config::current().0
+            .pair_for(ctx.channel_id, policy)?.clone(),
+    };
+    match switch(pool, ctx, &id, policy, pair, fixed.is_some()).await {
         Ok(decision) => decision,
         Err(error) => Some(IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::postgres("input fallback", error),
@@ -83,19 +87,20 @@ async fn adopt_local(
 async fn switch(
     pool: &PgPool,
     ctx: &IntakeRouterContext<'_>,
+    id: &OwnerIdentity,
+    policy: &str,
     pair: [String; 2],
-    timeout: i32,
+    fixed: bool,
 ) -> Result<Option<IntakeRouterDecision>, sqlx::Error> {
-    let id = OwnerIdentity::new(ctx.provider, ctx.channel_id);
-    if let Adoption::Unadopted = adopt_local(pool, &id, ctx.leader_instance_id).await? {
+    if !fixed && let Adoption::Unadopted = adopt_local(pool, id, ctx.leader_instance_id).await? {
         return Ok(None);
     }
-    let (agent, labels) = agent_id_and_preferred_labels(pool, ctx.policy_channel_id)
+    let (agent, labels) = agent_id_and_preferred_labels(pool, policy)
         .await?
         .map(|(agent, _, labels)| (agent, labels))
         .unwrap_or_default();
     let context = snapshot::Context {
-        policy_channel: ctx.policy_channel_id.into(),
+        policy_channel: policy.into(),
         pair,
         gateway: Some(ctx.leader_instance_id.into()),
         auth_profile: crate::services::cluster::readiness::expected_auth_profile(
@@ -106,7 +111,12 @@ async fn switch(
         lease_seconds: i64::try_from(worker_heartbeat_lease_secs()).unwrap_or(i64::MAX),
     };
     let mut tx = pool.begin().await?;
-    let shared = snapshot::read_on_tx(&mut tx, &id, &context).await?;
+    let shared = snapshot::read_on_tx(&mut tx, id, &context).await?;
+    if fixed {
+        let target = &context.pair[0];
+        let payload = build_payload_for_insert(ctx, target, &labels, &agent);
+        return admit_home(tx, id, shared, payload, ctx.has_nonportable_uploads).await.map(Some);
+    }
     tx.commit().await?;
     let target = match shared.target() {
         Target::Selected(target) => target.to_owned(),
@@ -127,7 +137,7 @@ async fn switch(
                 o.status == "active" && o.owner_instance_id == target
             })
     {
-        return local_after_earlier_input(pool, ctx, &id, target)
+        return local_after_earlier_input(pool, ctx, id, target)
             .await
             .map(Some);
     }
@@ -152,10 +162,10 @@ async fn switch(
     )
     .await?;
     // Every held row gets a plan; only the head may move, otherwise it waits for advance_pending.
-    let Some((head, planned)) = plan::replan_held(pool, &id, &context).await? else {
+    let Some((head, planned)) = plan::replan_held(pool, id, &context).await? else {
         return Ok(Some(forwarded(target, pending)));
     };
-    cleanup::resume_head(pool, &id, head, &planned, timeout).await?;
+    cleanup::resume_head(pool, id, head, &planned, super::super::switch_timeout()).await?;
     let target = if head == pending {
         planned.target
     } else {
@@ -202,4 +212,64 @@ fn forwarded(target: String, pending: i64) -> IntakeRouterDecision {
         outbox_id: pending,
         basis: IntakeRoutingBasis::NodeOverride,
     }
+}
+
+async fn admit_home(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &OwnerIdentity,
+    mut shared: snapshot::Shared,
+    mut payload: crate::db::intake_outbox::InsertPendingPayload,
+    nonportable: bool,
+) -> Result<IntakeRouterDecision, sqlx::Error> {
+    use owner_record::{AcquireOutcome, AdmissionKind, AdmissionOutcome, fallback::Availability};
+    let target = payload.target_instance_id.as_str();
+    if nonportable {
+        return Ok(IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::NonPortableAttachmentRoutedTarget {target_instance_id:target.into()},
+        });
+    }
+    let hold = IntakeRouterDecision::Blocked {
+        reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead),
+    };
+    if shared.availability[0] != Availability::Available {
+        return Ok(hold);
+    }
+    if let Some(agent) = shared.proof["agents"].as_array()
+        .and_then(|agents| agents.iter().find(|agent|agent["id"] == payload.agent_id)) {
+        payload.execution_requirements=agent["requirements"].clone();
+    }
+    let occupied: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)
+        OR EXISTS(SELECT 1 FROM sessions WHERE LOWER(BTRIM(provider))=$1 AND channel_id=$2 AND COALESCE(LOWER(BTRIM(status)),'') NOT IN ('disconnected','aborted') AND (instance_id IS DISTINCT FROM $3 OR NOT $4))"
+    ).bind(id.provider()).bind(id.raw_channel_id()).bind(target)
+        .bind(shared.owner.as_ref().is_some_and(|o| o.status=="active" && o.owner_instance_id == target))
+        .fetch_one(&mut *tx).await?;
+    if occupied {
+        return Ok(hold);
+    }
+    let AcquireOutcome::AcquiredLocal{generation} = owner_record::acquire_owner_in_tx(&mut tx,id,target, |_|true).await? else {
+        return Ok(hold);
+    };
+    let key = owner_record::idempotency_key(id.provider(),id.raw_channel_id(),&payload.user_msg_id,1);
+    let outcome = owner_record::insert_admission_savepoint(&mut tx,&payload,AdmissionKind::Forwarded,target,generation,target,&key,1).await?;
+    let resolved_owner=ResolvedSessionOwner::NoOwner;
+    let outbox_id = match outcome {
+        AdmissionOutcome::Inserted {outbox_id}=>outbox_id,
+        AdmissionOutcome::IdempotentHit{..} | AdmissionOutcome::SkippedDuplicate{..} =>
+            return Ok(IntakeRouterDecision::SkippedDuplicate{resolved_owner}),
+        AdmissionOutcome::DeferredOpenRoute {existing_outbox_id,existing_target_instance_id} =>
+            return Ok(IntakeRouterDecision::DeferredOpenRoute{
+                target_instance_id:existing_target_instance_id,open_route_status:None,open_route_id:Some(existing_outbox_id),
+                open_route_age_secs:None,resolved_owner,
+            }),
+    };
+    shared.proof["o_home"] = target.into();
+    let placement=plan::Plan{
+        version:1,home:target.into(),target:target.into(),home_proof:shared.proof,
+        expected:shared.owner.map(|owner|(owner.owner_instance_id,owner.generation,owner.status)),
+    };
+    sqlx::query("UPDATE intake_outbox SET routing_plan=$2 WHERE id=$1 RETURNING id")
+        .bind(outbox_id).bind(sqlx::types::Json(placement)).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(forwarded(target.into(),outbox_id))
 }

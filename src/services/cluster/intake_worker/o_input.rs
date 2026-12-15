@@ -3,6 +3,35 @@
 use super::*;
 use crate::services::tui_o::cutover::intake_route::IntakeRoute;
 
+async fn o_home_ready(row: &IntakeOutboxRow, provider: &str, channel: u64, target: &str) -> bool {
+    use crate::services::tui_o::cutover;
+    let Some(proof) = row.routing_plan.as_ref().map(|plan| &plan["home_proof"])
+        .filter(|proof| proof["o_home"].is_string()) else {
+        return intake_route::routed_home(provider,channel).is_none();
+    };
+    let Some(parent) = proof["policy_channel"].as_str().and_then(|id| id.parse::<u64>().ok()) else {
+        return false;
+    };
+    if proof["o_home"] != target || row.owner_instance_id.as_deref() != Some(target) {
+        return false;
+    }
+    if parent != channel && cutover::record_thread_child_by_id(channel, parent).await.is_err() {
+        return false;
+    }
+    if !intake_route::routed_home(provider, channel)
+        .is_some_and(|(policy, home)| parent == policy && home == target) {
+        return false;
+    }
+    cutover::with_boot_channels(|snapshot| snapshot.is_some_and(|boot| {
+        if boot.child_dormant(channel) && boot.child_input_arrived(channel).is_err() {
+            return false;
+        }
+        boot.execution(channel).and_then(|view| view.permit.ok())
+            .is_some_and(|permit| permit.executor == target && Some(permit.generation) == row.owner_generation
+                && permit.identity.provider() == provider && permit.identity.raw_channel_id() == row.channel_id)
+    }))
+}
+
 pub(super) async fn hold_off_o_gateway(
     pool: &PgPool,
     row: &IntakeOutboxRow,
@@ -42,6 +71,8 @@ pub(super) async fn hold_off_o_gateway(
     };
     let detail = if !exact {
         Some("claimed input identity changed".to_owned())
+    } else if !o_home_ready(row, provider, channel_id.get(), target).await {
+        Some("O home is waiting for its execution permit".to_owned())
     } else {
         let route = if selected {
             intake_route::for_claimed_input(provider, channel_id.get(), row.id, phase).await
@@ -50,6 +81,8 @@ pub(super) async fn hold_off_o_gateway(
         };
         match route {
             IntakeRoute::Hold(detail) => Some(detail),
+            IntakeRoute::Unselected if row.routing_plan.as_ref().is_some_and(|plan|
+                plan["home_proof"]["o_home"].is_string()) => Some("O home writer lost its execution view".into()),
             IntakeRoute::Unselected | IntakeRoute::Gateway => None,
         }
     };
