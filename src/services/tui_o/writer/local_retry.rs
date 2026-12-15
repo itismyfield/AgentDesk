@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 
 use super::deliver::{ChannelWriter, Step};
 use super::pieces::PieceWork;
+use super::reply_anchor::ReplyRef;
 use super::{AlarmSink, DeliveryLease, DiscordPort};
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{LedgerState, LocalRetryMark};
@@ -37,9 +38,7 @@ fn pending_at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
             index: root.piece_index,
             payload: root.payload.clone(),
             notice_origin: root.notice_origin.clone(),
-            reply: ledger
-                .reply_to(serial)
-                .map(super::reply_anchor::ReplyRef::Fixed),
+            reply: ledger.reply_to(serial).map(ReplyRef::Fixed),
         },
         due,
     })
