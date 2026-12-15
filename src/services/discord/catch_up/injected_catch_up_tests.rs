@@ -1,6 +1,7 @@
 //! Neither catch-up phase replays a message an injection already put into a pane, from the
 //! process table or the provider file; a channel that never injected scans as before.
 
+use super::super::{RestartWork, tenure_gate};
 use super::*;
 use crate::services::discord;
 use crate::services::discord::inject_disposition::{self, InjectionOutcome};
