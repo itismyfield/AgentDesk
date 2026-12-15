@@ -1806,8 +1806,7 @@ mod renumber {
                 .attempt(&attempt)
                 .unwrap()
                 .phase
-                .outcome()
-                .is_none()
+                .unresolved()
         );
         let event = repin(channel, &old, &current);
         capture.bindings.events.lock().unwrap().push(event);
@@ -1822,11 +1821,13 @@ mod renumber {
             .unwrap()
             .phase
             .clone();
-        assert!(matches!(&saved, AttemptPhase::Retired { .. }));
-        assert_eq!(
-            saved.outcome().unwrap().disposition,
-            DurableDisposition::Executed
-        );
+        assert!(matches!(
+            &saved,
+            AttemptPhase::Retired {
+                disposition: DurableDisposition::Executed,
+                ..
+            }
+        ));
         r3_poll(&mut capture, &shared).await;
         assert_eq!(
             owner
