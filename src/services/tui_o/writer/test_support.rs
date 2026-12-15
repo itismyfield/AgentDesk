@@ -494,6 +494,17 @@ pub fn unit(native_key: &str) -> UnitKey {
     }
 }
 
+pub fn codex_summary_deriver(
+    channel: u64,
+    inputs: pieces::SummaryInputs,
+    profile: fn(&Path) -> Option<String>,
+    is_subscription: fn(&str) -> bool,
+) -> UnitDeriver {
+    UnitDeriver::new(channel, ShadowProvider::Codex)
+        .with_turn_summary(inputs)
+        .with_codex_quota_profile(profile, is_subscription)
+}
+
 pub async fn post_codex_records_for_test(channel: u64, raw: &str) -> (Vec<String>, String) {
     let harness = Harness::build_channel(channel, |_| Vec::new());
     harness.gate.acquired();

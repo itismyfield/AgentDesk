@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::agent_protocol::StreamMessage;
+use crate::services::provider_stream::codex_error_result;
 
 pub(super) fn process_native_codex_messages(
     record: &serde_json::Value,
@@ -76,6 +77,9 @@ pub(super) fn process_native_codex_messages(
                 canonical_terminal_response = Some(result.clone());
                 serde_json::json!({"type": "result", "result": result, "session_id": session_id})
             }
+            StreamMessage::Error {
+                message, stderr, ..
+            } => codex_error_result(message, &stderr),
             _ => continue,
         };
         let mut normalized = format!("{value}\n");

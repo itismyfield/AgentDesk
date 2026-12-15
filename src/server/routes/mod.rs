@@ -364,3 +364,13 @@ pub(crate) use queue_api::forwarding_tests::{
 
 #[cfg(test)]
 pub(crate) use agents_turn_target::codex_replacement_start_conflict_for_test;
+
+fn pg_pool(state: &AppState) -> crate::error::AppResult<&sqlx::PgPool> {
+    state.pg_pool_ref().ok_or_else(|| {
+        AppError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Config,
+            "postgres unavailable",
+        )
+    })
+}

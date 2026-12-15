@@ -92,3 +92,54 @@ fn codex_footer_uses_matching_rollout_settings_and_kst_end_date() {
         "-# ⏱️ 4초 (01/01 00:00) · gpt-6.2-sol (ultra) · 📦 42%"
     );
 }
+
+#[test]
+fn bodyless_codex_quota_terminal_yields_only_its_own_guidance() {
+    let fixture =
+        include_str!("../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
+    let mut rows = fixture
+        .lines()
+        .map(|line| record(serde_json::from_str(line).unwrap()));
+    let start = rows.next().unwrap();
+    let foreign = rows.next().unwrap();
+    let own = rows.next().unwrap();
+    let next = rows.next().unwrap();
+    let empty = rows.next().unwrap();
+    let mut derive = enabled(ShadowProvider::Codex, inputs(None));
+    let source = crate::services::tui_o::shadow::SourceId {
+        session_id: "codex-quota-test".into(),
+        path: "/fixture/rollout.jsonl".into(),
+        dev: 1,
+        ino: 2,
+    };
+    let other = crate::services::tui_o::shadow::SourceId {
+        ino: 3,
+        ..source.clone()
+    };
+    derive.enter_source(&source);
+    assert!(derive.derive(&start).is_empty());
+    assert!(derive.derive(&foreign).is_empty());
+    derive.enter_source(&other);
+    assert!(derive.derive(&own).is_empty());
+    derive.enter_source(&source);
+    let work = derive.derive(&own);
+    let pieces = pieces(&work);
+    assert_eq!(pieces.len(), 1);
+    assert_eq!(pieces[0].unit_key.native_key, "ours#terminal_error");
+    assert!(
+        pieces[0]
+            .payload
+            .contains("Codex 계정 사용량 한도에 도달했어요.")
+    );
+    assert!(pieces[0].payload.contains("2026-12-13 10:29:00 KST"));
+    assert!(!pieces[0].payload.contains("응답 내용 없이"));
+    assert!(!pieces[0].payload.contains("completion body"));
+    assert!(derive.derive(&own).is_empty());
+    assert!(derive.derive(&next).is_empty());
+    assert!(derive.derive(&empty).is_empty());
+
+    let mut old = enabled(ShadowProvider::Codex, inputs(None));
+    old.enter_source(&source);
+    assert!(old.derive_with_version(&start, 11).is_empty());
+    assert!(old.derive_with_version(&own, 11).is_empty());
+}

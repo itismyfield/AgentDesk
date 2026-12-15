@@ -123,7 +123,7 @@ pub(in crate::services::discord::tui_prompt_relay) fn pending_start_claim_fn()
             lease.runtime_kind = record
                 .lease_runtime_kind
                 .as_deref()
-                .and_then(RuntimeHandoffKind::from_str);
+                .and_then(RuntimeHandoffKind::from_label);
             if record.captured_source.is_some()
                 && crate::services::tui_prompt_dedupe::external_input_relay_lease(
                     provider.as_str(),
