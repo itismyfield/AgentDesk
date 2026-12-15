@@ -57,13 +57,9 @@ pub async fn post_serenity_message_with_nonce(
         );
     }
     crate::services::discord::rate_limit_wait(shared, channel_id).await;
-    super::raw_output::request(
-        channel_id,
-        super::raw_output::Operation::Post,
-        channel_id.send_message(http, message),
-    )
-    .await
-    .map(|message| message.id.get().to_string())
+    super::raw_output::request(channel_id, channel_id.send_message(http, message))
+        .await
+        .map(|message| message.id.get().to_string())
 }
 
 /// Short stable fingerprint for outbound idempotency keys. Parts are separated
@@ -335,7 +331,6 @@ impl DiscordOutboundClient for HttpOutboundClient {
     ) -> Result<String, DispatchMessagePostError> {
         super::raw_output::request_for_channel(
             target_channel,
-            super::raw_output::Operation::Post,
             adk_runtime::services::discord_http::raw_message::post_raw_message_once(
                 &self.client,
                 &self.token,
@@ -345,14 +340,6 @@ impl DiscordOutboundClient for HttpOutboundClient {
             ),
         )
         .await
-        .inspect(|id| {
-            if let (Ok(channel), Ok(message)) = (
-                target_channel.parse::<std::num::NonZeroU64>(),
-                id.parse::<std::num::NonZeroU64>(),
-            ) {
-                super::body_census::note_legacy_created(channel.get(), message.get());
-            }
-        })
     }
 
     async fn edit_message(
@@ -363,7 +350,6 @@ impl DiscordOutboundClient for HttpOutboundClient {
     ) -> Result<String, DispatchMessagePostError> {
         super::raw_output::request_for_channel(
             target_channel,
-            super::raw_output::Operation::Edit,
             adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
                 &self.client,
                 &self.token,
