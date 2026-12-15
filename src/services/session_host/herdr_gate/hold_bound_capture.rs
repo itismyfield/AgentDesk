@@ -3,21 +3,21 @@ use super::{ForegroundProcesses, HerdrTarget, Reads, contract, pane_probe};
 
 impl HerdrTarget {
     /// A listed foreground tool keeps the execution busy.
-    pub fn hold_bound_foreground_idle(&self) -> Result<bool, ()> {
+    pub fn hold_bound_foreground_idle(&self) -> Option<bool> {
         self.foreground_idle(false)
     }
 
-    fn foreground_idle(&self, require_list: bool) -> Result<bool, ()> {
+    fn foreground_idle(&self, require_list: bool) -> Option<bool> {
         let pane = &self.0;
-        let expected = pane.expected.as_ref().ok_or(())?;
-        let witness = pane.transport.server_witness().map_err(|_| ())?;
+        let expected = pane.expected.as_ref()?;
+        let witness = pane.transport.server_witness().ok()?;
         let reads = Reads {
             transport: pane.transport.as_ref(),
             next_id: &pane.next_id,
             pane: &pane.pane,
         };
         let (processes, answered) = reads.processes();
-        let (root, foreground) = processes.map_err(|_| ())?;
+        let (root, foreground) = processes.ok()?;
         if answered.ok().as_ref() != Some(&witness)
             || root != Some(expected.root.pid)
             || [&expected.root, &expected.provider_process]
@@ -28,22 +28,22 @@ impl HerdrTarget {
                 })
             || pane.os.parent(expected.provider_process.pid) != Ok(expected.root.pid)
         {
-            return Err(());
+            return None;
         }
         if let ForegroundProcesses::Listed(pids) = foreground {
             if !pids.contains(&expected.provider_process.pid) {
-                return Err(());
+                return None;
             }
             if pids
                 .iter()
                 .any(|&pid| pid != expected.root.pid && pid != expected.provider_process.pid)
             {
-                return Ok(false);
+                return Some(false);
             }
         } else if require_list {
-            return Err(());
+            return None;
         }
-        Ok(true)
+        Some(true)
     }
 
     pub fn idle_cleanup_proven(
@@ -96,7 +96,7 @@ impl HerdrTarget {
                 .signed_duration_since(chrono::DateTime::from_timestamp_nanos(last))
                 .num_minutes()
                 < i64::try_from(minimum_idle_minutes).unwrap_or(i64::MAX)
-            || self.foreground_idle(true) != Ok(true)
+            || self.foreground_idle(true) != Some(true)
         {
             return false;
         }

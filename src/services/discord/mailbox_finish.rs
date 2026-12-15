@@ -420,20 +420,6 @@ pub async fn mailbox_clear_channel(
     .await
 }
 
-/// Idle cleanup's clear: an absent mailbox gets the same durable clear without being recreated.
-pub(in crate::services::discord) async fn mailbox_clear_channel_without_spawn(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> ClearChannelResult {
-    let persistence = queue_persistence_context(shared, provider, channel_id);
-    let cleared = shared
-        .mailboxes
-        .clear_without_spawn(channel_id, persistence)
-        .await;
-    settle_clear(shared, channel_id, cleared).await
-}
-
 async fn settle_clear(
     shared: &SharedData,
     channel_id: ChannelId,

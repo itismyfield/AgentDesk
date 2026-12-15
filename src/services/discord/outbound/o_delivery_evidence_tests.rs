@@ -50,6 +50,7 @@ impl DiscordPort for Port {
             id: self.first + ((messages.len() as u64) << 22) + messages.len() as u64,
             author_id: 42,
             content: match self.evidence {
+                #[cfg(test)]
                 PostEvidence::Trimmed => content.trim().to_owned(),
                 PostEvidence::Transformed => format!("transformed: {content}"),
                 _ => content,
@@ -93,6 +94,7 @@ impl DeliveryLease for Lease {
 pub struct Alarms;
 /// Channels of every `ContentTransform` raised by fixture writers, so tests can count per channel.
 static CONTENT_TRANSFORMS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+#[cfg(test)]
 fn content_transforms(channel: u64) -> usize {
     CONTENT_TRANSFORMS
         .lock()
@@ -171,6 +173,7 @@ pub(in crate::services::discord) async fn bounded_with<T>(
 enum PostEvidence {
     Legacy,
     Exact,
+    #[cfg(test)]
     Trimmed,
     Transformed,
 }
