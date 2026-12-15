@@ -191,6 +191,18 @@ pub struct Relay {
 }
 
 impl Relay {
+    fn inactive(dir: &Path, header: &Header) -> io::Result<bool> {
+        match fs::symlink_metadata(dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error),
+            Ok(_) => {
+                let mut prefix = Prefix::open(dir, header)?;
+                let end = prefix.durable_end()?;
+                sealed_quiet(prefix, end)
+            }
+        }
+    }
+
     /// Claims a fresh directory under the host's trusted runtime root. A surviving execution's
     /// endpoint, partial log, or old pipe is never reused by a new pump.
     pub fn create(dir: &Path, header: Header) -> io::Result<Self> {

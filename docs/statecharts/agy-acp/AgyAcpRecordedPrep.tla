@@ -2,10 +2,13 @@
 EXTENDS Naturals, TLC
 CONSTANTS RetryUnknown, DualPublish
 
-VARIABLES enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop
-vars == <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
+VARIABLES hosted, resident, enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop
+turn == <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
 
-Init == /\ enabled = FALSE /\ permit = FALSE /\ source = "none"
+vars == <<turn, hosted, resident>>
+
+Init == /\ hosted = "None" /\ resident = "Unknown"
+        /\ enabled = FALSE /\ permit = FALSE /\ source = "none"
         /\ card = "none" /\ posts = 0 /\ plan = FALSE
         /\ holder = "A" /\ staged = FALSE /\ scan = FALSE /\ quiet = FALSE /\ retired = FALSE
         /\ legacy = FALSE /\ crossed = FALSE /\ controller = FALSE
@@ -97,11 +100,28 @@ Retire == /\ scan /\ quiet /\ staged /\ card \in {"none", "confirmed"}
           /\ ~retired /\ retired' = TRUE /\ permit' = FALSE
           /\ UNCHANGED <<enabled, source, card, posts, plan, holder, staged, scan, quiet, legacy, crossed, controller, permission, stop>>
 
-Next == LegacyPost \/ Prepare \/ Reserve \/ PromptHandoff \/ SetupFailed \/ ProviderWrote
+Launch == /\ Reserve /\ hosted' = "Pending" /\ UNCHANGED resident
+Bind == /\ hosted = "Pending" /\ PromptHandoff /\ hosted' = "Bound" /\ UNCHANGED resident
+Fail == /\ hosted = "Pending" /\ SetupFailed /\ UNCHANGED hosted
+        /\ resident' \in {"Same", "Unknown", "Ended"}
+Observe == /\ hosted = "Pending" /\ source = "failed_setup" /\ resident # "Ended"
+           /\ resident' \in {"Same", "Unknown", "Ended"} /\ UNCHANGED <<turn, hosted>>
+RetirePending == /\ hosted = "Pending" /\ source = "failed_setup" /\ resident = "Ended"
+                 /\ hosted' = "Retired" /\ UNCHANGED <<turn, resident>>
+NextLaunch == /\ hosted = "Retired" /\ staged /\ hosted' = "Successor"
+              /\ UNCHANGED <<turn, resident>>
+
+TurnStep == LegacyPost \/ Prepare \/ ProviderWrote
         \/ PrepareCard \/ SendCard \/ ConfirmCard \/ UnjustifiedRetry
         \/ ControllerLost \/ Reattach \/ AskPermission \/ ReplyPermission \/ StopPrompt \/ ForcePrompt
         \/ ExactTerminal \/ ExactExit \/ Seal \/ Complete \/ Boot \/ CustodyChecked \/ SixHoursQuiet \/ Retire
-Spec == Init /\ [][Next]_vars
+Next == Launch \/ Bind \/ Fail \/ Observe \/ RetirePending \/ NextLaunch
+        \/ (TurnStep /\ UNCHANGED <<hosted, resident>>)
+Spec == Init /\ [][Next]_vars /\ WF_vars(RetirePending) /\ WF_vars(NextLaunch)
+
+NoDuplicateLaunch == source = "failed_setup" /\ resident \in {"Same", "Unknown"} => hosted = "Pending"
+PendingReleased == (source = "failed_setup" /\ resident = "Ended") ~> (hosted \in {"Retired", "Successor"})
+NextTurnAllowed == (hosted = "Retired" /\ staged) ~> (hosted = "Successor")
 
 DisabledDoesNotStart == ~enabled => source = "none" /\ posts = 0
 ExclusivePublisher == source # "none" => ~legacy

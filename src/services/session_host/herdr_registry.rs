@@ -7,7 +7,9 @@ use std::sync::Arc;
 #[cfg(not(test))]
 use std::sync::OnceLock;
 
-use super::herdr::contract::{HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed};
+use super::herdr::contract::{
+    HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed, WriteAdmission,
+};
 #[cfg(unix)]
 use super::herdr::launch_host::SocketHerdrLaunchHost;
 use super::herdr::model::{HerdrCall, HerdrEndpoint};
@@ -52,6 +54,16 @@ impl HerdrTransport for Shared {
 
     fn call_with_witness(&self, call: &HerdrCall, expected: &ServerWitness) -> HerdrOutcome {
         self.transport.call_with_witness(call, expected)
+    }
+
+    fn call_with_admission(
+        &self,
+        call: &HerdrCall,
+        expected: &ServerWitness,
+        admission: Option<&WriteAdmission>,
+    ) -> HerdrOutcome {
+        self.transport
+            .call_with_admission(call, expected, admission)
     }
 
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
