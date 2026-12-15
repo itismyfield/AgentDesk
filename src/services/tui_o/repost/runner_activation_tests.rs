@@ -32,6 +32,7 @@ struct Writer {
     live: Arc<AtomicBool>,
     source_allowed: Arc<AtomicBool>,
     prepared: usize,
+    guards: AtomicUsize,
 }
 
 impl Writer {
@@ -63,7 +64,22 @@ impl Writer {
             live: Arc::new(AtomicBool::new(true)),
             source_allowed: Arc::new(AtomicBool::new(true)),
             prepared: 0,
+            guards: AtomicUsize::new(0),
         }
+    }
+
+    fn posted(&mut self, native: &str, payload: &str, msg_id: u64) {
+        let serial = self.store.ledger().next_serial();
+        self.settled(
+            native,
+            payload,
+            LedgerEntry::Posted {
+                serial,
+                msg_id,
+                tool_card_members: Vec::new(),
+                confirmation: None,
+            },
+        );
     }
 
     fn settled(&mut self, native: &str, payload: &str, outcome: LedgerEntry) {
@@ -94,6 +110,7 @@ impl RepostWriter for Writer {
     }
 
     fn guard(&self) -> Result<(), String> {
+        self.guards.fetch_add(1, Ordering::SeqCst);
         if self.live.load(Ordering::SeqCst) && self.source_allowed.load(Ordering::SeqCst) {
             Ok(())
         } else {

@@ -599,8 +599,12 @@ mod tests {
         let tmux = "AgentDesk-codex-warm-evidence";
 
         use evidence::{LaunchOptionsMismatch, judge};
-        let first = launched_options("turn one").with_developer_instructions(Some("initial"));
-        let next = launched_options("turn two").with_resume_session_id(Some("session-one"));
+        let first = launched_options("turn one")
+            .with_developer_instructions(Some("initial"))
+            .with_add_dirs(&["/fixture/private-dir-before"]);
+        let next = launched_options("turn two")
+            .with_resume_session_id(Some("session-one"))
+            .with_add_dirs(&["/fixture/private-dir-before"]);
         for nonce in [None, Some("herdr-launch")] {
             let key = format!("{tmux}-{}", nonce.unwrap_or("tmux"));
             assert_eq!(
@@ -628,12 +632,14 @@ mod tests {
                 .with_readonly_mode(true)
                 .with_fast_mode_enabled(Some(false))
                 .with_goals_enabled(Some(true))
-                .with_cwd(Some("/tmp/another"));
+                .with_cwd(Some("/tmp/another"))
+                .with_add_dirs(&["/fixture/private-dir-after"]);
             let mismatch = judge(&key, &changed, nonce).unwrap_err();
             assert_eq!(mismatch.kind(), "changed");
             assert_eq!(
                 mismatch.changed_field_names(),
                 Some(vec![
+                    "add_dir",
                     "compact_token_limit",
                     "cwd",
                     "fast_mode_enabled",
@@ -643,10 +649,35 @@ mod tests {
                     "reasoning_effort"
                 ])
             );
-            assert!(
-                mismatch
-                    .detail_log()
-                    .contains("reasoning_effort: <none> -> high")
+            let detail = mismatch.detail_log();
+            for expected in [
+                "add_dir: <redacted> -> <redacted>",
+                "compact_token_limit: 217600 -> 272000",
+                "cwd: <redacted> -> <redacted>",
+                "model: gpt-6-luna -> gpt-6-sol",
+                "reasoning_effort: <none> -> high",
+                "readonly_mode: false -> true",
+            ] {
+                assert!(detail.contains(expected), "{detail}");
+            }
+            for hidden in [
+                "/fixture/private-dir-before",
+                "/fixture/private-dir-after",
+                "/tmp/work",
+                "/tmp/another",
+            ] {
+                assert!(!detail.contains(hidden), "{detail}");
+                assert!(!format!("{mismatch:?}").contains(hidden));
+            }
+
+            let custom = next
+                .clone()
+                .with_model(Some("private-model-selector"))
+                .with_reasoning_effort(Some("private-effort-value"));
+            let custom = judge(&key, &custom, nonce).unwrap_err();
+            assert_eq!(
+                custom.detail_log(),
+                "model: gpt-6-luna -> <redacted>; reasoning_effort: <none> -> <redacted>"
             );
         }
     }
