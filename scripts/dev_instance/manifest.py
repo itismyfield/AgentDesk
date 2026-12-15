@@ -17,7 +17,7 @@ from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, build_config, 
                      declared_hosts, provider_home, validate_agy_login, validate_claude_login, claude_runtime_path)
 from .files import (InstanceError, LAYOUT_DIRS, create_layout, instance_root, read_regular_text,
                     require_profile_credentials, safe_absolute, validate_tree, write_private_json, write_private_text)
-from .profile import profile_spec, same_json, validate_profile
+from .profile import AGY_ACP_PROFILE, profile_spec, same_json, validate_profile
 
 API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
@@ -299,7 +299,13 @@ def _legacy_config(config, expected, profile):
             else:
                 channel.pop("model", None)
                 channel.pop("reasoning_effort", None)
-    return same_json(config, unpinned) or any(_earlier_shape(config, declared, profile) for declared in (expected, unpinned))
+    candidates = [expected, unpinned]
+    if profile["name"] == AGY_ACP_PROFILE:
+        for current in (expected, unpinned):
+            earlier = copy.deepcopy(current)
+            earlier["session_hosts"]["herdr"]["channels"] = {}
+            candidates.append(earlier)
+    return any(same_json(config, item) or _earlier_shape(config, item, profile) for item in candidates)
 
 
 def _earlier_shape(config, expected, profile):
