@@ -45,7 +45,8 @@ pub struct BootChannels {
     /// The boot turn selection, which live reloads never change.
     turn: crate::services::tui_o::turn_mode::TurnConfig,
     kinds: BTreeMap<u64, RuntimeHandoffKind>,
-    site: Site,
+    fallback_site: Site,
+    sites: BTreeMap<u64, Site>,
     configured_id: Option<String>,
     candidates: BTreeMap<u64, Candidate>,
     foreign_stores: BTreeSet<u64>,
@@ -71,7 +72,8 @@ impl PartialEq for BootChannels {
                 &boot.agy.selected,
                 &boot.dormant_channels,
                 kinds,
-                &boot.site,
+                &boot.fallback_site,
+                &boot.sites,
                 &boot.configured_id,
             )
         }
@@ -107,7 +109,10 @@ pub(crate) fn configured_dormant_channels(config: &Config) -> BTreeSet<u64> {
 fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, RuntimeHandoffKind>> {
     let writer = &tui_o_of(config).writer;
     if writer.all_tui.is_none() && writer.all_tui() {
-        let kinds = site(config, true).and_then(|_| all_tui_kinds(config));
+        let kinds = all_tui_kinds(config).and_then(|kinds| {
+            sites(config, &kinds.keys().copied().collect())?;
+            Ok(kinds)
+        });
         return Ok(kinds.unwrap_or_else(|error| {
             if warn {
                 tracing::warn!(%error, "[tui_o] default writer selection is off on this node");
@@ -183,12 +188,28 @@ fn tui_kind(
     })
 }
 
-fn agent_bindings(config: &Config) -> impl Iterator<Item = (u64, &str, &AgentChannel)> {
-    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
-    bindings.filter_map(|(provider, channel)| {
-        let id = channel.channel_id()?.parse::<u64>().ok()?;
-        Some((id, provider, channel))
+fn agent_bindings(
+    config: &Config,
+) -> impl Iterator<Item = (u64, &str, &AgentChannel, Option<&str>)> {
+    config.agents.iter().flat_map(|agent| {
+        agent
+            .channels
+            .iter()
+            .filter_map(move |(provider, channel)| {
+                let id = channel.channel_id()?.parse::<u64>().ok()?;
+                let specific = match channel {
+                    AgentChannel::Detailed(binding) => binding.o_home.as_deref(),
+                    AgentChannel::Legacy(_) => None,
+                };
+                let home =
+                    normalized_id(specific).or_else(|| normalized_id(agent.o_home.as_deref()));
+                Some((id, provider, channel, home))
+            })
     })
+}
+
+fn normalized_id(id: Option<&str>) -> Option<&str> {
+    id.map(str::trim).filter(|id| !id.is_empty())
 }
 
 /// Kinds of the listed channels; each must be registered as a TUI with one provider.
@@ -214,7 +235,7 @@ fn registered_kinds(
     channels: &BTreeSet<u64>,
 ) -> Result<BTreeMap<u64, RuntimeHandoffKind>> {
     let mut kinds = BTreeMap::new();
-    for (id, channel_provider, channel) in agent_bindings(config) {
+    for (id, channel_provider, channel, _) in agent_bindings(config) {
         if !channels.contains(&id) {
             continue;
         }
@@ -235,7 +256,7 @@ fn registered_kinds(
 fn all_tui_kinds(config: &Config) -> Result<BTreeMap<u64, RuntimeHandoffKind>> {
     const KEY: &str = "tui_o.writer.all_tui";
     let (mut kinds, mut skipped) = (BTreeMap::new(), BTreeSet::new());
-    for (id, channel_provider, channel) in agent_bindings(config) {
+    for (id, channel_provider, channel, _) in agent_bindings(config) {
         let Ok(kind) = tui_kind(config, KEY, id, channel_provider, channel)? else {
             skipped.insert(id);
             continue;
@@ -270,11 +291,11 @@ impl BootChannels {
             dormant_channels.is_subset(&all_selected),
             "tui_o.writer.dormant_channels must be a subset of the selected O writer channels"
         );
-        let (site, configured_id) = site(config, !all_selected.is_empty())?;
+        let (site, configured_id, sites) = sites(config, &all_selected)?;
         Ok(Self {
             selected: channels.clone(),
             agy,
-            bindings: agent_bindings(config).map(|(id, _, _)| id).collect(),
+            bindings: agent_bindings(config).map(|(id, ..)| id).collect(),
             children: children::ChildEntries::default(),
             init_scope: Arc::default(),
             tui_bindings: crate::services::provider_hosting::tui_binding_ids(config)
@@ -285,7 +306,8 @@ impl BootChannels {
             turn: tui_o.turn.clone(),
             channels,
             kinds,
-            site,
+            fallback_site: site,
+            sites,
             configured_id,
             candidates: BTreeMap::new(),
             foreign_stores: BTreeSet::new(),
@@ -304,9 +326,6 @@ impl BootChannels {
         self.seeded(config, stored)
     }
 
-    /// Starts each selected channel's adoption. The store is read only for an enabled writer with
-    /// a non-empty selection. The home also keeps every channel its store committed; a non-home
-    /// node adopts nothing and reports local store state.
     pub(crate) fn seeded(
         mut self,
         config: &Config,
@@ -316,63 +335,67 @@ impl BootChannels {
             return Ok(self);
         }
         let alarms = AlarmRouter::for_process(None, None);
-        match &self.site {
-            Site::Home => {
-                let mut states = stored(&self.selected, true)?;
-                self.agy.isolate_pane_stores(&mut states);
-                let kept: BTreeSet<u64> = states
-                    .keys()
-                    .filter(|channel| !self.selected.contains(channel))
-                    .copied()
-                    .collect();
-                let mut kinds = registered_kinds(config, "o_store", &kept)
-                    .context("a channel committed to O here left the writer selection")?;
-                kinds.retain(|_, kind| *kind != RuntimeHandoffKind::ProcessBackend);
-                let mut unconfigured = 0usize;
-                for &channel in &kept {
-                    // Config dropped it and its store reads fine: expected, so no health reason.
-                    if !self.configured_binding(channel) && states[&channel] == Adoption::Committed
-                    {
-                        unconfigured += 1;
-                        continue;
-                    }
-                    let alarm = if kinds.contains_key(&channel) {
-                        tracing::warn!(
-                            channel,
-                            "[tui_o] committed channel missing from writer selection"
-                        );
-                        WriterAlarm::SelectionMissing
-                    } else {
-                        WriterAlarm::BindingMissing
-                    };
-                    alarms.raise_at(channel, &alarm, Instant::now());
+        let keep_unselected = !config.cluster.enabled
+            || normalized_id(config.cluster.gateway_preferred_instance_id.as_deref())
+                == self.configured_id();
+        let local = keep_unselected || self.sites.values().any(|site| *site == Site::Home);
+        let mut states = stored(&self.selected, local)?;
+        states.retain(|&channel, state| {
+            if self
+                .sites
+                .get(&channel)
+                .map_or(keep_unselected, |site| *site == Site::Home)
+            {
+                return true;
+            }
+            if *state != Adoption::Pending {
+                self.foreign_stores.insert(channel);
+            }
+            false
+        });
+        if local {
+            self.agy.isolate_pane_stores(&mut states);
+            let kept: BTreeSet<u64> = states
+                .keys()
+                .filter(|channel| !self.selected.contains(channel))
+                .copied()
+                .collect();
+            let mut kinds = registered_kinds(config, "o_store", &kept)
+                .context("a channel committed to O here left the writer selection")?;
+            kinds.retain(|_, kind| *kind != RuntimeHandoffKind::ProcessBackend);
+            let mut unconfigured = 0usize;
+            for &channel in &kept {
+                if !self.configured_binding(channel) && states[&channel] == Adoption::Committed {
+                    unconfigured += 1;
+                    continue;
                 }
-                if unconfigured > 0 {
-                    tracing::info!(
-                        channels = unconfigured,
-                        "[tui_o] committed channels without a configured binding"
+                let alarm = if kinds.contains_key(&channel) {
+                    tracing::warn!(
+                        channel,
+                        "[tui_o] committed channel missing from writer selection"
                     );
-                }
-                self.kinds.extend(kinds);
-                self.channels.extend(kept);
-                let candidate = |(channel, state)| (channel, self.seed_candidate(channel, state));
-                self.candidates = states.into_iter().map(candidate).collect();
+                    WriterAlarm::SelectionMissing
+                } else {
+                    WriterAlarm::BindingMissing
+                };
+                alarms.raise_at(channel, &alarm, Instant::now());
             }
-            Site::Foreign { home } => {
-                let states = stored(&self.selected, false)?;
-                self.foreign_stores = states
-                    .iter()
-                    .filter(|(_, state)| **state != Adoption::Pending)
-                    .map(|(&channel, _)| channel)
-                    .collect();
-                let _ = home;
+            if unconfigured > 0 {
+                tracing::info!(
+                    channels = unconfigured,
+                    "[tui_o] committed channels without a configured binding"
+                );
             }
+            self.kinds.extend(kinds);
+            self.channels.extend(kept);
+            let candidate = |(channel, state)| (channel, self.seed_candidate(channel, state));
+            self.candidates = states.into_iter().map(candidate).collect();
         }
         Ok(self)
     }
 
     fn foreign_store_alarm(&self, channel: u64) {
-        if let Site::Foreign { home } = &self.site {
+        if let Site::Foreign { home } = self.site(channel) {
             AlarmRouter::for_process(None, None).raise_at(
                 channel,
                 &WriterAlarm::Halted {
@@ -461,8 +484,26 @@ impl BootChannels {
         configured.or_else(|| Some(self.child(channel)?.ok()?.kind))
     }
 
-    pub fn site(&self) -> &Site {
-        &self.site
+    pub fn site(&self, channel: u64) -> &Site {
+        self.sites
+            .get(&self.writer_policy_channel(channel))
+            .unwrap_or(&self.fallback_site)
+    }
+
+    pub(super) fn requires_fresh_session(
+        &self,
+        channel: Option<&str>,
+        previous: Option<&str>,
+    ) -> bool {
+        let Some(channel) = channel.and_then(|id| id.parse().ok()) else {
+            return false;
+        };
+        let previous = normalized_id(previous);
+        self.configured_id()
+            .zip(previous)
+            .is_some_and(|(local, owner)| local != owner)
+            && self.kind(channel).is_some()
+            && self.site(channel) == &Site::Home
     }
 
     /// `cluster.instance_id` when clustering is on: the id the home judgement used.
@@ -754,41 +795,57 @@ impl BootChannels {
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn foreign(mut self, home: &str) -> Self {
-        self.site = Site::Foreign { home: home.into() };
+        self.sites.clear();
+        self.fallback_site = Site::Foreign { home: home.into() };
         self.channels = self.selected.clone();
         self.candidates.clear();
         self
     }
 }
 
-/// The O home is `cluster.gateway_preferred_instance_id`; without clustering this node is it.
-/// A clustered node selecting channels must name both ids, or no node could tell it is home.
-fn site(config: &Config, selects: bool) -> Result<(Site, Option<String>)> {
+fn sites(
+    config: &Config,
+    selected: &BTreeSet<u64>,
+) -> Result<(Site, Option<String>, BTreeMap<u64, Site>)> {
     let cluster = &config.cluster;
     if !cluster.enabled {
-        return Ok((Site::Home, None));
+        return Ok(Default::default());
     }
-    let trimmed = |id: &Option<String>| {
-        let id = id.as_deref().map(str::trim).filter(|id| !id.is_empty());
-        id.map(str::to_owned)
+    let preferred = normalized_id(cluster.gateway_preferred_instance_id.as_deref());
+    let local = normalized_id(cluster.instance_id.as_deref());
+    let judge = |home: &str| {
+        if Some(home) == local {
+            Site::Home
+        } else {
+            Site::Foreign {
+                home: home.to_owned(),
+            }
+        }
     };
-    let (home, local) = (
-        trimmed(&cluster.gateway_preferred_instance_id),
-        trimmed(&cluster.instance_id),
+    let mut sites = BTreeMap::new();
+    for (id, _, _, home) in agent_bindings(config) {
+        if !selected.contains(&id) {
+            continue;
+        }
+        let Some(home) = home.or(preferred) else {
+            anyhow::bail!(
+                "tui_o.writer.channels needs cluster.gateway_preferred_instance_id or o_home for channel {id}"
+            );
+        };
+        let site = judge(home);
+        if let Some(previous) = sites.insert(id, site.clone()) {
+            ensure!(previous == site, "channel {id} has conflicting O homes");
+        }
+    }
+    ensure!(
+        selected.is_empty() || local.is_some(),
+        "tui_o.writer.channels needs cluster.instance_id"
     );
-    let (Some(home), Some(local)) = (home, local) else {
-        ensure!(
-            !selects,
-            "tui_o.writer.channels needs cluster.instance_id and cluster.gateway_preferred_instance_id"
-        );
-        return Ok((Site::Home, None));
-    };
-    let site = if home == local {
-        Site::Home
-    } else {
-        Site::Foreign { home }
-    };
-    Ok((site, Some(local)))
+    Ok((
+        preferred.map(judge).unwrap_or_default(),
+        local.map(str::to_owned),
+        sites,
+    ))
 }
 
 pub fn install(config: &Config) -> Result<()> {

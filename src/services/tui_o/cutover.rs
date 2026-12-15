@@ -30,6 +30,12 @@ pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) 
     test_override::with_channels(evaluate)
 }
 
+pub fn requires_fresh_session(channel: Option<&str>, previous: Option<&str>) -> bool {
+    with_boot_channels(|boot| {
+        boot.is_some_and(|boot| boot.requires_fresh_session(channel, previous))
+    })
+}
+
 pub fn boot_snapshot() -> Option<BootChannels> {
     with_boot_channels(|snapshot| snapshot.cloned())
 }
@@ -362,7 +368,7 @@ pub fn admit_codex_first(
             test_override::with_channels(|boot| {
                 let boot = boot.filter(|b| {
                     b.late_adopt_capable()
-                        && b.site() == &Site::Home
+                        && b.site(channel) == &Site::Home
                         && b.kind(channel) == Some(RuntimeHandoffKind::CodexTui)
                 })?;
                 boot.output_candidate(channel)?.admit_first(
@@ -461,7 +467,7 @@ fn claim_for_placement(
         {
             return view.permit.map(|_| ()).map_err(PlacementHold::Blocked);
         }
-        if let Site::Foreign { home } = snapshot.site() {
+        if let Site::Foreign { home } = snapshot.site(channel.unwrap_or_default()) {
             let channel = channel.map_or("an unknown channel".into(), |c| c.to_string());
             return Err(PlacementHold::Blocked(format!(
                 "O channel {channel} is served only on O home {home}"

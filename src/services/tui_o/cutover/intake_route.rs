@@ -58,7 +58,7 @@ pub(super) fn remote_in(
             detail: view.permit.err()?,
         });
     }
-    let super::Site::Foreign { home } = snapshot.site() else {
+    let super::Site::Foreign { home } = snapshot.site(channel) else {
         return None;
     };
     Some(RemoteWriter {
@@ -206,7 +206,7 @@ fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
     reserved
         && snapshot.child(channel).is_none()
         && snapshot.hosts_output(channel)
-        && matches!(snapshot.site(), super::Site::Home)
+        && matches!(snapshot.site(channel), super::Site::Home)
         && snapshot
             .kind(channel)
             .is_some_and(|kind| launch_awaits_o_writer(channel, kind))
@@ -284,7 +284,7 @@ fn writer_wait(provider: &str, channel: u64) -> Option<TransientIntake> {
     if let Some(view) = execution {
         if view.temporary
             && view.remote_owner.is_none()
-            && (view.verified().is_some() || matches!(snapshot.site(), super::Site::Home))
+            && (view.verified().is_some() || matches!(snapshot.site(channel), super::Site::Home))
         {
             return Some(TransientIntake::ExecutionRead);
         }
@@ -299,7 +299,7 @@ fn writer_wait(provider: &str, channel: u64) -> Option<TransientIntake> {
             Unknown => return Some(TransientIntake::ExecutionRead),
             _ => {}
         }
-    } else if !matches!(snapshot.site(), super::Site::Home) {
+    } else if !matches!(snapshot.site(channel), super::Site::Home) {
         return None;
     }
     if gateway == Unknown {

@@ -6,6 +6,8 @@ use super::*;
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct AgentDef {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub o_home: Option<String>,
     /// Shared Memento workspace; absent or blank retains the legacy cwd scope.
     #[serde(
         default,

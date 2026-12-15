@@ -16,7 +16,10 @@ pub(super) async fn observe(http: &Http, provider: &ProviderKind) {
         return;
     };
     let gate = ownership::gate(provider.as_str());
-    if snapshot.site() != &crate::services::tui_o::channel_policy::Site::Home
+    if !snapshot
+        .agy_channels()
+        .iter()
+        .any(|&id| snapshot.agy_target(id).is_some())
         || gate.current().epoch().is_none()
     {
         return;

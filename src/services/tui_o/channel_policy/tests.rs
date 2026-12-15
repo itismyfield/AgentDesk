@@ -329,13 +329,23 @@ fn o_home_routes_channel_before_agent_then_gateway() {
         let root = tempfile::tempdir().unwrap();
         let snapshot = BootChannels::validate(&config)
             .unwrap()
-            .seeded(&config, |channels, _| Ok(stored(Some(root.path()), channels)))
+            .seeded(&config, |channels, _| {
+                Ok(stored(Some(root.path()), channels))
+            })
             .unwrap();
         let _boot = test_override::force_boot(snapshot.clone());
+        let thread = serde_json::from_value(serde_json::json!({
+            "id": "44", "parent_id": "41", "type": 11, "name": "thread"
+        }))
+        .unwrap();
+        assert!(crate::services::tui_o::cutover::record_thread_child(
+            &thread, true
+        ));
         for (provider, channel, home) in [
             ("claude", 41, "worker"),
             ("codex", 42, "agent-node"),
             ("claude", 43, "gateway"),
+            ("claude", 44, "worker"),
         ] {
             let remote = intake_route::remote_writer(provider, channel);
             assert_eq!(
@@ -343,7 +353,10 @@ fn o_home_routes_channel_before_agent_then_gateway() {
                 (local != home).then_some(home),
                 "local={local} channel={channel}"
             );
-            assert_eq!(snapshot.candidate(channel).is_some(), local == home);
+            assert_eq!(snapshot.site(channel) == &Site::Home, local == home);
+            if snapshot.channels().contains(&channel) {
+                assert_eq!(snapshot.candidate(channel).is_some(), local == home);
+            }
         }
     }
 }

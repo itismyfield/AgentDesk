@@ -340,11 +340,15 @@ pub async fn recover_pending<P, O>(
     if published(inflight_root, provider).is_none_or(|boot| boot.failed) {
         return;
     }
-    if cutover::boot_snapshot().is_none_or(|snapshot| {
-        snapshot.site() != &crate::services::tui_o::channel_policy::Site::Home
-    }) {
+    let Some(snapshot) = cutover::boot_snapshot() else {
         return;
-    }
+    };
+    let local = |channel| {
+        let parent = snapshot
+            .agy_target(channel)
+            .map_or(channel, |target| target.logical_channel);
+        snapshot.site(parent) == &crate::services::tui_o::channel_policy::Site::Home
+    };
     let gate = ownership::gate(provider.as_str());
     let Some(epoch) = gate.current().epoch() else {
         return;
@@ -362,7 +366,7 @@ pub async fn recover_pending<P, O>(
         let Some((channel, log_id, dir)) = relay_source(&record) else {
             continue;
         };
-        if record.owner.discord_token_hash != token_hash {
+        if !local(channel) || record.owner.discord_token_hash != token_hash {
             continue;
         }
         let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
@@ -472,6 +476,7 @@ pub async fn recover_pending<P, O>(
         for channel in channels
             .into_iter()
             .filter_map(|value| value.parse::<u64>().ok())
+            .filter(|&channel| local(channel))
         {
             if let Err(error) =
                 finish_unbound(&scope, (&gate, epoch), channel, node, &observe, projection).await
@@ -487,7 +492,7 @@ pub async fn recover_pending<P, O>(
             return;
         }
     };
-    for channel in channels {
+    for channel in channels.into_iter().filter(|&channel| local(channel)) {
         let plans = match sealed_plans(root, channel) {
             Ok(plans) => plans,
             Err(error) => {

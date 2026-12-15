@@ -64,7 +64,7 @@ impl BootChannels {
     }
 
     pub fn agy_target(&self, destination: u64) -> Option<AgyTarget> {
-        if self.site() != &Site::Home || self.provider_conflict(destination) {
+        if self.provider_conflict(destination) {
             return None;
         }
         let logical_channel = if self.agy_selected(destination) {
@@ -79,7 +79,7 @@ impl BootChannels {
                 .flatten()
                 .filter(|parent| self.agy_selected(*parent))?
         };
-        Some(AgyTarget {
+        (self.site(logical_channel) == &Site::Home).then_some(AgyTarget {
             destination,
             logical_channel,
         })
@@ -88,10 +88,7 @@ impl BootChannels {
     /// Only a checked Discord thread can inherit selection. A conflicting read closes the child.
     pub fn record_agy_thread(&self, channel: &GuildChannel) -> bool {
         let destination = channel.id.get();
-        if self.site() != &Site::Home
-            || self.configured_binding(destination)
-            || self.child(destination).is_some()
-        {
+        if self.configured_binding(destination) || self.child(destination).is_some() {
             return false;
         }
         let parent =
@@ -100,8 +97,7 @@ impl BootChannels {
     }
 
     pub fn record_agy_dm(&self, destination: u64, parent: u64) -> bool {
-        if self.site() != &Site::Home
-            || self.configured_binding(destination)
+        if self.configured_binding(destination)
             || self.child(destination).is_some()
             || destination == 0
             || destination == parent
@@ -112,6 +108,7 @@ impl BootChannels {
     }
 
     fn record_agy_parent(&self, destination: u64, parent: Option<u64>) -> bool {
+        let parent = parent.filter(|id| self.site(*id) == &Site::Home);
         let mut children = self
             .agy
             .children
