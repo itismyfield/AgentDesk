@@ -1,5 +1,5 @@
 use super::policy::{RecoveryPolicy, TriggerKind};
-use crate::domain::provider_error::{TEMPORARY_USAGE_LIMIT_MARKER, has_account_quota_marker};
+pub(crate) use crate::domain::provider_error::has_account_quota_marker;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailboxStallKind {
@@ -70,7 +70,7 @@ pub fn trigger_from_error_message(message: &str) -> Option<DetectorSignal> {
             "rate limit",
             "rate_limit",
             "rate-limit",
-            TEMPORARY_USAGE_LIMIT_MARKER,
+            crate::domain::provider_error::TEMPORARY_USAGE_LIMIT_MARKER,
         ]
         .iter()
         .any(|marker| lower.contains(marker))
