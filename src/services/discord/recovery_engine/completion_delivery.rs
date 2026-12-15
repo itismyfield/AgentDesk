@@ -6,8 +6,11 @@
 //! call sites keep their `recovery_engine::...` paths. Moved verbatim except for
 //! module-local visibility required by the new child-module boundary.
 
+#[cfg(unix)]
+use super::super::outbound::completed_turn_ledger::o_pending;
 use super::unadopted_answer::UnadoptedAnswer;
 use super::*;
+use crate::db::turns::TerminalOutcome;
 use crate::services::tui_o::cutover::{
     BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
 };
@@ -102,34 +105,23 @@ async fn relay_captured(
     if let Some(outcome) = relay_process_thread_body(shared, state, state.channel_id, text).await {
         return outcome.into();
     }
-    // O posts this channel's TUI body: consume the captured range without sending or recording it.
     match o_owns_recovery_body(state, state.channel_id) {
         Ok(false) => {}
-        Ok(true) => {
-            #[cfg(unix)]
-            super::super::outbound::completed_turn_ledger::o_pending::capture(provider, state)
-                .await;
-            return RecoveryRelayOutcome::Delivered.into();
-        }
+        Ok(true) => return delegate_captured_recovery_body(shared, state).await,
         Err(_) => return RecoveryRelayOutcome::TransientFailure.into(),
     }
     if let Some(delivery) = hold.hold(http, shared, state, text).await {
         return delivery;
     }
     let pinned = state.requires_pinned_terminal_recovery();
-    let claim = carries_body(state, text).then(|| recovery_body_claim(state, state.channel_id));
+    let claim = carries_body(state, text).then(|| state.tui_body_claim(state.channel_id));
     if !pinned {
         let relay = relay_recovery_terminal_notice_with_capture(
             http, shared, provider, state, text, true, claim,
         );
         return match relay.await {
             Ok(BodySend::Sent(delivery)) => delivery,
-            Ok(BodySend::OwnedByO) => {
-                #[cfg(unix)]
-                super::super::outbound::completed_turn_ledger::o_pending::capture(provider, state)
-                    .await;
-                RecoveryRelayOutcome::Delivered.into()
-            }
+            Ok(BodySend::OwnedByO) => delegate_captured_recovery_body(shared, state).await,
             Err(_) => RecoveryRelayOutcome::TransientFailure.into(),
         };
     }
@@ -149,6 +141,51 @@ async fn relay_captured(
         RecoveryRelayOutcome::TransientFailure
     }
     .into()
+}
+
+pub(super) async fn delegate_captured_recovery_body(
+    shared: &SharedData,
+    state: &inflight::InflightTurnState,
+) -> CapturedRecoveryDelivery {
+    let ended = receipt_settle::body_outcome(&state.full_response);
+    if capture_or_record(shared, state, ended).await {
+        RecoveryRelayOutcome::Delivered
+    } else {
+        RecoveryRelayOutcome::SettlementPending
+    }
+    .into()
+}
+
+pub(super) fn mark_handoff(
+    boot: &mut receipt_settle::BootReceipts,
+    state: &inflight::InflightTurnState,
+) {
+    #[cfg(unix)]
+    let delegated = o_pending::requires_delivery_context(state);
+    #[cfg(not(unix))]
+    let delegated = false;
+    if delegated || state.owes_origin_receipt() {
+        boot.handled(state);
+    }
+}
+
+pub(super) async fn capture_or_record(
+    shared: &SharedData,
+    state: &inflight::InflightTurnState,
+    ended: TerminalOutcome,
+) -> bool {
+    let Some(provider) = state.provider_kind() else {
+        return false;
+    };
+    #[cfg(unix)]
+    if o_pending::requires_delivery_context(state) {
+        return o_pending::capture(&provider, state).await;
+    }
+    #[cfg(not(unix))]
+    let _ = provider;
+    let pool = shared.pg_pool.as_ref();
+    !state.owes_origin_receipt()
+        || pool.is_some() && receipt_settle::record(pool, state, ended, chrono::Utc::now()).await
 }
 
 pub(super) async fn relay_recovery_terminal_notice(
@@ -224,20 +261,20 @@ async fn relay_recovery_terminal_notice_with_capture(
 /// The recovery notice for a turn that left no answer text.
 pub(super) const RECOVERED_WITHOUT_TEXT: &str = "(복구됨 — 응답 텍스트 없음)";
 
-/// Recorded kind counts only for the row's own channel; any other destination is unknown.
-/// Only a relay carrying the recovered answer claims the channel, as it is sent.
-fn recovery_body_claim(
-    state: &super::inflight::InflightTurnState,
-    destination: u64,
-) -> BodyClaim<'static> {
-    state.tui_body_claim(destination)
-}
-
 pub(super) fn o_owns_recovery_body(
     state: &super::inflight::InflightTurnState,
     destination: u64,
 ) -> Result<bool, IdentityError> {
-    recovery_body_claim(state, destination).peek_o_owns_tui_output_for_channel()
+    state
+        .tui_body_claim(destination)
+        .peek_o_owns_tui_output_for_channel()
+}
+
+pub(super) fn captured_o_body(state: &inflight::InflightTurnState) -> Result<bool, IdentityError> {
+    if state.routine_presentation.process_thread.is_some() {
+        return Ok(false);
+    }
+    o_owns_recovery_body(state, state.channel_id)
 }
 
 /// Whether `text` carries the turn's answer: blank text and the empty-response notice (the O
@@ -312,14 +349,13 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
     let Ok(owned) = o_owns_recovery_body(state, channel_id.get()) else {
         return RecoveryRelayOutcome::TransientFailure;
     };
-    #[cfg(unix)]
-    if owned && let Some(provider) = state.provider_kind() {
-        #[cfg(unix)]
-        super::super::outbound::completed_turn_ledger::o_pending::capture(&provider, state).await;
+    let notice_only = owned && matches!(payload, state_extractors::RecoveryPayload::Text(_));
+    if notice_only && !capture_or_record(shared, state, TerminalOutcome::Failed).await {
+        return RecoveryRelayOutcome::SettlementPending;
     }
     let marker = payload.marker(state, owned);
     let claim = (marker.is_none() && carries_body(state, text))
-        .then(|| recovery_body_claim(state, channel_id.get()));
+        .then(|| state.tui_body_claim(channel_id.get()));
     let (text, recovery_context) = match marker.as_deref() {
         Some(marker) => (marker, None),
         None => (text, recovery_context),
@@ -334,6 +370,9 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
         claim,
     ));
     match relay.await {
+        Ok(BodySend::Sent(RecoveryRelayOutcome::Delivered)) if notice_only => {
+            RecoveryRelayOutcome::NoticeOnly
+        }
         Ok(BodySend::Sent(outcome)) => outcome,
         // O took the channel since the peek; the retry shows its marker instead.
         Ok(BodySend::OwnedByO) | Err(_) => RecoveryRelayOutcome::TransientFailure,
@@ -355,12 +394,10 @@ pub(super) async fn relay_recovery_body_notice(
     let owned = channel_id.map_or(Ok(false), |channel_id| {
         o_owns_recovery_body(state, channel_id.get())
     });
-    if let Some(channel) = channel_id
-        && owned.is_ok()
+    if let (Some(channel), Ok(owner)) = (channel_id, &owned)
         && let Some(shadow) = restart_notice::confirmed_provider(provider, state)
     {
-        let owner = matches!(owned, Ok(true)).then_some(provider);
-        return restart_notice::interrupt(http, shared, state, channel, shadow, text, owner).await;
+        return restart_notice::interrupt(http, shared, state, channel, shadow, text, *owner).await;
     }
     let channel_id = match (owned, channel_id) {
         (Ok(true), Some(channel_id)) => channel_id,
@@ -368,7 +405,7 @@ pub(super) async fn relay_recovery_body_notice(
         (_, channel) => {
             let claim = channel
                 .filter(|_| carries_body(state, text))
-                .map(|channel| recovery_body_claim(state, channel.get()));
+                .map(|channel| state.tui_body_claim(channel.get()));
             let notice = relay_recovery_terminal_notice_with_capture(
                 http, shared, provider, state, text, false, claim,
             );
@@ -581,12 +618,13 @@ pub(super) async fn complete_recovery_visible_turn(
         state,
         background,
         source,
-        |tmux_session_name| async move {
+        move |tmux_session_name| async move {
             // #4353: `super::tmux` is cfg(unix). No tmux pane means nothing can be
             // pending in one.
             #[cfg(unix)]
             {
                 super::tmux::sniff_background_agent_pending_for_completion(
+                    provider,
                     tmux_session_name.as_deref(),
                     true,
                 )

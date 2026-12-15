@@ -244,7 +244,7 @@ async fn native_8148_b1_invalid_primary_is_not_sent_and_boot_keeps_the_original(
     )
     .await;
     assert!(
-        matches!(result,Err(ref error) if error.starts_with("NotSent(")),
+        matches!(result,Err(ref error) if error.proof().no_key()),
         "{result:?}"
     );
     assert!(received.try_recv().is_err(), "the first-key leaf never ran");

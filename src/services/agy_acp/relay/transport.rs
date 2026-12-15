@@ -157,7 +157,7 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
             if let Request::After(end) = req {
                 let mut progress = shared
                     .with(move |state| {
-                        if *state.seat.borrow() != epoch || end > state.log.end() {
+                        if end > state.frontier(epoch)? {
                             return Err(invalid("agy relay reader has a foreign frontier"));
                         }
                         Ok(state.progress.subscribe())
@@ -173,22 +173,25 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
                 continue;
             }
             let outcome = shared
-                .with(move |s| {
-                    s.check_epoch(epoch)?;
-                    match req {
-                        Request::Intent(body) => s.intent(epoch, body).map(Reply::Recorded),
-                        Request::Accept(action) => s.accept(epoch, action).map(Reply::Recorded),
-                        Request::Frontier => Ok(Reply::Frontier(s.log.end())),
-                        Request::Attach(_)
-                        | Request::AttachWithoutSteering(_)
-                        | Request::Recover(_)
-                        | Request::FenceSteering { .. }
-                        | Request::Cancel(_)
-                        | Request::StopPrompt(_)
-                        | Request::Steer(_)
-                        | Request::Retire { .. }
-                        | Request::After(_) => Err(invalid("connection already attached")),
+                .with(move |s| match req {
+                    Request::Intent(body) => {
+                        s.check_epoch(epoch)?;
+                        s.intent(epoch, body).map(Reply::Recorded)
                     }
+                    Request::Accept(action) => {
+                        s.check_epoch(epoch)?;
+                        s.accept(epoch, action).map(Reply::Recorded)
+                    }
+                    Request::Frontier => s.frontier(epoch).map(Reply::Frontier),
+                    Request::Attach(_)
+                    | Request::AttachWithoutSteering(_)
+                    | Request::Recover(_)
+                    | Request::FenceSteering { .. }
+                    | Request::Cancel(_)
+                    | Request::StopPrompt(_)
+                    | Request::Steer(_)
+                    | Request::Retire { .. }
+                    | Request::After(_) => Err(invalid("connection already attached")),
                 })
                 .await;
             match outcome {
@@ -200,11 +203,24 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
             }
         }
     };
-    tokio::select! {
+    let result = tokio::select! {
         biased;
         _ = seat.wait_for(|current| *current != epoch) => Ok(()),
         result = requests => result,
-    }
+    };
+    shared
+        .with(move |state| {
+            state.progress.send_if_modified(|progress| {
+                if progress.setup_at.is_some_and(|setup| setup.epoch == epoch) {
+                    progress.retiring = true;
+                    return true;
+                }
+                false
+            });
+            Ok(())
+        })
+        .await?;
+    result
 }
 
 async fn wait_disconnected(socket: &UnixStream) -> io::Result<()> {

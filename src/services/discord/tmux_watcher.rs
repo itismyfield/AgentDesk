@@ -226,11 +226,7 @@ pub async fn tmux_output_watcher_with_restore(
 ) {
     let (watcher_instance_id, producer_registry, mut cached_relay_producer) =
         entry::start_watcher(channel_id, &tmux_session_name, initial_offset);
-    let (watcher_provider, watcher_channel_name) =
-        parse_provider_and_channel_from_tmux_name(&tmux_session_name).unwrap_or((
-            crate::services::provider::ProviderKind::Claude,
-            String::new(),
-        ));
+    let watcher_provider = host_gate::watcher_provider(&shared, &tmux_session_name).await;
     #[cfg(any(test, feature = "test-support"))]
     record_watcher_initialized(&watcher_provider, channel_id);
     let Some(mut cancellation_custody) = cancel_handoff::Custody::acquire(
@@ -247,8 +243,9 @@ pub async fn tmux_output_watcher_with_restore(
     };
     let host = HostSnapshot::read(&shared, &watcher_provider, channel_id, &tmux_session_name).await;
     let watcher_thread_channel_id =
-        crate::services::discord::adk_session::parse_thread_channel_id_from_name(
-            &watcher_channel_name,
+        crate::services::discord::session_canonical_identity::thread_channel_id_for_watched_session(
+            &watcher_provider,
+            &tmux_session_name,
         );
     let mut current_offset = initial_offset;
     let input_fifo_path =
@@ -303,7 +300,13 @@ pub async fn tmux_output_watcher_with_restore(
         mut watcher_turn_nonce,
         mut last_relayed_offset,
         mut last_observed_generation_mtime_ns,
-    ) = entry::restore_delivery_position(&shared, channel_id, &tmux_session_name, &output_path);
+    ) = entry::restore_delivery_position(
+        &shared,
+        &watcher_provider,
+        channel_id,
+        &tmux_session_name,
+        &output_path,
+    );
     let mut pending_terminal_rewind_seed: Option<RestoredWatcherTurn> = None;
     let mut terminal_rewind_attempt_key: Option<WatcherRewindAttemptKey> = None;
     let mut terminal_rewind_attempts: u8 = 0;
@@ -1753,7 +1756,7 @@ pub async fn tmux_output_watcher_with_restore(
                         &mut last_status_panel_text,
                         task_notification_kind,
                         Some(tmux_session_name.clone()),
-                        |name| host_gate::background_agent_pending(&host, name),
+                        |name| host_gate::background_agent_pending(&watcher_provider, &host, name),
                         status_panel_completion_user_msg_id,
                         turn_is_external_input_for_session,
                         turn_is_non_managed_tui_mirror,

@@ -28,8 +28,7 @@ where
     B: BindingEvents,
 {
     let mut writer = writer.with_repost_stop(stop.clone());
-    let deriver =
-        fresh_resume::configured_deriver(writer.channel(), provider, writer.store().ledger());
+    let deriver = fresh_resume::configured_writer_deriver(&mut writer, provider);
     let mut sources = Sources::new(writer.channel(), provider, Arc::clone(&bindings))
         .with_suspension(writer.suspension.clone())
         .with_producer_absent(producer_absent)
@@ -251,7 +250,6 @@ where
                 writer::diagnostics::drain_piece(piece, "local_retry", None);
             }
         }
-        actor.edit_tool_cards().await;
         // A restart-cut episode's one notice goes after this poll's owed pieces.
         let notice_ready =
             sources_resumed && actor.delivery_allowed() && !actor.writer.has_local_retry();
@@ -286,7 +284,8 @@ where
         } else {
             Vec::new()
         };
-        if restart_ready && actor.stage_tool_cards(true) {
+        let card_staged = restart_ready && actor.stage_tool_cards(true);
+        if card_staged {
             next = Some(Duration::ZERO);
         }
         #[cfg(unix)]
@@ -294,6 +293,9 @@ where
             actor.sources.offer_native(port).await;
         }
         actor.prepare_notices(&fresh).await;
+        if !card_staged {
+            actor.edit_tool_cards().await;
+        }
         actor.poll_transition(sources_resumed, &unsettled).await;
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();

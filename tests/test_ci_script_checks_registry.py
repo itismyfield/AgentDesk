@@ -27,6 +27,7 @@ SPLIT_INVENTORY = (
     ('e2e', 'Writer namespace Windows exact-target runner fixtures (#5670)'),
     ('guards', 'Test wait cap source check'),
     ('guards', 'CI setup-node reads .nvmrc'),
+    ('guards', 'GitHub Actions are pinned to commit SHAs'),
     ('guards', 'Postgres migration checksum guard'),
     ('guards', 'message_outbox validated-insert guard (#4424)'),
     ('guards', 'Directory fsync single-path guard'),
