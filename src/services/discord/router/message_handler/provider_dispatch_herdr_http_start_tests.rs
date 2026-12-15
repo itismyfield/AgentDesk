@@ -173,6 +173,11 @@ pub(super) fn answer_on_enter(
 }
 
 async fn completed(intake: &Intake, answers: usize) {
+    completed_through(intake, answers, None).await;
+}
+
+async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path>) {
+    let mut debt = None;
     let outcome = tokio::time::timeout(LIMIT, async {
         loop {
             let posts = intake.posts.to(CHANNEL);
@@ -187,6 +192,28 @@ async fn completed(intake: &Intake, answers: usize) {
                 break;
             }
             tokio::task::yield_now().await;
+        }
+        if let Some(path) = source {
+            let end = std::fs::metadata(path).unwrap().len();
+            let readiness = host::process_readiness();
+            loop {
+                debt = readiness.undelivered_after(CHANNEL, LIMIT).await;
+                if debt.as_ref().is_some_and(|view| {
+                    view.owed == 0
+                        && view.prepared == 0
+                        && view.unsealed == 0
+                        && view.uncaptured == 0
+                        && view.binding_pending == 0
+                        && view.verified_work == 0
+                        && view.posting == 0
+                        && view.captured.iter().any(|(source, through)| {
+                            source.as_path() == path && *through >= end
+                        })
+                }) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
         }
     })
     .await;
@@ -212,7 +239,7 @@ async fn completed(intake: &Intake, answers: usize) {
             .map(|r| history.native_settlement(&r.namespace, &r.ticket))
             .collect();
         panic!(
-            "{error}: row={:?}, O={:?}, bridge={:?}, state={state}, activity={activity:?}, native={native:?}, drives={:?}, {}",
+            "{error}: row={:?}, O={:?}, bridge={:?}, state={state}, activity={activity:?}, native={native:?}, debt={debt:?}, drives={:?}, {}",
             inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL),
             intake.posts.to(CHANNEL),
             intake.mock.written_texts(),
@@ -355,6 +382,7 @@ fn idle_endpoint(endpoint: &str) {
             "a rebuilt runtime replays the persisted GUID"
         );
         assert_eq!(fx.rig.sends().len(), before + 4);
+        completed_through(&restarted, 2, Some(&started.path)).await;
         assert_eq!(restarted.mailbox.has_active_turn().await, Ok(false));
         assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none());
         fallback.assert_none();
