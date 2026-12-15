@@ -2,7 +2,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub(super) fn named_rollout<'a>(roots: &[&'a Path], suffix: &str) -> io::Result<Option<(&'a Path, PathBuf)>> {
+pub(super) fn named_rollout<'a>(
+    roots: &[&'a Path],
+    suffix: &str,
+) -> io::Result<Option<(&'a Path, PathBuf)>> {
     let uncertain = || io::Error::other("rollout inventory ambiguous or unreadable");
     let mut found = None;
     let mut remaining = 65_536_u32;

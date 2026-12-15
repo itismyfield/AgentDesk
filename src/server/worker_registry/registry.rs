@@ -17,6 +17,8 @@ impl SupervisedWorkerRegistry {
             health_registry,
             pg_pool,
             cluster_runtime,
+            #[cfg(unix)]
+            transcript_context: || None,
             shutdown: Arc::new(AtomicBool::new(false)),
             running: Vec::new(),
         }
@@ -186,7 +188,8 @@ impl SupervisedWorkerRegistry {
                 };
                 let prompt_manifest_retention = self.config.prompt_manifest_retention.clone();
                 #[cfg(unix)]
-                let shutdown = self.shutdown.clone();
+                let (shutdown, transcript_context) =
+                    (self.shutdown.clone(), self.transcript_context);
                 let run = move || {
                     let maintenance_pool = maintenance_pg_pool.clone();
                     let scheduler = super::super::maintenance::scheduler_loop(
@@ -201,7 +204,7 @@ impl SupervisedWorkerRegistry {
                         if spec.execution_scope == WorkerExecutionScope::WorkerLocal {
                             tokio::select! {
                                 () = scheduler => {},
-                                () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_maintenance_context) => {},
+                                () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_context) => {},
                             }
                             return;
                         }

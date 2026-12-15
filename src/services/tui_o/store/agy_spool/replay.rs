@@ -254,9 +254,7 @@ pub(crate) fn protect_conversations(
             }
             continue;
         }
-        if matches!(source, Source::Discord { .. })
-            && settled(&version, &replay)
-        {
+        if matches!(source, Source::Discord { .. }) && settled(&version, &replay) {
             continue;
         }
         match (replay.conversation, replay.outcome) {
@@ -409,7 +407,7 @@ pub(crate) fn checked_dir(path: PathBuf) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-pub(in crate::services::tui_o::store) fn open_regular(path: &Path) -> io::Result<File> {
+pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

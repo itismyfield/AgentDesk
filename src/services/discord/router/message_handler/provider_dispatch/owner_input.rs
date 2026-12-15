@@ -1309,7 +1309,7 @@ pub(super) fn execute_owned(
         ..turn
     };
     if late.expired_start
-        && !super::super::intake_turn::session_preparation::permits_cold_dispatch(
+        && !crate::services::discord::previous_provider_session::permits_cold_dispatch(
             turn.host,
             turn.tmux_session_name,
         )

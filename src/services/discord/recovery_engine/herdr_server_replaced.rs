@@ -25,7 +25,10 @@ use crate::services::session_host::autostart::spawn::{self as autostart, Ensured
 use crate::services::session_host::{GrantedServer, PaneProvider, PaneReading, herdr_endpoints};
 
 /// The channel's user_default endpoint, only when this node executes it.
-pub(in crate::services::discord) fn local_endpoint(shared: &SharedData, channel: u64) -> Option<HerdrLaunchEndpoint> {
+pub(in crate::services::discord) fn local_endpoint(
+    shared: &SharedData,
+    channel: u64,
+) -> Option<HerdrLaunchEndpoint> {
     let launch = (shared.runtime_ports.consent_endpoint)(channel)?;
     let local = crate::config::session_hosts::local_node();
     (local.as_deref() == Some(launch.execution_node.as_str())).then_some(launch)

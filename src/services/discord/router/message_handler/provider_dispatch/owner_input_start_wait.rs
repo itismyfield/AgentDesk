@@ -183,8 +183,8 @@ pub(super) fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
 /// A Herdr start under the channel's key reads its current execution; a watch never reuses an old
 /// host proof. An unclear read of a Bound execution asks the shared dead-Bound recovery.
 pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value) -> Observed {
-    use super::super::super::intake_turn::session_preparation;
     use crate::services::claude_tui::host_input::busy::BusyState;
+    use crate::services::discord::previous_provider_session;
     let origin = super::InputOrigin::from_context(Some(context));
     // A start apart from the channel's key keeps its native wait and existing typed refusal order.
     let provider = &shared.provider;
@@ -226,7 +226,7 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
                 }
             };
             if let (Some(key), Some(logical)) = (key.as_deref(), logical.as_deref())
-                && session_preparation::stored_legacy_idle_expiry(
+                && previous_provider_session::stored_legacy_idle_expiry(
                     shared, provider, channel, key, logical,
                 )
                 .await
@@ -296,11 +296,13 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
     let HostedRecord::Known(record) = &row.record else {
         return Observed::Native(Screen::Unknown);
     };
-    let expiry = session_preparation::stored_bound_expiry(shared, row).await;
+    let expiry = previous_provider_session::stored_bound_expiry(shared, row).await;
     if expiry.is_some()
         && let Some(result) =
-            crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry(shared, row, None, false)
-                .await
+            crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry(
+                shared, row, None, false,
+            )
+            .await
     {
         return match result {
             Ok(()) => Observed::Native(Screen::Ready),

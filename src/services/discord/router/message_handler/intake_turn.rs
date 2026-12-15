@@ -605,21 +605,18 @@ pub(super) async fn handle_text_message(
                 tmux: tmux_session_name.as_deref(),
             },
         ).await;
+        use crate::services::discord::previous_provider_session;
         let expired_provider_session = if !goal_fresh && !session_was_cleared {
-            let expires = Box::pin(session_preparation::expire_before_resume(
+            let expires = Box::pin(previous_provider_session::expire_before_resume(
                 shared, &provider, channel_id,
-                session_preparation::ExpiryTarget {
+                previous_provider_session::ExpiryTarget {
                     cwd: &current_path,
                     key: adk_session_key.as_deref(),
                     logical: tmux_session_name.as_deref(),
                     transition: intake_runtime_transition.guard(),
                     current: None,
                 },
-                super::unverified_thread_resume::Selected {
-                    session_id: &mut session_id,
-                    memento_context_loaded: &mut memento_context_loaded,
-                    reason: &mut session_strategy_reason,
-                },
+                (&mut session_id, &mut memento_context_loaded, &mut session_strategy_reason),
             )).await;
             match expires {
                 Ok(expired) => expired,
@@ -717,7 +714,7 @@ pub(super) async fn handle_text_message(
         if expired_provider_session {
             session_id = None;
             memento_context_loaded = false;
-            session_strategy_reason = session_preparation::EXPIRED;
+            session_strategy_reason = previous_provider_session::EXPIRED;
         }
         // The claim owns the route: publish it before this turn can be observed.
         if started {
@@ -1848,7 +1845,7 @@ pub(super) async fn handle_text_message(
                 || {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         if expired_provider_session && owner.is_none()
-                            && !session_preparation::permits_cold_dispatch(&turn_host, tmux_session_name.as_deref())
+                            && !previous_provider_session::permits_cold_dispatch(&turn_host, tmux_session_name.as_deref())
                         {
                             return Err("NotSent(\"expired_session_host_changed\")".into());
                         }

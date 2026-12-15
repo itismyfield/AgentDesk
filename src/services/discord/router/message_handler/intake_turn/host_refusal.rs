@@ -98,5 +98,10 @@ pub(super) async fn restore_expiry_uploads(
     channel: ChannelId,
     uploads: PendingUploads,
 ) {
-    super::super::super::super::admin_host_guard::return_intake_input(shared, channel, (uploads, None)).await;
+    super::super::super::super::admin_host_guard::return_intake_input(
+        shared,
+        channel,
+        (uploads, None),
+    )
+    .await;
 }

@@ -78,6 +78,7 @@ impl CloseAuthority {
         let source = &record.source_ref;
         let expected = record.expected.as_ref()?;
         if record.state != HostedState::Bound
+            || !crate::services::turn_host::owns_recorded_runtime(owner)
             || source.runtime_root != owner.runtime_root
             || source.channel != owner.channel_id
             || source.logical_key != owner.logical_key
@@ -93,8 +94,11 @@ impl CloseAuthority {
             "codex" => true,
             _ => return None,
         };
-        let target = crate::services::session_host::herdr_endpoints().local_target(record)?;
-        let proof = contract::ExpiredBound { codex, target: target.clone() };
+        let target = crate::services::session_host::herdr_endpoints().target(record)?;
+        let proof = contract::ExpiredBound {
+            codex,
+            target: target.clone(),
+        };
         Some((Self::Expired(proof), target))
     }
 
@@ -111,7 +115,11 @@ impl CloseAuthority {
             #[cfg(unix)]
             Self::Expired(proof) => {
                 use crate::services::provider::ProviderKind;
-                let provider = if proof.codex { ProviderKind::Codex } else { ProviderKind::Claude };
+                let provider = if proof.codex {
+                    ProviderKind::Codex
+                } else {
+                    ProviderKind::Claude
+                };
                 expiry_switch_permits(
                     crate::config_live_reload::current()
                         .and_then(|config| config.runtime.herdr_terminate_enabled),

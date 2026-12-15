@@ -64,7 +64,6 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
     use std::fs::{self, File};
     use std::time::{Duration, SystemTime};
 
-    use crate::services::discord::router::message_handler::unverified_thread_resume::Selected;
     use crate::services::session_host::test_support::InjectedPresenceGuard;
     use crate::services::session_host::{HostPresence, HostSessionRef};
 
@@ -136,11 +135,7 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
                     transition: &transition,
                     current: None,
                 },
-                Selected {
-                    session_id: &mut session,
-                    memento_context_loaded: &mut memento,
-                    reason: &mut reason,
-                },
+                (&mut session, &mut memento, &mut reason),
             )
             .await;
             if age_days == Some(6) {

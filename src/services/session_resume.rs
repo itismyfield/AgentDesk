@@ -28,8 +28,7 @@ mod errors;
 
 use catalog::discover_previous_claude_session_off_runtime;
 
-const RESUME_CRITICAL_SECTION_WARN_AFTER: std::time::Duration =
-    std::time::Duration::from_secs(5);
+const RESUME_CRITICAL_SECTION_WARN_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 struct ResumeCriticalSectionWatchdog(tokio::task::JoinHandle<()>);
 

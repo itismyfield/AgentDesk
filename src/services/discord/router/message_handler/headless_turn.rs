@@ -715,10 +715,10 @@ async fn start_reserved_headless_turn_admitted(
             session_strategy_reason = "session_key_unavailable";
         }
     }
-    use super::intake_turn::session_preparation::{self, ExpiryTarget};
+    use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
     let expired_provider_session =
         if !force_fresh_provider_session && !turn_local_session && !session_was_cleared {
-            match Box::pin(session_preparation::expire_before_resume(
+            match Box::pin(previous_provider_session::expire_before_resume(
                 shared,
                 &provider,
                 channel_id,
@@ -729,11 +729,11 @@ async fn start_reserved_headless_turn_admitted(
                     transition: &session_transition_guard,
                     current: Some(&cancel_token),
                 },
-                super::unverified_thread_resume::Selected {
-                    session_id: &mut session_id,
-                    memento_context_loaded: &mut memento_context_loaded,
-                    reason: &mut session_strategy_reason,
-                },
+                (
+                    &mut session_id,
+                    &mut memento_context_loaded,
+                    &mut session_strategy_reason,
+                ),
             ))
             .await
             {
@@ -1300,7 +1300,7 @@ async fn start_reserved_headless_turn_admitted(
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         if expired_provider_session
                             && owner.is_none()
-                            && !session_preparation::permits_cold_dispatch(
+                            && !previous_provider_session::permits_cold_dispatch(
                                 &turn_host,
                                 tmux_session_name.as_deref(),
                             )

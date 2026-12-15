@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 mod kernel;
 
-use kernel::TranscriptProtection;
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
+use kernel::TranscriptProtection;
 
 const EVERY: Duration = Duration::from_secs(24 * 3_600);
 const DB_WAIT: Duration = Duration::from_secs(5);
@@ -42,15 +42,13 @@ pub(super) async fn run(
         let worker = tokio::task::spawn_blocking(move || {
             let lookup = || {
                 if shutdown.load(Ordering::Acquire)
-                    || local().as_ref() != Some(&(home.clone(), runtime_root.clone(), local_node.clone()))
+                    || !local().is_some_and(|(current_home, current_root, node)| {
+                        current_home == home && current_root == runtime_root && node == local_node
+                    })
                 {
                     return (None, None);
                 }
-                runtime.block_on(protection(
-                    &pool,
-                    &runtime_root,
-                    local_node.as_deref(),
-                ))
+                runtime.block_on(protection(&pool, &runtime_root, local_node.as_deref()))
             };
             let report = kernel::cleanup(
                 &home,
@@ -124,9 +122,7 @@ async fn protection(
 fn local_agy_conversation_ids(
     root: &std::path::Path,
 ) -> std::io::Result<std::collections::HashSet<Uuid>> {
-    let mut ids = adk_runtime::services::agy_acp::live_conversation_ids(root)?;
-    ids.extend(adk_runtime::services::tui_o::store::agy_delivery::unsettled_conversation_ids(root)?);
-    Ok(ids)
+    adk_runtime::services::agy_acp::retention::protected_conversation_ids(root)
 }
 
 fn local_path_protection(

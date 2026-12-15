@@ -422,17 +422,6 @@ impl HerdrRegistry {
         self.target_with_evidence_result(stored, self.existing_mutation_evidence(stored))
     }
 
-    #[cfg(unix)]
-    pub(crate) fn local_target(&self, stored: &HostedExecution) -> Option<HerdrTarget> {
-        let owner = &stored.owner;
-        if crate::config::session_hosts::local_node().as_deref() != Some(owner.owner_node.as_str())
-            || crate::config::runtime_root()?.as_path() != std::path::Path::new(&owner.runtime_root)
-        {
-            return None;
-        }
-        self.target(stored)
-    }
-
     fn existing_mutation_evidence(
         &self,
         stored: &HostedExecution,

@@ -30,16 +30,7 @@ use self::status::{
 pub(crate) use self::status::{leader_only_worker_status_json, rate_limit_sync_active};
 
 #[cfg(unix)]
-fn transcript_maintenance_context() -> Option<(std::path::PathBuf, std::path::PathBuf, Option<String>)> {
-    if crate::config::test_instance::requested() {
-        return None;
-    }
-    Some((
-        dirs::home_dir()?,
-        crate::config::runtime_root()?,
-        crate::config::session_hosts::local_node(),
-    ))
-}
+type TranscriptContext = fn() -> Option<(std::path::PathBuf, std::path::PathBuf, Option<String>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BootStepId {
@@ -458,6 +449,8 @@ pub(crate) struct SupervisedWorkerRegistry {
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<Arc<PgPool>>,
     cluster_runtime: ClusterRuntime,
+    #[cfg(unix)]
+    pub(super) transcript_context: TranscriptContext,
     shutdown: Arc<AtomicBool>,
     running: Vec<RunningWorker>,
 }

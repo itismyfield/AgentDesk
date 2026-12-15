@@ -1,13 +1,16 @@
 //! One `agy acp` child per destination: its own process group, a child-only kill
 //! token, and a `child.json` record so a restarted AgentDesk can clear an orphan.
 
+use std::collections::HashSet;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
+use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::services::platform::apply_binary_resolution;
 use crate::services::process::reaping::CommandReapExt;
@@ -180,7 +183,7 @@ fn read_record(path: &Path) -> std::io::Result<Record> {
     Ok(serde_json::from_reader(file.take(4097))?)
 }
 
-pub(super) fn recorded_conversation(path: &Path) -> std::io::Result<Option<uuid::Uuid>> {
+fn recorded_conversation(path: &Path) -> std::io::Result<Option<uuid::Uuid>> {
     let record = read_record(path)?;
     let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
     if record.pid == 0
@@ -267,4 +270,47 @@ fn sweep_group(record: &Record) -> Result<(), String> {
         || Ok(process_group_probe(record.pgid) != Group::Gone),
     )
     .map_err(|_| "the previous agy process group is still alive".into())
+}
+
+fn optional_directory(path: &Path) -> io::Result<Option<fs::ReadDir>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => fs::read_dir(path).map(Some),
+        Ok(_) => Err(io::Error::from(io::ErrorKind::InvalidData)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn live_conversation_ids(runtime_root: &Path) -> io::Result<HashSet<Uuid>> {
+    if optional_directory(runtime_root)?.is_none() {
+        return Err(io::Error::from(io::ErrorKind::NotFound));
+    }
+    let mut ids = HashSet::new();
+    for entry in optional_directory(&runtime_root.join("agy_acp"))?
+        .into_iter()
+        .flatten()
+    {
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.parse::<u64>().is_ok())
+        {
+            continue;
+        }
+        if !entry.file_type()?.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        let path = entry.path().join(RECORD);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
+                ids.extend(recorded_conversation(&path)?);
+                Ok(())
+            }
+            Ok(_) => Err(io::Error::from(io::ErrorKind::InvalidData)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }?;
+    }
+    Ok(ids)
 }
