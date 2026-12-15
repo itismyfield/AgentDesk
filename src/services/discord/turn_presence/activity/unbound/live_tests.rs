@@ -306,9 +306,8 @@ async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg
         assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
         stamp
     };
-    let pending = rig
-        .root
-        .path()
+    let pending = runtime_store::runtime_root()
+        .unwrap()
         .join(format!("discord_pending_o_deliveries/claude/{child}.json"));
     std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
     std::fs::write(&pending, b"{").unwrap();
