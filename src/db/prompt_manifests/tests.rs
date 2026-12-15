@@ -294,7 +294,7 @@ async fn prompt_manifest_original_bytes_migration_is_idempotent_pg() {
     .expect("seed legacy and already canonical layers");
 
     const MIGRATION: &str =
-        include_str!("../../../migrations/postgres/0234_prompt_manifest_original_bytes.sql");
+        include_str!("../../../migrations/postgres/0235_prompt_manifest_original_bytes.sql");
     sqlx::raw_sql(sqlx::AssertSqlSafe(MIGRATION))
         .execute(&pool)
         .await

@@ -8,27 +8,6 @@ fn successes(fake: &Fake, channel: u64) -> Vec<Duration> {
         .collect()
 }
 
-/// The same mailbox token can outlive the transcript's closed boundary.
-#[tokio::test(start_paused = true)]
-async fn busy_with_a_mailbox_token_refreshes_until_idle() {
-    let channel = 6_200_003;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], BUSY);
-    fake.token.store(true, Ordering::SeqCst);
-    let run = supervise(&fake);
-    let interval = TYPING_EVERY.as_secs();
-    wait(interval * 2 + 1).await;
-    assert_eq!(fake.typed_secs(channel), [0, interval, interval * 2]);
-
-    fake.set(channel, IDLE);
-    wait(TICK.as_secs()).await;
-    assert_eq!(status(channel).unwrap()["activity"], "idle");
-    wait(interval * 5).await;
-    assert!(fake.token.load(Ordering::SeqCst));
-    assert_eq!(fake.typed_secs(channel), [0, interval, interval * 2]);
-    run.abort();
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_slow_channel_does_not_delay_another_channels_idle_or_generation() {
     for (slow, fast) in [(6_200_017, None), (6_200_018, Some(6_200_019))] {

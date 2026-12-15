@@ -1441,7 +1441,7 @@ pub fn cmd_config_set(json_str: &str) -> Result<(), String> {
 }
 
 /// `agentdesk config audit [--dry-run]`
-pub fn cmd_config_audit(dry_run: bool) -> Result<(), String> {
+pub async fn cmd_config_audit(dry_run: bool) -> Result<(), String> {
     let root = crate::config::runtime_root()
         .ok_or_else(|| "Failed to resolve AGENTDESK_ROOT_DIR".to_string())?;
 
@@ -1451,7 +1451,7 @@ pub fn cmd_config_audit(dry_run: bool) -> Result<(), String> {
 
     let loaded = crate::services::discord_config_audit::load_runtime_config(&root)?;
     let outcome =
-        crate::services::discord_config_audit::audit_runtime_config(&root, loaded, dry_run)?;
+        crate::services::discord_config_audit::audit_runtime_config(&root, loaded, dry_run).await?;
     print_json(&serde_json::to_value(outcome.report).map_err(|err| err.to_string())?);
     Ok(())
 }

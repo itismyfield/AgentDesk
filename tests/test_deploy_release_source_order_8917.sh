@@ -221,6 +221,7 @@ _rollback_would_revert_o_writer() { return 1; }
 _rollback_would_revert_o_ledger() { return 1; }
 _rollback_would_revert_o_child_store() { return 1; }
 _rollback_would_revert_o_spool() { return 1; }
+_rollback_would_revert_agy_acp() { return 1; }
 start_release_tmux_fallback() { return 0; }
 wait_for_http_service_health() { return 0; }
 export PLIST_REL=com.agentdesk.release REL_PORT=1 DEPLOY_HEALTH_RETRIES=1 DEPLOY_HEALTH_DELAY_SECS=0

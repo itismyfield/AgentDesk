@@ -12,13 +12,12 @@ use tokio::task::JoinHandle;
 
 use super::activation::ActivationFacts;
 use super::actor::{self, Demand, Owing, Undelivered};
-use super::adoption::LegacyView;
 use super::binding::BindingEvents;
 use super::deliver::{ChannelWriter, StopCause};
 
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, WriterConfig};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::tui_o::channel_policy::{Adoption, Candidate};
+use crate::services::tui_o::channel_policy::{Adoption, Candidate, Site};
 use crate::services::tui_o::cutover;
 use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
 use crate::services::tui_o::shadow::ShadowProvider;
@@ -67,6 +66,10 @@ pub trait HostIo: Send + Sync + 'static {
     {
         None
     }
+    fn hosted_scope(&self) -> Option<(&sqlx::PgPool, &str)> {
+        None
+    }
+
     /// Only a current Absent publication permits parking the latest missing source.
     fn producer_observation(
         &self,
@@ -117,11 +120,7 @@ pub trait HostIo: Send + Sync + 'static {
     }
     /// Legacy custody under its adoption lock before first `init`; never judges TUI output.
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String>;
-    /// Legacy's relay state, asked only for a Claude channel whose sources already hold output.
-    fn legacy(&self) -> Arc<dyn LegacyView>;
-    /// Whether Legacy's mailbox for the channel holds a turn, an intervention or a pending dispatch.
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send;
-    /// Whether Legacy's watcher is emitting the channel's terminal delivery or its chrome now.
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send;
     fn relaying(&self, channel: u64) -> bool;
     /// Called once a first activation committed the channel, before it is ready for intake.
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
@@ -203,6 +202,7 @@ struct Live {
     submission: Option<actor::codex_submission::Port>,
     transition: Option<super::transition_port::TransitionPort>,
     halted_fresh: bool,
+    claude_missing: Option<Arc<missing::ClaudeMissing>>,
 }
 
 /// The actor's published owed view and the demand that requests a store read.
@@ -291,6 +291,7 @@ impl Readiness {
             submission: None,
             transition: None,
             halted_fresh: false,
+            claude_missing: None,
         };
         locked(&self.live).insert(channel, live);
     }
@@ -421,6 +422,11 @@ static PROCESS: LazyLock<Arc<Readiness>> = LazyLock::new(|| {
 });
 
 pub(in crate::services::tui_o) fn install_fresh_start_checks() {
+    #[cfg(unix)]
+    crate::services::claude::herdr_turn::handoff::install_missing_writer_checks(
+        has_claude_missing_claim,
+        admits_claude_missing,
+    );
     crate::services::codex::fresh_start::install(initial_fresh_refusal, |channel| {
         if cutover::intake_route::selected_codex_input("codex", channel)
             && !channel_accepts(channel)
@@ -439,6 +445,66 @@ pub fn process_readiness() -> Arc<Readiness> {
 /// Whether this process's writer can take work for `channel`; false for any channel O does not own.
 pub fn channel_accepts(channel: u64) -> bool {
     PROCESS.accepts(channel)
+}
+
+#[cfg(unix)]
+fn claude_missing_claim(channel: u64) -> Option<Arc<missing::ClaudeMissing>> {
+    let gate = cutover::with_boot_channels(|snapshot| {
+        let snapshot = snapshot?;
+        if snapshot.kind(channel) != Some(RuntimeHandoffKind::ClaudeTui)
+            || !snapshot.hosts_output(channel)
+        {
+            return None;
+        }
+        match snapshot.execution(channel) {
+            Some(view) if !view.temporary && view.remote_owner.is_none() => {
+                let permit = view.permit.ok()?;
+                (permit.identity.provider() == "claude"
+                    && permit.identity.raw_channel_id() == channel.to_string())
+                .then(|| permit.gate())
+            }
+            None if matches!(snapshot.site(), Site::Home) => {
+                Some(super::super::ownership::gate("claude"))
+            }
+            _ => None,
+        }
+    })?;
+    let live = locked(&PROCESS.live);
+    let live = live.get(&channel)?;
+    if !Arc::ptr_eq(&live.gate, &gate) || !owned_now(&gate) || *live.stopping.borrow() {
+        return None;
+    }
+    live.claude_missing.clone()
+}
+
+#[cfg(unix)]
+pub(crate) fn has_claude_missing_claim(channel: u64) -> bool {
+    locked(&PROCESS.live)
+        .get(&channel)
+        .is_some_and(|live| live.claude_missing.is_some())
+}
+
+#[cfg(unix)]
+fn admits_claude_missing(
+    channel: u64,
+    pane: &str,
+    retired_nonce: &str,
+    installing: Option<&str>,
+) -> Option<crate::services::claude::herdr_turn::handoff::MissingWriterAdmission> {
+    let claim = claude_missing_claim(channel)?;
+    let admission = claim.admits(channel, pane, retired_nonce, installing)?;
+    claude_missing_claim(channel)
+        .filter(|live| Arc::ptr_eq(live, &claim))
+        .map(|_| admission)
+}
+
+#[cfg(unix)]
+pub(crate) async fn claude_missing_can_start(channel: u64) -> bool {
+    let Some(claim) = claude_missing_claim(channel) else {
+        return false;
+    };
+    claim.retired_at_endpoint(channel).await
+        && claude_missing_claim(channel).is_some_and(|live| Arc::ptr_eq(&live, &claim))
 }
 
 pub fn channel_startup_failure(channel: u64) -> Option<String> {
@@ -922,3 +988,20 @@ pub async fn after_actor_abort_for_test<T, U>(
 #[cfg(any(test, feature = "test-support"))]
 #[path = "host_io_tests.rs"]
 pub mod test_io;
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod first_init_test_support {
+    use super::super::{adoption, binding::BindingEvent};
+
+    pub fn only_dead_pending(
+        events: &[BindingEvent],
+        channel: u64,
+        absent_nonce: Option<&str>,
+    ) -> bool {
+        super::first_init::only_dead_pending(events, channel, absent_nonce)
+    }
+
+    pub fn prelaunch_needs_absence(events: &[BindingEvent]) -> bool {
+        adoption::prelaunch_needs_absence(events)
+    }
+}

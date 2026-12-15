@@ -203,7 +203,7 @@ mod restored_session_cwd_channel_isolation_pg_tests {
         .await;
 
         // Owner channel recovers its own cwd.
-        let owner = load_restored_session_cwd(Some(&pool), &session_keys, channel_a);
+        let owner = load_restored_session_cwd(Some(&pool), &session_keys, channel_a).await;
         assert_eq!(
             owner.as_deref(),
             Some(owner_cwd.as_str()),
@@ -212,7 +212,7 @@ mod restored_session_cwd_channel_isolation_pg_tests {
 
         // The colliding (different-id) channel must NOT recover channel A's cwd
         // (RED before the P0-b `channel_id = $2` fix).
-        let cross = load_restored_session_cwd(Some(&pool), &session_keys, channel_b);
+        let cross = load_restored_session_cwd(Some(&pool), &session_keys, channel_b).await;
         assert_eq!(
             cross, None,
             "a different channel sharing the same session_key must NOT recover \
@@ -245,7 +245,7 @@ mod restored_session_cwd_channel_isolation_pg_tests {
         // A row written before the channel_id column existed has NULL channel_id.
         seed_session(&pool, &session_key, None, &cwd).await;
 
-        let resolved = load_restored_session_cwd(Some(&pool), &session_keys, channel_id);
+        let resolved = load_restored_session_cwd(Some(&pool), &session_keys, channel_id).await;
         assert_eq!(
             resolved, None,
             "a legacy NULL-channel_id row must not be reused for watcher recovery"
