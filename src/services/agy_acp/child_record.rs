@@ -33,7 +33,7 @@ pub(super) fn read_record(path: &Path) -> std::io::Result<Record> {
     Ok(serde_json::from_reader(file.take(4097))?)
 }
 
-fn recorded_conversation(path: &Path) -> std::io::Result<Option<uuid::Uuid>> {
+fn recorded_conversation(path: &Path, gone: &impl Fn(&Record) -> bool) -> io::Result<Option<Uuid>> {
     let record = read_record(path)?;
     let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
     if record.pid == 0
