@@ -98,6 +98,22 @@ fn hub_address_requires_an_exact_operator_owned_tailnet_origin() {
         guide(&config, Some("elsewhere"), &hub),
         JoinInstructions::Ready { .. }
     ));
+    let mut settings = Config::default();
+    settings.cluster = config.clone();
+    let remote = state(settings, None, Some("elsewhere"));
+    for host in ["127.0.0.1", "::"] {
+        let options = sqlx::postgres::PgConnectOptions::new()
+            .host(host)
+            .database("agentdesk");
+        assert_eq!(
+            json!(super::guide(
+                &remote,
+                &hub,
+                PostgresTarget::from_options(&options)
+            )),
+            json!({"status":"postgres_target_unavailable"})
+        );
+    }
     let env = crate::config::TestEnvVarGuard::set_path(
         "AGENTDESK_CLUSTER_API_BASE_URL",
         std::path::Path::new(HUB_ORIGIN),
@@ -262,6 +278,27 @@ async fn cluster_setup_uses_the_protected_web_surface() {
 }
 
 #[tokio::test]
+async fn runner_join_prepares_trusted_http_tailnet_hub() {
+    let runner = RunnerJoin {
+        hub_id: "hub".into(),
+        hub_origin: "http://100.64.0.7:8791".into(),
+        runner_id: "runner-a".into(),
+        runner_origin: "https://runner-a.example-tailnet.ts.net".into(),
+        postgres: PostgresTarget::new("100.64.0.8", 5432, "agentdesk").unwrap(),
+    };
+    let config = runner.prepare().unwrap();
+    crate::services::session_forwarding::build_trusted_target(
+        &config.cluster,
+        &runner.hub_id,
+        &runner.hub_origin,
+        "session_forwarding",
+        &json!({"agentdesk_api":{"session_forwarding":true}}),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
@@ -322,14 +359,13 @@ async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
         hub_origin: HUB_ORIGIN.into(),
         runner_id: "runner-a".into(),
         runner_origin: "https://runner-a.example-tailnet.ts.net".into(),
-        postgres: postgres.unwrap_or_else(|| {
-            PostgresTarget::new("db.example-tailnet.ts.net", 5432, "agentdesk").unwrap()
-        }),
+        postgres: PostgresTarget::new("db.example-tailnet.ts.net", 5432, "agentdesk").unwrap(),
     };
     runner
         .verify_registry(old["nodes"].as_array().unwrap())
         .unwrap();
     let config = runner.prepare().unwrap();
+    assert!(!config.cluster.nodes["hub"].allow_insecure_http_forwarding);
     assert_eq!(
         config.cluster.runtime_profile,
         crate::config::RuntimeProfile::Runner

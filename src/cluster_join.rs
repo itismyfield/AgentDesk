@@ -92,3 +92,24 @@ pub(crate) struct RunnerJoin {
     pub(crate) runner_origin: String,
     pub(crate) postgres: PostgresTarget,
 }
+
+#[test]
+fn postgres_target_rejects_loopback_and_unspecified_hosts() {
+    for host in [
+        "localhost",
+        "LOCALHOST.",
+        "127.0.0.1",
+        "127.0.0.2",
+        "::1",
+        "[::1]",
+        "0.0.0.0",
+        "::",
+        "::ffff:127.0.0.1",
+        "::ffff:0.0.0.0",
+    ] {
+        assert!(
+            PostgresTarget::new(host, 5432, "agentdesk").is_none(),
+            "{host}"
+        );
+    }
+}
