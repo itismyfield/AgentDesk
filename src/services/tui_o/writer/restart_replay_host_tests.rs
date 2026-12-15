@@ -322,6 +322,7 @@ fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
                     tmux_session: Some(event.tmux_session.clone()),
                     drain_to: Some(through),
                     proof: None,
+                    replaced_by: None,
                 },
             );
             event.old = Some(old_source);
