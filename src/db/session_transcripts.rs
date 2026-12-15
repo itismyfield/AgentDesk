@@ -594,10 +594,10 @@ where
     Ok(result.rows_affected() == 1)
 }
 
-fn bind_transcript<'a>(
-    sql: &'a str,
-    entry: &'a PreparedSessionTranscript,
-) -> sqlx::query::Query<'a, Postgres, sqlx::postgres::PgArguments> {
+fn bind_transcript(
+    sql: &'static str,
+    entry: &PreparedSessionTranscript,
+) -> sqlx::query::Query<'static, Postgres, sqlx::postgres::PgArguments> {
     sqlx::query(sql)
         .bind(&entry.turn_id)
         .bind(&entry.session_key)

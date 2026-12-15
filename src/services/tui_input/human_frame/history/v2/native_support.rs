@@ -233,7 +233,7 @@ impl Registry {
             let outcome = Outcome {
                 disposition,
                 range: None,
-                extra: [("control_proof".into(), proof.clone())].into(),
+                extra: serde_json::Map::from_iter([("control_proof".into(), proof.clone())]),
             };
             if !intent.validates(namespace, &saved.ticket, &outcome) {
                 return Err("native fixture control proof invalid".into());

@@ -16,7 +16,6 @@ use sha2::Digest;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static EVALUATIONS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) }; }
-/// Membership probes and the last pending list handed to the migration.
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static PENDING_PROBES: std::cell::RefCell<(usize, Vec<UnitKey>)> = const { std::cell::RefCell::new((0, Vec::new())) }; }
 fn probed<T>(value: T) -> T {
@@ -389,6 +388,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
         let mut owners = std::mem::take(&mut self.writer.notice_owners);
         {
+            #[cfg(unix)]
+            let native = self.writer.native_notices.clone();
             let store = self.writer.store();
             #[cfg(unix)]
             let lookup = |origin: &_, stamp: &_, consumed: &_| {
@@ -398,7 +399,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     origin,
                     stamp,
                     consumed,
-                    self.writer.native_notices.as_ref(),
+                    native.as_ref(),
                 )
             };
             #[cfg(unix)]
