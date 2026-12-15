@@ -56,12 +56,13 @@ const MISSING: (Outcome, Result<(), ReceiptError>) =
 fn one_paste_and_enter_confirm_the_exact_written_frame_without_another_capture() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let tui = folded("");
-    assert_eq!(submit(&tui, false, || {}), (Outcome::Injected, Ok(())));
+    let result = submit(&tui, false, || {});
     assert_eq!(tui.applied(), ["paste", "Enter"]);
     assert_eq!(tui.get("cap.n").as_deref(), Some("1\n"));
     let records = tui.records();
     assert_eq!(records.len(), 1);
     assert_eq!(records.first(), tui.get("buffer").as_ref());
+    assert_eq!(result, (Outcome::Injected, Ok(())));
 }
 
 /// An ignored Enter produces no receipt and sends no further key.
