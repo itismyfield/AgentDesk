@@ -55,6 +55,7 @@ pub struct VerifiedEnd {
     end: RestartEnd,
     snapshot: Option<Fingerprint>,
     captured: bool,
+    deferred_retired: bool,
     pub(super) tail: Option<Arc<CapturedRecord>>,
     previous: u64,
 }
@@ -231,7 +232,7 @@ pub fn validated_durable(
     history: &[BindingEvent],
     binding: &SourceBinding,
 ) -> Result<Vec<VerifiedEnd>, String> {
-    verify(ends, history, Some(binding), &[])
+    verify(ends, history, Some(binding), &[], true)
 }
 
 fn verify(
@@ -239,6 +240,7 @@ fn verify(
     history: &[BindingEvent],
     binding: Option<&SourceBinding>,
     cursors: &[Cursor],
+    open_retired: bool,
 ) -> Result<Vec<VerifiedEnd>, String> {
     let writer = binding.is_none();
     ends.sort_by_key(|e| (e.binding_seq, e.cutoff));
@@ -273,7 +275,11 @@ fn verify(
         }
         let captured = cursor
             .is_some_and(|c| c.captured_through == end.cutoff && c.prefix_hash == end.prefix_hash);
-        let (snapshot, tail) = match checked_snapshot(&end, previous) {
+        let deferred_retired = !open_retired && cursor.is_some_and(|cursor| cursor.retired);
+        let verified = (!deferred_retired)
+            .then(|| checked_snapshot(&end, previous))
+            .flatten();
+        let (snapshot, tail) = match verified {
             Some((snapshot, tail)) => (Some(snapshot), tail.map(Arc::new)),
             None if writer => (None, None),
             None => continue,
@@ -282,6 +288,7 @@ fn verify(
             snapshot,
             captured: captured
                 || cursor.is_some_and(|c| c.captured_through > end.cutoff && tail.is_some()),
+            deferred_retired,
             tail,
             previous,
             end,
@@ -311,6 +318,7 @@ pub(super) struct Ended {
 pub(super) struct Projection {
     version: Option<(u64, u64)>,
     ends: Vec<VerifiedEnd>,
+    awaiting_regrowth: Vec<SourceId>,
     pub(super) applied: HashSet<String>,
     missed: HashSet<String>,
     windows: HashMap<String, Window>,
@@ -437,6 +445,18 @@ impl Projection {
         window.last = Some(record.clone());
     }
 
+    pub(super) fn closed_at(&self, key: &str, through: u64) -> bool {
+        self.windows.get(key).is_some_and(|window| {
+            window.idle
+                && window.through == through
+                && window.last.as_ref().is_some_and(|last| last.end == through)
+        })
+    }
+
+    pub(super) fn needs_source_history(&self, source: &SourceId) -> bool {
+        self.ends.iter().any(|end| same_source(&end.source, source))
+    }
+
     pub(super) fn ready(&mut self, source: &SourceId, capture: Option<&SourceCapture>) -> bool {
         let ready = self
             .ends
@@ -552,7 +572,15 @@ where
 {
     let channel = writer.channel();
     let version = version(channel, bindings);
-    if deriver.restart_projection().current(version) {
+    let projection = deriver.restart_projection();
+    if projection.current(version)
+        && !projection.awaiting_regrowth.iter().any(|source| {
+            writer
+                .store()
+                .cursor(source)
+                .is_some_and(|cursor| !cursor.retired)
+        })
+    {
         return Ok(());
     }
     let halted = |detail| WriterAlarm::Halted { detail };
@@ -565,19 +593,27 @@ where
         .collect();
     if ends.is_empty() {
         deriver.restart_projection().ends.clear();
+        deriver.restart_projection().awaiting_regrowth.clear();
         deriver.restart_projection().version = Some(version);
         return Ok(());
     }
     let history = bindings.binding_history(channel).map_err(halted)?;
     let cursors: Vec<_> = writer.store().cursors().cloned().collect();
-    let mut checked = tokio::task::spawn_blocking(move || verify(ends, &history, None, &cursors))
-        .await
-        .map_err(|error| halted(error.to_string()))?
-        .map_err(halted)?;
+    let open_retired = writer.has_native_reply_anchors();
+    let mut checked =
+        tokio::task::spawn_blocking(move || verify(ends, &history, None, &cursors, open_retired))
+            .await
+            .map_err(|error| halted(error.to_string()))?
+            .map_err(halted)?;
     for end in &mut checked {
         end.recover_spooled(writer.store())?;
     }
     let projection = deriver.restart_projection();
+    projection.awaiting_regrowth = checked
+        .iter()
+        .filter(|end| end.deferred_retired && !end.captured)
+        .map(|end| end.source.clone())
+        .collect();
     projection.ends = checked;
     projection.version = Some(version);
     Ok(())

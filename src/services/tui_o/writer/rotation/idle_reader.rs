@@ -60,6 +60,52 @@ impl Reader {
 }
 
 impl<B: BindingEvents> Sources<B> {
+    pub(super) fn unretire<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+        &mut self,
+        writer: &mut ChannelWriter<P, L, A>,
+        source: &SourceId,
+        growth: bool,
+    ) -> Result<bool, WriterAlarm> {
+        let Some(reader) = self.readers.iter_mut().find(|r| r.source == *source) else {
+            return Err(halt("an attached source has no reader"));
+        };
+        let cursor = writer
+            .store()
+            .cursor(source)
+            .cloned()
+            .ok_or_else(|| halt("retired source lost its cursor"))?;
+        let invalid = |error| halt(format!("retired source changed: {error}"));
+        let (capture, len) = if let Some(capture) = reader.capture.as_ref() {
+            let len = capture
+                .validate_retained_prefix(cursor.captured_through, &cursor.prefix_hash)
+                .map_err(invalid)?;
+            (None, len)
+        } else {
+            let capture =
+                owe::reopen_native(&mut self.native, self.channel, self.provider, &cursor)
+                    .map_err(|failed| failed.halt_at(source))?;
+            let len = capture
+                .verified_reopen(cursor.captured_through, &cursor.prefix_hash)
+                .map_err(invalid)?
+                .len;
+            (Some(capture), len)
+        };
+        if growth && len == cursor.captured_through {
+            return Ok(false);
+        }
+        writer
+            .store()
+            .set_retired(source, false)
+            .map_err(halted("retire"))?;
+        if let Some(capture) = capture {
+            reader.capture = Some(capture);
+        }
+        (reader.retired_watch, reader.quiet) = (None, None);
+        self.clear_due = true;
+        self.codex_end_due = true;
+        Ok(true)
+    }
+
     pub(crate) fn reader_maintenance_due(&self) -> bool {
         let now = Instant::now();
         let wall = SystemTime::now();

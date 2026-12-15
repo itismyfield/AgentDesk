@@ -1,6 +1,7 @@
 //! Retained replay drops only durable acknowledgements after all derivation has finished.
 
 use super::pieces::Derived;
+use crate::services::tui_o::shadow::UnitKind;
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,7 +27,7 @@ pub(super) fn filter(
     };
     retain(&mut |derived| {
         summary.before += 1;
-        let acked = !summary.deferred && super::owed::acked(ledger, derived);
+        let acked = !summary.deferred && acked(ledger, derived);
         if !acked {
             summary.kept += 1;
             #[cfg(any(test, feature = "test-support"))]
@@ -61,6 +62,39 @@ pub(super) fn filter(
         }
     });
     summary
+}
+
+pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
+    match derived {
+        Derived::Piece(piece)
+            if piece.unit_key.kind == UnitKind::InputNotice && piece.index == 0 =>
+        {
+            ledger.input_notice_settled(&piece.unit_key)
+        }
+        Derived::Piece(piece) | Derived::Image(piece, _) => {
+            let latest = ledger.latest_piece(&piece.unit_key, piece.index);
+            let posted =
+                latest.is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_))));
+            posted || ledger.excluded(&piece.unit_key).is_some()
+        }
+        Derived::Excluded { unit_key, .. } => ledger.excluded(unit_key).is_some(),
+        Derived::Blocked { .. } => false,
+    }
+}
+
+pub(super) fn independent_hole(item: &Derived) -> bool {
+    match item {
+        Derived::Piece(piece) => match piece.unit_key.kind {
+            UnitKind::Body => {
+                !piece.unit_key.native_key.ends_with("#safety_classifier")
+                    && !piece.unit_key.native_key.starts_with("omit:")
+            }
+            UnitKind::InputNotice => piece.notice_origin.is_some(),
+            _ => false,
+        },
+        Derived::Image(_, _) => true,
+        _ => false,
+    }
 }
 
 pub fn after_open(pending: &mut bool, ledger: &LedgerState) -> bool {

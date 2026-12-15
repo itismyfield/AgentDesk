@@ -503,7 +503,9 @@ impl<B: BindingEvents> Sources<B> {
         let Some(logged) = self.read_log(writer, 0)? else {
             return Ok(None);
         };
-        let seq = self.names.start(writer.store(), &logged, None)?;
+        let seq = self
+            .names
+            .start(writer.store(), &logged, None, self.native.is_some())?;
         let no_baseline = "no binding baseline: no event binds a source attached at the switch";
         let seq = seq.ok_or_else(|| halt(no_baseline))?;
         self.restore_hops(writer, &logged.1, seq)?;
@@ -678,7 +680,7 @@ impl<B: BindingEvents> Sources<B> {
                 self.readers.push(Reader::new(new, Some(capture)));
                 Ok(())
             }
-            Some(cursor) if cursor.retired => self.unretire(writer, &new),
+            Some(cursor) if cursor.retired => self.unretire(writer, &new, false).map(|_| ()),
             Some(_)
                 if self.is_parked(&new)
                     && (event.seq > self.view_tail || self.refined.len() > refined_before) =>
@@ -748,28 +750,6 @@ impl<B: BindingEvents> Sources<B> {
         self.names.bind_name(store, source)
     }
 
-    fn unretire<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
-        &mut self,
-        writer: &mut ChannelWriter<P, L, A>,
-        source: &SourceId,
-    ) -> Result<(), WriterAlarm> {
-        let unset = writer.store().set_retired(source, false);
-        unset.map_err(halted("retire"))?;
-        let Some(reader) = self.readers.iter_mut().find(|r| r.source == *source) else {
-            return Err(halt("an attached source has no reader"));
-        };
-        (reader.retired_watch, reader.quiet) = (None, None);
-        if reader.capture.is_none() {
-            let cursor = writer.store().cursor(source).cloned();
-            let cursor = cursor.ok_or_else(|| halt("retired source lost its cursor"))?;
-            reader.capture = Some(
-                owe::reopen_native(&mut self.native, self.channel, self.provider, &cursor)
-                    .map_err(|failed| failed.halt_at(source))?,
-            );
-        }
-        Ok(())
-    }
-
     /// An old source the full spool refuses while it holds a successor, with an announced unit
     /// keeping GC off: its sealing record may sit behind the barrier, so no step frees the spool.
     fn stalled(&self, deriver: &UnitDeriver) -> Option<SourceId> {
@@ -787,48 +767,6 @@ impl<B: BindingEvents> Sources<B> {
             .iter()
             .find(stuck)
             .map(|old| old.source.clone())
-    }
-
-    /// Brings the parent identities a source is judged against to the parent's durable cursor.
-    fn sync_parent(
-        &mut self,
-        key: &str,
-        projection: &super::restart_end::Projection,
-        consumed: impl Fn(&SourceId) -> Option<(u64, String)>,
-    ) {
-        let Some(link) = self.rotation.links.get(key) else {
-            return;
-        };
-        let Some(parent) = link.parent.clone() else {
-            return;
-        };
-        let wanted = match &link.boundary {
-            Boundary::Undecided => true,
-            Boundary::Owed { .. } => matches!(
-                self.rotation.link(&parent).map(|l| &l.boundary),
-                None | Some(Boundary::Owed { .. })
-            ),
-            Boundary::Pending { .. } => false,
-        };
-        if !wanted {
-            return;
-        }
-        let parent_key = source_key(&parent);
-        let cached = self.lineage.remove(&parent_key);
-        let through = consumed(&parent);
-        let automatic = link.hot_candidate.is_some();
-        let synced = through.and_then(|(t, hash)| {
-            let (t, hash) = projection.parent_prefix(&parent, t, hash)?;
-            let cuts = projection.cuts(&parent, t);
-            if automatic || !cuts.is_empty() {
-                fork_lineage::verified(self.provider, &parent, t, &hash, &cuts)
-            } else {
-                fork_lineage::sync(cached, self.provider, &parent, t)
-            }
-        });
-        if let Some(lineage) = synced {
-            self.lineage.insert(parent_key, lineage);
-        }
     }
 
     /// A source still undecided once its file is read to the end has shown no new row.
@@ -871,14 +809,16 @@ impl<B: BindingEvents> Sources<B> {
 
     fn reconcile_boundary_pending<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &self,
-        writer: &ChannelWriter<P, L, A>,
+        writer: &mut ChannelWriter<P, L, A>,
     ) {
+        let store = writer.store();
         let count = self
             .rotation
             .links
             .values()
             .filter(|link| {
-                matches!(link.boundary, Boundary::Pending { .. })
+                (matches!(link.boundary, Boundary::Pending { .. })
+                    || self.retired_lineage_pending(store, &source_key(&link.source)))
                     && self.resume_selected(&link.source)
             })
             .count();
@@ -896,7 +836,18 @@ impl<B: BindingEvents> Sources<B> {
         let readers = self
             .readers
             .iter()
-            .filter(|reader| !reader.parked)
+            .filter(|reader| !reader.parked && !self.refined.contains(&reader.source))
+            .filter(|reader| {
+                self.native.is_some()
+                    || reader.retired_watch.is_none()
+                    || !self.rotation.links.values().any(|link| {
+                        link.parent.as_ref() == Some(&reader.source)
+                            || link
+                                .hot_candidate
+                                .as_ref()
+                                .is_some_and(|candidate| candidate.parent == reader.source)
+                    })
+            })
             .filter(decided);
         readers.map(|r| (r.source.clone(), keep(r))).collect()
     }

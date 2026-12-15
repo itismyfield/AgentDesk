@@ -8,13 +8,13 @@ use super::deliver::{ChannelWriter, Step};
 use super::pieces::{Derived, OwedWork, TOOL_CALL_CARD};
 use super::rotation::Owe;
 use super::rotation::provenance::origin;
-use super::{AlarmSink, DeliveryLease, DiscordPort};
+use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, UnitKey, UnitKind};
 use crate::services::tui_o::store::codex_provenance::Sidecar;
 use crate::services::tui_o::store::ledger::tool_cards::{Row, card_key as closing_key};
-use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome};
-use crate::services::tui_o::store::spool::{SpoolFrame, source_key};
+use crate::services::tui_o::store::ledger::{LedgerState, SettledCoord, settlement::ReplayScope};
+use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::store::{ChannelStore, StoreError};
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 
@@ -239,51 +239,32 @@ fn reevaluate_at(
         Sidecar::Missing => return Ok(demote(work, Reevaluation::Missing)),
         Sidecar::Unavailable(reason) => return Ok(demote(work, Reevaluation::Unavailable(reason))),
     };
-    // Sources in the order work first names them, each with its ranges indexed to work.
-    type WorkByRange = HashMap<(u64, u64), Vec<(usize, usize)>>;
-    let mut by_source: Vec<(SourceId, WorkByRange)> = Vec::new();
-    for (at, members) in coordinates.iter().enumerate() {
-        for (member, (source, range)) in members.iter().enumerate() {
-            let slot = match by_source
-                .iter()
-                .position(|(candidate, _)| candidate == source)
-            {
-                Some(slot) => slot,
-                None => {
-                    by_source.push((source.clone(), HashMap::new()));
-                    by_source.len() - 1
+    let mut seen = HashMap::new();
+    let mut found = Vec::with_capacity(coordinates.len());
+    for members in coordinates {
+        let mut current = Vec::with_capacity(members.len());
+        for (source, range) in members {
+            let key = (source, range.start, range.end);
+            let value = match seen.entry(key) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let record = match store.seek_record(source, range) {
+                        Ok(record) => record,
+                        Err(error) => {
+                            demote(work, Reevaluation::Missing);
+                            return Err(error);
+                        }
+                    };
+                    #[cfg(test)]
+                    if record.is_some() {
+                        PROBES.with(|probes| probes.set(probes.get() + 1));
+                    }
+                    entry.insert(record.and_then(|record| origin(&snapshot, source, &record)))
                 }
             };
-            by_source[slot]
-                .1
-                .entry((range.start, range.end))
-                .or_default()
-                .push((at, member));
+            current.push(value.clone());
         }
-    }
-    let mut found = coordinates
-        .iter()
-        .map(|members| vec![None; members.len()])
-        .collect::<Vec<_>>();
-    for (source, ranges) in &by_source {
-        let scanned = store.for_each_frame(source, |frame, _| {
-            let SpoolFrame::Record(record) = frame else {
-                return;
-            };
-            #[cfg(test)]
-            PROBES.with(|probes| probes.set(probes.get() + 1));
-            for &(at, member) in ranges
-                .get(&(record.start, record.end))
-                .into_iter()
-                .flatten()
-            {
-                found[at][member] = origin(&snapshot, source, &record);
-            }
-        });
-        if let Err(error) = scanned {
-            demote(work, Reevaluation::Missing);
-            return Err(error);
-        }
+        found.push(current);
     }
     let mut attributed = 0;
     for (item, origins) in work.iter_mut().zip(found) {
@@ -312,30 +293,13 @@ fn unit_key(derived: &Derived) -> Option<&UnitKey> {
     }
 }
 
-pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
-    match derived {
-        Derived::Piece(piece)
-            if piece.unit_key.kind == UnitKind::InputNotice && piece.index == 0 =>
-        {
-            ledger.input_notice_settled(&piece.unit_key)
-        }
-        Derived::Piece(piece) | Derived::Image(piece, _) => {
-            let latest = ledger.latest_piece(&piece.unit_key, piece.index);
-            let posted =
-                latest.is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_))));
-            posted || ledger.excluded(&piece.unit_key).is_some()
-        }
-        Derived::Excluded { unit_key, .. } => ledger.excluded(unit_key).is_some(),
-        Derived::Blocked { .. } => false,
-    }
-}
-
 /// One FIFO pass. A piece posts only under its exact episode permit; work of an episode it
 /// cannot identify stops the pass, and work behind held work of its episode or unit key waits.
 /// `delivered` runs after each settled work leaves the log.
 pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
     writer: &mut ChannelWriter<P, L, A>,
     log: &mut OwedLog,
+    mut scope: impl FnMut(&SourceId) -> Option<ReplayScope>,
     mut delivered: impl FnMut(&mut ChannelWriter<P, L, A>, &OwedLog),
 ) {
     let coordinates = log
@@ -389,7 +353,42 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
         let step = match &record {
             Ok(record) => {
                 let admitted = record.as_deref().zip(work.origin.as_ref());
-                writer.deliver_admitted(&work.derived, admitted).await
+                let mut coord = SettledCoord::new(work.source.clone(), work.range.clone());
+                if log.work.len()
+                    <= crate::services::tui_o::store::ledger::settlement::MAX_HOLES + 1
+                    && writer
+                        .store()
+                        .cursor(&coord.source)
+                        .is_some_and(|cursor| cursor.retired)
+                    && let Some(scope) = scope(&coord.source)
+                {
+                    let holes: Option<Vec<_>> = log
+                        .work
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, pending)| {
+                            *index != at
+                                && (pending.source == coord.source
+                                    || card_key(&pending.derived).is_some())
+                        })
+                        .map(|(_, pending)| {
+                            super::replay::independent_hole(&pending.derived)
+                                .then(|| pending.range.clone())
+                        })
+                        .collect();
+                    if let Some(holes) = holes
+                        && let Err(error) =
+                            writer.store().certify_settlement(&mut coord, scope, &holes)
+                    {
+                        writer.stop(WriterAlarm::Halted {
+                            detail: format!("settled replay: {error:?}"),
+                        });
+                        return;
+                    }
+                }
+                writer
+                    .deliver_admitted(&work.derived, admitted, Some(coord))
+                    .await
             }
             Err(_) => Step::Withheld,
         };
@@ -405,7 +404,8 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
         }
         match step {
             Step::Done
-                if already_uploaded || acked(writer.store().ledger(), &log.work[at].derived) =>
+                if already_uploaded
+                    || super::replay::acked(writer.store().ledger(), &log.work[at].derived) =>
             {
                 if let Some(key) = card_key(&log.work[at].derived) {
                     log.card_members.remove(key);

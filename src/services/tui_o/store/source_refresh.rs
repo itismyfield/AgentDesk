@@ -309,19 +309,28 @@ impl ChannelStore {
                             line.clear();
                         }
                     }
-                    3 => serde_json::to_writer(&mut output, &cursor)?,
+                    3 => serde_json::to_writer(&mut output, &spool.cursor_document(&cursor))?,
                     _ if source.ends_with(ANCHOR_BINDINGS_FILE) => {
                         project_anchors(&mut output, &source, (&from, &to))?;
                     }
                     _ => {
-                        let mut reader = BufReader::new(File::open(source)?);
+                        let file = File::open(source)?;
+                        let modified = file.metadata()?.modified()?;
+                        let mut reader = BufReader::new(file);
                         let mut header = Vec::new();
                         reader.read_until(b'\n', &mut header)?;
-                        let mut header: Value = serde_json::from_slice(&header)?;
-                        replace_source(&mut header, &from, &to);
-                        serde_json::to_writer(&mut output, &header)?;
+                        let header = spool::rekey_segment_header(
+                            &header,
+                            old,
+                            new,
+                            reader.get_ref(),
+                            output.get_ref(),
+                        )?;
+                        output.write_all(&header)?;
                         output.write_all(b"\n")?;
                         io::copy(&mut reader, &mut output)?;
+                        output.flush()?;
+                        output.get_ref().set_modified(modified)?;
                     }
                 }
                 output.flush()?;
@@ -342,7 +351,7 @@ impl ChannelStore {
             refresh_fault!(&dir.join(INTENT), RefreshBeforeIntent);
             durable::create_once(&dir.join(INTENT), &serde_json::to_vec(&intent)?)?;
             finish(dir)?;
-            store.sources = spool::recover_sources(dir, &init, &projected)?;
+            store.sources = spool::recover_sources(dir, &init, &projected)?.0;
             store.ledger = projected;
             store.ledger_revision = store.ledger_revision.wrapping_add(1);
             store.init = init;

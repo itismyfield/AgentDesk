@@ -328,6 +328,7 @@ impl Names {
         store: &ChannelStore,
         (raw, named): &Logged,
         checkpoint: Option<u64>,
+        native: bool,
     ) -> Result<Option<u64>, WriterAlarm> {
         let floor = store.init().binding_floor(checkpoint);
         if floor.is_some() {
@@ -356,6 +357,9 @@ impl Names {
             .and_then(bound_source);
         let stored = source.map(|source| self.stored(store, source)).transpose();
         if let Some((cursor, true)) = stored.map_err(halted)?.flatten() {
+            if cursor.retired && !native {
+                return Err(halted("retired baseline alias has no verified checkpoint"));
+            }
             reopen(cursor).map_err(|failed| failed.halt_at(&cursor.source))?;
         }
         Ok(Some(seq))

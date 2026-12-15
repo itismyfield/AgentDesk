@@ -18,14 +18,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     origin.record.end,
                 ))
             });
-            let settled = super::super::owed::acked(self.store.ledger(), item);
+            let settled = super::super::replay::acked(self.store.ledger(), item);
             if !evidence && !settled {
                 return false;
             }
             self.notice_missing.remove(&piece.unit_key);
             return true;
         }
-        if super::super::owed::acked(self.store.ledger(), item) {
+        if super::super::replay::acked(self.store.ledger(), item) {
             return true;
         }
         match item {

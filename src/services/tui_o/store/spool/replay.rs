@@ -1,0 +1,464 @@
+use std::io::{Seek, SeekFrom};
+use std::ops::Range;
+
+use super::*;
+use crate::services::tui_o::store::ledger::settlement::{
+    MAX_HOLES, ReplayHole, ReplayScope, SegmentManifest, SettledCoord, SettledReplayProof,
+};
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct BodyCopy {
+    from_inode: u64,
+    copied_inode: u64,
+}
+
+impl SegmentHeader {
+    pub(super) fn body_inode(&self, inode: u64) -> u64 {
+        self.body_copy
+            .as_ref()
+            .filter(|copy| copy.copied_inode == inode)
+            .map_or(inode, |copy| copy.from_inode)
+    }
+}
+
+pub(in crate::services::tui_o::store) fn rekey_segment_header(
+    header: &[u8],
+    old: &SourceId,
+    new: &SourceId,
+    input: &File,
+    output: &File,
+) -> Result<Vec<u8>, StoreError> {
+    let mut value: serde_json::Value = serde_json::from_slice(header)?;
+    let header: SegmentHeader = serde_json::from_value(value.clone())?;
+    if header.source_id != *old {
+        return Err(damage(
+            "source refresh segment belongs to a different source",
+        ));
+    }
+    let before = file_identity(&input.metadata()?).1;
+    let after = file_identity(&output.metadata()?).1;
+    value["source_id"] = serde_json::to_value(new)?;
+    value["body_copy"] = serde_json::to_value(BodyCopy {
+        from_inode: header.body_inode(before),
+        copied_inode: after,
+    })?;
+    Ok(serde_json::to_vec(&value)?)
+}
+
+#[derive(Deserialize)]
+pub(super) struct StoredCursor {
+    #[serde(flatten)]
+    pub(super) cursor: Cursor,
+    #[serde(default)]
+    pub(super) settled_replay: Option<SettledReplayProof>,
+}
+
+#[derive(Serialize)]
+pub(in crate::services::tui_o::store) struct CursorDocument<'a> {
+    #[serde(flatten)]
+    pub(super) cursor: &'a Cursor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) settled_replay: Option<&'a SettledReplayProof>,
+}
+
+pub(super) fn selected<'a>(
+    cursor: &Cursor,
+    saved: Option<&'a SettledReplayProof>,
+    logged: Option<&'a SettledReplayProof>,
+) -> Option<&'a SettledReplayProof> {
+    let eligible = |proof: &&SettledReplayProof| {
+        proof.identity_version == IDENTITY_VERSION
+            && proof.captured_through <= cursor.captured_through
+            && (proof.captured_through != cursor.captured_through
+                || proof.prefix_hash == cursor.prefix_hash)
+            && proof.open_holes.len() <= MAX_HOLES
+            && proof.segment_manifests.last().map(|seg| seg.end) == Some(proof.captured_through)
+            && proof
+                .segment_manifests
+                .iter()
+                .all(|seg| seg.start <= seg.end)
+            && proof
+                .segment_manifests
+                .windows(2)
+                .all(|pair| pair[0].start < pair[1].start && pair[0].end == pair[1].start)
+            && proof.open_holes.iter().all(|hole| {
+                hole.source_range.start < hole.source_range.end
+                    && hole.source_range.end <= proof.captured_through
+            })
+            && proof
+                .open_holes
+                .windows(2)
+                .all(|pair| pair[0].source_range.end <= pair[1].source_range.start)
+    };
+    saved
+        .into_iter()
+        .chain(logged)
+        .filter(eligible)
+        .max_by_key(|p| p.captured_through)
+}
+
+impl SettledReplayProof {
+    fn manifest(&self, start: u64) -> Option<&SegmentManifest> {
+        let at = self
+            .segment_manifests
+            .binary_search_by_key(&start, |seg| seg.start)
+            .ok()?;
+        self.segment_manifests.get(at)
+    }
+
+    pub(super) fn probe_segment(
+        &self,
+        source: &SourceId,
+        start: u64,
+        path: &Path,
+    ) -> Result<Option<SegmentScan>, StoreError> {
+        let Some(proof) = self.manifest(start) else {
+            return Ok(None);
+        };
+        let mut file = BufReader::new(File::open(path)?);
+        let (header, body_offset) = read_header(path, &mut file)?;
+        let metadata = file.get_ref().metadata()?;
+        let file_inode = file_identity(&metadata).1;
+        Ok((header.source_id == *source
+            && header.start_offset == start
+            && header.identity_version == proof.identity_version
+            && header.body_inode(file_inode) == proof.body_inode
+            && metadata.len().checked_sub(body_offset) == Some(proof.body_len)
+            && metadata.modified()? == proof.modified)
+            .then_some(SegmentScan {
+                header,
+                end: proof.end,
+                committed_len: metadata.len(),
+                body_offset,
+                file_inode,
+                torn: false,
+            }))
+    }
+}
+
+impl Segment {
+    fn manifest(&self) -> Result<SegmentManifest, StoreError> {
+        let metadata = fs::metadata(&self.path)?;
+        let body_len = self.bytes - self.body_offset;
+        if self.bytes != metadata.len() || file_identity(&metadata).1 != self.file_inode {
+            return Err(damage("spool segment changed before settlement"));
+        }
+        Ok(SegmentManifest {
+            start: self.start,
+            end: self.end,
+            body_len,
+            body_inode: self.body_inode,
+            identity_version: self.identity_version,
+            modified: metadata.modified()?,
+        })
+    }
+
+    fn locate(&self, range: &Range<u64>) -> Result<Option<(ReplayHole, SpoolFrame)>, StoreError> {
+        let mut reader = BufReader::new(File::open(&self.path)?);
+        let (mut low, mut high) = (self.body_offset, self.bytes);
+        let mut line = Vec::new();
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let start = if mid == low {
+                reader.seek(SeekFrom::Start(low))?
+            } else {
+                reader.seek(SeekFrom::Start(mid - 1))?;
+                reader.skip_until(b'\n')?;
+                let next = reader.stream_position()?;
+                if next >= high {
+                    high = mid;
+                    continue;
+                }
+                next
+            };
+            line.clear();
+            let byte_len = reader.read_until(b'\n', &mut line)? as u64;
+            let frame = decode_line(&mut line)?;
+            match frame.start().cmp(&range.start) {
+                std::cmp::Ordering::Less => low = start + byte_len,
+                std::cmp::Ordering::Greater => high = mid,
+                std::cmp::Ordering::Equal => {
+                    let hole = ReplayHole {
+                        seg_start: self.start,
+                        file_pos: start - self.body_offset,
+                        byte_len,
+                        source_range: range.clone(),
+                    };
+                    return Ok((frame.end() == range.end).then_some((hole, frame)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn replay_hole(
+        &self,
+        reader: &mut BufReader<File>,
+        hole: &ReplayHole,
+    ) -> Result<SpoolFrame, StoreError> {
+        let position = self
+            .body_offset
+            .checked_add(hole.file_pos)
+            .filter(|pos| *pos < self.bytes);
+        let position = position.ok_or_else(|| damage("spool hole starts outside segment"))?;
+        if hole.byte_len == 0 || hole.byte_len > self.bytes - position {
+            return Err(damage("spool hole ends outside segment"));
+        }
+        if position != self.body_offset {
+            reader.seek(SeekFrom::Start(position - 1))?;
+            let mut boundary = [0];
+            reader.read_exact(&mut boundary)?;
+            if boundary[0] != b'\n' {
+                return Err(damage("spool hole starts inside a frame"));
+            }
+        } else {
+            reader.seek(SeekFrom::Start(position))?;
+        }
+        let mut line = Vec::new();
+        std::io::Read::take(reader, hole.byte_len).read_to_end(&mut line)?;
+        let frame = decode_line(&mut line)?;
+        if frame.start() != hole.source_range.start || frame.end() != hole.source_range.end {
+            return Err(damage("spool hole has a different source range"));
+        }
+        Ok(frame)
+    }
+}
+
+fn decode_line(line: &mut Vec<u8>) -> Result<SpoolFrame, StoreError> {
+    if line.pop() != Some(b'\n') || line.contains(&b'\n') {
+        return Err(damage("unfinished spool frame"));
+    }
+    SpoolFrame::decode(line).ok_or_else(|| damage("invalid spool frame"))
+}
+
+impl SourceSpool {
+    pub(super) fn replay_proof<'a>(
+        &'a self,
+        ledger: &'a LedgerState,
+    ) -> Option<&'a SettledReplayProof> {
+        selected(
+            &self.cursor,
+            self.settled_replay.as_ref(),
+            ledger.settled_replay(&self.cursor.source),
+        )
+    }
+
+    fn segment_for(&self, range: &Range<u64>) -> Option<&Segment> {
+        let at = self
+            .segments
+            .partition_point(|segment| segment.start <= range.start)
+            .checked_sub(1)?;
+        let segment = &self.segments[at];
+        (range.start < range.end && range.end <= segment.end).then_some(segment)
+    }
+
+    fn certify(
+        &self,
+        (bind_seq, owed_from, projection): ReplayScope,
+        holes: &[Range<u64>],
+        captured_any: bool,
+    ) -> Result<Option<SettledReplayProof>, StoreError> {
+        if self.segments.is_empty() {
+            return Ok(None);
+        }
+        let mut holes = holes.to_vec();
+        holes.sort_unstable_by_key(|range| (range.start, range.end));
+        holes.dedup();
+        if holes.len() > MAX_HOLES || holes.windows(2).any(|pair| pair[0].end > pair[1].start) {
+            return Ok(None);
+        }
+        let mut open_holes = Vec::new();
+        for range in holes {
+            let Some(seg) = self.segment_for(&range) else {
+                return Ok(None);
+            };
+            let Some((hole, SpoolFrame::Record(_))) = seg.locate(&range)? else {
+                return Ok(None);
+            };
+            open_holes.push(hole);
+        }
+        let segment_manifests = self
+            .segments
+            .iter()
+            .map(Segment::manifest)
+            .collect::<Result<_, _>>()?;
+        Ok(Some(SettledReplayProof {
+            captured_through: self.cursor.captured_through,
+            prefix_hash: self.cursor.prefix_hash.clone(),
+            bind_seq,
+            owed_from,
+            projection,
+            identity_version: IDENTITY_VERSION,
+            captured_any,
+            segment_manifests,
+            open_holes,
+        }))
+    }
+
+    fn usable(&self, proof: &SettledReplayProof, scope: ReplayScope) -> Result<bool, StoreError> {
+        if scope != (proof.bind_seq, proof.owed_from, proof.projection) {
+            return Ok(false);
+        }
+        for segment in self
+            .segments
+            .iter()
+            .take_while(|seg| seg.start < proof.captured_through)
+        {
+            if proof.manifest(segment.start) != Some(&segment.manifest()?) {
+                return Ok(false);
+            }
+        }
+        Ok(proof.open_holes.iter().all(|hole| {
+            self.segment_for(&hole.source_range)
+                .is_some_and(|seg| seg.start == hole.seg_start)
+        }))
+    }
+}
+
+impl ChannelStore {
+    pub(in crate::services::tui_o) fn backfill_replay(
+        &mut self,
+        source: &SourceId,
+        scope: ReplayScope,
+        holes: &[Range<u64>],
+        captured_any: bool,
+    ) -> Result<(), StoreError> {
+        self.mutate(|store| {
+            if store.ledger.violation().is_some() || store.ledger.unresolved().is_some() {
+                return Ok(());
+            }
+            let key = source_key(source);
+            let Some(spool) = store.sources.get_mut(&key) else {
+                return Ok(());
+            };
+            if spool.settled_replay.is_none()
+                && store.ledger.settled_replay(source).is_none()
+                && let Some(proof) = spool.certify(scope, holes, captured_any)?
+            {
+                write_cursor(&store.dir, &key, &spool.cursor, Some(&proof))?;
+                spool.settled_replay = Some(proof);
+            }
+            Ok(())
+        })
+    }
+
+    pub(in crate::services::tui_o) fn certify_settlement(
+        &mut self,
+        coord: &mut SettledCoord,
+        scope: ReplayScope,
+        holes: &[Range<u64>],
+    ) -> Result<(), StoreError> {
+        self.mutate(|store| {
+            if store.ledger.violation().is_none()
+                && store.ledger.unresolved().is_none()
+                && let Some(spool) = store.sources.get(&source_key(&coord.source))
+                && spool.segment_for(&coord.range).is_some()
+                && spool.replay_proof(&store.ledger).is_none_or(|proof| {
+                    proof.captured_through < spool.cursor.captured_through
+                        || !proof.open_holes.is_empty()
+                })
+            {
+                let mut holes = holes.to_vec();
+                if let Some(previous) = spool.replay_proof(&store.ledger) {
+                    holes.extend(
+                        previous
+                            .open_holes
+                            .iter()
+                            .filter(|hole| hole.source_range != coord.range)
+                            .map(|hole| hole.source_range.clone()),
+                    );
+                }
+                coord.replay = spool.certify(scope, &holes, true)?.map(Box::new);
+            }
+            Ok(())
+        })
+    }
+
+    pub(in crate::services::tui_o) fn for_each_replay_frame(
+        &mut self,
+        source: &SourceId,
+        scope: ReplayScope,
+        mut allow_tail: impl FnMut(&SpoolFrame, u32, &LedgerState) -> bool,
+        mut visit: impl FnMut(SpoolFrame, u32, &LedgerState),
+    ) -> Result<bool, StoreError> {
+        let replay = self.mutate(|store| {
+            let spool = store
+                .sources
+                .get(&source_key(source))
+                .ok_or_else(|| rejected("source not attached"))?;
+            let Some(proof) = spool.replay_proof(&store.ledger) else {
+                return Ok(None);
+            };
+            if store.ledger.violation().is_some()
+                || store.ledger.unresolved().is_some()
+                || !spool.usable(proof, scope)?
+            {
+                return Ok(None);
+            }
+            for segment in spool
+                .segments
+                .iter()
+                .filter(|segment| segment.start >= proof.captured_through)
+            {
+                let mut independent = true;
+                scan_segment(&segment.path, |frame| {
+                    if independent && frame.end() <= spool.cursor.captured_through {
+                        independent = allow_tail(&frame, segment.identity_version, &store.ledger);
+                    }
+                })?;
+                if !independent {
+                    return Ok(None);
+                }
+            }
+            let mut holes = proof.open_holes.iter().peekable();
+            for segment in &spool.segments {
+                if segment.start < proof.captured_through {
+                    if holes
+                        .peek()
+                        .is_some_and(|hole| hole.seg_start == segment.start)
+                    {
+                        let mut reader = BufReader::new(File::open(&segment.path)?);
+                        while let Some(hole) = holes.next_if(|hole| hole.seg_start == segment.start)
+                        {
+                            let frame = segment.replay_hole(&mut reader, hole)?;
+                            visit(frame, segment.identity_version, &store.ledger);
+                        }
+                    }
+                } else {
+                    scan_segment(&segment.path, |frame| {
+                        if frame.end() <= spool.cursor.captured_through {
+                            visit(frame, segment.identity_version, &store.ledger);
+                        }
+                    })?;
+                }
+            }
+            Ok(Some(proof.captured_any))
+        })?;
+        match replay {
+            Some(captured_any) => Ok(captured_any),
+            None => self
+                .for_each_frame_with_ledger(source, visit)
+                .map(|()| false),
+        }
+    }
+
+    pub(in crate::services::tui_o) fn seek_record(
+        &mut self,
+        source: &SourceId,
+        range: &Range<u64>,
+    ) -> Result<Option<CapturedRecord>, StoreError> {
+        self.mutate(|store| {
+            let spool = store
+                .sources
+                .get(&source_key(source))
+                .ok_or_else(|| rejected("source not attached"))?;
+            let Some(seg) = spool.segment_for(range) else {
+                return Ok(None);
+            };
+            Ok(match seg.locate(range)? {
+                Some((_, SpoolFrame::Record(record))) => Some(record),
+                _ => None,
+            })
+        })
+    }
+}

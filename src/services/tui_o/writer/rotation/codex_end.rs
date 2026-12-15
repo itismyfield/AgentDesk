@@ -116,7 +116,7 @@ impl<B: BindingEvents> Sources<B> {
         let old = self.names.stored_name(store, &record.source)?;
         let successor = self.names.stored_name(store, &seal.source)?;
         if store.cursor(&old)?.retired
-            || store.cursor(&successor).is_none()
+            || store.cursor(&successor).is_none_or(|cursor| cursor.retired)
             || !self.resume_selected(&old)
             || !self.resume_selected(&successor)
         {

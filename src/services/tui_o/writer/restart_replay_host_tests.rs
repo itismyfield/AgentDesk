@@ -20,6 +20,14 @@ fn fixture(settled: usize) -> (Harness, SourceId, PieceWork) {
 }
 
 fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, PieceWork) {
+    fixture_with_debt(settled, open, false)
+}
+
+fn fixture_with_debt(
+    settled: usize,
+    open: Option<bool>,
+    early_debt: bool,
+) -> (Harness, SourceId, PieceWork) {
     let (harness, path, source) = switched_over(b"");
     let mut raw = Vec::new();
     let mut records = Vec::new();
@@ -48,24 +56,26 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
         let [Derived::Piece(piece)] = derived.as_slice() else {
             panic!("fixture must derive one body piece: {derived:?}");
         };
-        if index < settled {
+        if index < settled && !(early_debt && index == 0) {
+            let serial = index as u64 - u64::from(early_debt);
             entries.push(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
                 reply_to: None,
                 notice_origin: None,
-                serial: index as u64,
+                serial,
                 unit_key: piece.unit_key.clone(),
                 piece_index: piece.index,
                 payload: piece.payload.clone(),
-                anchor_id: if index == 0 { 100 } else { 999 + index as u64 },
+                anchor_id: if serial == 0 { 100 } else { 999 + serial },
                 epoch: 1,
                 local_retry: None,
             });
             entries.push(LedgerEntry::Posted {
-                serial: index as u64,
-                msg_id: 1000 + index as u64,
+                serial,
+                msg_id: 1000 + serial,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             });
             harness.port.say(BOT, &text);
         } else if is_open {
@@ -82,7 +92,7 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
                 local_retry: open.unwrap().then_some(LocalRetryMark::Budget),
             });
             harness.port.say(BOT, &text);
-        } else {
+        } else if index >= settled {
             fresh_piece = Some(piece.clone());
         }
         records.push(record);
@@ -112,6 +122,7 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
         LedgerEntry::Excluded {
             unit_key: excluded,
             reason: "retired transcript history".into(),
+            settled_coord: None,
         },
         LedgerEntry::BoundaryResolved {
             source: retired.clone(),
@@ -144,7 +155,7 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
     let channel = harness.channel();
     assert_eq!(
         channel.ledger().next_serial(),
-        settled as u64 + u64::from(open.is_some())
+        settled as u64 + u64::from(open.is_some()) - u64::from(early_debt)
     );
     assert_eq!(channel.ledger().violation(), None);
     drop(channel);
@@ -371,6 +382,26 @@ fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
         .find(|event| event.stage == "resume_replay" && event.status == "ok")
         .unwrap();
     (owed, sources.owe_key_builds, event)
+}
+
+#[test]
+fn retired_legacy_backfill_replays_only_debt_without_reading_more_history() {
+    let mut warmed_records = Vec::new();
+    for history in [20, 200] {
+        let (harness, source, item) = fixture_with_debt(history, None, true);
+        harness.channel().set_retired(&source, true).unwrap();
+        let (cold, _, cold_event) = replay_linked(&harness);
+        assert_eq!(cold_event.details.records, history as u64 + 1);
+        assert!(cold.iter().any(|work| matches!(work,
+            Derived::Piece(piece) if piece.unit_key == item.unit_key)));
+        let (warm, _, warm_event) = replay_linked(&harness);
+        assert_eq!(warm, cold);
+        let costs = warm_event.details.resume_replay.unwrap();
+        assert_eq!(costs.source_opens, 0);
+        assert_eq!(harness.channel().recovery_costs().spool_records, 0);
+        warmed_records.push(warm_event.details.records);
+    }
+    assert_eq!(warmed_records, [2, 2]);
 }
 
 async fn check_linked_replay(sources: usize, count: usize, prefix: usize) -> Vec<String> {
