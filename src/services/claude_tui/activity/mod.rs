@@ -379,6 +379,55 @@ pub fn observe(session: &str) -> Snapshot {
     observe_at(session, clock(session), false)
 }
 
+#[cfg(unix)]
+pub fn recorded_idle(
+    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
+    pin: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
+) -> bool {
+    let Some(source) = Source::recorded(context, pin) else {
+        return false;
+    };
+    let Some(stamp) = source.stamp() else {
+        return false;
+    };
+    let mut previous = ledger()
+        .entries
+        .get(&source)
+        .and_then(|entry| entry.frame.clone());
+    let mut caught_up = None;
+    for _ in 0..64 {
+        let through = previous.as_ref().map_or(0, |frame| frame.through);
+        let Some(frame) = transcript::read(&source, previous) else {
+            return false;
+        };
+        if frame.stamp != stamp {
+            return false;
+        }
+        if frame.caught_up() {
+            caught_up = Some(frame);
+            break;
+        }
+        if frame.through <= through {
+            return false;
+        }
+        previous = Some(frame);
+    }
+    let Some(mut frame) = caught_up else {
+        return false;
+    };
+    frame.children.refresh(&source);
+    let mut entry = ledger().entries.get(&source).cloned().unwrap_or_default();
+    if !installable(&entry, &source, &frame) {
+        return false;
+    }
+    fold(&mut entry, &frame);
+    let snapshot = make_snapshot(source.clone(), &entry, clock(&source.session), false);
+    snapshot.foreground == Foreground::Idle
+        && snapshot.background == Background::Clear
+        && Source::recorded(context, pin).as_ref() == Some(&source)
+        && source.stamp().as_ref() == Some(&frame.stamp)
+}
+
 pub fn observe_for_stop(session: &str) -> Snapshot {
     poll::start();
     observe_at(session, clock(session), true)

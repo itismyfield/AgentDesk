@@ -351,6 +351,12 @@ impl Actor {
             },
             (Step::NewSession, Ok(result)) => match wire::parse_session_id(&result) {
                 Ok(session) => {
+                    if let Some(path) = &self.record
+                        && let Ok(conversation) = uuid::Uuid::parse_str(&session)
+                        && let Err(error) = child::record_session(path, conversation)
+                    {
+                        tracing::warn!(%error, "agy retention conversation not recorded");
+                    }
                     if let Some(resident) = &mut self.resident {
                         resident.session = Some(session);
                         resident.model_options.update(&result);

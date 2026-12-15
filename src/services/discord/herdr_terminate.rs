@@ -11,6 +11,7 @@ use crate::services::session_host::operation_policy::terminate_enabled;
 pub use crate::services::turn_orchestrator::RetiredExclusion;
 pub use never_started::{NeverStartedTerminate, terminate_never_started};
 
+use super::session_transition::SessionTransitionLease;
 use super::shared_state::health_ports::ChannelRuntimeLookup;
 use super::turn_finalizer::cleanup::SyntheticClaimSnapshot;
 use super::turn_finalizer::{FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey};
@@ -849,6 +850,64 @@ fn sent_close(
     Ok(())
 }
 
+pub async fn recover_expiry(
+    shared: &Arc<SharedData>,
+    row: &HostedObservation,
+    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    claimed: bool,
+) -> Option<Result<(), &'static str>> {
+    use crate::services::discord::recovery_engine::herdr_server_replaced;
+    let pool = shared.pg_pool.as_ref()?;
+    let candidate = herdr_server_replaced::expiry_candidate(shared, row).await?;
+    if claimed {
+        let HostedRecord::Known(record) = &row.record else {
+            return None;
+        };
+        let (provider, channel) = root_replaced::local(shared, record).ok()?;
+        root_replaced::remember_candidate(&candidate);
+        herdr_server_replaced::request(shared, &provider, channel);
+        return Some(Err("expired_herdr_recovery_held"));
+    }
+    let recovery = root_replaced::recover(shared, pool, &candidate, transition).await;
+    Some(
+        (recovery == root_replaced::Recovery::Retired)
+            .then_some(())
+            .ok_or("expired_herdr_recovery_held"),
+    )
+}
+
+pub async fn close_expired_bound(
+    shared: &SharedData,
+    channel: ChannelId,
+    row: &HostedObservation,
+    transition: &SessionTransitionLease<'_, SharedData>,
+    holds: impl std::future::Future<Output = bool>,
+) -> Result<(), &'static str> {
+    let not_closed = "expired_herdr_not_closed";
+    let HostedRecord::Known(record) = &row.record else {
+        return Err(not_closed);
+    };
+    if record.state != HostedState::Bound
+        || record.owner.discord_token_hash != shared.token_hash
+        || record.owner.channel_id != channel.get().to_string()
+        || !transition.matches(shared, channel)
+    {
+        return Err(not_closed);
+    }
+    let pool = shared.pg_pool.as_ref().ok_or(not_closed)?;
+    let authority = CloseAuthority::for_expired_bound(record).ok_or(not_closed)?;
+    if !authority.enabled() {
+        return Err("expired_herdr_termination_disabled");
+    }
+    let row_held = async { root_replaced::current(pool, row).await.is_ok() && holds.await };
+    let fence = close_execution(record, row_held, authority)
+        .await
+        .map_err(|_| not_closed)?;
+    let retirement = retire_confirmed(pool, row, record).await;
+    drop(fence);
+    retirement.map_err(|_| "expired_herdr_retirement_changed")
+}
+
 pub(crate) async fn close_execution(
     record: &HostedExecution,
     holds: impl std::future::Future<Output = bool>,
@@ -858,11 +917,11 @@ pub(crate) async fn close_execution(
     if !authority.enabled() {
         return Err(TerminationResult::Disabled);
     }
-    let target = match &authority {
-        CloseAuthority::Operator => herdr_endpoints()
+    let target = match authority.recorded_target() {
+        Some(target) => target.clone(),
+        None => herdr_endpoints()
             .target(record)
             .ok_or_else(|| Refused("missing launch evidence".into()))?,
-        CloseAuthority::Replacement(proof) => proof.target().clone(),
     };
     let fence = match target.termination_fence() {
         Ok(fence) => Arc::new(fence),

@@ -23,6 +23,7 @@ use poise::serenity_prelude::ChannelId;
 
 mod background;
 pub mod catalog;
+
 mod errors;
 
 use catalog::discover_previous_claude_session_off_runtime;
@@ -485,6 +486,23 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
                     .or_else(|| current_cwd.clone())
                     .ok_or(ResumeRebindError::MissingCwd)?
             };
+            if matches!(provider, Some(ProviderKind::Codex)) {
+                catalog::validate_codex_target_off_runtime(
+                    session_id.trim().to_string(),
+                    cwd.clone(),
+                    channel_id.map(|id| id.get()),
+                    tmux_name.to_string(),
+                )
+                .await
+                .map_err(|error| match error {
+                    catalog::CodexTargetError::TranscriptMissing(reason) => {
+                        ResumeRebindError::TargetTranscriptMissing(reason)
+                    }
+                    catalog::CodexTargetError::Filesystem(reason) => {
+                        ResumeRebindError::Filesystem(reason)
+                    }
+                })?;
+            }
             (session_id.trim().to_string(), cwd, false)
         }
         _ => {

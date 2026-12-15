@@ -905,8 +905,7 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
     }
     let bytes = std::fs::read_to_string(path)?;
     assert!(!bytes.contains("private-") && !bytes.contains(&*transcript.to_string_lossy()));
-    let mut copy: Snapshot = serde_json::from_str(&bytes)?;
-    copy.drop_lost();
+    let copy: Snapshot = serde_json::from_str(&bytes)?;
     assert_eq!(copy.passive.len(), 6816);
     for (original, p) in snapshot.passive.iter().zip(copy.passive.iter()) {
         assert_eq!(p.state, original.state);

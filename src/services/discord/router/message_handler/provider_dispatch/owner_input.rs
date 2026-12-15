@@ -606,6 +606,7 @@ pub(in crate::services::discord) struct OwnerTurn {
 pub(in crate::services::discord) struct LateRead {
     own_pane: bool,
     clear_binding: bool,
+    expired_start: bool,
 }
 
 impl OwnerTurn {
@@ -626,7 +627,12 @@ impl OwnerTurn {
         self.late = LateRead {
             own_pane,
             clear_binding,
+            expired_start: self.late.expired_start,
         };
+    }
+
+    pub(in crate::services::discord) fn guard_expired_start(&mut self) {
+        self.late.expired_start = true;
     }
 
     pub(in crate::services::discord) fn front(&self) -> &Front {
@@ -1302,6 +1308,16 @@ pub(super) fn execute_owned(
         shared: turn.shared.or(runtime.as_ref()),
         ..turn
     };
+    if late.expired_start
+        && !super::super::intake_turn::session_preparation::permits_cold_dispatch(
+            turn.host,
+            turn.tmux_session_name,
+        )
+    {
+        let error = effect::unsent("expired_session_host_changed".into());
+        let _ = settled.send(Err(error.clone()));
+        return Err(error);
+    }
     let session = turn.tmux_session_name.unwrap_or_default();
     // Read before registration so a verified active turn or unresolved pane can be watched.
     let synthetic = !origin.joins_running_turn()
@@ -1333,6 +1349,7 @@ pub(super) fn execute_owned(
         }
     }
     if late.clear_binding
+        && !late.expired_start
         && let Some(tmux) = turn.tmux_session_name
     {
         crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(tmux);

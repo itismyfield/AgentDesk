@@ -16,6 +16,7 @@ pub mod plan;
 pub mod protocol;
 #[cfg(unix)]
 pub mod relay;
+mod retention_protection;
 mod rpc;
 pub mod session_files;
 pub mod steering;
@@ -34,6 +35,8 @@ use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
+
+pub use retention_protection::protected_conversation_ids;
 
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::platform::BinaryResolution;

@@ -25,6 +25,7 @@ mod read_stamp;
 pub(super) mod reader;
 mod retention;
 mod slots;
+pub mod transcript_evidence;
 use slots::Slots;
 
 /// A 64-bit content digest; equal digests stand for equal bytes.

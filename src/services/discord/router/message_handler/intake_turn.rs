@@ -191,7 +191,6 @@ pub(super) async fn handle_text_message(
         } else {
             None
         };
-        let session_was_cleared = taken.map(|(_, cleared)| cleared);
         let provider = settings_provider;
         let (session_id, memento_context_loaded, current_path, auto_start_provider_isolated) =
             match session_info {
@@ -558,17 +557,18 @@ pub(super) async fn handle_text_message(
             return pre_admission_control::handled_locally(owner).await;
         };
         // #5660 [R2]: classification passed; the mailbox claim still follows below.
-        let taken_cleared = if let Some(cleared) = session_was_cleared {
-            cleared
+        let (taken_upload_count, taken_cleared) = if let Some(taken) = taken {
+            taken
         } else {
             let (taken_uploads, cleared) =
                 pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
+            let count = taken_uploads.len();
             pending_uploads.splice(0..0, taken_uploads);
-            cleared
+            (count, cleared)
         };
         let session_was_cleared = intake_runtime_transition.session_was_cleared(taken_cleared);
-        let force_fresh_provider_session = matches!(turn_goal_kind, GoalCommandKind::FreshStart);
-        if force_fresh_provider_session {
+        let goal_fresh = matches!(turn_goal_kind, GoalCommandKind::FreshStart);
+        if goal_fresh {
             record_fresh_session_context_boundary(
                 shared, &provider, channel_id,
                 super::super::super::previous_provider_session::Selection {
@@ -588,7 +588,7 @@ pub(super) async fn handle_text_message(
             )
             .await;
         }
-        let sanitized_input = if force_fresh_provider_session {
+        let sanitized_input = if goal_fresh {
             rewrite_fresh_goal_prompt(&sanitized_input)
         } else {
             sanitized_input
@@ -599,12 +599,69 @@ pub(super) async fn handle_text_message(
                 session_id: &mut session_id,
                 memento_context_loaded: &mut memento_context_loaded,
                 reason: &mut session_strategy_reason,
-                force_fresh: force_fresh_provider_session,
+                force_fresh: goal_fresh,
                 cleared: session_was_cleared,
                 session_key: adk_session_key.as_deref(),
                 tmux: tmux_session_name.as_deref(),
             },
         ).await;
+        let expired_provider_session = if !goal_fresh && !session_was_cleared {
+            let expires = Box::pin(session_preparation::expire_before_resume(
+                shared, &provider, channel_id,
+                session_preparation::ExpiryTarget {
+                    cwd: &current_path,
+                    key: adk_session_key.as_deref(),
+                    logical: tmux_session_name.as_deref(),
+                    transition: intake_runtime_transition.guard(),
+                    current: None,
+                },
+                super::unverified_thread_resume::Selected {
+                    session_id: &mut session_id,
+                    memento_context_loaded: &mut memento_context_loaded,
+                    reason: &mut session_strategy_reason,
+                },
+            )).await;
+            match expires {
+                Ok(expired) => expired,
+                Err(reason) => {
+                    #[cfg(unix)]
+                    if let Some(owner) = owner {
+                        pending_uploads.truncate(taken_upload_count);
+                        let _ = super::super::super::admin_host_guard::return_intake_input(
+                            shared, original_channel_id, (pending_uploads, None),
+                        ).await;
+                        drop(intake_runtime_transition);
+                        owner.defer_before_submit(reason);
+                        return Ok(crate::services::discord::router::deferred_execution(channel_id));
+                    }
+                    drop(intake_runtime_transition);
+                    #[cfg(not(unix))]
+                    let _ = (reason, taken_upload_count);
+                    super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads)?;
+                    return race_loss::handle_race_loss_enqueue(
+                        http, shared, token, &provider, channel_id, original_channel_id,
+                        turn_kind, request_owner, user_msg_id, user_text, &reply_context,
+                        has_reply_boundary, merge_consecutive, &pending_uploads, reply_to_user_message,
+                        &None, None, preserve_on_cancel, race_loss::QueuedIntakeCause::SessionTransitionBusy,
+                        route,
+                    ).await.map(|_| crate::services::discord::router::deferred_execution(channel_id));
+                }
+            }
+        } else {
+            false
+        };
+        if !expired_provider_session {
+            super::unverified_thread_resume::apply(
+                shared, &provider, channel_id,
+                (tmux_session_name.as_deref(), adk_session_key.as_deref()),
+                super::unverified_thread_resume::Selected {
+                    session_id: &mut session_id,
+                    memento_context_loaded: &mut memento_context_loaded,
+                    reason: &mut session_strategy_reason,
+                },
+            ).await;
+        }
+        let force_fresh_provider_session = goal_fresh || expired_provider_session;
         #[cfg(unix)]
         let (owner, legacy_busy_diagnostic) = match super::provider_dispatch::OwnerTurn::early(
             shared, &provider, channel_id, tmux_session_name.as_deref(),
@@ -616,6 +673,14 @@ pub(super) async fn handle_text_message(
                 return Ok(crate::services::discord::router::deferred_execution(channel_id));
             }
         };
+
+        #[cfg(unix)]
+        let owner = owner.map(|mut owner| {
+            if expired_provider_session {
+                owner.guard_expired_start();
+            }
+            owner
+        });
 
         let turn_id = format!("discord:{}:{}", channel_id.get(), user_msg_id.get());
 
@@ -651,6 +716,11 @@ pub(super) async fn handle_text_message(
             ))
             .await;
         claim_stage.finish(if started { "claimed" } else { "not_claimed" });
+        if expired_provider_session {
+            session_id = None;
+            memento_context_loaded = false;
+            session_strategy_reason = session_preparation::EXPIRED;
+        }
         // The claim owns the route: publish it before this turn can be observed.
         if started {
             adk_thread::publish(&route, shared, &provider);
@@ -1779,6 +1849,11 @@ pub(super) async fn handle_text_message(
                 provider_execution_context,
                 || {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if expired_provider_session && owner.is_none()
+                            && !session_preparation::permits_cold_dispatch(&turn_host, tmux_session_name.as_deref())
+                        {
+                            return Err("NotSent(\"expired_session_host_changed\")".into());
+                        }
                         super::provider_dispatch::execute(
                             super::provider_dispatch::StreamingTurn {
                                 pool: execution_pool.as_ref(),

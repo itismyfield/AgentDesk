@@ -1,5 +1,6 @@
 pub(crate) use super::test_support::Fixture;
 use super::*;
+use filetime::{FileTime, set_file_mtime};
 use std::io::{Cursor, Write};
 
 /// Run `body` with this thread's log events captured as plain text.
@@ -57,6 +58,213 @@ fn choices_show_sibling_title_time_and_resolve_selected_cwd_without_recorded_cwd
     )
     .unwrap();
     assert_eq!(resolved, f.sibling.to_string_lossy());
+}
+
+#[test]
+fn older_than_seven_days_is_excluded_before_lookup_or_copy_but_six_days_is_usable() {
+    let f = Fixture::new();
+    let now = SystemTime::now();
+    let age =
+        |days: u64| FileTime::from_system_time(now - Duration::from_secs(days * 24 * 60 * 60));
+    let old = f.transcript(&f.current, PRIOR, "{}", 1000);
+    let recent = f.transcript(&f.current, OTHER, "{}", 2000);
+    set_file_mtime(&old, age(8)).unwrap();
+    set_file_mtime(&recent, age(6)).unwrap();
+    let other_home = f.root.path().join("other-home");
+    let newer_copy = f.transcript_in(&other_home, &f.sibling, PRIOR, "{}", 3000);
+    let current = f.current.to_str().unwrap();
+    let listed = choices(
+        current,
+        None,
+        &HashSet::new(),
+        Some(&f.home),
+        std::slice::from_ref(&other_home),
+        "",
+        Instant::now() + Duration::from_secs(2),
+    );
+    assert_eq!(
+        listed
+            .iter()
+            .map(|item| item.session_id.as_str())
+            .collect::<Vec<_>>(),
+        [OTHER]
+    );
+    let discover = |live_bound| {
+        discover_previous_claude_session_scoped(Some(current), None, &live_bound, Some(&f.home))
+    };
+    assert_eq!(discover(HashSet::new()).unwrap().session_id, OTHER);
+    assert!(discover(HashSet::from([OTHER.to_string()])).is_none());
+    let resolve = |id, homes: &[PathBuf]| {
+        resolve_cwd(Some(current), None, id, Some(&f.home), homes, Ok(None))
+    };
+    let (_, axum::Json(error)) = resolve(PRIOR, std::slice::from_ref(&other_home))
+        .unwrap_err()
+        .into_response();
+    assert!(error["error"].as_str().unwrap().contains("만료"));
+    assert_eq!(resolve(OTHER, &[]).unwrap(), current);
+
+    let stale_home = f.root.path().join("stale-home");
+    let elsewhere = f.transcript_in(&other_home, &f.current, PRIOR, "{}", 4000);
+    set_file_mtime(&elsewhere, age(8)).unwrap();
+    set_file_mtime(&newer_copy, age(8)).unwrap();
+    let (_, axum::Json(error)) = resolve_cwd(
+        Some(current),
+        None,
+        PRIOR,
+        Some(&stale_home),
+        &[other_home],
+        Ok(None),
+    )
+    .unwrap_err()
+    .into_response();
+    assert!(error["error"].as_str().unwrap().contains("만료"));
+    assert!(!stale_home.exists());
+}
+
+#[test]
+fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary() {
+    let f = Fixture::new();
+    let root = f.root.path().join("codex/sessions");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join(format!("rollout-2026-12-06T00-00-00-{PRIOR}.jsonl"));
+    fs::write(
+        &path,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "session_meta", "payload": {"id": PRIOR, "cwd": f.current}
+            })
+        ),
+    )
+    .unwrap();
+    let observed = SystemTime::UNIX_EPOCH
+        + Duration::from_secs(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        );
+    let seven_days = Duration::from_secs(7 * 86400);
+    let backdate = |age| {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(observed - age)
+            .unwrap();
+    };
+    let check = || validate_codex_target(PRIOR, f.current.to_str().unwrap(), Some(&root), observed);
+    backdate(seven_days);
+    assert!(check().is_ok());
+    backdate(seven_days + Duration::from_secs(1));
+    assert!(
+        matches!(check(), Err(CodexTargetError::TranscriptMissing(reason))
+        if reason.contains("만료"))
+    );
+    backdate(Duration::from_secs(6 * 86400));
+    assert!(check().is_ok());
+    fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        check(), Err(CodexTargetError::TranscriptMissing(reason)) if reason.contains("만료")
+    ));
+}
+
+#[test]
+fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host_launch() {
+    use crate::services::provider::ProviderKind;
+    let f = Fixture::new();
+    let home = f.root.path().join("codex");
+    let sessions = home.join("sessions/2026/12/06");
+    fs::create_dir_all(&sessions).unwrap();
+    let codex = sessions.join(format!("rollout-2026-12-06T00-00-00-{PRIOR}.jsonl"));
+    let claude = f.transcript(&f.current, PRIOR, "{}\n", 1000);
+    let codex_body = format!(
+        "{}\n",
+        serde_json::json!({"type":"session_meta","payload":{"id":PRIOR,"cwd":f.current}}),
+    );
+    fs::write(&codex, codex_body).unwrap();
+    let now = SystemTime::UNIX_EPOCH
+        + Duration::from_secs(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        );
+    for (provider, home, path) in [
+        (ProviderKind::Claude, &f.home, &claude),
+        (ProviderKind::Codex, &home, &codex),
+    ] {
+        let probe = expiry::Probe::in_home(
+            provider,
+            f.current.clone(),
+            PRIOR.into(),
+            Some(home.clone()),
+        )
+        .unwrap();
+        let stamp = |days: u64| {
+            set_file_mtime(
+                path,
+                FileTime::from_system_time(now - Duration::from_secs(days * 86_400)),
+            )
+            .unwrap()
+        };
+        for days in [6, 7] {
+            stamp(days);
+            assert!(probe.expired(now).is_none());
+        }
+        for days in [8, 30] {
+            stamp(days);
+            let captured = probe.expired(now).expect("old exact provider transcript");
+            #[cfg(unix)]
+            {
+                use crate::services::tui_o::shadow::{SourceId, capture::file_identity};
+                let (dev, ino) = file_identity(&fs::metadata(path).unwrap());
+                let mut source = SourceId {
+                    path: path.clone(),
+                    session_id: PRIOR.into(),
+                    dev,
+                    ino,
+                };
+                assert!(probe.names_source(&source, &captured));
+                source.ino = ino ^ 1;
+                assert!(!probe.names_source(&source, &captured));
+                source.ino = ino;
+                source.session_id = "different-session".into();
+                assert!(!probe.names_source(&source, &captured));
+            }
+            assert!(probe.still_expired(&captured));
+            assert_eq!(captured.path(), Some(path.as_path()));
+            stamp(6);
+            assert!(
+                !probe.still_expired(&captured),
+                "a newer writer revoked the old age proof"
+            );
+        }
+        fs::remove_file(path).unwrap();
+        let absent = probe
+            .expired(now)
+            .expect("verified absent provider transcript");
+        assert!(absent.path().is_none());
+        #[cfg(unix)]
+        {
+            assert!(probe.names(path.to_str().unwrap(), &absent));
+            assert!(
+                !probe.names(
+                    f.root
+                        .path()
+                        .join(format!("{PRIOR}.jsonl"))
+                        .to_str()
+                        .unwrap(),
+                    &absent
+                )
+            );
+            std::os::unix::fs::symlink("unknown-transcript", path).unwrap();
+            assert!(
+                probe.expired(now).is_none(),
+                "symlink is unknown, not expired"
+            );
+        }
+    }
 }
 
 #[test]

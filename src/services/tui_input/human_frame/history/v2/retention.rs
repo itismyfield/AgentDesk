@@ -1,10 +1,10 @@
+use super::transcript_evidence::{self, MAX_IDLE};
 use super::*;
-use crate::services::tui_prompt_dedupe::{binding_events, try_peek_transcript_paths};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long unreferenced retired evidence remains eligible for replay.
-pub(super) const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub(super) const RETENTION: Duration = MAX_IDLE;
 /// A blocking transaction prunes at most this often; a handle's first transaction always does.
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
@@ -72,60 +72,44 @@ impl Registry {
     }
 }
 
-fn reader_paths() -> Option<HashSet<PathBuf>> {
-    let resumes = binding_events::resume_transcript_paths().ok()?;
-    let readers = try_peek_transcript_paths().ok()?;
-    Some(resumes.into_iter().chain(readers).collect())
-}
-
-/// The transcript holding the entry's rows; `None` when it names none.
-fn transcript(passive: &Digested<Passive>) -> Option<&Path> {
-    let entry = passive.entry.as_ref().map(|e| e.path.as_path());
-    let source = (passive.registration.as_ref())
-        .and_then(|r| r.source.as_ref())
-        .map(|s| s.transcript.as_path());
-    entry
-        .filter(|path| !path.as_os_str().is_empty())
-        .or(source.filter(|path| !path.as_os_str().is_empty()))
-}
-
-fn native_held(passive: &Passive) -> bool {
-    passive
-        .registration
+fn held(passive: &Passive) -> bool {
+    passive.registration.as_ref().is_some_and(|registration| {
+        registration
+            .native_settlement
+            .as_ref()
+            .map_or(passive.state == "retained", |settlement| {
+                settlement.outcome.is_none() || !settlement.cleanup_complete
+            })
+    }) || passive
+        .entry
         .as_ref()
-        .and_then(|r| r.native_settlement.as_ref())
-        .is_some_and(|s| s.outcome.is_none() || !s.cleanup_complete)
+        .is_some_and(|entry| entry.append.is_some() && append::unbound(entry))
 }
 
-fn retired(passive: &Passive) -> bool {
-    passive.state != "retained" && !native_held(passive)
-}
-
-fn retained_held(passive: &Passive) -> bool {
-    native_held(passive)
-        || passive
-            .registration
-            .as_ref()
-            .is_some_and(|r| r.native_settlement.is_none())
-        || passive
-            .entry
-            .as_ref()
-            .is_some_and(|entry| entry.append.is_some() && append::unbound(entry))
-}
-
-fn retained_source(passive: &Passive) -> Option<(&Path, [u64; 2])> {
+fn identity(passive: &Passive) -> Result<Option<(&Path, [u64; 2])>, ()> {
     let source = passive
         .registration
         .as_ref()
         .and_then(|r| r.source.as_ref());
     let entry = passive.entry.as_ref();
     let (path, file) = match (entry, source) {
-        (Some(e), Some(s)) if e.path != s.transcript || e.file != s.file => return None,
+        (Some(e), Some(s)) if e.path != s.transcript || e.file != s.file => return Err(()),
         (Some(e), _) => (e.path.as_path(), e.file),
         (None, Some(s)) => (s.transcript.as_path(), s.file),
-        (None, None) => return None,
+        (None, None) => return Ok(None),
     };
-    (!path.as_os_str().is_empty()).then_some((path, file))
+    Ok((!path.as_os_str().is_empty()).then_some((path, file)))
+}
+
+fn registration_path(registration: &Registration) -> Option<&Path> {
+    if let Some(source) = registration.source.as_ref() {
+        return Some(source.transcript.as_path());
+    }
+    registration
+        .key
+        .pointer("/attempt/source/expected_transcript")?
+        .as_str()
+        .map(Path::new)
 }
 
 fn executed(passive: &Passive) -> bool {
@@ -137,125 +121,122 @@ fn executed(passive: &Passive) -> bool {
         .is_some_and(|o| o.disposition == native::Disposition::Executed)
 }
 
+fn protection(paths: &HashSet<PathBuf>) -> Option<(HashSet<PathBuf>, HashSet<[u64; 2]>)> {
+    let mut readers = transcript_evidence::protected_paths().ok()?;
+    readers.extend(paths.iter().cloned());
+    let mut identities = HashSet::new();
+    for path in &readers {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => {
+                identities.insert(file_id(&metadata));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some((readers, identities))
+}
+
 impl Snapshot {
-    pub(super) fn drop_lost(&mut self) {
-        let mut seen = HashMap::new();
-        for path in self
-            .passive
-            .iter()
-            .filter(|p| p.state != "retained" && !native_held(p) && !executed(p))
-            .filter_map(transcript)
-        {
-            seen.entry(path).or_insert_with(|| {
-                std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            });
-        }
-        let gone: HashSet<PathBuf> = seen
-            .into_iter()
-            .filter(|(_, gone)| *gone)
-            .map(|(path, _)| path.to_path_buf())
-            .collect();
-        if gone.is_empty() {
-            return;
-        }
-        self.passive.retain(|passive| {
-            passive.state == "retained"
-                || native_held(passive)
-                || executed(passive)
-                || transcript(passive).is_none_or(|path| !gone.contains(path))
-        });
+    pub(super) fn prune_retired(&mut self, now: SystemTime) -> usize {
+        self.sweep(now, false)
     }
 
-    /// Removes retired passive entries with no reader after the transcript goes missing or
-    /// both the entry and the transcript have aged out. Returns the number removed.
-    pub(super) fn prune_retired(&mut self, now: SystemTime) -> usize {
+    pub(super) fn drop_lost(&mut self) {
+        self.sweep(SystemTime::now(), true);
+    }
+
+    fn sweep(&mut self, now: SystemTime, missing_only: bool) -> usize {
         let epoch = now
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |at| at.as_secs());
-        let mut read: HashMap<PathBuf, bool> = (self.live.iter().map(|b| b.entry.path.clone()))
+        let active: HashSet<PathBuf> = self
+            .live
+            .iter()
+            .map(|bound| bound.entry.path.clone())
             .chain(
-                (self.planned.iter())
-                    .filter_map(|r| r.source.as_ref().map(|s| s.transcript.clone())),
+                self.live
+                    .iter()
+                    .filter_map(|bound| registration_path(&bound.registration))
+                    .map(Path::to_path_buf),
             )
-            .map(|path| (path, true))
+            .chain(
+                self.planned
+                    .iter()
+                    .filter_map(registration_path)
+                    .map(Path::to_path_buf),
+            )
             .collect();
-        for passive in self.passive.iter().filter(|p| !retired(p)) {
-            if let Some(path) = transcript(passive) {
-                *read.entry(path.to_path_buf()).or_default() |= retained_held(passive);
-            }
-        }
-        let mut retained = HashMap::new();
-        let mut paths = HashMap::new();
+        let mut observed = HashMap::new();
         let mut readers = None;
         let before = self.passive.len();
         self.passive.retain_mut(|passive| {
-            if passive.state == "retained" {
-                if passive.retired_at.is_some() {
-                    passive.retired_at = None;
-                }
-                if passive
-                    .registered_at
-                    .is_some_and(|at| epoch.saturating_sub(at.get()) <= RETENTION.as_secs())
-                {
-                    return true;
-                }
-                let Some((path, file)) = retained_source(passive) else {
-                    return true;
-                };
-                if read.get(path) == Some(&true) {
-                    return true;
-                }
-                let stale_file = match retained.get(path) {
-                    Some(found) => *found,
-                    None => {
-                        let found = std::fs::symlink_metadata(path).ok().and_then(|metadata| {
-                            (metadata.is_file()
-                                && now.duration_since(metadata.modified().ok()?).ok()? > RETENTION)
-                                .then(|| file_id(&metadata))
-                        });
-                        retained.insert(path.to_path_buf(), found);
-                        found
-                    }
-                };
-                if file[1] != 0 && stale_file == Some(file) {
-                    let owners = readers.get_or_insert_with(reader_paths);
-                    return owners.as_ref().is_none_or(|owners| owners.contains(path));
-                }
-                return true;
-            }
-            let path = transcript(passive);
-            if !retired(passive) || path.is_some_and(|path| read.contains_key(path)) {
-                if passive.retired_at.is_some() {
+            if held(passive) {
+                if !missing_only && passive.retired_at.is_some() {
                     passive.retired_at = None;
                 }
                 return true;
             }
-            let expired = passive
-                .retired_at
-                .is_some_and(|at| epoch.saturating_sub(at) >= RETENTION.as_secs());
-            if let Some(path) = path {
-                let stale = *paths.entry(path.to_path_buf()).or_insert_with(|| {
-                    std::fs::metadata(path)
-                        .and_then(|meta| meta.modified())
-                        .map(|mtime| now.duration_since(mtime).is_ok_and(|age| age >= RETENTION))
-                        .map_err(|error| error.kind())
-                });
-                let candidate = match stale {
-                    Ok(stale) => stale && expired,
-                    Err(std::io::ErrorKind::NotFound) => return executed(passive),
-                    Err(_) => return true,
-                };
-                if candidate {
-                    let owners = readers.get_or_insert_with(reader_paths);
-                    return owners.as_ref().is_none_or(|owners| owners.contains(path));
+            let retained = passive.state == "retained";
+            if !retained && !matches!(passive.state.as_str(), "settled" | collision::ABANDONED) {
+                return true;
+            }
+            let Ok(source) = identity(passive) else {
+                return true;
+            };
+            let age_from = if retained {
+                passive.registered_at.map(NonZeroU64::get)
+            } else {
+                None
+            }
+            .or(passive.retired_at);
+            let grace_elapsed = age_from.is_some_and(|at| {
+                let age = epoch.saturating_sub(at);
+                if retained {
+                    age > RETENTION.as_secs()
+                } else {
+                    age >= RETENTION.as_secs()
                 }
-            } else if expired {
-                return false;
+            });
+            let retain_unknown = |passive: &mut Digested<Passive>| {
+                if !missing_only && age_from.is_none() {
+                    passive.retired_at = Some(epoch);
+                }
+                true
+            };
+            let Some((path, file)) = source else {
+                return if !missing_only && grace_elapsed {
+                    false
+                } else {
+                    retain_unknown(passive)
+                };
+            };
+            if active.contains(path) || (missing_only && (retained || executed(passive))) {
+                return true;
             }
-            if passive.retired_at.is_none() {
-                passive.retired_at = Some(epoch);
+            let candidate = match observed
+                .entry(path.to_owned())
+                .or_insert_with(|| transcript_evidence::inspect(path, now))
+            {
+                Ok(None) => grace_elapsed || (!retained && !executed(passive)),
+                Ok(Some(obs)) => {
+                    !missing_only
+                        && obs.expired
+                        && (grace_elapsed || (retained && age_from.is_none() && file[1] != 0))
+                        && (cfg!(not(unix)) || (file[1] != 0 && file_id(&obs.metadata) == file))
+                }
+                Err(_) => false,
+            };
+            if !candidate {
+                return retain_unknown(passive);
             }
-            true
+            readers
+                .get_or_insert_with(|| protection(&active))
+                .as_ref()
+                .is_none_or(|(paths, identities)| {
+                    paths.contains(path) || (file[1] != 0 && identities.contains(&file))
+                })
         });
         before - self.passive.len()
     }
