@@ -1,17 +1,8 @@
 //! #4002 — shared TUI-direct synthetic turn-start relay-ownership wiring.
 //!
-//! The active-turn `else` branch of [`relay_observed_prompt`] installs the
-//! passive synthetic inflight and adopts its resolved relay owner so the
-//! post-block bridge-tail gate honours cross-relayer single-ownership (Path X).
 //! #4082: neutral session notes such as SystemContinuation / compact-resume are
 //! explicitly gated out here too, so a future accidental call cannot claim the
 //! mailbox or mint a phantom synthetic turn.
-//!
-//! This helper is a PURE extraction of the else-branch inline block — behaviour
-//! is byte-identical for the active-turn callers (HumanTuiDirect /
-//! TaskNotification). It lives in its own module (rather than inside
-//! `synthetic_start.rs`) so no file crosses the 1000-prod-LoC giant threshold
-//! (the giant-file policy prefers splitting over admitting a new giant).
 //!
 //! [`relay_observed_prompt`]: super::relay_observed_prompt
 
@@ -285,13 +276,6 @@ pub(super) fn synthetic_lifecycle_anchor_from_placeholder_result(
     }
 }
 
-pub(super) fn failed_synthetic_placeholder_cleanup_target(
-    anchor_message_id: MessageId,
-    anchor_is_owned_placeholder: bool,
-) -> Option<MessageId> {
-    anchor_is_owned_placeholder.then_some(anchor_message_id)
-}
-
 /// For a Codex channel boot selected for turn mode, whether it is confirmed, read under the start
 /// lock a confirmation takes; the lock stays in `guard` through the persist or claim that follows.
 async fn codex_confirmed(
@@ -309,24 +293,45 @@ async fn codex_confirmed(
     crate::services::tui_o::turn_mode::transcript_turns(channel)
 }
 
-/// Turn mode was confirmed while this observation waited: no Legacy turn starts for it, so its
-/// owned placeholder and its lease are released.
-async fn release_confirmed_observation(
+pub(super) async fn release_unclaimed_observation(
     shared: &Arc<SharedData>,
-    provider: &ProviderKind,
     channel_id: ChannelId,
     prompt: &ObservedTuiPrompt,
-    anchor_message_id: MessageId,
-    anchor_is_owned_placeholder: bool,
+    anchor: SyntheticLifecycleAnchor,
+    lease_generation: u64,
 ) {
+    use super::super::turn_view_reconciler::note_tui_anchor_cleared;
+
     crate::services::tui_prompt_dedupe::clear_external_input_relay_lease_if_generation_matches(
         &prompt.provider,
         &prompt.tmux_session_name,
         channel_id.get(),
-        prompt.external_input_lease_generation,
+        lease_generation,
     );
-    let (anchor, owned) = (anchor_message_id, anchor_is_owned_placeholder);
-    delete_failed_synthetic_owned_placeholder(shared, provider, channel_id, anchor, owned).await;
+    crate::services::tui_prompt_dedupe::clear_prompt_anchor_for_response(
+        &prompt.provider,
+        &prompt.tmux_session_name,
+        crate::services::tui_prompt_dedupe::TuiPromptAnchor {
+            channel_id: channel_id.get(),
+            message_id: anchor.message_id.get(),
+        },
+    );
+    note_tui_anchor_cleared(
+        shared,
+        channel_id,
+        anchor.message_id,
+        Some(lease_generation),
+        "tui_anchor_unclaimed",
+    )
+    .await;
+    delete_failed_synthetic_owned_placeholder(
+        shared,
+        &ProviderKind::from_str_or_unsupported(&prompt.provider),
+        channel_id,
+        anchor.message_id,
+        anchor.owned_placeholder,
+    )
+    .await;
 }
 
 pub(super) async fn delete_failed_synthetic_owned_placeholder(
@@ -336,11 +341,9 @@ pub(super) async fn delete_failed_synthetic_owned_placeholder(
     anchor_message_id: MessageId,
     anchor_is_owned_placeholder: bool,
 ) {
-    let Some(anchor_message_id) =
-        failed_synthetic_placeholder_cleanup_target(anchor_message_id, anchor_is_owned_placeholder)
-    else {
+    if !anchor_is_owned_placeholder {
         return;
-    };
+    }
     let operation_kind =
         super::super::placeholder_cleanup::PlaceholderCleanupOperation::DeleteNonterminal.as_str();
     if let Some(protection) = super::super::placeholder_cleanup::terminal_cleanup_protects_delete(
@@ -510,175 +513,97 @@ pub(super) async fn establish_tui_direct_synthetic_lifecycle_anchor(
     anchor
 }
 
-/// Run the shared synthetic-start wiring for a TUI-direct turn. It:
-///   0. refuses prompt classes that the shared injected-prompt decision says do
-///      not start an external turn,
-///   1. reads the prior-turn view (`synthetic_start_prior_turn_view`),
-///   2. either DEFERS the start to the detached per-channel worker when a prior
-///      turn is still draining (`should_defer_synthetic_turn_start` /
-///      `defer_synthetic_turn_start`) — the observer must then NOT spawn its own
-///      BridgeAdapter tail (the worker owns the relay-owner handoff), or
-///   3. INLINE-claims a passive synthetic inflight (`claim_tui_direct_synthetic_turn`)
-///      and adopts the claim's resolved `relay_owner` back into the lease so the
-///      post-block bridge-tail ownership guard sees the true single owner.
-///
-/// Returns `deferred_synthetic_start`; the caller feeds it into
-/// [`observer_should_spawn_bridge_tail`] so a deferred start stands the observer
-/// tail down. `lease` is `&mut` so the adopt re-record (fresh generation) is
-/// reflected in the caller's lease for that guard.
-///
 pub(super) async fn wire_tui_direct_synthetic_turn_start(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     prompt: &ObservedTuiPrompt,
     anchor_message_id: MessageId,
-    anchor_is_owned_placeholder: bool,
-    relay_prompt_decision: &RelayObservedPromptInjectionDecision,
     lease: &mut ExternalInputRelayLease,
 ) -> bool {
-    if !relay_prompt_decision.starts_external_turn_lifecycle() {
+    let Some(provider) = ProviderKind::from_str(&prompt.provider) else {
+        return false;
+    };
+    let lock =
+        super::super::tui_direct_pending_start::channel_lock(provider.as_str(), channel_id.get());
+    let prior = super::synthetic_start::synthetic_start_prior_turn_view(
+        shared,
+        &provider,
+        channel_id,
+        &prompt.tmux_session_name,
+        anchor_message_id.get(),
+    )
+    .await;
+    let defer =
+        super::super::tui_direct_pending_start::should_defer_synthetic_turn_start(prior.view);
+    let mut confirming = None;
+    if codex_confirmed(&lock, &mut confirming, &provider, channel_id.get()).await
+        || (defer
+            && !super::synthetic_start::claim::synthetic_relay_has_consumer(
+                shared,
+                &prompt.provider,
+                channel_id,
+                &prompt.tmux_session_name,
+            ))
+    {
+        return false;
+    }
+    if defer {
+        crate::services::tui_prompt_dedupe::hand_native_turn_to_worker(
+            prompt,
+            anchor_message_id.get(),
+        );
+        super::synthetic_start::defer_synthetic_turn_start(
+            shared,
+            &provider,
+            channel_id,
+            prompt,
+            anchor_message_id,
+            &*lease,
+        );
         tracing::info!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),
             tmux_session_name = %prompt.tmux_session_name,
-            injected_class = ?relay_prompt_decision.injected_class,
-            slash_command_kind = relay_prompt_decision.slash_command_kind.as_deref().unwrap_or(""),
-            local_only_slash = relay_prompt_decision.local_only_slash,
-            "skipped TUI-direct synthetic turn-start for injected prompt class with no external-turn lifecycle"
+            anchor_message_id = anchor_message_id.get(),
+            "deferred TUI-direct synthetic turn-start off the observer loop; prior turn not yet finalized (durable record persisted, detached per-channel worker spawned)"
         );
+        return true;
+    }
+    let _inline_claim_guard = match confirming.take() {
+        Some(guard) => guard,
+        None => Arc::clone(&lock).lock_owned().await,
+    };
+    let claim = super::synthetic_start::claim_tui_direct_synthetic_turn_inner::<false>(
+        shared,
+        &provider,
+        channel_id,
+        &prompt.tmux_session_name,
+        (&prompt.prompt, anchor_message_id),
+        &*lease,
+        (None, prompt.native_turn_id.as_deref()),
+    )
+    .await;
+    if !claim.claimed {
         return false;
     }
-    // #3154 P1-3: set when the synthetic turn-start is DEFERRED to the detached
-    // per-channel worker; the observer then must NOT spawn its own BridgeAdapter
-    // tail below (a second observer tail would relay the SAME output twice — the
-    // original bug). The worker owns the relay-owner handoff.
-    let mut deferred_synthetic_start = false;
-    let mut claimed = false;
-    if let Some(provider) = ProviderKind::from_str(&prompt.provider) {
-        // #3154 — TEMPORAL fix for turn-interleaving. An INLINE claim while the
-        // PRIOR turn's tail still drains seeds `turn_start_offset` from the prior
-        // cursor (duplicate relay), and an inline wait starves OTHER channels. So
-        // an un-finalized prior turn persists a DURABLE pending-start and hands
-        // the claim to a DETACHED per-channel worker (fresh EOF offset); the
-        // common no-interleave case stays on the inline fast path.
-        let lock = super::super::tui_direct_pending_start::channel_lock(
+    if claim_should_adopt_relay_owner(claim.claimed, lease.relay_owner, claim.relay_owner) {
+        lease.relay_owner = claim.relay_owner;
+        *lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
             provider.as_str(),
-            channel_id.get(),
-        );
-        let prior = super::synthetic_start::synthetic_start_prior_turn_view(
-            shared,
-            &provider,
-            channel_id,
             &prompt.tmux_session_name,
-            anchor_message_id.get(),
-        )
-        .await;
-        let defer =
-            super::super::tui_direct_pending_start::should_defer_synthetic_turn_start(prior.view);
-        let mut confirming = None;
-        if codex_confirmed(&lock, &mut confirming, &provider, channel_id.get()).await {
-            let (anchor, owned) = (anchor_message_id, anchor_is_owned_placeholder);
-            release_confirmed_observation(shared, &provider, channel_id, prompt, anchor, owned)
-                .await;
-            return true;
-        }
-        if defer {
-            deferred_synthetic_start = true;
-            crate::services::tui_prompt_dedupe::hand_native_turn_to_worker(
-                prompt,
-                anchor_message_id.get(),
-            );
-            super::synthetic_start::defer_synthetic_turn_start(
-                shared,
-                &provider,
-                channel_id,
-                prompt,
-                anchor_message_id,
-                &*lease,
-                None,
-            );
-            tracing::info!(
-                provider = %prompt.provider,
-                channel_id = channel_id.get(),
-                tmux_session_name = %prompt.tmux_session_name,
-                anchor_message_id = anchor_message_id.get(),
-                "deferred TUI-direct synthetic turn-start off the observer loop; prior turn not yet finalized (durable record persisted, detached per-channel worker spawned)"
-            );
-        } else {
-            let _inline_claim_guard = match confirming.take() {
-                Some(guard) => guard,
-                None => Arc::clone(&lock).lock_owned().await,
-            };
-            let (claim, source) =
-                super::synthetic_start::claim_tui_direct_synthetic_turn_inner::<false>(
-                    shared,
-                    &provider,
-                    channel_id,
-                    &prompt.tmux_session_name,
-                    (&prompt.prompt, anchor_message_id),
-                    &*lease,
-                    (None, prompt.native_turn_id.as_deref()),
-                )
-                .await;
-            claimed = claim.claimed;
-            if !claim.claimed
-                && source.is_some()
-                && lease.turn_id.as_deref().is_some_and(|id| !id.is_empty())
-                && claim.relay_owner == ExternalInputRelayOwner::BridgeAdapter
-            {
-                // The provider already accepted this input. Preserve the original
-                // bytes and anchor in the existing bounded claim/restart worker.
-                deferred_synthetic_start = true;
-                let anchor = anchor_message_id.get();
-                crate::services::tui_prompt_dedupe::hand_native_turn_to_worker(prompt, anchor);
-                super::synthetic_start::defer_synthetic_turn_start(
-                    shared,
-                    &provider,
-                    channel_id,
-                    prompt,
-                    anchor_message_id,
-                    &*lease,
-                    source,
-                );
-            } else if !claim.claimed {
-                delete_failed_synthetic_owned_placeholder(
-                    shared,
-                    &provider,
-                    channel_id,
-                    anchor_message_id,
-                    anchor_is_owned_placeholder,
-                )
-                .await;
-            }
-            if claim_should_adopt_relay_owner(claim.claimed, lease.relay_owner, claim.relay_owner) {
-                lease.relay_owner = claim.relay_owner;
-                // Re-record overwrites the lease with a FRESH generation; adopt it
-                // back into `lease` so the bridge-tail guard below captures the
-                // exact stored identity (a stale generation's Drop would clear
-                // nothing / the wrong lease).
-                *lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
-                    provider.as_str(),
-                    &prompt.tmux_session_name,
-                    lease.clone(),
-                );
-            }
-            // #3350: the INLINE claim records the same #3303 DeferredClaim marker
-            // as the deferred worker (drain ✅ / sweep TTL ⚠). SC3/own-row/I5 gates
-            // live in the recorder; a pending_start test pins this wiring.
-            super::super::tui_direct_pending_start::record_inline_claim_marker_if_claimed(
-                claim.claimed,
-                &prompt.provider,
-                channel_id.get(),
-                anchor_message_id.get(),
-                &prompt.tmux_session_name,
-                super::super::tui_direct_pending_start::record_claim_marker_if_watcher_owned,
-            );
-        }
+            lease.clone(),
+        );
     }
-    if claimed {
-        crate::services::tui_prompt_dedupe::adopt_native_turn(prompt);
-    }
-    deferred_synthetic_start
+    super::super::tui_direct_pending_start::record_inline_claim_marker_if_claimed(
+        claim.claimed,
+        &prompt.provider,
+        channel_id.get(),
+        anchor_message_id.get(),
+        &prompt.tmux_session_name,
+        super::super::tui_direct_pending_start::record_claim_marker_if_watcher_owned,
+    );
+    crate::services::tui_prompt_dedupe::adopt_native_turn(prompt);
+    true
 }
 
 #[cfg(test)]
