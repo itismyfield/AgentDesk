@@ -938,7 +938,12 @@ mod recorded_relay {
         use std::collections::BTreeMap;
 
         const CHILD: &str = "ADK_AGY_RECORDED_TMP_CHILD";
-        const AMBIENT: [&str; 3] = ["SYNTHETIC_AMBIENT", "HERDR_PANE_ID", RELAY_ENV];
+        const AMBIENT: [&str; 4] = [
+            "SYNTHETIC_AMBIENT",
+            "HERDR_PANE_ID",
+            "HERDR_SESSION",
+            RELAY_ENV,
+        ];
         let name = concat!(
             module_path!(),
             "::test_instance_recorded_acp_spawn_uses_declared_tmpdir"
@@ -1039,11 +1044,18 @@ mod recorded_relay {
             .unwrap();
             let spec = relay.dir().parent().unwrap().join("spec.json");
             let document = read_json_for_test(&spec).unwrap();
-            assert!(
-                document["unset_env"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!("NVIDIA_API_KEY"))
+            let unset_env = document["unset_env"].as_array().unwrap();
+            assert!(unset_env.contains(&json!("NVIDIA_API_KEY")));
+            let pane_unset = relay.command().split("unset ").nth(2).unwrap();
+            let keys = pane_unset.split_once(" &&").unwrap().0;
+            assert_eq!(
+                (
+                    crate::services::herdr_launch::HERDR_PANE_ENV.contains(&"HERDR_SESSION"),
+                    keys.split_whitespace().any(|key| key == "HERDR_SESSION"),
+                    unset_env.contains(&json!("HERDR_SESSION")),
+                ),
+                (true, true, true),
+                "HERDR_SESSION in pane keys, relay unset and spec.unset_env"
             );
             let result = runtime.block_on(await_within(serve(&spec), WAIT_CAP));
             if reject {

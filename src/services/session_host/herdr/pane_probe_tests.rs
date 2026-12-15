@@ -111,6 +111,7 @@ fn pane_checks_allow_identity_and_reject_other_herdr_variables() {
 
     for key in [
         "HERDR_SOCKET_PATH",
+        "HERDR_SESSION",
         "HERDR_BIN_PATH",
         "HERDR_CONFIG_PATH",
         "HERDR_TAB_ID",
