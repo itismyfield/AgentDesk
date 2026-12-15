@@ -768,7 +768,7 @@ mod sentinel_overwrite_clamp_tests {
     #[test]
     fn sync_clamps_offset_within_replaced_body() {
         let replaced = "⚠ tool-only turn, no assistant text".to_string();
-        let mut offset = 900usize; // tracked the long pre-swap body
+        let mut offset = 900usize;
         let mut state = response_delivery_fixture();
         super::sync_response_delivery_state(&replaced, &mut offset, &mut state);
         // Clamped to len() (out-of-bounds prior offset) and char-boundary valid.
