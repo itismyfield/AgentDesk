@@ -14,12 +14,11 @@ impl Fixture {
         Self::at_execution(path, channel, primary, "incarnation-1")
     }
     pub fn at_execution(path: PathBuf, channel: u64, primary: bool, execution: &str) -> Self {
-        Self::at_target(
-            path,
-            channel,
-            primary,
-            json!({"host":"herdr","owner":"fixture-pane","execution_nonce":execution}),
-        )
+        let target = json!({
+            "host": "herdr", "owner": "fixture-pane", "root": path.parent().unwrap(),
+            "execution_nonce": execution
+        });
+        Self::at_target(path, channel, primary, target)
     }
 
     pub fn at_target(path: PathBuf, channel: u64, primary: bool, target: Value) -> Self {
