@@ -517,142 +517,67 @@ mod tests {
 
     #[test]
     fn latest_claude_transcript_for_cwd_picks_newest_uuid_jsonl() {
-        // #2843: idle relay must converge on the freshest transcript under the
-        // project dir, ignoring non-UUID / non-jsonl siblings.
         let cwd = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
-        let project_dir = claude_project_dir_for_cwd(cwd.path(), Some(home.path())).unwrap();
-        std::fs::create_dir_all(&project_dir).unwrap();
-
-        let older = project_dir.join("01234567-89ab-cdef-0123-456789abcdef.jsonl");
-        let newer = project_dir.join("fedcba98-7654-3210-fedc-ba9876543210.jsonl");
-        std::fs::write(&older, b"old").unwrap();
-        std::fs::write(&newer, b"new").unwrap();
-        // Must be ignored: non-UUID stem and non-jsonl extension.
-        std::fs::write(project_dir.join("not-a-uuid.jsonl"), b"x").unwrap();
+        let project = claude_project_dir_for_cwd(cwd.path(), Some(home.path())).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let older = project.join("11111111-1111-4111-8111-111111111111.jsonl");
+        let newer = project.join("22222222-2222-4222-8222-222222222222.jsonl");
+        let sdk = project.join("33333333-3333-4333-8333-333333333333.jsonl");
+        let beyond = project.join("44444444-4444-4444-8444-444444444444.jsonl");
+        let unreadable = project.join("55555555-5555-4555-8555-555555555555.jsonl");
         std::fs::write(
-            project_dir.join("01234567-89ab-cdef-0123-456789abcdef.txt"),
-            b"x",
-        )
-        .unwrap();
-
-        // Pin explicit mtimes so "newest" is deterministic.
-        let base =
-            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        std::fs::File::options()
-            .write(true)
-            .open(&older)
-            .unwrap()
-            .set_modified(base)
-            .unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&newer)
-            .unwrap()
-            .set_modified(base + std::time::Duration::from_secs(60))
-            .unwrap();
-
-        let no_exclude = std::collections::HashSet::new();
-        let latest = latest_claude_transcript_for_cwd(
-            cwd.path(),
-            std::time::SystemTime::UNIX_EPOCH,
-            Some(home.path()),
-            &no_exclude,
-        )
-        .unwrap();
-        assert_eq!(latest, newer);
-
-        // #2843: modified_since excludes transcripts older than the session
-        // launch. With the cutoff between `older` and `newer`, only `newer`
-        // qualifies; past both, nothing qualifies.
-        let between = base + std::time::Duration::from_secs(30);
-        assert_eq!(
-            latest_claude_transcript_for_cwd(cwd.path(), between, Some(home.path()), &no_exclude),
-            Some(newer.clone())
-        );
-        let after_all = base + std::time::Duration::from_secs(120);
-        assert!(
-            latest_claude_transcript_for_cwd(cwd.path(), after_all, Some(home.path()), &no_exclude)
-                .is_none()
-        );
-
-        // #2843 multi-session fix: excluding the project-newest transcript
-        // (claimed by another live session) must fall back to the next-newest
-        // qualifying transcript instead of returning the claimed one.
-        let exclude_newer: std::collections::HashSet<PathBuf> =
-            [newer.clone()].into_iter().collect();
-        assert_eq!(
-            latest_claude_transcript_for_cwd(
-                cwd.path(),
-                std::time::SystemTime::UNIX_EPOCH,
-                Some(home.path()),
-                &exclude_newer,
-            ),
-            Some(older.clone())
-        );
-    }
-
-    #[test]
-    fn headless_sdk_transcripts_are_never_tui_candidates() {
-        let cwd = tempfile::tempdir().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let project_dir = claude_project_dir_for_cwd(cwd.path(), Some(home.path())).unwrap();
-        std::fs::create_dir_all(&project_dir).unwrap();
-        let cli = project_dir.join("11111111-1111-4111-8111-111111111111.jsonl");
-        let fresh = project_dir.join("22222222-2222-4222-8222-222222222222.jsonl");
-        let sdk = project_dir.join("33333333-3333-4333-8333-333333333333.jsonl");
-        std::fs::write(
-            &cli,
+            &older,
             "{\"type\":\"mode\"}\n{\"type\":\"user\",\"entrypoint\":\"cli\"}\n",
         )
         .unwrap();
-        // A compaction successor that has not recorded its entrypoint yet.
-        std::fs::write(&fresh, "{\"type\":\"file-history-snapshot\"}\n").unwrap();
-        // `claude -p` writes its prompt before the first entrypoint-bearing record.
-        let prompt = "x".repeat(600 * 1024);
-        std::fs::write(
-            &sdk,
-            format!(
-                "{{\"type\":\"queue-operation\",\"content\":\"{prompt}\"}}\n\
-                 {{\"type\":\"user\",\"entrypoint\":\"sdk-cli\"}}\n"
-            ),
-        )
-        .unwrap();
-        // Past the probe bound the entrypoint is undetermined, as is a file that cannot be read.
-        let beyond = project_dir.join("44444444-4444-4444-8444-444444444444.jsonl");
-        let bound = CLAUDE_ENTRYPOINT_PROBE_BYTES as usize;
-        std::fs::write(
-            &beyond,
-            format!(
-                "{{\"type\":\"queue-operation\",\"content\":\"{}\"}}\n\
-                 {{\"type\":\"user\",\"entrypoint\":\"sdk-cli\"}}\n",
-                "x".repeat(bound)
-            ),
-        )
-        .unwrap();
-        let unreadable = project_dir.join("55555555-5555-4555-8555-555555555555.jsonl");
-        std::fs::create_dir(&unreadable).unwrap();
-        let base =
-            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        for (offset, path) in [(0, &cli), (60, &fresh), (120, &sdk), (180, &beyond)] {
+        std::fs::write(&newer, "{\"type\":\"file-history-snapshot\"}\n").unwrap();
+        for (path, size) in [
+            (&sdk, 600 * 1024),
+            (&beyond, CLAUDE_ENTRYPOINT_PROBE_BYTES as usize),
+        ] {
+            let prompt = "x".repeat(size);
+            std::fs::write(
+                path,
+                format!(
+                    "{{\"type\":\"queue-operation\",\"content\":\"{prompt}\"}}\n\
+                     {{\"type\":\"user\",\"entrypoint\":\"sdk-cli\"}}\n"
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir(unreadable).unwrap();
+        std::fs::write(project.join("not-a-uuid.jsonl"), b"x").unwrap();
+        std::fs::write(older.with_extension("txt"), b"x").unwrap();
+
+        use std::time::{Duration, SystemTime};
+        let epoch = SystemTime::UNIX_EPOCH;
+        let base = epoch + Duration::from_secs(1_700_000_000);
+        for (offset, path) in [(0, &older), (60, &newer), (120, &sdk), (180, &beyond)] {
             std::fs::File::options()
                 .write(true)
                 .open(path)
                 .unwrap()
-                .set_modified(base + std::time::Duration::from_secs(offset))
+                .set_modified(base + Duration::from_secs(offset))
                 .unwrap();
         }
-
         let no_exclude = std::collections::HashSet::new();
-        let epoch = std::time::SystemTime::UNIX_EPOCH;
+        let exclude_newer = [newer.clone()].into_iter().collect();
         assert_eq!(
             claude_transcripts_for_cwd_since(cwd.path(), epoch, Some(home.path()), &no_exclude),
-            vec![fresh.clone(), cli]
+            [newer.clone(), older.clone()]
         );
-        assert_eq!(
-            latest_claude_transcript_for_cwd(cwd.path(), epoch, Some(home.path()), &no_exclude),
-            Some(fresh)
-        );
+        for (since, exclude, expected) in [
+            (epoch, &no_exclude, Some(newer.clone())),
+            (base + Duration::from_secs(30), &no_exclude, Some(newer)),
+            (base + Duration::from_secs(120), &no_exclude, None),
+            (epoch, &exclude_newer, Some(older)),
+        ] {
+            assert_eq!(
+                latest_claude_transcript_for_cwd(cwd.path(), since, Some(home.path()), exclude),
+                expected
+            );
+        }
     }
 
     #[test]

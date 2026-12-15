@@ -433,7 +433,7 @@ fn warm_pre_key_hold(runtime: &tokio::runtime::Runtime, channel: u64, moved: boo
             writeln!(file, "{}", json!({"type":"ai-title","sessionId":native})).unwrap();
         })
     });
-    let pane = busy_inject::Pane::with_program(
+    let pane = busy_inject::BusyTarget::with_program(
         &rig.session,
         crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
             "tmux".into(),
@@ -531,7 +531,7 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
         .unwrap();
     assert_eq!(front.0.as_deref(), Some(TICKET));
 
-    let pane = busy_inject::Pane::with_program(
+    let pane = busy_inject::BusyTarget::with_program(
         &rig.session,
         crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
             "tmux".into(),

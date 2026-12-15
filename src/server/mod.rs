@@ -1213,7 +1213,7 @@ mod control_plane_auth_tests {
     use crate::services::claude_tui::hook_server::{
         HookServerState, hook_receiver_router_with_state,
     };
-    use crate::services::claude_tui::tui_relay::{FakeSendBackend, router_with_send_backend};
+    use crate::services::claude_tui::tui_relay::router_for_test;
 
     fn test_app_state(auth_token: Option<&str>) -> AppState {
         let mut config = crate::config::Config::default();
@@ -1234,9 +1234,10 @@ mod control_plane_auth_tests {
     }
 
     fn protected_tui_router(auth_token: Option<&str>) -> Router {
-        router_with_send_backend(Arc::new(FakeSendBackend)).layer(
-            axum::middleware::from_fn_with_state(test_app_state(auth_token), auth_middleware),
-        )
+        router_for_test().layer(axum::middleware::from_fn_with_state(
+            test_app_state(auth_token),
+            auth_middleware,
+        ))
     }
 
     fn protected_hook_router(auth_token: Option<&str>) -> Router {

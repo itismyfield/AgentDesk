@@ -12,7 +12,6 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use serde_json::{Value, json};
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::cluster::session_matcher::MatchedChannel;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::inflight::{self, InflightTurnState, RelayOwnerKind};
 use crate::services::discord::outbound::{completed_turn_ledger, delivery_record};
@@ -101,9 +100,6 @@ struct Fixture {
     failed_requests: Arc<AtomicU64>,
     epilogue_body: Arc<AtomicU64>,
     watcher: Option<tokio::task::JoinHandle<()>>,
-    supervisor: Option<tokio::task::JoinHandle<()>>,
-    supervisor_shutdown: Arc<AtomicBool>,
-    session_bound: bool,
     _rest: discord::shared_state::test_rest::Guard,
     _live: session_host::test_support::InjectedLivenessGuard,
     _env: crate::config::TestEnvVarGuard,
@@ -112,7 +108,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new(channel: u64, session_bound: bool) -> Self {
+    async fn new(channel: u64) -> Self {
         let root = tempfile::tempdir().unwrap();
         let env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
             "AGENTDESK_ROOT_DIR",
@@ -320,22 +316,6 @@ impl Fixture {
         }))
         .await;
         let rest = discord::shared_state::test_rest::install(gateway.http.clone());
-        let supervisor_shutdown = Arc::new(AtomicBool::new(false));
-        let supervisor = session_bound.then(|| {
-            let matched = MatchedChannel {
-                channel_id: channel.get().to_string(),
-                agent_id: "entry-fixture".into(),
-                provider: ProviderKind::Codex,
-                expected_session_name: tmux.clone(),
-                expected_rollout_path: wrapper.to_string_lossy().into_owned(),
-            };
-            crate::services::cluster::session_registry::global_session_registry()
-                .upsert(matched, None);
-            tokio::spawn(discord::run_session_bound_discord_relay_supervisor(
-                Some(health.clone()),
-                supervisor_shutdown.clone(),
-            ))
-        });
         let epilogue_body = Arc::new(AtomicU64::new(0));
         let mut observers = EPILOGUES.lock().unwrap_or_else(|p| p.into_inner());
         observers.retain(|_, observer| observer.strong_count() > 0);
@@ -366,9 +346,6 @@ impl Fixture {
             failed_requests,
             epilogue_body,
             watcher: None,
-            supervisor,
-            supervisor_shutdown,
-            session_bound,
             _rest: rest,
             _live: live,
             _env: env,
@@ -669,33 +646,6 @@ impl Fixture {
             .collect()
     }
 
-    async fn assert_idle_does_not_replay(&mut self) {
-        assert!(self.session_bound);
-        let before = self.mutations();
-        // The actual idle loop uses std::time::Instant for its ten-second grace.
-        tokio::time::sleep(Duration::from_secs(11)).await;
-        assert_eq!(
-            self.mutations(),
-            before,
-            "idle catch-up must not repost terminal suffix after grace"
-        );
-        self.supervisor_shutdown.store(true, Ordering::Release);
-        self.supervisor.take().unwrap().await.unwrap();
-        self.supervisor_shutdown = Arc::new(AtomicBool::new(false));
-        self.supervisor = Some(tokio::spawn(
-            discord::run_session_bound_discord_relay_supervisor(
-                Some(self.health.clone()),
-                self.supervisor_shutdown.clone(),
-            ),
-        ));
-        tokio::time::sleep(Duration::from_secs(11)).await;
-        assert_eq!(
-            self.mutations(),
-            before,
-            "fresh idle reader must consult committed wrapper frontier after restart"
-        );
-    }
-
     fn cancel_current_watcher(&self) -> bool {
         self.shared
             .tmux_watchers
@@ -713,10 +663,6 @@ impl Fixture {
             task.abort();
             let _ = task.await;
         }
-        self.supervisor_shutdown.store(true, Ordering::Release);
-        if let Some(task) = self.supervisor.take() {
-            task.await.unwrap();
-        }
     }
 }
 
@@ -724,10 +670,6 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = self.cancel_current_watcher();
         if let Some(task) = &self.watcher {
-            task.abort();
-        }
-        self.supervisor_shutdown.store(true, Ordering::Release);
-        if let Some(task) = &self.supervisor {
             task.abort();
         }
         crate::services::cluster::session_registry::global_session_registry()
@@ -738,88 +680,62 @@ impl Drop for Fixture {
     }
 }
 
-async fn restart_entry(channel: u64, session_bound: bool) {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let mut f = Box::pin(Fixture::new(channel, session_bound)).await;
-    f.append_final();
-    f.pin_eof_hint();
-    f.handle.paused.store(true, Ordering::Release);
-    f.start_watcher(true);
-    let result = f.wait_result().await;
-    assert_eq!(
-        result["result"],
-        format!("{}{}", f.body_prefix, f.final_body),
-        "strict-skipped JSON text must remain in the terminal accumulated response"
-    );
-    f.assert_source_preserved(false);
-    f.handle.paused.store(false, Ordering::Release);
-    f.assert_settled().await;
-    tokio::time::timeout(Duration::from_secs(8), async {
-        while f.epilogue_body.load(Ordering::Acquire) == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("committed terminal epilogue body must execute after receipt and row retirement");
-    if session_bound {
-        f.assert_idle_does_not_replay().await;
-    }
-    let before = f.mutations();
-    f.periodic().await;
-    f.periodic().await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(f.mutations(), before, "settled reticks must not redeliver");
-    f.assert_source_preserved(true);
-    f.stop().await;
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn r1_supervised_restart_restores_direct_watcher_producer_and_final() {
-    Box::pin(restart_entry(7_139_101, false)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn r1_supervised_restart_preserves_skipped_text_before_terminal_only_fallback() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let mut f = Box::pin(Fixture::new(7_139_104, false)).await;
-    assert!(f.row.request_owner_user_id == 100_000_000_000_000_022);
-    // No assistant suffix record: only task_complete carries the missing native final.
-    f.append_completion();
-    f.pin_eof_hint();
-    f.handle.paused.store(true, Ordering::Release);
-    f.start_watcher(true);
-    let result = f.wait_result().await;
-    assert_eq!(
-        result["result"],
-        format!("{}{}", f.body_prefix, f.final_body)
-    );
-    let bytes = std::fs::read(&f.wrapper).unwrap();
-    let appended = &bytes[f.prefix.len()..];
-    let rows: Vec<Value> = appended
-        .split(|b| *b == b'\n')
-        .filter_map(|line| serde_json::from_slice(line).ok())
-        .collect();
-    assert_eq!(
-        rows.len(),
-        2,
-        "fallback must append its missing text before one result"
-    );
-    assert_eq!(
-        rows[0],
-        normalized_text(&f.final_body),
-        "skipped JSON text must accumulate so Done yields exactly the missing suffix"
-    );
-    assert_eq!(rows[1], result);
-    f.assert_source_preserved(false);
-    f.handle.paused.store(false, Ordering::Release);
-    f.assert_settled().await;
-    f.stop().await;
+    for (channel, completion_only) in [(7_139_101, false), (7_139_104, true)] {
+        let mut f = Box::pin(Fixture::new(channel)).await;
+        if completion_only {
+            assert_eq!(f.row.request_owner_user_id, OWNER);
+            f.append_completion();
+        } else {
+            f.append_final();
+        }
+        f.pin_eof_hint();
+        f.handle.paused.store(true, Ordering::Release);
+        f.start_watcher(true);
+        let result = f.wait_result().await;
+        assert_eq!(
+            result["result"],
+            format!("{}{}", f.body_prefix, f.final_body),
+            "strict-skipped JSON text remains in the terminal result: completion_only={completion_only}",
+        );
+        if completion_only {
+            let bytes = std::fs::read(&f.wrapper).unwrap();
+            let rows: Vec<Value> = bytes[f.prefix.len()..]
+                .split(|b| *b == b'\n')
+                .filter_map(|line| serde_json::from_slice(line).ok())
+                .collect();
+            assert_eq!(rows, [normalized_text(&f.final_body), result]);
+        }
+        f.assert_source_preserved(false);
+        f.handle.paused.store(false, Ordering::Release);
+        f.assert_settled().await;
+        if !completion_only {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while f.epilogue_body.load(Ordering::Acquire) == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect(
+                "committed terminal epilogue body must execute after receipt and row retirement",
+            );
+            let before = f.mutations();
+            f.periodic().await;
+            f.periodic().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(f.mutations(), before, "settled reticks must not redeliver");
+            f.assert_source_preserved(true);
+        }
+        f.stop().await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn r2_periodic_revives_live_incumbent_despite_fresh_row_and_open_circuit() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let mut f = Box::pin(Fixture::new(7_139_103, false)).await;
+    let mut f = Box::pin(Fixture::new(7_139_103)).await;
     let circuit = discord::runtime_store::runtime_root()
         .unwrap()
         .join("discord_relay_recovery_circuit/codex")
@@ -864,7 +780,7 @@ async fn r2_periodic_revives_live_incumbent_despite_fresh_row_and_open_circuit()
 #[tokio::test(flavor = "current_thread")]
 async fn r6_contention_retains_event_order_and_clear_blocks_old_output() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let f = Box::pin(Fixture::new(7_139_106, false)).await;
+    let f = Box::pin(Fixture::new(7_139_106)).await;
     let row_path = inflight::inflight_state_path(
         &inflight::inflight_runtime_root().unwrap(),
         &ProviderKind::Codex,
@@ -941,35 +857,61 @@ async fn r6_contention_retains_event_order_and_clear_blocks_old_output() {
 #[tokio::test(flavor = "current_thread")]
 async fn r8_http_failure_keeps_original_actor_until_receipt_commit() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let mut f = Box::pin(Fixture::new(7_139_110, false)).await;
-    f.http_fail.store(true, Ordering::Release);
-    f.append_final();
-    f.start_watcher(true);
-    f.wait_result().await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while f.failed_requests.load(Ordering::Acquire) == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    for (channel, fail_receipt) in [(7_139_110, false), (7_139_151, true)] {
+        let mut f = Box::pin(Fixture::new(channel)).await;
+        if fail_receipt {
+            let records = discord::runtime_store::runtime_root()
+                .unwrap()
+                .join("discord_delivery_records");
+            std::fs::write(&records, b"block receipt directory").unwrap();
+        } else {
+            f.http_fail.store(true, Ordering::Release);
         }
-    })
-    .await
-    .unwrap();
-    assert!(
-        inflight::load_inflight_state_read_only(&ProviderKind::Codex, f.channel.get()).is_some()
-    );
-    assert!(
-        discord::mailbox_snapshot(&f.shared, f.channel)
-            .await
+        f.append_final();
+        f.start_watcher(true);
+        f.wait_result().await;
+        let final_posts = || {
+            f.mutations()
+                .iter()
+                .filter(|request| request.contains(&f.final_body))
+                .count()
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while if fail_receipt {
+                final_posts() == 0
+            } else {
+                f.failed_requests.load(Ordering::Acquire) == 0
+            } {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if fail_receipt {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        let row = inflight::load_inflight_state_read_only(&ProviderKind::Codex, f.channel.get())
+            .expect("a failed HTTP send or receipt write retains the row");
+        let mailbox = discord::mailbox_snapshot(&f.shared, f.channel).await;
+        let actor = mailbox
             .cancel_token
-            .is_some()
-    );
-    assert_eq!(f.shared.restart.global_active.load(Ordering::Acquire), 1);
-    assert!(
-        delivery_record::read_record(&ProviderKind::Codex, f.channel.get())
-            .is_none_or(|r| r.confirmed_deliveries.is_empty())
-    );
-    f.http_fail.store(false, Ordering::Release);
-    f.assert_settled().await;
-    f.stop().await;
+            .as_ref()
+            .expect("the active actor is retained");
+        assert_eq!(f.shared.restart.global_active.load(Ordering::Acquire), 1);
+        let receipt = delivery_record::read_record(&ProviderKind::Codex, f.channel.get());
+        if fail_receipt {
+            assert_eq!(row.turn_nonce, f.row.turn_nonce);
+            assert!(Arc::ptr_eq(actor, &f.token));
+            assert!(!f.token.cancelled.load(Ordering::Acquire));
+            assert!(receipt.is_none());
+            assert_eq!(final_posts(), 1);
+        } else {
+            assert!(receipt.is_none_or(|record| record.confirmed_deliveries.is_empty()));
+            f.http_fail.store(false, Ordering::Release);
+            f.assert_settled().await;
+        }
+        f.stop().await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -988,7 +930,7 @@ async fn r6_live_publication_stops_on_episode_cancel_reset_or_source_guard_chang
     .into_iter()
     .enumerate()
     {
-        let f = Box::pin(Fixture::new(7_139_120 + index as u64, false)).await;
+        let f = Box::pin(Fixture::new(7_139_120 + index as u64)).await;
         let coord = f.shared.tmux_relay_coord(f.channel);
         coord.advance_untyped_frontier(100, None);
         f.ensure_ready().await;
@@ -1040,7 +982,7 @@ async fn r6_live_publication_stops_on_episode_cancel_reset_or_source_guard_chang
 #[tokio::test(flavor = "current_thread")]
 async fn r11_incident_shaped_pending_row_still_rejects_whole_rebind_without_mutation() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let f = Box::pin(Fixture::new(7_139_130, false)).await;
+    let f = Box::pin(Fixture::new(7_139_130)).await;
     let root = inflight::inflight_runtime_root().unwrap();
     let row_path = inflight::inflight_state_path(&root, &ProviderKind::Codex, f.channel.get());
     let before = std::fs::read(&row_path).unwrap();
@@ -1083,7 +1025,7 @@ async fn r1_repaired_episode_admits_one_queued_successor_and_delivers_its_final(
     use std::time::Instant;
 
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let mut f = Box::pin(Fixture::new(7_139_140, false)).await;
+    let mut f = Box::pin(Fixture::new(7_139_140)).await;
     f.append_final();
     f.pin_eof_hint();
     f.handle.paused.store(true, Ordering::Release);
@@ -1213,53 +1155,6 @@ async fn r1_repaired_episode_admits_one_queued_successor_and_delivers_its_final(
         f.mutations(),
         after,
         "the successor cannot be admitted or delivered twice"
-    );
-    f.stop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn r8_receipt_write_failure_holds_recovered_actor_after_http_success() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let mut f = Box::pin(Fixture::new(7_139_151, false)).await;
-    let records = discord::runtime_store::runtime_root()
-        .unwrap()
-        .join("discord_delivery_records");
-    std::fs::write(&records, b"block receipt directory").unwrap();
-    f.append_final();
-    f.start_watcher(true);
-    f.wait_result().await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !f
-            .mutations()
-            .iter()
-            .any(|request| request.contains(&f.final_body))
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let row = inflight::load_inflight_state_read_only(&ProviderKind::Codex, f.channel.get())
-        .expect("receipt failure must retain the original row");
-    assert_eq!(row.turn_nonce, f.row.turn_nonce);
-    let mailbox = discord::mailbox_snapshot(&f.shared, f.channel).await;
-    assert!(Arc::ptr_eq(
-        mailbox
-            .cancel_token
-            .as_ref()
-            .expect("original actor remains owned"),
-        &f.token
-    ));
-    assert_eq!(f.shared.restart.global_active.load(Ordering::Acquire), 1);
-    assert!(!f.token.cancelled.load(Ordering::Acquire));
-    assert!(delivery_record::read_record(&ProviderKind::Codex, f.channel.get()).is_none());
-    assert_eq!(
-        f.mutations()
-            .iter()
-            .filter(|request| request.contains(&f.final_body))
-            .count(),
-        1
     );
     f.stop().await;
 }

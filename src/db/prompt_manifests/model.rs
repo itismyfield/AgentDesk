@@ -68,7 +68,7 @@ impl PromptManifest {
             .iter()
             .filter(|layer| layer.enabled)
             .fold(0_i64, |sum, layer| {
-                sum.saturating_add(layer.original_bytes.unwrap_or(layer.chars).max(0))
+                sum.saturating_add(layer.original_bytes.max(0))
             });
         self.total_input_tokens_est = self
             .layers
@@ -100,8 +100,7 @@ pub struct PromptManifestLayer {
     pub is_truncated: bool,
     /// Byte length of the original content. Lets the dashboard report the true
     /// storage cost of a manifest even after retention trim.
-    #[serde(default)]
-    pub original_bytes: Option<i64>,
+    pub original_bytes: i64,
 }
 
 impl PromptManifestLayer {
@@ -140,7 +139,7 @@ impl PromptManifestLayer {
         let chars = usize_to_i64(content.chars().count());
         let tokens_est = estimate_tokens_from_chars_i64(chars);
         let content_sha256 = sha256_hex(&content);
-        let original_bytes = Some(usize_to_i64(content.len()));
+        let original_bytes = usize_to_i64(content.len());
 
         let cap = retention
             .filter(|cfg| cfg.enabled)

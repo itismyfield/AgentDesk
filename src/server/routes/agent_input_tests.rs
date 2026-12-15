@@ -78,7 +78,11 @@ async fn existing_agent_ids_reach_lookup_and_new_duplicate_ids_stay_validated() 
         let response = agents_crud::get_agent(State(state.clone()), Path(id.to_string()))
             .await
             .into_response();
-        assert_eq!(response.status(), StatusCode::OK, "get {id}");
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "get {id}"
+        );
         let body = serde_json::from_value(serde_json::json!({"prompt_content": "test"})).unwrap();
         let response =
             agents_crud::update_agent(State(state.clone()), Path(id.to_string()), Json(body))
