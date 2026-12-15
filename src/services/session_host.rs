@@ -69,6 +69,7 @@ pub mod traits;
 // Test seams: the Herdr internals the session-host tests reach from their upper-crate hosts.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod herdr_for_test {
+    pub type WriteAdmission = super::herdr::contract::WriteAdmission;
     pub use super::herdr::{
         contract, launch_host, model, observe, pane_probe, policy, provenance, transport, wire,
     };

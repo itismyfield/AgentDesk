@@ -11,14 +11,14 @@ use sqlx::PgPool;
 
 use super::{
     EvidenceProbe, HerdrLaunchEndpoint, HerdrLaunchHost, load_row, on_blocking_thread,
-    pane_location, retire_own_unplaced, source_ref,
+    pane_location, retire_own_pending_as, source_ref,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLocation, HostedOwner,
     HostedRecord, HostedState, ProcessStamp, record_launch_evidence_pg,
 };
 use crate::services::discord::session_transition::UnplacedLease;
-use crate::services::session_host::{PaneOccupant, ServerWitness};
+use crate::services::session_host::{PaneOccupant, ServerWitness, herdr::contract::WriteAdmission};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, context_of_env_path, execution_context,
 };
@@ -245,8 +245,18 @@ pub struct Unplaced<'a> {
 
 /// Resolves the Pending while `lease` holds its channel; every write is a CAS on what was read.
 pub async fn resolve_unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> Resolution {
+    resolve_leased(lease, target, None).await
+}
+
+pub(crate) type BorrowedLease<'a> = &'a UnplacedLease;
+
+pub(crate) async fn resolve_leased(
+    lease: BorrowedLease<'_>,
+    target: &Unplaced<'_>,
+    admission: Option<Arc<WriteAdmission>>,
+) -> Resolution {
     let resolution = if lease.covers(target.owner) {
-        resolve(target).await
+        resolve(target, admission).await
     } else {
         Resolution::Held("the lease is another channel's".into())
     };
@@ -259,7 +269,7 @@ pub async fn resolve_unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> R
     resolution
 }
 
-async fn resolve(target: &Unplaced<'_>) -> Resolution {
+async fn resolve(target: &Unplaced<'_>, admission: Option<Arc<WriteAdmission>>) -> Resolution {
     let (owner, nonce) = (target.owner, target.nonce);
     // Callers read only this node's rows and endpoints; the row must name both and this runtime.
     let root = crate::config::runtime_root().map(|root| root.display().to_string());
@@ -296,6 +306,11 @@ async fn resolve(target: &Unplaced<'_>) -> Resolution {
         };
         match judge(&panes, owner, nonce, &context_of_env_path) {
             Plan::Held(why) => return Resolution::Held(why),
+            Plan::Orphans(_) if admission.is_some() => {
+                return Resolution::Held(
+                    "unrecorded execution needs its own close authority".into(),
+                );
+            }
             Plan::Orphans(orphans) if closed => {
                 return Resolution::Held(format!(
                     "unrecorded executions outlived a close {orphans:?}"
@@ -319,7 +334,7 @@ async fn resolve(target: &Unplaced<'_>) -> Resolution {
                     root,
                     witness,
                 };
-                if let Err(why) = dispose(target, residue).await {
+                if let Err(why) = dispose(target, residue, admission.clone()).await {
                     return Resolution::Held(why);
                 }
             }
@@ -383,13 +398,17 @@ async fn unplaced(target: &Unplaced<'_>) -> Result<bool, String> {
     }
 }
 
-async fn dispose(target: &Unplaced<'_>, residue: Residue) -> Result<(), String> {
+async fn dispose(
+    target: &Unplaced<'_>,
+    residue: Residue,
+    admission: Option<Arc<WriteAdmission>>,
+) -> Result<(), String> {
     if !unplaced(target).await? {
         return Err("the row changed".into());
     }
     let (endpoint, nonce) = (target.endpoint.clone(), target.nonce.to_owned());
     on_blocking_thread(&target.host, move |host| {
-        host.dispose_residue(&endpoint, &nonce, &residue)
+        host.dispose_residue(&endpoint, &nonce, &residue, admission.as_deref())
     })
     .await
     .unwrap_or_else(|| Err("residue removal panicked".into()))
@@ -470,7 +489,8 @@ async fn adopt(
 }
 
 async fn retire(target: &Unplaced<'_>) -> Resolution {
-    let retired = retire_own_unplaced(target.pool, target.owner, target.nonce).await;
+    let owner = (target.owner, super::CHANNEL_OWNER);
+    let retired = retire_own_pending_as(target.pool, owner, target.nonce, None, true).await;
     if retired == Ok(HostedCasOutcome::Written) {
         return Resolution::Retired;
     }

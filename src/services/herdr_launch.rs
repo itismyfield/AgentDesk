@@ -254,6 +254,7 @@ pub trait HerdrLaunchHost: Send + Sync {
         _: &HerdrLaunchEndpoint,
         _nonce: &str,
         _: &unplaced::Residue,
+        _: Option<&crate::services::session_host::herdr::contract::WriteAdmission>,
     ) -> Result<(), String> {
         Err("residue disposal unsupported".into())
     }
@@ -852,22 +853,13 @@ async fn retire_unsent(
     nonce: &str,
     error: HerdrLaunchError,
 ) -> HerdrLaunchError {
-    let retired = retire_own_pending_as(pool, (owner, kind), nonce, None).await;
+    let retired = retire_own_pending_as(pool, (owner, kind), nonce, None, false).await;
     if retired != Ok(HostedCasOutcome::Written) {
         tracing::warn!(nonce, ?retired, ?error, "herdr launch: unsent Pending kept");
     } else if let Err(why) = runtime_marker::clear(owner, nonce).await {
         tracing::warn!(nonce, %why, "herdr launch: unsent retire kept its runtime hint");
     }
     error
-}
-
-/// Retires `nonce`'s Pending only while it still names no pane and no evidence.
-pub(crate) async fn retire_own_unplaced(
-    pool: &PgPool,
-    owner: &HostedOwner,
-    nonce: &str,
-) -> Result<HostedCasOutcome, String> {
-    retire_own_pending(pool, owner, nonce, None).await
 }
 
 /// Retires Pending `nonce` with no launch evidence whose recorded pane is `placed` (`None`: no
@@ -878,7 +870,19 @@ pub async fn retire_own_pending(
     nonce: &str,
     placed: Option<&HostedLocation>,
 ) -> Result<HostedCasOutcome, String> {
-    retire_own_pending_as(pool, (owner, CHANNEL_OWNER), nonce, placed).await
+    retire_own_pending_as(pool, (owner, CHANNEL_OWNER), nonce, placed, false).await
+}
+
+#[cfg(unix)]
+pub(crate) fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {
+    let owner = &record.owner;
+    crate::services::agy_acp::relay::launch::RelayLaunch::inactive(
+        &owner.runtime_root,
+        &record.execution_nonce,
+        &owner.channel_id,
+        &owner.owner_node,
+        record.source_ref.initial_source.as_deref(),
+    )
 }
 
 async fn retire_own_pending_as(
@@ -886,6 +890,7 @@ async fn retire_own_pending_as(
     (owner, kind): (&HostedOwner, SessionIdentityKind),
     nonce: &str,
     placed: Option<&HostedLocation>,
+    require_relay_inactive: bool,
 ) -> Result<HostedCasOutcome, String> {
     let current = load_row(pool, owner, kind)
         .await
@@ -897,6 +902,22 @@ async fn retire_own_pending_as(
                 && record.location.as_ref() == placed
                 && record.expected.is_none() =>
         {
+            if require_relay_inactive && owner.provider == "antigravity" {
+                #[cfg(unix)]
+                {
+                    let record = record.clone();
+                    if !tokio::task::spawn_blocking(move || {
+                        relay_inactive(&record).unwrap_or(false)
+                    })
+                    .await
+                    .unwrap_or(false)
+                    {
+                        return Err("recorded relay is not proven inactive".into());
+                    }
+                }
+                #[cfg(not(unix))]
+                return Err("recorded relay inactivity is unsupported".into());
+            }
             retire_pg(pool, &current, owner, nonce)
                 .await
                 .map_err(|e| format!("{e:?}"))
