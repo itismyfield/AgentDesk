@@ -351,6 +351,72 @@ mod tests {
     }
 
     #[test]
+    fn sealed_setup_write_debt_releases_only_a_proven_unadmitted_relay() {
+        use crate::services::agy_acp::relay::Relay;
+        use serde_json::json;
+
+        for (complete, prompt, unknown, impostor, sealed, quiet) in [
+            (None, false, false, false, true, true),
+            (Some(false), false, false, false, true, true),
+            (None, true, false, false, true, false),
+            (Some(false), true, false, false, true, false),
+            (None, false, true, false, true, false),
+            (Some(false), false, false, true, true, false),
+            (None, false, false, false, false, false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("relay");
+            let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
+            let relay = Relay::create(&dir, header.clone()).unwrap();
+            let mut state = relay.state.0.lock().unwrap();
+            let setup = state.append(Record::Accepted {
+                epoch: 1,
+                action: Action {
+                    key: "setup:1".into(),
+                    cause: 0,
+                    members: Vec::new(),
+                    direction: Direction::Request,
+                    rpc_id: Some(json!(1)),
+                    raw: serde_json::to_vec(&json!({
+                        "jsonrpc":"2.0","id":1,
+                        "method": if impostor { "unrelated" } else { "initialize" }
+                    })).unwrap(),
+                },
+            }).unwrap();
+            if let Some(complete) = complete {
+                state.append(Record::WriteResult { accepted_start: setup.start, complete }).unwrap();
+            }
+            if unknown {
+                state.append(Record::WriteResult { accepted_start: setup.start - 1, complete: false }).unwrap();
+            }
+            if prompt {
+                state.append(Record::Inbound { raw: br#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_vec() }).unwrap();
+                let admitted = state.append(Record::Accepted {
+                    epoch: 1,
+                    action: Action {
+                        key: "foreground-prompt:fixture".into(),
+                        cause: 0,
+                        members: Vec::new(),
+                        direction: Direction::Request,
+                        rpc_id: Some(json!(2)),
+                        raw: br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s"}}"#.to_vec(),
+                    },
+                }).unwrap();
+                state.append(Record::WriteResult { accepted_start: admitted.start, complete: true }).unwrap();
+                state.append(Record::Inbound { raw: br#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#.to_vec() }).unwrap();
+            }
+            state.append(Record::Exit { code: Some(0), signal: None }).unwrap();
+            if sealed {
+                state.append(Record::Seal).unwrap();
+            }
+            let end = state.log.end();
+            drop(state);
+            assert_eq!(sealed_quiet(Prefix::open(&dir, &header).unwrap(), end).unwrap(), quiet);
+            assert_eq!(sealed_unadmitted(Prefix::open(&dir, &header).unwrap(), end).unwrap(), quiet);
+        }
+    }
+
+    #[test]
     fn canceled_and_statusless_tool_patches_stay_quiet_in_the_sealed_relay() {
         use crate::services::agy_acp::relay::Relay;
 

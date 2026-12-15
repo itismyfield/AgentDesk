@@ -640,6 +640,65 @@ fn launch_lifecycle_fixture(
 }
 
 #[tokio::test]
+async fn exited_relay_without_descendants_does_not_wait_for_group_grace() {
+    use super::{RelayChild, UnreapedChild, await_exit, reap};
+    use crate::services::process::reaping::CommandReapExt;
+    use crate::services::process::{ProcessGroupProbe, configure_child_process_group, process_group_probe};
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let header = Header::new(41, Uuid::new_v4(), "test".into());
+    let relay = Relay::create(&tmp.path().join("relay"), header).unwrap();
+    let mut command = std::process::Command::new("/bin/sh");
+    configure_child_process_group(&mut command);
+    let mut child = RelayChild::Std(command.args(["-c", "exit 7"]).spawn_reaping().unwrap());
+    let pid = child.pid().unwrap();
+    let mut sigchld = signal(SignalKind::child()).unwrap();
+    await_exit(&UnreapedChild::new(pid, true), &mut sigchld).await.unwrap();
+    let (keep_open, eof) = tokio::sync::oneshot::channel();
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let status = reap(&mut child, eof, &relay.state, relay.progress).await.unwrap();
+    assert_eq!(status.code(), Some(7));
+    assert!(start.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(process_group_probe(pid), ProcessGroupProbe::Gone);
+    drop(keep_open);
+}
+
+#[tokio::test]
+async fn relay_reaps_the_direct_child_after_setpgid_and_seals_once() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().join("relay");
+    let header = Header::new(41, Uuid::new_v4(), "test".into());
+    let server = launch_lifecycle_fixture(
+        &dir,
+        &header,
+        r#"exec python3 -c 'import os, time
+os.setpgid(0, os.getpgid(os.getppid()))
+assert os.getpgrp() != os.getpid()
+print("moved", flush=True)
+os.close(1)
+time.sleep(5)'"#,
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let mut prefix = Prefix::open(&dir, &header).unwrap();
+    let end = prefix.durable_end().unwrap();
+    let mut records = Vec::new();
+    while let Some(entry) = prefix.next_until(end).unwrap() {
+        records.push(entry.record);
+    }
+    assert!(matches!(
+        records.as_slice(),
+        [Record::Inbound { raw }, Record::Exit { code: None, signal: Some(libc::SIGKILL) }, Record::Seal]
+            if raw == b"moved\n"
+    ));
+}
+
+#[tokio::test]
 async fn leader_exit_and_stdout_eof_each_close_the_owned_relay() {
     for script in [
         "printf 'prefix\\n'; sleep 5 & exit 7",
@@ -768,4 +827,73 @@ async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
     }
     assert_eq!(cancels, 1);
     assert!(sealed);
+}
+
+#[tokio::test]
+async fn soft_cancel_after_broken_stdin_arms_one_retirement_deadline() {
+    use super::cancel::{PromptStop, PromptStopProgress};
+    use std::time::Duration;
+
+    let fixture = Recording::new();
+    let stop = fixture
+        .relay
+        .state
+        .with(move |state| {
+            let key = "foreground-prompt:broken-stdin";
+            let cause = state.intent(fixture.epoch, json!("prompt"))?.start;
+            let span = state.accept(
+                fixture.epoch,
+                Action {
+                    key: key.into(),
+                    cause,
+                    members: Vec::new(),
+                    direction: Direction::Request,
+                    rpc_id: Some(json!(1)),
+                    raw: b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[]}}\n".to_vec(),
+                },
+            )?;
+            state.input_failed = true;
+            state.append(Record::WriteResult {
+                accepted_start: span.start,
+                complete: false,
+            })?;
+            Ok(PromptStop {
+                header: state.header.clone(),
+                epoch: fixture.epoch,
+                id: 1,
+                key: key.into(),
+                force: false,
+            })
+        })
+        .await
+        .unwrap();
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let deadline = start + Duration::from_secs(15);
+    {
+        let mut state = fixture.relay.state.0.lock().unwrap();
+        let end = state.log.end();
+        assert!(matches!(state.stop_prompt(&stop).unwrap(), PromptStopProgress::Accepted));
+        assert_eq!(state.log.end(), end);
+        assert_eq!(state.progress.borrow().cancel_at, Some((1, deadline)));
+        assert!(!state.progress.borrow().retiring);
+        state.append(Record::Inbound {
+            raw: b"stdout still open\n".to_vec(),
+        }).unwrap();
+        assert_eq!(state.progress.borrow().cancel_at, Some((1, deadline)));
+    }
+    let retirement = super::wait_retirement(&fixture.relay.state, fixture.relay.progress.clone());
+    tokio::pin!(retirement);
+    assert!(futures::poll!(&mut retirement).is_pending());
+    tokio::time::advance(Duration::from_secs(14)).await;
+    {
+        let mut state = fixture.relay.state.0.lock().unwrap();
+        assert!(matches!(state.stop_prompt(&stop).unwrap(), PromptStopProgress::Accepted));
+        assert_eq!(state.progress.borrow().cancel_at, Some((1, deadline)));
+        assert!(!state.progress.borrow().retiring);
+    }
+    assert!(futures::poll!(&mut retirement).is_pending());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    retirement.await.unwrap();
+    assert!(fixture.relay.state.0.lock().unwrap().progress.borrow().retiring);
 }
