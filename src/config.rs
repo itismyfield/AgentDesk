@@ -736,6 +736,10 @@ pub fn runtime_root() -> Option<std::path::PathBuf> {
     runtime_root_guard::resolve(dirs::home_dir)
 }
 
+pub(crate) fn test_instance_requested() -> bool {
+    test_instance::requested()
+}
+
 #[cfg(test)]
 mod runtime_root_tests;
 
