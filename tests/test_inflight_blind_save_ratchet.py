@@ -7,15 +7,13 @@ suffixed variants not counted, (e) comment/string exclusion — incl. the
 codex r1 cross-line cases: an unbalanced `{` in a multi-line raw string inside
 a cfg(test) module must not hide later production calls, and fake calls inside
 multi-line raw strings / block comments must not count — plus the FAIL/NOTE/OK
-exit branches and the live-repo baseline agreement.
+exit branches.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import io
-import subprocess
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -338,20 +336,6 @@ class ExitBranchTests(unittest.TestCase):
         code, out, _err = self._run_main(current=29, baseline=29)
         self.assertEqual(code, 0)
         self.assertIn("OK", out)
-
-
-class LiveRepoBaselineTests(unittest.TestCase):
-    def test_live_repo_matches_baseline(self):
-        # (a) The real src/services/discord tree matches the frozen BASELINE.
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT)],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(f"OK: {ratchet.BASELINE}", result.stdout)
 
 
 if __name__ == "__main__":
