@@ -48,6 +48,7 @@ struct StrictApi {
     unowned: bool,
     binding_http: Option<Arc<serenity::Http>>,
     fetch_failure: Option<(bool, String)>,
+    before_scan: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
     before_recent: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
     shared: Arc<SharedData>,
     /// Channel history as `(message, first fetch call index that can see it)`.
@@ -63,6 +64,7 @@ impl StrictApi {
             unowned: false,
             binding_http: None,
             fetch_failure: None,
+            before_scan: Mutex::new(None),
             before_recent: Mutex::new(None),
             shared: Arc::clone(shared),
             channels: HashMap::new(),
@@ -105,6 +107,10 @@ impl StrictApi {
 #[async_trait::async_trait]
 impl CatchUpDiscordApi for StrictApi {
     async fn current_user_id(&self) -> Result<Option<u64>, String> {
+        let before = self.before_scan.lock().unwrap().take();
+        if let Some(before) = before {
+            before.await;
+        }
         Ok(Some(CURRENT_BOT_ID))
     }
 
