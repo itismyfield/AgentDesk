@@ -94,6 +94,7 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "api_caller_observability.rs": "Request-principal classification and uniform log-only API caller attribution records for identity-consuming mutation paths.",
     "bootstrap.rs": "Builds config, database, and shared app state before launch.",
     "cli/": "Operator-facing CLI commands, direct API shims, migrations, and Discord send helpers.",
+    "cluster_join.rs": "Shared cluster-join request types and validation for node IDs, tailnet origins, and PostgreSQL destinations.",
     "compat/": "Centralised home for compatibility/legacy/fallback shims (#1076). Each public item carries a `REMOVE_WHEN` comment so retirement is grep-driven.",
     "app_state.rs": "Shared HTTP route-handler state (`AppState`); lives at crate root below server+services so service-layer handlers reference it without a service→server backflow.",
     "config/": "Config newtypes extracted from the `config.rs` facade, including the provider-keyed `AgentChannels` map.",
