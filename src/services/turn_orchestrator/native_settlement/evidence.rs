@@ -189,7 +189,7 @@ impl ChannelStore {
 
     pub async fn authorize_first_key(&mut self, attempt: &AttemptId) -> Result<(), StoreError> {
         if self
-            .settlement
+            .settlement()
             .clear_fence()
             .is_some_and(|clear| !clear.confirmed())
         {
@@ -217,7 +217,7 @@ impl ChannelStore {
             }
         }
         self.commit_new(
-            self.settlement.epoch(),
+            self.settlement().epoch(),
             SettlementEvent::Attempt {
                 attempt: attempt.clone(),
                 command: Command::MarkKeyed,

@@ -1,4 +1,7 @@
 use super::*;
+use crate::db::turns::TerminalOutcome;
+#[cfg(unix)]
+use poise::serenity_prelude::MessageId;
 
 #[derive(PartialEq, Eq)]
 enum HeldWait {
@@ -6,20 +9,21 @@ enum HeldWait {
     Readiness,
     ConfirmedTurn,
 }
-use crate::db::turns::TerminalOutcome;
-
-impl Owner {
-    #[cfg(unix)]
+#[cfg(unix)]
+impl super::super::HeadLedger {
     pub(in crate::services::turn_orchestrator) fn holds_native_primary(
         &self,
         message: MessageId,
         nonce: &str,
         attempt: Option<&crate::services::turn_orchestrator::native_settlement::AttemptId>,
     ) -> bool {
+        let Some(owner) = self.v2.as_ref() else {
+            return false;
+        };
         let owns = |input: &InputAttempt| {
             input.identity.primary == message.get()
                 && attempt.is_none_or(|id| {
-                    self.snapshot.namespace.as_deref() == Some(id.namespace.as_str())
+                    owner.snapshot.namespace.as_deref() == Some(id.namespace.as_str())
                         && input
                             .attempt
                             .as_ref()
@@ -31,14 +35,16 @@ impl Owner {
                         && primary["turn_nonce"].as_str() == Some(nonce)
                 })
         };
-        self.snapshot.head_injection.iter().any(owns)
-            || self
+        owner.snapshot.head_injection.iter().any(owns)
+            || owner
                 .snapshot
                 .retained_inputs
                 .iter()
                 .any(|entry| entry.native_held() && owns(&entry.input))
     }
+}
 
+impl Owner {
     /// Positive no-content ends this attempt; the original keeps its queue slot and receipt.
     /// Only the distinct successor may acquire a new effect permit.
     #[cfg(any(test, feature = "test-support"))]

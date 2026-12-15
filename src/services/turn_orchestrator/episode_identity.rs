@@ -315,13 +315,11 @@ pub(super) fn finish_turn_if_matches(
             && claim.episode().is_some_and(|episode| {
                 episode.user_message_id == expected_user_message_id.get()
                     && turn_nonce_guard.named_nonce() == Some(episode.turn_nonce.as_str())
-                    && state.queued_head.v2.as_ref().is_some_and(|owner| {
-                        owner.holds_native_primary(
-                            expected_user_message_id,
-                            &episode.turn_nonce,
-                            Some(claim.attempt()),
-                        )
-                    })
+                    && state.queued_head.holds_native_primary(
+                        expected_user_message_id,
+                        &episode.turn_nonce,
+                        Some(claim.attempt()),
+                    )
             }))
         .then_some(())
         .ok_or_else(|| "native lease release claim changed".into()),

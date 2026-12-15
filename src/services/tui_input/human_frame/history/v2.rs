@@ -709,7 +709,7 @@ enum ScopedAttempt {
     Ledger(Registry),
     #[cfg(unix)]
     Channel {
-        ticket: native::Ticket,
+        ticket: Box<native::Ticket>,
         frame_hash: String,
         class_hash: String,
     },
@@ -783,7 +783,7 @@ pub fn with_channel_attempt<T>(
     Ok(with_context(
         Context {
             attempt: ScopedAttempt::Channel {
-                ticket: ticket.clone(),
+                ticket: Box::new(ticket.clone()),
                 frame_hash: hash(frame),
                 class_hash: hash(frame.trim()),
             },
@@ -801,7 +801,7 @@ pub fn scoped_channel_ticket() -> Result<(String, native::Ticket), String> {
     if !context.receipt_only
         && let ScopedAttempt::Channel { ticket, .. } = context.attempt
     {
-        return Ok((context.namespace, ticket));
+        return Ok((context.namespace, *ticket));
     }
     Err("native channel attempt scope unavailable".into())
 }
@@ -912,19 +912,13 @@ pub(super) fn scoped_observed(
         return Some(match c.attempt {
             #[cfg(unix)]
             ScopedAttempt::Channel {
-                ticket:
-                    native::Ticket {
-                        source: Some(source),
-                        ..
-                    },
-                class_hash,
-                ..
-            } if source.provider == provider
-                && source.target["owner"] == session
-                && prompts
-                    .iter()
-                    .flat_map(|p| class_hashes(p))
-                    .any(|h| h == class_hash) =>
+                ticket, class_hash, ..
+            } if ticket.source.as_ref().is_some_and(|source| {
+                source.provider == provider && source.target["owner"] == session
+            }) && prompts
+                .iter()
+                .flat_map(|p| class_hashes(p))
+                .any(|h| h == class_hash) =>
             {
                 ObservedAttempt::Pending
             }

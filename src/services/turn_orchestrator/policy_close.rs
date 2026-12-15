@@ -27,8 +27,9 @@ pub(super) fn permit_ordinary_release(state: &ChannelMailboxState) -> Result<(),
     if state
         .active_user_message_id
         .zip(state.active_turn_nonce.as_deref())
-        .zip(state.queued_head.v2.as_ref())
-        .is_some_and(|((message, nonce), owner)| owner.holds_native_primary(message, nonce, None))
+        .is_some_and(|(message, nonce)| {
+            state.queued_head.holds_native_primary(message, nonce, None)
+        })
     {
         return Err("native lease requires its committed release effect".into());
     }

@@ -389,7 +389,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
             let provider = provider.clone().ok_or_else(refusal)?;
             let transition = _transition_guard.ok_or_else(refusal)?;
             let request = HostedResumeRequest {
-                row_id: session_id,
+                row_id,
                 key: session_key.to_owned(),
                 provider,
                 channel: ChannelId::new(channel),
