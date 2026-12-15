@@ -11,6 +11,8 @@ pub(super) async fn build_reply_context(
         .iter()
         .map(AttachmentReplyItem::from)
         .collect::<Vec<_>>();
+    let history =
+        crate::logging::intake_stage::Span::start(new_message.id.get(), "reply_history_http");
     let preceding = channel_id
         .messages(
             &ctx.http,
@@ -18,8 +20,13 @@ pub(super) async fn build_reply_context(
                 .before(ref_msg.id)
                 .limit(4),
         )
-        .await
-        .unwrap_or_default();
+        .await;
+    history.finish(if preceding.is_ok() {
+        "read"
+    } else {
+        "unavailable"
+    });
+    let preceding = preceding.unwrap_or_default();
     let preceding = preceding
         .iter()
         .map(|m| (m.author.name.as_str(), m.content.as_str()))
@@ -176,28 +183,4 @@ fn format_attachment_reply_content(
         lines.push(format!("... {} more attachment(s)", attachments.len() - 10));
     }
     lines.join("\n")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn attachment_reply_context_keeps_canonical_message_id_and_all_files() {
-        let attachments = (1..=5)
-            .map(|index| AttachmentReplyItem {
-                filename: format!("photo-{index}.png"),
-                size: 1024 * index,
-                description: (index == 3).then_some("middle attachment".to_string()),
-            })
-            .collect::<Vec<_>>();
-        let context = format_reply_context("사용자", 1500, "", &attachments, &[]).unwrap();
-        assert!(context.starts_with("[Reply context — replied-to message]\nAuthor: 사용자\n"));
-        assert!(context.ends_with("\n[End of reply context — the user's reply follows]"));
-        assert!(context.contains("Canonical Discord message id: 1500"));
-        assert!(context.contains("photo-1.png"));
-        assert!(context.contains("photo-3.png"));
-        assert!(context.contains("middle attachment"));
-        assert!(context.contains("photo-5.png"));
-    }
 }

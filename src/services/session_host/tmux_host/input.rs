@@ -10,9 +10,7 @@ use crate::services::session_host::submit::{
     AuthorizedHostTarget, InputSource, KeyOutcome, PinnedInput, SubmitOutcome, SubmitPayload,
     Target, TmuxInputMode,
 };
-use crate::services::tui_input::bounded_tmux::{
-    BoundedTmuxError, run_bounded_tmux, run_with_budget,
-};
+use crate::services::tui_input::bounded_tmux::{BoundedTmuxError, run_bounded_tmux};
 use crate::services::tui_input::writer_lease;
 
 impl TmuxHost {
@@ -41,15 +39,6 @@ impl TmuxHost {
 
     pub(crate) fn run_submission(&self, args: &[&str]) -> Result<Output, String> {
         run_submission(args)
-    }
-    pub(crate) fn run_actor(
-        &self,
-        program: &Path,
-        session: &str,
-        budget: Duration,
-        args: &[&str],
-    ) -> Result<Output, BoundedTmuxError> {
-        run_actor(program, session, budget, args)
     }
     pub(crate) fn run_busy(
         &self,
@@ -109,29 +98,19 @@ impl TmuxHost {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn actor_input_for_test(
+    pub fn pinned_input_for_test(
         &self,
         program: &Path,
         session: &str,
-        budget: Duration,
-        payload: SubmitPayload<'_>,
-    ) -> SubmitOutcome {
-        self.actor_input(program, session, budget, payload)
-    }
-
-    pub(crate) fn actor_input(
-        &self,
-        program: &Path,
-        session: &str,
-        budget: Duration,
-        payload: SubmitPayload<'_>,
-    ) -> SubmitOutcome {
-        self.submit_tmux(
-            session,
-            TmuxInputMode::Actor { program, budget },
-            InputSource::Inherited,
-            payload,
+        input: PinnedInput<'_>,
+        codex: bool,
+    ) -> KeyOutcome {
+        self.busy_input(
+            program,
+            &format!("={session}:"),
+            SubmitPayload::Pinned { input, codex },
         )
+        .into_key()
     }
 
     pub(crate) fn busy_input(
@@ -181,7 +160,6 @@ pub(in crate::services::session_host) fn submit(
         }
         SubmitPayload::Pinned { input, codex } => pinned(
             mode,
-            session,
             &target,
             input,
             codex,
@@ -190,7 +168,6 @@ pub(in crate::services::session_host) fn submit(
         #[cfg(unix)]
         SubmitPayload::PinnedControl { input, pin } => pinned(
             mode,
-            session,
             &target,
             input,
             false,
@@ -207,7 +184,6 @@ pub(in crate::services::session_host) fn submit(
                     .map_err(|e| e.to_string())?;
                 command(
                     mode,
-                    session,
                     &target,
                     &["load-buffer", "-b", buffer, &file.path().to_string_lossy()],
                 )
@@ -216,7 +192,7 @@ pub(in crate::services::session_host) fn submit(
             SubmitOutcome::output(loaded())
         }
         SubmitPayload::LoadFile { buffer, path } => {
-            command(mode, session, &target, &["load-buffer", "-b", buffer, path])
+            command(mode, &target, &["load-buffer", "-b", buffer, path])
         }
         SubmitPayload::Literal(text) => match mode {
             TmuxInputMode::Platform => {
@@ -249,7 +225,7 @@ pub(in crate::services::session_host) fn submit(
                     writer_lease::content("tmux", session, || run_submission(&args))
                 })());
             }
-            command(mode, session, &target, &args)
+            command(mode, &target, &args)
         }
         SubmitPayload::Keys(keys) => {
             let names: Vec<_> = keys.iter().copied().map(tmux_key_name).collect();
@@ -279,15 +255,12 @@ fn keys_command(
             tmux::session_identity::require_managed(session).and_then(|()| run_submission(&args)),
         );
     }
-    command(mode, session, target, &args)
+    command(mode, target, &args)
 }
 
-fn command(mode: TmuxInputMode<'_>, session: &str, target: &str, args: &[&str]) -> SubmitOutcome {
+fn command(mode: TmuxInputMode<'_>, target: &str, args: &[&str]) -> SubmitOutcome {
     match mode {
         TmuxInputMode::Submission => SubmitOutcome::output(run_submission(args)),
-        TmuxInputMode::Actor { program, budget } => {
-            SubmitOutcome::bounded(run_actor(program, session, budget, args))
-        }
         TmuxInputMode::Busy { program, .. } => {
             SubmitOutcome::bounded(run_busy(program, target, args))
         }
@@ -299,7 +272,6 @@ fn command(mode: TmuxInputMode<'_>, session: &str, target: &str, args: &[&str]) 
 
 fn pinned(
     mode: TmuxInputMode<'_>,
-    session: &str,
     target: &str,
     input: PinnedInput<'_>,
     codex: bool,
@@ -338,7 +310,6 @@ fn pinned(
             let args = args(target);
             match command(
                 mode,
-                session,
                 target,
                 &args.iter().map(String::as_str).collect::<Vec<_>>(),
             )
@@ -377,7 +348,7 @@ fn pinned(
                 &applied_command,
                 &held_command,
             ];
-            match command(mode, session, target, &args).into_output() {
+            match command(mode, target, &args).into_output() {
                 Ok(out) if out.status.success() => {
                     match String::from_utf8_lossy(&out.stdout).trim() {
                         answer if answer == applied => KeyOutcome::Applied,
@@ -408,48 +379,6 @@ pub(crate) fn run_submission(args: &[&str]) -> Result<Output, String> {
             })
             .join()
             .unwrap_or_else(|_| Err("tmux submission worker panicked".into()))
-    })
-}
-
-fn actor_command(program: &Path, args: &[&str]) -> std::io::Result<Command> {
-    let mut command = runtime_command(program)?;
-    tmux::input_command(&mut command, args)?;
-    Ok(command)
-}
-
-pub(crate) fn run_actor(
-    program: &Path,
-    session: &str,
-    budget: Duration,
-    args: &[&str],
-) -> Result<std::process::Output, BoundedTmuxError> {
-    if matches!(args.first(), Some(&"send-keys" | &"paste-buffer")) {
-        crate::services::platform::tmux::session_identity::require_managed_with_program(
-            session, program, budget,
-        )
-        .map_err(|error| {
-            BoundedTmuxError::Spawn(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                error,
-            ))
-        })?;
-    }
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let mut command = actor_command(program, args).map_err(BoundedTmuxError::Spawn)?;
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(BoundedTmuxError::Spawn)?
-                    .block_on(run_with_budget(&mut command, budget))
-            })
-            .join()
-            .unwrap_or_else(|_| {
-                Err(BoundedTmuxError::Spawn(std::io::Error::other(
-                    "tmux worker panicked",
-                )))
-            })
     })
 }
 

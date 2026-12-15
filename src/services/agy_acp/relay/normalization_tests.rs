@@ -25,7 +25,7 @@ impl Recording {
             .0
             .lock()
             .unwrap()
-            .attach(header.clone())
+            .attach(header.clone(), true)
             .unwrap()
             .0
             .epoch;
@@ -39,13 +39,22 @@ impl Recording {
     }
 
     fn append(&mut self, messages: &[Value]) -> &TurnOutput {
+        self.append_as(messages, "foreground")
+    }
+
+    fn append_as(&mut self, messages: &[Value], class: &str) -> &TurnOutput {
         let mut state = self.relay.state.0.lock().unwrap();
         let epoch = self.epoch;
         for message in messages {
             let mut raw = Vec::new();
             rpc::write_line(&mut raw, message).unwrap();
             if message.get("method").is_some() && message.get("id").is_some() {
-                let key = message["id"].to_string();
+                let id = &message["id"];
+                let key = if message["method"] == "session/prompt" {
+                    format!("{class}-prompt:{id}")
+                } else {
+                    id.to_string()
+                };
                 let cause = state.intent(epoch, json!({"input":key})).unwrap().start;
                 let accepted = state
                     .accept(
@@ -96,6 +105,194 @@ fn done(id: u64) -> Value {
 }
 
 #[test]
+fn recorded_stop_rejects_foreign_identity_and_never_retires_the_next_prompt() {
+    use super::cancel::{PromptStop, PromptStopProgress};
+
+    let mut log = Recording::new();
+    log.append(&[prompt(1)]);
+    log.append_as(&[prompt(3)], "steering");
+    let mut first = PromptStop {
+        header: log.relay.header.clone(),
+        epoch: log.epoch,
+        id: 1,
+        key: "foreground-prompt:1".into(),
+        force: false,
+    };
+    {
+        let mut state = log.relay.state.0.lock().unwrap();
+        let end = state.log.end();
+        for bad in [
+            PromptStop {
+                epoch: first.epoch + 1,
+                ..first.clone()
+            },
+            PromptStop {
+                key: "different-turn".into(),
+                ..first.clone()
+            },
+            PromptStop {
+                header: Header {
+                    execution_nonce: Uuid::new_v4(),
+                    ..first.header.clone()
+                },
+                ..first.clone()
+            },
+        ] {
+            assert!(matches!(
+                state.stop_prompt(&bad).unwrap(),
+                PromptStopProgress::Rejected
+            ));
+        }
+        assert_eq!(state.log.end(), end);
+        assert!(matches!(
+            state.stop_prompt(&first).unwrap(),
+            PromptStopProgress::Accepted
+        ));
+        let once = state.log.end();
+        assert!(matches!(
+            state.stop_prompt(&first).unwrap(),
+            PromptStopProgress::Accepted
+        ));
+        assert_eq!(state.log.end(), once);
+    }
+    log.append(&[done(1), done(3), prompt(2)]);
+    first.force = true;
+    let mut state = log.relay.state.0.lock().unwrap();
+    let end = state.log.end();
+    assert!(matches!(
+        state.stop_prompt(&first).unwrap(),
+        PromptStopProgress::Rejected
+    ));
+    assert_eq!(state.finish_prompt_stop(&first, true), Some(false));
+    assert!(!state.progress.borrow().retiring);
+    assert_eq!(state.log.end(), end);
+
+    let second = PromptStop {
+        id: 2,
+        key: "foreground-prompt:2".into(),
+        ..first
+    };
+    assert!(matches!(
+        state.stop_prompt(&second).unwrap(),
+        PromptStopProgress::Writing(_)
+    ));
+    assert_eq!(state.finish_prompt_stop(&second, false), None);
+    assert!(!state.progress.borrow().retiring);
+    assert_eq!(state.finish_prompt_stop(&second, true), Some(true));
+    assert!(state.progress.borrow().retiring);
+}
+
+#[test]
+fn recorded_approval_replays_only_the_exact_written_prompt() {
+    use super::output::{RecordedTerminal, prompt_action, prompt_intent, recorded_prompt};
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
+    use std::num::NonZeroU64;
+
+    let mut log = Recording::new();
+    log.append(&[prompt(1), chunk("agent_message_chunk", "previous"), done(1)]);
+    let key = TurnKey {
+        destination: NonZeroU64::new(41).unwrap(),
+        id: NonZeroU64::new(9).unwrap(),
+        nonce: Uuid::new_v4(),
+    };
+    let session = Uuid::new_v4();
+    let model = |id| json!([{"id":"model","type":"select","currentValue":id}]);
+    log.append(&[
+        rpc::request(10, "session/new", wire::new_session_params("/w", None)),
+        rpc::response(
+            &json!(10),
+            json!({"sessionId":session,"configOptions":model("initial")}),
+        ),
+        rpc::request(11, "session/resume", json!({"sessionId":session})),
+        rpc::response(&json!(11), json!({"configOptions":model("resumed")})),
+        rpc::request(
+            12,
+            "session/set_config_option",
+            json!({"sessionId":session,"configId":"model","value":"explicit"}),
+        ),
+        rpc::response(&json!(12), json!({"configOptions":model("explicit")})),
+        rpc::notification(
+            "session/update",
+            json!({"sessionId":session,"update":{
+                "sessionUpdate":"config_option_update","configOptions":model("latest")
+            }}),
+        ),
+    ]);
+    let header = log.relay.header.clone();
+    let accepted = {
+        let mut state = log.relay.state.0.lock().unwrap();
+        let intent = state.intent(log.epoch, prompt_intent(key)).unwrap();
+        let mut bytes = Vec::new();
+        rpc::write_line(
+            &mut bytes,
+            &rpc::request(
+                2,
+                "session/prompt",
+                wire::prompt_params(&session.to_string(), "exact"),
+            ),
+        )
+        .unwrap();
+        state
+            .accept(
+                log.epoch,
+                Action {
+                    key: prompt_action(key),
+                    cause: intent.start,
+                    members: Vec::new(),
+                    direction: Direction::Request,
+                    rpc_id: Some(json!(2)),
+                    raw: bytes,
+                },
+            )
+            .unwrap()
+    };
+    log.append(&[
+        done(99),
+        chunk("agent_message_chunk","another conversation"),
+        rpc::notification("session/update",json!({"sessionId":session,"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"proof"}}})),
+        rpc::notification("session/update",json!({"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}})),
+        done(2),
+        rpc::notification("session/update",json!({"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}})),
+    ]);
+    assert!(
+        recorded_prompt(&log.relay.dir, &header, key)
+            .unwrap()
+            .is_none()
+    );
+    log.relay
+        .state
+        .0
+        .lock()
+        .unwrap()
+        .append(Record::WriteResult {
+            accepted_start: accepted.start,
+            complete: true,
+        })
+        .unwrap();
+    let restored = recorded_prompt(&log.relay.dir, &header, key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.conversation, session);
+    assert_eq!(restored.start, accepted.start);
+    assert_eq!(restored.output.body, "answer");
+    assert_eq!(restored.output.model.as_ref().unwrap().id, "latest");
+    assert_eq!(restored.output.render_activity().len(), 1);
+    assert!(matches!(
+        restored.terminal,
+        Some((_, RecordedTerminal::Stop(StopReason::EndTurn)))
+    ));
+    let foreign = TurnKey {
+        nonce: Uuid::new_v4(),
+        ..key
+    };
+    assert!(
+        recorded_prompt(&log.relay.dir, &header, foreign)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn acp_thought_text_survives_without_entering_reply_body() {
     let mut log = Recording::new();
     let turn = log.append(&[
@@ -118,6 +315,69 @@ fn acp_thought_text_survives_without_entering_reply_body() {
     let empty = log.append(&[prompt(2), chunk("agent_thought_chunk", "생각만"), done(2)]);
     assert!(empty.body.trim().is_empty());
     assert_eq!(empty.activity, [(0, Activity::Thought("생각만".into()))]);
+}
+
+#[test]
+fn acp_activity_preserves_order_and_updates_existing_card_identity() {
+    let mut log = Recording::new();
+    let live = log
+        .append(&[
+            prompt(1),
+            chunk("agent_thought_chunk", "먼저 "),
+            chunk("agent_thought_chunk", "검토"),
+            update(json!({
+                "sessionUpdate":"tool_call","toolCallId":"one","kind":"execute",
+                "status":"in_progress","title":"do not show this title",
+                "rawInput":{"CommandLine":"git status","other":"do not show this argument"}
+            })),
+            chunk("agent_message_chunk", "답"),
+            chunk("agent_thought_chunk", "다시"),
+        ])
+        .render_activity();
+    let turn = log.append(&[
+        chunk("agent_thought_chunk", " 확인"),
+        update(json!({
+            "sessionUpdate":"tool_call_update","toolCallId":"one","status":"completed",
+            "rawOutput":{"exitCode":1,"combinedOutput":"do not show this output"}
+        })),
+        chunk("agent_message_chunk", "변"),
+        done(1),
+    ]);
+    let sealed = turn.render_activity();
+    let positions = |activity: &[super::output::RenderedActivity]| {
+        activity
+            .iter()
+            .map(|item| (item.ordinal, item.piece, item.body_offset))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(positions(&live), [(0, 0, 0), (2, 0, 0), (3, 0, "답".len())]);
+    assert_eq!(positions(&sealed), positions(&live));
+    assert_eq!(sealed[0].payload, "-# 💭 생각\n먼저 검토");
+    assert_eq!(live[1].payload, "-# ▸ Bash  git status  ?");
+    assert_eq!(sealed[1].payload, "-# ▸ Bash  git status  ✗");
+    assert_eq!(live[2].payload, "-# 💭 생각\n다시");
+    assert_eq!(sealed[2].payload, "-# 💭 생각\n다시 확인");
+    assert_eq!(turn.body, "답변");
+}
+
+#[test]
+fn acp_activity_keeps_thinking_label_inside_utf16_limit() {
+    let mut log = Recording::new();
+    let text = "나💭".repeat(1_000);
+    let activity = log
+        .append(&[prompt(1), chunk("agent_thought_chunk", &text), done(1)])
+        .render_activity();
+    assert!(activity.len() > 1);
+    assert!(activity[0].payload.starts_with("-# 💭 생각\n"));
+    for (index, item) in activity.iter().enumerate() {
+        assert_eq!((item.ordinal, item.piece, item.body_offset), (0, index, 0));
+        assert!(item.payload.encode_utf16().count() <= 2_000);
+    }
+    let recovered: String = activity
+        .iter()
+        .map(|item| item.payload.trim_start_matches("-# 💭 생각\n"))
+        .collect();
+    assert_eq!(recovered, text);
 }
 
 #[test]
@@ -281,6 +541,10 @@ fn agy_completed_footer_matches_shared_tui_format() {
     let context = turn.usage.as_ref().unwrap();
     assert_eq!((context.used, context.size), (2, 3));
     assert_eq!(turn.completed_footer(Some(2000), started, ended), expected);
+    assert_eq!(
+        turn.completed_footer_with_quota(Some(2000), started, ended, None),
+        expected,
+    );
 
     let end = log.prefix.position();
     let first = std::mem::take(&mut log.output.turn);
@@ -332,4 +596,26 @@ fn agy_completed_footer_matches_shared_tui_format() {
     ] {
         assert_eq!(snapshot.completed_footer(elapsed_ms, start, end), line);
     }
+}
+
+#[test]
+fn isolated_relay_addresses_resolve_to_the_same_owned_endpoint() {
+    use super::journal::instance_socket_address;
+    use std::path::Path;
+
+    let root =
+        Path::new("/Users/example-user/.adk/dev/instances/5931fc56-9d2a-4ccf-b230-b1fde9d939a6");
+    let relative = Path::new("ar/498d6398f5c9423495e9fb7594d58547/relay");
+    let dir = root.join(relative);
+    assert!(dir.join("control.sock").as_os_str().len() > 108);
+    assert_eq!(
+        instance_socket_address(&dir, root, root).unwrap(),
+        relative.join("control.sock")
+    );
+    assert_eq!(
+        instance_socket_address(&dir, root, &root.join("workspaces/antigravity")).unwrap(),
+        Path::new("../..").join(relative).join("control.sock")
+    );
+    assert!(instance_socket_address(&dir, root, Path::new("/outside")).is_err());
+    assert!(instance_socket_address(&root.join("ar/foreign/relay"), root, root).is_err());
 }

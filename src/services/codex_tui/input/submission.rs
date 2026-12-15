@@ -1,6 +1,7 @@
 //! Complete current-composer evidence used by guarded prompt submission.
 
 use super::*;
+use tracing::Instrument;
 
 const MAX_UNFOLDED_SUBMISSION_CHARS: usize = 1000;
 const SUBMISSION_RESERVED_ROWS: usize = 10;
@@ -52,11 +53,36 @@ pub fn notify_owned_draft(channel: u64) {
     let Some(pool) = crate::db::cancel_tombstones::global_pool() else {
         return;
     };
-    let result = crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |pool| async move { enqueue_draft_notice(&pool, channel, &event).await },
-        |error| error,
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        tracing::warn!(
+            channel,
+            "Codex draft notice has no active runtime after submission"
+        );
+        return;
+    };
+    let (done, settled) = std::sync::mpsc::sync_channel(1);
+    let deadline = crate::utils::bridge_deadline::current();
+    runtime.spawn(
+        async move {
+            let enqueue = enqueue_draft_notice(pool, channel, &event);
+            let result = match deadline {
+                Some(limit) if std::time::Instant::now() >= limit => {
+                    Err("draft notice work deadline exceeded".to_owned())
+                }
+                Some(limit) => match tokio::time::timeout_at(limit.into(), enqueue).await {
+                    Ok(result) if std::time::Instant::now() < limit => result,
+                    _ => Err("draft notice work deadline exceeded".to_owned()),
+                },
+                None => enqueue.await,
+            };
+            let _ = done.send(result);
+        }
+        .instrument(crate::logging::intake_timing::carry()),
     );
+    let result = settled
+        .recv()
+        .map_err(|_| "draft notice task stopped".to_owned())
+        .and_then(std::convert::identity);
     if let Err(error) = result {
         tracing::warn!(channel, %error, "Codex draft notice enqueue failed after submission");
     }
@@ -182,100 +208,10 @@ pub(super) fn submission_snapshot_with_pane(
     (snapshot, pane)
 }
 
-/// The whole visible composer body; a partial row or unknown layout proves no ownership.
-pub fn submission_draft_in_pane(pane: &str) -> Option<String> {
-    submission_draft_with_start_in_pane(pane).map(|(_, body)| body)
-}
-
-fn submission_draft_with_start_in_pane(pane: &str) -> Option<(usize, String)> {
-    super::composer_status::composer_draft_with_start_in_pane(pane)
-}
-
-/// Submission requires a complete empty body or one raw dim compact suggestion row.
-pub fn submission_readiness_from_ansi_pane(pane_with_escapes: &str) -> (bool, bool, String) {
-    let plain = strip_ansi_escape_sequences(pane_with_escapes);
-    let draft = submission_draft_with_start_in_pane(pane_with_escapes).map(|(_, body)| body);
-    let dim_hint = draft
-        .as_deref()
-        .is_some_and(|body| !body.is_empty() && !body.contains('\n'))
-        && submission_composer_start_in_pane(pane_with_escapes)
-            .and_then(|at| pane_with_escapes.lines().nth(at))
-            .is_some_and(submission_compact_body_is_fully_dim);
-    let empty = draft.as_deref().is_some_and(str::is_empty) || dim_hint;
-    (
-        empty && !submission_modal_in_pane(&plain) && !submission_busy_in_pane(&plain),
-        draft.as_deref().is_some_and(|body| !body.is_empty()) && !dim_hint,
-        prompt_ready_debug_tail(&plain),
-    )
-}
-
-fn submission_compact_body_is_fully_dim(line: &str) -> bool {
-    super::composer_status::compact_body_is_fully_dim(line)
-}
-
-// The same complete body proof supplies the current composer boundary.
-fn submission_composer_start_in_pane(pane: &str) -> Option<usize> {
-    submission_draft_with_start_in_pane(pane).map(|(at, _)| at)
-}
-
-// Only the contiguous control block directly above the composer can establish a modal.
-fn submission_control_rows(pane: &str) -> Option<Vec<&str>> {
-    let composer = submission_composer_start_in_pane(pane)?;
-    let lines: Vec<&str> = pane.lines().collect();
-    let start = lines[..composer]
-        .iter()
-        .rposition(|line| line.trim().is_empty())
-        .map_or(0, |at| at + 1);
-    Some(lines[start..composer].to_vec())
-}
-
-/// Modal controls are outside the complete current composer, not inside its prompt body.
-pub fn submission_modal_in_pane(pane: &str) -> bool {
-    let Some(controls) = submission_control_rows(pane) else {
-        return pane_has_codex_interactive_modal_in_pane(pane)
-            || pane
-                .trim_end()
-                .to_ascii_lowercase()
-                .ends_with("press enter to continue");
-    };
-    let header = controls.iter().rev().find(|line| !line.trim().is_empty());
-    let choice = |line: &str| {
-        let line = line.trim().strip_prefix('›').unwrap_or(line.trim()).trim();
-        line.split_once(". ")
-            .or_else(|| line.split_once(") "))
-            .is_some_and(|(number, _)| {
-                !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit())
-            })
-    };
-    let has_choice = controls.iter().any(|line| choice(line));
-    header.is_some_and(|line| choice(line) || pane_shows_codex_interactive_modal(line))
-        || controls.iter().any(|line| {
-            let lower = line.trim().to_ascii_lowercase();
-            [
-                "enter to confirm",
-                "esc to cancel",
-                "press enter to continue",
-                "select an option",
-            ]
-            .iter()
-            .any(|legend| lower.contains(legend))
-                || CODEX_INTERACTIVE_MODAL_MARKERS.iter().any(|marker| {
-                    lower.strip_prefix(marker).is_some_and(|suffix| {
-                        has_choice
-                            || suffix.is_empty()
-                            || suffix.starts_with('?')
-                            || suffix.starts_with('!')
-                    })
-                })
-        })
-}
-
-/// Only active-turn control rows outside the current composer veto a guarded submission.
-pub fn submission_busy_in_pane(pane: &str) -> bool {
-    let Some(composer) = submission_composer_start_in_pane(pane) else {
-        return false;
-    };
-    pane_has_codex_active_turn_in_pane(&pane.lines().take(composer).collect::<Vec<_>>().join("\n"))
+pub fn submission_readiness_from_ansi_pane(pane: &str) -> (bool, bool, String) {
+    let plain = strip_ansi_escape_sequences(pane);
+    let (ready, draft) = super::composer_content::submission_readiness(pane, &plain);
+    (ready, draft, prompt_ready_debug_tail(&plain))
 }
 
 #[cfg(test)]

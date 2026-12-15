@@ -14,7 +14,7 @@ python3 scripts/ci/cargo_test_filters.py || error "main, nightly and Windows war
 readonly REQUIRED_CHECKS_JSON='["CI required"]'
 readonly REQUIRED_CHECK_MIRROR_SHA256="57c78a2ea1d5587ff1c74d5d25e2e32d25814198c5ee966e2297845c6230a30d"
 read -r WSL_RUST_BUILD_RUNNER <<'EXPR'
-${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
+${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || vars.ADK_CI_BUILD_RUNNER == 'gcp' && '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
 EXPR
 readonly WSL_RUST_BUILD_RUNNER
 readonly RUNNER_MEMORY_STEPS_JSON='{
@@ -42,7 +42,7 @@ verify_helper_hash scripts/ci/generated_artifact_steps.rb 14fc52c6633900b8c80c99
 verify_helper_hash scripts/ci/main_script_check_shards.rb 32824c22da10751076c631fefc142e38a5accb1266cd1d80253fa3526cabc265 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py f9b47eab7082b6ec36eaadc033373661e8bf20135d354e2d6dbf7f7aaaeef18d || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 1ca39757f398e0764972f6907d6e84a0dc95eb9c6119267cba7d7891dcd7d947 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0463dcea5dec575b1506388a3d75227a876ab8734fd4fad7baf10bc0e1b0be2b || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1

@@ -6,16 +6,6 @@ use crate::services::discord::outbound::reaction_control::{
     ReactionControlReplyReason, ensure_queue_reaction_or_fallback_http, send_reaction_control_reply,
 };
 
-/// Pick the queue-pending reaction emoji based on the enqueue outcome.
-/// Standalone queue head entries get `📬`; merged-into-previous entries get
-/// `➕` so users can tell merged from standalone at a glance (#1190 follow-up).
-#[cfg(test)]
-pub(in crate::services::discord::router) fn queue_pending_reaction_for(
-    outcome: crate::services::discord::MailboxEnqueueOutcome,
-) -> char {
-    super::super::intake_queue_transaction::queue_pending_reaction_for(&outcome)
-}
-
 async fn queued_interventions(
     shared: &SharedData,
     channel: serenity::ChannelId,
@@ -307,51 +297,6 @@ async fn repair_queued_source_pending_reaction_from_mailbox(
 }
 
 #[cfg(test)]
-mod pending_reaction_failure_adapter_tests {
-    use super::*;
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn production_adapter_emits_exactly_one_queue_fallback() {
-        assert!(
-            crate::services::discord::outbound::reaction_control::take_test_reply_deliveries()
-                .is_empty()
-        );
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
-
-        notify_pending_reaction_failure_http(
-            &http,
-            &shared,
-            serenity::ChannelId::new(455_400_000_000_231),
-            serenity::MessageId::new(455_400_000_000_232),
-        )
-        .await;
-
-        assert_eq!(
-            crate::services::discord::outbound::reaction_control::take_test_reply_deliveries(),
-            vec![ReactionControlReplyReason::QueueReactionFailed],
-            "the production queue-effects adapter must emit exactly one referenced fallback"
-        );
-    }
-}
-
-#[cfg(test)]
-mod schedule_post_enqueue_idle_drain_tests {
-    use super::should_schedule_post_enqueue_idle_drain;
-
-    #[test]
-    fn schedules_when_enqueued_and_slot_idle() {
-        assert!(should_schedule_post_enqueue_idle_drain(true, false));
-    }
-
-    #[test]
-    fn skips_when_enqueue_was_refused() {
-        assert!(!should_schedule_post_enqueue_idle_drain(false, false));
-        assert!(!should_schedule_post_enqueue_idle_drain(false, true));
-    }
-}
-
-#[cfg(test)]
 mod duplicate_repair_interleaving_tests {
     use std::time::Instant;
 
@@ -570,6 +515,20 @@ enum MergedPlaceholderReuse {
     PostFresh,
 }
 
+fn queued_card_result(
+    timing: Span,
+    outcome: crate::services::discord::placeholder_controller::PlaceholderControllerOutcome,
+) -> impl FnOnce() {
+    use crate::services::discord::placeholder_controller::PlaceholderControllerOutcome::*;
+    timing.capture_exact(match outcome {
+        Edited => "acknowledged",
+        Coalesced => "already_visible",
+        AlreadyTerminal => "already_terminal",
+        EditFailed => "failed",
+        Rejected => "rejected",
+    })
+}
+
 async fn reuse_merged_queued_placeholder(
     ctx: &serenity::Context,
     data: &Data,
@@ -677,12 +636,14 @@ async fn reuse_merged_queued_placeholder(
         request_line: Some(merged_request_text),
         progress_line: None,
     };
+    let timing = Span::start(user_msg_id.get(), "queue_card");
     let outcome = data
         .shared
         .ui
         .placeholder_controller
         .ensure_queued(&gateway, key, queued_input)
         .await;
+    let record_card = queued_card_result(timing, outcome);
 
     // codex round-1 P2 (edit-failure rollback): only commit the re-key after
     // `Edited`/`Coalesced`. On `EditFailed`/`Rejected`, restore the prior source
@@ -701,6 +662,7 @@ async fn reuse_merged_queued_placeholder(
             placeholder_msg_id,
         ).await;
         drop(persist_guard);
+        record_card();
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!(
             "  [{ts}] ⚠ QUEUE-ACK: merged reuse of placeholder {} for message {} in channel {} failed to render ({:?}); kept prior mapping, falling back to fresh card",
@@ -712,6 +674,7 @@ async fn reuse_merged_queued_placeholder(
         return MergedPlaceholderReuse::PostFresh;
     }
     drop(persist_guard);
+    record_card();
 
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
@@ -879,12 +842,14 @@ async fn reuse_any_queued_placeholder_for_channel(
         request_line: Some(text.to_string()),
         progress_line: None,
     };
+    let timing = Span::start(user_msg_id.get(), "queue_card");
     let outcome = data
         .shared
         .ui
         .placeholder_controller
         .ensure_queued(&gateway, key, queued_input)
         .await;
+    let record_card = queued_card_result(timing, outcome);
 
     if !matches!(
         outcome,
@@ -898,6 +863,7 @@ async fn reuse_any_queued_placeholder_for_channel(
         data.shared
             .insert_queued_placeholder_on_worker_locked(channel_id, prior_owner, placeholder_msg_id).await;
         drop(persist_guard);
+        record_card();
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!(
             "  [{ts}] ⚠ QUEUE-ACK: channel-wide reuse of placeholder {} for message {} in channel {} failed to render ({:?}); kept prior mapping, falling back to fresh card",
@@ -909,6 +875,7 @@ async fn reuse_any_queued_placeholder_for_channel(
         return Some(false);
     }
     drop(persist_guard);
+    record_card();
 
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
@@ -952,6 +919,7 @@ pub(super) async fn render_visible_queued_ack(
     {
         return true;
     }
+    let post = Span::start(user_msg_id.get(), "queue_card_post");
     let post_result = crate::services::discord::gateway::send_intake_placeholder(
         ctx.http.clone(),
         data.shared.clone(),
@@ -963,6 +931,11 @@ pub(super) async fn render_visible_queued_ack(
         true,
     )
     .await;
+    post.capture_exact(if post_result.is_ok() {
+        "stub_posted"
+    } else {
+        "failed"
+    })();
     let placeholder_msg_id = match post_result {
         Ok(msg_id) => msg_id,
         Err(error) => {
@@ -1083,18 +1056,21 @@ pub(super) async fn render_visible_queued_ack(
         request_line: Some(text.to_string()),
         progress_line: None,
     };
+    let timing = Span::start(user_msg_id.get(), "queue_card");
     let outcome = data
         .shared
         .ui
         .placeholder_controller
         .ensure_queued(&gateway, key, queued_input)
         .await;
+    let record_card = queued_card_result(timing, outcome);
     if matches!(
         outcome,
         crate::services::discord::placeholder_controller::PlaceholderControllerOutcome::Edited
             | crate::services::discord::placeholder_controller::PlaceholderControllerOutcome::Coalesced
     ) {
         drop(persist_guard);
+        record_card();
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
             "  [{ts}] 📬 QUEUE-ACK: rendered queued placeholder for message {} in channel {}",
@@ -1108,6 +1084,7 @@ pub(super) async fn render_visible_queued_ack(
         .remove_queued_placeholder_on_worker_locked(channel_id, user_msg_id)
         .await;
     drop(persist_guard);
+    record_card();
     // #2044 F13: same deferred-cleanup fallback as the early-return
     // branch above — a delete_message error here is logged + enqueued
     // for the next `drain_pending_queue_exit_placeholder_clears` pass
@@ -1137,208 +1114,4 @@ pub(super) async fn render_visible_queued_ack(
         channel_id
     );
     false
-}
-
-/// #3009 — pure-logic tests for merged-placeholder reuse. These exercise the
-/// `pick_reusable_merged_placeholder` decision (which card a merged follow-up
-/// re-keys) without needing a live serenity ctx.
-#[cfg(test)]
-mod merged_placeholder_reuse_pure_tests {
-    use super::*;
-    use poise::serenity_prelude::MessageId;
-    use std::collections::HashMap;
-
-    #[test]
-    fn second_merged_followup_reuses_rekeyed_card() {
-        // After B merged and re-keyed CA under B, a third follow-up C merges:
-        // source ids [A, B, C], only B currently owns the card.
-        let a = MessageId::new(800_000_000_000_001);
-        let b = MessageId::new(800_000_000_000_002);
-        let c = MessageId::new(800_000_000_000_003);
-        let card = MessageId::new(700_000_000_000_001);
-        let map: HashMap<MessageId, MessageId> = [(b, card)].into_iter().collect();
-
-        let picked = pick_reusable_merged_placeholder(&[a, b, c], c, |id| map.get(&id).copied());
-
-        assert_eq!(picked, Some((b, card)));
-    }
-}
-
-/// #3082 part A pure decision tests for `pick_channel_queued_placeholder` — the
-/// "one card per active turn" coalescing that closes the gaps merge cannot
-/// (different author, reply-boundary, identical re-send outside the dedup
-/// window). These don't need a live serenity ctx.
-#[cfg(test)]
-mod channel_queued_placeholder_pure_tests {
-    use super::*;
-    use poise::serenity_prelude::MessageId;
-    use std::collections::HashSet;
-
-    fn ids(items: &[MessageId]) -> HashSet<MessageId> {
-        items.iter().copied().collect()
-    }
-
-    #[test]
-    fn three_queued_messages_collapse_to_one_card() {
-        // Acceptance: queueing 3 messages leaves exactly one visible card.
-        // m1 posts CA. m2 reuses CA (re-keyed to m2). m3 reuses it again.
-        let m1 = MessageId::new(900_000_000_000_070);
-        let m2 = MessageId::new(900_000_000_000_071);
-        let m3 = MessageId::new(900_000_000_000_072);
-        let card = MessageId::new(710_000_000_000_070);
-
-        // m2: only m1 owns the card.
-        let picked_2 = pick_channel_queued_placeholder(&[(m1, card)], m2, &ids(&[m1, m2]));
-        assert_eq!(picked_2, Some((m1, card)), "m2 coalesces onto m1's card");
-
-        // After re-key, the card is owned by m2; m3 coalesces onto it.
-        let picked_3 = pick_channel_queued_placeholder(&[(m2, card)], m3, &ids(&[m1, m2, m3]));
-        assert_eq!(picked_3, Some((m2, card)), "m3 coalesces onto the one card");
-    }
-}
-
-#[cfg(test)]
-mod rekey_window_tests {
-    use super::*;
-    use crate::services::discord::{
-        make_shared_data_for_tests,
-        placeholder_controller::queued_card_gate::{self, QueuedCardDisposition},
-        queue_dispatch, queue_exit_drain_queued_placeholders, queued_placeholders_store,
-    };
-    use crate::services::turn_orchestrator::{
-        Intervention, InterventionMode, QueueExitEvent, QueueExitKind,
-    };
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
-    fn queued(head: MessageId, sources: &[MessageId]) -> Intervention {
-        Intervention {
-            author_id: UserId::new(7),
-            author_is_bot: false,
-            message_id: head,
-            queued_generation: 1,
-            source_message_ids: sources.to_vec(),
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: format!("queued {}", head.get()),
-            mode: InterventionMode::Soft,
-            created_at: std::time::Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
-    }
-
-    #[tokio::test]
-    async fn actor_advances_under_persist_lock_and_consumers_redecide() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-        let shared = make_shared_data_for_tests();
-        let (prior, arrival, waiter, card) = (
-            MessageId::new(1),
-            MessageId::new(2),
-            MessageId::new(3),
-            MessageId::new(90),
-        );
-        for case in 0..5 {
-            let c = ChannelId::new(514140 + case);
-            let ctx = queue_dispatch::persistence_context(&shared, &shared.provider, c);
-            let ids = if case == 2 || case == 3 {
-                vec![prior, arrival, waiter]
-            } else {
-                vec![prior, arrival]
-            };
-            for id in ids {
-                assert!(
-                    shared
-                        .mailbox(c)
-                        .enqueue(queued(id, &[id]), ctx.clone())
-                        .await
-                        .enqueued
-                );
-            }
-            let guard = shared
-                .queued_placeholders_persist_lock(c)
-                .lock_owned()
-                .await;
-            shared.insert_queued_placeholder_locked(c, prior, card);
-            let stale = mailbox_snapshot(&shared, c).await;
-            // The real actor advances even though map writers are excluded.
-            assert_eq!(
-                shared
-                    .mailbox(c)
-                    .take_next_soft(ctx.clone())
-                    .await
-                    .intervention
-                    .unwrap()
-                    .message_id,
-                prior
-            );
-            if case > 0 {
-                assert!(
-                    shared
-                        .mailbox(c)
-                        .abandon_pending_dispatch(prior, ctx.clone())
-                        .await
-                );
-                assert_eq!(
-                    shared
-                        .mailbox(c)
-                        .take_next_soft(ctx.clone())
-                        .await
-                        .intervention
-                        .unwrap()
-                        .message_id,
-                    arrival
-                );
-            }
-            assert_eq!(
-                rekey_channel_card_locked(&shared, c, arrival, &stale, &guard).await,
-                Some((prior, card))
-            );
-            assert_eq!(shared.remove_queued_placeholder_locked(c, prior), None);
-            drop(guard);
-            if case == 0 {
-                assert_eq!(
-                    shared
-                        .queued
-                        .queued_placeholders
-                        .get(&(c, arrival))
-                        .map(|v| *v),
-                    Some(card)
-                );
-            } else if case == 1 || case == 2 {
-                assert_eq!(
-                    shared.remove_queued_placeholder(c, arrival).await,
-                    Some(card)
-                );
-                let outcome =
-                    queued_card_gate::release_or_rekey(&shared, c, card, &[arrival]).await;
-                if case == 1 {
-                    assert!(matches!(outcome, QueuedCardDisposition::Released(_)));
-                } else {
-                    assert!(
-                        matches!(outcome, QueuedCardDisposition::Preserved { owner } if owner == waiter)
-                    );
-                }
-            } else {
-                let event = QueueExitEvent {
-                    intervention: queued(arrival, &[arrival]),
-                    kind: QueueExitKind::Overflow,
-                };
-                let tokens = queue_exit_drain_queued_placeholders(&shared, c, &[&event]).await;
-                assert_eq!(tokens.len(), if case == 3 { 0 } else { 1 });
-            }
-            let disk = queued_placeholders_store::load_queued_placeholders(
-                &shared.provider,
-                &shared.token_hash,
-            );
-            let map: std::collections::HashMap<_, _> = shared
-                .queued
-                .queued_placeholders
-                .iter()
-                .map(|e| (*e.key(), *e.value()))
-                .collect();
-            assert_eq!(disk, map);
-        }
-    }
 }

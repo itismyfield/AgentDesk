@@ -1,0 +1,346 @@
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use super::{Header, Prefix, Record, State};
+
+const MIN_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
+
+pub(super) struct Activity {
+    since: Instant,
+    outgoing: HashMap<String, Option<String>>,
+    incoming: HashSet<String>,
+    writes: HashSet<u64>,
+    tools: HashSet<(String, String)>,
+    unreadable: bool,
+}
+
+impl Activity {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            outgoing: HashMap::new(),
+            incoming: HashSet::new(),
+            writes: HashSet::new(),
+            tools: HashSet::new(),
+            unreadable: false,
+        }
+    }
+
+    pub(super) fn record(&mut self, record: &Record, start: u64, now: Instant) {
+        match record {
+            Record::Intent { .. } => self.since = now,
+            Record::Accepted { action, .. } => {
+                self.since = now;
+                self.writes.insert(start);
+                self.rpc(&action.raw, true);
+            }
+            Record::Inbound { raw } => {
+                self.since = now;
+                self.rpc(raw, false);
+            }
+            Record::WriteResult {
+                accepted_start,
+                complete,
+            } => {
+                self.since = now;
+                let known = self.writes.remove(accepted_start);
+                self.unreadable |= !known || !complete;
+            }
+            Record::Barrier { .. } | Record::Exit { .. } | Record::Seal | Record::Header { .. } => {
+            }
+        }
+    }
+
+    fn rpc(&mut self, raw: &[u8], outgoing: bool) {
+        let Ok(frame) = serde_json::from_slice::<Value>(raw) else {
+            self.unreadable |= outgoing;
+            return;
+        };
+        if frame["jsonrpc"] != "2.0" {
+            self.unreadable |= outgoing || frame.get("id").is_some();
+            return;
+        }
+        if let Some(id) = frame.get("id") {
+            let key = match (id.as_u64(), id.as_str()) {
+                (Some(number), None) => number.to_string(),
+                (None, Some(text)) => format!("s:{text}"),
+                _ => {
+                    self.unreadable = true;
+                    return;
+                }
+            };
+            let request = frame["method"].is_string();
+            if !request && (frame.get("result").is_some() == frame.get("error").is_some()) {
+                self.unreadable = true;
+                return;
+            }
+            match (outgoing, request) {
+                (true, true) => {
+                    let prompt = (frame["method"] == "session/prompt")
+                        .then(|| frame["params"]["sessionId"].as_str().map(str::to_owned))
+                        .flatten();
+                    self.unreadable |= self.outgoing.insert(key, prompt).is_some();
+                }
+                (false, true) => self.unreadable |= !self.incoming.insert(key),
+                (true, false) => {
+                    self.incoming.remove(&key);
+                }
+                (false, false) => {
+                    if let Some(Some(session)) = self.outgoing.remove(&key)
+                        && !self
+                            .outgoing
+                            .values()
+                            .any(|prompt| prompt.as_ref() == Some(&session))
+                    {
+                        self.tools.retain(|(owner, _)| owner != &session);
+                    }
+                }
+            }
+        }
+        if !outgoing && frame["method"] == "session/update" {
+            let params = &frame["params"];
+            let update = &params["update"];
+            if matches!(
+                update["sessionUpdate"].as_str(),
+                Some("tool_call" | "tool_call_update")
+            ) {
+                let (Some(session), Some(tool)) =
+                    (params["sessionId"].as_str(), update["toolCallId"].as_str())
+                else {
+                    self.unreadable = true;
+                    return;
+                };
+                let key = (session.to_owned(), tool.to_owned());
+                match update["status"].as_str() {
+                    Some("completed" | "failed" | "cancelled" | "canceled") => {
+                        self.tools.remove(&key);
+                    }
+                    status
+                        if update["sessionUpdate"] == "tool_call"
+                            || matches!(status, Some("pending" | "in_progress")) =>
+                    {
+                        self.tools.insert(key);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub(super) fn quiet(&self) -> bool {
+        !self.unreadable
+            && self.outgoing.is_empty()
+            && self.incoming.is_empty()
+            && self.writes.is_empty()
+            && self.tools.is_empty()
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        self.quiet() && now.saturating_duration_since(self.since) >= MIN_IDLE
+    }
+}
+
+impl State {
+    pub(super) fn retire_idle(&mut self, header: &Header, end: u64, now: Instant) -> bool {
+        let progress = *self.progress.borrow();
+        if header != &self.header
+            || end != progress.end
+            || progress.exited
+            || progress.retiring
+            || self.input_failed
+            || !self.idle.expired(now)
+        {
+            return false;
+        }
+        self.progress
+            .send_modify(|progress| progress.retiring = true);
+        true
+    }
+}
+
+pub(in crate::services::agy_acp) fn sealed_quiet(
+    mut prefix: Prefix,
+    end: u64,
+) -> std::io::Result<bool> {
+    let mut exited = false;
+    let mut activity = Activity::new(Instant::now());
+    while let Some(entry) = prefix.next_until(end)? {
+        match &entry.record {
+            Record::Seal => {
+                return Ok(exited
+                    && activity.quiet()
+                    && entry.span.end == end
+                    && prefix.durable_end()? == end);
+            }
+            Record::Exit { .. } => exited = true,
+            record => activity.record(record, entry.span.start, Instant::now()),
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::agy_acp::relay::{Action, Direction};
+
+    #[test]
+    fn idle_retire_fences_only_the_exact_relay_at_its_latest_frontier() {
+        use crate::services::agy_acp::relay::Relay;
+        let root = tempfile::tempdir().unwrap();
+        let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
+        let mut foreign = header.clone();
+        foreign.execution_nonce = uuid::Uuid::new_v4();
+        let relay = Relay::create(&root.path().join("relay"), header.clone()).unwrap();
+        let mut state = relay.state.0.lock().unwrap();
+        let end = state.log.end();
+        let began = Instant::now();
+        let now = began + MIN_IDLE;
+        state.idle = Activity::new(began);
+        assert!(!state.retire_idle(&foreign, end, now));
+        assert!(!state.retire_idle(&header, end - 1, now));
+        assert!(state.retire_idle(&header, end, now));
+        assert!(!state.retire_idle(&header, end, now));
+        assert!(state.attach(header, true).is_err());
+        assert_eq!(state.log.end(), end);
+    }
+
+    #[test]
+    fn six_hours_without_rpc_write_or_native_tool_work_is_required() {
+        let now = Instant::now();
+        let later = now + MIN_IDLE;
+        let mut idle = Activity::new(now);
+        assert!(!idle.expired(later - Duration::from_secs(1)));
+        assert!(idle.expired(later));
+        let request = Record::Accepted {
+            epoch: 1,
+            action: Action {
+                key: "prompt".into(),
+                cause: 0,
+                members: Vec::new(),
+                direction: Direction::Request,
+                rpc_id: Some(Value::from(4)),
+                raw: br#"{"jsonrpc":"2.0","id":4,"method":"session/prompt"}"#.to_vec(),
+            },
+        };
+        idle.record(&request, 5, now);
+        idle.record(
+            &Record::Inbound {
+                raw: br#"{"jsonrpc":"2.0","id":4,"result":{}}"#.to_vec(),
+            },
+            8,
+            now,
+        );
+        assert!(
+            !idle.expired(later),
+            "response alone does not confirm the write"
+        );
+        idle.record(
+            &Record::WriteResult {
+                accepted_start: 5,
+                complete: true,
+            },
+            10,
+            now,
+        );
+        let tool = |status| {
+            Record::Inbound {
+            raw: serde_json::to_vec(&serde_json::json!({
+                "jsonrpc":"2.0","method":"session/update","params":{
+                    "sessionId":"test","update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":status}
+                }
+            })).unwrap(),
+        }
+        };
+        idle.record(&tool("in_progress"), 12, now);
+        assert!(!idle.expired(later), "provider tool can outlive its prompt");
+        idle.record(&tool("completed"), 15, later);
+        assert!(!idle.expired(later), "completion restarts the idle window");
+        assert!(idle.expired(later + MIN_IDLE));
+        idle.rpc(
+            br#"{"jsonrpc":"2.0","id":"server","method":"session/request_permission"}"#,
+            false,
+        );
+        assert!(!idle.expired(later + MIN_IDLE));
+        idle.rpc(br#"{"jsonrpc":"2.0","id":"server","result":{}}"#, true);
+        assert!(idle.expired(later + MIN_IDLE));
+    }
+
+    #[test]
+    fn cancelled_prompt_clears_only_its_session_tools_after_the_last_response() {
+        let mut idle = Activity::new(Instant::now());
+        idle.rpc(br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"target"}}"#, true);
+        idle.rpc(br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"target"}}"#, true);
+        idle.tools.extend([
+            ("target".into(), "one".into()),
+            ("foreign".into(), "two".into()),
+        ]);
+        idle.rpc(
+            br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}"#,
+            false,
+        );
+        assert_eq!(idle.tools.len(), 2);
+        idle.rpc(
+            br#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}"#,
+            false,
+        );
+        assert_eq!(
+            idle.tools,
+            HashSet::from([("foreign".into(), "two".into())])
+        );
+    }
+
+    #[test]
+    fn canceled_and_statusless_tool_patches_stay_quiet_in_the_sealed_relay() {
+        use crate::services::agy_acp::relay::Relay;
+
+        let root = tempfile::tempdir().unwrap();
+        for (terminal, partial) in [("canceled", false), ("completed", true)] {
+            let dir = root.path().join(terminal);
+            let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
+            let relay = Relay::create(&dir, header.clone()).unwrap();
+            let mut state = relay.state.0.lock().unwrap();
+            let update = |kind, status: Option<&str>| {
+                let mut update = serde_json::json!({
+                    "sessionUpdate": kind,
+                    "toolCallId": "a"
+                });
+                if let Some(status) = status {
+                    update["status"] = status.into();
+                }
+                Record::Inbound {
+                    raw: serde_json::to_vec(&serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": { "sessionId": "fixture", "update": update }
+                    }))
+                    .unwrap(),
+                }
+            };
+            state.append(update("tool_call", None)).unwrap();
+            assert!(!state.idle.quiet());
+            state
+                .append(update("tool_call_update", Some(terminal)))
+                .unwrap();
+            assert!(state.idle.quiet(), "{terminal}");
+            if partial {
+                state.append(update("tool_call_update", None)).unwrap();
+                assert!(
+                    state.idle.quiet(),
+                    "partial update reopened a terminal tool"
+                );
+            }
+            state
+                .append(Record::Exit {
+                    code: Some(0),
+                    signal: None,
+                })
+                .unwrap();
+            let end = state.append(Record::Seal).unwrap().end;
+            drop(state);
+            assert!(sealed_quiet(Prefix::open(&dir, &header).unwrap(), end).unwrap());
+        }
+    }
+}

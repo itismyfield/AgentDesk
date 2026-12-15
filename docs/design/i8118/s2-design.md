@@ -186,7 +186,7 @@ tmux Missing과 selector 부재를 확인했다.
 child가 late origin이며 adoption이 Deferred 또는 child_parked()다.
 ordinary o_writer_ready(child)가 false라서 이 예외가 실제로 필요하다.
 
-late 조건의 현재 근거는 tui_o/cutover/claude_thread.rs:14–22, parked 조건은 channel_policy/adoption/child_run.rs:60–68이다. 정상 fresh dispatch는 children.rs:205–212에서 Adoption::Pending으로 만들어진다. 이 O adoption의 Pending은 예외 허가 대상이 아니다. DB의 HostedState::Pending과도 구별한다.
+late 조건은 `tui_o/cutover/claude_thread.rs`의 `launch_policy`에서 확인한다. 과거 parked 조건인 `channel_policy/adoption/child_run.rs` (삭제됨)은 #8705 L1①c에서 제거됐다. 정상 fresh dispatch는 children.rs:205–212에서 Adoption::Pending으로 만들어진다. 이 O adoption의 Pending은 예외 허가 대상이 아니다. DB의 HostedState::Pending과도 구별한다.
 
 ordinary readiness는 O ownership·writer acceptance·binding checkpoint를 요구한다(herdr_launch.rs:79–118). 현재 Claude는 이것이 false면 configured_plan에서 바로 거절된다. 
 
@@ -647,7 +647,7 @@ E65~E93 — 정리·복구·출력·배치
 | E67 | tmux_watcher/host_gate.rs:153 | 남김. Herdr/Hold kill 금지 |
 | E68 | watchers/lifecycle/watch_host.rs:30–77 | 남김. 행·marker 기준 |
 | E69 | watchers/lifecycle/restore.rs:829 | 남김. keyed startup teardown |
-| E70 | tmux_reaper/host_guard.rs:75,92 | 남김. keyed 보호 |
+| E70 | `tmux_reaper/host_guard.rs` (removed; former lines 75,92) | 남김. keyed 보호 |
 | E71 | session_resume.rs:406–413 | 남김. 기존 selector Tmux 보존, Herdr/Hold 차단 |
 | E72 | herdr_reader.rs:184–218 | 바꿈. 복구 후 최신 행, seed·주기 idle 진행 — [w2-P1-5] 소비자 앞 exact retire·owner 단위 Hold. |
 | E73 | herdr_reader.rs:363–393 | 바꿈. 부모 endpoint·기존 nonce 복구 |

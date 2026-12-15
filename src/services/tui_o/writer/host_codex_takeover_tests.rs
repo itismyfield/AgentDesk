@@ -77,7 +77,7 @@ async fn hosted_over_old(channel: u64) -> Takeover {
     harness.gate.acquired();
     let reserved = reserve(channel);
     p5::set_test_root(Some(harness._runtime.path()));
-    let old = [metadata("s-codex"), answer("msg_0", "old answer")].concat();
+    let old = [prompted("s-codex"), answer("msg_0", "old answer")].concat();
     let (old, _) = rollout(&harness, "rollout-old.jsonl", &old);
     bind_late(channel, &old);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
@@ -87,7 +87,7 @@ async fn hosted_over_old(channel: u64) -> Takeover {
     assert_eq!(
         adoption(channel),
         Adoption::Deferred,
-        "the old rollout stays Legacy's"
+        "the old rollout is still open"
     );
     assert!(!harness.store.has_channel_dir(channel));
     Takeover {
@@ -209,7 +209,13 @@ async fn an_old_rollout_legacy_left_quiet_is_taken_at_its_end_after_the_stall() 
         _reserved,
     } = hosted_over_old(CODEX).await;
     let old = harness._runtime.path().join("rollout-old.jsonl");
-    tokio::time::sleep(std::time::Duration::from_secs(41 * 60)).await;
+    append(
+        &old,
+        &codex_line(
+            serde_json::json!({"type": "event_msg", "timestamp": Utc::now(),
+            "payload": {"type": "task_complete", "turn_id": "t1"}}),
+        ),
+    );
     polls(3).await;
     assert_eq!(
         adoption(CODEX),
@@ -222,6 +228,7 @@ async fn an_old_rollout_legacy_left_quiet_is_taken_at_its_end_after_the_stall() 
         .map(|(_, start)| start)
         .collect();
     assert_eq!(starts, [len]);
+    assert!(harness.port.posts().is_empty());
     confirm_fresh(&harness);
     append(&old, &answer("msg_1", "after the takeover"));
     polls(3).await;

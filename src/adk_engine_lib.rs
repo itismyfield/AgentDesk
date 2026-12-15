@@ -118,7 +118,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::provider_auth_profile;
     pub(crate) use adk_runtime::services::provider_cli;
     pub(crate) use adk_runtime::services::provider_usage;
-    pub(crate) use adk_runtime::services::resident_loops;
     pub(crate) use adk_runtime::services::session_backend;
     pub(crate) use adk_runtime::services::session_forwarding;
     pub(crate) use adk_runtime::services::session_host;
@@ -149,7 +148,6 @@ pub mod services {
     pub mod imsg_reply;
     pub mod issue_announcements;
     pub mod maintenance;
-    pub mod manual_steer;
     pub mod message_outbox_circuit_authority;
     #[cfg(test)]
     mod message_outbox_circuit_authority_tests;

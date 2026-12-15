@@ -8,6 +8,44 @@ pub(super) const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// A blocking transaction prunes at most this often; a handle's first transaction always does.
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
+#[derive(Serialize, Deserialize)]
+struct PassiveRecord<R, E, S> {
+    registration: R,
+    entry: E,
+    state: S,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retired_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    registered_at: Option<NonZeroU64>,
+}
+impl Serialize for Digested<Passive> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        PassiveRecord {
+            registration: &self.registration,
+            entry: &self.entry,
+            state: &self.state,
+            retired_at: self.retired_at,
+            registered_at: self.registered_at,
+        }
+        .serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for Digested<Passive> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let record = PassiveRecord::deserialize(deserializer)?;
+        Ok(Self {
+            value: Passive {
+                registration: record.registration,
+                entry: record.entry,
+                state: record.state,
+                retired_at: record.retired_at,
+            },
+            digest: None,
+            registered_at: record.registered_at,
+        })
+    }
+}
+
 impl Registry {
     /// Gives an idle V2 ledger a pruning opportunity without migrating V1 or creating a ledger.
     pub fn prune_idle() -> Result<(), String> {
@@ -19,10 +57,10 @@ impl Registry {
     }
 
     /// Prunes retired evidence inside a blocking transaction once the last prune is old enough.
-    pub(super) fn prune_due(&self, state: &mut Snapshot) {
+    pub(super) fn prune_due(&self, state: &mut Snapshot) -> bool {
         let mut pruned = self.pruned.lock().unwrap_or_else(|e| e.into_inner());
         if pruned.is_some_and(|at| at.elapsed() < EVERY) {
-            return;
+            return false;
         }
         *pruned = Some(Instant::now());
         drop(pruned);
@@ -30,6 +68,7 @@ impl Registry {
         if removed > 0 {
             tracing::info!(removed, path = %self.path.display(), "retired frame evidence pruned");
         }
+        true
     }
 }
 
@@ -68,6 +107,10 @@ fn retained_held(passive: &Passive) -> bool {
             .registration
             .as_ref()
             .is_some_and(|r| r.native_settlement.is_none())
+        || passive
+            .entry
+            .as_ref()
+            .is_some_and(|entry| entry.append.is_some() && append::unbound(entry))
 }
 
 fn retained_source(passive: &Passive) -> Option<(&Path, [u64; 2])> {
@@ -150,7 +193,10 @@ impl Snapshot {
                 if passive.retired_at.is_some() {
                     passive.retired_at = None;
                 }
-                if retained_held(passive) {
+                if passive
+                    .registered_at
+                    .is_some_and(|at| epoch.saturating_sub(at.get()) <= RETENTION.as_secs())
+                {
                     return true;
                 }
                 let Some((path, file)) = retained_source(passive) else {

@@ -1115,14 +1115,6 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         (
             230,
             &[
-                "!table:scheduled_external_delivery_outbox",
-                "!table:scheduled_message_deliveries",
-                "!table:scheduled_messages",
-                "!table:scheduled_message_context_snapshots",
-                "!function:agentdesk_scrub_terminal_scheduled_provider_targets",
-                "!function:agentdesk_assert_scheduled_discord_mention_consumer_v1_ready",
-                "!function:agentdesk_require_scheduled_discord_mention_consumer_v1",
-                "!function:agentdesk_require_scheduled_image_consumer_v1",
                 "function:agentdesk_require_outbox_image_consumer_v1",
                 "trigger:message_outbox:trg_outbox_image_consumer_v1",
             ],
@@ -1132,6 +1124,22 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             &[
                 "table:release_note_assets",
                 "index:release_note_assets_period_end_idx",
+            ],
+        ),
+        (233, &["constraint:campaigns_node_plans"]),
+        (
+            234,
+            &[
+                "table:agy_acp_steering",
+                "column:agy_acp_steering.channel_id",
+                "column:agy_acp_steering.message_id",
+                "column:agy_acp_steering.turn_id",
+                "column:agy_acp_steering.turn_nonce",
+                "column:agy_acp_steering.execution_nonce",
+                "column:agy_acp_steering.relay_log",
+                "column:agy_acp_steering.original",
+                "validated_constraint:public.agy_acp_steering:agy_acp_steering_pkey",
+                "index:agy_acp_steering_episode",
             ],
         ),
     ];

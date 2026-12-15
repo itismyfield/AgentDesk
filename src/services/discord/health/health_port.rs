@@ -15,6 +15,10 @@ pub use headless_turn::{
 };
 pub use queue_cancel::FinishCancelledMailboxResult;
 pub use queue_cancel::QueueCancelPort;
+#[cfg(unix)]
+pub use resume_runtime::{
+    HostedResumeError, HostedResumeFuture, HostedResumeRequest, HostedResumeResult,
+};
 pub use resume_runtime::{ResumePorts, ResumeRuntimePort};
 pub use routine_process::RoutineProcessPort;
 pub use stale_sweep::{AxisBSite, StaleSweepPort, stale_sweep_port};

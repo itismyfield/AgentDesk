@@ -86,7 +86,7 @@ class LiveShapedDiscord:
 
     def send(self, channel_id, content):  # noqa: ARG002
         sent = self._post(content, author=assertions.OUR_BOT_ID)
-        if content.startswith("!clear"):
+        if content.strip() == "!clear":
             if self.after_clear != "resume_old":
                 self.session_id = "00000000-0000-4000-8000-000000000002"
             self._post(CLEARED, author=self.provider_bot)
@@ -1451,11 +1451,17 @@ class ScenarioPlanTests(unittest.TestCase):
     def test_captures_bound_the_clear_and_plan_is_idempotent(self):
         planned = clear_fresh_session.plan(self.scenario, cell="claude-tui")
         steps = planned["steps"]
-        clear = next(i for i, step in enumerate(steps) if step.get("send_discord_prompt", "").startswith("!clear "))
+        clear = next(i for i, step in enumerate(steps) if step.get("send_discord_prompt", "").strip() == "!clear")
         self.assertEqual(steps[clear - 1], {"capture_provider_session": {"label": "before_clear"}})
         self.assertEqual(steps[-1], {"capture_provider_session": {"label": "after_clear"}})
         self.assertEqual(steps[-2]["wait_for_discord_text"], "[E2E:E50:{run_id}:AFTER_CLEAR]")
         self.assertEqual(clear_fresh_session.plan(planned, cell="claude-tui"), planned)
+
+    def test_clear_plan_rejects_a_message_with_trailing_words(self):
+        clear = next(step for step in self.scenario["steps"] if step.get("send_discord_prompt") == "!clear")
+        clear["send_discord_prompt"] = "!clear now"
+        with self.assertRaisesRegex(ValueError, "one text !clear"):
+            clear_fresh_session.plan(self.scenario, cell="claude-tui")
 
     def test_pipe_plan_is_unchanged(self):
         self.assertEqual(clear_fresh_session.plan(self.scenario, cell="claude-pipe"), self.scenario)

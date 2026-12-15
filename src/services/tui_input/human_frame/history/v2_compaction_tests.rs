@@ -515,27 +515,107 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
 
 #[test]
 fn non_scoped_registration_survives_pruning_on_an_idle_transcript() {
-    let _root = TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let transcript = dir.path().join("idle.jsonl");
+    use std::time::{Duration, SystemTime};
+
+    let root = TestRuntimeRootGuard::new();
+    let transcript = root.path().join("idle.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    let old_time = SystemTime::now() - 2 * retention::RETENTION;
+    std::fs::File::options()
+        .write(true)
+        .open(&transcript)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    let history = Registry::at(super::super::path().unwrap());
+    let old = frame("old non-scoped input");
+    let attempt = key(880, &transcript, false);
+    let mut old_entry = Frame::new("7", &old).bind(&attempt, &source(&attempt, &transcript));
+    old_entry.id = "keyless".into();
+    history
+        .transaction(|state| {
+            state.passive.push(
+                Passive {
+                    registration: None,
+                    entry: Some(old_entry),
+                    state: "retained".into(),
+                    retired_at: None,
+                }
+                .into(),
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(super::super::registered("keyless", &transcript, &old));
+
+    let fresh = frame("new non-scoped input");
+    super::super::register(("codex", "native", "keyless", "7"), &transcript, 0, &fresh).unwrap();
+    assert!(!super::super::registered("keyless", &transcript, &old));
+
+    let shared = Registry::runtime().unwrap();
+    *shared.pruned.lock().unwrap() = None;
+    Registry::prune_idle().unwrap();
+    let reopened = Registry::at(history.path.clone());
+    reopened
+        .transaction(|state| {
+            assert_eq!(state.passive.len(), 1);
+            assert!(state.passive[0].registered_at.is_some());
+            Ok(())
+        })
+        .unwrap();
+    assert!(super::super::registered("keyless", &transcript, &fresh));
+    assert!(super::super::known(&fresh));
+
+    let after_retention = SystemTime::now() + retention::RETENTION + Duration::from_secs(1);
+    reopened
+        .transaction(|state| {
+            assert_eq!(state.prune_retired(after_retention), 1);
+            Ok(())
+        })
+        .unwrap();
+    assert!(!super::super::registered("keyless", &transcript, &fresh));
+}
+
+#[test]
+fn non_scoped_pending_append_is_held_beyond_its_registration_grace() {
+    use std::time::{Duration, SystemTime};
+
+    let root = TestRuntimeRootGuard::new();
+    let transcript = root.path().join("idle-append.jsonl");
     std::fs::write(&transcript, "").unwrap();
     std::fs::File::options()
         .write(true)
         .open(&transcript)
         .unwrap()
-        .set_modified(std::time::SystemTime::now() - 2 * retention::RETENTION)
+        .set_modified(SystemTime::now() - 2 * retention::RETENTION)
         .unwrap();
-    // Create V2 through an independent handle so the non-scoped writer runs its first prune.
     let history = Registry::at(super::super::path().unwrap());
-    let other = dir.path().join("another.jsonl");
-    std::fs::write(&other, "").unwrap();
-    let seed = key(880, &other, false);
-    history.prepare(NS, &input(&seed, &frame("seed"))).unwrap();
-
-    let fresh = frame("new non-scoped input");
-    super::super::register(("codex", "native", "keyless", "7"), &transcript, 0, &fresh).unwrap();
-    assert!(super::super::registered("keyless", &transcript, &fresh));
-    assert!(super::super::known(&fresh));
+    let text = frame("pending append before paste");
+    append::register(
+        ("native", "keyless-append", "7"),
+        &transcript,
+        0,
+        &text,
+        "target",
+        Some(881),
+        false,
+    )
+    .unwrap();
+    let after_retention = SystemTime::now() + retention::RETENTION + Duration::from_secs(1);
+    history
+        .transaction(|state| {
+            assert_eq!(state.prune_retired(after_retention), 0);
+            Ok(())
+        })
+        .unwrap();
+    let pending = append::projection("codex", "native", "keyless-append").unwrap();
+    assert!(!pending.bound);
+    append::mark("keyless-append", &transcript, append::Admission::Admitted).unwrap();
+    assert!(
+        append::projection("codex", "native", "keyless-append")
+            .unwrap()
+            .admitted
+    );
 }
 
 #[test]

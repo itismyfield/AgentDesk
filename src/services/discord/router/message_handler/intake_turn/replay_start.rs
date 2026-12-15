@@ -105,7 +105,7 @@ async fn admit(
 
 /// Settles a start that did not happen: a consumed request releases its claim, a deferred one
 /// goes back to the front of its queue; `Err` when that custody was refused.
-async fn stop(
+pub(super) async fn stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     inflight: &InflightTurnState,

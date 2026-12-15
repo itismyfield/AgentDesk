@@ -617,11 +617,6 @@ impl HerdrTarget {
         self.send_content(HerdrRequest::PaneSendText { pane_id, text })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn send_paste_for_test(&self, text: &str) -> Result<HostMutation, HostError> {
-        self.send_paste(text)
-    }
-
     /// One bracketed paste, as tmux `paste-buffer -p` delivers it; a body holding the end
     /// marker would close the paste early, so it is refused unsent.
     pub(crate) fn send_paste(&self, text: &str) -> Result<HostMutation, HostError> {
@@ -888,12 +883,15 @@ impl HerdrPaneView {
 
     /// The pane's presence, root shell and provider, every answer from one server; no input.
     pub fn read_execution(&self) -> PaneReading {
-        let unreadable = |why: &dyn std::fmt::Debug| PaneReading::Unreadable(format!("{why:?}"));
+        self.read_execution_with_peer().0
+    }
+
+    pub(super) fn read_execution_with_peer(&self) -> (PaneReading, Option<ServerWitness>) {
         let witness = match self.transport.server_witness() {
             Ok(witness) => witness,
-            Err(why) => return unreadable(&why),
+            Err(why) => return (PaneReading::Unreadable(format!("{why:?}")), None),
         };
-        self.read_execution_on(&witness)
+        (self.read_execution_on(&witness), Some(witness))
     }
 
     fn read_execution_on(&self, witness: &ServerWitness) -> PaneReading {

@@ -116,9 +116,6 @@
   "src/services/discord/turn_finalizer/native_prepare.rs": {
     "==": 1
   },
-  "src/services/discord_config_audit.rs": {
-    "contains": 2
-  },
   "src/services/git/repo_resolver.rs": {
     "starts_with": 1
   },
@@ -143,9 +140,6 @@
   },
   "src/services/stream_json_cli/runner.rs": {
     "contains": 1
-  },
-  "src/services/tmux_diagnostics.rs": {
-    "contains": 6
   },
   "src/services/tui_o/writer/actor/fresh_resume.rs": {
     "==": 1

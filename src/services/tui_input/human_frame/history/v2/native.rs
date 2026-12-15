@@ -18,6 +18,9 @@ pub struct NativeRegistryStamp {
 #[path = "native_control.rs"]
 pub mod control;
 #[cfg(unix)]
+#[path = "native_proof.rs"]
+pub mod proof;
+#[cfg(unix)]
 #[path = "native_receipt.rs"]
 mod receipt;
 #[path = "native_validation.rs"]
