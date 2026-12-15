@@ -732,8 +732,8 @@ fn pinned_delivery_lease_key_id0_without_offset_acquires_and_commits_delivery() 
     let key = pinned_delivery_lease_key(channel_id, 33, Some(&state), session, 50, 0);
     let cell = crate::services::discord::DeliveryLeaseCell::new(channel_id);
     let holder = crate::services::discord::LeaseHolder::Watcher { instance_id: 77 };
-    let acquired = cell.try_acquire(
-        key.clone(),
+    let acquired = cell.acquire(
+        key,
         holder,
         0,
         50,
@@ -742,27 +742,18 @@ fn pinned_delivery_lease_key_id0_without_offset_acquires_and_commits_delivery() 
     let watcher_will_direct_send = true;
     let cutover_short_replace = false;
     let watcher_lease_b2_skip =
-        watcher_will_direct_send && 50 > 0 && !acquired && !cutover_short_replace;
+        watcher_will_direct_send && 50 > 0 && acquired.is_none() && !cutover_short_replace;
 
-    assert!(
-        acquired,
-        "degenerate id-0 watcher key must acquire instead of fail-closing"
-    );
+    let epoch = acquired.expect("degenerate id-0 watcher key must acquire instead of fail-closing");
     assert!(
         !watcher_lease_b2_skip,
         "B2-skip must stay false when this watcher acquired the degenerate residual id-0 key"
     );
     assert!(
-        cell.commit(
-            holder,
-            key.clone(),
-            0,
-            50,
-            crate::services::discord::LeaseOutcome::Delivered,
-        ),
+        cell.commit(epoch, crate::services::discord::LeaseOutcome::Delivered),
         "acquired watcher path can commit the delivered range"
     );
-    assert!(cell.release(holder, key, 0, 50));
+    assert!(cell.release(epoch));
 }
 
 // #3099: a TUI-injected task-notification turn completes with an inflight

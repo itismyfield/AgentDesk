@@ -620,20 +620,14 @@ fn watcher_reservation_fresh_pair_and_terminal_lease_are_independent() {
         Arc::clone(&coord.delivery_lease)
     };
     let key = DeliveryLeaseKey::new(channel, 1, 5_191_000_001, None, None);
-    assert!(cell.try_acquire(
-        key.clone(),
+    let epoch = cell.acquire(
+        key,
         LeaseHolder::Watcher { instance_id: 5191 },
         0,
         10,
         lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS),
-    ));
-    assert!(cell.commit(
-        LeaseHolder::Watcher { instance_id: 5191 },
-        key,
-        0,
-        10,
-        LeaseOutcome::Delivered,
-    ));
+    ).expect("terminal lease");
+    assert!(cell.commit(epoch, LeaseOutcome::Delivered));
     assert!(registry.paired_reservation_matches_for_test(tmux, channel, &cancel));
 }
 

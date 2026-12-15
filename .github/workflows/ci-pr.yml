@@ -551,6 +551,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -560,6 +561,8 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
 
       - name: dashboard build/test
+        env:
+          TEST_LANE_BASELINE_REF: HEAD^1
         run: ./scripts/ci-script-checks.sh --check "dashboard build/test"
 
   # Type-check the root and split-crate test harnesses on macOS (#8632).
@@ -1291,7 +1294,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh a1d0bf9ec7eeca973f1e5d70047030472d1f8d5370e963bc2f34d484e2dc7779
+          pin scripts/check-ci-runner-hardening.sh 25f7d35ce819d737fa318dc88412b61d4d38863756fdea4dcbef6ecbd54a2497
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1631,7 +1634,7 @@ jobs:
           set -o pipefail
           mkdir -p target/clippy-observation
           cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF"
+          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF" --diff-base "$CLIPPY_BASE_REF"
 
       - name: End runner memory step
         if: always()
