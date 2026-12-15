@@ -654,7 +654,10 @@ async fn exited_relay_without_descendants_does_not_wait_for_group_grace() {
     let mut child = RelayChild::Std(command.args(["-c", "exit 7"]).spawn_reaping().unwrap());
     let pid = child.pid().unwrap();
     let mut sigchld = signal(SignalKind::child()).unwrap();
-    await_exit(&UnreapedChild::new(pid, true), &mut sigchld).await.unwrap();
+    crate::test_support::wait::await_within(
+        await_exit(&UnreapedChild::new(pid, true), &mut sigchld),
+        crate::test_support::wait::WAIT_CAP,
+    ).await.unwrap();
     let (keep_open, eof) = tokio::sync::oneshot::channel();
     tokio::time::pause();
     let start = tokio::time::Instant::now();
@@ -694,7 +697,7 @@ time.sleep(5)'"#,
     assert!(matches!(
         records.as_slice(),
         [Record::Inbound { raw }, Record::Exit { code: None, signal: Some(libc::SIGKILL) }, Record::Seal]
-            if raw == b"moved\n"
+            if raw.as_slice() == b"moved\n"
     ));
 }
 
@@ -831,69 +834,92 @@ async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
 
 #[tokio::test]
 async fn soft_cancel_after_broken_stdin_arms_one_retirement_deadline() {
-    use super::cancel::{PromptStop, PromptStopProgress};
+    use super::Controller;
+    use crate::test_support::wait::WAIT_CAP;
     use std::time::Duration;
 
-    let fixture = Recording::new();
-    let stop = fixture
-        .relay
-        .state
-        .with(move |state| {
-            let key = "foreground-prompt:broken-stdin";
-            let cause = state.intent(fixture.epoch, json!("prompt"))?.start;
-            let span = state.accept(
-                fixture.epoch,
-                Action {
-                    key: key.into(),
-                    cause,
-                    members: Vec::new(),
-                    direction: Direction::Request,
-                    rpc_id: Some(json!(1)),
-                    raw: b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[]}}\n".to_vec(),
-                },
-            )?;
-            state.input_failed = true;
-            state.append(Record::WriteResult {
-                accepted_start: span.start,
-                complete: false,
-            })?;
-            Ok(PromptStop {
-                header: state.header.clone(),
-                epoch: fixture.epoch,
-                id: 1,
-                key: key.into(),
-                force: false,
-            })
-        })
-        .await
-        .unwrap();
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().join("relay");
+    let header = Header::new(41, Uuid::new_v4(), "test".into());
+    let server = launch_lifecycle_fixture(
+        &dir,
+        &header,
+        "IFS= read -r first; exec /bin/sh -c 'echo stdin closed; exec sleep 10' 0<&-",
+    );
+    let mut controller = Controller::attach(&dir, &header).await.unwrap();
+    let key = "foreground-prompt:broken-stdin";
+    let intent = controller.intent(json!("prompt")).await.unwrap();
+    controller.accept(Action {
+        key: key.into(),
+        cause: intent.start,
+        members: Vec::new(),
+        direction: Direction::Request,
+        rpc_id: Some(json!(1)),
+        raw: b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[]}}\n".to_vec(),
+    }).await.unwrap();
+    let mut prefix = Prefix::open(&dir, &header).unwrap();
+    tokio::time::timeout(WAIT_CAP, async {
+        loop {
+            let end = prefix.durable_end().unwrap();
+            if let Some(entry) = prefix.next_until(end).unwrap() {
+                if matches!(entry.record, Record::Inbound { raw } if raw == b"stdin closed\n") {
+                    break;
+                }
+            } else {
+                controller.after(end).await.unwrap();
+            }
+        }
+    }).await.unwrap();
+
+    let cause = controller.intent(json!("write after stdin close")).await.unwrap().start;
+    let failed = controller.accept(Action {
+        key: "configure".into(),
+        cause,
+        members: Vec::new(),
+        direction: Direction::Request,
+        rpc_id: Some(json!(2)),
+        raw: b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/set_config_option\"}\n".to_vec(),
+    }).await.unwrap();
+    tokio::time::timeout(WAIT_CAP, async {
+        loop {
+            let end = prefix.durable_end().unwrap();
+            if let Some(entry) = prefix.next_until(end).unwrap() {
+                if let Record::WriteResult { accepted_start, complete } = entry.record
+                    && accepted_start == failed.start
+                {
+                    assert!(!complete);
+                    break;
+                }
+            } else {
+                controller.after(end).await.unwrap();
+            }
+        }
+    }).await.unwrap();
+
+    let control = controller.prompt_control(&header, 1, key.into());
     tokio::time::pause();
-    let start = tokio::time::Instant::now();
-    let deadline = start + Duration::from_secs(15);
-    {
-        let mut state = fixture.relay.state.0.lock().unwrap();
-        let end = state.log.end();
-        assert!(matches!(state.stop_prompt(&stop).unwrap(), PromptStopProgress::Accepted));
-        assert_eq!(state.log.end(), end);
-        assert_eq!(state.progress.borrow().cancel_at, Some((1, deadline)));
-        assert!(!state.progress.borrow().retiring);
-        state.append(Record::Inbound {
-            raw: b"stdout still open\n".to_vec(),
-        }).unwrap();
-        assert_eq!(state.progress.borrow().cancel_at, Some((1, deadline)));
-    }
-    let retirement = super::wait_retirement(&fixture.relay.state, fixture.relay.progress.clone());
-    tokio::pin!(retirement);
-    assert!(futures::poll!(&mut retirement).is_pending());
+    let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
+    let clock = tokio::task::spawn_blocking(move || hold_clock.recv_timeout(WAIT_CAP));
+    assert!(control.stop(&dir, false).await.unwrap());
     tokio::time::advance(Duration::from_secs(14)).await;
-    {
-        let mut state = fixture.relay.state.0.lock().unwrap();
-        assert!(matches!(state.stop_prompt(&stop).unwrap(), PromptStopProgress::Accepted));
-        assert_eq!(state.progress.borrow().cancel_at, Some((1, deadline)));
-        assert!(!state.progress.borrow().retiring);
-    }
-    assert!(futures::poll!(&mut retirement).is_pending());
+    assert!(!server.is_finished());
+    assert!(control.stop(&dir, false).await.unwrap());
     tokio::time::advance(Duration::from_secs(1)).await;
-    retirement.await.unwrap();
-    assert!(fixture.relay.state.0.lock().unwrap().progress.borrow().retiring);
+    tokio::time::resume();
+    release_clock.send(()).unwrap();
+    clock.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let end = prefix.durable_end().unwrap();
+    let mut exit = false;
+    let mut sealed = false;
+    while let Some(entry) = prefix.next_until(end).unwrap() {
+        assert!(!matches!(&entry.record, Record::Accepted { action, .. } if action.key == format!("cancel:{key}")));
+        exit |= matches!(entry.record, Record::Exit { .. });
+        sealed = matches!(entry.record, Record::Seal);
+    }
+    assert!(exit && sealed);
 }

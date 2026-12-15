@@ -1921,13 +1921,26 @@ mod pending {
 
     #[test]
     fn recorded_failed_bind_holds_until_absence_then_allows_one_successor_pg() {
+        pending_recovery_cases(&[0, 1, 2], None);
+    }
+
+    #[test]
+    fn acknowledged_pending_close_waits_for_shell_absence_pg() {
+        pending_recovery_cases(&[4], Some(true));
+    }
+
+    #[test]
+    fn recorded_unbound_launch_requires_proven_end_pg() {
+        pending_recovery_cases(&[3], None);
+    }
+
+    fn pending_recovery_cases(indices: &[u64], terminate_enabled: Option<bool>) {
         let runtime_root = crate::config::TestRuntimeRootGuard::new();
         let root = crate::config::runtime_root().unwrap();
         assert_eq!(runtime_root.path(), root.as_path());
         let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         let mut config = crate::config::Config::default();
-        config.runtime.herdr_terminate_enabled = None;
-        assert!(config.runtime.herdr_terminate_enabled.is_none());
+        config.runtime.herdr_terminate_enabled = terminate_enabled;
         crate::config_live_reload::install(config);
         let first = Uuid::new_v4();
         let logical = "AgentDesk-antigravity-hosted";
@@ -1990,6 +2003,9 @@ mod pending {
                     pane_id: "w1:p1".into(), detail: "send reply lost".into(),
                 }, false),
             ] {
+                if !indices.contains(&index) {
+                    continue;
+                }
                 let channel = 1_479_671_301_387_059_300 + index;
                 let mut owner = test_support::owner(&channel.to_string());
                 owner.provider = "antigravity".into();
@@ -2102,6 +2118,7 @@ mod pending {
                     previous = stored(&pool, &owner).await;
                     assert_eq!(previous.state, HostedState::Pending);
                     assert_eq!(previous.expected.as_ref(), Some(&evidence));
+                    placed.pane.store(true, SeqCst);
                     placed.provider.store(true, SeqCst);
                     let context = context_path(&owner.provider, &previous.execution_nonce).unwrap();
                     let read_host = async |record: HostedExecution| {
@@ -2118,10 +2135,12 @@ mod pending {
                     assert!(prepare(epoch).await.unwrap_err().contains("still holds"));
                     assert_eq!(stored(&pool, &owner).await, previous);
                     assert!(launch(Uuid::new_v4(), epoch).await.unwrap_err().contains("Occupied"));
-                    placed.provider.store(false, SeqCst);
                     placed.pane.store(false, SeqCst);
-                    placed.root.store(false, SeqCst);
                     assert_eq!(read_host(previous.clone()).await, HostRecovery::Gone);
+                    assert!(prepare(epoch).await.unwrap_err().contains("still holds"));
+                    assert_eq!(stored(&pool, &owner).await, previous);
+                    placed.provider.store(false, SeqCst);
+                    placed.root.store(false, SeqCst);
                     prepare(epoch).await.unwrap();
                     assert_eq!(placed.closes.load(SeqCst), closes);
                 } else if index == 4 {
