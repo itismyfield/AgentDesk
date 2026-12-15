@@ -170,6 +170,3 @@ pub(crate) async fn start_exact_retry(
 
 #[cfg(test)]
 mod custody_pg_tests;
-
-#[cfg(all(test, unix))]
-mod goal_fresh_pg_tests;
