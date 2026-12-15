@@ -305,7 +305,7 @@ pub(crate) fn verified_codex_quota(profile: &str) -> Option<Quota> {
     profile_quota(&cache, "codex", profile, Utc::now())
 }
 
-pub(crate) fn codex_exhausted_reset(
+pub fn codex_exhausted_reset(
     profile: &str,
     observed: DateTime<Utc>,
     is_subscription: impl FnOnce(&str) -> bool,

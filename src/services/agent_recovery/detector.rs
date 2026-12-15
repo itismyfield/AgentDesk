@@ -1,4 +1,5 @@
 use super::policy::{RecoveryPolicy, TriggerKind};
+use crate::domain::provider_error::{TEMPORARY_USAGE_LIMIT_MARKER, has_account_quota_marker};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailboxStallKind {
@@ -55,26 +56,6 @@ pub fn classify_trigger(
         }
     };
     policy.allows(trigger).then_some(trigger)
-}
-
-const TEMPORARY_USAGE_LIMIT_MARKER: &str = "not your usage limit";
-
-pub(crate) fn has_account_quota_marker(lowercase_message: &str) -> bool {
-    if lowercase_message.contains(TEMPORARY_USAGE_LIMIT_MARKER) {
-        return false;
-    }
-    [
-        "quota exceeded",
-        "quota exhausted",
-        "exceeded your current quota",
-        "insufficient_quota",
-        "resource_exhausted",
-        "usage limit",
-        "you've hit your limit",
-        "quota has been exceeded",
-    ]
-    .iter()
-    .any(|marker| lowercase_message.contains(marker))
 }
 
 pub fn trigger_from_error_message(message: &str) -> Option<DetectorSignal> {

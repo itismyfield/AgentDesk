@@ -144,6 +144,18 @@ impl UnitDeriver {
         self
     }
 
+    pub(super) fn with_codex_quota_profile(
+        mut self,
+        profile: fn(&std::path::Path) -> Option<String>,
+        check: fn(&str) -> bool,
+    ) -> Self {
+        if let Some(summary) = &mut self.summary {
+            summary.codex_profile_for_sessions = profile;
+            summary.codex_subscription_check = check;
+        }
+        self
+    }
+
     pub(super) fn with_tool_images(mut self, committed: HashSet<String>) -> Self {
         self.committed_tool_results = Some(committed);
         self

@@ -74,7 +74,7 @@ impl AdmittedRestartTerminal {
                         .as_ref()
                         .filter(|start| start.turn_nonce == self.turn_nonce)?;
                     let logical = state.tmux_session_name.as_deref()?;
-                    crate::services::codex_tui::tail_launch::verified_codex_execution_reset(
+                    crate::services::discord::provider_quota_source::verified_codex_execution_reset(
                         state.channel_id,
                         &saved.start.source,
                         (logical, &saved.start.execution_nonce),

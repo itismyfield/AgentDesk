@@ -9,9 +9,6 @@ use serde_json::Value;
 use super::input_notices::NoticeOrigin;
 use super::pieces::{Derived, PieceWork};
 use crate::services::codex_tui::rollout_index::summary_context;
-use crate::services::provider_auth_profile::{
-    codex_profile_for_sessions, queries::codex_subscription_profile,
-};
 use crate::services::tui_o::shadow::capture::same_file;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_prompt_dedupe::{
@@ -32,6 +29,8 @@ pub struct SummaryInputs {
 
 pub(super) struct TurnSummaryRun {
     inputs: SummaryInputs,
+    pub(super) codex_profile_for_sessions: fn(&Path) -> Option<String>,
+    pub(super) codex_subscription_check: fn(&str) -> bool,
     channel: u64,
     provider: ShadowProvider,
     open: Option<Turn>,
@@ -56,12 +55,12 @@ struct Turn {
     failed: bool,
 }
 
-fn codex_footer_profile(
+fn codex_footer_root(
     channel: u64,
     source: &SourceId,
     started: DateTime<Utc>,
     origin: &NoticeOrigin,
-) -> Option<String> {
+) -> Option<PathBuf> {
     if &origin.record.source != source || origin.binding_seq == 0 {
         return None;
     }
@@ -93,19 +92,20 @@ fn codex_footer_profile(
     if !exact {
         return None;
     }
-    let root = verified_codex_execution_root(
+    verified_codex_execution_root(
         channel,
         &source.path,
         (&origin.logical_session, &origin.execution_nonce),
         started,
-    )?;
-    codex_profile_for_sessions(&root)
+    )
 }
 
 impl TurnSummaryRun {
     pub(super) fn new(channel: u64, provider: ShadowProvider, inputs: SummaryInputs) -> Self {
         Self {
             inputs,
+            codex_profile_for_sessions: |_| None,
+            codex_subscription_check: |_| false,
             channel,
             provider,
             open: None,
@@ -360,9 +360,9 @@ impl TurnSummaryRun {
             let observed = timestamp(value);
             let payload = codex_terminal_notice(&error.message, &error.code, observed, || {
                 let (source, started) = source.zip(turn.started)?;
-                let profile =
-                    codex_footer_profile(self.channel, source, started, &binding_origin()?)?;
-                quota::codex_exhausted_reset(&profile, observed?, codex_subscription_profile)
+                let root = codex_footer_root(self.channel, source, started, &binding_origin()?)?;
+                let profile = (self.codex_profile_for_sessions)(&root)?;
+                quota::codex_exhausted_reset(&profile, observed?, self.codex_subscription_check)
             });
             return vec![Derived::Piece(PieceWork {
                 tool_card_members: Vec::new(),
@@ -442,7 +442,8 @@ impl TurnSummaryRun {
             && let Some((source, started)) = source.zip(turn.started)
         {
             binding_origin()
-                .and_then(|origin| codex_footer_profile(key.channel_id, source, started, &origin))
+                .and_then(|origin| codex_footer_root(key.channel_id, source, started, &origin))
+                .and_then(|root| (self.codex_profile_for_sessions)(&root))
                 .as_deref()
                 .and_then(quota::verified_codex_quota)
         } else {

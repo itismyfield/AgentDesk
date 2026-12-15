@@ -3,29 +3,17 @@ use chrono_tz::Asia::Seoul;
 use std::fmt::Write;
 
 use crate::domain::provider::ProviderKind;
-use crate::services::agent_recovery::detector::has_account_quota_marker;
-use crate::services::codex_tui::rollout_index::summary_context::is_codex_quota_code;
+use crate::domain::provider_error::{has_account_quota_marker, is_codex_quota_code};
 
 mod quota_reset;
 
 pub const PROVIDER_FAILURE_SUMMARY: &str = "provider가 응답을 완료하지 못했어요.";
 
-fn codex_quota_code(provider: &str, diagnostic: &str) -> bool {
+pub fn codex_quota_code(provider: &str, diagnostic: &str) -> bool {
     provider == ProviderKind::Codex.display_name()
         && diagnostic
             .split(|value: char| !(value.is_ascii_alphanumeric() || value == '_'))
             .any(is_codex_quota_code)
-}
-
-pub fn prompt_context_limit(provider: &str, message: &str, code: &str) -> bool {
-    let combined = format!("{message} {code}").to_lowercase();
-    let prompt_too_long = combined.contains("prompt is too long")
-        || combined.contains("prompt too long")
-        || combined.contains("context_length_exceeded")
-        || combined.contains("max_tokens")
-        || combined.contains("context window")
-        || combined.contains("token limit");
-    prompt_too_long && !codex_quota_code(provider, &combined)
 }
 
 pub fn quota_summary(

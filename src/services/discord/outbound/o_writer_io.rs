@@ -151,6 +151,14 @@ impl DiscordPort for GatewayPort {
         self.owner.as_ref().map(|scope| &scope.pool)
     }
 
+    fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
+        adk_runtime::services::provider_auth_profile::codex_profile_for_sessions
+    }
+
+    fn codex_subscription_check(&self) -> fn(&str) -> bool {
+        adk_runtime::services::provider_auth_profile::queries::codex_subscription_profile
+    }
+
     fn bot_id(&self) -> u64 {
         self.bot_id
     }

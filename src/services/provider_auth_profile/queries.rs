@@ -14,7 +14,7 @@ pub fn provider_auth_catalog() -> HashMap<String, ProviderAuthProfileDef> {
         .unwrap_or_default()
 }
 
-pub(crate) fn codex_subscription_profile(profile: &str) -> bool {
+pub fn codex_subscription_profile(profile: &str) -> bool {
     profile != "default"
         && provider_auth_catalog().get(profile).is_some_and(|binding| {
             binding.provider.eq_ignore_ascii_case("codex")

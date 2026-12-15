@@ -273,6 +273,7 @@ pub mod services {
         pub mod placeholder_live_events;
         pub mod placeholder_sweeper;
         pub mod prompt_builder;
+        mod provider_quota_source;
         pub mod queue_dispatch;
         pub mod queue_exit;
         #[cfg(test)]

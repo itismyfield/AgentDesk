@@ -19,8 +19,8 @@ pub(crate) const UNSET_CONTEXT: &str = "unset AGENTDESK_BINDING_CONTEXT\n";
 pub(crate) mod herdr_resume;
 mod inventory;
 pub use herdr_resume::ResumeStart;
-pub use inventory::inventory;
 use inventory::read_hook_context;
+pub use inventory::{inventory, verified_codex_execution_root};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingContext {
@@ -222,25 +222,8 @@ pub fn execution_context(provider: &str, nonce: &str) -> Result<BindingContext, 
     Ok(ctx)
 }
 
-pub(crate) fn verified_codex_execution_root(
-    channel: u64,
-    source: &Path,
-    (logical, nonce): (&str, &str),
-    started: DateTime<Utc>,
-) -> Option<PathBuf> {
-    let context = execution_context("codex", nonce).ok()?;
-    let root = context.provider_root?;
-    if context.channel_id != Some(channel)
-        || context.tmux_session != logical
-        || context.owner_runtime_root != session_host::current_tmux_owner_marker()
-        || context.created_at > started
-        || !fs::canonicalize(source)
-            .ok()?
-            .starts_with(fs::canonicalize(&root).ok()?)
-    {
-        return None;
-    }
-    Some(root)
+fn current_runtime_owner() -> String {
+    session_host::current_tmux_owner_marker()
 }
 
 /// Execution `nonce`'s context when `env_path`, as a provider's environment holds it, is
