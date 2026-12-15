@@ -212,10 +212,19 @@ pub fn deliver_hook_payload_for_tests(
     else {
         panic!("{session} has no spawn nonce for its hooks");
     };
+    let captured = context::execution_context("claude", &nonce).unwrap();
+    deliver_hook_with_context_for_tests(captured, kind, payload, continuing);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn deliver_hook_with_context_for_tests(
+    captured: context::BindingContext,
+    kind: HookEventKind,
+    payload: &Value,
+    continuing: bool,
+) {
     let envelope = context::HookBindingEnvelope {
-        context: CapturedContext::Captured(Box::new(
-            context::execution_context("claude", &nonce).unwrap(),
-        )),
+        context: CapturedContext::Captured(Box::new(captured)),
         observed: Default::default(),
     }
     .encode()

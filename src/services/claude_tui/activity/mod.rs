@@ -14,7 +14,10 @@ use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
 pub(super) use hooks::observe_hook;
 #[cfg(any(test, feature = "test-support"))]
-pub use hooks::{bind_source_for_tests, deliver_hook_for_tests, deliver_hook_payload_for_tests};
+pub use hooks::{
+    bind_source_for_tests, deliver_hook_for_tests, deliver_hook_payload_for_tests,
+    deliver_hook_with_context_for_tests,
+};
 use source::{Source, Stamp};
 use std::{
     collections::HashMap,
