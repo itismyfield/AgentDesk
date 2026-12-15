@@ -183,8 +183,6 @@ pub(crate) fn when_idle(
     let pre_key_hold = crate::services::claude_tui::owner_input::scope_pre_key_hold_enabled();
     let mut watched = readiness::watched(session, Some(path)).settling_lost_source();
     let mut budget = composer_ready_wait();
-    // A budget that ends on a transcript that only moved runs the same wait in short windows.
-    // The one screen read follows a proof and precedes its reservation, rechecked before any key.
     let (reservation, refusal) = loop {
         match wait_for(cancel, budget, || {
             check_ready(
@@ -243,19 +241,18 @@ pub(crate) fn when_idle(
 /// A dialog or an interactive modal covers the composer; no key goes under it.
 fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<InputRefusal> {
     use crate::services::claude_tui::{
-        dialog::session_dialog_kind, startup_dialog::startup_dialog_at_bottom,
+        busy_inject::screen::measured_controls, dialog::session_dialog_kind,
+        startup_dialog::startup_dialog_at_bottom,
     };
     use crate::services::codex_tui::input::strip_ansi_escape_sequences;
-    use crate::services::tmux_common::{
-        CLAUDE_TUI_READINESS_SCAN_LINES as SCAN_LINES,
-        tmux_capture_indicates_claude_tui_interactive_modal as interactive_modal,
-        tmux_capture_indicates_claude_tui_selector_open as selector,
-    };
+    use crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES as SCAN_LINES;
     let pane = pane?;
+    let plain = strip_ansi_escape_sequences(pane);
+    let controls = measured_controls(pane, &plain);
     if session_dialog_kind(session, path, pane).is_some()
-        || startup_dialog_at_bottom(&strip_ansi_escape_sequences(pane), SCAN_LINES)
-        || interactive_modal(pane)
-            && (!composer_unreadable(pane) || settled_end(path).is_none() || selector(pane))
+        || startup_dialog_at_bottom(&plain, SCAN_LINES)
+        || controls.modal
+            && (!composer_unreadable(pane) || settled_end(path).is_none() || controls.selector)
     {
         return Some(InputRefusal::Waits(readiness::WaitCause::Modal));
     }
