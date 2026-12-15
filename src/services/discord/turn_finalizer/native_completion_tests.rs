@@ -180,9 +180,10 @@ mod work_dispatch {
             namespace: id.namespace.clone(),
             key: "waiting-after-refusal".into(),
         };
+        let epoch = store.settlement().epoch();
         store
             .apply(
-                store.settlement().epoch(),
+                epoch,
                 owner::SettlementEvent::Plan {
                     attempt: waiting.clone(),
                     ticket: owner::Ticket {
