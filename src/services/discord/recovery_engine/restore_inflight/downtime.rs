@@ -36,16 +36,8 @@ pub(super) async fn settle(
         return;
     };
     let delivery = if let Some(shadow) = shadow {
-        let notice = restart_notice::interrupt(
-            http,
-            shared,
-            state,
-            channel,
-            shadow,
-            "",
-            owned.then_some(provider),
-        )
-        .await;
+        let notice =
+            restart_notice::interrupt(http, shared, state, channel, shadow, "", owned).await;
         if notice == RecoveryRelayOutcome::SettlementPending {
             return;
         }
@@ -57,7 +49,7 @@ pub(super) async fn settle(
         }
         notice
     } else if owned {
-        let handoff = completion_delivery::delegate_captured_recovery_body(provider, state).await;
+        let handoff = completion_delivery::delegate_captured_recovery_body(shared, state).await;
         if !handoff.outcome.delivered() {
             return;
         }
@@ -143,7 +135,7 @@ pub(super) async fn settle(
         return;
     }
     (shared.runtime_ports.clear_loaded_restart_report)(report);
-    if delivery == RecoveryRelayOutcome::NoticeOnly {
+    if owned || delivery == RecoveryRelayOutcome::NoticeOnly {
         crate::services::discord::queue_io::input_owner::closed::closed(
             shared, provider, channel, reason,
         );

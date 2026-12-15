@@ -374,7 +374,7 @@ where
     };
     if recovery_ready_without_output_has_captured_response(state) {
         let delivery = match captured_o_body(state) {
-            Ok(true) => delegate_captured_recovery_body(provider, state).await,
+            Ok(true) => delegate_captured_recovery_body(shared, state).await,
             Ok(false) => {
                 let response = &state.full_response[state.response_sent_offset..];
                 relay(super::formatting::format_for_discord_with_provider(

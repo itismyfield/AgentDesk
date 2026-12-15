@@ -6,8 +6,11 @@
 //! call sites keep their `recovery_engine::...` paths. Moved verbatim except for
 //! module-local visibility required by the new child-module boundary.
 
+#[cfg(unix)]
+use super::super::outbound::completed_turn_ledger::o_pending;
 use super::unadopted_answer::UnadoptedAnswer;
 use super::*;
+use crate::db::turns::TerminalOutcome;
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::{
     BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
@@ -120,7 +123,7 @@ async fn relay_captured(
     }
     match o_owns_recovery_body(state, state.channel_id) {
         Ok(false) => {}
-        Ok(true) => return delegate_captured_recovery_body(provider, state).await,
+        Ok(true) => return delegate_captured_recovery_body(shared, state).await,
         Err(_) => return RecoveryRelayOutcome::TransientFailure.into(),
     }
     if let Some(delivery) = hold.hold(http, shared, state, text).await {
@@ -134,7 +137,7 @@ async fn relay_captured(
         );
         return match relay.await {
             Ok(BodySend::Sent(delivery)) => delivery,
-            Ok(BodySend::OwnedByO) => delegate_captured_recovery_body(provider, state).await,
+            Ok(BodySend::OwnedByO) => delegate_captured_recovery_body(shared, state).await,
             Err(_) => RecoveryRelayOutcome::TransientFailure.into(),
         };
     }
@@ -157,23 +160,35 @@ async fn relay_captured(
 }
 
 pub(super) async fn delegate_captured_recovery_body(
-    provider: &ProviderKind,
+    shared: &SharedData,
     state: &inflight::InflightTurnState,
 ) -> CapturedRecoveryDelivery {
-    #[cfg(unix)]
-    let captured = {
-        use super::super::outbound::completed_turn_ledger::o_pending;
-        !o_pending::requires_delivery_context(state) || o_pending::capture(provider, state).await
-    };
-    #[cfg(not(unix))]
-    let captured = {
-        let _ = provider;
-        !state.owes_origin_receipt()
-    };
-    if !captured {
-        return RecoveryRelayOutcome::SettlementPending.into();
+    let ended = receipt_settle::body_outcome(&state.full_response);
+    if capture_or_record(shared, state, ended).await {
+        RecoveryRelayOutcome::Delivered
+    } else {
+        RecoveryRelayOutcome::SettlementPending
     }
-    RecoveryRelayOutcome::Delivered.into()
+    .into()
+}
+
+pub(super) async fn capture_or_record(
+    shared: &SharedData,
+    state: &inflight::InflightTurnState,
+    ended: TerminalOutcome,
+) -> bool {
+    let Some(provider) = state.provider_kind() else {
+        return false;
+    };
+    #[cfg(unix)]
+    if o_pending::requires_delivery_context(state) {
+        return o_pending::capture(&provider, state).await;
+    }
+    #[cfg(not(unix))]
+    let _ = provider;
+    let pool = shared.pg_pool.as_ref();
+    !state.owes_origin_receipt()
+        || pool.is_some() && receipt_settle::record(pool, state, ended, chrono::Utc::now()).await
 }
 
 pub(super) async fn relay_recovery_terminal_notice(
@@ -348,14 +363,8 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
         return RecoveryRelayOutcome::TransientFailure;
     };
     let notice_only = owned && matches!(payload, state_extractors::RecoveryPayload::Text(_));
-    if notice_only {
-        let Some(provider) = state.provider_kind() else {
-            return RecoveryRelayOutcome::SettlementPending;
-        };
-        let handoff = delegate_captured_recovery_body(&provider, state).await;
-        if !handoff.outcome.delivered() {
-            return handoff.outcome;
-        }
+    if notice_only && !capture_or_record(shared, state, TerminalOutcome::Failed).await {
+        return RecoveryRelayOutcome::SettlementPending;
     }
     let marker = payload.marker(state, owned);
     let claim = (marker.is_none() && carries_body(state, text))
@@ -409,12 +418,10 @@ pub(super) async fn relay_recovery_body_notice(
     let owned = channel_id.map_or(Ok(false), |channel_id| {
         o_owns_recovery_body(state, channel_id.get())
     });
-    if let Some(channel) = channel_id
-        && owned.is_ok()
+    if let (Some(channel), Ok(owner)) = (channel_id, &owned)
         && let Some(shadow) = restart_notice::confirmed_provider(provider, state)
     {
-        let owner = matches!(owned, Ok(true)).then_some(provider);
-        return restart_notice::interrupt(http, shared, state, channel, shadow, text, owner).await;
+        return restart_notice::interrupt(http, shared, state, channel, shadow, text, *owner).await;
     }
     let channel_id = match (owned, channel_id) {
         (Ok(true), Some(channel_id)) => channel_id,

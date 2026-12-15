@@ -561,7 +561,7 @@ pub async fn restore_inflight_states(
             };
             if owned {
                 let handoff =
-                    completion_delivery::delegate_captured_recovery_body(provider, &state).await;
+                    completion_delivery::delegate_captured_recovery_body(shared, &state).await;
                 if handoff.outcome.delivered() {
                     let reason = "recovery_output_completed";
                     boot.handled(&state);
@@ -704,37 +704,33 @@ pub async fn restore_inflight_states(
 
         if !can_recover {
             let ts = chrono::Local::now().format("%H:%M:%S");
-            let best_response = match completion_delivery::captured_o_body(&state) {
-                Ok(true) => {
-                    boot.handled(&state);
-                    std::borrow::Cow::Borrowed("")
-                }
-                Ok(false) => jsonl_extract::legacy_body_from_output(
+            let Ok(owned) = completion_delivery::captured_o_body(&state) else {
+                continue;
+            };
+            let best_response = if owned {
+                std::borrow::Cow::Borrowed("")
+            } else {
+                jsonl_extract::legacy_body_from_output(
                     &state.full_response,
                     output_path.as_deref(),
                     0,
-                ),
-                Err(_) => continue,
+                )
             };
             let stale_text = interrupted_recovery_message(&state, &best_response);
             let death_diag = tmux_session_name
                 .as_deref()
                 .and_then(|name| build_tmux_death_diagnostic(name, output_path.as_deref()));
-            if let Some(ref diag) = death_diag {
-                tracing::info!(
-                    "  [{ts}] ⚠ cannot recover inflight turn for channel {}: tmux session missing (response len: {}, {diag})",
-                    state.channel_id,
-                    best_response.len()
-                );
-            } else {
-                tracing::info!(
-                    "  [{ts}] ⚠ cannot recover inflight turn for channel {}: tmux session missing (response len: {})",
-                    state.channel_id,
-                    best_response.len()
-                );
-            }
+            tracing::info!(
+                channel_id = state.channel_id,
+                response_len = best_response.len(),
+                ?death_diag,
+                "[{ts}] ⚠ cannot recover inflight turn: tmux session missing"
+            );
             let outcome =
                 relay_recovery_body_notice(http, shared, provider, &state, &stale_text).await;
+            if owned && outcome == RecoveryRelayOutcome::NoticeOnly {
+                boot.handled(&state);
+            }
             if let Some(ref sk) = state.session_key {
                 crate::services::termination_audit::record_termination_with_handles(
                     shared.pg_pool.as_ref(),
