@@ -6,17 +6,17 @@ use crate::services::tui_o::shadow::identity::classify_with_version;
 use crate::services::tui_o::store::rotation::{BoundaryEvidence, HotCandidate};
 
 impl<B: BindingEvents> Sources<B> {
-    pub(super) fn refine_provisional<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
-        &mut self,
-        writer: &mut ChannelWriter<P, L, A>,
+    pub(super) fn plan_refinement(
+        &self,
+        store: &ChannelStore,
         event: &BindingEvent,
         source: &SourceId,
         parent_hint: Option<&SourceId>,
-    ) -> Result<(), WriterAlarm> {
-        let Some(link) = self.rotation.link(source).cloned().filter(|l| {
+    ) -> Result<Option<RefinedLink>, WriterAlarm> {
+        let Some(link) = self.rotation.link(source).filter(|l| {
             l.hot_candidate.is_some() && matches!(l.boundary, Boundary::Pending { .. })
         }) else {
-            return Ok(());
+            return Ok(None);
         };
         let mut event = event.clone();
         if let BindingRecord::Bound {
@@ -28,17 +28,9 @@ impl<B: BindingEvents> Sources<B> {
             *new = source.clone();
             *parent = parent_hint.cloned();
         }
-        self.flush(writer)?;
-        if let Some(rotation) = writer
-            .store()
-            .refine_provisional_hot_link(&link, &event)
-            .map_err(halted("explicit boundary refinement"))?
-        {
-            self.rotation = rotation;
-            self.prefix_seen.remove(&source_key(source));
-            self.refined.push(source.clone());
-        }
-        Ok(())
+        store
+            .plan_provisional_hot_link(link, &event)
+            .map_err(halted("explicit boundary refinement"))
     }
 
     fn replay_refined<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
@@ -144,15 +136,10 @@ impl<B: BindingEvents> Sources<B> {
                     && event.provider == self.provider
                     && event.tmux_session == candidate.pane
                     && event.execution_nonce == candidate.nonce
-                    && matches!(
-                        event.record,
-                        BindingRecord::Bound {
-                            cause: BindingCause::Unknown,
-                            ..
-                        }
-                    )
-                    && hop(event, events)
-                        .is_some_and(|(a, b)| *a == candidate.parent && *b == link.source)
+                    && matches!(&event.record, BindingRecord::Bound { old: Some(old), cause: BindingCause::Unknown, .. }
+                        if *old == candidate.parent && *old != link.source)
+                    && super::super::historical_hops::resolved(event, events)
+                        .is_ok_and(|bound| bound.is_some_and(|(source, _)| *source == link.source))
             });
         let superseded = events.iter().any(|event| {
             event.seq > link.seq
