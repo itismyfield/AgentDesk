@@ -489,7 +489,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 "set -o pipefail",
                 "mkdir -p target/clippy-observation",
                 "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
-                'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF"',
+                'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF" --diff-base "$CLIPPY_BASE_REF"',
                 "sccache --show-stats || true",
             ],
         )
@@ -1039,7 +1039,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 "set -o pipefail",
                 "mkdir -p target/clippy-observation",
                 "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
-                "python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1",
+                "python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1 --diff-base HEAD^1",
                 "sccache --show-stats || true",
             ],
         )
@@ -1683,8 +1683,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
         command = 'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref '
         variants = (
             (workflow.replace("          SCRIPT_CHECK_SHARD: cargo", "          SCRIPT_CHECK_SHARD: cargo\n          PR_CAP_CI: '0'", 1), main, "aggregate effective execution changed"),
-            (workflow.replace(command + '"$CLIPPY_BASE_REF"', 'true', 1), main, "PR warning ceiling"),
-            (workflow, main.replace(command + "HEAD^1", "true", 1), "main Clippy observation"),
+            (workflow.replace(command + '"$CLIPPY_BASE_REF" --diff-base "$CLIPPY_BASE_REF"', 'true', 1), main, "PR warning ceiling"),
+            (workflow, main.replace(command + "HEAD^1 --diff-base HEAD^1", "true", 1), "main Clippy observation"),
+            (workflow.replace(' --diff-base "$CLIPPY_BASE_REF"', "", 1), main, "PR warning ceiling"),
+            (workflow, main.replace(" --diff-base HEAD^1", "", 1), "main Clippy observation"),
         )
         for pr, altered_main, expected in variants:
             with self.subTest(expected=expected):
