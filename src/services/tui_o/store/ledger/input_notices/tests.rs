@@ -68,6 +68,13 @@ fn apply(state: &mut LedgerState, entry: NoticeEntry) {
     );
 }
 
+fn terminal(state: &LedgerState, input: &NoticeEvidence) -> bool {
+    let record = &input.record;
+    let id = (record.source.clone(), record.start, record.end);
+    let notices = state.input_notices();
+    notices.terminal_for_test(state, &id, &notices.evidence[&id])
+}
+
 fn only_materialized(state: &NoticeState) -> Option<NoticeEvidence> {
     state
         .evidence
@@ -257,6 +264,8 @@ fn legacy_import_is_one_atomic_receipt_without_moving_body_frontiers() {
     assert!(state.violation().is_none());
     assert_eq!(state.excluded(&key), Some("input_notice_legacy_imported"));
     assert_eq!(state.input_notices().imported.get(&key), Some(&40));
+    assert!(terminal(&state, &first));
+    assert!(!terminal(&state, &second));
     assert_eq!((state.anchor(), state.next_serial()), (100, 0));
     let imported = state.clone();
     apply(
@@ -502,8 +511,22 @@ fn settled_ownership_never_overrides_prepared_or_uncertain_send() {
                 notice_origin: input.origin.clone(),
             },
         );
+        assert!(!terminal(&state, &input));
         if not_found {
             state.apply_for_test(Utc::now(), LedgerEntry::NotFound { serial: 0 });
+        } else {
+            let mut posted = state.clone();
+            posted.apply_for_test(
+                Utc::now(),
+                LedgerEntry::Posted {
+                    serial: 0,
+                    msg_id: 1,
+                    tool_card_members: Vec::new(),
+                    confirmation: None,
+                },
+            );
+            assert_eq!(posted.violation(), None);
+            assert!(terminal(&posted, &input));
         }
         assert!(state.violation().is_none());
         apply(&mut state, owned_settlement(&input));
@@ -559,6 +582,14 @@ fn settled_policy_replays_without_origin_and_never_accepts_a_human_header() {
                     expired_after: None,
                 }),
             },
+        );
+        let notices = state.input_notices();
+        let probe = (input.record.source.clone(), 1_000, 1_001);
+        assert!(!notices.settled.contains_key(&probe));
+        let retained = notices.evidence.values().next().unwrap();
+        assert_eq!(
+            notices.terminal_for_test(&state, &probe, retained),
+            nonhuman
         );
         if !nonhuman {
             assert!(state.violation().is_some());

@@ -4,7 +4,10 @@ use super::super::super::input_facts::native::{
     Barrier, Evidence, MembershipReceipt, Projection, Registration, registrations_fingerprint,
     terminal::RawWitness,
 };
-use crate::services::tui_o::shadow::CapturedRecord;
+use super::super::super::input_notices::NoticeOrigin;
+use super::{BindingEvent, BindingEvents, BindingRecord, BindingTarget, Sources};
+use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, SourceRange};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 pub(super) type Analyzed = Result<(Vec<Evidence>, Vec<Barrier>, Vec<MembershipReceipt>), String>;
@@ -42,6 +45,7 @@ pub(super) struct Stamp {
 
 #[derive(Default)]
 struct Memo {
+    origins: Option<(u64, Origins)>,
     kept: Option<(Key, Analyzed)>,
     stamped: [Option<(Generation, Stamp)>; 2],
     /// Inputs reduced through this seed, for the cost tests.
@@ -64,6 +68,14 @@ impl Seed {
         }
     }
 
+    pub(super) fn invalidate_offer(&mut self) {
+        self.quiet = None;
+        self.memo
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .origins = None;
+    }
+
     pub(super) fn projection(&self) -> Result<&Projection, String> {
         self.projection.as_ref().map_err(Clone::clone)
     }
@@ -73,6 +85,7 @@ impl Seed {
         if let Ok(projection) = &mut self.projection
             && let Err(error) = projection.append(record)
         {
+            self.invalidate_offer();
             self.projection = Err(error);
         }
     }
@@ -153,6 +166,168 @@ impl Seed {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn reduced(&self) -> usize {
         self.memo.lock().unwrap_or_else(|e| e.into_inner()).reduced
+    }
+}
+
+pub(super) enum Lookup<'a> {
+    First,
+    Ticket(&'a serde_json::Value),
+    Latest,
+}
+
+#[derive(Default)]
+struct Origins {
+    first: Option<(String, String)>,
+    latest: Option<(String, String)>,
+    targets: HashMap<String, HashMap<String, u64>>,
+}
+
+impl Origins {
+    fn for_source(
+        events: &[BindingEvent],
+        channel: u64,
+        provider: ShadowProvider,
+        source: &SourceId,
+    ) -> Self {
+        let own = events
+            .iter()
+            .filter(|e| e.channel_id == channel && e.provider == provider);
+        let resolves: HashSet<_> = own
+            .clone()
+            .filter_map(|e| match &e.record {
+                BindingRecord::Resolved {
+                    resolves_seq,
+                    source: bound,
+                } if bound == source => Some(*resolves_seq),
+                _ => None,
+            })
+            .collect();
+        let mut origins = Self::default();
+        let mut latest = None;
+        for event in own {
+            let BindingRecord::Bound { new, .. } = &event.record else {
+                continue;
+            };
+            latest = Some(event);
+            let attached = match new {
+                BindingTarget::Source(bound) => bound == source,
+                BindingTarget::Pending { .. } => resolves.contains(&event.seq),
+            };
+            if !attached
+                || event.seq == 0
+                || event.tmux_session.trim().is_empty()
+                || event.execution_nonce.trim().is_empty()
+            {
+                continue;
+            }
+            origins
+                .first
+                .get_or_insert_with(|| (event.tmux_session.clone(), event.execution_nonce.clone()));
+            origins
+                .targets
+                .entry(event.tmux_session.clone())
+                .or_default()
+                .entry(event.execution_nonce.clone())
+                .or_insert(event.seq);
+        }
+        origins.latest =
+            latest.map(|event| (event.tmux_session.clone(), event.execution_nonce.clone()));
+        origins
+    }
+
+    fn origin(
+        &self,
+        source: &SourceId,
+        record: &CapturedRecord,
+        lookup: Lookup<'_>,
+    ) -> Option<NoticeOrigin> {
+        let (owner, nonce) = match lookup {
+            Lookup::First => self.first.as_ref()?,
+            Lookup::Latest => self.latest.as_ref()?,
+            Lookup::Ticket(target) => {
+                return self.named(
+                    source,
+                    record,
+                    target["owner"].as_str()?,
+                    target["execution_nonce"].as_str()?,
+                );
+            }
+        };
+        self.named(source, record, owner, nonce)
+    }
+
+    fn named(
+        &self,
+        source: &SourceId,
+        record: &CapturedRecord,
+        owner: &str,
+        nonce: &str,
+    ) -> Option<NoticeOrigin> {
+        let binding_seq = *self.targets.get(owner)?.get(nonce)?;
+        Some(NoticeOrigin {
+            record: SourceRange {
+                source: source.clone(),
+                start: record.start,
+                end: record.end,
+            },
+            logical_session: owner.to_owned(),
+            binding_seq,
+            execution_nonce: nonce.to_owned(),
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct OfferLog {
+    tail: Option<u64>,
+    events: Vec<BindingEvent>,
+}
+
+impl<B: BindingEvents> Sources<B> {
+    pub(super) fn native_tail(&self) -> u64 {
+        if self.notice.has_changed().is_err() {
+            u64::MAX
+        } else {
+            *self.notice.borrow()
+        }
+    }
+
+    pub(super) fn native_origin(
+        &self,
+        log: &mut OfferLog,
+        source: &SourceId,
+        record: &CapturedRecord,
+        lookup: Lookup<'_>,
+    ) -> Result<NoticeOrigin, String> {
+        let seed = self
+            .native
+            .as_ref()
+            .and_then(|n| n.seeds.get(source))
+            .ok_or("native prefix absent")?;
+        let tail = self.native_tail();
+        let missing = "native ticket binding is missing";
+        {
+            let mut memo = seed.memo.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, origins)) = &memo.origins
+                && *at == tail
+            {
+                return origins
+                    .origin(source, record, lookup)
+                    .ok_or_else(|| missing.into());
+            }
+            memo.origins = None;
+        }
+        if log.tail != Some(tail) {
+            log.tail = None;
+            log.events = self.bindings.binding_events_since(self.channel, 0)?;
+            log.tail = (tail != u64::MAX).then_some(tail);
+        }
+        let origins = Origins::for_source(&log.events, self.channel, self.provider, source);
+        let origin = origins.origin(source, record, lookup).ok_or(missing)?;
+        if tail != u64::MAX && self.native_tail() == tail {
+            seed.memo.lock().unwrap_or_else(|e| e.into_inner()).origins = Some((tail, origins));
+        }
+        Ok(origin)
     }
 }
 
