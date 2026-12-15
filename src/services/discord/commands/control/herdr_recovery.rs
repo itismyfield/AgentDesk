@@ -316,7 +316,10 @@ async fn discard_waiting(
                 }
             }
             super::super::super::catch_up::retry_state::discard_cleared_backlog(
-                shared, provider, channel, &cleared,
+                shared,
+                provider,
+                channel,
+                cleared.discarded_message_ids.iter().map(|id| id.get()),
             );
             report.absorb(&cleared);
             if !cleared.persistence.failed.is_empty() {

@@ -125,7 +125,12 @@ fn command_supports_json(command: &Commands) -> bool {
     }
 }
 
-pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
+pub(crate) fn execute(
+    command: Commands,
+    json: bool,
+    #[cfg(unix)]
+    native_clear_ports: fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
+) -> Result<()> {
     // Global `--json` is accepted by clap on every command, so reject it up
     // front for commands that have no JSON output path — otherwise a script
     // passing `--json` would get plain text and exit 0 with no signal (#4372
@@ -147,7 +152,11 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             let decision_keys = unsafe { crate::services::decision_gate::capture_initial_keys() };
             super::dcserver::decision_boot::stage(decision_keys);
             let token = token.or_else(|| std::env::var("AGENTDESK_TOKEN").ok());
-            super::handle_dcserver(token);
+            super::handle_dcserver(
+                token,
+                #[cfg(unix)]
+                native_clear_ports,
+            );
             Ok(())
         }
         Commands::Init => {

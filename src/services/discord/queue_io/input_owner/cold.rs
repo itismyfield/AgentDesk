@@ -5,8 +5,7 @@ use crate::services::turn_orchestrator::{
 };
 use std::sync::Arc;
 
-pub(super) type NativeOwner =
-    Arc<crate::services::discord::native_owners::ChannelOwner>;
+pub(super) type NativeOwner = Arc<crate::services::discord::native_owners::ChannelOwner>;
 
 #[derive(Clone)]
 pub(super) struct NativeAttempt {

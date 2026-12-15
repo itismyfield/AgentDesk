@@ -1,5 +1,4 @@
 use super::native_effects::{NativeEffectPorts, capture_evidence};
-use crate::services::discord::native_owners::ChannelOwner;
 use super::terminal_handler::{
     native_row_matches,
     native_supply::{
@@ -11,7 +10,8 @@ use super::terminal_handler::{
 };
 use super::{Arc, ChannelId, SharedData, TurnKey};
 use crate::domain::human_input::native_source::Ticket;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
+use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
     actor::native_input::{EvidencePort, NativePort, NoticeOwner, Snapshot, Terminal},
     binding::BindingEvents,

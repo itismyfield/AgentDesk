@@ -344,7 +344,15 @@ pub(in crate::services::discord) fn keep_marked(
 async fn native_held(shared: &SharedData, state: &InflightTurnState) -> bool {
     #[cfg(unix)]
     {
-        shared.holds_native_row(state).await
+        shared
+            .holds_native_projection(
+                &state.provider,
+                state.channel_id,
+                state.effective_finalizer_turn_id(),
+                state.born_generation,
+                state.turn_nonce.as_deref(),
+            )
+            .await
     }
     #[cfg(not(unix))]
     {

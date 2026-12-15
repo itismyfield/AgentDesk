@@ -37,13 +37,10 @@ pub(in crate::services::discord) fn persist_native_boot_record(
 }
 
 pub(in crate::services::discord) fn native_activation_custody(
-    owned: &crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
     base: &Path,
     provider: &ProviderKind,
+    confirm: impl Fn(&Path) -> Result<(), String>,
 ) -> Result<Vec<RestoredRecord>, String> {
-    if !owned.covers(base) {
-        return Err("native custody root not owned".into());
-    }
     let custody = base.join("runtime/discord_custody").join(provider.as_str());
     for parent in custody.ancestors().take_while(|dir| *dir != base) {
         match fs::symlink_metadata(parent) {
@@ -61,15 +58,14 @@ pub(in crate::services::discord) fn native_activation_custody(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.to_string()),
     }
-    read_native_custody(&custody, provider, base)
+    read_native_custody(&custody, provider, confirm)
 }
 
 fn read_native_custody(
     custody: &Path,
     provider: &ProviderKind,
-    root: &Path,
+    confirm: impl Fn(&Path) -> Result<(), String>,
 ) -> Result<Vec<RestoredRecord>, String> {
-    use crate::services::turn_orchestrator::native_settlement::boot::confirm_legacy_file;
     let mut records = Vec::new();
     for episode in fs::read_dir(custody).map_err(|e| e.to_string())? {
         let episode = episode.map_err(|e| e.to_string())?;
@@ -156,8 +152,8 @@ fn read_native_custody(
                 {
                     return Err("native custody episode mismatch".into());
                 }
-                confirm_legacy_file(root, &copy)?;
-                confirm_legacy_file(root, &manifest)?;
+                confirm(&copy)?;
+                confirm(&manifest)?;
                 records.push(record);
             }
         }

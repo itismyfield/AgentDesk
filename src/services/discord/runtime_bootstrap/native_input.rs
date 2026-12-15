@@ -25,10 +25,11 @@ pub(super) enum NativeBoot {
 pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
+    #[cfg(unix)] clear_ports: fn()
+        -> adk_discord::services::discord::shared_state::NativeClearPorts,
 ) -> bool {
     #[cfg(unix)]
     if *provider == ProviderKind::Claude {
-        use crate::services::discord::commands::control::native;
         use adk_discord::services::discord::shared_state::ChannelOwners;
 
         let sigterm = super::super::boot_sigterm::watch();
@@ -50,7 +51,7 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
                 })?;
                 let protected = root.protected_channels()?;
                 Ok::<_, crate::services::turn_orchestrator::native_settlement::StoreError>((
-                    ChannelOwners::new(root)?.with_clear_ports(native::clear_ports()),
+                    ChannelOwners::new(root)?.with_clear_ports(clear_ports()),
                     protected,
                 ))
             })

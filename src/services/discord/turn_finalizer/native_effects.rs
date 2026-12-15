@@ -1,6 +1,8 @@
 use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
 };
 
 use poise::serenity_prelude::MessageId;
@@ -11,11 +13,14 @@ use super::terminal_handler::native_supply::native_completion::{CompletionPayloa
 use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData};
 use crate::db::turns::TerminalOutcome;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::{
-    inflight::InflightTurnState, receipt_settle, turn_view_reconciler::TurnViewTarget,
+    inflight::{self, InflightEpisodePin, InflightTurnState, PersistedHostLocator},
+    receipt_settle,
+    runtime_store::durable_publish::{FlushStatus, flush_chain_before_publish},
+    turn_view_reconciler::TurnViewTarget,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::tui_input::human_frame::history::v2::native::{
     Disposition as LegacyDisposition, proof::Evidence,
 };
@@ -27,8 +32,6 @@ use crate::services::turn_orchestrator::native_settlement::{
     Attempt, AttemptId, ChannelStore, Command, Disposition, EffectCapture, EffectClaim,
     EffectConfirmation, EffectReason, EffectStep, Outcome, ReceiptKind,
 };
-
-pub(super) mod projection;
 
 type OriginalGroup = (
     crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef,
@@ -358,16 +361,20 @@ impl crate::services::discord::shared_state::ChannelOwners {
     pub fn new(
         root: crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot,
     ) -> Result<Self, crate::services::turn_orchestrator::native_settlement::StoreError> {
-        use crate::services::discord::shared_state::NativeEffects;
+        use crate::services::discord::native_owners::Effects;
         Self::with_effects(
             root,
-            NativeEffects {
+            Effects {
                 drive: |shared, owner, id| {
                     Box::pin(async move { NativeEffectPorts::new(shared).drive(owner, id).await })
                 },
-                cancel: |owner, id, row| Box::pin(super::native_control::cancel_owned(owner, id, row)),
+                cancel: |owner, id, row| {
+                    Box::pin(super::native_control::cancel_owned(owner, id, row))
+                },
                 release: |shared, key, row, notice| {
-                    Box::pin(super::native_control::operator_release(shared, key, row, notice))
+                    Box::pin(super::native_control::operator_release(
+                        shared, key, row, notice,
+                    ))
                 },
             },
         )
@@ -521,11 +528,9 @@ impl<'a> NativeEffectPorts<'a> {
     ) -> Result<(), String> {
         let channel = ChannelId::new(channel);
         let mailbox = self.shared.mailbox(channel);
-        let persistence = crate::services::discord::queue_dispatch::persistence_context(
-            self.shared,
-            &ProviderKind::Claude,
-            channel,
-        );
+        let persistence = self
+            .shared
+            .queue_persistence_context(&ProviderKind::Claude, channel);
         mailbox.v2_ensure_channel(&persistence, channel).await?;
         mailbox
             .v2_request(move |slot| {
@@ -632,19 +637,20 @@ impl<'a> NativeEffectPorts<'a> {
             }
             Step::Projection => {
                 let (base, effect) = projection()?;
-                tokio::task::spawn_blocking(move || projection::stage(&base, &row, effect))
+                tokio::task::spawn_blocking(move || stage_projection(&base, &row, effect))
                     .await
                     .map_err(|error| error.to_string())?
             }
             Step::ReleaseLease => {
                 let (base, effect) = projection()?;
                 let row = tokio::task::spawn_blocking(move || {
-                    projection::discard(&base, &row, effect)?;
+                    discard_projection(&base, &row, effect)?;
                     Ok::<_, String>(row)
                 })
                 .await
                 .map_err(|error| error.to_string())??;
-                let confirmation = self.release(claim, &row).await?;
+                let confirmation =
+                    super::native_control::release_lease(self.shared, claim, &row).await?;
                 if claim.outcome().disposition == Disposition::OperatorReleased
                     && let Some(pool) = &self.shared.pg_pool
                     && let Some(session) =
@@ -652,7 +658,7 @@ impl<'a> NativeEffectPorts<'a> {
                             row.tmux_session_name.as_deref().map(|session| {
                                 crate::services::discord::adk_session::build_namespaced_session_key(
                                     &self.shared.token_hash,
-                                    &crate::services::provider::ProviderKind::Claude,
+                                    &crate::domain::provider::ProviderKind::Claude,
                                     session,
                                 )
                             })
@@ -741,88 +747,6 @@ impl<'a> NativeEffectPorts<'a> {
             .close_classifier_view(self.shared, target, (pending, queued), view)
             .await
     }
-
-    async fn release(
-        &self,
-        claim: &EffectClaim,
-        row: &InflightTurnState,
-    ) -> Result<EffectConfirmation, String> {
-        let episode = claim.episode().ok_or("native release without a primary")?;
-        use EffectConfirmation::{LeaseReleased, LeaseSuperseded};
-        let channel = ChannelId::new(claim.channel());
-        let previous = row.born_generation < self.shared.restart.current_generation;
-        let current = match self.shared.mailbox_peek(channel) {
-            Some(mailbox) => mailbox
-                .try_snapshot()
-                .await
-                .map_err(|error| format!("native lease mailbox unavailable: {error:?}"))?,
-            None => Default::default(),
-        };
-        let idle = current.active_turn_nonce.is_none() && current.active_user_message_id.is_none();
-        let active = match current.cancel_token {
-            None if idle && claim.superseded() => return Ok(LeaseSuperseded),
-            None if idle
-                && (previous
-                    || self.shared.mailboxes.confirms_release(
-                        channel,
-                        MessageId::new(episode.user_message_id),
-                        &episode.turn_nonce,
-                    )) =>
-            {
-                return Ok(LeaseReleased);
-            }
-            Some(active)
-                if current.active_user_message_id.is_some()
-                    && current.active_turn_nonce.is_some()
-                    && current.active_turn_nonce.as_deref() == active.turn_nonce() =>
-            {
-                active
-            }
-            _ => return Err("native lease release unconfirmed".into()),
-        };
-        if active.turn_nonce() != Some(episode.turn_nonce.as_str()) {
-            return Ok(LeaseSuperseded);
-        }
-        if current.active_user_message_id.map(|id| id.get()) != Some(episode.user_message_id) {
-            return Err("native lease authority changed".into());
-        }
-        let provider = row.provider_kind().ok_or("native lease provider missing")?;
-        let mailbox = self.shared.mailbox(channel);
-        let persistence = crate::services::discord::queue_dispatch::persistence_context(
-            self.shared,
-            &provider,
-            channel,
-        );
-        let result = mailbox
-            .finish_native_primary(
-                claim.clone(),
-                active,
-                std::time::Instant::now(),
-                persistence,
-            )
-            .await
-            .ok_or("native lease release claim missing episode")?;
-        crate::services::discord::queue_exit::apply_queue_exit_feedback(
-            self.shared,
-            channel,
-            &result.queue_exit_events,
-        )
-        .await;
-        if result.removed_token.is_some() {
-            mailbox.recovery_done().mark_done();
-        }
-        let removed = result
-            .removed_token
-            .ok_or("native lease release rejected")?;
-        if claim.outcome().disposition != Disposition::OperatorReleased {
-            removed.mark_completion_cleanup();
-        }
-        crate::services::discord::saturating_decrement_global_active(self.shared);
-        if result.persistence_error.is_some() {
-            return Err("native lease release persistence unconfirmed".into());
-        }
-        Ok(LeaseReleased)
-    }
 }
 
 fn claim_proof(claim: &EffectClaim) -> Result<CapturedProof, String> {
@@ -868,4 +792,169 @@ fn claim_row(claim: &EffectClaim) -> Result<InflightTurnState, String> {
         return Err("native primary row changed".into());
     }
     Ok(row)
+}
+
+fn with_paths<T>(
+    base: &Path,
+    row: &InflightTurnState,
+    effect: blake3::Hash,
+    body: impl FnOnce(&ProviderKind, &Path, &Path) -> Result<T, String>,
+) -> Result<T, String> {
+    let provider = row
+        .provider_kind()
+        .ok_or("native projection provider missing")?;
+    let path = inflight::inflight_state_path(
+        &base.join("runtime/discord_inflight"),
+        &provider,
+        row.channel_id,
+    );
+    if !path
+        .parent()
+        .is_some_and(|parent| parent.canonicalize().as_deref().ok() == Some(parent))
+    {
+        return Err("unverified_directory".into());
+    }
+    let _lock = inflight::lock_inflight_state_path(&path)?;
+    let retired = path.with_extension(format!("json.{}.retiring", effect.to_hex()));
+    body(&provider, &path, &retired)
+}
+
+fn read(path: &Path) -> io::Result<(InflightTurnState, File)> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "projection is not a regular file",
+        ));
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)?;
+    if inflight::raw_before_start_receipt(&raw) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "start_receipt"));
+    }
+    let row = inflight::parse_inflight_state_content(&raw)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok((row, file))
+}
+
+fn ordered(row: &InflightTurnState) -> Option<(u64, i64, u64, u64)> {
+    if row.rebind_origin
+        || row.channel_id == 0
+        || row.effective_finalizer_turn_id() == 0
+        || row.born_generation == 0
+        || row.save_generation == 0
+        || row.updated_at.is_empty()
+        || row.runtime_kind_unknown_on_disk
+        || matches!(row.host_locator, Some(PersistedHostLocator::Unknown(_)))
+        || [&row.turn_nonce, &row.hosted_execution_nonce]
+            .into_iter()
+            .any(|nonce| nonce.as_ref().is_none_or(|nonce| nonce.trim().is_empty()))
+    {
+        return None;
+    }
+    Some((
+        row.born_generation,
+        inflight::parse_started_at_unix(&row.started_at)?,
+        row.user_msg_id,
+        row.save_generation,
+    ))
+}
+
+fn same_row(expected: &InflightTurnState, current: &InflightTurnState) -> bool {
+    !current.runtime_kind_unknown_on_disk
+        && serde_json::to_value(expected).is_ok_and(|expected| {
+            serde_json::to_value(current).is_ok_and(|current| current == expected)
+        })
+}
+
+fn flush(base: &Path, path: &Path) -> Result<(), String> {
+    match flush_chain_before_publish(base, path) {
+        FlushStatus::Flushed => Ok(()),
+        status => Err(format!("native projection parent durability: {status:?}")),
+    }
+}
+
+fn stage_projection(
+    base: &Path,
+    expected: &InflightTurnState,
+    effect: blake3::Hash,
+) -> Result<EffectConfirmation, String> {
+    with_paths(base, expected, effect, |provider, path, retired| {
+        let ((row, file), staged) = match read(path) {
+            Ok(row) => (row, false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                (read(retired).map_err(|error| error.to_string())?, true)
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let (Some(prior), Some(current)) = (ordered(expected), ordered(&row)) else {
+            return Err("unverified_identity".into());
+        };
+        if row.provider != expected.provider || row.channel_id != expected.channel_id {
+            return Err("unverified_identity".into());
+        }
+        if row.turn_nonce != expected.turn_nonce {
+            if staged || current <= prior {
+                return Err("unproven_successor".into());
+            }
+            file.sync_all().map_err(|error| error.to_string())?;
+            flush(base, path)?;
+            return Ok(EffectConfirmation::ProjectionSuperseded);
+        }
+        if row.restart_mode.is_some()
+            && !row.drain_before(crate::services::discord::runtime_store::process_generation())
+        {
+            return Err("planned_restart".into());
+        }
+        if row.hosted_execution_nonce != expected.hosted_execution_nonce
+            || row.session_key != expected.session_key
+            || row.hosted_record_id != expected.hosted_record_id
+            || row.host_locator != expected.host_locator
+            || !row.pending_circuit_evidence.is_empty()
+        {
+            return Err("native_runtime_changed".into());
+        }
+        if !same_row(expected, &row) {
+            return Err("retired_projection_changed".into());
+        }
+        file.sync_all().map_err(|error| error.to_string())?;
+        if !staged {
+            if !matches!(fs::symlink_metadata(retired), Err(error) if error.kind() == io::ErrorKind::NotFound)
+            {
+                return Err("native projection retirement name already exists".into());
+            }
+            inflight::log_inflight_remove(
+                provider,
+                row.channel_id,
+                row.user_msg_id,
+                "native_projection_retirement",
+                path,
+            );
+            inflight::rename_locked_row(path, retired).map_err(|error| error.to_string())?;
+        }
+        flush(base, path)?;
+        inflight::row_removed::removed(path, Some(InflightEpisodePin::from_state(&row)));
+        Ok(EffectConfirmation::ProjectionRetired)
+    })
+}
+
+fn discard_projection(
+    base: &Path,
+    expected: &InflightTurnState,
+    effect: blake3::Hash,
+) -> Result<(), String> {
+    with_paths(base, expected, effect, |_, path, retired| {
+        match read(retired) {
+            Ok((row, _)) if same_row(expected, &row) => {
+                inflight::unlink_locked_row(retired).map_err(|error| error.to_string())?;
+            }
+            Ok(_) => return Err("retired projection does not match its committed effect".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        flush(base, path)
+    })
 }

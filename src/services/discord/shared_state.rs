@@ -34,36 +34,8 @@ type CatchUpRetrySweep = for<'a> fn(
 ) -> PortFuture<'a, ()>;
 
 #[cfg(unix)]
-pub type ChannelOwners = super::native_owners::ChannelOwners<SharedData, NativeEffects>;
-
-#[cfg(unix)]
-type DriveNative = for<'a> fn(
-    &'a Arc<SharedData>,
-    &'a super::native_owners::ChannelOwner,
-    &'a crate::services::turn_orchestrator::native_settlement::AttemptId,
-) -> PortFuture<'a, Result<bool, String>>;
-
-#[cfg(unix)]
-type CancelNative = for<'a> fn(
-    &'a super::native_owners::ChannelOwner,
-    &'a crate::services::turn_orchestrator::native_settlement::AttemptId,
-    &'a super::inflight::InflightTurnState,
-) -> PortFuture<'a, Result<(), String>>;
-
-#[cfg(unix)]
-type ReleaseNative = for<'a> fn(
-    &'a Arc<SharedData>,
-    super::turn_finalizer::TurnKey,
-    Option<&'a super::inflight::InflightTurnState>,
-    Option<uuid::Uuid>,
-) -> PortFuture<'a, Result<Option<bool>, String>>;
-
-#[cfg(unix)]
-pub struct NativeEffects {
-    pub(in crate::services::discord) drive: DriveNative,
-    pub(in crate::services::discord) cancel: CancelNative,
-    pub(in crate::services::discord) release: ReleaseNative,
-}
+pub type ChannelOwners =
+    super::native_owners::ChannelOwners<SharedData, super::inflight::InflightTurnState>;
 #[cfg(unix)]
 pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
 
@@ -678,14 +650,6 @@ impl ShutdownReader {
 
 impl RestartLifecycle {
     pub fn gateway_handback_reason(&self) -> Option<String> {
-        if !crate::config::snapshot()
-            .unwrap_or_default()
-            .cluster
-            .gateway_handback_breaker
-            .enabled
-        {
-            return None;
-        }
         // Allow two maximum standby retry intervals before hiding an unrefreshed observation.
         self.gateway_handback_health
             .read()

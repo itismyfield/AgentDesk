@@ -34,7 +34,16 @@ pub(super) async fn clear(
         .ok()?;
     let row = inflight::load_inflight_state_read_only(provider, channel.get())?;
     #[cfg(unix)]
-    if shared.holds_native_row(&row).await {
+    if shared
+        .holds_native_projection(
+            &row.provider,
+            row.channel_id,
+            row.effective_finalizer_turn_id(),
+            row.born_generation,
+            row.turn_nonce.as_deref(),
+        )
+        .await
+    {
         return Some(false);
     }
 

@@ -34,7 +34,15 @@ pub(super) struct PathBTranscript<'a> {
 pub(super) async fn native_held(shared: &SharedData, row: Option<&InflightTurnState>) -> bool {
     match row {
         Some(row) => {
-            shared.holds_native_row(row).await
+            shared
+                .holds_native_projection(
+                    &row.provider,
+                    row.channel_id,
+                    row.effective_finalizer_turn_id(),
+                    row.born_generation,
+                    row.turn_nonce.as_deref(),
+                )
+                .await
         }
         None => false,
     }

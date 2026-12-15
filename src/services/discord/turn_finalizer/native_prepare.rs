@@ -206,8 +206,8 @@ pub fn legacy_quiescent(
     base: &std::path::Path,
     namespace: &str,
 ) -> Result<(), String> {
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::inflight::native_activation_custody;
-    use crate::services::provider::ProviderKind;
     use crate::services::tui_input::human_frame::history::v2::native::{
         Disposition, Settlement, legacy_activation_records,
     };
@@ -238,7 +238,9 @@ pub fn legacy_quiescent(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error.to_string()),
     };
-    let custody = native_activation_custody(owned, &base, &ProviderKind::Claude)?;
+    let custody = native_activation_custody(&base, &ProviderKind::Claude, |file| {
+        confirm_legacy_file(&base, file)
+    })?;
     let writer = process_readiness();
     let complete = |saved: &Settlement| {
         if saved.not_sent() {

@@ -730,7 +730,9 @@ async fn runs_once(
 
 use crate::services::discord::inflight;
 use crate::services::discord::shared_state::ChannelOwners;
-use crate::services::discord::turn_finalizer::native_effects::{NativeEffectPorts, capture_evidence};
+use crate::services::discord::turn_finalizer::native_effects::{
+    NativeEffectPorts, capture_evidence,
+};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, boot::ActivationRoot,

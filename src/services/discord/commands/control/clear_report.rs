@@ -47,58 +47,6 @@ pub(in crate::services::discord) struct ClearReport {
     pub(super) native_completion: Option<bool>,
 }
 
-#[cfg(unix)]
-pub(super) async fn acknowledge_native_selector(
-    pool: &sqlx::PgPool,
-    store: &mut crate::services::turn_orchestrator::native_settlement::ChannelStore,
-    token_hash: &str,
-    channel: u64,
-) -> Result<bool, String> {
-    use crate::db::dispatched_sessions::rotation_selector::{
-        SelectorClear, SelectorSnapshot, clear_absent_selector_pg, clear_selector_pg,
-    };
-    use crate::services::turn_orchestrator::native_settlement::{
-        ClearAck, ClearEvent, SelectorExpectation, SelectorResult,
-    };
-    let state = store.settlement();
-    let clear = state.clear_fence().ok_or("native clear fence missing")?;
-    if clear.selector_result().is_some() {
-        return Ok(true);
-    }
-    if !state.clear_removal_ready() || state.channel() != channel {
-        return Ok(false);
-    }
-    let request = clear.fence().request;
-    let status = match &clear.fence().selector {
-        SelectorExpectation::VerifiedAbsent => {
-            if !clear_absent_selector_pg(pool, token_hash, channel, request).await? {
-                return Ok(false);
-            }
-            SelectorResult::VerifiedAbsent
-        }
-        SelectorExpectation::Captured(value) => {
-            let snapshot: SelectorSnapshot =
-                serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-            if !snapshot.matches_scope("claude", token_hash, channel) {
-                return Ok(false);
-            }
-            match clear_selector_pg(pool, &snapshot, request).await? {
-                SelectorClear::Cleared => SelectorResult::Reset,
-                SelectorClear::Superseded => SelectorResult::Superseded,
-                SelectorClear::Changed | SelectorClear::Unconfirmed => return Ok(false),
-            }
-        }
-    };
-    let permit = state
-        .clear_permit()
-        .ok_or("native selector clear permit missing")?;
-    store
-        .commit_clear(ClearEvent::Ack(permit, ClearAck::Selector(status)))
-        .await
-        .map_err(|error| format!("{error:?}"))?;
-    Ok(true)
-}
-
 impl ClearReport {
     #[cfg(any(unix, test))]
     pub fn from_native(

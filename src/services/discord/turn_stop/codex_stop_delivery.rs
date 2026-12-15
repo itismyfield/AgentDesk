@@ -417,9 +417,14 @@ pub(super) async fn herdr_command_stop_on_row(
         NativeControlKind, NativeControlResult,
     };
     let claim = match control::begin(
-        shared.restart.native_channel_owners.get(), channel.get(), token, NativeControlKind::Stop,
+        shared.restart.native_channel_owners.get(),
+        channel.get(),
+        token,
+        NativeControlKind::Stop,
         || shared.mailbox_peek(channel),
-    ).await {
+    )
+    .await
+    {
         Ok(Authority::Ordinary) => None,
         Ok(Authority::AlreadyRequested) => return HerdrStop::AlreadyRequested,
         Ok(Authority::Claimed(claim)) => Some(claim),

@@ -93,7 +93,10 @@ pub struct UnitDeriver {
 }
 
 impl UnitDeriver {
-    pub(super) fn native_notices(&mut self, port: Option<super::input_notices::NativeNoticeLookup>) {
+    pub(super) fn native_notices(
+        &mut self,
+        port: Option<super::input_notices::NativeNoticeLookup>,
+    ) {
         self.notices.native = port;
     }
 

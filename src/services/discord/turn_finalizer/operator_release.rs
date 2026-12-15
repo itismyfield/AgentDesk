@@ -369,7 +369,12 @@ async fn release_on_actor(
         && let Some(owners) = shared.restart.native_channel_owners.get()
         && let Some(released) = (owners.effects().release)(
             shared,
-            key,
+            super::super::native_owners::Release {
+                channel,
+                message: current.user_message_id,
+                generation: current.generation,
+                nonce: &current.turn_nonce,
+            },
             row.as_ref(),
             hold_bound_receipt.as_ref().map(|(_, id)| *id),
         )

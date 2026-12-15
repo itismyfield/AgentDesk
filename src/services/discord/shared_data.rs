@@ -175,6 +175,21 @@ impl SharedData {
 }
 
 impl SharedData {
+    pub fn queue_persistence_context(
+        &self,
+        provider: &crate::domain::provider::ProviderKind,
+        channel_id: ChannelId,
+    ) -> crate::services::turn_orchestrator::QueuePersistenceContext {
+        crate::services::turn_orchestrator::QueuePersistenceContext::new(
+            provider,
+            &self.token_hash,
+            self.dispatch
+                .role_overrides
+                .get(&channel_id)
+                .map(|id| id.value().get()),
+        )
+    }
+
     pub fn has_runtime_storage(&self) -> bool {
         self.pg_pool.is_some()
     }
@@ -458,76 +473,55 @@ pub fn make_shared_data_for_tests_with_ports(
 
 #[cfg(unix)]
 impl SharedData {
-pub(in crate::services::discord) async fn native_episode(
-    &self,
-    key: turn_finalizer::TurnKey,
-) -> Result<Option<bool>, String> {
-    let Some(owners) = self.restart.native_channel_owners.get() else {
-        return Ok(None);
-    };
-    let Some(owner) = owners.existing(key.channel_id.get()).await? else {
-        return Ok(None);
-    };
-    Ok(owns_native_attempt(owner.lock().await.settlement(), key))
-}
-
-pub(in crate::services::discord) fn holds_native_finalizer(&self, provider: &super::ProviderKind, key: turn_finalizer::TurnKey) -> bool {
-    if *provider != super::ProviderKind::Claude {
-        return false;
+    pub(in crate::services::discord) async fn native_episode(
+        &self,
+        key: turn_finalizer::TurnKey,
+    ) -> Result<Option<bool>, String> {
+        let Some(owners) = self.restart.native_channel_owners.get() else {
+            return Ok(None);
+        };
+        owners
+            .episode(
+                key.channel_id.get(),
+                key.generation,
+                key.user_msg_id,
+                |nonce| key.matches_episode_nonce(Some(nonce)),
+            )
+            .await
     }
-    let Some(owners) = self.restart.native_channel_owners.get() else {
-        return false;
-    };
-    let channel = key.channel_id.get();
-    match owners.opened(channel) {
-        Some(owner) => owner.try_lock().map_or(true, |store| {
-            owns_native_attempt(store.settlement(), key).is_some()
-        }),
-        None => owners.knows(channel),
-    }
-}
 
-pub async fn holds_native_row(
-    &self,
-    row: &inflight::InflightTurnState,
-) -> bool {
-    if row.provider != super::ProviderKind::Claude.as_str() {
-        return false;
+    pub(in crate::services::discord) fn holds_native_finalizer(
+        &self,
+        provider: &crate::domain::provider::ProviderKind,
+        key: turn_finalizer::TurnKey,
+    ) -> bool {
+        if *provider != crate::domain::provider::ProviderKind::Claude {
+            return false;
+        }
+        let Some(owners) = self.restart.native_channel_owners.get() else {
+            return false;
+        };
+        owners.holds_episode(
+            key.channel_id.get(),
+            key.generation,
+            key.user_msg_id,
+            |nonce| key.matches_episode_nonce(Some(nonce)),
+        )
     }
-    let key = turn_finalizer::TurnKey::new(
-        ChannelId::new(row.channel_id),
-        row.effective_finalizer_turn_id(),
-        row.born_generation,
-    )
-    .with_episode_nonce(row.turn_nonce.as_deref());
-    !matches!(self.native_episode(key).await, Ok(None))
-}
-}
 
-#[cfg(unix)]
-fn owns_native_attempt(
-    state: &crate::services::turn_orchestrator::native_settlement::ChannelSettlement,
-    key: turn_finalizer::TurnKey,
-) -> Option<bool> {
-    use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
-    state
-        .attempts()
-        .filter_map(|(_, attempt)| {
-            let episode = attempt.attribution.as_ref()?.owning_episode.as_ref()?;
-            (episode.generation == key.generation
-                && (key.user_msg_id == 0 || episode.user_message_id == key.user_msg_id)
-                && key.matches_episode_nonce(Some(&episode.turn_nonce)))
-            .then(|| {
-                matches!(
-                    attempt.phase,
-                    AttemptPhase::Planned { .. }
-                        | AttemptPhase::Bound { .. }
-                        | AttemptPhase::Keyed { .. }
-                        | AttemptPhase::Receipted { .. }
-                        | AttemptPhase::Barriered { .. }
-                        | AttemptPhase::OutcomeCommitted { .. }
-                )
-            })
-        })
-        .reduce(|left, right| left || right)
+    pub async fn holds_native_projection(
+        &self,
+        provider: &str,
+        channel: u64,
+        message: u64,
+        generation: u64,
+        nonce: Option<&str>,
+    ) -> bool {
+        if provider != crate::domain::provider::ProviderKind::Claude.as_str() {
+            return false;
+        }
+        let key = turn_finalizer::TurnKey::new(ChannelId::new(channel), message, generation)
+            .with_episode_nonce(nonce);
+        !matches!(self.native_episode(key).await, Ok(None))
+    }
 }

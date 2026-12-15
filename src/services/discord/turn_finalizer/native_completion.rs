@@ -1,20 +1,21 @@
 use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscriptEvent};
+use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::discord::inflight::InflightTurnState;
-use crate::services::discord::outbound::completed_turn_ledger::o_pending;
 use crate::services::discord::native_owners::ChannelOwner;
+use crate::services::discord::outbound::completed_turn_ledger::o_pending;
 use crate::services::discord::turn_finalizer::transcript_lines::{
     WatcherToolState, process_watcher_lines,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::discord::turn_finalizer::{TurnKey, terminal_handler::native_row_matches};
 use crate::services::discord::{ChannelId, SharedData};
-use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_input::human_frame::history::v2::Source;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Settlement};
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use crate::services::turn_orchestrator::native_settlement::AttemptId;
+use adk_runtime::services::provider::CancelToken;
 use poise::serenity_prelude::MessageId;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;

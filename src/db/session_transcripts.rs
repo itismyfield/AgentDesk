@@ -46,13 +46,13 @@ pub fn discord_message_started_at_millis(message_id: Option<MessageId>) -> Optio
 /// The transaction's `NOW()` — the value that becomes `cleared_at` — is already
 /// frozen here, which is why it can be earlier than a transcript this clear
 /// ends up covering.
-pub async fn begin_channel_clear_boundary_tx(pool: &PgPool) -> Result<Transaction<'_, Postgres>> {
+async fn begin_channel_clear_boundary_tx(pool: &PgPool) -> Result<Transaction<'_, Postgres>> {
     pool.begin()
         .await
         .map_err(|error| anyhow!("begin channel clear boundary transaction failed: {error}"))
 }
 
-pub fn chronological_channel_pairs_from_desc(
+fn chronological_channel_pairs_from_desc(
     mut pairs: Vec<ChannelTranscriptPair>,
 ) -> Vec<ChannelTranscriptPair> {
     pairs.reverse();

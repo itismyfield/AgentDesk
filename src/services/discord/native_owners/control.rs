@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use super::{ChannelOwner, ChannelOwners};
-use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, ControlFence, NativeControlKind, NativeControlPermit,
     NativeControlResult,
 };
+use adk_runtime::services::provider::CancelToken;
 
 pub(in crate::services::discord) enum Authority {
     Ordinary,
@@ -35,13 +35,42 @@ impl Claim {
         &self.id
     }
 
+    pub async fn record_ended(self) -> Result<(), String> {
+        self.record(NativeControlResult::Ended).await
+    }
+
+    pub async fn record_failed_end(self, alive: bool) -> Result<(), String> {
+        self.record(if alive {
+            NativeControlResult::ProviderAlive
+        } else {
+            NativeControlResult::Unconfirmed
+        })
+        .await
+    }
+
     pub fn fence(&self) -> &ControlFence {
         &self.authority
     }
 }
 
-pub(in crate::services::discord) async fn begin<C, E>(
-    owners: Option<&ChannelOwners<C, E>>,
+pub(in crate::services::discord) async fn begin_end<C, R>(
+    owners: Option<&ChannelOwners<C, R>>,
+    channel: u64,
+    token: &Arc<CancelToken>,
+    mailbox: impl Fn() -> Option<ChannelMailboxHandle>,
+) -> Result<Authority, String> {
+    begin(
+        owners,
+        channel,
+        token,
+        NativeControlKind::Terminate,
+        mailbox,
+    )
+    .await
+}
+
+pub(in crate::services::discord) async fn begin<C, R>(
+    owners: Option<&ChannelOwners<C, R>>,
     channel: u64,
     token: &Arc<CancelToken>,
     kind: NativeControlKind,
@@ -56,9 +85,11 @@ pub(in crate::services::discord) async fn begin<C, E>(
     let Some(store) = owners.existing(channel).await? else {
         return Ok(Authority::Ordinary);
     };
-    let current_actor = mailbox()
-        .ok_or("native control mailbox unavailable")?;
-    let snapshot = current_actor.try_snapshot().await.map_err(|e| format!("{e:?}"))?;
+    let current_actor = mailbox().ok_or("native control mailbox unavailable")?;
+    let snapshot = current_actor
+        .try_snapshot()
+        .await
+        .map_err(|e| format!("{e:?}"))?;
     if !snapshot
         .cancel_token
         .as_ref()
@@ -120,9 +151,11 @@ pub(in crate::services::discord) async fn begin<C, E>(
         id,
     };
     let authorized = async {
-        let current = current_actor.try_snapshot().await.map_err(|e| format!("{e:?}"))?;
-        if !mailbox().is_some_and(|current| current.same_actor(&current_actor))
-        {
+        let current = current_actor
+            .try_snapshot()
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        if !mailbox().is_some_and(|current| current.same_actor(&current_actor)) {
             return Err("native control mailbox changed".into());
         }
         claim

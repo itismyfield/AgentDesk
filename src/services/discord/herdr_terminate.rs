@@ -339,10 +339,7 @@ pub async fn settle_captured(
         return TerminationResult::Retired;
     };
     #[cfg(unix)]
-    if !matches!(
-        shared.native_episode(key).await,
-        Ok(None)
-    ) {
+    if !matches!(shared.native_episode(key).await, Ok(None)) {
         return TerminationResult::Indeterminate(
             "retired native turn still owes owner settlement".into(),
         );
@@ -656,15 +653,11 @@ async fn terminate_with_scope(
     #[cfg(unix)]
     let native_claim = if provider == ProviderKind::Claude && proof != ExplicitProof::Clear {
         use super::native_owners::control::{self, Authority};
-        use crate::services::turn_orchestrator::native_settlement::{
-            NativeControlKind, NativeControlResult,
-        };
         match turn.as_ref() {
-            Some(turn) => match control::begin(
+            Some(turn) => match control::begin_end(
                 shared.restart.native_channel_owners.get(),
                 channel.get(),
                 &turn.token,
-                NativeControlKind::Terminate,
                 || shared.mailbox_peek(channel),
             )
             .await
@@ -672,7 +665,7 @@ async fn terminate_with_scope(
                 Ok(Authority::Claimed(claim)) => {
                     if claim.fence().execution_nonce() != record.execution_nonce {
                         claim
-                            .record(NativeControlResult::Unconfirmed)
+                            .record_failed_end(false)
                             .await
                             .map_err(Indeterminate)?;
                         return Err(Refused("native terminate authority differs".into()));
@@ -736,13 +729,8 @@ async fn terminate_with_scope(
     if let Err(error) = closed {
         #[cfg(unix)]
         if let Some(claim) = native_claim {
-            use crate::services::turn_orchestrator::native_settlement::NativeControlResult;
-            let result = if error == TerminationResult::ProviderSurvivedClose {
-                NativeControlResult::ProviderAlive
-            } else {
-                NativeControlResult::Unconfirmed
-            };
-            if let Err(detail) = claim.record(result).await {
+            let alive = error == TerminationResult::ProviderSurvivedClose;
+            if let Err(detail) = claim.record_failed_end(alive).await {
                 tracing::warn!(channel_id = channel.get(), %detail, "native terminate result unconfirmed");
             }
         }
@@ -797,9 +785,6 @@ async fn settle_owned_termination(
     turn: Option<&CapturedTurn>,
     claim: Option<super::native_owners::control::Claim>,
 ) -> Result<bool, TerminationResult> {
-    use crate::services::turn_orchestrator::native_settlement::{
-        ClearHostResult, NativeControlResult,
-    };
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Ok(false);
     };
@@ -841,18 +826,10 @@ async fn settle_owned_termination(
             })
     };
     if let Some((request, host, id)) = target {
-        let ports = owners
-            .clear_ports()
-            .ok_or_else(|| failure("native clear port unavailable".into()))?;
-        (ports.commit_host)(
-            shared,
-            channel,
-            &owner,
-            request,
-            ClearHostResult::ExactEnd(Box::new(host)),
-        )
-        .await
-        .map_err(failure)?;
+        owners
+            .confirm_ended_host(shared, channel, &owner, request, host)
+            .await
+            .map_err(failure)?;
         if let Some(id) = id {
             (owners.effects().drive)(shared, &owner, &id)
                 .await
@@ -862,10 +839,7 @@ async fn settle_owned_termination(
     }
     if let Some(claim) = claim {
         let id = claim.attempt().clone();
-        claim
-            .record(NativeControlResult::Ended)
-            .await
-            .map_err(failure)?;
+        claim.record_ended().await.map_err(failure)?;
         let turn = turn.ok_or_else(|| failure("native terminated turn is unconfirmed".into()))?;
         let row = super::inflight::load_inflight_state_read_only_result(
             &ProviderKind::Claude,
@@ -877,7 +851,9 @@ async fn settle_owned_termination(
                 && row.hosted_execution_nonce.as_deref() == Some(execution.execution_nonce.as_str())
         })
         .ok_or_else(|| failure("native terminated row changed".into()))?;
-        (owners.effects().cancel)(&owner, &id, &row).await.map_err(failure)?;
+        (owners.effects().cancel)(&owner, &id, &row)
+            .await
+            .map_err(failure)?;
         (owners.effects().drive)(shared, &owner, &id)
             .await
             .map_err(failure)?;

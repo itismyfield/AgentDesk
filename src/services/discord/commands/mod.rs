@@ -23,7 +23,7 @@ mod cancel_backstop_tests;
 pub(in crate::services::discord) use cancel_backstop_tests::slash_clear_for_test;
 mod command_policy;
 mod config;
-pub(in crate::services::discord) mod control;
+pub(crate) mod control;
 mod diagnostics;
 mod fast_mode;
 mod goals;

@@ -25,7 +25,8 @@ pub use super::super::input_notices::ownership::NoticeOwner;
 impl NativePort {
     pub(super) fn notice_lookup(
         &self,
-    ) -> super::super::input_notices::ownership::Lookup<super::super::input_notices::NoticeOrigin> {
+    ) -> super::super::input_notices::ownership::Lookup<super::super::input_notices::NoticeOrigin>
+    {
         let port = Arc::clone(&self.inner);
         Arc::new(move |origin, prompt, input_uuid, command_uuid| {
             port.notice_owner(origin, prompt, input_uuid, command_uuid)

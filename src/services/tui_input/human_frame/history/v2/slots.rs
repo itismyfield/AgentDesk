@@ -171,7 +171,11 @@ impl Snapshot {
         let bytes: Vec<u8> = parts.into_iter().flat_map(u64::to_le_bytes).collect();
         Ok(digest(&bytes))
     }
-    pub(super) fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
+    pub(super) fn locate(
+        &self,
+        namespace: &str,
+        key: &Value,
+    ) -> Option<(&Registration, Option<&Entry>)> {
         if let Some(at) = self.live.find(namespace, key) {
             return Some((&self.live[at].registration, Some(&self.live[at].entry)));
         }

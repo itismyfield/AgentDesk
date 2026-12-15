@@ -1125,9 +1125,7 @@ mod native_redesign_red {
         shared
     }
 
-    fn r3_owners(
-        shared: &SharedData,
-    ) -> &crate::services::discord::shared_state::ChannelOwners {
+    fn r3_owners(shared: &SharedData) -> &crate::services::discord::shared_state::ChannelOwners {
         shared.restart.native_channel_owners.get().unwrap()
     }
 
