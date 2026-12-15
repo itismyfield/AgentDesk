@@ -320,7 +320,7 @@ pub(super) async fn release_unclaimed_observation(
         shared,
         channel_id,
         anchor.message_id,
-        lease_generation,
+        Some(lease_generation),
         "tui_anchor_unclaimed",
     )
     .await;

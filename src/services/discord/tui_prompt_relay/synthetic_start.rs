@@ -4,9 +4,9 @@ pub(super) mod bridge_handoff;
 pub(in crate::services::discord) mod claim;
 mod ownership;
 mod pending_claim;
-pub(super) use pending_claim::{
-    defer_synthetic_turn_start, pending_start_claim_fn, pending_start_view_fn,
-};
+pub(super) use pending_claim::defer_synthetic_turn_start;
+#[cfg(test)]
+pub(super) use pending_claim::{pending_start_claim_fn, pending_start_view_fn};
 mod stale_reclaim;
 #[cfg(test)]
 pub(in crate::services::discord) use claim::build_tui_direct_synthetic_inflight_state;
@@ -14,8 +14,6 @@ pub(in crate::services::discord) use claim::build_tui_direct_synthetic_inflight_
 pub(super) use claim::claim_tui_direct_synthetic_turn;
 pub(super) use claim::claim_tui_direct_synthetic_turn_inner;
 pub(in crate::services::discord) use ownership::synthetic_start_offset_carry_forward;
-#[cfg(unix)]
-pub(super) use ownership::wait_for_tui_direct_synthetic_non_bridge_claim;
 pub(super) use ownership::{
     TuiDirectSyntheticTurnClaim, tui_direct_synthetic_relay_owner,
     tui_direct_watcher_can_own_output,
@@ -375,7 +373,10 @@ pub(super) mod tests {
             captured_source: None,
             ..Default::default()
         };
-        assert!(pending_start_claim_fn()(shared, &record).await);
+        assert_eq!(
+            pending_start_claim_fn()(shared, &record).await,
+            crate::services::discord::tui_direct_pending_start::ClaimOutcome::Claimed
+        );
         let stale_token = crate::services::discord::mailbox_snapshot(shared, channel_id)
             .await
             .cancel_token
@@ -1312,27 +1313,8 @@ pub(super) fn pending_start_abort_cleanup_fn()
     })
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(in crate::services::discord) static RESTORE_VIEW_FOR_TEST: std::cell::RefCell<Option<super::super::tui_direct_pending_start::ViewFn>> = const { std::cell::RefCell::new(None) };
-    pub(in crate::services::discord) static RESTORE_CLAIM_FOR_TEST: std::cell::RefCell<Option<super::super::tui_direct_pending_start::ClaimFn>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Restores this provider's durable pending starts and respawns their detached workers.
-pub(in crate::services::discord) fn restore_pending_starts(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
-    for record in super::super::tui_direct_pending_start::load_all() {
-        if !record.provider.eq_ignore_ascii_case(provider.as_str()) {
-            continue;
-        }
-        // Re-mark present (load_all does not touch the index) so the gates hold
-        // before the worker's first poll.
-        super::super::tui_direct_pending_start::mark_present_on_restore(
-            &record.provider,
-            record.channel_id,
-        );
+pub(in crate::services::discord) fn restore_pending_starts(shared: &Arc<SharedData>) {
+    shared.restart.pending_starts.drain(|record| {
         tracing::info!(
             provider = %record.provider,
             channel_id = record.channel_id,
@@ -1340,18 +1322,6 @@ pub(in crate::services::discord) fn restore_pending_starts(
             anchor_message_id = record.anchor_message_id,
             "restored durable TUI-direct pending-start record on relay startup; respawning detached worker (prompt NOT resubmitted)"
         );
-        super::super::tui_direct_pending_start::spawn_worker(
-            shared.clone(),
-            record,
-            pending_start_view_fn(),
-            pending_start_claim_fn(),
-            pending_start_abort_cleanup_fn(),
-            super::synthetic_orphan_reclaim::pending_start_reclaim_orphan_fn(),
-        );
-    }
+        pending_claim::spawn_pending_worker(shared, record);
+    });
 }
-
-// #3982 orphan-at-birth reclaim helpers + their unit tests live in the sibling
-// `synthetic_orphan_reclaim` module (keeps this file focused and under the
-// giant-file threshold); `defer_synthetic_turn_start` / `restore_pending_starts`
-// inject `synthetic_orphan_reclaim::pending_start_reclaim_orphan_fn()`.

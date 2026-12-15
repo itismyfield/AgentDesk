@@ -51,8 +51,8 @@ pub(super) fn install_observer_publication() {
 mod idle_transcript_scan;
 use self::idle_transcript_scan::{
     ClaudeIdleTranscriptScan, CodexIdleRolloutScan, claude_idle_compaction_reanchor,
-    claude_idle_prompt_observation_should_tail_response, claude_idle_safe_reanchor_offset,
-    scan_claude_idle_transcript_for_last_prompt, scan_claude_idle_transcript_for_prompt,
+    claude_idle_safe_reanchor_offset, scan_claude_idle_transcript_for_last_prompt,
+    scan_claude_idle_transcript_for_prompt,
 };
 
 #[cfg(unix)]
@@ -105,11 +105,9 @@ pub(in crate::services::discord) use synthetic_start::bridge_handoff::capture_do
 mod synthetic_start_wiring; // #4002 shared Path-X wiring with #4082 neutral-note gate
 #[cfg(test)]
 use self::synthetic_start::build_tui_direct_synthetic_inflight_state;
-use self::synthetic_start::restore_pending_starts;
+pub(super) use self::synthetic_start::restore_pending_starts;
 #[cfg(test)]
 pub(in crate::services::discord) use self::synthetic_start::synthetic_start_offset_carry_forward;
-#[cfg(unix)]
-use self::synthetic_start::wait_for_tui_direct_synthetic_non_bridge_claim;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use super::watcher_lifecycle_decision::tui_direct_watcher_synthetic_inflight_matches;
 
@@ -152,8 +150,6 @@ const CODEX_IDLE_ROLLOUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 #[cfg(test)]
 pub(super) const CLAUDE_RECOVERY_PERIOD_FOR_TEST: Duration = CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
-const TUI_DIRECT_SYNTHETIC_CLAIM_WAIT: Duration = Duration::from_secs(2);
-const TUI_DIRECT_SYNTHETIC_CLAIM_POLL: Duration = Duration::from_millis(100);
 pub(in crate::services::discord) use super::tui_direct_pending_start::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID;
 static CODEX_IDLE_ROLLOUT_RELAY_STARTED: AtomicBool = AtomicBool::new(false);
 static CLAUDE_IDLE_TRANSCRIPT_RELAY_STARTED: AtomicBool = AtomicBool::new(false);
@@ -180,6 +176,7 @@ static SLASH_COMMAND_CONTROL_LAST_POSTED: LazyLock<
 > = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: ProviderKind) {
+    super::tui_direct_pending_start::mark_present_on_restore(&shared, provider.as_str());
     #[cfg(unix)]
     if matches!(provider, ProviderKind::Codex) {
         spawn_codex_idle_rollout_relay(shared.clone());
@@ -189,10 +186,6 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
         spawn_claude_idle_transcript_relay(shared.clone());
     }
 
-    // #3154 restart durability: restore any durable pending synthetic
-    // turn-starts for this provider before the observer loop runs, so a dcserver
-    // restart mid-wait neither loses the wakeup turn nor resubmits its prompt.
-    restore_pending_starts(&shared, &provider);
     let relay = move |prompt| -> futures::future::BoxFuture<'static, ()> {
         let shared = shared.clone();
         Box::pin(async move { relay_observed_prompt(&shared, prompt).await })

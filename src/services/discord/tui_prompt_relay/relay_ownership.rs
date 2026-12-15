@@ -343,35 +343,13 @@ pub(super) fn record_external_turn_lease_for_output(
     output_path: &Path,
     observed_at: chrono::DateTime<chrono::Utc>,
 ) -> ExternalInputRelayLease {
-    let pin = crate::services::tui_prompt_dedupe::hosted_source::capture(
+    let hosted_source = crate::services::tui_prompt_dedupe::hosted_source::capture(
         provider.as_str(),
         tmux_session_name,
         channel_id.get(),
         output_path,
         None,
     );
-    record_source_external_turn_lease_for_output(
-        shared,
-        provider,
-        channel_id,
-        tmux_session_name,
-        runtime_kind,
-        (output_path, observed_at, pin),
-    )
-}
-
-pub(super) fn record_source_external_turn_lease_for_output(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    tmux_session_name: &str,
-    runtime_kind: RuntimeHandoffKind,
-    (output_path, observed_at, hosted_source): (
-        &Path,
-        chrono::DateTime<chrono::Utc>,
-        Option<crate::services::tui_prompt_dedupe::hosted_source::HostedSourcePin>,
-    ),
-) -> ExternalInputRelayLease {
     let relay_owner =
         external_input_relay_owner_for_output(shared, tmux_session_name, Some(output_path));
     let lease = ExternalInputRelayLease {

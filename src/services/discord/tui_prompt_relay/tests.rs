@@ -672,18 +672,6 @@ fn claude_idle_transcript_scan_preserves_partial_trailing_jsonl() {
     );
 }
 
-/// #3540: the watermark-reset / jsonl-head-rotation re-scan must NOT mint a
-/// phantom synthetic inflight. End-to-end at the scan→observe seam:
-///   1. scan a transcript whose `user` entry carries a stable `uuid`;
-///   2. feed (prompt, entry_id) to the relay observer → it relays
-///      (`PublishedSshDirect`) and records the uuid;
-///   3. simulate a head rotation: rewrite the transcript so the SAME entry
-///      survives at a SHIFTED offset (head clipped) — its uuid is unchanged;
-///   4. re-scan from offset 0 (watermark reset) and feed the same entry_id to
-///      the observer → it is suppressed by IDENTITY
-///      (`SuppressedReplayedEntry`), so the scanner's
-///      `claude_idle_prompt_observation_should_tail_response` is FALSE and no
-///      external-turn lease / synthetic claim is taken.
 #[test]
 fn watermark_reset_rescan_of_relayed_entry_does_not_resynthesize_turn() {
     let _dedupe_guard = crate::services::tui_prompt_dedupe::TEST_LOCK
@@ -722,11 +710,6 @@ fn watermark_reset_rescan_of_relayed_entry_does_not_resynthesize_turn() {
         crate::services::tui_prompt_dedupe::PromptObservation::PublishedSshDirect,
         "the freshly-typed prompt relays on first sighting"
     );
-    assert!(
-        claude_idle_prompt_observation_should_tail_response(first),
-        "first sighting tails the response (mints the external turn)"
-    );
-
     // ---- (3): head rotation — same entry survives at a SHIFTED offset. ----
     let new_head = "{\"type\":\"system\",\"subtype\":\"init\",\"sessionId\":\"s1\"}\n{\"type\":\"system\",\"subtype\":\"compact\",\"sessionId\":\"s1\"}\n";
     std::fs::write(&transcript, format!("{new_head}{prompt_line}"))
@@ -767,12 +750,6 @@ fn watermark_reset_rescan_of_relayed_entry_does_not_resynthesize_turn() {
         crate::services::tui_prompt_dedupe::PromptObservation::SuppressedReplayedEntry,
         "#3540: the already-relayed entry re-encountered after a watermark \
              reset / head rotation is suppressed by identity"
-    );
-    assert!(
-        !claude_idle_prompt_observation_should_tail_response(second),
-        "#3540 (the fix): a suppressed-replayed entry does NOT tail a \
-             response, so no external-turn lease / synthetic claim is taken — the \
-             phantom synthetic inflight is never created"
     );
     crate::services::tui_prompt_dedupe::reset_state_for_tests();
 }

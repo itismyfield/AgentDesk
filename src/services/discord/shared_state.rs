@@ -566,6 +566,7 @@ pub fn clear_codex_goals_reset_pending_for_channel(
 /// plain atomic would silently fork the process-global counter per provider
 /// and break the deferred-restart / shutdown barrier arithmetic.
 pub struct RestartLifecycle {
+    pub pending_starts: super::tui_direct_pending_start::PendingRestore,
     pub replay_restart:
         std::sync::OnceLock<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
     /// Per-channel restart-resume marker: Instant when recovery started, for

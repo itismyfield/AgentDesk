@@ -1,4 +1,14 @@
 use super::*;
+use crate::services::discord::tui_prompt_relay::restore_pending_starts;
+
+pub(super) async fn restore_watchers_and_pending_starts(
+    _http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+) {
+    #[cfg(unix)]
+    restore_tmux_watchers(_http, shared).await;
+    restore_pending_starts(shared);
+}
 
 /// Restore inflight turns FIRST, then flush restart reports (leader-only).
 /// Recovery skips channels that have a pending restart report, so the report
@@ -33,6 +43,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             s.agent.is_some()
         };
         if is_utility_bot {
+            restore_pending_starts(&shared_for_tmux2);
             mark_reconcile_complete(&shared_for_tmux2);
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!("  [{ts}] ✓ Utility bot reconcile — skipped recovery");
@@ -66,8 +77,10 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                     .collect();
                 super::tmux::store_recovery_handled_channels(&shared_for_tmux2, &recovery_channels)
                     .await;
-
-                restore_tmux_watchers(&http_for_tmux, &shared_for_tmux2).await;
+            }
+            restore_watchers_and_pending_starts(&http_for_tmux, &shared_for_tmux2).await;
+            #[cfg(unix)]
+            {
                 super::followup::rewatch_legacy_draft_holds(
                     &shared_for_tmux2,
                     &provider_for_restore,
