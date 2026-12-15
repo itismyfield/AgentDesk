@@ -82,18 +82,19 @@ async fn ambiguous(data: &Data) -> ChannelMailboxHandle {
     enqueue(&handle, &[C]).await;
     handle
 }
+async fn queued_choices(rig: &Rig, data: &Data, typed: &str) -> Value {
+    rig.invoke(data, "cancel-queued", Some(("message_id", typed)))
+        .await
+}
+
 async fn ambiguous_choice() {
     let rig = Rig::new().await;
     let data = authorized().await;
     let handle = ambiguous(&data).await;
     let before = snapshot(&handle).await;
-    let choices = rig
-        .invoke(&data, "cancel-queued", Some(("message_id", "beta")))
-        .await;
+    let choices = queued_choices(&rig, &data, "beta").await;
     assert_eq!(choices["choices"], json!([]), "{choices}");
-    let all = rig
-        .invoke(&data, "cancel-queued", Some(("message_id", "")))
-        .await;
+    let all = queued_choices(&rig, &data, "").await;
     assert_eq!(all["choices"].as_array().unwrap().len(), 1, "{all}");
     assert_eq!(all["choices"][0]["value"], C.to_string());
     assert_eq!(snapshot(&handle).await, before);
@@ -230,18 +231,14 @@ fn cancel_queued_live_delivered_and_cleared_items_are_absent() {
             })
             .await
             .unwrap();
-        let choices = rig
-            .invoke(&data, "cancel-queued", Some(("message_id", "")))
-            .await;
+        let choices = queued_choices(&rig, &data, "").await;
         assert_eq!(choices["choices"].as_array().unwrap().len(), 1);
         assert_eq!(choices["choices"][0]["value"], B.to_string());
         assert!(content(&rig.invoke_cancel(&data, None).await).contains("비웠어요"));
         rig.writes.lock().unwrap().clear();
         rig.replies.lock().unwrap().clear();
         enqueue(&handle, &[C]).await;
-        let choices = rig
-            .invoke(&data, "cancel-queued", Some(("message_id", "")))
-            .await;
+        let choices = queued_choices(&rig, &data, "").await;
         assert_eq!(choices["choices"].as_array().unwrap().len(), 1);
         assert_eq!(choices["choices"][0]["value"], C.to_string());
         let retained_data = authorized().await;
@@ -250,8 +247,7 @@ fn cancel_queued_live_delivered_and_cleared_items_are_absent() {
         rig.writes.lock().unwrap().clear();
         rig.replies.lock().unwrap().clear();
         assert_eq!(
-            rig.invoke(&retained_data, "cancel-queued", Some(("message_id", "")))
-                .await["choices"],
+            queued_choices(&rig, &retained_data, "").await["choices"],
             json!([])
         );
     });
@@ -297,9 +293,7 @@ fn cancel_queued_live_just_notified_front_is_present_and_cancelable() {
             })
             .await
             .unwrap();
-        let choices = rig
-            .invoke(&data, "cancel-queued", Some(("message_id", "")))
-            .await;
+        let choices = queued_choices(&rig, &data, "").await;
         assert_eq!(choices["choices"][0]["value"], A.to_string());
         let selected = choices["choices"][0]["value"].as_str().unwrap();
         assert!(content(&rig.invoke_cancel(&data, Some(selected)).await).contains("취소했어요"));
@@ -313,9 +307,7 @@ fn cancel_queued_live_latest_waiting_items_take_the_25_choices() {
         let data = authorized().await;
         let (handle, _) = empty_owner(&data).await;
         enqueue(&handle, &(B..B + 30).collect::<Vec<_>>()).await;
-        let choices = rig
-            .invoke(&data, "cancel-queued", Some(("message_id", "")))
-            .await;
+        let choices = queued_choices(&rig, &data, "").await;
         let actual: Vec<_> = choices["choices"]
             .as_array()
             .unwrap()
@@ -324,9 +316,7 @@ fn cancel_queued_live_latest_waiting_items_take_the_25_choices() {
             .collect();
         let expected: Vec<_> = (B + 5..B + 30).rev().map(|id| id.to_string()).collect();
         assert_eq!(actual, expected);
-        let oldest = rig
-            .invoke(&data, "cancel-queued", Some(("message_id", &B.to_string())))
-            .await;
+        let oldest = queued_choices(&rig, &data, &B.to_string()).await;
         assert_eq!(oldest["choices"].as_array().unwrap().len(), 1);
         assert_eq!(oldest["choices"][0]["value"], B.to_string());
     });
@@ -343,9 +333,7 @@ fn cancel_queued_t2_v2_candidates_are_read_only_and_bounded() {
             .v2_request(|s| Ok(s.as_ref().unwrap().cancel_sequence_for_tests()))
             .await
             .unwrap();
-        let choices = rig
-            .invoke(&data, "cancel-queued", Some(("message_id", "")))
-            .await;
+        let choices = queued_choices(&rig, &data, "").await;
         let choices = choices["choices"].as_array().unwrap();
         assert_eq!(
             choices
@@ -389,19 +377,13 @@ fn cancel_queued_t2_v2_candidates_are_read_only_and_bounded() {
         let mut cold = authorized().await;
         Arc::get_mut(&mut cold.shared).unwrap().token_hash = data.shared.token_hash.clone();
         let count = cold.shared.mailboxes.snapshot_all().await.len();
-        assert_eq!(
-            rig.invoke(&cold, "cancel-queued", Some(("message_id", "")))
-                .await["choices"],
-            json!([])
-        );
+        assert_eq!(queued_choices(&rig, &cold, "").await["choices"], json!([]));
         assert_eq!(count, cold.shared.mailboxes.snapshot_all().await.len());
         cold.shared.mailboxes.insert_silent_for_test(channel());
-        let result = tokio::time::timeout(
-            Duration::from_millis(2750),
-            rig.invoke(&cold, "cancel-queued", Some(("message_id", ""))),
-        )
-        .await
-        .unwrap();
+        let result =
+            tokio::time::timeout(Duration::from_millis(2750), queued_choices(&rig, &cold, ""))
+                .await
+                .unwrap();
         assert_eq!(result["choices"], json!([]));
     });
 }
@@ -429,9 +411,7 @@ fn cancel_queued_t3_v1_soft_candidates() {
         let rig = Rig::new().await;
         let data = authorized().await;
         seed_v1(&data, &(B..B + 30).collect::<Vec<_>>()).await;
-        let all = rig
-            .invoke(&data, "cancel-queued", Some(("message_id", "")))
-            .await;
+        let all = queued_choices(&rig, &data, "").await;
         assert_eq!(all["choices"].as_array().unwrap().len(), 25);
         assert!(
             all["choices"].as_array().unwrap().iter().all(|c| c["name"]
@@ -442,8 +422,7 @@ fn cancel_queued_t3_v1_soft_candidates() {
                 <= 100)
         );
         assert_eq!(
-            rig.invoke(&data, "cancel-queued", Some(("message_id", &B.to_string())))
-                .await["choices"][0]["value"],
+            queued_choices(&rig, &data, &B.to_string()).await["choices"][0]["value"],
             B.to_string()
         );
     });
@@ -471,17 +450,11 @@ fn cancel_queued_t4_scope_and_authorization() {
             })
             .await
             .unwrap();
-        let choices = rig
-            .invoke(&data, "cancel-queued", Some(("message_id", "")))
-            .await;
+        let choices = queued_choices(&rig, &data, "").await;
         assert_eq!(choices["choices"].as_array().unwrap().len(), 4);
         assert!(!choices.to_string().contains("123456"));
         data.shared.settings.write().await.owner_user_id = Some(43);
-        assert_eq!(
-            rig.invoke(&data, "cancel-queued", Some(("message_id", "")))
-                .await["choices"],
-            json!([])
-        );
+        assert_eq!(queued_choices(&rig, &data, "").await["choices"], json!([]));
         let wrong = Data {
             provider: ProviderKind::Codex,
             ..authorized().await
@@ -489,11 +462,7 @@ fn cancel_queued_t4_scope_and_authorization() {
         let (wrong_handle, wrong_path) = empty_owner(&wrong).await;
         enqueue(&wrong_handle, &[987654]).await;
         let wrong_bytes = std::fs::read(&wrong_path).unwrap();
-        assert_eq!(
-            rig.invoke(&wrong, "cancel-queued", Some(("message_id", "")))
-                .await["choices"],
-            json!([])
-        );
+        assert_eq!(queued_choices(&rig, &wrong, "").await["choices"], json!([]));
         assert_eq!(std::fs::read(&wrong_path).unwrap(), wrong_bytes);
         assert_eq!(ids(&snapshot(&handle).await), [A, B, C, S]);
     });
@@ -504,9 +473,7 @@ fn cancel_queued_t5_selected_id_cancels_only_that_original() {
         let rig = Rig::new().await;
         let data = authorized().await;
         let (handle, _) = seeded(&data).await;
-        let choices = rig
-            .invoke(&data, "cancel-queued", Some(("message_id", &B.to_string())))
-            .await;
+        let choices = queued_choices(&rig, &data, &B.to_string()).await;
         let id = choices["choices"][0]["value"].as_str().expect("B choice");
         let result = rig.invoke_cancel(&data, Some(id)).await;
         assert!(content(&result).contains("취소했어요"), "{result}");
