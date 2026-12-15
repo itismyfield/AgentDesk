@@ -118,34 +118,23 @@ async fn relay_captured(
     if let Some(outcome) = relay_process_thread_body(shared, state, state.channel_id, text).await {
         return outcome.into();
     }
-    // O posts this channel's TUI body: consume the captured range without sending or recording it.
     match o_owns_recovery_body(state, state.channel_id) {
         Ok(false) => {}
-        Ok(true) => {
-            #[cfg(unix)]
-            super::super::outbound::completed_turn_ledger::o_pending::capture(provider, state)
-                .await;
-            return RecoveryRelayOutcome::Delivered.into();
-        }
+        Ok(true) => return delegate_captured_recovery_body(provider, state).await,
         Err(_) => return RecoveryRelayOutcome::TransientFailure.into(),
     }
     if let Some(delivery) = hold.hold(http, shared, state, text).await {
         return delivery;
     }
     let pinned = state.requires_pinned_terminal_recovery();
-    let claim = carries_body(state, text).then(|| recovery_body_claim(state, state.channel_id));
+    let claim = carries_body(state, text).then(|| state.tui_body_claim(state.channel_id));
     if !pinned {
         let relay = relay_recovery_terminal_notice_with_capture(
             http, shared, provider, state, text, true, claim,
         );
         return match relay.await {
             Ok(BodySend::Sent(delivery)) => delivery,
-            Ok(BodySend::OwnedByO) => {
-                #[cfg(unix)]
-                super::super::outbound::completed_turn_ledger::o_pending::capture(provider, state)
-                    .await;
-                RecoveryRelayOutcome::Delivered.into()
-            }
+            Ok(BodySend::OwnedByO) => delegate_captured_recovery_body(provider, state).await,
             Err(_) => RecoveryRelayOutcome::TransientFailure.into(),
         };
     }
@@ -165,6 +154,26 @@ async fn relay_captured(
         RecoveryRelayOutcome::TransientFailure
     }
     .into()
+}
+
+pub(super) async fn delegate_captured_recovery_body(
+    provider: &ProviderKind,
+    state: &inflight::InflightTurnState,
+) -> CapturedRecoveryDelivery {
+    #[cfg(unix)]
+    let captured = {
+        use super::super::outbound::completed_turn_ledger::o_pending;
+        !o_pending::requires_delivery_context(state) || o_pending::capture(provider, state).await
+    };
+    #[cfg(not(unix))]
+    let captured = {
+        let _ = provider;
+        !state.owes_origin_receipt()
+    };
+    if !captured {
+        return RecoveryRelayOutcome::SettlementPending.into();
+    }
+    RecoveryRelayOutcome::Delivered.into()
 }
 
 pub(super) async fn relay_recovery_terminal_notice(
@@ -250,20 +259,20 @@ async fn relay_recovery_terminal_notice_with_capture(
 /// The recovery notice for a turn that left no answer text.
 pub(super) const RECOVERED_WITHOUT_TEXT: &str = "(복구됨 — 응답 텍스트 없음)";
 
-/// Recorded kind counts only for the row's own channel; any other destination is unknown.
-/// Only a relay carrying the recovered answer claims the channel, as it is sent.
-fn recovery_body_claim(
-    state: &super::inflight::InflightTurnState,
-    destination: u64,
-) -> BodyClaim<'static> {
-    state.tui_body_claim(destination)
-}
-
 pub(super) fn o_owns_recovery_body(
     state: &super::inflight::InflightTurnState,
     destination: u64,
 ) -> Result<bool, IdentityError> {
-    recovery_body_claim(state, destination).peek_o_owns_tui_output_for_channel()
+    state
+        .tui_body_claim(destination)
+        .peek_o_owns_tui_output_for_channel()
+}
+
+pub(super) fn captured_o_body(state: &inflight::InflightTurnState) -> Result<bool, IdentityError> {
+    if state.routine_presentation.process_thread.is_some() {
+        return Ok(false);
+    }
+    o_owns_recovery_body(state, state.channel_id)
 }
 
 /// Whether `text` carries the turn's answer: blank text and the empty-response notice (the O
@@ -338,14 +347,23 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
     let Ok(owned) = o_owns_recovery_body(state, channel_id.get()) else {
         return RecoveryRelayOutcome::TransientFailure;
     };
-    #[cfg(unix)]
-    if owned && let Some(provider) = state.provider_kind() {
-        #[cfg(unix)]
-        super::super::outbound::completed_turn_ledger::o_pending::capture(&provider, state).await;
+    let withheld_body = owned && carries_body(state, text);
+    if owned {
+        let handoff = match state.provider_kind() {
+            Some(provider) => {
+                delegate_captured_recovery_body(&provider, state)
+                    .await
+                    .outcome
+            }
+            None => RecoveryRelayOutcome::SettlementPending,
+        };
+        if withheld_body && !handoff.delivered() {
+            return handoff;
+        }
     }
     let marker = payload.marker(state, owned);
     let claim = (marker.is_none() && carries_body(state, text))
-        .then(|| recovery_body_claim(state, channel_id.get()));
+        .then(|| state.tui_body_claim(channel_id.get()));
     let (text, recovery_context) = match marker.as_deref() {
         Some(marker) => (marker, None),
         None => (text, recovery_context),
@@ -371,6 +389,9 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
     )
     .await
     {
+        Ok(BodySend::Sent(RecoveryRelayOutcome::Delivered)) if withheld_body => {
+            RecoveryRelayOutcome::NoticeOnly
+        }
         Ok(BodySend::Sent(outcome)) => outcome,
         // O took the channel since the peek; the retry shows its marker instead.
         Ok(BodySend::OwnedByO) | Err(_) => RecoveryRelayOutcome::TransientFailure,
@@ -405,7 +426,7 @@ pub(super) async fn relay_recovery_body_notice(
         (_, channel) => {
             let claim = channel
                 .filter(|_| carries_body(state, text))
-                .map(|channel| recovery_body_claim(state, channel.get()));
+                .map(|channel| state.tui_body_claim(channel.get()));
             let notice = relay_recovery_terminal_notice_with_capture(
                 http, shared, provider, state, text, false, claim,
             );

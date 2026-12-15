@@ -153,11 +153,14 @@ fn can_mark_input_done(row: &InflightTurnState) -> bool {
         && !crate::services::discord::is_synthetic_headless_message_id_raw(row.user_msg_id)
 }
 
-/// A real Discord input whose native turn was not interrupted and whose answer O posts.
-fn o_answers_input(row: &InflightTurnState) -> bool {
+pub(in crate::services::discord) fn requires_delivery_context(row: &InflightTurnState) -> bool {
     can_mark_input_done(row)
         && row.tui_terminal_kind
             != Some(crate::services::agent_protocol::NativeTerminalKind::Aborted)
+}
+
+fn o_answers_input(row: &InflightTurnState) -> bool {
+    requires_delivery_context(row)
         && cutover::peek_o_owns_tui_output_for_channel_quiet(row.channel_id, row.runtime_kind)
             == Ok(true)
 }

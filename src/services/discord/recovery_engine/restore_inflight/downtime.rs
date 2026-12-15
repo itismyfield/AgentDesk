@@ -29,10 +29,6 @@ pub(super) async fn settle(
     use crate::db::turns::TerminalOutcome::Failed;
     let pool = shared.pg_pool.as_ref();
     let channel = ChannelId::new(state.channel_id);
-    let mut answer = extract_response_from_output(path, state.last_offset);
-    if answer.trim().is_empty() {
-        answer.clone_from(&state.full_response);
-    }
     let delivery = if let Some(shadow) = shadow {
         let Ok(owned) = completion_delivery::o_owns_recovery_body(state, state.channel_id) else {
             return;
@@ -58,6 +54,14 @@ pub(super) async fn settle(
         }
         notice
     } else {
+        if completion_delivery::captured_o_body(state) != Ok(false) {
+            return;
+        }
+        let answer = jsonl_extract::legacy_body_from_output(
+            &state.full_response,
+            Some(path),
+            state.last_offset,
+        );
         let text = if answer.trim().is_empty() {
             RECOVERED_WITHOUT_TEXT.to_owned()
         } else {
@@ -84,8 +88,7 @@ pub(super) async fn settle(
             tracing::warn!(%channel, "recovery: downtime relay failed, keeping row");
             return;
         }
-        analytics_transcript::settle_recovered_answer(shared.pg_pool.as_ref(), state, &answer)
-            .await;
+        analytics_transcript::settle_recovered_answer(pool, state, &answer).await;
         if !complete_recovery_visible_turn(
             http,
             shared,
@@ -100,10 +103,6 @@ pub(super) async fn settle(
             tracing::warn!(%channel, "recovery: downtime visible completion deferred");
             return;
         }
-        outcome
-    };
-
-    if delivery.delivered() {
         let analytics = extract_turn_analytics_from_output(
             path,
             state.turn_start_offset.unwrap_or(state.last_offset),
@@ -114,11 +113,12 @@ pub(super) async fn settle(
             state,
             state.dispatch_id.as_deref(),
             &answer,
-            delivery,
+            outcome,
             analytics,
         )
         .await;
-    }
+        outcome
+    };
 
     let reason = if delivery.delivered() {
         COMPLETED

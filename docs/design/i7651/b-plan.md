@@ -257,7 +257,7 @@ D20 병합 전 예약을 반영한 모델을 TLC 2.19로 검사했다. 두 실�
 
 | 남은 W32 호출 | 실제 위치와 census |
 |---|---|
-| 본문 진입 4곳 | `recovery_engine/completion_delivery.rs:223,358,467`과 `recovery_paths/restart.rs`의 `try_recover_anchor_repost`가 공용 본문 함수에 진입한다. 467행의 상위 호출은 작업 나무 복구 거절 안내 `recovery_engine/restore_inflight.rs:1769,2042` 두 곳이다. |
+| 본문 진입 4곳 | `recovery_engine/completion_delivery.rs:223,358,467`과 `recovery_paths/restart.rs`의 `try_recover_anchor_repost`가 공용 본문 함수에 진입한다. 467행의 상위 호출은 작업 나무 복구 거절 안내 `recovery_engine/restore_inflight.rs`의 `restore_inflight_states` 내 `observe_worktree_recovery_refusal` 호출 두 곳이다. |
 | 기존 카드 교체 | `recovery_engine/completion_delivery.rs:552` → `recovery_engine/terminal_text_idempotency.rs`의 `replace_anchored_terminal_text`. `replace_long_message*` 2곳은 교체 한 번과 결과 변환 한 번이다. |
 | 카드 없는 본문 송신 | `recovery_engine/completion_delivery.rs:576` → `recovery_engine/terminal_text_idempotency.rs`의 `relay_no_anchor_terminal_text`. 복구 문맥 유무에 따른 `send_long_message*` 2곳이다. |
 

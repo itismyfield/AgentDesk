@@ -606,6 +606,24 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
             "no Discord request for O's body"
         );
         assert!(no_delivery_record(&ProviderKind::Claude, channel));
+        let marker = relay_recovery_body_to_placeholder(
+            &recorder.http,
+            &shared,
+            &state,
+            ChannelId::new(channel),
+            None,
+            BODY,
+            None,
+        )
+        .await;
+        assert_eq!(marker, RecoveryRelayOutcome::NoticeOnly);
+        assert_notice_without_body_evidence(
+            &recorder,
+            &ProviderKind::Claude,
+            &state,
+            vec![interrupted_recovery_message(&state, "")],
+        )
+        .await;
 
         let channel = 9_425_012;
         let recorder = start(channel).await;

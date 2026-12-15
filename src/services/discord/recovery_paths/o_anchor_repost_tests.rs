@@ -155,12 +155,16 @@ async fn o_delegated_anchor_repost_is_skipped() {
                 .await;
         let calls = recorder.calls();
         let probe_route = format!("/channels/{destination}/messages/{}", destination + 9);
-        assert!(
+        assert_eq!(
             calls.iter().any(|call| {
                 call.route.starts_with("GET ") && call.route.ends_with(&probe_route)
             }),
-            "{name}: the probe must use the recorded destination"
+            reposts,
+            "{name}: only Legacy may probe the recorded destination"
         );
+        if !reposts {
+            assert!(calls.is_empty(), "{name}: {calls:?}");
+        }
         let body_posts = calls
             .iter()
             .filter(|call| {
