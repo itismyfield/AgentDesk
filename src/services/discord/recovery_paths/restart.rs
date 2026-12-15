@@ -469,6 +469,18 @@ pub(in crate::services::discord) async fn try_recover_anchor_repost(
     if candidates.is_empty() {
         return AnchorRepostOutcome::NotReposted;
     }
+    let destination = state.channel_id;
+    let claim = state.tui_body_claim(destination);
+    let skip = || {
+        super::anchor_repost_gate::skip_outcome(
+            state,
+            destination,
+            claim.peek_o_owns_tui_output_for_channel(),
+        )
+    };
+    if let Some(outcome) = skip() {
+        return outcome;
+    }
     let mut probed_anchors = Vec::with_capacity(candidates.len());
     for (record_channel_id, anchor) in candidates {
         // G3: probe the anchored message; repost ONLY when every structurally
@@ -497,11 +509,7 @@ pub(in crate::services::discord) async fn try_recover_anchor_repost(
     else {
         return AnchorRepostOutcome::NotReposted;
     };
-    let claim = state.tui_body_claim(anchor.panel_channel_id);
-    let ownership = claim.peek_o_owns_tui_output_for_channel();
-    if let Some(outcome) =
-        super::anchor_repost_gate::skip_outcome(state, anchor.panel_channel_id, ownership)
-    {
+    if let Some(outcome) = skip() {
         return outcome;
     }
 
