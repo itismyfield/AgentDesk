@@ -55,7 +55,7 @@ Refs #9123 S1. 구현 기준은 `d38351eb8e6f64451ef26e90251143669459ada8`이다
 
 자동 경계는 `src/services/tui_o/writer/restart_end.rs:446`에서 스풀 뒤에 연속한 인증 범위까지 부모의 완료점과 해시를 구한다. `src/services/tui_o/writer/fork_lineage.rs:169`에서 같은 열린 파일의 해시와 행을 함께 읽고 `src/services/tui_o/store/rotation.rs:394`에서 인계 시점의 부모와 대조한다. 역사 파일 부재 시 스풀 증명은 `src/services/tui_o/writer/restart_end.rs:70`, 재생 보류는 `src/services/tui_o/writer/rotation/retained_capture.rs:256`에서 처리한다.
 
-전역 finish 참조는 제거했다. `scripts/check_tui_o_writer_census.py`, `scripts/crate_split/partition.json`, `scripts/crate_split/tests/test_vistool.py`에 이 호출을 세는 항목이 없고 파일 제거와 게시 API 변경도 없다.
+전역 finish 참조는 제거했다. `scripts/check_tui_o_writer_census.py` (removed), `scripts/crate_split/partition.json`, `scripts/crate_split/tests/test_vistool.py`에 이 호출을 세는 항목이 없고 파일 제거와 게시 API 변경도 없다.
 
 ## 검증 결과
 
