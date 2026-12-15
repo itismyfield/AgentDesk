@@ -1,6 +1,4 @@
-use super::{
-    RegistryPurgeDecision, discord_send_caller_class, public_health_json, registry_purge_decision,
-};
+use super::{RegistryPurgeDecision, discord_send_caller_class, registry_purge_decision};
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request, StatusCode, header::AUTHORIZATION},
@@ -402,6 +400,22 @@ async fn health_detail_reports_provider_runtime_bot_token_restart_required() {
         body["bot_token_reload_scopes"]["provider_gateway_session"]["restart_required"],
         true
     );
+}
+
+pub(super) fn public_health_json(json: serde_json::Value) -> serde_json::Value {
+    let mut public =
+        serde_json::to_value(super::public_projection::public_health_projection(&json))
+            .expect("public health serializes");
+    for field in [
+        "startup_status",
+        "startup_degraded",
+        "startup_degraded_reasons",
+    ] {
+        if let Some(value) = json.get(field) {
+            public[field] = value.clone();
+        }
+    }
+    public
 }
 
 #[test]

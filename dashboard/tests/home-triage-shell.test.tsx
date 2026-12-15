@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+import { dashboardHealthDetailSchema } from "../src/api/generated/dashboardResponses";
 import { request } from "../src/api/httpClient";
 import { AppSidebar } from "../src/app/AppSidebar";
 import { AppTopBar } from "../src/app/AppTopBar";
@@ -300,7 +301,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
 
     const whyBtn = container.querySelector<HTMLButtonElement>('[data-testid="home-system-reasons-toggle"]')!;
     await act(async () => { whyBtn.click(); });
-    expect(request).toHaveBeenCalledWith("/api/health/detail", expect.anything());
+    expect(request).toHaveBeenCalledWith("/api/health/detail", { suppressErrorToast: true }, dashboardHealthDetailSchema);
     expect(container.querySelector('[data-testid="home-health-reasons"]')?.textContent).toContain("데이터베이스 응답 지연");
   });
 

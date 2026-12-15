@@ -311,9 +311,7 @@ pub fn lost(pane: &BusyTarget) -> Screen {
     }
 }
 
-pub fn modal(capture: &str) -> bool {
-    screen::modal(capture)
-}
+pub use screen::modal;
 
 /// An empty composer with no stash, read without the footer.
 pub(crate) fn empty_without_stash(capture: &str) -> bool {
@@ -325,7 +323,7 @@ pub(crate) fn typed_body(capture: &str) -> Option<String> {
     screen::typed_body(capture)
 }
 
-pub(crate) use screen::interrupt_footer;
+pub(crate) use screen::{ModalScan, interrupt_footer};
 
 /// One read of a held pane by the owned entry's own screen check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

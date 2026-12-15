@@ -190,7 +190,11 @@ impl Hold {
             | Cause::OutputNotReady
             | Cause::DeadBoundReobserve
             | Cause::DeadBoundRetry
-            | Cause::PendingRetry(_)
+            | Cause::PendingUnplaced
+            | Cause::PendingUnstarted
+            | Cause::PendingUnproven
+            | Cause::OwnLaunchTimeout
+            | Cause::StartFailed
             | Cause::TargetChanged
             | Cause::RootRecoveryHeld
             | Cause::ClaudeHandoffHeld
