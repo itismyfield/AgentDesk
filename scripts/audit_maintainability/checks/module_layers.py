@@ -106,6 +106,7 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
     coverage["cfg_conditions"].extend({"root": rel_root, "module": node(outer), "conditions": cfgs}
                                       for _source, outer, cfgs in inv.sources if cfgs)
     symbols, imports, exports, refs, macros = {}, {}, {}, [], {}
+    glob_imports, glob_exports = defaultdict(set), defaultdict(set)
     module_scopes, symbol_kinds, scoped_items, expressions = {}, {}, {}, {}
     pending_exports, public_sources = {}, set()
 
@@ -169,7 +170,12 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                 local = alias[1].removeprefix("r#") if alias else names[-1]
                 if local == "self" and len(names) > 1:
                     local = names[-2]
-                if local not in {"*", "_"}:
+                if local == "*":
+                    binding = (names[:-1], owner, scope)
+                    glob_imports[(owner, scope)].add(binding)
+                    if scope == module_scopes.get((owner, str(source))):
+                        glob_exports[owner].add(binding)
+                elif local != "_":
                     imports.setdefault((owner, scope, local), []).append(ref)
                     if scope == module_scopes.get((owner, str(source))):
                         exports.setdefault((owner, local), []).append(ref)
@@ -233,7 +239,29 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
     macro_symbols = {key: definition[0] for key, definition in macros.items()}
     symbol_tables = ({**macro_symbols, **symbols}, {**symbols, **macro_symbols})
 
-    def resolve(path, owner, scope, trail=frozenset(), macro=False, namespace="unknown"):
+    def lookup_globs(bindings, path, trail, macro, namespace, follow_globs):
+        match = None
+        for binding in bindings:
+            if binding in trail:
+                continue
+            module, reason = resolve(*binding, trail | {binding}, namespace="module", follow_globs=follow_globs)
+            if reason == "ambiguous glob":
+                return None, reason
+            if module is None or module[0] is None or module[1] not in modules:
+                continue
+            key = ("glob", module[1], tuple(path))
+            if key in trail:
+                continue
+            target, reason = follow(module[1], path, trail | {key}, macro, namespace, follow_globs)
+            if reason == "ambiguous glob":
+                return None, reason
+            if target is not None:
+                if match is not None and match[0] != target:
+                    return None, "ambiguous glob"
+                match = target, reason
+        return match
+
+    def resolve(path, owner, scope, trail=frozenset(), macro=False, namespace="unknown", follow_globs=False):
         symbols = symbol_tables[macro]
         if not path or len(trail) > 64:
             return None, "alias cycle or depth limit"
@@ -257,37 +285,46 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                     if (rest and owner + (first,) in modules
                             and scope[:n] == module_scopes.get((owner, scope[0]))
                             and len(imports[key]) == 1 and imports[key][0][0][:1] == (first,)):
-                        return follow(owner, [first, *rest], trail, macro, namespace)
+                        return follow(owner, [first, *rest], trail, macro, namespace, follow_globs)
                     if key in trail:
                         if owner + (first,) in modules:
-                            return follow(owner, [first, *rest], trail, macro, namespace)
+                            return follow(owner, [first, *rest], trail, macro, namespace, follow_globs)
                         if first in external and len(imports[key]) == 1 and imports[key][0][0][:1] == (first,):
                             return (None, path), "external"
                         return None, "alias cycle"
                     if len(imports[key]) != 1:
                         return None, "cfg-ambiguous alias"
                     binding = imports[key][0]
-                    result, reason = resolve(binding[0], binding[1], binding[2], trail | {key}, macro, "module" if rest else namespace)
+                    result, reason = resolve(*binding[:3], trail | {key}, macro,
+                                             "module" if rest else namespace, follow_globs)
                     if result is None:
                         return None, reason
                     if result[0] is None:
                         return (None, result[1] + tuple(rest)), reason
-                    return follow(result[1], rest, trail | {key}, macro, namespace)
+                    return follow(result[1], rest, trail | {key}, macro, namespace, follow_globs)
             for n in range(len(scope), 0, -1):
                 if scoped_items.get((owner, scope[:n], first)) in {"struct", "enum", "union", "trait", "type"}:
                     return (owner, owner + path), "resolved"
-            if owner + (first,) in symbols or owner + (first,) in modules:
-                prefix = owner
-            elif (first,) in symbols or (first,) in modules:
+            if (owner + (first,) in symbols or owner + (first,) in modules
+                    or (follow_globs and (owner, first) in exports)):
+                return follow(owner, path, trail, macro, namespace, follow_globs)
+            if follow_globs:
+                for n in range(len(scope), 0, -1):
+                    bindings = glob_imports.get((owner, scope[:n]))
+                    if bindings:
+                        match = lookup_globs(bindings, path, trail, macro, namespace, follow_globs)
+                        if match is not None:
+                            return match
+            if (first,) in symbols or (first,) in modules:
                 prefix = ()
             elif first in external:
                 return (None, path), "external"
             else:
                 return None, "unknown path root"
             rest = [first, *rest]
-        return follow(prefix, rest, trail, macro, namespace)
+        return follow(prefix, rest, trail, macro, namespace, follow_globs)
 
-    def follow(prefix, rest, trail, macro, namespace):
+    def follow(prefix, rest, trail, macro, namespace, follow_globs=False):
         symbols = symbol_tables[macro]
         if rest and rest[-1] == "self":
             rest = rest[:-1]
@@ -310,7 +347,8 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                 if key in trail or len(exports[key]) != 1:
                     return None, "cyclic or cfg-ambiguous reexport"
                 binding = exports[key][0]
-                result, reason = resolve(binding[0], binding[1], binding[2], trail | {key}, macro, "module" if rest else namespace)
+                result, reason = resolve(*binding[:3], trail | {key}, macro,
+                                         "module" if rest else namespace, follow_globs)
                 if result is None:
                     return None, reason
                 if result[0] is None:
@@ -323,6 +361,11 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                         return None, "value item used as path prefix"
                     return (symbols[prefix], prefix + tuple(rest)), "resolved"
                 if prefix not in modules:
+                    if follow_globs and prefix[:-1] in glob_exports:
+                        match = lookup_globs(glob_exports[prefix[:-1]], [name, *rest], trail,
+                                             macro, namespace, follow_globs)
+                        if match is not None:
+                            return match
                     return None, "unknown internal item"
         if prefix in modules and namespace != "value":
             if prefix in symbols and namespace == "unknown":
@@ -334,9 +377,9 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
         return (prefix, prefix), "resolved"
 
     for (path, owner, scope, namespace), key in pending_exports.items():
-        result, reason = resolve(path, owner, scope, namespace=namespace)
+        result, reason = resolve(path, owner, scope, namespace=namespace, follow_globs=True)
         if result is None and reason == "ambiguous module/value namespace":
-            result, reason = resolve(path, owner, scope, namespace="module")
+            result, reason = resolve(path, owner, scope, namespace="module", follow_globs=True)
         if result is None:
             continue
         target, canonical = result

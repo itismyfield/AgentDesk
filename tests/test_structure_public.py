@@ -12,14 +12,17 @@ from ci.rust_test_sources import rust_tokens
 
 
 class PublicSurface(unittest.TestCase):
-    def measure(self, code):
+    def graph(self, code):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             lib = root / "src/lib.rs"
             lib.parent.mkdir()
             (root / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.0.0"\n')
             lib.write_text(code)
-            return analyze(root, measure_structure=True)["structure"]
+            return analyze(root, measure_structure=True)
+
+    def measure(self, code):
+        return self.graph(code)["structure"]
 
     def test_boundary_counts_direct_public_child_without_double_counting_a_boundary(self):
         code = "pub mod services { pub mod provider { pub mod child { CONTENT } } }"
@@ -37,6 +40,12 @@ class PublicSurface(unittest.TestCase):
             "pub struct Api; mod private { pub struct Api; impl super::Api { MEMBER } }",
             "pub use details::Api; mod details { pub struct Api; } "
             "mod hidden { use super::details::Api as Target; impl Target { MEMBER } }",
+            "pub use facade::*; mod facade { pub struct Api; "
+            "mod hidden { use super::*; impl Api { MEMBER } } }",
+            "pub use facade::*; mod facade { mod child { pub struct Api; } pub use child::*; "
+            "mod hidden { use super::*; impl Api { MEMBER } } }",
+            "pub use facade::Api; mod facade { mod child { pub struct Api; } pub use child::*; } "
+            "mod hidden { use super::facade::Api as Target; impl Target { MEMBER } }",
         ):
             with self.subTest(code=code):
                 base = self.measure(code.replace("MEMBER", "fn internal(&self) {}"))
@@ -44,6 +53,42 @@ class PublicSurface(unittest.TestCase):
                 self.assertEqual(base["public"]["src/lib.rs::crate"]["count"], 1)
                 self.assertEqual(head["public"]["src/lib.rs::crate"]["count"], 2)
                 self.assertEqual([row["code"] for row in compare(base, head)], ["public-surface-growth"])
+
+    def test_globs_require_one_canonical_type_and_respect_shadowing(self):
+        code = """
+            pub mod left { pub struct Api; }
+            pub mod right { pub struct Api; }
+            mod link { pub use super::left::*; pub use super::cycle::*; }
+            mod cycle { pub use super::link::*; }
+            mod hidden { use super::left::*; OTHER impl Api { pub fn leaked(&self) {} } }
+        """
+        for other, expected in (
+            ("use super::link::*;", (2, 1)),
+            ("use super::right::*;", (1, 1)),
+            ("use super::right::Api;", (1, 2)),
+            ("struct Api;", (1, 1)),
+        ):
+            with self.subTest(other=other):
+                public = self.measure(code.replace("OTHER", other))["public"]
+                counts = tuple(public[f"src/lib.rs::crate::{side}"]["count"] for side in ("left", "right"))
+                self.assertEqual(counts, expected)
+
+    def test_globs_do_not_resolve_ordinary_dependency_paths(self):
+        graph = self.graph("""
+            pub mod facade {
+                pub struct Api;
+                mod hidden {
+                    use super::*;
+                    impl Api { pub fn leaked() {} }
+                    fn call() { Api::leaked(); }
+                }
+            }
+        """)
+        self.assertEqual(graph["structure"]["public"]["src/lib.rs::crate::facade"]["count"], 2)
+        self.assertEqual(graph["edges"], [])
+        self.assertIn(("Api::leaked", "unknown path root"), {
+            (row["path"], row["reason"]) for row in graph["coverage"]["unresolved_references"]
+        })
 
     def test_tuple_struct_counts_fields_after_function_arrow(self):
         for output, final_field in (("IdleFuture", "pub extra: u32"),
