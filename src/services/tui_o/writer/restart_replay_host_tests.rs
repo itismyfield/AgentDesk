@@ -398,7 +398,7 @@ fn retired_legacy_backfill_replays_only_debt_without_reading_more_history() {
         assert_eq!(warm, cold);
         let costs = warm_event.details.resume_replay.unwrap();
         assert_eq!(costs.source_opens, 0);
-        assert_eq!(harness.channel().recovery_costs().spool_records, 0);
+        assert_eq!(harness.recovered_spool_records(), 0);
         warmed_records.push(warm_event.details.records);
     }
     assert_eq!(warmed_records, [2, 2]);
