@@ -48,8 +48,10 @@ async fn before_effects_authority_is_exact_consumed_and_scoped_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
     use crate::services::cluster::intake_router_hook::{
-        IntakeRouterDecision, IntakeRoutingMode, owner_record::snapshot::tests::Fixture,
-        pg_tests::ctx_for_channel, try_route_intake,
+        IntakeRouterDecision, IntakeRoutingMode,
+        owner_record::{output, snapshot::tests::Fixture},
+        pg_tests::ctx_for_channel,
+        try_route_intake,
     };
     use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership::execution};
 
@@ -89,9 +91,26 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
     assert!(sqlx::query_scalar::<_,bool>(
         "SELECT routing_receipt_id IS NULL AND owner_instance_id=target_instance_id AND owner_generation=0 FROM intake_outbox WHERE id=$1"
     ).bind(outbox_id).fetch_one(&f.pool).await.unwrap());
+    let scope = output::Scope {
+        pool: f.pool.clone(),
+        provider: "claude".into(),
+    };
+    let acquire_output = || {
+        output::acquire(
+            Some(&scope),
+            &f.channel,
+            "body",
+            None,
+            intake_route::unstamped_home_owner,
+        )
+    };
+    let observe_home = || intake_route::routed_home("claude", channel);
     gateway.install_execution_observation(
         channel,
-        execution::read_observation(&f.pool, "claude", channel, "mac-a", || Ok(false)).await,
+        execution::read_observation(&f.pool, "claude", channel, "mac-a", observe_home, || {
+            Ok(false)
+        })
+        .await,
     );
     assert!(intake_route::remote_writer("claude", channel).is_some());
     assert!(intake_route::unread_writer("claude", channel).is_none());
@@ -104,8 +123,13 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
         .unwrap();
     assert_eq!(row.id, outbox_id);
     assert!(!o_home_ready(&row, "claude", channel, "mac-b").await);
-    let permit = execution::read(&f.pool, "claude", channel, "mac-b", || Ok(false))
+    assert!(acquire_output().await.is_err());
+    let permit =
+        execution::read_observation(&f.pool, "claude", channel, "mac-b", observe_home, || {
+            Ok(false)
+        })
         .await
+        .map_err(|error| error.reason)
         .unwrap()
         .unwrap();
     let (fence, facts, _) = crate::db::o_channel_activation::owner::facts(
@@ -140,27 +164,13 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
         .await
         .unwrap()
     );
-    let output = crate::services::cluster::intake_router_hook::owner_record::output::Scope {
-        pool: f.pool.clone(),
-        provider: "claude".into(),
-    };
-    drop(
-        output
-            .acquire_for_test(&f.channel, "body", None)
-            .await
-            .unwrap(),
-    );
+    drop(acquire_output().await.unwrap());
     sqlx::query("UPDATE intake_session_owners SET status='released' WHERE raw_channel_id=$1")
         .bind(&f.channel)
         .execute(&f.pool)
         .await
         .unwrap();
-    assert!(
-        output
-            .acquire_for_test(&f.channel, "body", None)
-            .await
-            .is_err()
-    );
+    assert!(acquire_output().await.is_err());
     let mut stale = row;
     stale.owner_generation = None;
     assert!(!o_home_ready(&stale, "claude", channel, "mac-b").await);

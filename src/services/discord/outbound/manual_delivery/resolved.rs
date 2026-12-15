@@ -77,7 +77,16 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
         (Some(pool), None) if source == "headless_turn" => {
             output::acquire_unstamped(pool, &channel_id_raw.to_string()).await
         }
-        _ => output::acquire(scope.as_ref(), &channel_id_raw.to_string(), content, origin).await,
+        _ => {
+            output::acquire(
+                scope.as_ref(),
+                &channel_id_raw.to_string(),
+                content,
+                origin,
+                crate::services::tui_o::cutover::intake_route::unstamped_home_owner,
+            )
+            .await
+        }
     };
     let guard = match guard {
         Ok(guard) => guard,

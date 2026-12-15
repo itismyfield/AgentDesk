@@ -132,6 +132,7 @@ impl ReadError {
 }
 
 /// None denotes an unmanaged channel; errors must install a held view, never Legacy.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn read(
     pool: &PgPool,
     provider: &str,
@@ -139,7 +140,7 @@ pub async fn read(
     local: &str,
     legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, String> {
-    read_observation(pool, provider, channel, local, legacy_present)
+    read_observation(pool, provider, channel, local, || None, legacy_present)
         .await
         .map_err(|e| e.reason)
 }
@@ -149,10 +150,20 @@ pub async fn read_observation(
     provider: &str,
     channel: u64,
     local: &str,
+    observe_home: impl FnOnce() -> Option<(u64, String)>,
     legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
     let mut conn = pool.acquire().await.map_err(ReadError::temporary)?;
-    read_observation_on(&mut conn, pool, provider, channel, local, legacy_present).await
+    read_observation_on(
+        &mut conn,
+        pool,
+        provider,
+        channel,
+        local,
+        observe_home,
+        legacy_present,
+    )
+    .await
 }
 
 /// An observation can use a reserved connection; fenced effects borrow from `runtime_pool`.
@@ -162,6 +173,7 @@ pub async fn read_observation_on(
     provider: &str,
     channel: u64,
     local: &str,
+    observe_home: impl FnOnce() -> Option<(u64, String)>,
     legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
     let identity = OwnerIdentity::new(provider, &channel.to_string());
@@ -176,7 +188,7 @@ pub async fn read_observation_on(
         .map_err(ReadError::postgres)?;
     let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_one(&mut *tx).await.map_err(ReadError::postgres)?;
-    let home = crate::services::tui_o::cutover::intake_route::routed_home(provider, channel);
+    let home = observe_home();
     if !managed && home.is_none() {
         return Ok(None);
     }

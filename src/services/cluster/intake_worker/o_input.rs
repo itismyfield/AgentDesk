@@ -4,7 +4,6 @@ use super::*;
 use crate::services::tui_o::cutover::intake_route::IntakeRoute;
 
 async fn o_home_ready(row: &IntakeOutboxRow, provider: &str, channel: u64, target: &str) -> bool {
-    use crate::services::tui_o::cutover;
     let Some(proof) = row
         .routing_plan
         .as_ref()
@@ -22,33 +21,15 @@ async fn o_home_ready(row: &IntakeOutboxRow, provider: &str, channel: u64, targe
     if proof["o_home"] != target || row.owner_instance_id.as_deref() != Some(target) {
         return false;
     }
-    if parent != channel
-        && cutover::record_thread_child_by_id(channel, parent)
-            .await
-            .is_err()
-    {
-        return false;
-    }
-    if !intake_route::routed_home(provider, channel)
-        .is_some_and(|(policy, home)| parent == policy && home == target)
-    {
-        return false;
-    }
-    cutover::with_boot_channels(|snapshot| {
-        snapshot.is_some_and(|boot| {
-            if boot.child_dormant(channel) && boot.child_input_arrived(channel).is_err() {
-                return false;
-            }
-            boot.execution(channel)
-                .and_then(|view| view.permit.ok())
-                .is_some_and(|permit| {
-                    permit.executor == target
-                        && Some(permit.generation) == row.owner_generation
-                        && permit.identity.provider() == provider
-                        && permit.identity.raw_channel_id() == row.channel_id
-                })
-        })
-    })
+    intake_route::routed_home_ready(
+        provider,
+        channel,
+        &row.channel_id,
+        parent,
+        target,
+        row.owner_generation,
+    )
+    .await
 }
 
 pub(super) async fn hold_off_o_gateway(

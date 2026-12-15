@@ -307,11 +307,7 @@ pub async fn run_intake_worker_tick<S: IntakeHost>(
         .map_err(sqlx::Error::Protocol)?;
     held.retain(|raw| {
         !raw.parse().ok().is_some_and(|channel| {
-            intake_route::routed_home(provider, channel)
-                .is_some_and(|(parent, home)| parent != channel && home == target_instance_id)
-                && crate::services::tui_o::cutover::with_boot_channels(|boot| {
-                    boot.is_some_and(|boot| boot.child_dormant(channel))
-                })
+            intake_route::dormant_routed_child(provider, channel, target_instance_id)
         })
     });
     held.sort_unstable();

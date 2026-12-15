@@ -55,6 +55,69 @@ pub fn routed_home(provider: &str, channel: u64) -> Option<(u64, String)> {
     })
 }
 
+pub fn unstamped_home_owner(
+    provider: &str,
+    channel: &str,
+) -> Result<Option<(String, i64)>, &'static str> {
+    let Ok(raw) = channel.parse() else {
+        return Ok(None);
+    };
+    let Some((_, home)) = routed_home(provider, raw) else {
+        return Ok(None);
+    };
+    let permit = super::with_boot_channels(|boot| boot?.execution(raw)?.permit.ok());
+    let Some(permit) = permit.filter(|p| {
+        p.identity.provider() == provider
+            && p.identity.raw_channel_id() == channel
+            && p.executor == home
+    }) else {
+        return Err("O home has no local execution permit");
+    };
+    Ok(Some((home, permit.generation)))
+}
+
+pub(crate) fn dormant_routed_child(provider: &str, channel: u64, target: &str) -> bool {
+    routed_home(provider, channel).is_some_and(|(parent, home)| parent != channel && home == target)
+        && super::with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_dormant(channel)))
+}
+
+pub(crate) async fn routed_home_ready(
+    provider: &str,
+    channel: u64,
+    raw: &str,
+    parent: u64,
+    target: &str,
+    generation: Option<i64>,
+) -> bool {
+    if parent != channel
+        && super::record_thread_child_by_id(channel, parent)
+            .await
+            .is_err()
+    {
+        return false;
+    }
+    if !routed_home(provider, channel)
+        .is_some_and(|(policy, home)| parent == policy && home == target)
+    {
+        return false;
+    }
+    super::with_boot_channels(|snapshot| {
+        snapshot.is_some_and(|boot| {
+            if boot.child_dormant(channel) && boot.child_input_arrived(channel).is_err() {
+                return false;
+            }
+            boot.execution(channel)
+                .and_then(|view| view.permit.ok())
+                .is_some_and(|permit| {
+                    permit.executor == target
+                        && Some(permit.generation) == generation
+                        && permit.identity.provider() == provider
+                        && permit.identity.raw_channel_id() == raw
+                })
+        })
+    })
+}
+
 pub fn worker_required(provider: &str) -> bool {
     super::with_boot_channels(|snapshot| {
         snapshot.is_some_and(|boot| {
