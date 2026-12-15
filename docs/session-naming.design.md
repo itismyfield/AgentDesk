@@ -111,6 +111,8 @@ P2-6의 `codex_tui/execution_end/capture.rs:40`, `confirm.rs:102`, `discord/heal
 
 ## 전환 순서와 rollback
 
+이 수리 조각은 S8c를 활성화하지 않는다. 신규 생성도 기존 `AgentDesk-<provider>-`와 `-t<id>` 형식을 유지한다. 작업 디렉터리 보호·복구·인벤토리가 평문 이름의 관리 소유권을 아직 입증하지 못하므로, 위 전환은 아래 선행 조건을 충족한 뒤 별도로 적용한다.
+
 1. S1 마지막 관문/marker, S2 atomic primary 승격·old alias/12 candidate resolver를 먼저 넣고 writer는 old를 유지한다. S3~S6·S8b의 의미 판독·raw alias 입력 경계를 옮긴다.
 2. S7 pure formatter를 legacy 입력에서 같은 bytes로 운영 호출하고 allocation 예약을 준비한다. 새 names의 formatter 시험은 격리 fixture로 고정한다. #7583의 ProcessBackend 제거·Windows Herdr·Core/trait 확장은 하지 않는다.
 3. S6 BindingContext 부모 필드와 Rust scheduled 후보 guard를 넣고, 코디네이터가 외부 보호/iMessage skill 계약을 별도 수정·시험한다. policy/UI reader S9와 E2E 보호를 writer 이전에 준비한다.
@@ -211,7 +213,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 - **T** 저장 thread: S의 thread_channel_id, I.thread_id, dispatch thread_id. 이름 꼬리는 옛 형식 **fallback 전용**으로 남긴다. 새 이름의 끝 숫자는 ownership 증거로 사용하지 않는다.
 - **D** channel directory: `src/services/cluster/session_matcher.rs:53` ChannelBinding(agent_id/provider/channel_id/tmux_segment), :196 exact binding lookup. 새/옛 alias 둘을 같은 identity에 매핑하고 M과 실행 fingerprint를 같이 확인한다.
 - **R** routine receipt/identity_kind: `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:108` routine receipt key들, sessions.identity_kind='scheduled_snapshot'. 이름의 scheduled-* 분류를 구조 필드로 대체.
-- **M** 추가 예정 관리 표식: tmux session option의 schema/provider/channel_id/thread_id/owner runtime/session ID/nonce. `src/services/platform/tmux.rs:990` set_option은 현재 실패를 반환하지 않으므로 새 writer는 확인 가능한 Result+read-back 필요. 기존 `.owner`(`tmux_common.rs:1278,1334`), `.channel`(:1324), `.host_kind`(`session_host/pane_state.rs:15`)과 상호 대조. 이름이 같다는 이유만으로 미표식 세션을 claim/kill/attach하지 않음. 충돌/읽기 실패는 unknown이고 다른 사용자 세션은 그대로 둠.
+- **M** 추가 예정 관리 표식: tmux session option의 schema/provider/channel_id/thread_id/owner runtime/session ID/nonce. `src/services/platform/tmux.rs`의 `set_option`은 현재 실패를 반환하지 않으므로 새 writer는 확인 가능한 Result+read-back 필요. 기존 `.owner`(`tmux_common.rs:1278,1334`), `.channel`(:1324), `.host_kind`(`session_host/pane_state.rs:15`)과 상호 대조. 이름이 같다는 이유만으로 미표식 세션을 claim/kill/attach하지 않음. 충돌/읽기 실패는 unknown이고 다른 사용자 세션은 그대로 둠.
 
 ## 1. 중앙 규칙과 직접 접두어 판정
 
@@ -228,9 +230,9 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/health/watcher_respawn.rs:167` | prefix로 관리 tmux 여부/respawn eligibility 판단 | M + S/I/B; unknown은 기존 보존 분기로 |
 | `src/services/discord/relay_recovery/decision.rs:252` | prefix로 관리 tmux 여부/복구 분류 | M + S/I/B; probe 실패를 unmanaged로 해석하지 않음 |
 | `src/services/maintenance/jobs/worktree_orphan_sweep.rs:634` | prefix 세션의 pane cwd만 읽어 worktree 삭제 보호 | M이 관리 세션인 것을 입증; 표식 조회 실패 시 보호 집합 불완전으로 삭제 보류 |
-| `src/services/message_outbox/session_notice.rs:62` | 동적 AgentDesk-provider- prefix로 channel locator 유효성 확인 | S.provider + identity_kind + B/M의 owner 일치 |
-| `src/services/cluster/session_matcher.rs:365` | prefix 있음/없음으로 UnknownProvider/NotAgentDeskNamed 구분 | M의 schema/provider 오류로 구분, legacy는 현행 decoder 유지 |
-| `src/services/cluster/session_matcher.rs:519` | prefix와 env suffix로 관리 이름 추정(현재 dead_code) | M 기반 조회; 문자열 helper는 legacy 전용 |
+| `src/services/message_outbox/session_notice.rs`의 `locator_hint` | namespaced key의 provider 사용, 레거시 prefix와 충돌하면 거절 | S.provider + identity_kind + B/M의 owner 일치 |
+| `src/services/cluster/session_matcher.rs:244-256` | `match_session_detailed`는 binding 조회 실패 후 legacy provider와 prefix를 확인해 거절 사유를 구분 | M의 schema/provider 오류로 구분, legacy는 현행 decoder 유지 |
+| `src/services/cluster/session_matcher.rs` | prefix와 env suffix를 검사하던 `looks_like_agentdesk_session`은 `63f742b2f9`에서 삭제 | M 기반 조회; 위의 거절 사유만으로 관리 세션을 확정하지 않음 |
 | `src/services/discord/recovery_engine/state_extractors.rs:139` | 저장 tmux_session_name 또는 channel_name을 prefix로 구분하여 이름 재생성 여부 결정 | 필드 자체를 구분: tmux_session_name 있으면 무조건 실제 locator 사용, channel_name만 있으면 S/B/M legacy/new lookup |
 | `src/services/discord/tmux_reaper/host_guard.rs` (removed; former lines 155) | prefix + -t<thread> 정확한 suffix로 kill 신호 대상 검색 | T+S+M으로 대상 identity 조회 후 기존 teardown guard 유지 |
 | `src/services/discord/turn_presence/activity/unbound.rs:463` | namespace 안의 unresolved owner가 있으면 absence 판단 Hold | M의 unresolved managed identity를 Hold; 조회 실패도 Hold |
@@ -279,9 +281,8 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/tmux_watcher/entry.rs:69` | provider/channel로 inflight 복원하여 watcher nonce/offset 기준 선택 | I/B/M |
 | `src/services/discord/tmux_watcher/host_gate.rs:126` | watcher host guard provider 결정; 현재 실패 시 Claude 기본값 | I/B/M |
 | `src/services/discord/tmux_watcher/provider_session_persistence.rs:91` | provider selector 저장 후 heartbeat 대상 thread ID 생성 | T/I/S/M |
-| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:468` | unbound Claude channel 복원; parent/session segment 비교로 thread route 복원 | I/B/T/M |
-| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:551` | unbound Claude channel 복원; parent/session segment 비교로 thread route 복원 | I/B/T/M |
-| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:556` | unbound Claude channel 복원; parent/session segment 비교로 thread route 복원 | I/B/T/M |
+| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs`의 `resolve_known_tmux_channel_id` | durable·watcher 조회가 빗나가면 legacy decoder 또는 현재 runtime scope 관리 표식에서 provider를 확인 | I/B/T/M |
+| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs`의 `rehydrated_channel_id_for_segment` | provider를 포함한 legacy 세션 이름이 정확히 일치하거나 그 뒤에 `-t<id>`가 붙은 경우만 인정 | I/B/T/M |
 | `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:113` | scheduled-smsg 세션만 완료된 routine 소유 증거 후보로 수집 | S/R/M |
 | `src/services/discord/turn_presence/activity/unbound/routine_owner.rs:72` | 이름의 provider로 routine owner receipt 대조 대상 선택 | S/R/M |
 | `src/services/discord/watchers/lifecycle/restore.rs:45` | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
@@ -292,7 +293,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/dispatched_sessions/idle_candidates.rs`의 `cleanup_with_context` | cleanup row/provider 조회 또는 preserve 로그용 채널 표시 | S/M |
 | `src/services/dispatched_sessions/idle_candidates.rs`의 `record_idle_cleanup_preserved` | cleanup row/provider 조회 또는 preserve 로그용 채널 표시 | S/M |
 | `src/services/message_outbox/identity.rs` | DM 이름인지 확인하여 delivery bot provider 선택 | S/B/M |
-| `src/services/message_outbox/session_notice.rs:57` | provider/channel/namespace 검증하여 session notice bot fallback 선택 | S/B/M |
+| `src/services/message_outbox/session_notice.rs`의 `locator_hint` | provider/channel/namespace 검증하여 session notice bot fallback 선택 | S/B/M |
 | `src/services/provider/cancel_token_cleanup/authority.rs:100` | published provider와 이름 provider 불일치 경고; 권한은 아님 | B/M |
 | `src/services/provider/cancel_token_cleanup/executor.rs:327` | channel을 추출하여 unified-thread cleanup 억제 여부 조회 | T/S/M |
 | `src/services/session_activity.rs:69` | provider/runtime_kind로 input-ready 판정기 선택 | B/I/S/M |
@@ -305,13 +306,13 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 
 | file:line | 현재 결정 | 대체 원천 |
 |---|---|---|
-| `src/db/session_agent_resolution.rs:8` | 마지막 -t 뒤 15자리 이상 숫자면 parent/thread | T; legacy decoder 존치 |
+| `src/db/session_agent_resolution.rs`의 `parse_thread_channel_name` re-export | `src/domain/provider/naming.rs`의 동일 판독을 공유해 dm을 제외하고 `-t<id>`에서 15자리 이상 ID만 인정 | T; legacy decoder 존치 |
 | `src/domain/provider/naming.rs:28` | -t숫자를 절단 후에도 보존 | 새 생성기에 thread ID 별도 인자; legacy write는 더 만들지 않음 |
-| `src/services/cluster/session_matcher.rs:213` | -t 뒤 숫자 u64면 thread binding을 parent binding에서 도출 | T/D/M |
-| `src/services/discord/adk_session.rs:51` | -t 뒤 15자리 이상 u64로 thread 판정 | T; 호출부는 explicit thread 먼저 |
+| `src/services/cluster/session_matcher.rs`의 `binding_for_session_or_thread` | 평문은 정확히 등록된 이름만 인정하고 legacy 이름의 `-t<id>`에만 부모 바인딩을 사용 | T/D/M |
+| `src/services/discord/adk_session.rs:35-38` | DB와 동일한 `parse_thread_channel_name`으로 판정해 ID를 u64로 반환 | T; 호출부는 explicit thread 먼저 |
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 504) | thread면 row 삭제, 일반 채널이면 idle update 분기 | T/S; **수명 전이 영향** |
 | `src/services/discord/tmux_reaper/host_guard.rs` (removed; former lines 153) | 정확한 -t<id><env> suffix로 kill 대상 찾음 | T/S/M |
-| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:559` | parent name segment 뒤 -t 숫자가 thread channel인지 확인 | T/I/B/M |
+| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs`의 `rehydrated_channel_id_for_segment` | `-t<id>`를 뺀 전체 이름이 provider를 포함한 legacy 기준 이름과 일치할 때만 thread ID 반환 | T/I/B/M |
 | `src/services/discord/watchers/lifecycle/restore.rs:129` | binding 없는 생존 세션 -t ID를 watcher channel로 사용 | T/S/B/M |
 | `src/services/routines/session_control.rs:564` | SQL session_key ~ '-t<id>(-dev)?$' fallback 조회 | sessions.thread_channel_id 우선 유지; legacy row fallback만 존치 |
 | `src/db/dispatched_sessions/thread_gc.rs:28` | thread_channel_id NULL인 옛 row backfill | T/S/I/B, 옛 이름만 legacy fallback |
@@ -408,7 +409,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | `src/services/tui_prompt_dedupe/binding_events.rs:72`, `:240`, `:480`, `:685`, `:956`; `src/services/tui_o/writer/binding.rs:71` | durable binding log filename channel_id (이름 불포함), record.tmux_session 및 fold panes의 key 이름 | old/new 이름을 같은 pane으로 fold하면 incarnation/seq 오염 | old logs 원문·old pane key 유지. 신규 lifetime 새 record. #8119에서 log rewrite 필요 없음; historical reads는 record 실제 name으로 조회 |
 | `src/services/discord/tmux_watcher_registry.rs`의 wrapper·목적별 연산; `src/services/discord/health/relay_state.rs`의 `RegistryState`·`authoritative_session_bindings`·`owner_channel_for_tmux_session` | by_name watcher handles·channel reverse map·owner/restored-owner·reservation; live owner 우선 | generator 이름으로 restore하면 old watcher 두 개 생성/owner loss | registry 반환 actual name 우선, live claim > restored 유지. preferred name이 달라도 old watcher 살아 있으면 재사용. metadata mismatch는 소유 이전 허용 아님 |
 | `src/services/cluster/session_registry.rs:103`, `:149`, `:191`; `session_discovery.rs:174`, `:280`, `:387` | per-node matched registry 이름 key; expected_session_name과 saved session_key→live name 교집합 | expected name 새 생성만 하면 old live inventory 안 맞아 Removed/Added 이벤트 | discovery 후보를 explicit descriptors + durable actual locators + legacy parse로 확장하고 동일 canonical owner에 old live 우선. 이름 parse 기반 `tmux_name_and_segment_from_session_key`는 row.provider/channel_id로 대체 |
-| `src/services/tmux_common/spawn_markers.rs:18`, `:224`; `src/services/discord/tmux_session_files.rs:83`; `tmux_reattach_offsets.rs:13`, `:55` | generation mtime path·panel instance `<name>#<spawn_nonce>`·offset resume에서 name equality | rename하면 panel reset, generation 0, offset 재송신 | old markers/name/nonce/offset 그대로. 새 이름으로 generation/nonce 복사하지 않음; 신규 lifetime만 새 marker |
+| `src/services/tmux_common/spawn_markers.rs:18`, `:224`; `src/services/discord/tmux_session_files.rs:83`; `src/services/discord/tmux/turn_lifecycle.rs`의 `restored_watcher_turn_from_inflight` | generation mtime path·panel instance `<name>#<spawn_nonce>`·offset resume에서 name equality | rename하면 panel reset, generation 0, offset 재송신 | old markers/name/nonce/offset 그대로. 새 이름으로 generation/nonce 복사하지 않음; 신규 lifetime만 새 marker |
 | `src/services/session_backend.rs:109`, `:344`, `:368`, `:383`, `:507` | process fallback registry handle·stop marker·active-turn guard도 name key | tmux만 바꾸면 process mode에도 old follow-up miss | host 종류와 관계없이 actual name 불투명. process mode 별도 smoke 계약 포함. host 추상화 확대는 #7583으로 남김 |
 | `src/services/provider_cli/paths.rs:23`, `:71`, `:76` | launch artifact filename = sanitized session_key + SHA digest | 표시명만 바꿔 새 key 만들면 old launch artifact 미조회 | artifact는 resolved actual key로 조회. 새 artifact만 새 key. 현재 digest가 raw Unicode 바이트에 민감하므로 old keys NFC 재작성 금지 |
 | `src/db/session_agent_resolution.rs:7`, `:17`, `:23`, `:192`; `src/db/dispatched_sessions/thread_gc.rs:8`, `:28`, `:65`, `:95` | thread/agent 복원은 canonical fields 우선 + 이름 legacy fallback; GC backfill 옛 suffix 파싱 | 새 `<agent>-ID`를 일반 parser로 확대하면 채널명을 thread로 오인해 GC 대상 확대 | 신규 thread write는 thread_channel_id를 반드시 직접 저장. old `-tID` fallback만 보존. 새 이름의 마지막 숫자만 보고 thread 판정 금지. GC 범위/status·deletable·child guard는 그대로 |
@@ -484,7 +485,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | K22 | `services/routines/session_control.rs:251,431,476,853` | local helper가 ownership token 또는 latest thread row key의 tail을 추출 | latest current primary는 **자동(A)**. persisted fresh-run ownership token은 **실행 pin**이므로 그대로 유지, alias로 successor 물리 이름을 강제로 선택하지 않음. synthetic routine row를 canonical channel 승격에 섞지 않는 S6 계약과 함께 검증. |
 | K23 | `services/session_host/resolve.rs:162` | supplied matched key 꼬리의 host_kind marker로 host evidence 구성 | current primary는 **자동(A)**. **S2**에서 임의 HTTP alias가 SessionKey 증거로 들어오는 경계는 current primary로 정규화. pinned inflight host locator/nonce는 유지. |
 | K24 | `services/session_resume.rs:226` | raw resume key의 name으로 provider/owner load와 local rebind 대상 결정 | 새 primary는 **자동(A)**. **S3**에서 old alias→current primary를 먼저 resolve; old name으로 rebind하지 않음. |
-| K25 | `services/tmux_turn_liveness/cleanup_host.rs:22` | cleanup row locator key마다 host marker가 absent/tmux인지 확인 | current primary는 **자동(A)**. `locator_keys()`가 갖는 historical/source locator를 무조건 current로 치환하면 host proof를 지우므로 기존 all-locators 검사는 유지. alias 증거가 충돌하면 기존 보존. |
+| K25 | `services/tmux_turn_liveness/cleanup_host.rs` (기준 line 22; 현재 `services/session_host/idle_cleanup.rs`의 `first_non_tmux_marker`) | cleanup row locator key마다 host marker가 absent/tmux인지 확인 | current primary는 **자동(A)**. `locator_keys()`가 갖는 historical/source locator를 무조건 current로 치환하면 host proof를 지우므로 기존 all-locators 검사는 유지. alias 증거가 충돌하면 기존 보존. |
 | K26 | 현재 `db/dispatched_sessions/termination.rs:80,88` | `resolve_session_locator_pg`가 돌려준 current key로 `WHERE session_key=$1` exact-primary SELECT | **자동(A)**. DB loader는 이미 alias→primary resolve. **S3**의 service층 K15/K19/K24는 이 load 결과 current key를 실제 name 결정에도 사용하도록 전달 적응만 필요. |
 
 S2 거절 경계 델타: registration CAS 거절은 name-only cleanup과 분리해 Refused/Held로 반환한다. 미등록 fresh 슬롯은 다음 정리까지 남을 수 있으며, incarnation 기반 정리는 S3 계약이다. marker-publication 실패의 기존 cleanup 조건은 유지한다.

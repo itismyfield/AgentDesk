@@ -32,159 +32,73 @@ fn direct_runtime_context_unavailable(error: &str) -> bool {
         || error.contains("direct runtime pg context is unavailable")
 }
 
-fn store_kv_meta_value_pg(pg_pool: &sqlx::PgPool, key: &str, history: &str) -> Result<(), String> {
-    let key = key.to_string();
-    let history = history.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pg_pool,
-        move |pool| async move {
-            sqlx::query(
-                "INSERT INTO kv_meta (key, value)
-                 VALUES ($1, $2)
-                 ON CONFLICT (key) DO UPDATE
-                     SET value = EXCLUDED.value",
-            )
-            .bind(&key)
-            .bind(&history)
-            .execute(&pool)
-            .await
-            .map_err(|error| format!("store retry context {key}: {error}"))?;
-            Ok(())
-        },
-        |message| message,
-    )
-}
-
-fn insert_recovery_audit_pg(
+async fn store_kv_meta_value_pg(
     pg_pool: &sqlx::PgPool,
-    channel_id: u64,
-    session_key: Option<&str>,
+    key: &str,
     history: &str,
 ) -> Result<(), String> {
-    let draft = RecoveryAuditDraft::discord_recent(
-        channel_id.to_string(),
-        session_key.map(str::to_string),
-        history.to_string(),
-        SESSION_RETRY_CONTEXT_ITEM_CHAR_LIMIT,
-    );
-    crate::utils::async_bridge::block_on_pg_result(
-        pg_pool,
-        move |pool| async move {
-            insert_recovery_audit_record(&pool, draft)
-                .await
-                .map_err(|error| format!("insert recovery audit record: {error}"))?;
-            Ok(())
-        },
-        |message| message,
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value)
+         VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE
+             SET value = EXCLUDED.value",
     )
+    .bind(key)
+    .bind(history)
+    .execute(pg_pool)
+    .await
+    .map_err(|error| format!("store retry context {key}: {error}"))?;
+    Ok(())
 }
 
-fn take_kv_meta_value_pg(pg_pool: &sqlx::PgPool, key: &str) -> Option<String> {
-    let key = key.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pg_pool,
-        move |pool| async move { take_kv_meta_value_pg_async(&pool, &key).await },
-        |message| message,
-    )
-    .ok()
-    .flatten()
-}
-
-async fn take_kv_meta_value_pg_async(
+async fn take_kv_meta_value_pg(
     pool: &sqlx::PgPool,
     key: &str,
-) -> Result<Option<String>, String> {
-    let mut tx = pool
-        .begin()
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("DELETE FROM kv_meta WHERE key = $1 RETURNING value")
+        .bind(key)
+        .fetch_optional(pool)
         .await
-        .map_err(|error| format!("begin retry-context tx for {key}: {error}"))?;
-    let history =
-        sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = $1 LIMIT 1")
-            .bind(key)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|error| format!("load retry context {key}: {error}"))?;
-    if history.is_some() {
-        sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-            .bind(key)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| format!("delete retry context {key}: {error}"))?;
-    }
-    tx.commit()
-        .await
-        .map_err(|error| format!("commit retry-context tx for {key}: {error}"))?;
-    Ok(history.and_then(|history| {
-        let history = history.trim().to_string();
-        if history.is_empty() {
-            None
-        } else {
-            Some(history)
-        }
-    }))
 }
 
-fn take_kv_meta_value_runtime_pg(key: &str) -> Option<String> {
-    let key = key.to_string();
-    crate::utils::async_bridge::block_on_result(
-        async move {
-            let config = crate::config::runtime_config_strict()
-                .map_err(|error| format!("load runtime config: {error}"))?;
-            let Some(pool) = crate::db::postgres::connect(&config).await? else {
-                return Ok(None);
-            };
-
-            take_kv_meta_value_pg_async(&pool, &key).await
-        },
-        |message| message,
-    )
-    .ok()
-    .flatten()
-}
-
-fn store_session_retry_context_kv_only(
+async fn store_session_retry_context_kv_only(
     pg_pool: Option<&sqlx::PgPool>,
     channel_id: u64,
     history: &str,
 ) -> Result<(), String> {
-    let history = history.trim();
-    if history.is_empty() {
+    store_stash(pg_pool, &session_retry_context_key(channel_id), history).await
+}
+
+async fn store_stash(
+    pg_pool: Option<&sqlx::PgPool>,
+    key: &str,
+    content: &str,
+) -> Result<(), String> {
+    let content = content.trim();
+    if content.is_empty() {
         return Ok(());
     }
-
-    let key = session_retry_context_key(channel_id);
-    match super::super::internal_api::set_kv_value(&key, history) {
+    match super::super::internal_api::set_kv_value(key, content).await {
         Ok(()) => Ok(()),
-        Err(err) if direct_runtime_context_unavailable(&err) => {
-            if let Some(pg_pool) = pg_pool {
-                store_kv_meta_value_pg(pg_pool, &key, history)
-            } else {
-                Err(err)
-            }
-        }
+        Err(err) if direct_runtime_context_unavailable(&err) => match pg_pool {
+            Some(pool) => store_kv_meta_value_pg(pool, key, content).await,
+            None => Err(err),
+        },
         Err(err) => Err(err),
-    }?;
-
-    Ok(())
+    }
 }
 
-fn store_session_retry_context_impl(
-    pg_pool: Option<&sqlx::PgPool>,
-    channel_id: u64,
-    history: &str,
-    session_key: Option<&str>,
-) -> Result<(), String> {
-    let history = history.trim();
-    if history.is_empty() {
-        return Ok(());
-    }
-    store_session_retry_context_kv_only(pg_pool, channel_id, history)?;
-
-    if let Some(pg_pool) = pg_pool {
-        insert_recovery_audit_pg(pg_pool, channel_id, session_key, history)?;
-    }
-
-    Ok(())
+async fn take_stash(pg_pool: Option<&sqlx::PgPool>, key: &str) -> Option<String> {
+    let value = match super::super::internal_api::take_kv_value(key).await {
+        Ok(value) => value,
+        Err(err) if direct_runtime_context_unavailable(&err) => {
+            let pool = pg_pool.or_else(|| crate::db::cancel_tombstones::global_pool())?;
+            take_kv_meta_value_pg(pool, key).await.ok().flatten()
+        }
+        Err(_) => None,
+    }?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 /// Store the session retry (recovery) context together with its recovery
@@ -197,16 +111,32 @@ fn store_session_retry_context_impl(
 /// `recovery_message_count`, independent of any notification). The notify
 /// enqueue was dropped; the audit-bearing store path is retained so the
 /// prompt manifest sha256 validation keeps working.
-pub fn store_session_retry_context_with_audit(
+pub async fn store_session_retry_context_with_audit(
     pg_pool: Option<&sqlx::PgPool>,
     channel_id: u64,
     history: &str,
     session_key: Option<&str>,
 ) -> Result<(), String> {
-    store_session_retry_context_impl(pg_pool, channel_id, history, session_key)
+    let history = history.trim();
+    if history.is_empty() {
+        return Ok(());
+    }
+    store_session_retry_context_kv_only(pg_pool, channel_id, history).await?;
+    if let Some(pool) = pg_pool {
+        let draft = RecoveryAuditDraft::discord_recent(
+            channel_id.to_string(),
+            session_key.map(str::to_owned),
+            history.to_owned(),
+            SESSION_RETRY_CONTEXT_ITEM_CHAR_LIMIT,
+        );
+        insert_recovery_audit_record(pool, draft)
+            .await
+            .map_err(|error| format!("insert recovery audit record: {error}"))?;
+    }
+    Ok(())
 }
 
-pub fn restore_session_retry_context_after_take(
+pub async fn restore_session_retry_context_after_take(
     pg_pool: Option<&sqlx::PgPool>,
     channel_id: u64,
     history: &str,
@@ -216,54 +146,19 @@ pub fn restore_session_retry_context_after_take(
     // store a fresh context in that tiny gap and this stale snapshot would
     // clobber it. Accepted risk: the window is negligible, both payloads are
     // equivalent recent-message snapshots, and no locking should be added here.
-    store_session_retry_context_kv_only(pg_pool, channel_id, history)
+    store_session_retry_context_kv_only(pg_pool, channel_id, history).await
 }
 
-fn mark_recovery_audit_consumed_pg(
-    pg_pool: &sqlx::PgPool,
-    channel_id: u64,
-    turn_id: &str,
-) -> Result<Option<RecoveryAuditRecord>, String> {
-    let channel_id = channel_id.to_string();
-    let turn_id = turn_id.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pg_pool,
-        move |pool| async move {
-            let record = mark_recovery_audit_consumed(&pool, &channel_id, &turn_id)
-                .await
-                .map_err(|error| format!("mark recovery audit consumed: {error}"))?;
-            Ok(record)
-        },
-        |message| message,
-    )
-}
-
-pub fn take_session_retry_context_for_turn_with_audit(
+pub async fn take_session_retry_context_for_turn_with_audit(
     pg_pool: Option<&sqlx::PgPool>,
     channel_id: u64,
     consumed_by_turn_id: Option<&str>,
 ) -> Option<SessionRetryContext> {
     let key = session_retry_context_key(channel_id);
-    let history = match super::super::internal_api::take_kv_value(&key) {
-        Ok(Some(history)) => {
-            let history = history.trim().to_string();
-            if history.is_empty() {
-                None
-            } else {
-                Some(history)
-            }
-        }
-        Ok(None) => None,
-        Err(err) if direct_runtime_context_unavailable(&err) => pg_pool
-            .and_then(|pg_pool| take_kv_meta_value_pg(pg_pool, &key))
-            .or_else(|| take_kv_meta_value_runtime_pg(&key)),
-        Err(_) => None,
-    };
-
-    let history = history?;
+    let history = take_stash(pg_pool, &key).await?;
     let mut audit_record = None;
     if let (Some(pg_pool), Some(turn_id)) = (pg_pool, consumed_by_turn_id) {
-        match mark_recovery_audit_consumed_pg(pg_pool, channel_id, turn_id) {
+        match mark_recovery_audit_consumed(pg_pool, &channel_id.to_string(), turn_id).await {
             Ok(record) => {
                 audit_record = record;
             }
@@ -284,66 +179,29 @@ fn turn_end_wip_warning_key(provider: &ProviderKind, channel_id: u64) -> String 
     format!("turn_end_wip_warning:{}:{channel_id}", provider.as_str())
 }
 
-pub fn store_turn_end_wip_warning(
+pub async fn store_turn_end_wip_warning(
     pg_pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
     warning: &str,
 ) -> Result<(), String> {
-    let warning = warning.trim();
-    if warning.is_empty() {
-        return Ok(());
-    }
-
-    let key = turn_end_wip_warning_key(provider, channel_id);
-    match super::super::internal_api::set_kv_value(&key, warning) {
-        Ok(()) => Ok(()),
-        Err(err) if direct_runtime_context_unavailable(&err) => {
-            if let Some(pg_pool) = pg_pool {
-                store_kv_meta_value_pg(pg_pool, &key, warning)
-            } else {
-                Err(err)
-            }
-        }
-        Err(err) => Err(err),
-    }
-}
-
-/// One-shot take: reads and deletes the stashed WIP warning so it is injected
-/// into exactly one turn. If the worktree is still dirty at that turn's end a
-/// fresh warning is re-stashed, so the nudge self-refreshes while WIP persists.
-#[cfg(test)]
-pub(in crate::services::discord) fn take_turn_end_wip_warning(
-    pg_pool: Option<&sqlx::PgPool>,
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<String> {
-    let key = turn_end_wip_warning_key(provider, channel_id);
-    let warning = match super::super::internal_api::take_kv_value(&key) {
-        Ok(Some(warning)) => Some(warning),
-        Ok(None) => None,
-        Err(err) if direct_runtime_context_unavailable(&err) => pg_pool
-            .and_then(|pg_pool| take_kv_meta_value_pg(pg_pool, &key))
-            .or_else(|| take_kv_meta_value_runtime_pg(&key)),
-        Err(_) => None,
-    }?;
-    let warning = warning.trim().to_string();
-    if warning.is_empty() {
-        None
-    } else {
-        Some(warning)
-    }
+    store_stash(
+        pg_pool,
+        &turn_end_wip_warning_key(provider, channel_id),
+        warning,
+    )
+    .await
 }
 
 /// Put the stashed WIP warning back after a turn took it but failed to establish
 /// (TUI-busy enqueue refusal). Blind upsert, matching the sibling put-backs.
-pub fn restore_turn_end_wip_warning_after_take(
+pub async fn restore_turn_end_wip_warning_after_take(
     pg_pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
     warning: &str,
 ) -> Result<(), String> {
-    store_turn_end_wip_warning(pg_pool, provider, channel_id, warning)
+    store_turn_end_wip_warning(pg_pool, provider, channel_id, warning).await
 }
 
 fn build_discord_recent_recovery_context_from_parts<'a>(
@@ -416,8 +274,17 @@ mod tests {
         build_discord_recent_recovery_context_from_parts, direct_runtime_context_unavailable,
         restore_session_retry_context_after_take, restore_turn_end_wip_warning_after_take,
         store_session_retry_context_with_audit, store_turn_end_wip_warning,
-        take_session_retry_context_for_turn_with_audit, take_turn_end_wip_warning,
+        take_session_retry_context_for_turn_with_audit, take_stash, turn_end_wip_warning_key,
     };
+    use crate::services::provider::ProviderKind;
+
+    async fn take_turn_end_wip_warning(
+        pg_pool: Option<&sqlx::PgPool>,
+        provider: &ProviderKind,
+        channel_id: u64,
+    ) -> Option<String> {
+        take_stash(pg_pool, &turn_end_wip_warning_key(provider, channel_id)).await
+    }
 
     #[test]
     fn direct_runtime_context_unavailable_matches_api_and_pg_errors() {
@@ -445,6 +312,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_kv_uses_the_scoped_pool_and_takes_once_pg() {
+        use crate::services::discord::internal_api::{
+            clear_kv_prefix, get_kv_value_async, set_kv_value, take_kv_value, with_scoped_for_tests,
+        };
+
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_direct_kv",
+            "async runtime KV scope and one-shot take",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        closed.close().await;
+        let key = "direct-kv:case";
+        let result = with_scoped_for_tests(0, Some(closed), set_kv_value(key, "wrong")).await;
+        assert!(
+            result.unwrap_err().contains("pool"),
+            "closed scoped pool must fail closed"
+        );
+        with_scoped_for_tests(0, Some(pool.clone()), async {
+            assert_eq!(get_kv_value_async(None, key).await.unwrap(), None);
+            set_kv_value(key, "once").await.unwrap();
+            let (one, two) = tokio::join!(take_kv_value(key), take_kv_value(key));
+            assert!(matches!(
+                (one.unwrap().as_deref(), two.unwrap().as_deref()),
+                (Some("once"), None) | (None, Some("once"))
+            ));
+            set_kv_value(key, "cleared").await.unwrap();
+            set_kv_value("different:case", "retained").await.unwrap();
+            clear_kv_prefix("direct-kv:").await.unwrap();
+            assert_eq!(get_kv_value_async(None, key).await.unwrap(), None);
+            assert_eq!(
+                get_kv_value_async(None, "different:case")
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some("retained")
+            );
+        })
+        .await;
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn session_retry_context_restore_after_take_round_trips_raw_context_pg() {
         let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_recovery_text",
@@ -462,18 +377,22 @@ mod tests {
             original_context,
             Some("session-retry-round-trip"),
         )
+        .await
         .expect("store session retry context");
 
         let first_take =
             take_session_retry_context_for_turn_with_audit(Some(&pool), channel_id, None)
+                .await
                 .expect("first take returns stored context");
         assert_eq!(first_take.raw_context, original_context);
 
         restore_session_retry_context_after_take(Some(&pool), channel_id, &first_take.raw_context)
+            .await
             .expect("restore session retry context after take");
 
         let second_take =
             take_session_retry_context_for_turn_with_audit(Some(&pool), channel_id, None)
+                .await
                 .expect("second take returns restored context");
         assert_eq!(second_take.raw_context, original_context);
 
@@ -486,8 +405,6 @@ mod tests {
     /// so a clean next turn is not re-nudged with a stale warning.
     #[tokio::test]
     async fn turn_end_wip_warning_stash_take_and_put_back_round_trips_pg() {
-        use crate::services::provider::ProviderKind;
-
         let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_wip_warning",
             "recovery text turn-end WIP warning round trip",
@@ -504,27 +421,35 @@ mod tests {
 
         // Nothing stashed → take yields nothing (clean worktree case).
         assert!(
-            take_turn_end_wip_warning(Some(&pool), &provider, channel_id).is_none(),
+            take_turn_end_wip_warning(Some(&pool), &provider, channel_id)
+                .await
+                .is_none(),
             "take without a stash must be None"
         );
 
         store_turn_end_wip_warning(Some(&pool), &provider, channel_id, warning)
+            .await
             .expect("stash turn-end WIP warning");
 
         let first_take = take_turn_end_wip_warning(Some(&pool), &provider, channel_id)
+            .await
             .expect("first take returns the stashed WIP warning");
         assert_eq!(first_take, warning);
 
         // One-shot: the stash is consumed by the successful take.
         assert!(
-            take_turn_end_wip_warning(Some(&pool), &provider, channel_id).is_none(),
+            take_turn_end_wip_warning(Some(&pool), &provider, channel_id)
+                .await
+                .is_none(),
             "WIP warning must be consumed by the take (no duplicate injection)"
         );
 
         // Put-back after a take that failed to establish a turn.
         restore_turn_end_wip_warning_after_take(Some(&pool), &provider, channel_id, &first_take)
+            .await
             .expect("put the WIP warning back after a refused turn");
         let second_take = take_turn_end_wip_warning(Some(&pool), &provider, channel_id)
+            .await
             .expect("second take returns the restored WIP warning");
         assert_eq!(second_take, warning);
 
@@ -651,7 +576,8 @@ pub async fn auto_retry_with_history(
             channel_id.get(),
             hist,
             Some(session_key.as_str()),
-        );
+        )
+        .await;
         match stored {
             Ok(_) => {
                 emit_session_resume_failed_with_recovery(
@@ -751,24 +677,9 @@ mod retry_pending_tests {
         RETRY_PENDING.insert(channel.get());
         assert!(retry_pending_contains(channel));
 
-        release_retry_pending(channel);
-
-        assert!(!retry_pending_contains(channel));
-    }
-
-    /// #2452 H6: releasing a not-pending channel must be a safe no-op.
-    /// Re-running the release path after the 120s safety net would
-    /// otherwise double-remove on the dashmap.
-    #[test]
-    fn release_retry_pending_is_idempotent() {
-        let channel = ChannelId::new(900_000_000_000_002_453);
-        // Ensure not present.
-        RETRY_PENDING.remove(&channel.get());
-        assert!(!retry_pending_contains(channel));
-
-        release_retry_pending(channel);
-        release_retry_pending(channel);
-
-        assert!(!retry_pending_contains(channel));
+        for _ in 0..3 {
+            release_retry_pending(channel);
+            assert!(!retry_pending_contains(channel));
+        }
     }
 }

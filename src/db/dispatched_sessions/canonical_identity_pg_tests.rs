@@ -1173,64 +1173,6 @@ async fn hosted_execution_bulk_cleanup_keeps_live_and_unknown_rows_pg() {
 }
 
 #[tokio::test]
-async fn hosted_execution_thread_gc_keeps_live_unknown_and_changed_rows_pg() {
-    // Keys name tmux sessions, so markers are read from an isolated runtime root.
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let prefix = "test-host:AgentDesk-claude-gc-";
-    seed_retention(&pool, prefix, "3000", "idle", true).await;
-    // During the external probe one row gets a new incarnation, another a new channel.
-    let (pending, rehomed) = (
-        format!("{prefix}z-then-pending"),
-        format!("{prefix}z-then-rehomed"),
-    );
-    for (index, key) in [&pending, &rehomed].into_iter().enumerate() {
-        let channel = format!("30009{index}");
-        insert_session(
-            &pool,
-            key,
-            "idle",
-            Some(&format!("150062837182942839{index}")),
-        )
-        .await;
-        set_identity(&pool, key, &channel).await;
-        set_raw(
-            &pool,
-            key,
-            Some(wire(&record(&owner(&channel), "n1", HostedState::Retired))),
-        )
-        .await;
-    }
-    let pending_again = wire(&record(&owner("300090"), "n2", HostedState::Pending));
-    let deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |key| {
-        let (pool, pending_again) = (pool.clone(), pending_again.clone());
-        let (pending, rehomed) = (pending.clone(), rehomed.clone());
-        async move {
-            if key == pending {
-                set_raw(&pool, &key, Some(pending_again)).await;
-            } else if key == rehomed {
-                set_identity(&pool, &key, "300092").await;
-            }
-            SessionPresence::Missing
-        }
-    })
-    .await;
-    let mut deleted = deleted;
-    deleted.sort();
-    assert_eq!(
-        deleted,
-        [format!("{prefix}a-legacy"), format!("{prefix}b-retired")]
-    );
-    let mut kept: Vec<String> = KEPT.iter().map(|name| format!("{prefix}{name}")).collect();
-    kept.extend([pending, rehomed]);
-    kept.sort();
-    assert_eq!(remaining_keys(&pool).await, kept);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn hosted_execution_explicit_delete_refuses_live_and_unknown_rows_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1270,6 +1212,7 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
         "process",
         "zellij",
         "unreadable",
+        "non-utf8",
         "alias",
     ];
     for site in ["bulk", "gc", "explicit"] {
@@ -1282,6 +1225,7 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
             match name {
                 "absent" => {}
                 "unreadable" => std::fs::create_dir(marker(name)).unwrap(),
+                "non-utf8" => std::fs::write(marker(name), [0xff, 0xfe]).unwrap(),
                 "alias" => {
                     sqlx::query(
                         "INSERT INTO session_key_aliases (session_key, session_id) VALUES ($1, $2)",
@@ -1300,12 +1244,17 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
         match site {
             "bulk" => assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 2),
             "gc" => {
-                let mut deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |_| async {
-                    SessionPresence::Missing
+                let expected = [key("absent"), key("tmux")];
+                let mut deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |probed| {
+                    assert!(
+                        expected.contains(&probed),
+                        "preserved marker reached the probe"
+                    );
+                    async { SessionPresence::Missing }
                 })
                 .await;
                 deleted.sort();
-                assert_eq!(deleted, [key("absent"), key("tmux")]);
+                assert_eq!(deleted, expected);
             }
             _ => {
                 for name in names {
@@ -1693,100 +1642,84 @@ async fn hosted_execution_bulk_cleanup_rechecks_contended_rows_and_rolls_back_pg
 
 #[tokio::test]
 async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let name = |n: &str| format!("AgentDesk-claude-gch-{n}");
-    let key = |n: &str| format!("test-host:{}", name(n));
-    let names = [
-        "legacy",
-        "pending",
-        "bound",
-        "unknown",
-        "traced",
+    let prefix = "test-host:AgentDesk-claude-gch-";
+    let key = |name: &str| format!("{prefix}{name}");
+    seed_retention(&pool, prefix, "4300", "idle", true).await;
+    let changed = [
         "then-bound",
         "then-unknown",
         "then-respelled",
+        "then-rehomed",
+        "then-pending",
     ];
-    for (index, n) in names.into_iter().enumerate() {
-        let channel = format!("430{index}");
+    for (index, name) in ["traced"].into_iter().chain(changed).enumerate() {
+        let channel = format!("431{index}");
         let thread = format!("15006283718294285{index:02}");
-        insert_session(&pool, &key(n), "idle", Some(&thread)).await;
-        set_identity(&pool, &key(n), &channel).await;
-        let owner = owner(&channel);
-        let raw = match n {
-            "pending" => Some(wire(&record(&owner, "n1", HostedState::Pending))),
-            "bound" => Some(wire(&record(&owner, "n1", HostedState::Bound))),
-            "unknown" => Some(future_schema(&owner)),
-            "then-respelled" => Some(wire(&record(&owner, "n1", HostedState::Retired))),
-            _ => None,
-        };
-        set_raw(&pool, &key(n), raw).await;
+        insert_session(&pool, &key(name), "idle", Some(&thread)).await;
+        set_identity(&pool, &key(name), &channel).await;
+        if matches!(name, "then-respelled" | "then-rehomed" | "then-pending") {
+            let record = record(&owner(&channel), "n1", HostedState::Retired);
+            set_raw(&pool, &key(name), Some(wire(&record))).await;
+        }
     }
-    let marker = session_host::session_temp_path(&name("traced"), "host_kind");
+    let marker = session_host::session_temp_path("AgentDesk-claude-gch-traced", "host_kind");
     std::fs::write(marker, "herdr").unwrap();
 
-    // Rows that gain a record or a new spelling while their tmux is probed.
-    let owner_at = |n: &str| {
-        owner(&format!(
-            "430{}",
-            names.iter().position(|m| *m == n).unwrap()
-        ))
-    };
-    let changes: std::collections::HashMap<String, Value> = [
-        (
-            "then-bound",
-            wire(&record(&owner_at("then-bound"), "n2", HostedState::Bound)),
-        ),
-        ("then-unknown", future_schema(&owner_at("then-unknown"))),
-        (
-            "then-respelled",
-            respelled(wire(&record(
-                &owner_at("then-respelled"),
-                "n1",
-                HostedState::Retired,
-            ))),
-        ),
-    ]
-    .into_iter()
-    .map(|(n, raw)| (key(n), raw))
-    .collect();
     let probed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |probe_key| {
-        let (pool, probed, change) = (
-            pool.clone(),
-            probed.clone(),
-            changes.get(&probe_key).cloned(),
-        );
+    let mut deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |probe_key| {
+        let (pool, probed) = (pool.clone(), probed.clone());
         async move {
             probed.lock().unwrap().push(probe_key.clone());
-            if let Some(raw) = change {
+            let replacement = match probe_key.strip_prefix(prefix) {
+                Some("then-bound") => Some(wire(&record(&owner("4311"), "n2", HostedState::Bound))),
+                Some("then-unknown") => Some(future_schema(&owner("4312"))),
+                Some("then-respelled") => Some(respelled(wire(&record(
+                    &owner("4313"),
+                    "n1",
+                    HostedState::Retired,
+                )))),
+                Some("then-rehomed") => {
+                    set_identity(&pool, &probe_key, "4316").await;
+                    None
+                }
+                Some("then-pending") => Some(wire(&pending(&owner("4315"), "n2"))),
+                _ => None,
+            };
+            if let Some(raw) = replacement {
                 set_raw(&pool, &probe_key, Some(raw)).await;
             }
             SessionPresence::Missing
         }
     })
     .await;
-    assert_eq!(deleted, [key("legacy")]);
+    deleted.sort();
+    assert_eq!(deleted, [key("a-legacy"), key("b-retired")]);
     let mut probed = probed.lock().unwrap().clone();
     probed.sort();
-    let mut expected: Vec<String> = ["legacy", "then-bound", "then-respelled", "then-unknown"]
+    let mut expected: Vec<_> = ["a-legacy", "b-retired"]
+        .into_iter()
+        .chain(changed)
         .map(key)
-        .into();
+        .collect();
     expected.sort();
     assert_eq!(
         probed, expected,
         "only rows judged legacy or retired reach the tmux probe"
     );
-    let mut kept: Vec<String> = names
-        .iter()
-        .filter(|n| **n != "legacy")
-        .map(|n| key(n))
+    let mut kept: Vec<_> = KEPT
+        .into_iter()
+        .chain(["traced"])
+        .chain(changed)
+        .map(key)
         .collect();
     kept.sort();
     assert_eq!(remaining_keys(&pool).await, kept);
     pool.close().await;
     db.drop().await;
+    drop(runtime);
 }
 
 #[tokio::test]
@@ -2553,44 +2486,6 @@ async fn hosted_execution_cleanup_deletes_owned_retired_rows_with_non_tmux_marke
         }
         assert!(remaining_keys(&pool).await.is_empty(), "{site}");
     }
-    pool.close().await;
-    db.drop().await;
-    drop(runtime);
-}
-
-#[tokio::test]
-async fn hosted_execution_cleanup_preserves_failed_and_unknown_marker_snapshots_pg() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    for (index, marker) in ["unknown", "read-failed"].into_iter().enumerate() {
-        let name = format!("AgentDesk-claude-snapshot-{marker}");
-        let key = format!("test-host:{name}");
-        insert_session(&pool, &key, "disconnected", Some(&format!("432{index}"))).await;
-        let path = session_host::session_temp_path(&name, "host_kind");
-        if marker == "read-failed" {
-            std::fs::write(path, [0xff, 0xfe]).unwrap();
-        } else {
-            std::fs::write(path, "future-host").unwrap();
-        }
-        let candidate = load_session_delete_candidate_pg(&pool, &key)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(candidate.is_legacy());
-        assert!(candidate.record_deletable());
-        assert!(
-            !crate::services::tmux_turn_liveness::cleanup_host::cleanup_row_deletable(&candidate)
-        );
-        assert!(delete_session_by_key_pg(&pool, &key).await.is_err());
-    }
-    assert_eq!(cleanup_disconnected_sessions_pg(&pool).await.unwrap(), 0);
-    let deleted = gc_stale_thread_sessions_with_probe_pg(&pool, |_| async {
-        panic!("preserved markers must not reach the probe")
-    })
-    .await;
-    assert!(deleted.is_empty());
-    assert_eq!(remaining_keys(&pool).await.len(), 2);
     pool.close().await;
     db.drop().await;
     drop(runtime);

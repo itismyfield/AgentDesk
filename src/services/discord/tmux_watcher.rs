@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::BodySite;
 #[path = "tmux_watcher/cancel_handoff.rs"]
 pub mod cancel_handoff;
@@ -227,11 +226,7 @@ pub async fn tmux_output_watcher_with_restore(
 ) {
     let (watcher_instance_id, producer_registry, mut cached_relay_producer) =
         entry::start_watcher(channel_id, &tmux_session_name, initial_offset);
-    let (watcher_provider, watcher_channel_name) =
-        parse_provider_and_channel_from_tmux_name(&tmux_session_name).unwrap_or((
-            crate::services::provider::ProviderKind::Claude,
-            String::new(),
-        ));
+    let watcher_provider = host_gate::watcher_provider(&shared, &tmux_session_name).await;
     #[cfg(any(test, feature = "test-support"))]
     record_watcher_initialized(&watcher_provider, channel_id);
     let Some(mut cancellation_custody) = cancel_handoff::Custody::acquire(
@@ -248,8 +243,9 @@ pub async fn tmux_output_watcher_with_restore(
     };
     let host = HostSnapshot::read(&shared, &watcher_provider, channel_id, &tmux_session_name).await;
     let watcher_thread_channel_id =
-        crate::services::discord::adk_session::parse_thread_channel_id_from_name(
-            &watcher_channel_name,
+        crate::services::discord::session_canonical_identity::thread_channel_id_for_watched_session(
+            &watcher_provider,
+            &tmux_session_name,
         );
     let mut current_offset = initial_offset;
     let input_fifo_path =
@@ -304,7 +300,13 @@ pub async fn tmux_output_watcher_with_restore(
         mut watcher_turn_nonce,
         mut last_relayed_offset,
         mut last_observed_generation_mtime_ns,
-    ) = entry::restore_delivery_position(&shared, channel_id, &tmux_session_name, &output_path);
+    ) = entry::restore_delivery_position(
+        &shared,
+        &watcher_provider,
+        channel_id,
+        &tmux_session_name,
+        &output_path,
+    );
     let mut pending_terminal_rewind_seed: Option<RestoredWatcherTurn> = None;
     let mut terminal_rewind_attempt_key: Option<WatcherRewindAttemptKey> = None;
     let mut terminal_rewind_attempts: u8 = 0;
@@ -1256,7 +1258,6 @@ pub async fn tmux_output_watcher_with_restore(
                 has_active_turn: false,
                 tmux_session_name: &tmux_session_name,
                 task_notification_kind,
-                reattach_offset_match: false,
             };
             let decision = decide_placeholder_suppression(&ctx);
             apply_placeholder_suppression(
@@ -1755,7 +1756,7 @@ pub async fn tmux_output_watcher_with_restore(
                         &mut last_status_panel_text,
                         task_notification_kind,
                         Some(tmux_session_name.clone()),
-                        |name| host_gate::background_agent_pending(&host, name),
+                        |name| host_gate::background_agent_pending(&watcher_provider, &host, name),
                         status_panel_completion_user_msg_id,
                         turn_is_external_input_for_session,
                         turn_is_non_managed_tui_mirror,
@@ -1958,20 +1959,14 @@ pub async fn tmux_output_watcher_with_restore(
                 &watcher_provider,
             )
         {
-            match watcher_completion_chrome_with_timeout(
-                watcher_body_source(inflight_before_relay.as_ref(), source_authority)
-                    .reason(crate::services::tui_o::channel_policy::ClaimReason::NoClaim)
-                    .observe(
-                        BodySite::WatcherTerminal,
-                        BodyOffer::body(!finalized.trim().is_empty()),
-                        crate::services::discord::http::edit_channel_message(
-                            &http,
-                            channel_id,
-                            placeholder,
-                            &finalized,
-                        ),
-                    ),
-            )
+            match watcher_completion_chrome_with_timeout(Box::pin(
+                crate::services::discord::http::edit_channel_message(
+                    &http,
+                    channel_id,
+                    placeholder,
+                    &finalized,
+                ),
+            ))
             .await
             {
                 Ok(Ok(_)) => {
@@ -2437,28 +2432,6 @@ pub use crate::services::discord::task_supervisor::watcher_spawn_observation::ca
 #[cfg(test)]
 #[path = "tmux_watcher/o_evidence_tests.rs"]
 pub(in crate::services::discord) mod o_evidence_tests;
-
-// Attribute only the saved owner of this frame; read identity is copied from its existing proof.
-fn watcher_body_source(
-    state: Option<&InflightTurnState>,
-    authority: WatcherSourceAuthority,
-) -> BodySource {
-    let file = match authority.source_file {
-        #[cfg(unix)]
-        crate::services::cluster::stream_relay::SourceFileIdentity::Unix { dev, ino } => {
-            Some((dev, ino))
-        }
-        _ => None,
-    };
-    state
-        .map(BodySource::from_state)
-        .unwrap_or_else(BodySource::inherited)
-        .read_source(
-            file,
-            authority.generation_mtime_ns,
-            authority.reset_incarnation,
-        )
-}
 
 #[cfg(any(test, feature = "test-support"))]
 pub use terminal_relay_plan::first_terminal_plan;

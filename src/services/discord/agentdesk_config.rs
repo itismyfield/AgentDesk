@@ -233,6 +233,20 @@ fn find_agent_channel_for_provider<'a>(
     })
 }
 
+#[cfg(unix)]
+pub fn agy_dm_parent(role: &RoleBinding) -> Option<u64> {
+    if role.provider.as_ref() != Some(&ProviderKind::Antigravity) {
+        return None;
+    }
+    let config = load_agentdesk_config()?;
+    let default = config.discord.dm_default_agent.as_deref()?.trim();
+    let agent = config.agents.iter().find(|agent| agent.id == default)?;
+    let (key, channel) = find_agent_channel_for_provider(agent, &ProviderKind::Antigravity)?;
+    (role_binding_from_channel(agent, key, channel).role_id == role.role_id)
+        .then(|| channel.channel_id()?.parse().ok())
+        .flatten()
+}
+
 pub fn resolve_dm_default_agent(provider: &ProviderKind) -> Option<ResolvedDmDefaultAgent> {
     let config = load_agentdesk_config()?;
     let agent_id = config
@@ -580,14 +594,11 @@ mod worktree_isolation_policy_tests {
         for layout in ["canonical", "legacy", "explicit"] {
             let root = TempDir::new().unwrap();
             let path = match layout {
-                "legacy" => crate::runtime_layout::legacy_config_file_path(root.path()),
+                "legacy" => root.path().join("agentdesk.yaml"),
                 "explicit" => root.path().join("nested/fixture.yaml"),
                 _ => crate::runtime_layout::config_file_path(root.path()),
             };
-            if layout == "legacy" {
-                fs::write(&path, b"server: {}\n").unwrap();
-            }
-            let _config = (layout == "explicit").then(|| {
+            let _config = (layout != "canonical").then(|| {
                 crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
                     "AGENTDESK_CONFIG",
                     &path,

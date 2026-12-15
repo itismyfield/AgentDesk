@@ -105,6 +105,7 @@ fn command_supports_json(command: &Commands) -> bool {
         Commands::Dcserver(_)
         | Commands::DevInstance(_)
         | Commands::Init
+        | Commands::Cluster { .. }
         | Commands::Reconfigure
         | Commands::EmitLaunchdPlist(..)
         | Commands::RestartDcserver(_)
@@ -142,12 +143,31 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::DevInstance(args) => {
             super::dev_instance::execute(args).map_err(anyhow::Error::msg)
         }
-        Commands::Dcserver(DcserverArgs { token }) => {
+        boot @ (Commands::Dcserver(_) | Commands::Cluster { .. }) => {
             // SAFETY: Initial CLI dispatch precedes runtime threads, census and child creation.
             let decision_keys = unsafe { crate::services::decision_gate::capture_initial_keys() };
             super::dcserver::decision_boot::stage(decision_keys);
-            let token = token.or_else(|| std::env::var("AGENTDESK_TOKEN").ok());
-            super::handle_dcserver(token);
+            let local_token = || std::env::var("AGENTDESK_TOKEN").ok();
+            let (token, fresh) = match boot {
+                Commands::Dcserver(DcserverArgs { token }) => (token.or_else(local_token), false),
+                Commands::Cluster { action } => {
+                    match super::direct::prepare_runner(
+                        action,
+                        local_token(),
+                        super::dcserver::instance_agentdesk_config_path(),
+                    ) {
+                        Ok(token) => (Some(token), true),
+                        Err(error) => return exit_for_cli(Err(error)),
+                    }
+                }
+                _ => unreachable!(),
+            };
+            let start = || super::handle_dcserver(token);
+            if fresh {
+                super::dcserver::with_fresh_runner_start(start);
+            } else {
+                start();
+            }
             Ok(())
         }
         Commands::Init => {
@@ -429,7 +449,9 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::Config { action } => exit_for_cli(match action {
             ConfigAction::Get => super::client::cmd_config_get(),
             ConfigAction::Set { json } => super::client::cmd_config_set(&json),
-            ConfigAction::Audit { dry_run } => super::client::cmd_config_audit(dry_run),
+            ConfigAction::Audit { dry_run } => {
+                super::direct::run_async(super::client::cmd_config_audit(dry_run))
+            }
             ConfigAction::SyncMcp => super::client::cmd_config_sync_mcp(),
         }),
         Commands::Api(ApiArgs { method, path, body }) => {

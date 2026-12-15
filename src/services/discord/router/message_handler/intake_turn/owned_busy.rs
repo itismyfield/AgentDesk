@@ -25,13 +25,139 @@ fn source_hold(observation: &BusyObservation) -> HoldKind {
     }
 }
 
-fn held_source(observation: &BusyObservation) -> String {
-    let reason = match observation.held_reason() {
-        Some("output_not_ready") => "output_not_ready".into(),
-        Some(reason) => format!("{SOURCE_HELD}: {reason}"),
-        None => SOURCE_HELD.into(),
+fn held_source(observation: &BusyObservation) -> Failure {
+    if observation.output_not_ready() {
+        return Failure::veto(NoKey::new(Cause::OutputNotReady, "output_not_ready"));
+    }
+    let detail = observation.held_reason().map_or_else(
+        || SOURCE_HELD.to_owned(),
+        |reason| format!("{SOURCE_HELD}: {reason}"),
+    );
+    let cause = if observation.source_authority_busy() {
+        Cause::SourceAuthorityBusy
+    } else {
+        Cause::PaneUnavailable
     };
-    effect::unsent(reason)
+    Failure::veto(NoKey::new(cause, detail))
+}
+
+pub(super) async fn handoff(
+    (mailbox, pool): (&ChannelMailboxHandle, Option<sqlx::PgPool>),
+    provider: &ProviderKind,
+    (channel, front): (u64, Front),
+    runtime: Option<&Shared>,
+) -> (Attempt, Option<u64>) {
+    let id = ChannelId::new(channel);
+    retry_front(mailbox, front, |front| {
+        let pool = pool.clone();
+        async move {
+            let transition =
+                runtime.map(|shared| shared.session_transition_locks.lock(id).try_lock_owned());
+            if runtime.is_some_and(|shared| {
+                crate::services::discord::queue_io::input_owner::restart_gate::inflight(
+                    provider.as_str(),
+                    &shared.token_hash,
+                    channel,
+                )
+            }) {
+                hold_start(mailbox, id, &front).await;
+                return Err(Failure::veto(NoKey::new(
+                    Cause::WriterBoot,
+                    "writer_boot_held",
+                )));
+            }
+            if runtime.is_some_and(|shared| {
+                crate::services::discord::queue_io::input_owner::ingress::restart_held(shared, id)
+            }) {
+                return Err(Failure::veto(NoKey::new(
+                    Cause::RestartRecovery,
+                    "restart_recovery",
+                )));
+            }
+            let _transition = transition.transpose().map_err(|_| {
+                Failure::veto(NoKey::new(Cause::SessionSwitch, "session_transition_busy"))
+            })?;
+            hand_busy(
+                (mailbox.clone(), pool),
+                provider.clone(),
+                (channel, front),
+                runtime.cloned(),
+            )
+            .await
+        }
+    })
+    .await
+}
+
+pub(super) fn transient_refusal(error: &Failure) -> bool {
+    matches!(
+        error.proof(),
+        Refusal::BeforeKey(Cause::WriterBusy | Cause::TurnChanged | Cause::SourceAuthorityBusy)
+    )
+}
+
+pub(super) async fn retry_front<F: std::future::Future<Output = Attempt>>(
+    mailbox: &ChannelMailboxHandle,
+    front: Front,
+    mut attempt: impl FnMut(Front) -> F,
+) -> (Attempt, Option<u64>) {
+    use tokio::time::{Duration, Instant};
+    let mut result = Box::pin(attempt(front.clone())).await;
+    let limit = Instant::now() + Duration::from_millis(300);
+    let mut latest_grant = None;
+    for pause in [30, 60, 120] {
+        if !result
+            .as_ref()
+            .is_err_and(|detail| transient_refusal(detail))
+        {
+            break;
+        }
+        let due = Instant::now() + Duration::from_millis(pause);
+        if due >= limit {
+            break;
+        }
+        tokio::time::sleep_until(due).await;
+        if Instant::now() >= limit {
+            break;
+        }
+        if !mailbox.cancel_token().await.is_ok_and(|token| {
+            token.is_none_or(|token| !token.cancelled.load(std::sync::atomic::Ordering::Acquire))
+        }) {
+            break;
+        }
+        let expected = front.clone();
+        let granted = mailbox
+            .v2_request(move |slot| {
+                if Instant::now() >= limit {
+                    return Ok(None);
+                }
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                let Some(next) = owner
+                    .front()
+                    .filter(|next| same_front(&expected, Some(next)))
+                else {
+                    return Ok(None);
+                };
+                if owner.front_outstanding()
+                    || owner.retry_waiting_for_recheck(&next)
+                    || !owner.take_held(next.1.message_id)
+                    || !owner.grant_front(&next)?
+                {
+                    return Ok(None);
+                }
+                Ok(owner.grant_number_of(&next).map(|number| (next, number)))
+            })
+            .await;
+        let Ok(Some((next, number))) = granted else {
+            break;
+        };
+        latest_grant = Some(number);
+        if Instant::now() >= limit {
+            break;
+        }
+        result = Box::pin(attempt(next)).await;
+    }
+    (result, latest_grant)
 }
 
 /// A managed running turn keeps its inflight cursor while hooks move the verified native source.
@@ -41,7 +167,7 @@ pub(super) async fn running(
     (provider, origin): (&ProviderKind, InputOrigin),
     (channel, session, host): (u64, &str, &TurnHost),
     front: &Front,
-) -> Result<Option<Registration>, String> {
+) -> Result<Option<Registration>, Failure> {
     if *provider != ProviderKind::Claude
         || !origin.joins_running_turn()
         || matches!(host, TurnHost::Tmux)
@@ -74,7 +200,7 @@ pub(super) async fn running(
             Ok(registered) => {
                 finish_identity_hold(mailbox, front)
                     .await
-                    .map_err(effect::unsent)?;
+                    .map_err(Failure::before_key)?;
                 return Ok(Some(registered));
             }
             Err(error) => error,
@@ -83,10 +209,10 @@ pub(super) async fn running(
         held_source(&observation)
     };
     let channel = ChannelId::new(channel);
-    decided(channel, "hold", &error, &observation);
+    decided(channel, "hold", error.as_str(), &observation);
     if let Some(shared) = shared {
         hold(
-            (shared, source_hold(&observation), error.as_str()),
+            (shared, source_hold(&observation), &error),
             mailbox,
             channel,
             front,
@@ -97,6 +223,7 @@ pub(super) async fn running(
                 mailbox,
                 Some(front),
             ),
+            !transient_refusal(&error),
         )
         .await;
     } else {
@@ -174,7 +301,7 @@ impl OwnerTurn {
         let registered = match registered {
             Ok(registered) => registered,
             Err(error) => {
-                if observation.held_reason() != Some("output_not_ready")
+                if !observation.output_not_ready()
                     && owner.mailbox.has_active_turn().await == Ok(false)
                 {
                     return owner
@@ -186,9 +313,9 @@ impl OwnerTurn {
                         )
                         .await;
                 }
-                decided(channel, "hold", &error, &observation);
+                decided(channel, "hold", error.as_str(), &observation);
                 hold(
-                    (shared, source_hold(&observation), error.as_str()),
+                    (shared, source_hold(&observation), &error),
                     &owner.mailbox,
                     channel,
                     owner.front(),
@@ -199,9 +326,10 @@ impl OwnerTurn {
                         &owner.mailbox,
                         Some(owner.front()),
                     ),
+                    true,
                 )
                 .await;
-                owner.defer_before_submit(&error);
+                owner.defer(error);
                 return Err(());
             }
         };
@@ -241,20 +369,21 @@ impl OwnerTurn {
             move || marked.mark(),
         )
         .await;
-        let (reason, probe) = match recovery {
+        let (cause, reason, probe) = match recovery {
             Ok(()) => return Ok((Some(self.finish_reobservation().await?), false)),
             Err(Refused(reason)) => {
                 decided(channel, "discard", &reason, observation);
                 let failure = super::super::start_failure::Failure::owner(&self);
                 // Nothing reached the provider: the refusal settles as a non-send, never a success.
                 let refused = match failure.fail(Some(shared.clone()), channel, reason).await {
-                    Ok(_) => super::super::start_failure::RECOVERY_REFUSED.to_string(),
-                    Err(error) => effect::unsent(error),
+                    Ok(_) => Failure::before_key(super::super::start_failure::RECOVERY_REFUSED),
+                    Err(error) => Failure::before_key(error),
                 };
-                let _ = self.settled.send(Err(refused));
+                self.defer(refused);
                 return Err(());
             }
             Err(Reobserve(reason)) => (
+                Cause::DeadBoundReobserve,
                 reason,
                 recovery_probe(
                     host,
@@ -264,20 +393,22 @@ impl OwnerTurn {
                     self.front(),
                 ),
             ),
-            Err(Retry(reason)) => (reason, None),
+            Err(Retry(reason)) => (Cause::DeadBoundRetry, reason, None),
         };
         decided(channel, "hold", &reason, observation);
         // When the exact read cannot be built, re-resolve on the next look.
         let probe = probe.unwrap_or_else(|| Box::new(|| Screen::Ready));
+        let refusal = Failure::before_key(NoKey::new(cause, reason));
         hold(
-            (shared, HoldKind::Identity, reason.as_str()),
+            (shared, HoldKind::Identity, &refusal),
             &self.mailbox,
             channel,
             self.front(),
             Some(probe),
+            true,
         )
         .await;
-        self.defer_before_submit(&reason);
+        self.defer(refusal);
         Err(())
     }
 
@@ -344,8 +475,8 @@ pub(super) fn late(
     origin: InputOrigin,
     mailbox: &ChannelMailboxHandle,
     front: &Front,
-    legacy: impl FnOnce() -> Result<Registration, String>,
-) -> Result<Registration, String> {
+    legacy: impl FnOnce() -> Result<Registration, Failure>,
+) -> Result<Registration, Failure> {
     if turn.force_fresh || *turn.provider != ProviderKind::Claude || !origin.joins_running_turn() {
         return legacy();
     }
@@ -392,7 +523,7 @@ fn hold_late(
     mailbox: &ChannelMailboxHandle,
     front: &Front,
     observation: &BusyObservation,
-    reason: &str,
+    reason: &Failure,
 ) {
     let channel = ChannelId::new(turn.channel_id);
     let at = (
@@ -402,7 +533,7 @@ fn hold_late(
     let probe = recoverable_probe(turn.host, observation, turn.pool, mailbox, Some(front))
         .map(|probe| unwound(turn.provider.clone(), probe, mailbox.clone(), at));
     let handle = tokio::runtime::Handle::current();
-    decided(channel, "hold", reason, observation);
+    decided(channel, "hold", reason.as_str(), observation);
     if let Some(shared) = turn.shared {
         handle.block_on(hold(
             (shared, source_hold(observation), reason),
@@ -410,6 +541,7 @@ fn hold_late(
             channel,
             front,
             probe,
+            true,
         ));
     } else {
         handle.block_on(hold_start(mailbox, channel, front));
@@ -427,10 +559,10 @@ fn prepare(
     session: &str,
     front: &Front,
     observation: BusyObservation,
-) -> Result<Registration, String> {
-    let unavailable = || effect::unsent(SOURCE_HELD.into());
-    if observation.held_reason() == Some("output_not_ready") {
-        return Err(effect::unsent("output_not_ready".into()));
+) -> Result<Registration, Failure> {
+    let unavailable = || Failure::veto(NoKey::new(Cause::PaneUnavailable, SOURCE_HELD));
+    if observation.output_not_ready() {
+        return Err(held_source(&observation));
     }
     let transcript = observation
         .transcript()
@@ -447,7 +579,13 @@ fn prepare(
         &front.1,
         None,
     )
-    .map_err(effect::unsent)?;
+    .map_err(|failure| {
+        if failure.proof().surely_unsent() {
+            failure
+        } else {
+            Failure::before_key(String::from(failure))
+        }
+    })?;
     if registered.phase != target::Phase::Busy || registered.attempt["target"] != target {
         return Err(unavailable());
     }
@@ -495,11 +633,12 @@ async fn finish_identity_hold(mailbox: &ChannelMailboxHandle, front: &Front) -> 
 /// Holds the front and gives the readiness deadline to the watch that owns it; an identity hold
 /// gets that deadline too, so the hold ends by one delivery or one unsent settlement.
 async fn hold(
-    (shared, kind, reason): (&Shared, HoldKind, &str),
+    (shared, kind, refusal): (&Shared, HoldKind, &Failure),
     mailbox: &ChannelMailboxHandle,
     channel: ChannelId,
     front: &Front,
     probe: Option<crate::services::claude_tui::host_input::busy::BusyProbe>,
+    mark: bool,
 ) {
     let pre_key_hold =
         crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel.get());
@@ -512,19 +651,17 @@ async fn hold(
             held_watch::readiness::hold(drive.clone(), front).await;
         }
     }
-    super::super::super::busy_retry::note_busy_result(
-        shared,
-        &ProviderKind::Claude,
-        channel,
-        std::slice::from_ref(&front.1),
-        &[],
-        &Err(if effect::surely_unsent(reason) {
-            reason.to_owned()
-        } else {
-            effect::unsent(reason.into())
-        }),
-    )
-    .await;
+    if mark {
+        super::super::super::busy_retry::note_busy_result(
+            shared,
+            &ProviderKind::Claude,
+            channel,
+            std::slice::from_ref(&front.1),
+            &[],
+            &Err(refusal.clone()),
+        )
+        .await;
+    }
     let Some(probe) = probe else {
         return;
     };

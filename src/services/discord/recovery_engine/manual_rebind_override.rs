@@ -230,6 +230,7 @@ pub(super) async fn upsert_rebind_session_id_override(
         tmux_session_name,
         None,
     )
+    .await
     .map_err(RebindError::Internal)?;
     let mut selected = candidates[0].as_str();
     for candidate in &candidates {

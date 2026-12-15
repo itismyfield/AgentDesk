@@ -145,25 +145,17 @@ async fn preserve_on_cancel_round_trips_true_false_and_legacy_null() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn family_max_attempt_returns_zero_when_no_rows() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    let max = family_max_attempt(&pool, "ch-empty", "msg-empty")
-        .await
-        .expect("read max");
-    assert_eq!(max, 0);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn family_max_attempt_tracks_highest_attempt_in_family() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
+
+    assert_eq!(
+        family_max_attempt(&pool, "ch-fam", "msg-fam")
+            .await
+            .expect("empty family"),
+        0
+    );
 
     // Drive first attempt to terminal so we can stack a second.
     let id1 = insert_pending(&pool, &payload("ch-fam", "msg-fam"), 1, None)
@@ -238,6 +230,13 @@ async fn claim_pending_for_target_picks_oldest_pending_and_promotes_to_claimed()
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
 
+    assert!(
+        claim_pending_for_target(&pool, "worker-1", "claude", "worker-1.local")
+            .await
+            .expect("empty claim")
+            .is_none()
+    );
+
     let id1 = insert_pending(&pool, &payload("ch-claim-1", "msg-A"), 1, None)
         .await
         .expect("seed row 1");
@@ -254,21 +253,6 @@ async fn claim_pending_for_target_picks_oldest_pending_and_promotes_to_claimed()
     assert_eq!(claimed.id, id1);
     assert_eq!(claimed.status, IntakeOutboxStatus::Claimed);
     assert_eq!(claimed.claim_owner.as_deref(), Some("worker-1.local"));
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn claim_pending_for_target_returns_none_when_queue_empty() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "worker-1.local")
-        .await
-        .expect("claim ok");
-    assert!(claimed.is_none());
 
     pool.close().await;
     pg_db.drop().await;
@@ -1397,73 +1381,6 @@ async fn force_fail_and_retry_as_new_refuses_pending_and_claimed_states() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn claim_pending_for_target_filters_by_row_provider() {
-    // Codex Phase 5 P0 #1: a single AgentDesk process can host
-    // claude AND codex bots; both call `run_intake_worker_loop`
-    // with the same `target_instance_id`. The provider filter
-    // ensures a claude bot's worker only claims rows forwarded by
-    // the claude bot and never picks up a codex row (which would
-    // run with the wrong Http/SharedData/token).
-    //
-    // #4349: the filter reads `intake_outbox.provider`, not
-    // `agents.provider`.
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-
-    // Seed two agents with different providers.
-    sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id)
-         VALUES ('agent-claude', 'Claude bot', 'claude', 'unused-ch-claude'),
-                ('agent-codex', 'Codex bot', 'codex', 'unused-ch-codex')",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed agents");
-
-    // Insert a row for each provider — both targeted at worker-1.
-    let mut claude_payload = payload("ch-claude", "msg-claude");
-    claude_payload.agent_id = "agent-claude".to_string();
-    claude_payload.provider = "claude".to_string();
-    insert_pending(&pool, &claude_payload, 1, None)
-        .await
-        .expect("insert claude row");
-
-    let mut codex_payload = payload("ch-codex", "msg-codex");
-    codex_payload.agent_id = "agent-codex".to_string();
-    codex_payload.provider = "codex".to_string();
-    insert_pending(&pool, &codex_payload, 1, None)
-        .await
-        .expect("insert codex row");
-
-    // Claude worker polls — must see ONLY the claude row.
-    let claude_claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-claude")
-        .await
-        .expect("claude claim ok")
-        .expect("must claim something");
-    assert_eq!(claude_claimed.agent_id, "agent-claude");
-    assert_eq!(claude_claimed.channel_id, "ch-claude");
-
-    // Claude polls again — codex row must STILL be invisible.
-    let again = claim_pending_for_target(&pool, "worker-1", "claude", "owner-claude")
-        .await
-        .expect("second claude claim ok");
-    assert!(
-        again.is_none(),
-        "claude worker must not see codex's pending row"
-    );
-
-    // Codex worker polls — picks up the codex row.
-    let codex_claimed = claim_pending_for_target(&pool, "worker-1", "codex", "owner-codex")
-        .await
-        .expect("codex claim ok")
-        .expect("must claim something");
-    assert_eq!(codex_claimed.agent_id, "agent-codex");
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
     // #4349 regression. A cc/cdx paired agent has ONE `agents.provider`
     // but TWO bots. `project-agentdesk` is stored with provider='codex'
@@ -1511,56 +1428,49 @@ async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
     assert_eq!(claimed.provider, "claude");
     assert_eq!(claimed.agent_id, "agent-paired");
 
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn force_fail_and_retry_as_new_preserves_row_provider() {
-    // #4349: a retry must stay on the bot that forwarded the original.
-    // Rebuilding the row from `agents.provider` would silently move the
-    // retry to the other bot on a paired agent.
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-
-    sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
-         VALUES ('agent-paired', 'Paired', 'codex', 'ch-cdx2', 'ch-cc2')",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed paired agent"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-
-    let mut cc_row = payload("ch-cc2", "msg-retry");
-    cc_row.agent_id = "agent-paired".to_string();
-    cc_row.provider = "claude".to_string();
-    insert_pending(&pool, &cc_row, 1, None).await.expect("seed"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
+    let mut cdx_row = payload("ch-cdx", "msg-cdx");
+    cdx_row.agent_id.clone_from(&cc_row.agent_id);
+    cdx_row.provider = "codex".to_string();
+    let cdx = insert_pending(&pool, &cdx_row, 1, None)
         .await
-        .expect("claim") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        .expect("row"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-    mark_accepted(&pool, claimed.id, "owner-1")
-        .await
-        .expect("accept"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-    mark_spawned(&pool, claimed.id, "owner-1")
-        .await
-        .expect("spawn"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-
-    let new_id = force_fail_and_retry_as_new(&pool, claimed.id, "operator: hung")
-        .await
-        .expect("force-fail"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-
-    let retry_provider: String =
-        sqlx::query_scalar("SELECT provider FROM intake_outbox WHERE id = $1")
-            .bind(new_id)
-            .fetch_one(&pool)
+        .expect("insert cdx row");
+    assert!(
+        claim_pending_for_target(&pool, "worker-1", "claude", "owner-claude")
             .await
-            .expect("read retry provider"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-    assert_eq!(
-        retry_provider, "claude",
-        "retry must stay on the forwarding bot, not fall back to agents.provider"
+            .expect("second claude claim")
+            .is_none(),
+        "the other provider's row is not eligible"
     );
+
+    mark_accepted(&pool, claimed.id, "owner-claude")
+        .await
+        .expect("accept");
+    mark_spawned(&pool, claimed.id, "owner-claude")
+        .await
+        .expect("spawn");
+    let retry = force_fail_and_retry_as_new(&pool, claimed.id, "operator: hung")
+        .await
+        .expect("retry paired input");
+    let codex_claimed = claim_pending_for_target(&pool, "worker-1", "codex", "owner-codex")
+        .await
+        .expect("codex claim")
+        .expect("codex worker claims its own row");
+    assert_eq!(
+        (codex_claimed.id, codex_claimed.provider.as_str()),
+        (cdx, "codex")
+    );
+    assert!(
+        claim_pending_for_target(&pool, "worker-1", "codex", "owner-codex")
+            .await
+            .expect("second codex claim")
+            .is_none(),
+        "a paired agent's retry must not be reassigned to the default provider"
+    );
+    let retried = claim_pending_for_target(&pool, "worker-1", "claude", "owner-claude")
+        .await
+        .expect("retry claim")
+        .expect("the forwarding provider still receives the retry");
+    assert_eq!((retried.id, retried.provider.as_str()), (retry, "claude"));
 
     pool.close().await;
     pg_db.drop().await;

@@ -1030,8 +1030,10 @@ impl HerdrLaunchHost for Paused {
         endpoint: &HerdrLaunchEndpoint,
         nonce: &str,
         residue: &Residue,
+        admission: Option<&crate::services::session_host::herdr_for_test::WriteAdmission>,
     ) -> Result<(), String> {
-        self.inner.dispose_residue(endpoint, nonce, residue)
+        self.inner
+            .dispose_residue(endpoint, nonce, residue, admission)
     }
 }
 

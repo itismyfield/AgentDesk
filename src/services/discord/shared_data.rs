@@ -394,6 +394,7 @@ pub fn make_shared_data_for_tests_with_ports(
         // preserved — the three members hoisted above the spawn calls are
         // side-effect-free constructors; see run_bot_build_shared_data).
         restart: RestartLifecycle {
+            channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -426,7 +427,6 @@ pub fn make_shared_data_for_tests_with_ports(
             model_overrides: dashmap::DashMap::new(),
             fast_mode_channels: dashmap::DashSet::new(),
             fast_mode_session_reset_pending: dashmap::DashSet::new(),
-            codex_goals_channels: dashmap::DashSet::new(),
             codex_goals_session_reset_pending: dashmap::DashSet::new(),
             node_overrides: dashmap::DashMap::new(),
             model_session_reset_pending: dashmap::DashSet::new(),

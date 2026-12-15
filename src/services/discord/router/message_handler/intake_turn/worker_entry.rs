@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::services::cluster::intake_turn::IntakeRequest;
-use crate::services::discord::queue_io::input_ingress::{self, IntakeSource};
+use crate::services::discord::queue_io::input_owner::ingress::{self, IntakeSource};
 
 /// Claimed workers check canonical admission without routing another delivery row.
 /// Only their execution outcome may settle the original delivery.
@@ -40,14 +40,13 @@ pub(crate) async fn execute_intake_turn_core(
     if let Some(stopped) = stopped {
         return Ok(stopped);
     }
-    if input_ingress::adopt(shared, &shared.provider, request.channel_id).await != Ok(false) {
-        if let Some(intake) = input_ingress::intake(
+    if ingress::adopt(shared, &shared.provider, request.channel_id).await != Ok(false) {
+        if let Some(intake) = ingress::intake(
             shared,
             &shared.provider,
             &request,
             uploads.clone(),
             IntakeSource::RoutedWorker,
-            false,
         )
         .await
         {
@@ -159,7 +158,7 @@ pub(crate) async fn start_exact_retry(
         .cloned()
         .unwrap_or_default();
     let start = execute_intake_turn_core(http, shared, &token, request, Vec::new());
-    let start = crate::services::discord::queue_io::input_ingress::existing_retry(start);
+    let start = crate::services::discord::queue_io::input_owner::ingress::existing_retry(start);
     let (result, handoff) = hand_over(retry.permit, start).await;
     if let Err(error) = result {
         tracing::warn!(channel_id = channel_id.get(), %error, "exact retry start failed");
@@ -169,6 +168,3 @@ pub(crate) async fn start_exact_retry(
 
 #[cfg(test)]
 mod custody_pg_tests;
-
-#[cfg(all(test, unix))]
-mod goal_fresh_pg_tests;

@@ -146,39 +146,6 @@ async fn write_after_cancelled_begin_is_visible_to_other_sessions_pg() {
     db.drop().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn isolated_bridge_pool_cleans_returned_connection_pg() {
-    let db = TestPostgresDb::create().await;
-    let mut observer = observer(&db).await;
-    let source = runtime_options().connect(&db.database_url).await.unwrap();
-    let bridge_source = source.clone();
-    std::thread::spawn(move || {
-        crate::utils::async_bridge::block_on_pg_result(
-            &bridge_source,
-            |pool| async move {
-                let mut connection = pool.acquire().await.map_err(|e| e.to_string())?;
-                sqlx::raw_sql("BEGIN")
-                    .execute(&mut *connection)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                drop(connection);
-                insert_marker(&pool).await;
-                Ok::<_, String>(())
-            },
-            |e| e,
-        )
-    })
-    .join()
-    .unwrap()
-    .unwrap();
-    let count = marker_count(&mut observer).await;
-    eprintln!("bridge_observer_count={count}");
-    assert_eq!(count, 1, "same isolated bridge pool must clean each return");
-    source.close().await;
-    observer.close().await.unwrap();
-    db.drop().await;
-}
-
 #[derive(Clone, Default)]
 struct CapturingWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 

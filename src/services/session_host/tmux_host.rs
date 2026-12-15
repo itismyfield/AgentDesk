@@ -145,10 +145,6 @@ impl TmuxHost {
         tmux::kill_session(name, reason)
     }
 
-    pub fn kill_output(&self, name: &str, reason: &str) -> std::io::Result<Output> {
-        tmux::kill_session_output(name, reason)
-    }
-
     pub fn kill_output_timeout(
         &self,
         name: &str,
@@ -158,32 +154,12 @@ impl TmuxHost {
         tmux::kill_session_output_timeout(name, reason, timeout)
     }
 
-    /// Raw `send-keys` output, so the caller keeps tmux's exit status and stderr.
-    pub(crate) fn send_host_keys(&self, session: &str, keys: &[HostKey]) -> Result<Output, String> {
-        self.platform_input(session, InputSource::Inherited, SubmitPayload::Keys(keys))
-            .into_output()
-    }
-
     /// Literal text behind the owner content fence; unheld targets run main's command.
     pub(crate) fn send_literal(&self, session: &str, text: &str) -> Result<Output, String> {
         self.platform_input(
             session,
             InputSource::Inherited,
             SubmitPayload::Literal(text),
-        )
-        .into_output()
-    }
-
-    pub(crate) fn paste_buffer(
-        &self,
-        s: &str,
-        buffer: &str,
-        delete: bool,
-    ) -> Result<Output, String> {
-        self.platform_input(
-            s,
-            InputSource::Inherited,
-            SubmitPayload::Paste { buffer, delete },
         )
         .into_output()
     }

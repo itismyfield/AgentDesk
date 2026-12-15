@@ -63,6 +63,25 @@ impl GatewayPort {
         self
     }
 
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn for_agy_boot(
+        http: &Arc<serenity::Http>,
+        pool: &sqlx::PgPool,
+        provider: &str,
+    ) -> Option<Self> {
+        let Ok(Ok(bot)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), http.get_current_user()).await
+        else {
+            return None;
+        };
+        Some(Self::new(http.clone(), bot.id.get()).with_owner_scope(
+            crate::services::cluster::intake_router_hook::owner_record::output::Scope {
+                pool: pool.clone(),
+                provider: provider.to_owned(),
+            },
+        ))
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_repost_base(mut self, base: String) -> Self {
         self.repost_base = Some(base);
@@ -114,31 +133,29 @@ fn refusal(status: Option<u16>) -> Option<u16> {
 }
 
 /// Starts `request` only under the execution owner's guard for `content`.
-fn owner_guarded(
+async fn owner_guarded(
     scope: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
     channel: u64,
     content: String,
     origin: Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     request: impl Future<Output = PostOutcome> + Send + 'static,
-) -> impl Future<Output = PostOutcome> + Send + 'static {
-    async move {
-        use crate::services::cluster::intake_router_hook::owner_record::output;
-        let guard = match output::acquire(
-            scope.as_ref(),
-            &channel.to_string(),
-            &content,
-            origin.as_ref(),
-        )
+) -> PostOutcome {
+    use crate::services::cluster::intake_router_hook::owner_record::output;
+    let guard = match output::acquire(
+        scope.as_ref(),
+        &channel.to_string(),
+        &content,
+        origin.as_ref(),
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(error) => return PostOutcome::Withheld(error.to_string()),
+    };
+    guard
+        .run(request)
         .await
-        {
-            Ok(guard) => guard,
-            Err(error) => return PostOutcome::Withheld(error.to_string()),
-        };
-        guard
-            .run(request)
-            .await
-            .unwrap_or_else(PostOutcome::Uncertain)
-    }
+        .unwrap_or_else(PostOutcome::Uncertain)
 }
 
 impl DiscordPort for GatewayPort {
@@ -149,6 +166,14 @@ impl DiscordPort for GatewayPort {
 
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         self.owner.as_ref().map(|scope| &scope.pool)
+    }
+
+    fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
+        adk_runtime::services::provider_auth_profile::codex_profile_for_sessions
+    }
+
+    fn codex_subscription_check(&self) -> fn(&str) -> bool {
+        adk_runtime::services::provider_auth_profile::queries::codex_subscription_profile
     }
 
     fn bot_id(&self) -> u64 {
@@ -214,12 +239,7 @@ impl DiscordPort for GatewayPort {
                 Some(correlation) => correlation.attach(message),
                 None => message,
             };
-            match crate::services::legacy_body_census::request_context::census_scope(
-                None,
-                ChannelId::new(channel).send_message(&*http, message),
-            )
-            .await
-            {
+            match ChannelId::new(channel).send_message(&*http, message).await {
                 Ok(message)
                     if agy.as_ref().is_some_and(|correlation| {
                         !correlation.matches(&message, channel, bot_id)
@@ -229,14 +249,7 @@ impl DiscordPort for GatewayPort {
                         "agy Discord response lacks exact receipt evidence".into(),
                     )
                 }
-                Ok(message) => {
-                    crate::services::legacy_body_census::transport::record_o_created(
-                        channel,
-                        message.id.get(),
-                        None,
-                    );
-                    PostOutcome::Created(seen(message))
-                }
+                Ok(message) => PostOutcome::Created(seen(message)),
                 Err(error) => refusal(http_status(&error)).map_or_else(
                     || PostOutcome::Uncertain(error.to_string()),
                     PostOutcome::Refused,

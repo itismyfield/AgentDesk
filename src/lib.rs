@@ -86,6 +86,7 @@ mod enum_label_macros;
 
 mod bootstrap;
 mod cli;
+mod cluster_join;
 // Legacy path shims remain available while runtime-layout migrations settle.
 pub(crate) use adk_engine::compat;
 // Config helpers are shared by CLI/server/tests, with some provider-onboarding
@@ -326,7 +327,7 @@ pub mod campaign_adapter {
         adk_adapter, adk_observe, adk_profile, adk_resources, adk_workspace, candidate_seal,
         ci_exception, deploy_observe, effect_envelope, evidence, evidence_gate, execution_pin,
         host_gate, host_worker, landing_effects, landing_merge, landing_prepare, main_integration,
-        pipeline_rules, resource_admission, review_dispatch, runtime_profile, verification_driver,
+        pipeline_rules, resource_admission, runtime_profile, verification_driver,
         verification_runner, verification_spec,
     };
 }

@@ -26,7 +26,6 @@ mod config;
 pub(in crate::services::discord) mod control;
 mod diagnostics;
 mod fast_mode;
-mod goals;
 mod help;
 mod inspect;
 mod model_picker;
@@ -78,16 +77,16 @@ pub(in crate::services::discord) use config::{
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
 pub(in crate::services::discord) use control::clear_channel_session_state;
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use control::reset_channel_provider_state;
 pub(in crate::services::discord) use control::{
-    ResetStart, reset_channel_provider_state, reset_managed_process_session,
-    reset_provider_session_if_pending,
+    ResetStart, reset_managed_process_session, reset_provider_session_if_pending,
 };
 pub(super) use control::{cmd_cancel_queued, cmd_clear, cmd_stop};
 #[cfg(test)]
 pub(in crate::services::discord) use diagnostics::{build_health_report, build_status_report};
 pub(super) use diagnostics::{cmd_health, cmd_inflight, cmd_queue, cmd_status};
 pub(super) use fast_mode::cmd_fast;
-pub(super) use goals::cmd_goals;
 pub(super) use help::cmd_help;
 pub(super) use inspect::cmd_adk;
 pub(super) use model_picker::cmd_model;

@@ -1,6 +1,7 @@
 //! How a restarted turn's row settles once its end is seen: silently when O relayed the turn, with
 //! a notice only when nothing named its end, and with new idle starts held until the clear.
 use super::*;
+
 use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
 use crate::test_support::wait::WAIT_CAP;
 
@@ -82,15 +83,7 @@ fn a_queue_hold_ends_a_relayed_restarted_turn_before_the_next_input_pg() {
         ProviderKind::Claude,
         Owner::O,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: HOLD,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, HOLD).await;
             let _routing = run.real_start().await;
             run.mock.seed_message(run.row.current_msg_id, SPINNER);
             run.relay.set(|pane| pane.screen = Some(BUSY.into()));
@@ -196,15 +189,7 @@ fn an_unrecorded_input_holds_its_row_and_the_next_input_until_its_turn_lands_pg(
         ProviderKind::Claude,
         Owner::O,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: UNRECORDED,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, UNRECORDED).await;
             let earlier = |at: &str| {
                 let records = [
                     json!({"type": "user", "timestamp": at, "message": {"role": "user", "content": "earlier"}}),
@@ -301,15 +286,7 @@ fn an_o_owned_aborted_turn_clears_its_spinner_silently_pg() {
         ProviderKind::Claude,
         Owner::O,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: ABORTED,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, ABORTED).await;
             run.mock.seed_message(run.row.current_msg_id, SPINNER);
             append(&run.source, &aborted(&run.row));
             run.relay.set(|pane| pane.screen = Some(READY.into()));
@@ -337,15 +314,7 @@ fn a_row_without_its_input_time_ends_with_the_neutral_notice_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: UNTIMED,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, UNTIMED).await;
             append(&run.source, &terminal(&ProviderKind::Claude, &run.row));
             let path = inflight::inflight_state_path(
                 &inflight::inflight_runtime_root().unwrap(),
@@ -394,15 +363,7 @@ fn unconfirmed_neutral_notice(path: &str, channel: u64, card_gone: bool) {
         ProviderKind::Claude,
         Owner::O,
         move |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, channel).await;
             append(&run.source, &terminal(&run.provider, &run.row));
             replace_source(&run.source);
             rig.restore_shell();
@@ -463,15 +424,7 @@ fn live_row_end_retries_settlement_without_reposting_after_a_save_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: CHANNEL,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, CHANNEL).await;
             let mut row = run.durable().unwrap();
             row.born_generation = CURRENT;
             row.restart_mode = None;
@@ -614,15 +567,7 @@ fn a_restarted_herdr_row_holds_gateway_and_rest_starts_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: REST,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, REST).await;
             let queue_guard =
                 crate::services::discord::router::thread_guard_test_api::queue_guard_active;
             assert!(
@@ -658,15 +603,7 @@ fn the_sweep_wakes_a_stalled_end_pass_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: SWEPT,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, SWEPT).await;
             run.relay.set(|pane| pane.screen = Some(BUSY.into()));
             let http = run.shared.serenity_http_or_token_fallback().unwrap();
             restore_inflight_turns(&http, &run.shared, &run.provider).await;
@@ -717,15 +654,7 @@ fn an_o_owned_cut_turn_hands_its_restart_notice_to_the_writer_pg() {
         |rig| async move {
             use crate::services::tui_o::shadow::ShadowProvider;
             use crate::services::tui_o::store::restart_notice::{self, Intent};
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: CUT,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, CUT).await;
             run.mock.seed_message(run.row.current_msg_id, SPINNER);
             // The execution ended while the process was down, before the turn's terminal.
             rig.restore_shell();

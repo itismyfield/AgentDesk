@@ -40,7 +40,13 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             // #429: Recover restart-gap messages first so new user input gets queued
             // within seconds of bot ready instead of waiting behind slower
             // Discord API-heavy inflight/thread-map recovery passes.
-            boot_catch_up(&http_for_tmux, &shared_for_tmux2, &provider_for_restore).await;
+            boot_catch_up(
+                &http_for_tmux,
+                &shared_for_tmux2,
+                &provider_for_restore,
+                register_candidates,
+            )
+            .await;
 
             let stale_cards_to_delete = super::queued_recovery::restore_queued_and_inflight_work(
                 &http_for_tmux,
@@ -114,6 +120,9 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 &shared_for_restart_reports,
             )
             .await;
+            #[cfg(unix)]
+            super::super::inflight::removal::recover_pending(&http_for_tmux, &shared_for_tmux2)
+                .await;
             let ts = chrono::Local::now().format("%H:%M:%S");
             // #5462 S5 §7.2-4: every provider bot prints this line, so untagged
             // it cannot say WHICH intake opened — and the reconcile-window

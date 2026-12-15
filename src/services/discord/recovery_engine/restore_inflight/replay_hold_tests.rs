@@ -244,6 +244,24 @@ async fn replay_hold_restore_delivers_debt_without_finalizing_or_readopting_pg()
     db.drop().await;
 }
 
+async fn assert_retained_replay_debt(
+    shared: &crate::services::discord::SharedData,
+    original: &inflight::InflightTurnState,
+    retained: &inflight::InflightTurnState,
+) {
+    assert_eq!(retained.full_response, original.full_response);
+    assert_eq!(retained.user_text, original.user_text);
+    assert_eq!(retained.session_id, original.session_id);
+    assert_eq!(
+        retained.streaming_rollover_frozen_msg_ids,
+        original.streaming_rollover_frozen_msg_ids,
+    );
+    assert_eq!(retained.response_sent_offset, original.response_sent_offset);
+    assert!(!retained.terminal_delivery_completed());
+    assert!(shared.core.lock().await.sessions.is_empty());
+    assert_eq!(shared.tmux_watchers.len(), 0);
+}
+
 #[tokio::test]
 async fn replay_hold_restore_missing_receipt_keeps_request_and_frozen_state_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -270,18 +288,8 @@ async fn replay_hold_restore_missing_receipt_keeps_request_and_frozen_state_pg()
     assert!(state.replay_hold_reasons.is_empty());
     assert_eq!(state.replay_receipt_id, original.replay_receipt_id);
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert_eq!(state.full_response, original.full_response);
-    assert_eq!(state.user_text, original.user_text);
-    assert_eq!(state.session_id, original.session_id);
-    assert_eq!(
-        state.streaming_rollover_frozen_msg_ids,
-        original.streaming_rollover_frozen_msg_ids
-    );
-    assert_eq!(state.response_sent_offset, original.response_sent_offset);
-    assert!(!state.terminal_delivery_completed());
     assert!(discord.contents().is_empty());
-    assert!(shared.core.lock().await.sessions.is_empty());
-    assert_eq!(shared.tmux_watchers.len(), 0);
+    assert_retained_replay_debt(&shared, &original, &state).await;
     pool.close().await;
     db.drop().await;
 }
@@ -316,18 +324,8 @@ async fn replay_hold_restore_failed_delivery_retains_the_original_debt_pg() {
     let state = inflight::load_inflight_state(&provider, original.channel_id)
         .expect("failed relay keeps debt");
     assert!(state.replay_rerun_blocked());
-    assert_eq!(state.full_response, original.full_response);
-    assert_eq!(state.user_text, original.user_text);
-    assert_eq!(state.session_id, original.session_id);
-    assert_eq!(
-        state.streaming_rollover_frozen_msg_ids,
-        original.streaming_rollover_frozen_msg_ids
-    );
-    assert_eq!(state.response_sent_offset, original.response_sent_offset);
-    assert!(!state.terminal_delivery_completed());
     assert!(state.recovery_relay_attempts > original.recovery_relay_attempts);
-    assert!(shared.core.lock().await.sessions.is_empty());
-    assert_eq!(shared.tmux_watchers.len(), 0);
+    assert_retained_replay_debt(&shared, &original, &state).await;
     server.abort();
     pool.close().await;
     db.drop().await;
@@ -411,78 +409,63 @@ async fn replay_hold_restore_projected_read_errors_keep_bytes_until_authority_re
 
 #[tokio::test]
 async fn replay_hold_restore_keeps_already_visible_prefix_at_the_same_anchor_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let (db, pool) = fixture().await;
-    let shared = shared_on(&pool).await;
-    let provider = ProviderKind::Claude;
-    let mut original = row(1_479_671_301_387_176_000, "held-current-anchor".into());
-    original.streaming_rollover_frozen_msg_ids.clear();
-    original.full_response = "current anchor prefix\nsaved partial result".into();
-    original.response_sent_offset = "current anchor prefix\n".len();
-    original.replay_receipt_id = Some(receipt(&pool, &original, "withheld").await);
-    inflight::save_inflight_state_create_new(&original).unwrap();
-    let discord = o_cut_recorder::start(original.channel_id).await;
-    crate::services::discord::http::edit_channel_message(
-        &discord.http,
-        ChannelId::new(original.channel_id),
-        MessageId::new(original.current_msg_id),
-        "current anchor prefix\n",
-    )
-    .await
-    .unwrap();
+    for (channel, name, unadopted_tui) in [
+        (1_479_671_301_387_176_000, "held-current-anchor", false),
+        (9_425_021, "held-unadopted-tui", true),
+    ] {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let (db, pool) = fixture().await;
+        let shared = shared_on(&pool).await;
+        let provider = ProviderKind::Claude;
+        let mut original = row(channel, name.into());
+        original.streaming_rollover_frozen_msg_ids.clear();
+        original.full_response = "current anchor prefix\nsaved partial result".into();
+        original.response_sent_offset = "current anchor prefix\n".len();
+        if unadopted_tui {
+            original.runtime_kind =
+                Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
+        }
+        original.replay_receipt_id = Some(receipt(&pool, &original, "withheld").await);
+        inflight::save_inflight_state_create_new(&original).unwrap();
+        let discord = o_cut_recorder::start(channel).await;
+        if !unadopted_tui {
+            crate::services::discord::http::edit_channel_message(
+                &discord.http,
+                ChannelId::new(channel),
+                MessageId::new(original.current_msg_id),
+                "current anchor prefix\n",
+            )
+            .await
+            .unwrap();
+        }
 
-    restore_inflight_turns(&discord.http, &shared, &provider).await;
+        restore_inflight_turns(&discord.http, &shared, &provider).await;
 
-    let bodies = discord.contents();
-    let replaced = bodies
-        .last()
-        .expect("the held debt should replace its captured anchor");
-    assert!(
-        replaced.contains("current anchor prefix"),
-        "replacing the current anchor must retain its visible prefix"
-    );
-    assert!(replaced.contains("saved partial result"));
-    let state = inflight::load_inflight_state(&provider, original.channel_id)
-        .expect("held episode must remain");
-    assert_eq!(state.full_response, original.full_response);
-    assert_eq!(state.current_msg_id, original.current_msg_id);
-    assert!(state.terminal_delivery_completed());
-    assert!(state.streaming_rollover_frozen_msg_ids.is_empty());
-    pool.close().await;
-    db.drop().await;
-}
-
-/// Replay debt on a confirmed TUI channel O has not adopted is no restart settlement: nothing is
-/// sent over its anchor and the row keeps its cursor and undelivered debt.
-#[tokio::test]
-async fn replay_hold_restore_keeps_unadopted_tui_debt_unsent_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let (db, pool) = fixture().await;
-    let shared = shared_on(&pool).await;
-    let provider = ProviderKind::Claude;
-    let mut original = row(9_425_021, "held-unadopted-tui".into());
-    original.streaming_rollover_frozen_msg_ids.clear();
-    original.full_response = "current anchor prefix\nsaved partial result".into();
-    original.response_sent_offset = "current anchor prefix\n".len();
-    original.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
-    original.replay_receipt_id = Some(receipt(&pool, &original, "withheld").await);
-    inflight::save_inflight_state_create_new(&original).unwrap();
-    let discord = o_cut_recorder::start(original.channel_id).await;
-
-    restore_inflight_turns(&discord.http, &shared, &provider).await;
-
-    assert_eq!(discord.contents(), Vec::<String>::new());
-    let state = inflight::load_inflight_state(&provider, original.channel_id)
-        .expect("held episode must remain");
-    assert!(state.replay_rerun_blocked());
-    assert_eq!(state.full_response, original.full_response);
-    assert_eq!(state.response_sent_offset, original.response_sent_offset);
-    assert!(!state.terminal_delivery_committed);
-    assert!(!state.terminal_delivery_completed());
-    pool.close().await;
-    db.drop().await;
+        let state =
+            inflight::load_inflight_state(&provider, channel).expect("held episode must remain");
+        assert_eq!(state.full_response, original.full_response);
+        let bodies = discord.contents();
+        if unadopted_tui {
+            assert!(bodies.is_empty());
+            assert!(state.replay_rerun_blocked());
+            assert_eq!(state.response_sent_offset, original.response_sent_offset);
+            assert!(!state.terminal_delivery_committed);
+            assert!(!state.terminal_delivery_completed());
+        } else {
+            let replaced = bodies
+                .last()
+                .expect("the held debt should replace its captured anchor");
+            assert!(replaced.contains("current anchor prefix"));
+            assert!(replaced.contains("saved partial result"));
+            assert_eq!(state.current_msg_id, original.current_msg_id);
+            assert!(state.terminal_delivery_completed());
+            assert!(state.streaming_rollover_frozen_msg_ids.is_empty());
+        }
+        pool.close().await;
+        db.drop().await;
+        drop((discord, shared, legacy, root));
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -759,7 +742,7 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
     let claude = ProviderKind::Claude;
     let mut first_database = None;
     for mode in 0..3 {
-        for variant in 0..5 {
+        for variant in 0..(if mode == 0 { 7 } else { 5 }) {
             let root = tempfile::tempdir().unwrap();
             let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
                 "AGENTDESK_ROOT_DIR",
@@ -774,7 +757,7 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 database, *first,
                 "all recovery cases share the same test DB"
             );
-            let covered = variant == 0;
+            let covered = matches!(variant, 0 | 5);
             let _birth = crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
             let f = Fixture::new(
                 744140 + mode * 10 + variant,
@@ -797,7 +780,7 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
             )]);
             let mut row = f.row.clone();
             // The snowflake timestamp can be identical across cases using the shared pool.
-            row.user_msg_id |= mode * 5 + variant;
+            row.user_msg_id |= mode * 7 + variant;
             row.last_offset = 0;
             if mode == 2 {
                 row.full_response.clear();
@@ -809,6 +792,8 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 }
                 3 => row.user_text = "another episode".into(),
                 4 => row.tui_terminal_source_file_identity = Some((f.source.dev, f.source.ino + 1)),
+                5 => row.headless_process_start = true,
+                6 => row.silent_turn = true,
                 _ => {}
             }
             use std::io::Write;
@@ -831,7 +816,9 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 None,
                 None,
             );
-            if mode == 0 {
+            if row.headless_process_start || row.silent_turn {
+                restart_report::announce_restart(&context).unwrap();
+            } else if mode == 0 {
                 commit_restart_for_tests(&shared, &context, uuid::Uuid::new_v4().to_string())
                     .await
                     .unwrap();
@@ -842,6 +829,19 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
             let _present = InjectedPresenceGuard::set(session, HostPresence::Present);
             if mode == 0 {
                 restore_inflight_turns(&http, &shared, &ProviderKind::Claude).await;
+                if row.silent_turn {
+                    let origins = sqlx::query_scalar::<_, Vec<String>>(
+                        "SELECT consumed_origin_ids FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL",
+                    )
+                    .bind(crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id))
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap();
+                    assert_eq!(origins.as_ref(), Some(&row.input_origin_ids));
+                    assert!(inflight::load_inflight_state(&claude, row.channel_id).is_none());
+                    assert!(restart_report::load_restart_report(&claude, row.channel_id).is_none());
+                    continue;
+                }
                 assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL)")
                     .bind(crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id))
                     .fetch_one(&pool).await.unwrap());
@@ -863,12 +863,15 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 completed_turn_ledger::read_ledger(&ProviderKind::Claude, row.channel_id).is_none(),
                 "marker is not whole-body proof"
             );
+            if row.headless_process_start {
+                assert!(restart_report::load_restart_report(&claude, row.channel_id).is_none());
+            }
             if covered {
                 let pending = crate::services::discord::runtime_store::runtime_root()
                     .unwrap()
                     .join("discord_pending_o_deliveries/claude")
                     .join(format!("{}.json", row.channel_id));
-                if mode == 0 {
+                if mode == 0 && !row.headless_process_start {
                     let messages = std::mem::take(&mut *f.port.messages.lock().unwrap());
                     let original = std::fs::read(&pending).unwrap();
                     o_pending::project(&shared, &claude, row.channel_id).await;

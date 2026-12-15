@@ -11,8 +11,6 @@ use anyhow::Result;
 use super::Config;
 use super::runtime_root_guard::HomePolicy;
 use crate::runtime_layout::config_file_path;
-#[cfg(test)]
-use crate::runtime_layout::legacy_config_file_path;
 
 pub(crate) mod selection;
 use selection::{explicit_env, resolve_with, search};

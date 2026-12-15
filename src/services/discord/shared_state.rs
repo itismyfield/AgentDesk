@@ -366,8 +366,6 @@ pub struct SessionOverrideState {
     /// Provider-scoped pending native fast-mode resets, encoded as
     /// `provider:channel_id` strings for mixed-provider dispatch safety.
     pub fast_mode_session_reset_pending: dashmap::DashSet<String>,
-    /// Per-channel Codex goals feature enablement.
-    pub codex_goals_channels: dashmap::DashSet<ChannelId>,
     /// Channels that must restart Codex before the next turn because goals changed.
     pub codex_goals_session_reset_pending: dashmap::DashSet<ChannelId>,
     /// Per-channel selected cluster node instance for Discord intake routing.
@@ -402,11 +400,6 @@ pub struct DispatchRoutingState {
     /// Cleared when the turn completes.
     pub role_overrides: dashmap::DashMap<ChannelId, ChannelId>,
 }
-
-// Free-function helpers over `SessionOverrideState`. The settings-coupled
-// writers (`update_channel_fast_mode` / `update_channel_codex_goals` /
-// `update_channel_model_override`) intentionally stay in config.rs since they
-// mix this cluster with `settings` persistence (`save_bot_settings`).
 
 pub fn fast_mode_reset_pending_key(
     channel_id: serenity::ChannelId,
@@ -538,13 +531,6 @@ pub fn channel_fast_mode_enabled(
     shared.overrides.fast_mode_channels.contains(&channel_id)
 }
 
-pub fn channel_codex_goals_enabled(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> bool {
-    shared.overrides.codex_goals_channels.contains(&channel_id)
-}
-
 pub fn clear_codex_goals_reset_pending_for_channel(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
@@ -566,6 +552,7 @@ pub fn clear_codex_goals_reset_pending_for_channel(
 /// plain atomic would silently fork the process-global counter per provider
 /// and break the deferred-restart / shutdown barrier arithmetic.
 pub struct RestartLifecycle {
+    pub channel_recovery: std::sync::OnceLock<dashmap::DashMap<ChannelId, Vec<RestartWork>>>,
     pub replay_restart:
         std::sync::OnceLock<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
     /// Per-channel restart-resume marker: Instant when recovery started, for
@@ -586,7 +573,6 @@ pub struct RestartLifecycle {
     /// queues new messages instead of starting new turns (drain mode).
     pub restart_pending: Arc<std::sync::atomic::AtomicBool>,
     /// Set to true after startup reconciliation + recovery is complete (#122).
-    /// Until true, the router queues all incoming messages.
     pub reconcile_done: Arc<std::sync::atomic::AtomicBool>,
     /// Number of queued deferred idle-queue kickoffs waiting to run.
     pub deferred_hook_backlog: std::sync::atomic::AtomicUsize,
@@ -640,9 +626,109 @@ impl ShutdownReader {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RestartWork {
+    History,
+    Queue,
+    Inflight,
+    Dispatch,
+    Consent,
+    Owner,
+}
+
+impl SharedData {
+    pub fn channel_restart_recovery_pending(&self, channel: ChannelId) -> bool {
+        self.restart.channel_recovery.get().map_or_else(
+            || !self.restart.reconcile_done.load(Ordering::Acquire),
+            |pending| pending.contains_key(&channel),
+        )
+    }
+
+    pub fn restart_work_in_scope(&self, channel: ChannelId, work: RestartWork) -> bool {
+        self.restart.channel_recovery.get().is_none_or(|pending| {
+            pending
+                .get(&channel)
+                .is_some_and(|parts| parts.contains(&work))
+        })
+    }
+
+    pub fn register_restart_recovery(
+        &self,
+        candidates: impl IntoIterator<Item = (ChannelId, RestartWork)>,
+    ) {
+        self.restart.channel_recovery.get_or_init(|| {
+            let pending = dashmap::DashMap::<ChannelId, Vec<RestartWork>>::new();
+            for (channel, work) in candidates {
+                pending.entry(channel).or_default().push(work);
+            }
+            pending
+        });
+    }
+
+    pub fn finish_restart_work(self: &Arc<Self>, channel: ChannelId, work: RestartWork) {
+        let Some(pending) = self.restart.channel_recovery.get() else {
+            return;
+        };
+        if pending
+            .remove_if_mut(&channel, |_, parts| {
+                parts.retain(|part| *part != work);
+                parts.is_empty()
+            })
+            .is_some()
+            && self.mailbox_peek(channel).is_some()
+        {
+            super::queue_io::backstop::schedule_recovered_queue_kick(
+                self.clone(),
+                self.provider.clone(),
+                channel,
+            );
+        }
+    }
+
+    pub(in crate::services::discord) fn inflight_restart_in_scope(
+        &self,
+        channel: ChannelId,
+    ) -> bool {
+        self.restart_work_in_scope(channel, RestartWork::Inflight)
+    }
+
+    pub(in crate::services::discord) fn finishing_inflight(
+        self: &Arc<Self>,
+        channel: ChannelId,
+    ) -> impl Drop + '_ {
+        self.finishing_restart(channel, RestartWork::Inflight)
+    }
+
+    pub fn finishing_restart(
+        self: &Arc<Self>,
+        channel: ChannelId,
+        work: RestartWork,
+    ) -> impl Drop + '_ {
+        FinishingRestart(self, channel, work)
+    }
+
+    pub fn remaining_restart_work(&self, work: RestartWork) -> Vec<ChannelId> {
+        self.restart
+            .channel_recovery
+            .get()
+            .into_iter()
+            .flat_map(|pending| pending.iter())
+            .filter_map(|entry| entry.contains(&work).then_some(*entry.key()))
+            .collect()
+    }
+}
+
+struct FinishingRestart<'a>(&'a Arc<SharedData>, ChannelId, RestartWork);
+
+impl Drop for FinishingRestart<'_> {
+    fn drop(&mut self) {
+        self.0.finish_restart_work(self.1, self.2);
+    }
+}
+
 impl RestartLifecycle {
     pub fn gateway_handback_reason(&self) -> Option<String> {
-        if !crate::config::snapshot()
+        if !adk_runtime::config::snapshot()
             .unwrap_or_default()
             .cluster
             .gateway_handback_breaker
