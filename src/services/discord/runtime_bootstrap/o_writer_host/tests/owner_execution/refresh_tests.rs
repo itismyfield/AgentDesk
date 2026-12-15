@@ -129,7 +129,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
     ));
     super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&pool)).await;
     assert!(snapshot.execution(channel).is_none());
-    gate.uncertain();
+    gate.uncertain_for_test();
     super::super::super::owner_cleanup::refresh_writers(
         &shared,
         &ProviderKind::Claude,

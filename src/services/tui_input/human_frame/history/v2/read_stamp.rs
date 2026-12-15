@@ -12,7 +12,7 @@ struct Kept {
     head: Option<journal::Head>,
     present: bool,
     state: Snapshot,
-    #[cfg(unix)]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     revision: u64,
     /// The read descriptor's stamp, kept only once both of its times had settled.
     stamp: Option<Fingerprint>,
@@ -54,7 +54,7 @@ impl Cache {
             head: None,
             present: true,
             state: decoded.into_snapshot(),
-            #[cfg(unix)]
+            #[cfg(all(unix, any(test, feature = "test-support")))]
             revision: next_revision(),
             stamp: None,
         });
@@ -78,7 +78,7 @@ impl Cache {
             kept.head = Some(head);
             kept.digest = digest;
             kept.stamp = None;
-            #[cfg(unix)]
+            #[cfg(all(unix, any(test, feature = "test-support")))]
             {
                 kept.revision = next_revision();
             }
@@ -90,7 +90,7 @@ impl Cache {
                 digest,
                 stamp: None,
                 present: true,
-                #[cfg(unix)]
+                #[cfg(all(unix, any(test, feature = "test-support")))]
                 revision: next_revision(),
             });
             #[cfg(unix)]
@@ -155,7 +155,7 @@ impl Cache {
         kept.stamp = None;
         kept.present = true;
         self.editing = false;
-        #[cfg(unix)]
+        #[cfg(all(unix, any(test, feature = "test-support")))]
         {
             kept.revision = next_revision();
         }
@@ -384,6 +384,7 @@ fn settled(stamp: &Fingerprint, now: SystemTime) -> bool {
 
 #[cfg(unix)]
 impl Cache {
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn revision(&self) -> Result<u64, String> {
         self.kept
             .as_ref()

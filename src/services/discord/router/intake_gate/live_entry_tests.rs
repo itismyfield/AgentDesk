@@ -411,9 +411,11 @@ struct Outcome {
     logs: String,
 }
 
-async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
+async fn live_fixture(
+    branch: Branch,
+    root: &Path,
+) -> (serenity::Message, Arc<crate::services::discord::SharedData>) {
     let channel = serenity::ChannelId::new(branch.channel());
-    let thread = serenity::ChannelId::new(branch.channel() + 1);
     let message_id = serenity::MessageId::new(branch.channel() + 4);
     assert!(crate::services::discord::reaction_lifecycle::is_real_discord_message_id(message_id));
     let mut message = discord_mock::user_message(message_id.get(), "  original live input  ");
@@ -439,8 +441,23 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
         let mut core = shared.core.lock().await;
         let session = core.sessions.get_mut(&channel).unwrap();
         session.current_path = Some(root.join("workspace").display().to_string());
-        session.pending_uploads = vec!["retained-upload".into()];
     }
+    (message, shared)
+}
+
+async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
+    let (message, shared) = live_fixture(branch, root).await;
+    let channel = message.channel_id;
+    let thread = serenity::ChannelId::new(branch.channel() + 1);
+    let message_id = message.id;
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&channel)
+        .unwrap()
+        .pending_uploads = vec!["retained-upload".into()];
     match branch {
         Branch::ThreadGuard => {
             assert!(
@@ -644,7 +661,11 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     }
 }
 
-fn run(test: &str, branches: &[Branch]) {
+fn with_gateway(
+    test: &str,
+    branches: &[Branch],
+    run: impl FnOnce(&Path, &Trace, tokio::runtime::Runtime),
+) {
     let qualified = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
     if !crate::services::discord::admin_host_guard::tests::api_child(&qualified) {
         return;
@@ -714,10 +735,25 @@ fn run(test: &str, branches: &[Branch]) {
         .enable_all()
         .build()
         .unwrap();
+    run(&root, &trace, runtime);
+}
+
+fn run(test: &str, branches: &[Branch]) {
+    with_gateway(test, branches, |root, trace, runtime| {
+        verify_save_failure(branches, root, trace, runtime)
+    });
+}
+
+fn verify_save_failure(
+    branches: &[Branch],
+    root: &Path,
+    trace: &Trace,
+    runtime: tokio::runtime::Runtime,
+) {
     let outcomes = runtime.block_on(async {
         let mut outcomes = Vec::new();
         for &branch in branches {
-            outcomes.push((branch, Box::pin(invoke(branch, &root, &trace)).await));
+            outcomes.push((branch, Box::pin(invoke(branch, root, trace)).await));
         }
         outcomes
     });
@@ -789,6 +825,67 @@ fn run(test: &str, branches: &[Branch]) {
             "failed input has no pending reaction"
         );
     }
+}
+
+#[test]
+fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
+    use crate::services::cluster::intake_turn::IntakeExecution;
+    use crate::services::discord::shared_state::RestartWork;
+    use router::message_handler::attachments::TEST_DOWNLOADS;
+    let branch = Branch::IdleBacklog;
+    with_gateway(
+        "unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload",
+        &[branch],
+        |root, _, runtime| {
+            let _timing =
+                tracing::subscriber::set_default(crate::logging::test_capture::intake_subscriber());
+            runtime.block_on(async {
+            let (mut message, shared) = live_fixture(branch, root).await;
+            let channel = message.channel_id;
+            let other = serenity::ChannelId::new(channel.get()+10);
+            shared.restart.reconcile_done.store(false, Ordering::Release);
+            assert!(shared.channel_restart_recovery_pending(channel));
+            shared.register_restart_recovery([(other, RestartWork::History)]);
+            let transport = Transport::start().await;
+            assert!(shared.http.cached_serenity_ctx.set(transport.ctx.clone()).is_ok());
+            let data = Arc::new(Data { shared: shared.clone(), token: "test-token".into(), provider: ProviderKind::Claude });
+            let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let seen = delivered.clone();
+            let _probe = router::boot_probe::install_final_local_probe(move |submission| {
+                let id = submission.request.user_msg_id;
+                assert!(crate::logging::intake_timing::span_for(id.get()).id().is_some());
+                seen.borrow_mut().push((id, submission.preloaded_uploads.clone()));
+                Ok(IntakeExecution::Executed)
+            });
+            let url = "https://cdn.discordapp.com/attachments/9284/1/one.txt";
+            let first = message.id;
+            let second = serenity::MessageId::new(first.get()+1);
+            for id in [first, second] {
+                if id == second {
+                    message.content = "with one file".into();
+                    message.id = id;
+                    TEST_DOWNLOADS.with(|map| map.borrow_mut().insert(url.into(), b"one".to_vec()));
+                    message.attachments.push(serde_json::from_value(json!({
+                        "id": "940632600000060", "filename":"one.txt", "size":3, "url": url, "proxy_url":url
+                    })).unwrap());
+                }
+                let event = serenity::FullEvent::Message { new_message: message.clone() };
+                Box::pin(router::handle_event(&transport.ctx,&event,&data)).await.unwrap();
+                assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
+                assert!(shared.channel_restart_recovery_pending(other));
+            }
+            TEST_DOWNLOADS.with(|map| map.borrow_mut().remove(url));
+            let rows = delivered.borrow();
+            assert_eq!(rows.len(),2);
+            assert_eq!(rows[0].0, first);
+            assert!(rows[0].1.is_empty());
+            assert_eq!(rows[1].0, second);
+            assert_eq!(rows[1].1.len(),1);
+            assert!(rows[1].1[0].history_record().contains("one.txt"));
+            assert!(!transport.notices.lock().unwrap().iter().any(|text|text.contains("큐에 들어갔습니다")));
+        });
+        },
+    );
 }
 
 #[test]

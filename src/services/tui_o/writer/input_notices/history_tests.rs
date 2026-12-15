@@ -227,6 +227,7 @@ fn migration_floor_preserves_timestamp_precedence_and_binding_fallback() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn empty_migration_cohort_still_floors_unfrozen_sources() {
     use crate::services::tui_o::store::ledger::LedgerEntry;

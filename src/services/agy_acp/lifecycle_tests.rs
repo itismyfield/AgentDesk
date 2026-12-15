@@ -249,6 +249,7 @@ fn an_earlier_childs_model_reply_never_answers_the_next_childs_write() {
             outcome: Err(RpcError {
                 code: -32000,
                 message: "stale".into(),
+                exact: true,
             }),
         },
     };
@@ -907,7 +908,7 @@ mod recorded_relay {
             let tmp = tempfile::tempdir_in("/tmp").unwrap();
             let dir = tmp.path().join("episode");
             let id = header();
-            let server = start(&dir, &id, "while [ ! -f go ]; do sleep 0.02; done; exec head -c 2097153 > received");
+            let server = start(&dir, &id, "while [ ! -f go ]; do sleep 0.02; done; head -c 2097153 > received; exit $?");
             let mut old = Controller::attach(&dir, &id).await.unwrap();
             let intent = json!({"source":"input-A","text":"first\nsecond", "turn":17});
             let cause = old.intent(intent.clone()).await.unwrap().start;
@@ -1108,21 +1109,33 @@ os._exit(0)"#;
             let tmp = tempfile::tempdir_in("/tmp").unwrap();
             let dir = tmp.path().join("episode");
             let id = header();
-            let server = start(&dir, &id,
-                "while [ ! -f go ]; do sleep 0.02; done; echo inbound; while [ ! -f quit ]; do sleep 0.02; done");
+            let server = start(
+                &dir,
+                &id,
+                "while [ ! -f go ]; do sleep 0.02; done; echo inbound; read line",
+            );
             let mut client = Controller::attach(&dir, &id).await.unwrap();
             let before = client.frontier().await.unwrap();
-            let _fault = fault::plant(&dir, Step::Append(Keep::All), std::io::ErrorKind::Other, Some(1));
+            let _fault = fault::plant(
+                &dir,
+                Step::Append(Keep::All),
+                std::io::ErrorKind::Other,
+                Some(1),
+            );
             std::fs::write(dir.join("go"), []).unwrap();
-            while std::fs::metadata(dir.join(LOG)).unwrap().len() == before {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            assert_eq!(client.frontier().await.unwrap(), before);
-            assert_eq!(Prefix::open(&dir, &id).unwrap().durable_end().unwrap(), before);
-            std::fs::write(dir.join("quit"), []).unwrap();
-            assert!(server.await.unwrap().is_err());
-            assert_eq!(Prefix::open(&dir, &id).unwrap().durable_end().unwrap(), before);
-        }).await.unwrap();
+            assert_eq!(
+                server.await.unwrap().unwrap_err().kind(),
+                std::io::ErrorKind::Other
+            );
+            let physical_end = std::fs::metadata(dir.join(LOG)).unwrap().len();
+            assert!(physical_end > before);
+            assert!(client.frontier().await.is_err());
+            let mut prefix = Prefix::open(&dir, &id).unwrap();
+            assert_eq!(prefix.durable_end().unwrap(), before);
+            assert!(prefix.next_until(physical_end).is_err());
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

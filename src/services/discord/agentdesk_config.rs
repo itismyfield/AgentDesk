@@ -463,14 +463,11 @@ mod worktree_isolation_policy_tests {
         for layout in ["canonical", "legacy", "explicit"] {
             let root = TempDir::new().unwrap();
             let path = match layout {
-                "legacy" => crate::runtime_layout::legacy_config_file_path(root.path()),
+                "legacy" => root.path().join("agentdesk.yaml"),
                 "explicit" => root.path().join("nested/fixture.yaml"),
                 _ => crate::runtime_layout::config_file_path(root.path()),
             };
-            if layout == "legacy" {
-                fs::write(&path, b"server: {}\n").unwrap();
-            }
-            let _config = (layout == "explicit").then(|| {
+            let _config = (layout != "canonical").then(|| {
                 crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
                     "AGENTDESK_CONFIG",
                     &path,

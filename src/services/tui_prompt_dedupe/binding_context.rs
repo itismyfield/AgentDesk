@@ -19,8 +19,8 @@ pub(crate) const UNSET_CONTEXT: &str = "unset AGENTDESK_BINDING_CONTEXT\n";
 pub(crate) mod herdr_resume;
 mod inventory;
 pub use herdr_resume::ResumeStart;
-pub use inventory::inventory;
 use inventory::read_hook_context;
+pub use inventory::{inventory, verified_codex_execution_root};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingContext {
@@ -220,6 +220,10 @@ pub fn execution_context(provider: &str, nonce: &str) -> Result<BindingContext, 
         return Err(format!("context names execution {}", ctx.execution_nonce));
     }
     Ok(ctx)
+}
+
+fn current_runtime_owner() -> String {
+    session_host::current_tmux_owner_marker()
 }
 
 /// Execution `nonce`'s context when `env_path`, as a provider's environment holds it, is

@@ -39,7 +39,9 @@ pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
     queued_recovery::restore_queued_and_inflight_work(http, shared, provider).await
 }
 
-pub(in crate::services::discord) use queued_recovery::complete_active_reconcile;
+pub(in crate::services::discord) use queued_recovery::{
+    complete_active_reconcile, register_candidates,
+};
 
 mod recovery_flush;
 mod restored_state;
@@ -81,6 +83,12 @@ use self::shared_data::{
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
 #[allow(unused_imports)]
 use self::{orphan_recovery::*, restored_state::*, session_gc::*, startup_doctor::*};
+
+struct GatewayLeaseTask {
+    join: tokio::task::JoinHandle<()>,
+    gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
+    run: u64,
+}
 
 pub(crate) struct RunBotContext {
     pub(crate) replay_restart:

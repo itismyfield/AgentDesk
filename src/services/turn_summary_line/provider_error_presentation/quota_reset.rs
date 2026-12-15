@@ -1,4 +1,4 @@
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use chrono::{DateTime, Datelike, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::{Asia::Seoul, Tz};
 use regex::Regex;
@@ -30,11 +30,11 @@ static CODEX_RESET: LazyLock<Regex> = LazyLock::new(|| {
 pub(super) fn from_error(
     provider_name: &str,
     error: &str,
-    now: DateTime<Utc>,
+    now: Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
     let reset = RESET_TIME.captures_iter(error).find_map(|reset| {
         if let Some(remaining) = reset.name("remaining") {
-            now.checked_add_signed(parse_remaining(&remaining.as_str().to_ascii_lowercase())?)
+            now?.checked_add_signed(parse_remaining(&remaining.as_str().to_ascii_lowercase())?)
         } else if let Some(epoch) = reset.name("epoch") {
             DateTime::from_timestamp(epoch.as_str().parse().ok()?, 0)
         } else if let Some(timestamp) = reset.name("timestamp") {
@@ -43,7 +43,7 @@ pub(super) fn from_error(
                 .map(|time| time.to_utc())
         } else {
             let zone: Tz = reset.name("zone")?.as_str().parse().ok()?;
-            next_reset_in_zone(reset.name("clock")?.as_str(), zone, now)
+            next_reset_in_zone(reset.name("clock")?.as_str(), zone, now?)
         }
     });
     if reset.is_some() || provider_name != ProviderKind::Codex.display_name() {
@@ -91,7 +91,6 @@ fn next_reset_in_zone(clock: &str, zone: Tz, now: DateTime<Utc>) -> Option<DateT
     }
     .ok()?;
     let local_now = now.with_timezone(&zone);
-    // A clock with a named zone but no date refers to its next occurrence.
     let mut date = local_now.date_naive();
     if clock < local_now.time() {
         date = date.succ_opt()?;

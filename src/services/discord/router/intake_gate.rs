@@ -945,13 +945,7 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Reconcile gate (#122): until startup recovery is complete, queue messages.
-            if !data
-                .shared
-                .restart
-                .reconcile_done
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
+            if data.shared.channel_restart_recovery_pending(channel_id) {
                 let mut queue_effects = IntakeGateQueueEffects { ctx, data };
                 let commit = commit_soft_intervention_transaction(
                     &mut queue_effects,
