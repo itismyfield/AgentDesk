@@ -285,12 +285,8 @@ async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg
     let provider = ProviderKind::Claude;
     let store = OStore::existing(rig.root.path()).unwrap();
     let era = store.read_era().unwrap().unwrap();
-    store
-        .open_channel(&era, child)
-        .unwrap()
-        .unwrap()
-        .set_binding_checkpoint(0)
-        .unwrap();
+    let mut child_store = store.open_channel(&era, child).unwrap().unwrap();
+    child_store.set_binding_checkpoint(0).unwrap();
     let dir = rig.root.path().join(STORE_DIR_NAME).join(child.to_string());
     std::fs::write(dir.join(LEDGER_FILE), format!("{migration}\n")).unwrap();
     let boot = BootChannels::validate(&config)
@@ -301,18 +297,35 @@ async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg
     let _confirmation = TestConfirmation::new(child);
     assert_eq!(surface_policy::relation(child), Relation::Child { parent });
     assert_eq!(known_thread_parent(channel), None);
+    let held = async || {
+        let (answer, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
+        assert_eq!(
+            answer,
+            observed(Activity::Unknown, "session_identity_unresolved")
+        );
+        assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
+        stamp
+    };
+    let pending = rig
+        .root
+        .path()
+        .join(format!("discord_pending_o_deliveries/claude/{child}.json"));
+    std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+    std::fs::write(&pending, b"{").unwrap();
+    let blocked = held().await;
+    assert!(blocked.local_poll_unchanged());
+    std::fs::write(&pending, b"[]").unwrap();
+    assert!(!blocked.local_poll_unchanged());
     let watch = rig.watch();
     let (answer, stamp) = read(&rig.shared, &provider, channel, watch.clone()).await;
     assert_eq!(answer, observed(Activity::Idle, "no_session"));
     assert!(stamp.publish(&watch, || ()).await.is_some());
     assert_eq!(known_thread_parent(channel), None);
+    child_store.set_binding_checkpoint(1).unwrap();
+    held().await;
+    child_store.set_binding_checkpoint(0).unwrap();
     remember_thread_parent_for_tests(channel, ChannelId::new(parent + 8));
-    let (answer, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
-    assert_eq!(
-        answer,
-        observed(Activity::Unknown, "session_identity_unresolved")
-    );
-    assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
+    held().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
