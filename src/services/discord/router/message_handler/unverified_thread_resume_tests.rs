@@ -130,15 +130,15 @@ async fn unverified_thread_cold_resume_starts_fresh() {
             if send == 1 {
                 session = stored();
             }
+            let target = (pane.map(|_| TMUX), None);
             let state = prep::Restore {
                 session_id: &mut session,
                 memento_context_loaded: &mut memento,
                 reason: &mut reason,
                 cleared: false,
-                session_key: None,
-                tmux: pane.map(|_| TMUX),
+                session_key: target.1,
+                tmux: target.0,
             };
-            let target = (state.tmux, state.session_key);
             prep::restore(&shared, &provider, channel, state).await;
             super::apply(
                 &shared,
