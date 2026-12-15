@@ -39,10 +39,10 @@ verify_helper_hash() {
 }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb cadc653e53c06f329e931ba114d16d0a9fda26eaf4397df32513b2d25c1f6430 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py f9b47eab7082b6ec36eaadc033373661e8bf20135d354e2d6dbf7f7aaaeef18d || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb d41779daf39cec60d65e737f2e4c299c8c9e30ba3a44584b4d0fbf9eebcc11cd || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 94b8b82aaa4366f3a4ec92e156f14b5c7d2f16c69bbe123edb8740caa762f170 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb ea7a308523f9b323501fb0da0f55317c388f2319ae53f64daa2aab367b78a8b2 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh f1339480543b174fb3e66ed2716a6428e659058af734211482f44ed72fc99d6d || exit 1
@@ -729,7 +729,6 @@ expected_uploads = {
   "scripts_contracts2" => GeneratedArtifactSteps.tail("contracts2", "pr", upload_action),
   "scripts_e2e" => GeneratedArtifactSteps.tail("e2e", "pr", upload_action),
   "test_evidence" => [{"name" => "Upload PR scope observation", "if" => "${{ !cancelled() }}", "uses" => upload_action, "with" => {"name" => "nextest-pr-scope-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/scope-observation.json", "if-no-files-found" => "error", "retention-days" => 14}},
-    {"name" => "Upload census execution evidence", "if" => "${{ steps.audit.outputs.census_evidence_dir != '' }}", "continue-on-error" => true, "uses" => upload_action, "with" => {"name" => "legacy-body-census-test-evidence-${{ github.run_attempt }}", "path" => "${{ steps.audit.outputs.census_evidence_dir }}", "if-no-files-found" => "warn", "retention-days" => 7}},
     PrNextestWiring.proof_upload(upload_action)],
   "rust_build" => [{"name" => "Upload nextest plan", "uses" => upload_action, "with" => {"name" => "nextest-plan", "path" => "${{ runner.temp }}/nextest", "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0}}],
   "rust_tests" => [{"name" => "Upload worker results", "if" => "always()", "timeout-minutes" => 10, "uses" => upload_action, "with" => {"name" => "nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/nextest-result", "if-no-files-found" => "warn", "retention-days" => 7}}],

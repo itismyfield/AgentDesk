@@ -6,7 +6,6 @@ use super::foreign_terminal_handoff::cancelled_terminal_response;
 use super::*;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::discord::session_banner::DiscordTurnSessionBanner;
 use crate::services::tui_o::cutover::{BodySend, BodySite, claim_then_send_at};
 
@@ -236,8 +235,7 @@ pub(super) async fn handle_cancel_prompt_replace(
                 current_msg_id,
                 inflight_state.tmux_session_name.as_deref(),
                 BodySend::flatten(
-                    BodySource::from_state(inflight_state).observe(BodySite::BridgeCancelled,
-                    BodyOffer::body(carries_body), claim_then_send_at(BodySite::BridgeCancelled, body_claim, || {
+                    Box::pin(claim_then_send_at(BodySite::BridgeCancelled, body_claim, || {
                         gateway.replace_message_with_outcome(channel_id, current_msg_id, &terminal_response)
                     }))
                     .await,
@@ -349,8 +347,7 @@ pub(super) async fn handle_cancel_prompt_replace(
                     channel_id,
                     current_msg_id,
                     inflight_state.tmux_session_name.as_deref(),
-                    BodySource::from_state(inflight_state).observe(BodySite::BridgeCancelled, BodyOffer::NonBody,
-                        gateway.replace_message_with_outcome(channel_id, current_msg_id, &display_response))
+                    Box::pin(gateway.replace_message_with_outcome(channel_id, current_msg_id, &display_response))
                         .await,
                     dispatch_id.as_deref(),
                     adk_session_key.as_deref(),

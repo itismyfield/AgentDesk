@@ -49,8 +49,13 @@ class QualityWiringTest(unittest.TestCase):
 
     def test_clean(self):
         self.assertTrue(valid(self.document))
-        aggregate = registry_text(ROOT)
-        self.assertIn('"$PYTHON" scripts/check_dead_code_allow_ratchet.py', aggregate)
+        registered = registry_text(ROOT).splitlines()
+        for command in (
+            "check_await_holding_lock_ratchet.py --require-exact",
+            "check_dead_code_allow_ratchet.py",
+            "check_inflight_blind_save_ratchet.py",
+        ):
+            self.assertEqual(registered.count(f'"$PYTHON" scripts/{command}'), 1)
 
     def test_weakening_observation_fails(self):
         for replacement in ("true", RUN.replace("set -o pipefail", "true"), RUN.replace("--all-targets", ""), RUN.replace("-- -W clippy::all", "-- -A warnings")):

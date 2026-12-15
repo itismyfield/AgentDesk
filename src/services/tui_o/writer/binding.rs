@@ -1,12 +1,16 @@
 //! The binding event log as O reads it: records in seq order and a change notice. O never
 //! writes it; the log implements `BindingEvents` and is the one thing passed to the actor.
 
+#[cfg(unix)]
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+#[cfg(unix)]
+use crate::services::tui_o::shadow::BindingOrigins;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 
@@ -85,6 +89,73 @@ pub trait BindingEvents: Send + Sync + 'static {
     }
     /// The channel's latest committed seq, updated after each append.
     fn subscribe(&self, channel: u64) -> watch::Receiver<u64>;
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+pub(super) struct OfferLog {
+    tail: Option<u64>,
+    events: Vec<BindingEvent>,
+}
+
+#[cfg(unix)]
+impl OfferLog {
+    pub(super) fn origins(
+        &mut self,
+        (channel, provider): (u64, ShadowProvider),
+        source: &SourceId,
+        tail: u64,
+        bindings: &impl BindingEvents,
+    ) -> Result<BindingOrigins, String> {
+        if self.tail != Some(tail) {
+            self.tail = None;
+            self.events = bindings.binding_events_since(channel, 0)?;
+            self.tail = (tail != u64::MAX).then_some(tail);
+        }
+        let belongs = |e: &&BindingEvent| e.channel_id == channel && e.provider == provider;
+        let own = self.events.iter().filter(belongs);
+        let resolves: HashSet<_> = own
+            .clone()
+            .filter_map(|e| match &e.record {
+                BindingRecord::Resolved {
+                    resolves_seq,
+                    source: bound,
+                } if bound == source => Some(*resolves_seq),
+                _ => None,
+            })
+            .collect();
+        let mut origins = BindingOrigins::default();
+        let mut latest = None;
+        for event in own {
+            let BindingRecord::Bound { new, .. } = &event.record else {
+                continue;
+            };
+            latest = Some(event);
+            let attached = match new {
+                BindingTarget::Source(bound) => bound == source,
+                BindingTarget::Pending { .. } => resolves.contains(&event.seq),
+            };
+            if !attached
+                || event.seq == 0
+                || event.tmux_session.trim().is_empty()
+                || event.execution_nonce.trim().is_empty()
+            {
+                continue;
+            }
+            origins
+                .first
+                .get_or_insert_with(|| (event.tmux_session.clone(), event.execution_nonce.clone()));
+            origins
+                .targets
+                .entry(event.tmux_session.clone())
+                .or_default()
+                .entry(event.execution_nonce.clone())
+                .or_insert(event.seq);
+        }
+        origins.latest =
+            latest.map(|event| (event.tmux_session.clone(), event.execution_nonce.clone()));
+        Ok(origins)
+    }
 }
 
 /// The P5 binding event log read as O's port; a corrupt or unreadable log is an error, never a

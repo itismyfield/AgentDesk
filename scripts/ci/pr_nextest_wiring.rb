@@ -32,7 +32,7 @@ module PrNextestWiring
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   PR_NEXTEST_SETUP_SHA = "7f1d9df62b3a116b827731aea18a8a807315e28972c99e70c1cc23c318a9bcab"
   CACHE_LOOKUP_SHA = "5cd76e03285ff8992afc4f6977748b55cd8ba875e01e741af5c543ed780fb3d5"
-  MAIN_REUSE_JOB_SHA = "5e3f988cf825db625f673dd894c00ef9b96093eb8eb3a580e177ac96b342de31"
+  MAIN_REUSE_JOB_SHA = "fd2811464df9c29535a06b2444d7569726d33a728b385f46f7c501223033d9a4"
 
   EXTERNAL_ACTION = /\A([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)*)@[0-9a-fA-F]{40}\z/
   LOCAL_ACTION = /\A(?:\.\/|docker:\/\/).+\z/
@@ -129,12 +129,12 @@ module PrNextestWiring
   MAIN_JOB_SHA = {
     "rust_build" => "a2051e570e597f4a2dd9515fb901841dc998ee71f1a23899483adb54225951df",
     "rust_tests" => "f9b475c50d7e770ed55bd20af23f0acb1dba2e0e2c73544e5ef9df358dd1c253",
-    "test_evidence" => "85929a04d14ecc9626a3473c4258066fd16b450da0cc25323479d179c9b84c03",
+    "test_evidence" => "009428203ce04bb7158ec4497024ebeb5c27f3fb01006ad0538dc147d4dcd71f",
   }.freeze
   NIGHTLY_JOB_SHA = {
     "rust_build" => "ff63ee1436047d478e968c2341c027c317bfe2ef2d6c7a1319eb530809d73e1c",
     "rust_tests" => "5c79a859a07be820f48b2301e0ea3ff3acc093f52110de367ce45920c83c8ef9",
-    "test_evidence" => "c3ac07779d80b537dc739b97af5f6f44a522ea995e34741ca927921cfa82d5ad",
+    "test_evidence" => "7a2d327b5b62850cfeac118e581e9ff976453ca87acd4ae4b632d25642002d74",
   }.freeze
 
   def self.matrix(job_id)
@@ -231,7 +231,7 @@ module PrNextestWiring
       "test_evidence" => {
         "label" => "nextest evidence job", "name" => "Rust tests evidence",
         "needs" => %w[changes rust_build rust_scope rust_tests], "if" => EVIDENCE_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 15, "job_sha256" => "37b92078ca1bd48f813b1b4bdc1fefe1d8235badc3addb0a527c76be818c5c8b", "require_debug_env" => false,
+        "job_timeout_minutes" => 15, "job_sha256" => "68bb2b7cb0f4969ac9d8c00dcb97434fe0e3da0e7abbbe5660ff948ea7b14a84", "require_debug_env" => false,
         "cargo_steps" => {
           "Audit worker results" => {
             "commands" => [

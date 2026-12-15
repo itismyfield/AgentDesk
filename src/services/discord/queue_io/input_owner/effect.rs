@@ -205,7 +205,7 @@ pub type DraftNotice = Box<dyn FnOnce() + Send>;
 
 /// Leaves a read of the Claude pane that refused under a screen Enter may not submit on, so its
 /// recovery wakes the drive.
-fn arm_screen(channel: u64, pane: busy_inject::Pane) {
+fn arm_screen(channel: u64, pane: busy_inject::BusyTarget) {
     super::held_watch::arm(
         channel,
         Box::new(move || busy_inject::screen_submits(&pane)),
@@ -216,7 +216,7 @@ fn arm_screen(channel: u64, pane: busy_inject::Pane) {
 /// the hold wakes the drive once, even when the cause had cleared before, and a lost pane ends it.
 pub(super) fn arm_cause(
     channel: u64,
-    pane: busy_inject::Pane,
+    pane: busy_inject::BusyTarget,
     clear: impl FnMut() -> bool + Send + 'static,
 ) {
     let probe = crate::services::claude_tui::host_input::busy::cause(pane, clear);
@@ -224,7 +224,7 @@ pub(super) fn arm_cause(
 }
 
 /// Whether tmux loads a buffer for `pane` again; the probe's buffer is deleted and nothing pasted.
-pub(super) fn loads(pane: busy_inject::Pane) -> impl FnMut() -> bool + Send + 'static {
+pub(super) fn loads(pane: busy_inject::BusyTarget) -> impl FnMut() -> bool + Send + 'static {
     crate::services::claude_tui::host_input::busy::loads(pane)
 }
 
@@ -248,7 +248,7 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completio
 
 /// An idle Claude tmux pane: main's warm submission, whose stash the owner scope admits.
 pub fn idle_claude(
-    pane: busy_inject::Pane,
+    pane: busy_inject::BusyTarget,
     session: String,
     channel: u64,
     receipt: Arc<crate::services::provider::CancelToken>,

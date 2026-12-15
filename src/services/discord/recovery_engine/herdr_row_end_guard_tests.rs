@@ -18,15 +18,7 @@ fn unresolved_reads_keep_the_row_as_production_does_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: NEGATIVE,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, NEGATIVE).await;
             let saved = run.row.clone();
             run.relay.set(|pane| pane.screen = Some(BUSY.into()));
             run.pass().await;
@@ -67,15 +59,7 @@ fn a_successor_before_the_retire_keeps_everything_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: RETIRE_RACE,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, RETIRE_RACE).await;
             run.relay.set(|pane| pane.exited = true);
             let mut successor = run.row.clone();
             successor.turn_nonce = Some("successor".into());
@@ -130,15 +114,7 @@ fn a_successor_before_the_clear_keeps_its_row_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: CLEAR_RACE,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, CLEAR_RACE).await;
             append(&run.source, &terminal(&ProviderKind::Claude, &run.row));
             run.relay.set(|pane| pane.screen = Some(READY.into()));
             let mut successor = run.row.clone();
@@ -173,15 +149,7 @@ fn an_o_owned_relayed_turn_ends_without_a_notice_pg() {
         ProviderKind::Claude,
         Owner::O,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: O_OWNED,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, O_OWNED).await;
             append(&run.source, &terminal(&ProviderKind::Claude, &run.row));
             run.relay.set(|pane| pane.screen = Some(READY.into()));
             let (taken, _reset) = run.sentinel().await;
@@ -229,15 +197,7 @@ fn a_same_second_previous_tail_falls_back_to_the_notice_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: TAIL,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, TAIL).await;
             let tail = json!({"type": "assistant", "timestamp": stamp(&run.row),
             "message": {"content": [{"type": "text", "text": "previous turn"}]}});
             let open = std::fs::read_to_string(&run.source).unwrap();
@@ -287,15 +247,7 @@ fn a_codex_draft_keeps_a_closed_turn_pg() {
                 codex::active_composer_content_in_pane(CODEX_DRAFT),
                 ComposerContent::Empty
             );
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Codex,
-                    channel: DRAFT,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Codex, DRAFT).await;
             append(&run.source, &terminal(&ProviderKind::Codex, &run.row));
             run.relay.set(|pane| pane.screen = Some(CODEX_DRAFT.into()));
             let (taken, _reset) = run.sentinel().await;

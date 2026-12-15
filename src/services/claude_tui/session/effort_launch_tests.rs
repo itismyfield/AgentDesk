@@ -149,16 +149,18 @@ fn read_launch(files: &ClaudeTuiSessionFiles) -> (serde_json::Value, String) {
 #[test]
 fn ultra_persists_and_normal_effort_turns_ultracode_off() {
     with_launch(|config| {
-        for requested in [
-            None,
-            Some("ultra"),
-            Some("low"),
-            Some("medium"),
-            Some("high"),
-            Some("xhigh"),
-            Some("max"),
+        for (requested, fast) in [
+            (None, None),
+            (Some("ultra"), None),
+            (Some("low"), None),
+            (Some("medium"), None),
+            (Some("high"), None),
+            (Some("xhigh"), None),
+            (Some("max"), None),
+            (Some("ultra"), Some(true)),
+            (Some("high"), Some(false)),
         ] {
-            let files = prepare_claude_tui_launch_with_settings(config, None, requested).unwrap();
+            let files = prepare_claude_tui_launch_with_settings(config, fast, requested).unwrap();
             let (settings, script) = read_launch(&files);
             assert_eq!(
                 settings["ultracode"].as_bool(),
@@ -180,26 +182,13 @@ fn ultra_persists_and_normal_effort_turns_ultracode_off() {
                 requested.is_some(),
                 "{script}"
             );
-            files.cleanup_best_effort();
-        }
-    });
-}
-
-#[test]
-fn merged_settings_keep_hooks_fast() {
-    with_launch(|config| {
-        for (requested, fast) in [("ultra", true), ("high", false)] {
-            let files =
-                prepare_claude_tui_launch_with_settings(config, Some(fast), Some(requested))
-                    .unwrap();
-            let (settings, script) = read_launch(&files);
-            assert_eq!(settings["ultracode"], requested == "ultra");
-            assert_eq!(settings["fastMode"], fast);
-            for event in ["SessionStart", "UserPromptSubmit", "Stop", "PostToolUse"] {
-                assert!(settings["hooks"][event].is_array(), "{event}: {settings}");
+            if let Some(fast) = fast {
+                assert_eq!(settings["fastMode"], fast);
+                for event in ["SessionStart", "UserPromptSubmit", "Stop", "PostToolUse"] {
+                    assert!(settings["hooks"][event].is_array(), "{event}: {settings}");
+                }
+                assert!(settings["statusLine"].is_object());
             }
-            assert!(settings["statusLine"].is_object());
-            assert_eq!(script.matches("'--settings'").count(), 1);
             files.cleanup_best_effort();
         }
     });

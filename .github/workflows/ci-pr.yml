@@ -298,7 +298,6 @@ jobs:
               - 'src/services/provider_usage/**'
               - 'src/services/dispatched_sessions/**'
               - 'src/services/krx_config_tests/**'
-              - 'src/services/legacy_body_census/**'
               # queue/ and the cancel lookup wire the forced Herdr cancel behind cfg(unix).
               - 'src/services/queue/**'
               - 'src/services/session_forwarding/acp_cancel.rs'
@@ -1210,15 +1209,6 @@ jobs:
           path: ${{ runner.temp }}/scope-observation.json
           if-no-files-found: error
           retention-days: 14
-      - name: Upload census execution evidence
-        if: ${{ steps.audit.outputs.census_evidence_dir != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: legacy-body-census-test-evidence-${{ github.run_attempt }}
-          path: ${{ steps.audit.outputs.census_evidence_dir }}
-          if-no-files-found: warn
-          retention-days: 7
       - name: Bind reusable evidence to the checkout
         id: sweep_proof
         if: steps.audit.outcome == 'success' && needs.changes.outputs.sweep_proof == 'true'
@@ -1300,7 +1290,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh a22f626c3adc4e4ffc1be2fd241d06a8b622d2f385cc9d1cde46cc1e3cde7700
+          pin scripts/check-ci-runner-hardening.sh a1d0bf9ec7eeca973f1e5d70047030472d1f8d5370e963bc2f34d484e2dc7779
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
