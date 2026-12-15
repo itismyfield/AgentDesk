@@ -405,22 +405,23 @@ pub(crate) fn measured_controls(capture: &str, plain: &str) -> Controls {
         ))
         .unwrap()
     });
-    let lines = rows.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
-    let above = &lines[..prompt - 1];
+    let mut lines = rows.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
+    let above = &mut lines[..prompt - 1];
     let gap = adjacent(above);
     let start = above
         .iter()
         .rposition(|line| TURN_END.is_match(line.trim()))
         .map_or(0, |i| i + 1);
-    let panel = (start..prompt)
-        .filter(|&i| i >= gap || PANEL.is_match(lines[i]))
-        .map(|i| lines[i])
-        .collect::<Vec<_>>();
+    for line in above[..gap].iter_mut().skip(start) {
+        if !line.trim().is_empty() && !PANEL.is_match(line) {
+            *line = "…";
+        }
+    }
     let below = match composer(&rows[prompt..bottom]) {
         Composer::Unknown => prompt,
         _ => bottom,
     };
-    chrome_controls(&panel, &lines[below..])
+    chrome_controls(&lines[start..prompt], &lines[below..])
 }
 
 /// A status-line or task-list row, drawn two columns in like the footer; never a box edge, a
