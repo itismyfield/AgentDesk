@@ -391,6 +391,16 @@ pub(crate) fn validate_overlay(
     validate_provider_home(provider, &expected)
 }
 
+pub(crate) fn configure_version_probe(command: &mut Command, binary: &str) -> Result<(), String> {
+    configure_child_command(command)?;
+    if binary == "agy"
+        && let Some(home) = provider_home("antigravity")?
+    {
+        command.env("HOME", home);
+    }
+    Ok(())
+}
+
 pub fn configure_child_command(command: &mut Command) -> Result<(), String> {
     if let Some(snapshot) = scope()? {
         let extras: Vec<_> = command
