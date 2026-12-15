@@ -5,7 +5,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
@@ -218,6 +218,51 @@ pub fn hook_receiver_router_with_state(state: HookServerState) -> Router {
         .with_state(state)
 }
 
+fn activity_published_at(headers: &HeaderMap) -> Option<DateTime<Utc>> {
+    let value = headers.get(relay_receipts::RELAY_PUBLISHED_AT_HEADER)?;
+    value.to_str().ok()?.parse().ok()
+}
+
+pub(super) fn note_claude_activity(
+    headers: &HeaderMap,
+    kind: &HookEventKind,
+    payload: &Value,
+    continuing: bool,
+) {
+    let Some((ctx, at)) = hook_event::original_context(headers)
+        .zip(activity_published_at(headers))
+        .filter(|(ctx, at)| {
+            *at <= Utc::now()
+                && *at >= ctx.created_at
+                && observation_ingress::current_context("claude", ctx)
+        })
+    else {
+        return;
+    };
+    let (Some(native), Some(path), Some(channel)) = (
+        payload["session_id"].as_str(),
+        payload["transcript_path"]
+            .as_str()
+            .map(std::path::Path::new),
+        ctx.channel_id,
+    ) else {
+        return;
+    };
+    if let Some(remember) = super::activity::observe_hook(
+        &ctx.tmux_session,
+        (&ctx.execution_nonce, channel, native, path),
+        kind,
+        payload,
+        at,
+        matches!(kind, HookEventKind::UserPromptSubmit | HookEventKind::Stop)
+            && at >= *super::readiness::STARTED,
+        continuing,
+    ) && observation_ingress::before_pin(&ctx, channel, native, path)
+    {
+        remember();
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct HookQuery {
     session_id: Option<String>,
@@ -367,24 +412,16 @@ async fn receive_hook(
                     );
                     super::readiness::note_hook(
                         &provider,
-                        &HookEventKind::from_path(&event),
+                        &kind,
                         &session_id,
                         &payload,
                         hook_event::original_context(&headers).as_ref(),
-                        headers
-                            .get(relay_receipts::RELAY_PUBLISHED_AT_HEADER)
-                            .and_then(|v| v.to_str().ok())
-                            .and_then(|v| v.parse::<chrono::DateTime<chrono::Utc>>().ok()),
+                        activity_published_at(&headers),
                         true,
                     );
-                    super::activity::note_hook(
-                        activity_accepted,
-                        &headers,
-                        &provider,
-                        &HookEventKind::from_path(&event),
-                        &payload,
-                        true,
-                    );
+                    if activity_accepted {
+                        note_claude_activity(&headers, &kind, &payload, true);
+                    }
                     return finish_hook_receipt(
                         &state,
                         receipt_ticket,
@@ -447,14 +484,9 @@ async fn receive_hook(
         relay_published,
         false,
     );
-    super::activity::note_hook(
-        activity_accepted,
-        &headers,
-        &event.provider,
-        &event.kind,
-        &event.payload,
-        false,
-    );
+    if activity_accepted && event.provider == "claude" {
+        note_claude_activity(&headers, &event.kind, &event.payload, false);
+    }
     crate::services::codex_tui::readiness::note_hook(
         activity_accepted,
         &event.provider,

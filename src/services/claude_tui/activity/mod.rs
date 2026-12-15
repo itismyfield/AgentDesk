@@ -12,7 +12,7 @@ mod transcript;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
-pub use hooks::note_hook;
+pub(super) use hooks::observe_hook;
 #[cfg(any(test, feature = "test-support"))]
 pub use hooks::{bind_source_for_tests, deliver_hook_for_tests, deliver_hook_payload_for_tests};
 use source::{Source, Stamp};
@@ -108,7 +108,7 @@ fn fold(
         && let Some(turn) = &frame.turn
         && pending
             .get(&source.session)
-            .is_some_and(|hook| hook.matches(source, turn))
+            .is_some_and(|hook| hook.matches(source, turn.at, turn.prompt.as_deref()))
     {
         if let Some(stop) = pending.remove(&source.session).filter(|hook| hook.stopped) {
             entry.prompted = None;

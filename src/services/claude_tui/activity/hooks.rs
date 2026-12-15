@@ -1,13 +1,12 @@
 //! HTTP ingress supplies original envelope evidence after source admission and local Stop handling.
-use super::{Ledger, SOURCE_LIMIT, Source, Turn, entry, fold, installable, ledger, read_source};
-use crate::services::agent_protocol::RuntimeHandoffKind;
+use super::{Ledger, SOURCE_LIMIT, Source, entry, fold, installable, ledger, read_source};
 use crate::services::claude_tui::hook_server::HookEventKind;
-use crate::services::tui_prompt_dedupe as dedupe;
-use crate::services::tui_prompt_dedupe::binding_context::{
-    self as context, BindingContext, CapturedContext,
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::tui_prompt_dedupe::{
+    self as dedupe,
+    binding_context::{self as context, CapturedContext},
+    binding_events,
 };
-use crate::services::tui_prompt_dedupe::binding_events;
-use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -34,38 +33,9 @@ impl Prompt {
                 .is_none_or(|file| file == source.file && self.at >= source.visit)
     }
 
-    pub(super) fn matches(&self, source: &Source, turn: &Turn) -> bool {
-        self.names(source)
-            && turn.at >= source.visit
-            && turn.prompt.as_deref() == Some(self.id.as_str())
+    pub(super) fn matches(&self, source: &Source, at: DateTime<Utc>, prompt: Option<&str>) -> bool {
+        self.names(source) && at >= source.visit && prompt == Some(self.id.as_str())
     }
-}
-
-fn before_pin(ctx: &BindingContext, native: &str, path: &Path) -> bool {
-    ctx.owner_runtime_root == crate::services::session_host::current_tmux_owner_marker()
-        && matches!(context::observe_spawn_nonce_marker(&ctx.tmux_session),
-            context::SpawnNonceMarker::Known(nonce) if nonce == ctx.execution_nonce)
-        && ctx.provider_root.as_deref().is_some_and(|root| {
-            crate::services::claude_tui::source_verify::is_top_level_transcript(root, path, native)
-        })
-        && dedupe::runtime_binding_for_tmux_session(&ctx.tmux_session).is_some_and(|binding| {
-            binding.runtime_kind == RuntimeHandoffKind::ClaudeTui
-                && ((binding.session_id.as_deref() == Some(native)
-                    && Path::new(binding.relay_output_path()) == path)
-                    || ctx.channel_id.is_some_and(|channel| {
-                        binding_events::claude_history(
-                            channel,
-                            &ctx.tmux_session,
-                            Some(&ctx.execution_nonce),
-                        )
-                        .is_ok_and(|(_, history)| {
-                            history.complete
-                                && history
-                                    .awaiting
-                                    .is_some_and(|visit| visit.session == native)
-                        })
-                    }))
-        })
 }
 
 fn remember_prompt(session: &str, source: Option<&Source>, mut prompt: Prompt) {
@@ -103,91 +73,48 @@ fn remember_prompt(session: &str, source: Option<&Source>, mut prompt: Prompt) {
     super::poll::CHANGED.notify_one();
 }
 
-pub fn note_hook(
-    accepted: bool,
-    headers: &HeaderMap,
-    provider: &str,
+pub(in crate::services::claude_tui) fn observe_hook<'a>(
+    session: &'a str,
+    (nonce, channel, native, path): (&str, u64, &str, &Path),
     kind: &HookEventKind,
     payload: &Value,
+    at: DateTime<Utc>,
+    after_startup: bool,
     continuing: bool,
-) {
-    if !accepted || provider != "claude" {
-        return;
-    }
-    let Some(envelope) = headers
-        .get(context::BINDING_HEADER)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| context::decode_binding_header(h).ok())
-    else {
-        return;
-    };
-    let CapturedContext::Captured(ctx) = envelope.context else {
-        return;
-    };
-    let Some(at) = headers
-        .get("x-agentdesk-relay-published-at")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.parse::<DateTime<Utc>>().ok())
-    else {
-        return;
-    };
-    if at > Utc::now()
-        || at < ctx.created_at
-        || !context::execution_context("claude", &ctx.execution_nonce)
-            .is_ok_and(|canonical| canonical == *ctx)
-    {
-        return;
-    }
-    let (Some(native), Some(path), Some(channel)) = (
-        payload["session_id"].as_str(),
-        payload["transcript_path"].as_str().map(Path::new),
-        ctx.channel_id,
-    ) else {
-        return;
-    };
-    let source = Source::current(&ctx.tmux_session);
+) -> Option<impl FnOnce() + use<'a>> {
+    let source = Source::current(session);
     if source.as_ref().is_some_and(|source| {
-        source.nonce != ctx.execution_nonce
+        source.nonce != nonce
             || at < source.visit
             || native != source.native
             || path != source.path.as_path()
     }) || ((payload["agent_id"].is_string() || payload["agent_transcript_path"].is_string())
         && *kind != HookEventKind::SubagentStop)
     {
-        return;
+        return None;
     }
     super::poll::start();
     let final_stop = *kind == HookEventKind::Stop && !continuing;
     let prompt_id = payload["prompt_id"].as_str();
     if *kind == HookEventKind::UserPromptSubmit || (final_stop && source.is_none()) {
-        if at < *super::super::readiness::STARTED {
-            return;
-        }
-        let Some(id) = prompt_id.filter(|id| !id.is_empty()) else {
-            return;
+        let id = prompt_id.filter(|id| after_startup && !id.is_empty())?;
+        let prompt = Prompt {
+            nonce: nonce.into(),
+            channel,
+            native: native.into(),
+            path: path.to_owned(),
+            file: source.as_ref().map(|source| source.file),
+            id: id.into(),
+            at,
+            stopped: final_stop,
         };
-        if source.is_none() && !before_pin(&ctx, native, path) {
-            return;
-        }
-        remember_prompt(
-            &ctx.tmux_session,
-            source.as_ref(),
-            Prompt {
-                nonce: ctx.execution_nonce.clone(),
-                channel,
-                native: native.into(),
-                path: path.to_owned(),
-                file: source.as_ref().map(|source| source.file),
-                id: id.into(),
-                at,
-                stopped: final_stop,
-            },
-        );
+        let Some(source) = source.as_ref() else {
+            return Some(move || remember_prompt(session, None, prompt));
+        };
+        remember_prompt(session, Some(source), prompt);
     }
-    let Some(source) = source else { return };
-    let Some(mut frame) = read_source(&source) else {
-        return;
-    };
+    let source = source?;
+    let mut frame = read_source(&source)?;
     let stale = frame.turn.as_ref().is_some_and(|turn| at < turn.at);
     let other_prompt = frame
         .turn
@@ -204,14 +131,14 @@ pub fn note_hook(
         && frame.caught_up()
         && (stale || other_prompt)
     {
-        return;
+        return None;
     }
     if *kind == HookEventKind::SubagentStop {
         frame.children.stop(&source, payload, at);
     }
     let mut state = ledger();
     if Source::current(&source.session).as_ref() != Some(&source) {
-        return;
+        return None;
     }
     let Ledger {
         entries,
@@ -223,13 +150,11 @@ pub fn note_hook(
             pending.names(&source) && stopped == Some(pending.id.as_str()) && pending.at <= at
         });
     if final_stop && (stale || (other_prompt && !stops_pending)) {
-        return;
+        return None;
     }
-    let Some(entry) = entry(entries, &source) else {
-        return;
-    };
+    let entry = entry(entries, &source)?;
     if !installable(entry, &source, &frame) {
-        return;
+        return None;
     }
     let before = entry.clone();
     fold(entry, pending_prompts, &source, &frame);
@@ -252,13 +177,8 @@ pub fn note_hook(
             && (!frame.caught_up() || frame.terminal == 0)
             && let Some(id) = payload["tool_use_id"].as_str()
         {
-            entry.tools.record(
-                &frame,
-                id,
-                at,
-                *kind == HookEventKind::PostToolUse,
-                payload["prompt_id"].as_str(),
-            );
+            let finished = *kind == HookEventKind::PostToolUse;
+            entry.tools.record(&frame, id, at, finished, prompt_id);
         }
     }
     entry.tools.reconcile(&frame);
@@ -266,6 +186,7 @@ pub fn note_hook(
         entry.revision += 1;
         super::poll::CHANGED.notify_one();
     }
+    None
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -300,13 +221,13 @@ pub fn deliver_hook_payload_for_tests(
     .encode()
     .unwrap();
     super::super::readiness::initialize();
-    let mut headers = HeaderMap::new();
+    let mut headers = axum::http::HeaderMap::new();
     headers.insert(context::BINDING_HEADER, envelope.parse().unwrap());
     headers.insert(
         "x-agentdesk-relay-published-at",
         Utc::now().to_rfc3339().parse().unwrap(),
     );
-    note_hook(true, &headers, "claude", &kind, payload, continuing);
+    super::super::hook_server::note_claude_activity(&headers, &kind, payload, continuing);
 }
 
 #[cfg(any(test, feature = "test-support"))]
