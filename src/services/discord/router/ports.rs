@@ -31,9 +31,9 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
         Box::pin(crate::services::discord::tui_prompt_relay::capture_dormant_partial(shared, row, output))
     },
     #[cfg(unix)]
-    attach_restarted_herdr_source: |pool, owner, channel, reader| {
+    attach_restarted_herdr_source: |pool, row, channel, reader| {
         Box::pin(crate::services::discord::tui_prompt_relay::herdr_source::attach_restarted_herdr_source(
-            pool, owner, channel, reader,
+            pool, row, channel, reader,
         ))
     },
     #[cfg(unix)]
