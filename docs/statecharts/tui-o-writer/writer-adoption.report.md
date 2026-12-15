@@ -68,21 +68,23 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 
 `WriterAdoptionD02Before.cfg` reaches Legacy publication and two publishers for the same input, breaking `NoLegacyBodyOnTui` and `AnswerAtMostOnce`. `WriterAdoptionD02After.cfg` disables that one action and passes both invariants. In both configurations TLC checks `D02OBodyOnce` and `D02FollowupProgress` with two successive prompts and an independently available O writer.
 
-Paths below are relative to `src/services/` unless prefixed with `scripts/`. The periodic loop still recovers ownerless external input when an inflight row qualifies. Main removed the pinned terminal recovery call from this loop in `028fac78af`.
+Paths below are relative to `src/services/`. TPR① removes the last ownerless and
+unpublished idle readers. The loop still observes prompts and hands retained
+terminal rows to their existing recovery path.
 
 | Transition / entry | Code and authority |
 |---|---|
-| `D02Init`, idle loop entry | `discord/tui_prompt_relay.rs:253` starts the Codex loop. `discord/tui_prompt_relay/codex_idle_rollout.rs:76` resolves sources, `:110` takes the recovery registration, and `:115` checks inflight. The recovery registration is distinct from the I9 delivery lease and the I21 mailbox active-turn lease. |
-| `D02Observe` | `discord/tui_prompt_relay/codex_idle_rollout.rs:321` captures source authority and `:441` rechecks it before `:466` observes the native prompt. `tui_prompt_dedupe/hosted_source/observation.rs:63` applies record admission and publishes the existing observation. |
-| `D02LegacyBody`, baseline only | At `68695a5794`, `discord/tui_prompt_relay/codex_idle_rollout.rs:500` selected a tail owner, `:584` started the ordinary tail, and `:763` entered the shared bridge. |
-| `D02Followup` | `discord/tui_prompt_relay/codex_idle_rollout.rs:482` advances past the prompt. `:363` and `:405` advance the read checkpoint over intervening records. `discord/tui_prompt_relay/rehydration/codex_marker.rs:347` labels an exact already-confirmed span from receipt evidence. Read checkpoints and unknown spans do not move the committed delivery frontier (I12). |
-| `D02OPost` | `tui_o/writer/actor.rs:459` drives owed work. `tui_o/writer/deliver.rs:523` acquires a lease before posting through `discord/outbound/o_writer_io.rs:158`. The production lease adapter uses the shared cell at `discord/outbound/o_writer_io.rs:393`. |
-| Ownerless inflight recovery | `discord/tui_prompt_relay/codex_idle_rollout.rs:119` identifies the row, `:211` saves its restamp under the identity guard, and `:261` starts the shared reader. Its bridge at `:644` adopts mailbox custody through `discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs:196`. Terminal delivery uses `discord/turn_bridge/terminal_outcome_delivery.rs:774` and `:848` for the lease and commit. The reader advances its final offset at `:663` after the commit check in `discord/tui_prompt_relay/claude_idle_bridge.rs:462`. |
-| Source and watcher discovery, handoff | `discord/tui_prompt_relay/source_tick.rs:149` runs row-end and `:165` / `:170` rediscover bindings and retry watcher reattachment. `discord/tui_prompt_relay/codex_idle_rollout.rs:308` replays restored handoff inputs. The observer has its own entry at `discord/tui_prompt_relay.rs:278`. |
+| `D02Init`, idle loop entry | `codex_idle_rollout.rs` starts the source loop. Its recovery registration is distinct from the I9 delivery lease and the I21 mailbox active-turn lease. |
+| `D02Observe`, `D02Followup` | `replay_and_recover_codex_sources` rechecks source authority, publishes the native prompt, and advances only the read checkpoint. Read checkpoints and unknown spans do not move the committed delivery frontier (I12). |
+| `D02LegacyBody`, baseline only | At `68695a5794` the scan could select an owner and start an idle tail. That transition and the separate ownerless reader have no production producer now. |
+| `D02OPost` | `tui_o/writer/deliver.rs` acquires a lease before posting through `discord/outbound/o_writer_io.rs`. |
+| Retained terminal | Both idle loops call `recover_idle_partial_response`. There is no fallback to build a new streaming tail or restamp an earlier prompt. |
+| Source discovery and handoff | `discord/tui_prompt_relay/source_tick.rs` rediscovers bindings and observes row-end. The Codex loop still replays restored handoff inputs. |
 
-The census and probe inventory list the ownerless inflight tail as the loop's sole body producer. The census also checks for a reintroduced pinned terminal recovery call. The shared W23/W10 bridge and W30/W31 recovery transport counts stay the same. `scripts/crate_split/partition.json` and `scripts/crate_split/tests/test_vistool.py` agree on KRX 85, KE 82, DL 108 and ROOT 59. No module group moved.
-
-The rollout-first subcase of `codex_direct_answer_reaches_discord_once_beside_a_relay_jsonl_watcher` expected the retired scan to select an owner and wait for a claim. `codex_idle_scan_does_not_start_a_legacy_body_tail` now covers the ordinary scan with no inflight row, records the HTTP boundary and drives the O writer separately on the same capture. The original test still exercises the existing ownerless recovery orders, mailbox release and watcher rebind.
+The writer census and probe inventory retain the terminal recovery contract,
+not the W23 idle bridge transport. The no-row scan test still observes two
+inputs and one O-only answer. The ownerless/rebinding regression now checks
+that the scan leaves the exact claimed input, lease, and durable row untouched.
 
 ## Left out, and how it relates
 
