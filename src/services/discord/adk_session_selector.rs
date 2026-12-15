@@ -15,13 +15,14 @@ pub async fn clear_provider_session_id(session_key: &str, _api_port: u16) {
     }
 }
 
-pub async fn finish_provider_reset(
-    shared: &super::super::SharedData,
+pub(super) async fn finish_provider_reset(
+    pool: Option<&sqlx::PgPool>,
+    api_port: u16,
     key: &str,
     close_row: bool,
 ) -> Result<(), String> {
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        clear_provider_session_id(key, shared.api_port).await;
+    let Some(pool) = pool else {
+        clear_provider_session_id(key, api_port).await;
         return Ok(());
     };
     let clear = crate::db::dispatched_sessions::clear_session_id_by_key_pg;

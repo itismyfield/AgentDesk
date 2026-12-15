@@ -7,6 +7,7 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use super::super::admin_host_guard::{ManagedReset, host_decision_of};
 use super::super::catch_up::retry_state::clear_channel_discarding_catch_up_backlog;
 use super::super::queue_io::{mailbox_cancel_all_waiting, mailbox_cancel_queued_primary_message};
+use super::super::session_transition::SessionTransitionLease;
 use super::config::claude_local_tui_relaunch_applies as relaunch_applies;
 use super::config::provider_settings::feature_settings_parent;
 use cancel_queued::autocomplete_cancel_queued;
@@ -194,6 +195,17 @@ pub(in crate::services::discord) type ResetStart<'a> = (
     &'a tokio::sync::OwnedMutexGuard<()>,
     Option<&'a Arc<CancelToken>>,
 );
+
+fn provider_reset_transition<'a>(
+    shared: &'a SharedData,
+    channel: serenity::ChannelId,
+    start: Option<ResetStart<'a>>,
+) -> Option<SessionTransitionLease<'a, SharedData>> {
+    match start {
+        Some((guard, _)) => SessionTransitionLease::borrow(shared, channel, guard).ok(),
+        None => SessionTransitionLease::try_acquire(shared, channel).ok(),
+    }
+}
 
 /// Apply pending launch settings, or defer them to a new session when the channel uses Herdr.
 /// A reset refused for an unconfirmed host keeps its flags for a later turn.

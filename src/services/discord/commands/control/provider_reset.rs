@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::session_transition::SessionTransitionLease;
 
 pub(in crate::services::discord) async fn reset_channel_provider_state(
     http: &Arc<serenity::Http>,
@@ -12,10 +11,7 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
     recreate_tmux: bool,
     start: Option<ResetStart<'_>>,
 ) -> ManagedReset {
-    let Ok(_transition) = (match start {
-        Some((guard, _)) => SessionTransitionLease::borrow(shared.as_ref(), channel_id, guard),
-        None => SessionTransitionLease::try_acquire(shared.as_ref(), channel_id),
-    }) else {
+    let Some(_transition) = provider_reset_transition(shared, channel_id, start) else {
         return ManagedReset::Refused("세션 전환 중이라 초기화하지 않았어요".into());
     };
     if let Some(reason) = verified_codex_reset_refusal(shared, provider, channel_id).await {
