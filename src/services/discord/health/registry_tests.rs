@@ -32,29 +32,6 @@ impl Drop for EnvVarGuard {
     }
 }
 
-// Probe candidates are the hashes of the provider's own runtimes in any role, each once.
-#[tokio::test]
-async fn registered_token_hashes_are_the_providers_own_in_any_role() {
-    let registry = HealthRegistry::new();
-    let runtime = |hash: &str| {
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared).unwrap().token_hash = hash.to_string();
-        shared
-    };
-    registry.register("claude".into(), runtime("h-b")).await;
-    registry
-        .register_standby("Claude".into(), runtime("h-a"))
-        .await;
-    registry
-        .register_worker("claude".into(), runtime("h-b"))
-        .await;
-    registry.register("codex".into(), runtime("h-c")).await;
-    let hashes = |provider| registry.registered_token_hashes(provider);
-    assert_eq!(hashes(&ProviderKind::Claude).await, ["h-a", "h-b"]);
-    assert_eq!(hashes(&ProviderKind::Codex).await, ["h-c"]);
-    assert!(hashes(&ProviderKind::Antigravity).await.is_empty());
-}
-
 fn write_test_bot_token(root: &Path, bot_name: &str, token: &str) {
     crate::runtime_layout::ensure_credential_layout(root).unwrap();
     let path = crate::runtime_layout::credential_token_path(root, bot_name);

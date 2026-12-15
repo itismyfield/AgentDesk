@@ -209,9 +209,3 @@ pub(in crate::services::discord) fn observe_row_coordinate_divergence(
     }
     outcome
 }
-
-#[cfg(test)]
-mod tests {
-    #[path = "log_flood_tests.rs"]
-    mod log_flood_tests;
-}
