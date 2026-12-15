@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{Header, Prefix, Record, State};
+use super::{Action, Direction, Header, Prefix, Record, State};
 
 const MIN_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
 const STARTUP_GRACE: Duration = Duration::from_secs(90);
@@ -14,11 +14,30 @@ pub(super) struct SetupDeadline {
     pub(super) at: tokio::time::Instant,
 }
 
+enum Outgoing {
+    Other,
+    Setup,
+    Prompt(String),
+}
+
+fn recorded_setup(action: &Action, frame: &Value) -> bool {
+    action.direction == Direction::Request
+        && action.rpc_id.as_ref() == frame.get("id")
+        && frame["id"].as_u64().is_some_and(|id| action.key == format!("setup:{id}"))
+        && frame.get("result").is_none()
+        && frame.get("error").is_none()
+        && matches!(
+            frame["method"].as_str(),
+            Some("initialize" | "session/new" | "session/resume" | "session/set_config_option")
+        )
+}
+
 pub(super) struct Activity {
     since: Instant,
-    outgoing: HashMap<String, Option<String>>,
+    outgoing: HashMap<String, Outgoing>,
     incoming: HashSet<String>,
-    writes: HashSet<u64>,
+    writes: HashMap<u64, bool>,
+    setup_write_failed: bool,
     tools: HashSet<(String, String)>,
     setup: Option<SetupDeadline>,
     prompt_admitted: bool,
@@ -31,7 +50,8 @@ impl Activity {
             since: now,
             outgoing: HashMap::new(),
             incoming: HashSet::new(),
-            writes: HashSet::new(),
+            writes: HashMap::new(),
+            setup_write_failed: false,
             tools: HashSet::new(),
             setup: None,
             prompt_admitted: false,
@@ -44,12 +64,11 @@ impl Activity {
             Record::Intent { .. } => self.since = now,
             Record::Accepted { action, epoch } => {
                 self.since = now;
-                self.writes.insert(start);
                 if action.key.starts_with("foreground-prompt:") {
                     self.prompt_admitted = true;
                     self.setup = None;
                 } else if !self.prompt_admitted
-                    && action.direction == super::Direction::Request
+                    && action.direction == Direction::Request
                     && action.key.starts_with("setup:")
                 {
                     self.setup.get_or_insert_with(|| SetupDeadline {
@@ -57,41 +76,46 @@ impl Activity {
                         at: tokio::time::Instant::now() + STARTUP_GRACE,
                     });
                 }
-                self.rpc(&action.raw, true);
+                let setup = self.rpc(&action.raw, true, Some(action));
+                self.writes.insert(start, setup);
             }
             Record::Inbound { raw } => {
                 self.since = now;
-                self.rpc(raw, false);
+                self.rpc(raw, false, None);
             }
             Record::WriteResult {
                 accepted_start,
                 complete,
             } => {
                 self.since = now;
-                let known = self.writes.remove(accepted_start);
-                self.unreadable |= !known || !complete;
+                match self.writes.remove(accepted_start) {
+                    None => self.unreadable = true,
+                    Some(true) => self.setup_write_failed |= !complete,
+                    Some(false) => self.unreadable |= !complete,
+                }
             }
             Record::Barrier { .. } | Record::Exit { .. } | Record::Seal | Record::Header { .. } => {
             }
         }
     }
 
-    fn rpc(&mut self, raw: &[u8], outgoing: bool) {
+    fn rpc(&mut self, raw: &[u8], outgoing: bool, action: Option<&Action>) -> bool {
         let Ok(frame) = serde_json::from_slice::<Value>(raw) else {
             self.unreadable |= outgoing;
-            return;
+            return false;
         };
         if frame["jsonrpc"] != "2.0" {
             self.unreadable |= outgoing || frame.get("id").is_some();
-            return;
+            return false;
         }
+        let setup = !self.prompt_admitted && action.is_some_and(|action| recorded_setup(action, &frame));
         if let Some(id) = frame.get("id") {
             let key = match (id.as_u64(), id.as_str()) {
                 (Some(number), None) => number.to_string(),
                 (None, Some(text)) => format!("s:{text}"),
                 _ => {
                     self.unreadable = true;
-                    return;
+                    return false;
                 }
             };
             let request = frame["method"].is_string();
@@ -101,25 +125,31 @@ impl Activity {
             }
             if !request && (frame.get("result").is_some() == frame.get("error").is_some()) {
                 self.unreadable = true;
-                return;
+                return false;
             }
             match (outgoing, request) {
                 (true, true) => {
-                    let prompt = (frame["method"] == "session/prompt")
-                        .then(|| frame["params"]["sessionId"].as_str().map(str::to_owned))
-                        .flatten();
-                    self.unreadable |= self.outgoing.insert(key, prompt).is_some();
+                    let kind = if setup {
+                        Outgoing::Setup
+                    } else if frame["method"] == "session/prompt"
+                        && let Some(session) = frame["params"]["sessionId"].as_str()
+                    {
+                        Outgoing::Prompt(session.to_owned())
+                    } else {
+                        Outgoing::Other
+                    };
+                    self.unreadable |= self.outgoing.insert(key, kind).is_some();
                 }
                 (false, true) => self.unreadable |= !self.incoming.insert(key),
                 (true, false) => {
                     self.incoming.remove(&key);
                 }
                 (false, false) => {
-                    if let Some(Some(session)) = self.outgoing.remove(&key)
+                    if let Some(Outgoing::Prompt(session)) = self.outgoing.remove(&key)
                         && !self
                             .outgoing
                             .values()
-                            .any(|prompt| prompt.as_ref() == Some(&session))
+                            .any(|kind| matches!(kind, Outgoing::Prompt(owner) if owner == &session))
                     {
                         self.tools.retain(|(owner, _)| owner != &session);
                     }
@@ -137,7 +167,7 @@ impl Activity {
                     (params["sessionId"].as_str(), update["toolCallId"].as_str())
                 else {
                     self.unreadable = true;
-                    return;
+                    return false;
                 };
                 let key = (session.to_owned(), tool.to_owned());
                 match update["status"].as_str() {
@@ -154,6 +184,7 @@ impl Activity {
                 }
             }
         }
+        setup
     }
 
     pub(super) fn setup_deadline(&self) -> Option<SetupDeadline> {
@@ -161,11 +192,19 @@ impl Activity {
     }
 
     pub(super) fn quiet(&self) -> bool {
+        self.quiet_with_setup_debt(false)
+    }
+
+    fn quiet_with_setup_debt(&self, allow_setup_debt: bool) -> bool {
         !self.unreadable
-            && self.outgoing.is_empty()
             && self.incoming.is_empty()
-            && self.writes.is_empty()
             && self.tools.is_empty()
+            && if allow_setup_debt {
+                self.outgoing.values().all(|kind| matches!(kind, Outgoing::Setup))
+                    && self.writes.values().all(|setup| *setup)
+            } else {
+                !self.setup_write_failed && self.outgoing.is_empty() && self.writes.is_empty()
+            }
     }
 
     fn expired(&self, now: Instant) -> bool {
@@ -206,33 +245,23 @@ fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std
     let first = prefix.position();
     let mut never_started = false;
     let mut exited = false;
-    let mut setup_id = None;
     let mut activity = Activity::new(Instant::now());
     while let Some(entry) = prefix.next_until(end)? {
         match &entry.record {
             Record::Seal => {
-                return Ok((never_started || exited && activity.quiet())
+                return Ok((never_started || exited && activity.quiet_with_setup_debt(!activity.prompt_admitted))
                     && !(require_no_prompt && activity.prompt_admitted)
                     && entry.span.end == end
                     && prefix.durable_end()? == end);
             }
-            _ if never_started => return Ok(false),
+            _ if never_started || exited => return Ok(false),
             Record::Intent { epoch: 0, body }
                 if entry.span.start == first
                     && *body == serde_json::json!({"kind": super::SPAWN_FAILED}) =>
             {
                 never_started = true;
             }
-            Record::Accepted { action, .. } if action.key.starts_with("setup:") => {
-                setup_id = action.rpc_id.as_ref().and_then(Value::as_u64);
-                activity.record(&entry.record, entry.span.start, Instant::now());
-            }
-            Record::Exit { .. } => {
-                exited = true;
-                if let Some(id) = setup_id.filter(|_| activity.setup.is_some()) {
-                    activity.outgoing.remove(&id.to_string());
-                }
-            }
+            Record::Exit { .. } => exited = true,
             record => activity.record(record, entry.span.start, Instant::now()),
         }
     }
@@ -242,7 +271,6 @@ fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::agy_acp::relay::{Action, Direction};
 
     #[test]
     fn idle_retire_fences_only_the_exact_relay_at_its_latest_frontier() {
@@ -320,17 +348,18 @@ mod tests {
         idle.rpc(
             br#"{"jsonrpc":"2.0","id":"server","method":"session/request_permission"}"#,
             false,
+            None,
         );
         assert!(!idle.expired(later + MIN_IDLE));
-        idle.rpc(br#"{"jsonrpc":"2.0","id":"server","result":{}}"#, true);
+        idle.rpc(br#"{"jsonrpc":"2.0","id":"server","result":{}}"#, true, None);
         assert!(idle.expired(later + MIN_IDLE));
     }
 
     #[test]
     fn cancelled_prompt_clears_only_its_session_tools_after_the_last_response() {
         let mut idle = Activity::new(Instant::now());
-        idle.rpc(br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"target"}}"#, true);
-        idle.rpc(br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"target"}}"#, true);
+        idle.rpc(br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"target"}}"#, true, None);
+        idle.rpc(br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"target"}}"#, true, None);
         idle.tools.extend([
             ("target".into(), "one".into()),
             ("foreign".into(), "two".into()),
@@ -338,11 +367,13 @@ mod tests {
         idle.rpc(
             br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}"#,
             false,
+            None,
         );
         assert_eq!(idle.tools.len(), 2);
         idle.rpc(
             br#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}"#,
             false,
+            None,
         );
         assert_eq!(
             idle.tools,
@@ -364,7 +395,7 @@ mod tests {
             (Some(false), false, false, true, true, false),
             (None, false, false, false, false, false),
         ] {
-            let root = tempfile::tempdir().unwrap();
+            let root = tempfile::tempdir_in("/tmp").unwrap();
             let dir = root.path().join("relay");
             let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
             let relay = Relay::create(&dir, header.clone()).unwrap();

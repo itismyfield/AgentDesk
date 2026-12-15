@@ -6,6 +6,8 @@ pub(super) use crate::services::termination_audit::host_terminate::CloseAuthorit
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrCloseProof, HerdrTerminateResult, TerminateRefusal,
 };
+#[cfg(unix)]
+use crate::services::termination_audit::host_terminate::HerdrTermination;
 use crate::services::termination_audit::host_terminate::{
     HostTerminateEffect, HostTerminateWarrant, TERMINATE_OP,
 };
@@ -19,8 +21,16 @@ pub(super) fn terminate(kind: HostKind, warrant: HostTerminateWarrant<'_>) -> Ho
         )));
     }
     #[cfg(unix)]
-    if let Some((proof, authority)) = warrant.into_herdr() {
-        return HostTerminateEffect::Close(close_herdr(proof, authority));
+    if let Some(request) = warrant.into_herdr() {
+        return HostTerminateEffect::Close(match request {
+            HerdrTermination::Checked(proof, authority) => close_herdr(proof, authority),
+            HerdrTermination::PlacedRecovery(warrant) => warrant.proof
+                .close(warrant.fence)
+                .map_or_else(
+                    |why| HerdrTerminateResult::Refused(TerminateRefusal::Gate(why)),
+                    Into::into,
+                ),
+        });
     }
     HostTerminateEffect::Refused(HostRefusal::Unsupported {
         kind,
@@ -38,15 +48,13 @@ fn close_herdr(proof: HerdrCloseProof<'_>, authority: CloseAuthority) -> HerdrTe
     }
     let judged = match proof {
         HerdrCloseProof::Recorded(target, Some(fence)) => {
-            target.pin_terminate_fenced(fence).map(|()| (target, None))
+            target.pin_terminate_fenced(fence).map(|()| target)
         }
-        HerdrCloseProof::Recorded(target, None) => target.pin_terminate().map(|()| (target, None)),
+        HerdrCloseProof::Recorded(target, None) => target.pin_terminate().map(|()| target),
         HerdrCloseProof::Placed(placed, fence) => placed.pin(fence),
     };
     match judged {
-        Ok((target, admission)) => target
-            .send_close_pinned(authority, admission.as_deref())
-            .into(),
+        Ok(target) => target.send_close_pinned(authority).into(),
         Err(why) => HerdrTerminateResult::Refused(TerminateRefusal::Gate(why)),
     }
 }

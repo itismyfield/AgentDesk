@@ -7,6 +7,8 @@ use crate::services::session_host::{HostedRuntimeLocator, InteractiveSessionHost
 mod contract;
 
 use contract::TerminateProof;
+#[cfg(unix)]
+pub(crate) use contract::HerdrTermination;
 pub use contract::{CloseAuthority, HostTerminateEffect, HostTerminateWarrant, TERMINATE_OP};
 
 /// The execution-identity owner's comparison for the target, as it returned it.
@@ -75,13 +77,15 @@ impl CloseAuthority {
 
 #[cfg(unix)]
 pub mod herdr_terminate {
-    use super::{CloseAuthority, HostTerminateWarrant, TerminateProof};
-    use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingClose;
+    use super::{CloseAuthority, HerdrTermination, HostTerminateWarrant, TerminateProof};
+    use crate::services::session_host::herdr_gate::placed_pending::{
+        PlacedPendingClose, PlacedPendingRecovery,
+    };
     use crate::services::session_host::{HerdrTarget, TerminationFence};
 
     mod contract;
 
-    pub(crate) use contract::HerdrCloseProof;
+    pub(crate) use contract::{HerdrCloseProof, PlacedRecoveryWarrant};
     pub use contract::{HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal};
 
     impl<'a> OperatorTerminateWarrant<'a> {
@@ -109,6 +113,18 @@ pub mod herdr_terminate {
         terminate(HostTerminateWarrant::from_operator(warrant))
     }
 
+    pub(crate) fn terminate_placed_recovery_once(
+        recovery: PlacedPendingRecovery,
+        fence: &TerminationFence,
+    ) -> HerdrTerminateResult {
+        terminate(HostTerminateWarrant {
+            proof: TerminateProof::Herdr(HerdrTermination::PlacedRecovery(PlacedRecoveryWarrant {
+                proof: Box::new(recovery),
+                fence,
+            })),
+        })
+    }
+
     pub fn terminate_fenced(
         target: HerdrTarget,
         fence: &TerminationFence,
@@ -119,7 +135,10 @@ pub mod herdr_terminate {
                 terminate_herdr_once(OperatorTerminateWarrant::issue_fenced(target, fence))
             }
             CloseAuthority::Replacement(proof) => terminate(HostTerminateWarrant {
-                proof: TerminateProof::Replacement(proof, fence),
+                proof: TerminateProof::Herdr(HerdrTermination::Checked(
+                    HerdrCloseProof::Recorded(proof.target().clone(), Some(fence)),
+                    CloseAuthority::Replacement(proof),
+                )),
             }),
         }
     }

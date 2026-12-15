@@ -49,8 +49,31 @@ impl UnreapedChild {
             return Ok(false);
         }
         if !self.exited()? && unsafe { libc::getpgid(self.pid as i32) } != self.pid as i32 {
-            return Err(io::Error::other("child process group changed"));
+            return Ok(false);
         }
+        self.send_group_signal(force)
+    }
+
+    pub(crate) fn has_orphans(&self) -> io::Result<bool> {
+        use super::ProcessGroupProbe::{Gone, Live, ProbeError};
+        if !self.owned_group {
+            return Ok(false);
+        }
+        match (super::process_group_probe(self.pid), super::unix_process_presence(self.pid)) {
+            (Live, Gone) => Ok(true),
+            (Gone, _) | (_, Live) => Ok(false),
+            (ProbeError, _) | (_, ProbeError) => Err(io::Error::other("relay group probe failed")),
+        }
+    }
+
+    pub(crate) fn signal_orphans(&self, force: bool) -> io::Result<bool> {
+        if !self.has_orphans()? {
+            return Ok(false);
+        }
+        self.send_group_signal(force)
+    }
+
+    fn send_group_signal(&self, force: bool) -> io::Result<bool> {
         let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
         if unsafe { libc::kill(-(self.pid as i32), signal) } == 0 {
             return Ok(true);
