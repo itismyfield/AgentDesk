@@ -128,9 +128,7 @@ impl<B: BindingEvents> Sources<B> {
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
     ) -> Result<BTreeMap<String, Vec<(u64, String)>>, String> {
-        let checkpoint = (self.checkpoint)
-            .filter(|_| !self.legacy_hops_unread)
-            .ok_or("legacy hop history unread")?;
+        let checkpoint = self.checkpoint.ok_or("legacy hop history unread")?;
         let events = self.bindings.binding_events_since(self.channel, 0)?;
         let named = (self.names.read(writer.store(), events, 0, Some(checkpoint)))
             .map_err(|alarm| format!("{alarm:?}"))?
