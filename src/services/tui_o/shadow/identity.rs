@@ -331,10 +331,16 @@ fn codex_item(item: &Value, item_type: &str) -> Option<RecordFact> {
     })
 }
 
+pub(crate) fn codex_announced_body(record: &Value) -> Option<String> {
+    let item = record.pointer("/payload/item")?;
+    codex_text(item).filter(|text| !text.trim().is_empty())
+}
+
 fn codex_text(item: &Value) -> Option<String> {
     let parts = item.get("content")?.as_array()?;
     let texts = parts.iter().map(|part| match str_at(part, "type") {
         Some("output_text" | "input_text" | "text") => str_at(part, "text"),
+        Some("Text") if str_at(item, "type") == Some("AgentMessage") => str_at(part, "text"),
         _ => None,
     });
     texts
