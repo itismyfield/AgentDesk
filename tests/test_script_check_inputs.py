@@ -18,6 +18,7 @@ from unittest.mock import patch
 import yaml
 
 from scripts.ci import script_check_inputs as selector
+from scripts.ci.check_action_pins import action_pin
 from scripts.ci.nextest_required import SCRIPT_JOBS
 from scripts.ci.script_check_registry import check_files, registry_text, runner_prelude
 
@@ -293,7 +294,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(run["env"]["SCRIPT_CHECK_SELF_TESTS_ONLY"], "1")
         self.assertEqual(nightly["env"]["RUSTC_WRAPPER"], "sccache")
         sccache_action = "./.github/actions/sccache-or-nothing"
-        for action in ("dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31", sccache_action):
+        rust_action = action_pin(pr_job["steps"], "dtolnay/rust-toolchain")
+        for action in (rust_action, sccache_action):
             with self.subTest(action=action):
                 setup = [step for step in job["steps"] if step.get("uses") == action]
                 self.assertEqual(len(setup), 1, f"nightly credential bundle needs {action}")

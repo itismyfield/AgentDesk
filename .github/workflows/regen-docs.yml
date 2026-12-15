@@ -67,7 +67,7 @@ jobs:
           short_sha="${BASE_SHA:0:7}"
           branch="regen-docs/${short_sha}"
 
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+          if git -c credential.helper= -c 'credential.helper=!gh auth git-credential' ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
             echo "Branch $branch already exists on remote; another regen run handled it."
             exit 0
           fi

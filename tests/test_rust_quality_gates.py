@@ -8,7 +8,7 @@ import os
 import tempfile
 import shutil
 import re
-from scripts.ci.check_action_pins import pinned_action
+from scripts.ci.check_action_pins import action_pin, pinned_action
 from scripts.ci.script_check_registry import check_files, registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,7 +81,7 @@ class QualityWiringTest(unittest.TestCase):
         job = document["jobs"]["lint"]
         lint = [s for s in job["steps"] if s.get("name") == "just lint"]
         self.assertEqual(lint, [{"name": "just lint", "shell": "bash", "run": PR_RUN, "env": {"CLIPPY_BASE_REF": "${{ github.event.pull_request.base.sha }}"}}])
-        self.assertEqual(job["steps"][0], {"uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with": {"fetch-depth": 0, "persist-credentials": False}})
+        self.assertEqual(job["steps"][0], {"uses": action_pin(job["steps"], "actions/checkout"), "with": {"fetch-depth": 0, "persist-credentials": False}})
 
     def test_main_step_executes_same_argv_and_preserves_failures(self):
         with tempfile.TemporaryDirectory() as tmp:

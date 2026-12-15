@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import yaml
@@ -10,16 +10,24 @@ from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 
 EXTERNAL = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^@\s]+)*@[0-9a-fA-F]{40}")
-SHARED_REVISIONS = frozenset({
-    "actions/setup-node", "dorny/paths-filter", "actions/setup-java",
-    "actions/upload-artifact", "actions/setup-python",
-})
 STRING = "tag:yaml.org,2002:str"
 MERGE = "tag:yaml.org,2002:merge"
 
 
 def pinned_action(ref: object, action: str) -> bool:
     return isinstance(ref, str) and ref.partition("@")[0] == action and EXTERNAL.fullmatch(ref) is not None
+
+
+def action_pin(steps: Iterable[object], action: str) -> str:
+    references = {
+        ref for step in steps if isinstance(step, dict) and
+        isinstance(ref := step.get("uses"), str) and ref.partition("@")[0] == action
+    }
+    if len(references) == 1:
+        reference = references.pop()
+        if pinned_action(reference, action):
+            return reference
+    raise ValueError(f"expected one shared commit SHA for {action}")
 
 
 def entries(mapping: Node) -> Iterator[tuple[Node, Node]]:
@@ -60,18 +68,19 @@ def uses_in(document: Node, workflow: bool) -> Iterator[Node]:
                     yield from fields(step, "uses")
 
 
-def failures(root: Path) -> list[str]:
+def audit_pins(root: Path) -> tuple[dict[str, str], list[str]]:
     workflows = root / ".github/workflows"
     actions = root / ".github/actions"
     for directory in (root / ".github", workflows, actions):
         if directory.is_symlink():
-            return [f"{directory.relative_to(root)}: action directories cannot be symlinks"]
+            return {}, [f"{directory.relative_to(root)}: action directories cannot be symlinks"]
     files = (
         *((path, True) for glob in ("*.yml", "*.yaml") for path in workflows.glob(glob)),
-        *((path, False) for glob in ("action.yml", "action.yaml") for path in actions.rglob(glob)),
+        *((path, False) for path in actions.rglob("action.y*ml") if path.name in ("action.yml", "action.yaml")),
     )
     errors = []
-    shared = {}
+    pins = {}
+    repositories = {}
     for path, workflow in sorted(files):
         relative = path.relative_to(root)
         if path.is_symlink():
@@ -92,13 +101,19 @@ def failures(root: Path) -> list[str]:
                     continue
                 if EXTERNAL.fullmatch(ref):
                     action, _, sha = ref.partition("@")
-                    if action.lower() in SHARED_REVISIONS:
-                        first = shared.setdefault(action.lower(), (sha.lower(), relative))
-                        if first[0] != sha.lower():
-                            errors.append(f"{relative}:{node.start_mark.line + 1}: {action} commit SHA differs from {first[1]}")
+                    sha = sha.lower()
+                    pins.setdefault(action, sha)
+                    repository = "/".join(action.lower().split("/", 2)[:2])
+                    first = repositories.setdefault(repository, (sha, relative))
+                    if first[0] != sha:
+                        errors.append(f"{relative}:{node.start_mark.line + 1}: {action} commit SHA differs from {first[1]}")
                     continue
             errors.append(f"{relative}:{node.start_mark.line + 1}: external uses must name a full 40-character commit SHA")
-    return errors
+    return pins, errors
+
+
+def failures(root: Path) -> list[str]:
+    return audit_pins(root)[1]
 
 
 def main() -> int:

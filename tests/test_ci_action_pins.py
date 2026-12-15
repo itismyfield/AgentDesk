@@ -4,7 +4,7 @@ import unittest
 
 import yaml
 
-from scripts.ci.check_action_pins import SHARED_REVISIONS, failures
+from scripts.ci.check_action_pins import action_pin, audit_pins, failures
 
 
 COMMIT = "1234567890abcdef" * 2 + "12345678"
@@ -83,18 +83,42 @@ class CiActionPinsTests(unittest.TestCase):
         def workflow(action, revision):
             return f"jobs: {{check: {{steps: [{{uses: {action}@{revision}}}]}}}}\n"
 
-        for action in sorted(SHARED_REVISIONS):
-            rotated = "a" * 40
+        def composite(action, revision):
+            return f"runs: {{using: composite, steps: [{{uses: {action}@{revision}}}]}}\n"
+
+        pins, errors = audit_pins(Path(__file__).resolve().parents[1])
+        self.assertEqual(errors, [])
+        self.assertTrue(pins)
+        for action, current in sorted(pins.items()):
+            rotated = "b" * 40 if current != "b" * 40 else "c" * 40
             files = {
-                "workflows/first.yml": workflow(action, rotated),
-                "workflows/second.yml": workflow(action, COMMIT),
+                "actions/local/action.yml": composite(action, current),
+                "workflows/check.yml": workflow(action, rotated),
             }
             with self.subTest(action=action):
                 self.assertEqual(self.check(files), [
-                    f".github/workflows/second.yml:1: {action} commit SHA differs from .github/workflows/first.yml",
+                    f".github/workflows/check.yml:1: {action} commit SHA differs from .github/actions/local/action.yml",
                 ])
-                files["workflows/second.yml"] = workflow(action, rotated)
+                files["actions/local/action.yml"] = composite(action, rotated)
                 self.assertEqual(self.check(files), [])
+
+    def test_unlisted_repository_subpaths_share_one_pin_across_descriptors(self):
+        action = "Future-Org/future-action"
+        files = {
+            "actions/local/action.yml": f"runs: {{using: composite, steps: [{{uses: {action}/restore@{COMMIT}}}]}}\n",
+            "workflows/check.yml": f"jobs: {{check: {{uses: {action.lower()}/.github/workflows/run.yml@{COMMIT.upper()}}}}}\n",
+        }
+        self.assertEqual(self.check(files), [])
+        files["workflows/check.yml"] = files["workflows/check.yml"].replace(COMMIT.upper(), "b" * 40)
+        self.assertEqual(len(self.check(files)), 1)
+
+    def test_action_lookup_rejects_missing_mutable_or_conflicting_refs(self):
+        action = "actions/cache"
+        pinned = {"uses": f"{action}@{COMMIT}"}
+        self.assertEqual(action_pin([pinned, pinned], action), pinned["uses"])
+        for steps in ([], [{"uses": f"{action}@v4"}], [pinned, {"uses": f"{action}@{'b' * 40}"}]):
+            with self.subTest(steps=steps), self.assertRaises(ValueError):
+                action_pin(steps, action)
 
     def test_jobs_in_a_merged_mapping_are_checked(self):
         errors = self.check({
@@ -117,6 +141,15 @@ jobs:
             self.assertEqual(failures(root), [
                 ".github/actions/nested/action.yml: action descriptors cannot be symlinks"
             ])
+
+    def test_regen_branch_probe_uses_the_same_scoped_credential_helper_as_push(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = yaml.safe_load((root / ".github/workflows/regen-docs.yml").read_text(encoding="utf-8"))
+        step = next(step for step in workflow["jobs"]["regen"]["steps"]
+                    if step.get("name") == "Open maintenance PR with regenerated docs")
+        helper = "git -c credential.helper= -c 'credential.helper=!gh auth git-credential'"
+        self.assertIn(f'if {helper} ls-remote --exit-code --heads origin "$branch"', step["run"])
+        self.assertIn(f'{helper} push -u origin "$branch"', step["run"])
 
     def test_repository_starts_read_only_and_limits_write_permissions(self):
         workflow_dir = Path(__file__).resolve().parents[1] / ".github/workflows"

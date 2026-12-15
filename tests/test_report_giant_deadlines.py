@@ -471,8 +471,7 @@ class WorkflowStructure(unittest.TestCase):
         self.assertEqual(self.job["timeout-minutes"], 5)
         actions = {s["uses"] for s in self.job["steps"] if "uses" in s}
         self.assertEqual(len(actions), 3)
-        self.assertIn("actions/checkout@11d5960a326750d5838078e36cf38b85af677262", actions)
-        for action in ("actions/setup-python", "actions/upload-artifact"):
+        for action in ("actions/checkout", "actions/setup-python", "actions/upload-artifact"):
             self.assertTrue(any(pinned_action(ref, action) for ref in actions))
         self.assertNotIn("secrets.", WORKFLOW.read_text(encoding="utf-8"))
         for step in self.job["steps"]:
