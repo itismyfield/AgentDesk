@@ -13,7 +13,7 @@ const CONFIRM: Timing = Timing {
 const LONG: &str = "첫 줄\n둘째 줄\n셋째 줄";
 
 /// Submits `text`, runs `between`, then confirms; `park` lets a visible draft be parked.
-fn submit(tui: &Tui, park: bool, between: impl FnOnce()) -> (Outcome, Option<Receipt>) {
+fn submit(tui: &Tui, park: bool, between: impl FnOnce()) -> (Outcome, Result<(), ReceiptError>) {
     let session = tui.session();
     let pane = BusyTarget::with_program(
         &session,
@@ -49,7 +49,21 @@ fn folded(draft: &str) -> Tui {
     tui
 }
 
-const MISSING: (Outcome, Option<Receipt>) = (Outcome::Injected, Some(Receipt::Missing));
+const MISSING: (Outcome, Result<(), ReceiptError>) =
+    (Outcome::Injected, Err(ReceiptError::NotObserved));
+
+#[test]
+fn one_paste_and_enter_confirm_the_exact_written_frame_without_another_capture() {
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let tui = folded("");
+    let result = submit(&tui, false, || {});
+    assert_eq!(tui.applied(), ["paste", "Enter"]);
+    assert_eq!(tui.get("cap.n").as_deref(), Some("1\n"));
+    let records = tui.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records.first(), tui.get("buffer").as_ref());
+    assert_eq!(result, (Outcome::Injected, Ok(())));
+}
 
 /// An ignored Enter produces no receipt and sends no further key.
 #[test]
@@ -105,5 +119,6 @@ fn a_late_or_lost_record_takes_no_second_enter() {
         };
         assert_eq!(submit(&tui, false, stage), MISSING, "{case}");
         assert_eq!(tui.applied(), ["paste", "Enter"], "{case}");
+        assert_eq!(tui.get("cap.n").as_deref(), Some("1\n"));
     }
 }

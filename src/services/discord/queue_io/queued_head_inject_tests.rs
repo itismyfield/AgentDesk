@@ -760,8 +760,6 @@ async fn s2b_actual_router_kickoff_injects_only_the_canonical_head_and_settles_i
     fixture.assert_holder_kept().await;
 }
 
-/// A queued head stays settled at Enter, yet its transcript receipt still reaches the frame ledger,
-/// so the same author's same body later is injected rather than refused as still unconfirmed.
 #[tokio::test(flavor = "current_thread")]
 async fn s2b_a_received_queued_head_lets_the_same_body_be_injected_again_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -774,30 +772,20 @@ async fn s2b_a_received_queued_head_lets_the_same_body_be_injected_again_pg() {
     let ledger = crate::config::runtime_root()
         .unwrap()
         .join("runtime/injected_frames.json");
-    let received = || {
-        let stored =
-            crate::services::tui_input::human_frame::history::v2::Registry::at(ledger.clone())
-                .json()
-                .unwrap_or_default();
-        stored["passive"].as_array().is_some_and(|passive| {
-            passive.iter().map(|p| &p["entry"]).any(|entry| {
-                entry["id"] == nonce.as_str()
-                    && entry["events"].as_array().is_some_and(|e| !e.is_empty())
-            })
-        })
-    };
-    let mut seen = received();
-    for _ in 0..100 {
-        if seen {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        seen = received();
-    }
+    let stored = crate::services::tui_input::human_frame::history::v2::Registry::at(ledger)
+        .json()
+        .unwrap();
     assert!(
-        seen,
-        "the queued head's receipt must reach the frame ledger"
+        stored["passive"].as_array().unwrap().iter().any(|passive| {
+            let entry = &passive["entry"];
+            entry["id"] == nonce.as_str()
+                && entry["events"]
+                    .as_array()
+                    .is_some_and(|events| !events.is_empty())
+        }),
+        "a settled head already has its exact receipt in the frame ledger"
     );
+    assert!(fixture.disk()["head_injection"].is_null());
     let transition = fixture
         .shared
         .session_transition_locks
@@ -914,10 +902,8 @@ async fn s2b_actual_router_kickoff_settles_a_head_claude_recorded_in_a_paste_blo
     fixture.assert_holder_kept().await;
 }
 
-/// Enter settles the head whatever the transcript records after it, so no receipt can hold it
-/// for a resend; the next kick types the tail.
 #[tokio::test(flavor = "current_thread")]
-async fn s2b_actual_router_kickoff_settles_the_head_at_enter_whatever_receipt_follows_pg() {
+async fn s2b_actual_router_kickoff_keeps_nonexact_receipts_unknown_without_resend_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let block = |inner: &str| paste_block("b0ac", inner, "b0ac");
     let quoted = block("@BODY@");
@@ -936,30 +922,10 @@ async fn s2b_actual_router_kickoff_settles_the_head_at_enter_whatever_receipt_fo
         let fixture = Fixture::new(6_813_431 + offset as u64, "all").await;
         let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
         fixture.pane.set("receipt", &receipt);
-        let before = fixture.queue().await;
+        let before = payloads(items(fixture.disk()));
         fixture.kick().await;
         assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"], "{case}");
-        let disk = fixture.disk();
-        assert!(disk["head_injection"].is_null(), "{case}: {disk}");
-        let terminal = disk["terminal_identities"].as_array().unwrap();
-        assert_eq!(terminal.len(), 1, "{case}");
-        assert_eq!(terminal[0]["primary"], before[0].message_id.get(), "{case}");
-        let after = fixture.queue().await;
-        assert_eq!(
-            format!("{after:?}"),
-            format!("{:?}", &before[1..]),
-            "{case}"
-        );
-        std::fs::remove_file(fixture.pane.path("pasted")).unwrap();
-        fixture.kick().await;
-        let buffer = std::fs::read_to_string(fixture.pane.path("buffer")).unwrap();
-        let nonce = fixture.pane.nonce().unwrap();
-        assert_eq!(
-            buffer,
-            format!("[User: {AUTHOR_NAME} (ID: 200) · {nonce}] distinct tail B"),
-            "{case}: the settled head is never typed again"
-        );
-        assert!(fixture.queue().await.is_empty(), "{case}");
+        fixture.assert_unknown_barrier(before).await;
         fixture.assert_holder_kept().await;
     }
 }

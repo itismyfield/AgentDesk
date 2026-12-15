@@ -1,5 +1,3 @@
-//! Optional C-s, bracketed paste, a fixed settle, and one Enter. No pane is read after a key;
-//! `enter` lets the receipt check finish an unreceived paste with the same pinned key.
 //! An owner is asked twice: ready before any key, and the payload start just before content.
 
 use super::super::owner_input;

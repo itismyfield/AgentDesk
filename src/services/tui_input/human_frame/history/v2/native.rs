@@ -934,9 +934,6 @@ fn prepare_ticket(registration: &mut Registration, ticket: &Ticket) -> Result<()
 #[cfg(unix)]
 pub fn scoped_ticket() -> Result<(Registry, String, Ticket), String> {
     let context = super::context().ok_or("native attempt scope missing")?;
-    if context.receipt_only {
-        return Err("native receipt scope cannot prepare input".into());
-    }
     let ticket = context
         .registry
         .native_ticket(&context.namespace, &context.key)?;
