@@ -21,6 +21,7 @@ use super::{Controller, Header, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint};
+use crate::services::process::reaping::CommandReapExt;
 use crate::services::session_host::ServerWitness;
 use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
 
@@ -141,19 +142,43 @@ impl RelayLaunch {
         owner_node: &str,
         source: Option<&str>,
     ) -> io::Result<bool> {
+        let Some(spec) = Self::owned_spec((root, execution_nonce, owner_node), source)? else {
+            return Ok(false);
+        };
+        if spec.header.destination.to_string() != channel_id {
+            return Ok(false);
+        }
+        Relay::inactive(&spec.dir, &spec.header, false)
+    }
+
+    pub(crate) fn unadmitted_for_recovery(
+        owner: (&str, &str, &str),
+        source: Option<&str>,
+        (destination, turn_nonce): (std::num::NonZeroU64, uuid::Uuid),
+    ) -> io::Result<bool> {
+        let Some(spec) = Self::owned_spec(owner, source)? else {
+            return Ok(false);
+        };
+        if spec.header.destination != destination.get() || turn_nonce.is_nil() {
+            return Ok(false);
+        }
+        Relay::inactive(&spec.dir, &spec.header, true)
+    }
+
+    fn owned_spec(
+        (root, execution_nonce, owner_node): (&str, &str, &str),
+        source: Option<&str>,
+    ) -> io::Result<Option<Spec>> {
         let nonce =
             uuid::Uuid::parse_str(execution_nonce).map_err(|_| invalid("invalid relay nonce"))?;
         let base = Path::new(root).join("ar").join(nonce.simple().to_string());
+        super::journal::check_directory(&base)?;
         let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
-        if spec.dir != base.join(RELAY)
-            || spec.header.execution_nonce != nonce
-            || spec.header.destination.to_string() != channel_id
-            || spec.header.owner_node.as_deref() != Some(owner_node)
-            || source != Some(format!("{}:{}", spec.header.log_id, spec.dir.display()).as_str())
-        {
-            return Ok(false);
-        }
-        Relay::inactive(&spec.dir, &spec.header)
+        Ok((spec.dir == base.join(RELAY)
+            && spec.header.execution_nonce == nonce
+            && spec.header.owner_node.as_deref() == Some(owner_node)
+            && source == Some(format!("{}:{}", spec.header.log_id, spec.dir.display()).as_str()))
+        .then_some(spec))
     }
 
     pub fn reopen(
@@ -303,16 +328,21 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
     }
     command.env_remove(RELAY_ENV);
     command.envs(spec.env);
-    crate::config::test_instance::environment::configure_child_command(&mut command)
-        .map_err(io::Error::other)?;
+    if let Err(error) =
+        crate::config::test_instance::environment::configure_child_command(&mut command)
+    {
+        return relay.fail_before_spawn(io::Error::other(error)).await;
+    }
     command
         .args(&spec.args)
         .current_dir(&spec.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let child = tokio::process::Command::from(command).spawn()?;
-    relay.run(child).await
+    match command.spawn_reaping() {
+        Ok(child) => relay.run_reaping(child).await,
+        Err(error) => relay.fail_before_spawn(error).await,
+    }
 }
 
 /// The relay process's entry when this binary was started with a spec handoff; `None` otherwise.

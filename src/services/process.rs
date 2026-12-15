@@ -1,3 +1,4 @@
+pub(crate) mod child_group;
 pub mod reaping;
 pub mod stream_child;
 
