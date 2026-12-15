@@ -267,7 +267,7 @@ pub async fn restore_inflight_states(
             provider,
             is_dm,
         };
-        if state.agy_drain() {
+        if restart_notice::drains_agy(&state) {
             use super::routing_orphan::Destination;
             if matches!(
                 route.classify(&state, None).await,

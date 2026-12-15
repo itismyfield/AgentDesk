@@ -159,8 +159,42 @@ fn bot_boot_settings() -> crate::config::Config {
 #[path = "runtime_bootstrap/snapshot_reader_tests.rs"]
 mod snapshot_reader_tests;
 
+#[cfg(unix)]
+fn agy_imessage_writer(
+    provider: &ProviderKind,
+    destination: u64,
+) -> Option<crate::services::imsg_reply::agy_input::WriterGate> {
+    use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
+    use crate::services::tui_o::{cutover, ownership, writer::agy_delivery::idle_scan_complete};
+    let enabled = crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+    if !crate::services::agy_acp::plan::allows_input(enabled, provider, true, false) {
+        return None;
+    }
+    let ready = || {
+        let target = cutover::boot_snapshot()?.agy_target(destination)?;
+        crate::services::turn_host::recorded_endpoint(destination, target.logical_channel())?;
+        let root = crate::config::runtime_root()?;
+        if !idle_scan_complete(&root) {
+            return None;
+        }
+        let generation =
+            std::num::NonZeroU64::new(ownership::gate(provider.as_str()).current().epoch()?)?;
+        Some(WriterSelection {
+            root,
+            destination,
+            logical_channel: target.logical_channel(),
+            generation,
+        })
+    };
+    Some(WriterGate::from_selection(destination, ready()))
+}
+
 /// Entry point: start the Discord bot
 pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext) {
+    #[cfg(unix)]
+    if provider == ProviderKind::Antigravity {
+        crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);
+    }
     crate::services::legacy_body_census::ensure_ready().await;
     if crate::services::codex::codex_source_mode_snapshot()
         == crate::services::codex::CodexSourceMode::Invalid
