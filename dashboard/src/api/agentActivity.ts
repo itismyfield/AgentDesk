@@ -1,16 +1,40 @@
-import type { DispatchedSession } from "../types";
+import type { DispatchedSession, DispatchedSessionStatus } from "../types";
+import { parsePgTimestamp } from "../lib/pgTimestamp";
+import { dispatchedSessionListResponseSchema } from "./generated/dashboardResponses";
 import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
+
+function displaySessionStatus(status: string): DispatchedSessionStatus {
+  switch (status) {
+    case "turn_active":
+    case "awaiting_bg":
+    case "awaiting_user":
+    case "idle":
+    case "disconnected":
+    case "aborted":
+    case "working":
+      return status;
+    default:
+      return "disconnected";
+  }
+}
 
 export async function getDispatchedSessions(
   view: boolean | "live" = false,
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
 ): Promise<DispatchedSession[]> {
   const q = view === "live" ? "?view=live" : view ? "?includeMerged=1" : "";
-  const data = await request<{ sessions: DispatchedSession[] }>(
+  const data = await request(
     `/api/dispatched-sessions${q}`,
     opts,
+    dispatchedSessionListResponseSchema,
   );
-  return data.sessions;
+  return data.sessions.map((session) => ({
+    ...session,
+    session_key: session.session_key ?? "",
+    status: displaySessionStatus(session.status),
+    connected_at: session.connected_at ?? 0,
+    last_seen_at: parsePgTimestamp(session.last_seen_at),
+  }));
 }
 
 export async function assignDispatchedSession(

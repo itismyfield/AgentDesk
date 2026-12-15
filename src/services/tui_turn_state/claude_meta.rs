@@ -172,16 +172,13 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
             continue;
         }
         let confirmed = row.confirmed_terminal();
-        if let Some(id) = row.session_id() {
-            if native.as_deref().is_some_and(|seen| seen != id) {
-                return Some(false);
-            }
-            if permission_marker && !closed && confirmed {
-                return Some(true);
-            }
-            permission_marker |= row.kind == Kind::PermissionMode && !id.is_empty();
-            native.get_or_insert_with(|| id.to_owned());
+        let Some(identified) = row.record_session(&mut native) else {
+            return Some(false);
+        };
+        if permission_marker && !closed && confirmed && identified {
+            return Some(true);
         }
+        permission_marker |= row.kind == Kind::PermissionMode && identified;
         if row.completed_reply() {
             return Some(metadata && (close_confirmed || (!require_close && !closed)));
         }
@@ -448,6 +445,13 @@ impl<'a> ClaudeRecord<'a> {
 
     pub(crate) fn turn_end(self) -> bool {
         self.kind == Kind::Result || self.kind.reply_close() || self.interrupted()
+    }
+
+    pub(crate) fn record_session(self, native: &mut Option<String>) -> Option<bool> {
+        let Some(id) = self.session_id() else {
+            return Some(false);
+        };
+        (native.get_or_insert_with(|| id.to_owned()).as_str() == id).then_some(!id.is_empty())
     }
 
     pub(crate) fn confirmed_terminal(self) -> bool {

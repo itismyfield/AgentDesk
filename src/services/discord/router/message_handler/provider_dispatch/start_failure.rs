@@ -70,7 +70,7 @@ pub(super) async fn greeting_permit(
     failed
         .commit(kind, detail, Ok(None), shared, channel, None)
         .await?;
-    Err(EffectFailure::before_key("owner_start_failed"))
+    Err(EffectFailure::start_failed())
 }
 
 #[derive(Clone)]
@@ -480,7 +480,7 @@ impl Failure {
             Some(turn.cancel.clone()),
         )) {
             Ok(None) => Err(error),
-            Ok(Some(_)) | Err(_) => Err(EffectFailure::before_key("owner_start_failed")),
+            Ok(Some(_)) | Err(_) => Err(EffectFailure::start_failed()),
         }
     }
 }

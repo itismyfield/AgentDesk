@@ -1026,7 +1026,9 @@ async fn scenario(role: &str, wake: Wake) {
         }
         assert!(!host::channel_accepts(channel));
         assert_eq!(p5::pinned_source(channel, &pane).unwrap(), None);
+        let restart_checkpoint = Arc::new(std::sync::Mutex::new(None));
         if wake == Wake::ClaudeFresh {
+            use crate::services::tui_o::store::{STORE_DIR_NAME, rotation::CHECKPOINT_FILE};
             assert_eq!(store.peek_binding_checkpoint(channel).unwrap(), Some(0));
             assert!(
                 store
@@ -1035,6 +1037,19 @@ async fn scenario(role: &str, wake: Wake) {
                     .iter()
                     .any(|cursor| cursor.source == source && !cursor.retired)
             );
+            let path = root
+                .path()
+                .join(STORE_DIR_NAME)
+                .join(channel.to_string())
+                .join(CHECKPOINT_FILE);
+            let checkpoint = Arc::clone(&restart_checkpoint);
+            log.on_step(move |text| {
+                if text.contains("stage=\"hosted\" status=\"start\"") {
+                    let bytes = std::fs::read(&path).unwrap();
+                    *checkpoint.lock().unwrap() =
+                        Some(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap());
+                }
+            });
         }
         let mut binding_changes = p5::subscribe_binding_events(channel).unwrap();
         assert_eq!(*binding_changes.borrow_and_update(), stat.seq);
@@ -1073,6 +1088,16 @@ async fn scenario(role: &str, wake: Wake) {
         );
         if allowed {
             accepts(channel).await;
+            if wake == Wake::ClaudeFresh {
+                assert_eq!(
+                    restart_checkpoint.lock().unwrap().as_ref(),
+                    Some(&json!({
+                        "channel": channel,
+                        "seq": pending_seq.unwrap() - 1,
+                        "atomic": true,
+                    })),
+                );
+            }
             assert!(
                 !crate::services::tui_o::alarm::health_reasons()
                     .contains(&format!("tui_o:halted:{channel}"))

@@ -75,6 +75,235 @@ async fn a_channel_whose_binding_log_names_no_switched_source_halts_before_captu
     }
 }
 
+#[test]
+fn the_initial_checkpoint_waits_for_resume_and_is_seeded_only_by_follow() {
+    use crate::services::tui_o::store::spool::source_key;
+    use crate::services::tui_o::writer::{pieces::UnitDeriver, rotation::Sources};
+    use std::collections::VecDeque;
+
+    for missing in [true, false] {
+        let (harness, ids, bindings) = recovery_tests::fixture(2);
+        let (old, new) = (&ids[0], &ids[1]);
+        bindings.commit(rotate(2, old, new, BindingCause::Clear));
+        bindings.events.lock().unwrap()[1].execution_nonce = "replacement".into();
+        let before = harness.channel().rotation().unwrap();
+        if missing {
+            std::fs::remove_file(&old.path).unwrap();
+        }
+        for _ in 0..2 {
+            let mut writer = harness.writer();
+            let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
+            let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+            let resumed = sources.resume(&mut writer, &mut deriver, &mut VecDeque::new());
+            assert_eq!(writer.store().binding_checkpoint().unwrap(), None);
+            assert_eq!(writer.store().rotation().unwrap(), before);
+            if missing {
+                assert!(
+                    matches!(resumed, Err(WriterAlarm::HaltedMissingSource { source, .. }) if source == *old)
+                );
+            } else {
+                resumed.unwrap();
+                assert!(sources.replayed.order_links_checked > 0);
+                sources.follow(&mut writer).unwrap();
+                assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(2));
+                let committed = writer.store().rotation().unwrap();
+                let hop = &committed.successors[&source_key(old)];
+                assert_eq!(
+                    (&hop.source, hop.seq, hop.replaced_by),
+                    (new, Some(2), Some(2))
+                );
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn legacy_checkpoint_waits_for_the_applied_log_before_upgrading() {
+    use crate::services::tui_o::store::StoreError;
+    use crate::services::tui_o::store::spool::source_key;
+    use crate::services::tui_o::writer::actor::run_channel;
+    use tokio::sync::watch;
+
+    for unavailable in ["error", "empty", "gap"] {
+        let (harness, ids, bindings) = recovery_tests::fixture(2);
+        let (old, new) = (&ids[0], &ids[1]);
+        let mut hop = rotate(2, old, new, BindingCause::Clear);
+        hop.execution_nonce = "replacement".into();
+        bindings.commit(hop.clone());
+        let mut following = event(
+            3,
+            BindingRecord::Rejected {
+                detail: "not bound".into(),
+                closes: None,
+            },
+            Utc::now(),
+        );
+        following.execution_nonce.clone_from(&hop.execution_nonce);
+        bindings.commit(following.clone());
+        let mut writer = harness.writer();
+        let store = writer.store();
+        store.set_binding_checkpoint(2).unwrap();
+        let before = store.rotation().unwrap();
+        assert!(matches!(
+            store.commit_binding(&before, 3, None, None),
+            Err(StoreError::Rejected(_))
+        ));
+        assert_eq!(
+            store.binding_snapshot().unwrap(),
+            (before.clone(), Some(2), false)
+        );
+        match unavailable {
+            "error" => bindings.fail(Some("binding storage unavailable")),
+            "empty" => bindings.events.lock().unwrap().clear(),
+            _ => {
+                bindings.events.lock().unwrap().remove(1);
+            }
+        }
+        append(&new.path, &row("m0", "capture after upgrade"));
+
+        let (stop, stopped) = watch::channel(false);
+        let (resumed, ready) = watch::channel(false);
+        let task = tokio::spawn(run_channel(
+            writer,
+            ShadowProvider::Claude,
+            bindings.clone(),
+            stopped,
+            resumed,
+        ));
+        polls(3).await;
+        assert!(!*ready.borrow());
+        assert!(!task.is_finished());
+        assert!(harness.port.posts().is_empty());
+        assert_eq!(
+            harness.store.peek_binding_checkpoint(CHANNEL).unwrap(),
+            Some(2)
+        );
+        assert_eq!(harness.store.peek_rotation(CHANNEL).unwrap(), before);
+        assert!(harness.alarms.taken().iter().any(|alarm| matches!(
+            alarm,
+            WriterAlarm::BindingLogUnavailable {
+                checkpoint: Some(2),
+                ..
+            }
+        )));
+
+        match unavailable {
+            "error" => bindings.fail(None),
+            "empty" => {
+                bindings.commit(bound(
+                    1,
+                    None,
+                    BindingTarget::Source(old.clone()),
+                    BindingCause::Startup,
+                    None,
+                ));
+                bindings.commit(hop);
+                bindings.commit(following);
+            }
+            _ => bindings.events.lock().unwrap().insert(1, hop),
+        }
+        polls(3).await;
+        assert!(*ready.borrow());
+        halt(stop, task).await;
+        let (rotation, checkpoint, atomic) = harness.channel().binding_snapshot().unwrap();
+        assert_eq!((checkpoint, atomic), (Some(3), true));
+        let hop = &rotation.successors[&source_key(old)];
+        assert_eq!(
+            (&hop.source, hop.seq, hop.replaced_by),
+            (new, Some(2), Some(3))
+        );
+        assert_eq!(harness.port.posts(), ["capture after upgrade"]);
+    }
+}
+
+#[test]
+fn replacement_history_outage_holds_initial_and_running_publications_for_retry() {
+    use crate::services::tui_o::store::spool::source_key;
+    use crate::services::tui_o::writer::{pieces::UnitDeriver, rotation::Sources};
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    struct HistoryPort {
+        events: Arc<FakeBindings>,
+        override_read: Mutex<Option<Result<Vec<BindingEvent>, String>>>,
+    }
+
+    impl BindingEvents for HistoryPort {
+        fn binding_events_since(
+            &self,
+            channel: u64,
+            after: u64,
+        ) -> Result<Vec<BindingEvent>, String> {
+            self.events.binding_events_since(channel, after)
+        }
+
+        fn binding_history(&self, channel: u64) -> Result<Vec<BindingEvent>, String> {
+            self.override_read
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| self.events.binding_history(channel))
+        }
+
+        fn subscribe(&self, channel: u64) -> tokio::sync::watch::Receiver<u64> {
+            self.events.subscribe(channel)
+        }
+    }
+
+    for short in [false, true] {
+        let (harness, ids, events) = recovery_tests::fixture(3);
+        let (a, b, c) = (&ids[0], &ids[1], &ids[2]);
+        let bind = |seq, from, to| {
+            let mut event = rotate(seq, from, to, BindingCause::Clear);
+            event.execution_nonce = format!("run-{seq}");
+            events.commit(event);
+        };
+        let port = Arc::new(HistoryPort {
+            events: events.clone(),
+            override_read: Mutex::new(None),
+        });
+        bind(2, a, b);
+        let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, port.clone());
+        let mut writer = harness.writer();
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+        sources
+            .resume(&mut writer, &mut deriver, &mut VecDeque::new())
+            .unwrap();
+
+        for expected in [2, 3] {
+            let before = writer.store().binding_snapshot().unwrap();
+            *port.override_read.lock().unwrap() = Some(if short {
+                Ok(events
+                    .binding_events_since(CHANNEL, 0)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|event| event.seq < expected)
+                    .collect())
+            } else {
+                Err("binding history unavailable".into())
+            });
+            sources.follow(&mut writer).unwrap();
+            assert_eq!(writer.store().binding_snapshot().unwrap(), before);
+            assert!(harness.alarms.taken().iter().any(|alarm| matches!(
+                alarm, WriterAlarm::BindingLogUnavailable { checkpoint, .. } if *checkpoint == before.1
+            )));
+
+            *port.override_read.lock().unwrap() = None;
+            sources.follow(&mut writer).unwrap();
+            let (rotation, checkpoint, atomic) = writer.store().binding_snapshot().unwrap();
+            assert_eq!((checkpoint, atomic), (Some(expected), true));
+            assert_eq!(
+                rotation.successors[&source_key(a)].replaced_by,
+                Some(expected)
+            );
+            if expected == 2 {
+                bind(3, b, c);
+            }
+        }
+    }
+}
+
 #[path = "fork_mask_tests.rs"]
 mod fork_mask_tests;
 #[path = "recovery_tests.rs"]
@@ -139,4 +368,154 @@ async fn a_prelaunch_writer_halts_on_an_old_source_bound_only_past_its_init_floo
     let alarms = harness.alarms.taken();
     let never_read = |a: &WriterAlarm| matches!(a, WriterAlarm::Halted { detail } if detail.contains("never read"));
     assert!(alarms.iter().any(never_read), "{alarms:?}");
+}
+
+#[test]
+fn interrupted_binding_publication_recovers_the_whole_clear_or_rebind() {
+    use crate::services::claude_tui::hook_server::HookEventKind;
+    use crate::services::tui_o::store::{
+        STORE_DIR_NAME, StoreError, fault,
+        rotation::{BOUNDARY_FILE, Boundary, CHECKPOINT_FILE},
+        spool::source_key,
+    };
+    use crate::services::tui_o::writer::{
+        pieces::UnitDeriver, rotation::Sources, test_support::transition::hop_at,
+    };
+    use std::{collections::VecDeque, io::ErrorKind};
+
+    for rebound in [false, true] {
+        for cut in ["before", BOUNDARY_FILE, CHECKPOINT_FILE] {
+            let (harness, path, a, bindings) = started(&row("a", "legacy cursor"));
+            let (_, b) = transcript(&path, "next.jsonl", "next", &row("b", "new output"));
+            let (_, c) = transcript(&path, "close.jsonl", "close", b"");
+            let pane = "fixture-pane";
+            let hook = HookEventKind::SessionStart.as_str();
+            let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+            let mut owed = VecDeque::new();
+            let fresh = || Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
+            let mut sources = fresh();
+            let mut writer = harness.writer();
+            sources
+                .resume(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            sources.follow(&mut writer).unwrap();
+            if rebound {
+                bindings.commit(hop_at(2, pane, Some(&a), &b, BindingCause::Clear, hook));
+                sources.follow(&mut writer).unwrap();
+                writer.store().set_retired(&a, true).unwrap();
+                drop((writer, sources));
+                writer = harness.writer();
+                sources = fresh();
+                sources
+                    .resume(&mut writer, &mut deriver, &mut owed)
+                    .unwrap();
+            }
+            let (previous, old, new) = if rebound { (2, &b, &a) } else { (1, &a, &b) };
+            let next = previous + 1;
+            let before = writer.store().rotation().unwrap();
+            let before_cursor = writer.store().cursor(new).cloned();
+            assert_eq!(
+                before_cursor.as_ref().map(|cursor| cursor.retired),
+                rebound.then_some(true)
+            );
+            let dir = harness
+                ._runtime
+                .path()
+                .join(STORE_DIR_NAME)
+                .join(CHANNEL.to_string());
+            let step = if cut == "before" {
+                fault::Step::RefreshBeforeIntent
+            } else {
+                fault::Step::ReplaceDirSync
+            };
+            let path = if cut == "before" { dir } else { dir.join(cut) };
+            let plant = fault::plant(&path, step, ErrorKind::StorageFull, Some(1));
+            bindings.commit(hop_at(
+                next,
+                pane,
+                Some(old),
+                new,
+                BindingCause::Clear,
+                hook,
+            ));
+            assert!(
+                sources.follow(&mut writer).is_err(),
+                "{cut}, rebound={rebound}"
+            );
+            assert_eq!(writer.store().io_failure(), Some(ErrorKind::StorageFull));
+            drop((plant, writer, sources));
+
+            if cut == "before" {
+                assert_eq!(
+                    harness.store.peek_binding_checkpoint(CHANNEL).unwrap(),
+                    Some(previous)
+                );
+                assert_eq!(harness.store.peek_rotation(CHANNEL).unwrap(), before);
+                let mut writer = harness.writer();
+                assert_eq!(writer.store().cursor(new), before_cursor.as_ref());
+                let mut sources = fresh();
+                sources
+                    .resume(&mut writer, &mut deriver, &mut owed)
+                    .unwrap();
+                sources.follow(&mut writer).unwrap();
+            } else {
+                let blocked = |error| matches!(error, StoreError::Io(error) if error.kind() == ErrorKind::WouldBlock);
+                assert!(blocked(harness.store.peek_rotation(CHANNEL).unwrap_err()));
+                assert!(blocked(
+                    harness.store.peek_binding_checkpoint(CHANNEL).unwrap_err()
+                ));
+                assert!(blocked(harness.store.peek_cursors(CHANNEL).unwrap_err()));
+            }
+
+            let opened = harness.channel();
+            let rotation = opened.rotation().unwrap();
+            let link = rotation.successors.get(&source_key(old)).unwrap();
+            assert_eq!(
+                (&link.source, link.seq, link.proof),
+                (new, Some(next), Some(next))
+            );
+            assert!(!rotation.successors.contains_key(&source_key(new)));
+            assert!(!opened.cursor(new).unwrap().retired);
+            if let Some(mut before) = before_cursor {
+                before.retired = false;
+                assert_eq!(opened.cursor(new), Some(&before));
+            } else {
+                assert_eq!(
+                    rotation.link(new).unwrap().boundary,
+                    Boundary::Owed { from: 0 }
+                );
+                assert_eq!(opened.cursor(new).unwrap().captured_through, 0);
+            }
+            assert_eq!(
+                opened.binding_snapshot().unwrap(),
+                (rotation.clone(), Some(next), true)
+            );
+            drop(opened);
+            assert_eq!(harness.store.peek_rotation(CHANNEL).unwrap(), rotation);
+            assert_eq!(
+                harness.store.peek_binding_checkpoint(CHANNEL).unwrap(),
+                Some(next)
+            );
+
+            bindings.commit(hop_at(
+                next + 1,
+                pane,
+                Some(new),
+                &c,
+                BindingCause::Clear,
+                hook,
+            ));
+            let mut writer = harness.writer();
+            let mut sources = fresh();
+            sources
+                .resume(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            sources.follow(&mut writer).unwrap();
+            assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(next + 1));
+            assert_eq!(
+                writer.store().rotation().unwrap().successors[&source_key(old)],
+                *link
+            );
+        }
+    }
 }

@@ -695,8 +695,6 @@ struct Context {
     registry: Registry,
     namespace: String,
     key: Value,
-    /// A diagnostic receipt thread's copy: it records receipts and registers nothing.
-    receipt_only: bool,
 }
 thread_local! { static CONTEXT: std::cell::RefCell<Option<Context>> = const { std::cell::RefCell::new(None) }; }
 struct Scope(Option<Context>);
@@ -728,7 +726,6 @@ pub fn with_attempt<T>(
             registry: registry.clone(),
             namespace: namespace.into(),
             key: key.clone(),
-            receipt_only: false,
         }))
     });
     let _scope = Scope(previous);
@@ -741,9 +738,6 @@ pub(super) fn scoped_register(
     frame: &str,
 ) -> Option<Result<(), String>> {
     let c = context()?;
-    if c.receipt_only {
-        return Some(Err("a receipt scope registers nothing".into()));
-    }
     let (provider, session, nonce, _) = args;
     let registered = c.registry.registered(&c.namespace, &c.key, path, frame);
     let source = c.registry.source(&c.namespace, &c.key);
@@ -837,27 +831,6 @@ pub(super) fn scoped_observed(
 }
 pub(super) fn scoped() -> bool {
     context().is_some()
-}
-
-/// The exact attempt a diagnostic receipt thread records into: its registry, namespace and key,
-/// and nothing that writes a pane (no writer lease, payload permit or content scope).
-pub(crate) struct ReceiptContext(Context);
-impl ReceiptContext {
-    pub(crate) fn capture() -> Option<Self> {
-        context().map(|c| {
-            Self(Context {
-                receipt_only: true,
-                ..c
-            })
-        })
-    }
-    /// Runs `f` with this attempt's history scope on the calling thread; a registration under it
-    /// is refused, so only the receipt of the already prepared frame is recorded.
-    pub(crate) fn enter<T>(&self, f: impl FnOnce() -> T) -> T {
-        let previous = CONTEXT.with(|slot| slot.replace(Some(self.0.clone())));
-        let _scope = Scope(previous);
-        f()
-    }
 }
 
 /// Live, unabandoned passive and stand-in unbound entries as one V1 list, each beside the passive

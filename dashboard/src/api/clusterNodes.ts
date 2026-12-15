@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { request } from "./httpClient";
+import { dispatchedSessionListResponseSchema } from "./generated/dashboardResponses";
 import { machineResourcesSchema } from "./machineResources";
 
 const providerCheck = z.strictObject({
@@ -83,10 +84,6 @@ const joinInstructions = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("tailnet_origin_unavailable") }),
   z.strictObject({ status: z.literal("postgres_target_unavailable") }),
 ]).refine(value => value.status !== "ready" || value.hub_tailnet_origin === value.trusted_forward_origin);
-const sessionSchema = z.object({
-  id: z.union([z.number(), z.string()]), session_key: z.string(),
-  instance_id: z.string().nullish(), name: z.string().nullish(), provider: z.string(), status: z.string(),
-});
 const outputSchema = z.object({
   recent_output: z.string(), backend: z.string(), available: z.boolean(),
   unavailable_reason: z.string().nullish(), output_format: z.string(), captured_at_ms: z.number(),
@@ -94,7 +91,7 @@ const outputSchema = z.object({
 export type ClusterJoinInstructions = z.infer<typeof joinInstructions>;
 export type ClusterNode = z.infer<typeof nodeSchema>;
 export type ClusterNodesResponse = z.infer<typeof nodesSchema>;
-export type NodeSession = z.infer<typeof sessionSchema>;
+export type NodeSession = z.infer<typeof dispatchedSessionListResponseSchema>["sessions"][number];
 export const getClusterNodes = (signal?: AbortSignal) => request("/api/cluster/nodes", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
 }, nodesSchema);
@@ -112,7 +109,7 @@ export const probeClusterNode = (node: ClusterNode, signal: AbortSignal) => {
 };
 export const getNodeSessions = (signal?: AbortSignal) => request("/api/dispatched-sessions", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
-}, z.object({ sessions: z.array(sessionSchema) }));
+}, dispatchedSessionListResponseSchema);
 export const getNodeSessionOutput = (id: number | string, signal?: AbortSignal) => request(
   `/api/sessions/${encodeURIComponent(id)}/output?lines=100`,
   { signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0 }, outputSchema,

@@ -7,7 +7,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from check_tui_o_admission import ADOPTION, CLAIMS, CLAUDE_IDLE_RUNTIME, CODEX_IDLE_ROLLOUT, CUTOVER, INTAKE, source_problems
+from check_tui_o_admission import (
+    ADOPTION,
+    CLAIMS,
+    CLAUDE_IDLE_RUNTIME,
+    CODEX_IDLE_ROLLOUT,
+    CUTOVER,
+    IDLE_RECOVERY,
+    IDLE_RELAY_SOURCES,
+    INTAKE,
+    source_problems,
+)
 from rust_production import _production_text
 
 
@@ -65,16 +75,31 @@ class AdmissionTest(unittest.TestCase):
     def test_codex_idle_producers_stay_with_the_original_recovery(self):
         source = (ROOT / CODEX_IDLE_ROLLOUT).read_text(encoding="utf-8")
         self.assertEqual(self.errors(CODEX_IDLE_ROLLOUT, source), [])
-        mutated = source.replace("recover_idle_partial_response(", "unused_recovery(", 1)
-        self.assertIn("Codex idle producers", "\n".join(self.errors(CODEX_IDLE_ROLLOUT, mutated)))
+        missing = source.replace("recover_idle_partial_response(", "unused_recovery(", 1)
+        self.assertIn("retained idle recovery", "\n".join(self.errors(CODEX_IDLE_ROLLOUT, missing)))
+        moved = missing.replace("if !scan_legacy_inputs {", "recover_idle_partial_response(); if !scan_legacy_inputs {", 1)
+        self.assertNotEqual(moved, missing)
+        self.assertIn("before fresh input", "\n".join(self.errors(CODEX_IDLE_ROLLOUT, moved)))
 
     def test_periodic_claude_tail_only_resumes_retained_body(self):
         source = (ROOT / CLAUDE_IDLE_RUNTIME).read_text(encoding="utf-8")
         self.assertEqual(self.errors(CLAUDE_IDLE_RUNTIME, source), [])
-        fresh = source.replace("clear_external_input_bridge_lease_if_current(", "spawn_claude_idle_response_tail_once(", 1)
-        self.assertIn("fresh prompt path", "\n".join(self.errors(CLAUDE_IDLE_RUNTIME, fresh)))
+        fresh = source.replace("scan_claude_idle_transcript_for_prompt(", "spawn_claude_idle_response_tail_once(", 1)
+        self.assertNotEqual(fresh, source)
+        self.assertIn("retired idle producer", "\n".join(self.errors(CLAUDE_IDLE_RUNTIME, fresh)))
         missing = source.replace("recover_idle_partial_response(", "unused_recovery(", 1)
-        self.assertIn("retain the unpublished and pinned recovery paths", "\n".join(self.errors(CLAUDE_IDLE_RUNTIME, missing)))
+        self.assertIn("retained idle recovery", "\n".join(self.errors(CLAUDE_IDLE_RUNTIME, missing)))
+
+    def test_idle_relay_keeps_only_retained_terminal_recovery(self):
+        self.assertFalse((ROOT / "src/services/discord/tui_prompt_relay/claude_idle_bridge.rs").exists())
+        for path in IDLE_RELAY_SOURCES:
+            with self.subTest(path=path):
+                source = (ROOT / path).read_text(encoding="utf-8")
+                self.assertEqual(self.errors(path, source), [])
+                restored = source + "\nfn retired() { run_codex_idle_response_tail(); }\n"
+                self.assertIn("retired idle producer", "\n".join(self.errors(path, restored)))
+                if path in IDLE_RECOVERY:
+                    self.assertEqual(_production_text(ROOT / path).count("recover_idle_partial_response("), 1)
 
     def test_the_live_transport_stays_inside_its_claim(self):
         source = (ROOT / CLAIMS).read_text(encoding="utf-8")

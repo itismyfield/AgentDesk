@@ -292,7 +292,7 @@ export interface DispatchedSession {
   linked_agent_id: string | null;
   agent_id?: string | null;
   inferred_linked_agent?: boolean;
-  provider: CliProvider;
+  provider: string | null;
   model: string | null;
   status: DispatchedSessionStatus;
   active_dispatch_id?: string | null;

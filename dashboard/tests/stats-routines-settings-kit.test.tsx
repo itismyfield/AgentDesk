@@ -338,6 +338,15 @@ describe("Slice 4 — Settings: live runtime health truth, kit IntegrationSettin
       "GET /api/health/detail": () => ({
         body: {
           status: "healthy",
+          version: "2.4.1",
+          db: true,
+          dashboard: true,
+          deferred_hooks: 0,
+          queue_depth: 0,
+          watcher_count: 0,
+          recovery_duration: 0,
+          degraded_reasons: [],
+          startup_degraded_reasons: [],
           providers: [
             { name: "claude", connected: true, active_turns: 1, queue_depth: 0, sessions: 3, restart_pending: false, last_turn_at: null },
             { name: "codex", connected: true, active_turns: 0, queue_depth: 0, sessions: 2, restart_pending: false, last_turn_at: null },

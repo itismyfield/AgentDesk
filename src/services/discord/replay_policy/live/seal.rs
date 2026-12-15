@@ -14,6 +14,14 @@ pub(crate) fn can_activate(
         && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
 }
 
+pub fn permits_exact_retry(
+    provider: &ProviderKind,
+    driver: ProviderSessionDriver,
+    runtime: &str,
+) -> bool {
+    runtime == "owned_direct" && can_activate(provider.clone(), driver, None)
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct Seal {
     claimed: bool,
