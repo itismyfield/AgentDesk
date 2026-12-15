@@ -222,6 +222,27 @@ pub fn execution_context(provider: &str, nonce: &str) -> Result<BindingContext, 
     Ok(ctx)
 }
 
+pub(crate) fn verified_codex_execution_root(
+    channel: u64,
+    source: &Path,
+    (logical, nonce): (&str, &str),
+    started: DateTime<Utc>,
+) -> Option<PathBuf> {
+    let context = execution_context("codex", nonce).ok()?;
+    let root = context.provider_root?;
+    if context.channel_id != Some(channel)
+        || context.tmux_session != logical
+        || context.owner_runtime_root != session_host::current_tmux_owner_marker()
+        || context.created_at > started
+        || !fs::canonicalize(source)
+            .ok()?
+            .starts_with(fs::canonicalize(&root).ok()?)
+    {
+        return None;
+    }
+    Some(root)
+}
+
 /// Execution `nonce`'s context when `env_path`, as a provider's environment holds it, is
 /// exactly that execution's own context path.
 pub(crate) fn context_names_execution(

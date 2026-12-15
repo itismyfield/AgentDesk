@@ -1,7 +1,7 @@
 use super::truncate_str;
 use crate::services::discord::formatting::owner_error_response;
-use crate::services::turn_summary_line::provider_error_presentation::{
-    PROVIDER_FAILURE_SUMMARY, codex_quota_code, quota_summary,
+use crate::services::turn_summary_line::{
+    PROVIDER_FAILURE_SUMMARY, prompt_context_limit, quota_summary,
 };
 use chrono::{DateTime, Utc};
 
@@ -25,16 +25,8 @@ pub(super) fn provider_error_presentation(
     now: DateTime<Utc>,
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> ProviderErrorPresentation {
-    let combined = format!("{message} {stderr}").to_lowercase();
-    let prompt_too_long = combined.contains("prompt is too long")
-        || combined.contains("prompt too long")
-        || combined.contains("context_length_exceeded")
-        || combined.contains("max_tokens")
-        || combined.contains("context window")
-        || combined.contains("token limit");
     let detail = provider_error_detail(message, stderr);
-
-    if prompt_too_long && !codex_quota_code(provider_name, &combined) {
+    if prompt_context_limit(provider_name, message, stderr) {
         return ProviderErrorPresentation::PromptTooLong(
             super::super::super::response_delivery::prompt_too_long_guidance(&detail),
         );

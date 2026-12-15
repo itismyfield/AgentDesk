@@ -29,7 +29,7 @@ pub struct TuiTerminalRange {
 pub type CodexRange = TuiTerminalRange;
 
 #[derive(Debug)]
-pub struct TerminalRowUnverified;
+struct TerminalRowUnverified;
 
 fn nonempty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
@@ -509,7 +509,7 @@ impl TuiTerminalRange {
     pub fn revalidated_source(
         &self,
         local: &InflightTurnState,
-    ) -> Result<Option<CodexRange>, TerminalRowUnverified> {
+    ) -> Result<Option<CodexRange>, impl std::fmt::Debug + use<>> {
         self.with_revalidated_row(local, |fresh| {
             let source = &self.source;
             let (start, end) = source.range;
@@ -832,10 +832,7 @@ mod tests {
             assert_eq!(source.source.delivery_channel_id, local.channel_id);
             persisted.set_relay_owner_kind(RelayOwnerKind::Watcher);
             save_inflight_state_in_root(&root, &persisted).unwrap();
-            assert!(matches!(
-                latch.revalidated_source(&local),
-                Err(TerminalRowUnverified)
-            ));
+            assert!(latch.revalidated_source(&local).is_err());
         }
     }
 

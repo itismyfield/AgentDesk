@@ -17,10 +17,16 @@ use crate::services::provider::CancelToken;
 /// A turn's first provider terminal as the live tail accepts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayedTerminal {
-    pub kind: NativeTerminalKind,
-    pub end: u64,
+    pub(super) kind: NativeTerminalKind,
+    pub(super) end: u64,
     pub(crate) result: String,
-    pub error: Option<CodexTurnError>,
+    pub(super) error: Option<CodexTurnError>,
+}
+
+impl ReplayedTerminal {
+    pub fn into_parts(self) -> (NativeTerminalKind, u64, Option<CodexTurnError>) {
+        (self.kind, self.end, self.error)
+    }
 }
 
 impl super::RolloutRecordDecoder {

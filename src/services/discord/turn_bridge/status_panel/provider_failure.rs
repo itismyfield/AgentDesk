@@ -3,7 +3,7 @@
 use super::super::*;
 use super::{StatusPanelSurface, purge, singleton, status_panel_message_missing_error};
 
-pub(in crate::services::discord::turn_bridge) use crate::services::turn_summary_line::provider_error_presentation::PROVIDER_FAILURE_SUMMARY;
+pub(in crate::services::discord::turn_bridge) use crate::services::turn_summary_line::PROVIDER_FAILURE_SUMMARY;
 
 /// Whether the turn ends on the bridge's own provider failure notice, not on an answer or on a
 /// stale-resume retry, requeue or silent turn that keep their own handling.

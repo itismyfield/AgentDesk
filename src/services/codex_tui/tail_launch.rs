@@ -5,7 +5,10 @@ use crate::services::agent_protocol::StreamMessage;
 use crate::services::codex_tui::rollout_tail::{self, CodexTuiTailResult};
 use crate::services::codex_tui::session::CodexTuiSessionSelection;
 use crate::services::provider::CancelToken;
-use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
+use crate::services::tui_prompt_dedupe::binding_context::{
+    BindingContext, verified_codex_execution_root,
+};
+use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc::Sender};
 use std::time::SystemTime;
@@ -30,6 +33,25 @@ impl ValidatedTail {
     pub(crate) fn context(&self) -> &BindingContext {
         &self.context
     }
+}
+
+pub fn verified_codex_execution_reset(
+    channel: u64,
+    source: &Path,
+    execution: (&str, &str),
+    started: DateTime<Utc>,
+    observed: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    use crate::services::provider_auth_profile::{
+        codex_profile_for_sessions, queries::codex_subscription_profile,
+    };
+    let root = verified_codex_execution_root(channel, source, execution, started)?;
+    let profile = codex_profile_for_sessions(&root)?;
+    crate::services::turn_summary_line::quota::codex_exhausted_reset(
+        &profile,
+        observed,
+        codex_subscription_profile,
+    )
 }
 
 fn verified(context: &BindingContext) -> bool {

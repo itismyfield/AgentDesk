@@ -441,7 +441,7 @@ pub(super) async fn handle_stream_content_message(
                                 let owner = ctx.cancel_token.herdr_interrupt_state()?;
                                 let start = owner.turn_start.get()?;
                                 let now = chrono::Utc::now();
-                                crate::services::turn_summary_line::quota::verified_codex_execution_reset(
+                                crate::services::codex_tui::tail_launch::verified_codex_execution_reset(
                                     channel_id.get(), &start.source,
                                     (&owner.owner.logical_key, &start.execution_nonce),
                                     start.submitted_at.unwrap_or(now), now,

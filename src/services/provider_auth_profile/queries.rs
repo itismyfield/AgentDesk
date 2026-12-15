@@ -14,6 +14,17 @@ pub fn provider_auth_catalog() -> HashMap<String, ProviderAuthProfileDef> {
         .unwrap_or_default()
 }
 
+pub(crate) fn codex_subscription_profile(profile: &str) -> bool {
+    profile != "default"
+        && provider_auth_catalog().get(profile).is_some_and(|binding| {
+            binding.provider.eq_ignore_ascii_case("codex")
+                && binding
+                    .env
+                    .get("OPENAI_API_KEY")
+                    .is_none_or(|value| value.trim().is_empty())
+        })
+}
+
 pub fn provider_auth_primary_profiles() -> PrimaryProfileMap {
     load_runtime_auth_catalog()
         .map(|snapshot| snapshot.primary_profiles)

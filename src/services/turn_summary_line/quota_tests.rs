@@ -908,7 +908,7 @@ fn antigravity_footer_requires_both_account_witnesses_and_the_used_model_group()
 #[test]
 fn codex_quota_error_uses_only_current_exhausted_windows_of_the_verified_profile() {
     use crate::services::agent_protocol::CodexTurnError;
-    use crate::services::turn_summary_line::provider_error_presentation::codex_terminal_notice;
+    use crate::services::turn_summary_line::codex_terminal_notice;
     use chrono::TimeZone;
 
     let now = Utc.with_ymd_and_hms(2026, 12, 13, 0, 0, 0).unwrap();

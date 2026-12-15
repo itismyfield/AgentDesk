@@ -3,47 +3,29 @@ use chrono_tz::Asia::Seoul;
 use std::fmt::Write;
 
 use crate::domain::provider::ProviderKind;
+use crate::services::agent_recovery::detector::has_account_quota_marker;
+use crate::services::codex_tui::rollout_index::summary_context::is_codex_quota_code;
 
 mod quota_reset;
 
 pub const PROVIDER_FAILURE_SUMMARY: &str = "provider가 응답을 완료하지 못했어요.";
 
-pub(crate) const TEMPORARY_USAGE_LIMIT_MARKER: &str = "not your usage limit";
-
-pub fn has_account_quota_marker(lowercase_message: &str) -> bool {
-    if lowercase_message.contains(TEMPORARY_USAGE_LIMIT_MARKER) {
-        return false;
-    }
-    [
-        "quota exceeded",
-        "quota exhausted",
-        "exceeded your current quota",
-        "insufficient_quota",
-        "resource_exhausted",
-        "usage limit",
-        "you've hit your limit",
-        "quota has been exceeded",
-    ]
-    .iter()
-    .any(|marker| lowercase_message.contains(marker))
-}
-
-pub(crate) fn is_codex_quota_code(value: &str) -> bool {
-    [
-        "usage_limit_exceeded",
-        "usageLimitExceeded",
-        "usage_limit_reached",
-        "usageLimitReached",
-    ]
-    .into_iter()
-    .any(|code| value.eq_ignore_ascii_case(code))
-}
-
-pub fn codex_quota_code(provider: &str, diagnostic: &str) -> bool {
+fn codex_quota_code(provider: &str, diagnostic: &str) -> bool {
     provider == ProviderKind::Codex.display_name()
         && diagnostic
             .split(|value: char| !(value.is_ascii_alphanumeric() || value == '_'))
             .any(is_codex_quota_code)
+}
+
+pub fn prompt_context_limit(provider: &str, message: &str, code: &str) -> bool {
+    let combined = format!("{message} {code}").to_lowercase();
+    let prompt_too_long = combined.contains("prompt is too long")
+        || combined.contains("prompt too long")
+        || combined.contains("context_length_exceeded")
+        || combined.contains("max_tokens")
+        || combined.contains("context window")
+        || combined.contains("token limit");
+    prompt_too_long && !codex_quota_code(provider, &combined)
 }
 
 pub fn quota_summary(
@@ -70,7 +52,7 @@ pub fn quota_summary(
     Some(summary)
 }
 
-pub fn codex_terminal_notice(
+pub(crate) fn codex_terminal_notice(
     message: &str,
     code: &str,
     observed: Option<DateTime<Utc>>,

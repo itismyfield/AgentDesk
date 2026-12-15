@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use crate::services::agent_protocol::{
     CodexTurnError, NativeTerminalKind, StreamMessage, codex_payload_turn_id, same_codex_turn,
 };
+use crate::services::codex_tui::rollout_index::summary_context::task_complete_error;
 use crate::services::provider::ReadOutputResult;
 
 use super::{RelaySuppressionSender, RolloutFinalizePath};
@@ -534,7 +535,7 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
         }
         "task_complete" => {
             let own = started_turn_named_by(state, payload);
-            if let Some(error) = CodexTurnError::from_task_complete(payload) {
+            if let Some(error) = task_complete_error(payload) {
                 if !state.mixed_turn
                     && !state.turn_aborted_seen
                     && !state.own_turn_complete_seen

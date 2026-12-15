@@ -62,16 +62,29 @@ impl AdmittedRestartTerminal {
         }
         if let Some(error) = &state.tui_terminal_error {
             let now = chrono::Utc::now();
-            return Some(crate::services::turn_summary_line::provider_error_presentation::codex_terminal_notice(
-                &error.message, &error.code, Some(now), || {
-                    let saved = state.herdr_turn_start.as_ref().filter(|start| start.turn_nonce == self.turn_nonce)?;
+            use crate::services::turn_summary_line::{PROVIDER_FAILURE_SUMMARY, quota_summary};
+            let summary = quota_summary(
+                ProviderKind::Codex.display_name(),
+                &error.message,
+                &error.code,
+                Some(now),
+                || {
+                    let saved = state
+                        .herdr_turn_start
+                        .as_ref()
+                        .filter(|start| start.turn_nonce == self.turn_nonce)?;
                     let logical = state.tmux_session_name.as_deref()?;
-                    crate::services::turn_summary_line::quota::verified_codex_execution_reset(
-                        state.channel_id, &saved.start.source, (logical, &saved.start.execution_nonce),
-                        saved.start.submitted_at.unwrap_or(now), now,
+                    crate::services::codex_tui::tail_launch::verified_codex_execution_reset(
+                        state.channel_id,
+                        &saved.start.source,
+                        (logical, &saved.start.execution_nonce),
+                        saved.start.submitted_at.unwrap_or(now),
+                        now,
                     )
                 },
-            ));
+            )
+            .unwrap_or_else(|| PROVIDER_FAILURE_SUMMARY.to_owned());
+            return Some(format!("⚠️ {summary}"));
         }
         let stored = state.full_response.clone();
         (!stored.trim().is_empty())

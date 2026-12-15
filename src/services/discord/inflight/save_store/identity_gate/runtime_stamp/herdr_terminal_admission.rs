@@ -366,12 +366,12 @@ fn replay(
         ProviderKind::Codex => {
             let decoder =
                 crate::services::codex_tui::rollout_tail::RolloutRecordDecoder::replay_herdr_turn;
-            let terminal = decoder(file, start.offset, len, actor)?;
+            let (kind, end, error) = decoder(file, start.offset, len, actor)?.into_parts();
             Some(Replayed {
-                kind: terminal.kind,
+                kind,
                 start: start.offset,
-                end: terminal.end,
-                error: terminal.error,
+                end,
+                error,
             })
         }
         #[cfg(unix)]

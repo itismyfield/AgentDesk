@@ -3,7 +3,11 @@
 use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
-pub mod provider_error_presentation;
+mod provider_error_presentation;
+pub(crate) use provider_error_presentation::codex_terminal_notice;
+pub use provider_error_presentation::{
+    PROVIDER_FAILURE_SUMMARY, prompt_context_limit, quota_summary,
+};
 pub mod quota;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

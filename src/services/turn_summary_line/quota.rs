@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::{LazyLock, RwLock};
 
 use chrono::{DateTime, Utc};
@@ -306,55 +305,12 @@ pub(crate) fn verified_codex_quota(profile: &str) -> Option<Quota> {
     profile_quota(&cache, "codex", profile, Utc::now())
 }
 
-pub(crate) fn codex_execution_profile(
-    channel: u64,
-    source: &Path,
-    (logical, nonce): (&str, &str),
-    started: DateTime<Utc>,
-) -> Option<String> {
-    let context =
-        crate::services::tui_prompt_dedupe::binding_context::execution_context("codex", nonce)
-            .ok()?;
-    let root = context.provider_root.as_deref()?;
-    if context.channel_id != Some(channel)
-        || context.tmux_session != logical
-        || context.owner_runtime_root != crate::services::session_host::current_tmux_owner_marker()
-        || context.created_at > started
-        || !std::fs::canonicalize(source)
-            .ok()?
-            .starts_with(std::fs::canonicalize(root).ok()?)
-    {
-        return None;
-    }
-    crate::services::provider_auth_profile::codex_profile_for_sessions(root)
-}
-
-pub fn verified_codex_execution_reset(
-    channel: u64,
-    source: &Path,
-    execution: (&str, &str),
-    started: DateTime<Utc>,
-    observed: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
-    let profile = codex_execution_profile(channel, source, execution, started)?;
-    verified_codex_exhausted_reset(&profile, observed)
-}
-
-pub(crate) fn verified_codex_exhausted_reset(
+pub(crate) fn codex_exhausted_reset(
     profile: &str,
     observed: DateTime<Utc>,
+    is_subscription: impl FnOnce(&str) -> bool,
 ) -> Option<DateTime<Utc>> {
-    if profile == "default" {
-        return None;
-    }
-    let auth = crate::services::provider_auth_profile::queries::provider_auth_catalog();
-    let binding = auth.get(profile)?;
-    if !binding.provider.eq_ignore_ascii_case("codex")
-        || binding
-            .env
-            .get("OPENAI_API_KEY")
-            .is_some_and(|value| !value.trim().is_empty())
-    {
+    if !is_subscription(profile) {
         return None;
     }
     let cache = CACHE.try_read().ok()?;
