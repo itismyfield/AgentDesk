@@ -593,14 +593,14 @@ host_parity:
     verdict: 같음
     owner: '검증된 외부 직접 채널 계약 main 충족(T1 `c58617c5ca` 및 mm3 `ef2256904f`). 나머지 origin·스레드는 #8125'
     evidence: '`src/server/routes/domains/runtime.rs:132–138`, `src/server/routes/agents_turn_target.rs:191,222`, `src/services/discord/router/message_handler/headless_turn.rs:35,157`,
-      `src/services/discord/health/turn_deliver/inject/herdr.rs:165`'
+      `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`'
   - feature_id: message-delivery
     scope: API의 idle transcript 제출·origin 보존
     tmux: tmux 전용 fast path와 일반 owner/queue 경로
     herdr: 일반 owner/queue 경로와 실제 Herdr pane의 evidence가 있는 inject. tmux 제출 fast path는 조건 제외
     verdict: 다름
     owner: '#8125가 origin별 동일 custody와 전달 시점 검증'
-    evidence: '`src/services/discord/health/turn_deliver/inject.rs:310`, `src/services/discord/health/turn_deliver/inject/herdr.rs:165`,
+    evidence: '`src/services/discord/health/turn_deliver/inject.rs:310`, `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`,
       `src/server/routes/agents_turn_deliver/origin_admission.rs:9,85`. Cancel 후 중복 전송 금지'
   - feature_id: message-delivery
     scope: iMessage 답장 대상
@@ -617,7 +617,7 @@ host_parity:
     verdict: 같음
     owner: '#8114 실제 Herdr Claude 사용 확인으로 종료. 양쪽 provider·native/managed 지연과 전량 확인 #8120'
     evidence: '`src/services/discord/router/intake_gate/busy_inject.rs:82,279,298,307,369`, `src/services/discord/router/message_handler/intake_turn.rs:161`,
-      `src/services/discord/health/turn_deliver/inject/herdr.rs:165`'
+      `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`'
     coverage_tuples:
     - host: herdr
       provider: claude

@@ -151,8 +151,13 @@ impl Adapter {
         ];
         BusyReport::outcome(match run_herdr(&self.target, &plan, None) {
             InputRun::Applied => {
-                receipt(request, frame, offset, self.target.clone());
-                BusyOutcome::Submitted
+                let receipt =
+                    busy_inject::confirm_sent(request, offset, &frame, &busy_inject::TIMING);
+                resolve_prior_hold(request.session.to_owned(), self.target.clone());
+                match receipt {
+                    Ok(()) => BusyOutcome::Submitted,
+                    Err(error) => BusyOutcome::Uncertain(error.reason()),
+                }
             }
             InputRun::Refused(_) if !park => {
                 history::withdraw(request.nonce, request.transcript);
@@ -171,27 +176,16 @@ impl Adapter {
     }
 }
 
-/// Waits for the frame's transcript record, then judges an earlier input hold of the session once.
-fn receipt(request: &Request<'_>, text: String, offset: u64, target: HerdrTarget) {
-    let (path, nonce) = (request.transcript.to_path_buf(), request.nonce.to_string());
-    let session = request.session.to_owned();
-    let scope = history::ReceiptScope::capture();
-    let timing = &busy_inject::TIMING;
+fn resolve_prior_hold(session: String, target: HerdrTarget) {
     let _ = std::thread::Builder::new()
-        .name("claude-receipt".into())
+        .name("claude-prior-hold".into())
         .spawn(move || {
-            let deadline = std::time::Instant::now() + timing.confirm_window;
-            let receipt = (path.as_path(), offset, nonce.as_str(), text.as_str());
-            let wait = || busy_inject::await_receipt(receipt, deadline, timing.confirm_poll);
-            let result = scope.enter(wait);
-            tracing::debug!(%nonce, ?result, "Claude Herdr injection receipt diagnostic");
             use crate::services::claude::herdr_turn::hold_resolve::{LivePorts, after_busy};
-            let target = &target;
             after_busy(
                 &session,
                 target.execution_nonce(),
                 &LivePorts {
-                    target,
+                    target: &target,
                     notice: None,
                 },
             );
