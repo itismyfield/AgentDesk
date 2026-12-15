@@ -99,7 +99,8 @@ impl Failure {
         Self::veto(NoKey::new(Cause::Other, detail))
     }
 
-    pub fn before_effect(refusal: crate::domain::retry_wait::BeforeEffect) -> Self {
+    #[cfg(unix)]
+    pub(super) fn before_effect(refusal: crate::domain::retry_wait::BeforeEffect) -> Self {
         use crate::domain::retry_wait::BeforeEffect;
         match refusal {
             BeforeEffect::FrontChanged => {
@@ -119,7 +120,8 @@ impl Failure {
         }
     }
 
-    pub fn failed(detail: String) -> Self {
+    #[cfg(unix)]
+    pub(super) fn failed(detail: String) -> Self {
         Self {
             proof: Refusal::BeforeContent,
             wire: format!("Failed({detail:?})"),

@@ -21,8 +21,7 @@ pub(super) async fn settle(
     let Err(error) = result else {
         return;
     };
-    let episode = hold_once::Episode::of(mailbox, channel, original, error);
-    if hold_once::effects_repeated(channel, episode) {
+    if hold_once::effects_repeated(mailbox, channel, original, error) {
         return;
     }
     let id = ChannelId::new(channel);

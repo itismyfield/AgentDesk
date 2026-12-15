@@ -527,7 +527,7 @@ async fn admit_raw(
 
 /// The ticket a Discord original derives from its provider, channel and sources, so every
 /// re-entry of the same message, after Pending or a restart, names the same admission.
-pub fn discord_ticket(
+fn discord_ticket(
     provider: &ProviderKind,
     channel: ChannelId,
     message: u64,

@@ -13,10 +13,10 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, RecoveryDoneSigna
 
 /// Why a front is held, without the paths, nonces, times or wording an error string carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reason(Refusal);
+pub(super) struct Reason(Refusal);
 
 impl Reason {
-    pub fn of(failure: &Failure) -> Self {
+    pub(super) fn of(failure: &Failure) -> Self {
         Self(failure.proof())
     }
 
@@ -26,7 +26,7 @@ impl Reason {
 }
 
 /// One hold: the original's routing identity, its typed reason and the generations judging it.
-pub struct Episode {
+pub(super) struct Episode {
     ticket: Option<String>,
     message: u64,
     queued_generation: u64,
@@ -47,7 +47,7 @@ impl PartialEq for Episode {
 }
 
 impl Episode {
-    pub fn of(
+    pub(super) fn of(
         mailbox: &ChannelMailboxHandle,
         channel: u64,
         front: &Front,
@@ -84,14 +84,20 @@ pub(super) async fn judge<T>(handoff: impl Future<Output = T>) -> (T, Option<Epi
 }
 
 /// Checks the effect decision and carries its original identity back to the drive.
-pub fn effects_repeated(channel: u64, episode: Episode) -> bool {
+pub fn effects_repeated(
+    mailbox: &ChannelMailboxHandle,
+    channel: u64,
+    front: &Front,
+    error: &Failure,
+) -> bool {
+    let episode = Episode::of(mailbox, channel, front, error);
     let repeated = recent().get(&channel) == Some(&episode);
     let _ = JUDGED.try_with(|judged| judged.replace(Some(episode)));
     repeated
 }
 
 /// Records how the channel's pass ended: a hold, or `None` for anything else, which ends it.
-pub fn record(channel: u64, episode: Option<Episode>) -> Change {
+pub(super) fn record(channel: u64, episode: Option<Episode>) -> Change {
     let mut recent = recent();
     let Some(episode) = episode else {
         recent.remove(&channel);
