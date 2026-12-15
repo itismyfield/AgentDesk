@@ -56,6 +56,13 @@ async fn claim(
     anchor: serenity::MessageId,
 ) -> bool {
     register_binding(tmux, output);
+    shared.tmux_watchers.insert(
+        channel,
+        crate::services::discord::session_relay_sink::tests::idle_relay_harness::live_watcher(
+            tmux,
+            output.to_str().unwrap(),
+        ),
+    );
     let mut lease = ExternalInputRelayLease::unassigned(Some(channel.get()));
     lease.turn_id = Some(format!("external-5704-{}", anchor.get()));
     lease.relay_owner = ExternalInputRelayOwner::BridgeAdapter;

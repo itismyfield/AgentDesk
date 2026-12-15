@@ -1,9 +1,17 @@
 use super::*;
+use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
+use crate::services::discord::inflight::{self, InflightEpisodePin, InflightTurnIdentity};
+use crate::services::provider::{ReadOutputResult, SessionProbe};
 use crate::services::session_host;
 
 #[test]
 fn synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(concat!(
+        module_path!(),
+        "::synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor"
+    )) {
+        return;
+    }
     let _telemetry = crate::services::observability::lock_env_then_runtime();
     crate::services::observability::reset_for_tests();
     let temp = tempfile::tempdir().unwrap();
@@ -30,6 +38,7 @@ fn synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor() 
             let assistant = serde_json::json!({"type":"assistant", "sessionId":"native-ordering-session", "message":{"content":[{"type":"text", "text":body}]}});
             let terminal = serde_json::json!({"type":"result", "session_id":"native-ordering-session", "subtype":"success", "result":body});
             std::fs::write(&output, format!("{user}\n{assistant}\n{terminal}\n")).unwrap();
+            let output = std::fs::canonicalize(output).unwrap();
             crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(tmux,
                 crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
                     runtime_kind: runtime,
@@ -43,11 +52,11 @@ fn synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor() 
             lease.runtime_kind = Some(runtime);
             let lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
                 provider.as_str(), tmux, lease);
-            assert!(synthetic_start::claim_tui_direct_synthetic_turn(
-                &shared, &provider, channel, tmux, "terminal ordering prompt", anchor, &lease,
-            ).await.claimed);
-            let original_actor = crate::services::discord::mailbox_snapshot(&shared, channel)
-                .await.cancel_token.expect("synthetic admission retains A");
+            let legacy_row = build_tui_direct_synthetic_inflight_state(
+                provider.clone(), channel, anchor, None, "terminal ordering prompt", tmux,
+                Some(&output), 0, &lease, RelayOwnerKind::None,
+            );
+            let original_actor = synthetic_start::tests::restore_legacy_claim(&shared, legacy_row).await;
             let original_row = crate::services::discord::inflight::load_inflight_state_read_only(
                 &provider, channel.get()).expect("synthetic admission persists A's row");
             assert_eq!(original_actor.turn_nonce(), original_row.turn_nonce.as_deref());
@@ -60,31 +69,49 @@ fn synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor() 
                 ).await);
             }
             let gateway = Arc::new(S3Gateway { local_delivery: true, ..Default::default() });
-            let (tx, rx) = mpsc::channel();
-            let (reader_end_tx, reader_end_rx) = tokio::sync::oneshot::channel();
-            let reader = super::synthetic_bridge_handoff_pg_tests::spawn_handoff_reader(
-                &output, 0, tmux, tx, reader_end_tx,
-            );
-            let delivered = tokio::time::timeout(Duration::from_secs(5),
-                claude_idle_bridge::stream_tui_idle_response_with_gateway(
-                    &shared, provider.clone(), channel,
-                    claude_idle_bridge::IdleBridgeSource {
-                        tmux_session_name: tmux, output_path: &output, start_offset: 0,
-                        prompt_text: "terminal ordering prompt", lease: &lease,
-                    },
-                    (Vec::new(), rx, Some(reader_end_rx)), gateway.clone(), 0,
-                )).await.expect("terminal transport must settle");
-            tokio::task::spawn_blocking(move || reader.join().unwrap()).await.unwrap();
-            assert!(delivered.is_err(), "an unowned TUI answer cannot signal live completion");
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while shared.restart.finalizing_turns.load(std::sync::atomic::Ordering::Acquire) != 0 {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            }).await.expect("unresolved bridge finishes its postlude within a bound");
+            let start = original_row.turn_start_offset.unwrap();
+            let (tx, frames) = std::sync::mpsc::channel();
+            let (read, harvest) = crate::services::session_backend::read_claude_tui_output_file_until_result_with_harvest(
+                output.to_str().unwrap(), start, tx, None, SessionProbe::process(|| true),
+            ).unwrap();
+            let ReadOutputResult::Completed { offset } = read else { panic!("{read:?}") };
+            assert!(harvest.decoded_terminal);
+            assert!(frames.try_iter().any(|frame| matches!(frame, StreamMessage::Done { .. })));
+            let Some(crate::services::cluster::stream_relay::SourceFileIdentity::Unix { dev, ino }) = harvest.source_file
+            else { panic!("missing captured file identity") };
+            let mut anchored = original_row.clone();
+            anchored.current_msg_id = anchor.get();
+            let pin = InflightEpisodePin::from_state(&original_row);
+            let mut locked = inflight::lock_inflight_episode(&provider, channel.get(), &pin).unwrap();
+            assert_eq!(locked.persist_verified_under_guard(&anchored, "retained_terminal_fixture"),
+                inflight::GuardedSaveOutcome::Saved);
+            anchored = locked.state().clone();
+            synthetic_start::bridge_handoff::preserve_stamped_source(&pin, &anchored);
+            drop(locked);
+            let mut baseline = anchored.clone();
+            let identity = InflightTurnIdentity::from_state(&anchored);
+            let frame = StreamMessage::ClaudeTuiTerminalDone {
+                result: body.clone(),
+                session_id: Some("native-ordering-session".into()),
+                transcript_path: output.to_str().unwrap().into(),
+                tmux_session_name: tmux.into(),
+                turn_nonce: original_actor.turn_nonce().unwrap().into(),
+                source_start: start,
+                complete_record_end: offset,
+                generation_mtime_ns: crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(tmux),
+                source_file_dev: dev,
+                source_file_ino: ino,
+                actor: Arc::downgrade(&original_actor),
+                kind: NativeTerminalKind::Completed,
+            };
+            let (_, range, terminal, _) = anchored.admit_tui_terminal_frame(
+                &mut baseline, &identity, true, (&shared, &original_actor), &body, frame,
+            ).await.unwrap();
+            assert!(terminal && range.is_some());
             assert!(crate::services::discord::outbound::delivery_record::read_record(&provider, channel.get())
-                .is_none_or(|record| record.confirmed_deliveries.is_empty()), "the live bridge records no receipt");
+                .is_none_or(|record| record.confirmed_deliveries.is_empty()), "admission is not a delivery receipt");
             let retained = crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel.get())
-                .expect("the live bridge retains A's delivery obligation");
+                .expect("A's captured terminal remains recoverable");
             assert_eq!(retained.turn_nonce, original_row.turn_nonce);
             assert_eq!(retained.full_response, body);
             assert!(!retained.terminal_delivery_committed);

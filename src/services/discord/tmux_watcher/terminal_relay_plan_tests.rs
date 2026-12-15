@@ -251,9 +251,11 @@ fn reader_pins_the_ledger_and_lease_operands_5464_c1() {
     let key = DeliveryLeaseKey::new(channel, 1, 7, None, Some(TURN_START));
     let lease = shared.delivery_lease(channel);
     assert!(!read(READER_DELIVERED_END).delivery_lease_present);
-    assert!(lease.try_acquire(key.clone(), holder, FRAME_START, FRAME_END, u64::MAX));
+    let epoch = lease
+        .acquire(key, holder, FRAME_START, FRAME_END, u64::MAX)
+        .expect("lease");
     assert!(read(READER_DELIVERED_END).delivery_lease_present);
-    assert!(lease.release(holder, key, FRAME_START, FRAME_END));
+    assert!(lease.release(epoch));
     assert!(!read(READER_DELIVERED_END).delivery_lease_present);
 
     // `/compact` shrinks the transcript below the frontier END: UNKNOWN (#4188).
