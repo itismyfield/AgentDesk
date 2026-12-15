@@ -35,6 +35,7 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
     let body = "original user input\r\nwith exact bytes";
     with_scoped_for_tests(0, Some(pool.clone()), async {
         recovery_text::store_turn_end_wip_warning(Some(&pool), &provider, channel.get(), "dirty")
+            .await
             .unwrap();
         recovery_text::store_session_retry_context_with_audit(
             Some(&pool),
@@ -42,6 +43,7 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
             "user: recover",
             None,
         )
+        .await
         .unwrap();
     })
     .await;
@@ -76,7 +78,7 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
     local.close().await;
     {
         let _expired =
-            crate::utils::bridge_deadline::ScopedWorkDeadline::install(std::time::Instant::now());
+            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(std::time::Instant::now());
         let prepared = prepare(&shared, &provider, channel, RetryPromptContext::raw(None)).await;
         assert_eq!(prepared.context.selected, Preludes::default());
     }

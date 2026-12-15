@@ -234,6 +234,19 @@ async fn unresolved_retired_marker_preserves_general_clear_readers_and_turn_fenc
     Ok(())
 }
 
+async fn dispatch_has_assistant_response_pg(pool: &PgPool, dispatch_id: &str) -> Result<bool> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT COUNT(*) > 0
+         FROM session_transcripts
+         WHERE dispatch_id = $1
+           AND BTRIM(assistant_message) <> ''",
+    )
+    .bind(dispatch_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| anyhow!("session transcript lookup failed: {e}"))
+}
+
 #[tokio::test]
 async fn session_transcript_dispatch_lookup_index_pg() -> Result<()> {
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(

@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, PoisonError};
+use tracing::Instrument;
 
 /// The lifecycle session-notice class this notice posts under, as a failed resume does.
 const REASON: &str = "lifecycle.session_resume_failed";
@@ -78,13 +79,10 @@ pub(super) fn announce(
     let Some(notice) = prepare(channel, requested, lost) else {
         return;
     };
-    crate::services::message_outbox::enqueue_lifecycle_notification_best_effort(
-        pool,
-        &notice.target,
-        Some(&notice.session_key),
-        REASON,
-        &notice.content,
-    );
+    let (Some(pool), Ok(runtime)) = (pool, tokio::runtime::Handle::try_current()) else {
+        return;
+    };
+    enqueue_before_launch(&runtime, pool, notice);
 }
 
 pub(super) fn announce_herdr(
@@ -93,18 +91,31 @@ pub(super) fn announce_herdr(
     requested: &str,
     lost: Lost<'_>,
 ) {
-    let Some(notice) = prepare(Some(channel), requested, lost) else {
-        return;
-    };
-    runtime.block_on(
-        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async(
-            Some(pool),
-            &notice.target,
-            Some(&notice.session_key),
-            REASON,
-            &notice.content,
-        ),
+    if let Some(notice) = prepare(Some(channel), requested, lost) {
+        enqueue_before_launch(runtime, pool, notice);
+    }
+}
+
+fn enqueue_before_launch(runtime: &tokio::runtime::Handle, pool: &sqlx::PgPool, notice: Notice) {
+    let pool = pool.clone();
+    let deadline = crate::utils::bridge_deadline::current();
+    let (done, settled) = std::sync::mpsc::sync_channel(1);
+    runtime.spawn(
+        async move {
+            let result = crate::services::message_outbox::enqueue_lifecycle_notification_before(
+                Some(&pool),
+                &notice.target,
+                Some(&notice.session_key),
+                REASON,
+                &notice.content,
+                deadline,
+            )
+            .await;
+            let _ = done.send(result);
+        }
+        .instrument(crate::logging::intake_timing::carry()),
     );
+    let _ = settled.recv();
 }
 
 /// Logs that the thread's stored session `requested` has no hook-verified binding to resume under,

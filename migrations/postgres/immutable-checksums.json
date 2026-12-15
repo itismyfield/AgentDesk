@@ -1122,9 +1122,14 @@
       "version": 233
     },
     {
-      "path": "migrations/postgres/0235_worker_pg_wakeup.sql",
+      "path": "migrations/postgres/0234_agy_acp_steering.sql",
+      "sha256": "11b09f1f121a5a2bef12d2b2582dbbc1b1e0edb56b53c078c3a01a0ae5cbc7cf",
+      "version": 234
+    },
+    {
+      "path": "migrations/postgres/0236_worker_pg_wakeup.sql",
       "sha256": "574dee9cc10380958cb3e9578a4f9de955ec3f4a3f65338af66171e5d3b3b9ca",
-      "version": 235
+      "version": 236
     }
   ],
   "version": 1
