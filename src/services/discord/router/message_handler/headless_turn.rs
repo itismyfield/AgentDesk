@@ -689,7 +689,8 @@ async fn start_reserved_headless_turn_admitted(
                         channel_id,
                         session_retry_context.as_ref(),
                         Some(reason),
-                    );
+                    )
+                    .await;
                     unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
                     #[cfg(unix)]
                     if let Some(owner) = owner {

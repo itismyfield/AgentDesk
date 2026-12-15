@@ -770,9 +770,10 @@ mod resume_tests {
         .expect("blocking task must not fail")
         .expect("prior session must be selected");
 
-        assert_eq!(Some(selected.clone()), expected);
-        assert_eq!(selected.session_id, prior);
-        assert_eq!(selected.cwd, cwd.to_string_lossy());
+        assert_eq!(Some(&selected), expected.as_ref());
+        let (selected_session_id, selected_cwd) = selected;
+        assert_eq!(selected_session_id, prior);
+        assert_eq!(selected_cwd, cwd.to_string_lossy());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

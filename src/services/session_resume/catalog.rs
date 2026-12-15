@@ -771,14 +771,15 @@ pub mod test_support {
         current_session_id: Option<String>,
         live_bound: HashSet<String>,
         claude_home: Option<PathBuf>,
-    ) -> Result<Option<PreviousSessionCandidate>, ResumeRebindError> {
-        super::discover_previous_claude_session_off_runtime(
+    ) -> Result<Option<(String, String)>, ResumeRebindError> {
+        let candidate = super::discover_previous_claude_session_off_runtime(
             current_cwd,
             current_session_id,
             live_bound,
             claude_home,
         )
-        .await
+        .await?;
+        Ok(candidate.map(|selected| (selected.session_id, selected.cwd)))
     }
 
     pub fn discover_previous_claude_session_scoped(
@@ -786,13 +787,14 @@ pub mod test_support {
         current_session_id: Option<&str>,
         live_bound: &HashSet<String>,
         claude_home: Option<&Path>,
-    ) -> Option<PreviousSessionCandidate> {
+    ) -> Option<(String, String)> {
         super::discover_previous_claude_session_scoped(
             current_cwd,
             current_session_id,
             live_bound,
             claude_home,
         )
+        .map(|selected| (selected.session_id, selected.cwd))
     }
 
     pub struct Fixture {
