@@ -66,33 +66,16 @@ pub(super) async fn interrupt(
     channel: ChannelId,
     shadow: ShadowProvider,
     text: &str,
-    owner: Option<&ProviderKind>,
+    owned: bool,
 ) -> RecoveryRelayOutcome {
+    use crate::db::turns::TerminalOutcome::Failed;
     let reserved = row.terminal_delivery_completed()
         || schedule(http, shared, row, channel, shadow, text).await;
-    let captured = capture(row, owner).await;
+    let captured = !owned || completion_delivery::capture_or_record(shared, row, Failed).await;
     if reserved && captured {
         RecoveryRelayOutcome::NoticeOnly
     } else {
         RecoveryRelayOutcome::SettlementPending
-    }
-}
-
-pub(super) async fn capture(
-    row: &inflight::InflightTurnState,
-    owner: Option<&ProviderKind>,
-) -> bool {
-    match owner {
-        None => true,
-        #[cfg(unix)]
-        Some(provider) => {
-            super::super::outbound::completed_turn_ledger::o_pending::capture(provider, row).await
-        }
-        #[cfg(not(unix))]
-        Some(_) => {
-            let _ = row;
-            false
-        }
     }
 }
 

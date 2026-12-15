@@ -169,9 +169,8 @@ async fn silent_writer_downtime_clears_only_the_committed_exact_drain() {
             &fixture.shared,
             &provider,
             snapshot,
-            shadow,
-            (Some(&report), committed),
-            drained,
+            &mut Default::default(),
+            super::downtime::Drained::Restart(shadow, (Some(&report), committed), drained),
         )
         .await;
         assert_eq!(fixture.load().is_none(), cleared);
@@ -247,6 +246,7 @@ async fn captured_live_partial_eof_preserves_failures_then_commits_and_clears_cu
 }
 
 async fn verify_live_captured_commit(adopt_v2: bool) {
+    let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let root = crate::config::TestRuntimeRootGuard::new();
     crate::services::discord::runtime_store::set_process_generation_for_tests(Some(5_071_900));
     let mut fixture = Fixture::with_root(5_071_806, root.path(), make_shared_data_for_tests());
@@ -302,6 +302,7 @@ async fn verify_live_captured_commit(adopt_v2: bool) {
             .is_none()
     );
     crate::services::discord::runtime_store::set_process_generation_for_tests(None);
+    drop(legacy);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -381,6 +382,7 @@ async fn partial_eof_actual_fallback_uses_own_anchor_snapshot_and_refuses_foreig
     use crate::services::discord::recovery_paths::controller_cutover::{
         deliver_recovery_replace_via_controller, tests::RecoveryFakeGateway,
     };
+    let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
     for successor_stage in 0..6 {
         let mut fixture = ready_fixture(5_072_820 + successor_stage);
@@ -573,6 +575,7 @@ async fn partial_eof_actual_fallback_uses_own_anchor_snapshot_and_refuses_foreig
             }
         }
     }
+    drop(legacy);
 }
 
 #[cfg(unix)]

@@ -75,12 +75,15 @@ pub(super) fn plan_ownerless_dead_pane_row(
         // A failed probe is not proof of death, so budget exhaustion must not clear the row.
         PaneLiveness::ProbeError => true,
     };
-    // Read from this turn's start so a reacquired row does not replay earlier turns.
-    let extracted = extract_response_from_output(output_path, state.turn_start_offset.unwrap_or(0));
-    let best_response = if extracted.trim().is_empty() {
-        state.full_response.clone()
+    let best_response = if completion_delivery::captured_o_body(state).ok()? {
+        String::new()
     } else {
-        extracted
+        jsonl_extract::legacy_body_from_output(
+            &state.full_response,
+            Some(output_path),
+            state.turn_start_offset.unwrap_or(0),
+        )
+        .into_owned()
     };
     Some(OwnerlessDeadPanePlan {
         stop_source: "recovery_ownerless_dead_pane",
