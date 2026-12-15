@@ -4,17 +4,19 @@ use super::*;
 pub(super) fn checked_claude_child_parent(
     provider: &ProviderKind,
     channel: ChannelId,
-    registration: u64,
+    registration: Option<u64>,
 ) -> Option<u64> {
     use crate::services::session_host::surface_policy::{self, Relation};
-    if *provider != ProviderKind::Claude || registration == channel.get() {
+    if *provider != ProviderKind::Claude {
         return None;
     }
     let Relation::Child { parent } = surface_policy::relation(channel.get()) else {
         return None;
     };
-    (parent == registration
-        && crate::services::discord::session_runtime::known_thread_parent(channel) == Some(parent))
+    let known = crate::services::discord::session_runtime::known_thread_parent(channel);
+    (parent != channel.get()
+        && registration.is_none_or(|id| id == parent)
+        && known.is_none_or(|id| id == parent))
     .then_some(parent)
 }
 

@@ -335,6 +335,9 @@ impl Snapshot {
         .map_err(|e| e.to_string())??;
         #[cfg(any(test, feature = "test-support"))]
         live_snapshot_hook_test_support::after_files(channel.get()).await;
+        let registration = registration
+            .or_else(|| files.pristine_child.as_ref()?.policy_parent)
+            .unwrap_or(channel.get());
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
         let channel_text = channel.to_string();
         let identity = CanonicalSessionIdentity {
@@ -728,7 +731,11 @@ impl Snapshot {
             &self.provider,
             self.channel.get(),
             self.basis.as_deref(),
-            scope::checked_claude_child_parent(&self.provider, self.channel, self.registration),
+            scope::checked_claude_child_parent(
+                &self.provider,
+                self.channel,
+                Some(self.registration),
+            ),
             &self.ports,
         )
         .map_err(|_| Rejection::ReadFailed {
