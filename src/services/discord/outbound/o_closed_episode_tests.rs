@@ -93,8 +93,9 @@ async fn closed_merged_range_needs_all_local_and_pg_receipts_without_http_pg() {
     let plan = closed_plan(&f).expect("closed range");
     let piece = &plan.pieces[1];
     let key = PieceKey::new(piece.key.clone(), piece.index).unwrap();
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
     assert!(matches!(
-        fixture_local(&f)
+        delivery_evidence::local(&f.root, f.row.channel_id, &local_keys(&plan), deadline)
             .unwrap()
             .latest_piece(&piece.key, piece.index)
             .unwrap()
@@ -103,7 +104,6 @@ async fn closed_merged_range_needs_all_local_and_pg_receipts_without_http_pg() {
         Some(PieceOutcome::Unresolved(_))
     ));
     let reads = f.port.reads.load(Ordering::SeqCst);
-    let deadline = Instant::now() + std::time::Duration::from_secs(10);
     assert_eq!(
         range_receipts(&f.root, f.row.channel_id, Some(&pool), 42, &plan, deadline).await,
         Some(false)
