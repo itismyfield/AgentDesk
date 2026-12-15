@@ -158,21 +158,9 @@ impl ControlCadence {
         if !self.control_due(busy, pressured) {
             return None;
         }
-        let result = async {
-            // Remember held work before advancement can remove it from the queue.
-            let held: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND routing_state='held')",
-            )
-            .bind(provider)
-            .fetch_one(pool)
-            .await?;
-            if held {
-                cleanup::advance_pending(pool, provider).await?;
-            }
-            Ok::<_, sqlx::Error>(held)
-        }
-        .instrument(pg_census::path("owner_cleanup.advance_pending"))
-        .await;
+        let result = cleanup::advance_pending(pool, provider)
+            .instrument(pg_census::path("owner_cleanup.advance_pending"))
+            .await;
         let held = match result {
             Ok(held) => held,
             Err(error) => {

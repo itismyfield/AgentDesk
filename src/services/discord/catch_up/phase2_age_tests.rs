@@ -47,12 +47,6 @@ impl CatchUpClock for FakeClock {
     }
 }
 
-#[derive(Default)]
-struct FetchAction {
-    advance_secs: u64,
-    publish: Option<CatchUpRetryState>,
-}
-
 #[derive(Clone, Debug)]
 struct AgeFetchRecord {
     request: CatchUpFetchRequest,
@@ -63,7 +57,7 @@ struct AgeFetchRecord {
 struct AgeApi {
     strict: StrictApi,
     clock: Arc<FakeClock>,
-    phase2_action: Mutex<Option<FetchAction>>,
+    phase2_advance_secs: Mutex<Option<u64>>,
     fetches: Mutex<Vec<AgeFetchRecord>>,
 }
 
@@ -72,13 +66,13 @@ impl AgeApi {
         Self {
             strict,
             clock: Arc::clone(clock),
-            phase2_action: Mutex::new(None),
+            phase2_advance_secs: Mutex::new(None),
             fetches: Mutex::new(Vec::new()),
         }
     }
 
-    fn on_phase2(self, action: FetchAction) -> Self {
-        *self.phase2_action.lock().unwrap() = Some(action);
+    fn advance_on_phase2(self, secs: u64) -> Self {
+        *self.phase2_advance_secs.lock().unwrap() = Some(secs);
         self
     }
 
@@ -144,20 +138,13 @@ impl CatchUpDiscordApi for AgeApi {
         request: CatchUpFetchRequest,
     ) -> Result<Vec<serenity::Message>, String> {
         let before = self.pending();
-        let action = if request == CatchUpFetchRequest::new(20) {
-            self.phase2_action.lock().unwrap().take()
+        let advance = if request == CatchUpFetchRequest::new(20) {
+            self.phase2_advance_secs.lock().unwrap().take()
         } else {
             None
         };
-        if let Some(action) = action {
-            self.clock.advance(action.advance_secs);
-            if let Some(state) = action.publish {
-                super::super::super::arm_catch_up_retry_state(
-                    &self.strict.shared,
-                    channel_id,
-                    state,
-                );
-            }
+        if let Some(secs) = advance {
+            self.clock.advance(secs);
         }
         self.fetches.lock().unwrap().push(AgeFetchRecord {
             request,
@@ -233,10 +220,7 @@ async fn t17_scan_age_is_fixed_before_phase2_fetch_crosses_600() {
     let channel_id = ChannelId::new(4_604_317);
     let (b, m) = (at(wall, 1, 900), at(wall, 2, 599));
     fx.seed_checkpoint(channel_id, b);
-    let api = phase2_api(&fx, &clock, channel_id, b, m, false).on_phase2(FetchAction {
-        advance_secs: 2,
-        ..FetchAction::default()
-    });
+    let api = phase2_api(&fx, &clock, channel_id, b, m, false).advance_on_phase2(2);
 
     sweep(&fx, &api, None).await;
 
