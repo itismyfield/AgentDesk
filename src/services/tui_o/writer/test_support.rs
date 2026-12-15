@@ -462,14 +462,7 @@ impl Harness {
     }
 
     pub fn writer(&self) -> Writer {
-        let (gate, port) = (Arc::clone(&self.gate), Arc::clone(&self.port));
-        ChannelWriter::new(
-            self.channel(),
-            gate,
-            port,
-            Arc::clone(&self.lease),
-            self.alarms.clone(),
-        )
+        writer_over(self, self.channel())
     }
 }
 
