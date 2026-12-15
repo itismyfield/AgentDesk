@@ -292,7 +292,7 @@ pub async fn restore_inflight_states(
                     provider,
                     &state,
                     shadow,
-                    restart_report.as_ref(),
+                    (restart_report.as_ref(), restore.committed),
                     result,
                 )
                 .await;
@@ -586,7 +586,7 @@ pub async fn restore_inflight_states(
             )
             .await;
             if delivery == RecoveryRelayOutcome::NoticeOnly {
-                downtime::clear_writer_handoff(shared, provider, &state, channel_id).await;
+                downtime::clear_writer_handoff(shared, provider, &state, channel_id, None).await;
                 continue;
             }
 
@@ -693,7 +693,7 @@ pub async fn restore_inflight_states(
             )
             .await;
             if delivery == RecoveryRelayOutcome::NoticeOnly {
-                downtime::clear_writer_handoff(shared, provider, &state, channel_id).await;
+                downtime::clear_writer_handoff(shared, provider, &state, channel_id, None).await;
                 continue;
             }
 

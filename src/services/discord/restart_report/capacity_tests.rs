@@ -121,8 +121,33 @@ mod tests {
                 SettleOutcome::Settled
             );
         }
-        flush_restart_reports(&http, &shared, &ProviderKind::Claude).await;
-        assert!(load_restart_reports(&ProviderKind::Claude).is_empty());
+        let provider = ProviderKind::Claude;
+        let attempts = || {
+            [42, 43].map(|channel| {
+                let report = load_restart_report(&provider, channel).expect("v2 report");
+                assert_eq!(report.user_msg_id, None);
+                report.attempt
+            })
+        };
+        let original = attempts();
+        let sibling = make_shared_data_for_tests();
+        for (allowed, agent) in [(vec![44], None), (vec![42, 43], Some("utility".into()))] {
+            {
+                let mut settings = sibling.settings.write().await;
+                settings.allowed_channel_ids = allowed;
+                settings.agent = agent;
+            }
+            flush_restart_reports(&http, &sibling, &provider).await;
+            assert_eq!(
+                attempts(),
+                original,
+                "another bot must preserve both attempts"
+            );
+            assert_eq!(posts.load(Ordering::SeqCst), 0);
+        }
+        shared.settings.write().await.allowed_channel_ids = vec![42, 43];
+        flush_restart_reports(&http, &shared, &provider).await;
+        assert!(load_restart_reports(&provider).is_empty());
         assert_eq!(posts.load(Ordering::SeqCst), 0);
     }
 }

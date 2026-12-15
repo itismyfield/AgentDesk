@@ -27,8 +27,21 @@ pub(super) async fn clear_writer_handoff(
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
     channel: ChannelId,
+    report: Option<(&RestartCompletionReport, bool)>,
 ) {
-    if clear_reconciled_row(provider, state) {
+    let cleared = if state.restart_mode.is_some() && report.is_some_and(|(_, committed)| committed)
+    {
+        inflight::GuardedClearOutcome::for_downtime(provider, state, |row| {
+            row.downtime_attempt_before(runtime_store::process_generation())
+                && completion_delivery::o_owns_recovery_body(row, row.channel_id) == Ok(true)
+        }) == inflight::GuardedClearOutcome::Cleared
+    } else {
+        clear_reconciled_row(provider, state)
+    };
+    if cleared {
+        if let Some((report, _)) = report {
+            (shared.runtime_ports.clear_loaded_restart_report)(Some(report));
+        }
         finish_recovered_turn_mailbox(shared, provider, channel, COMPLETED).await;
         crate::services::discord::queue_io::input_owner::closed::closed(
             shared, provider, channel, COMPLETED,
@@ -42,7 +55,7 @@ pub(super) async fn settle(
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
     shadow: Option<crate::services::tui_o::shadow::ShadowProvider>,
-    report: Option<&RestartCompletionReport>,
+    (report, committed): (Option<&RestartCompletionReport>, bool),
     (path, confirmed_end): (&str, u64),
 ) {
     use crate::db::turns::TerminalOutcome;
@@ -110,6 +123,11 @@ pub(super) async fn settle(
             context.as_ref(),
         )
         .await;
+        if outcome == RecoveryRelayOutcome::NoticeOnly {
+            let report = report.map(|report| (report, committed));
+            clear_writer_handoff(shared, provider, state, channel, report).await;
+            return;
+        }
         if !should_advance_recovery_dispatch_after_relay(outcome.delivered()) {
             tracing::warn!(%channel, "recovery: downtime relay failed, keeping row");
             return;
@@ -158,8 +176,9 @@ pub(super) async fn settle(
     finish_recovered_turn_mailbox(shared, provider, channel, reason).await;
     if delivery.delivered() {
         clear_reconciled_row(provider, state);
-    } else if inflight::GuardedClearOutcome::for_downtime(provider, state)
-        != inflight::GuardedClearOutcome::Cleared
+    } else if inflight::GuardedClearOutcome::for_downtime(provider, state, |row| {
+        row.resumable_downtime(runtime_store::process_generation())
+    }) != inflight::GuardedClearOutcome::Cleared
     {
         return;
     }

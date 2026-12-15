@@ -419,23 +419,14 @@ pub(super) async fn flush_restart_reports(
             );
             let _ = compare_delete(&canonical, predecessor);
         }
-        let intake = report
-            .user_msg_id
-            .filter(|id| *id != 0 && report.channel_id != 0)
-            .filter(|_| {
-                !matches!(
-                    report.state,
-                    RestartReportState::Failed(RestartFailure::Cancelled)
-                )
-            })
-            .map(|id| {
-                (
-                    serenity::ChannelId::new(report.channel_id),
-                    serenity::MessageId::new(id),
-                )
-            });
         let mut completion = None;
-        if let Some((channel, message)) = intake {
+        if report.channel_id != 0
+            && !matches!(
+                report.state,
+                RestartReportState::Failed(RestartFailure::Cancelled)
+            )
+        {
+            let channel = serenity::ChannelId::new(report.channel_id);
             let is_dm = matches!(
                 channel.to_channel(http.as_ref()).await,
                 Ok(serenity::model::channel::Channel::Private(_))
@@ -448,7 +439,12 @@ pub(super) async fn flush_restart_reports(
                 report.channel_name.as_deref(),
                 is_dm,
             ) {
-                Ok(()) => completion = Some((channel, message)),
+                Ok(()) => {
+                    completion = report
+                        .user_msg_id
+                        .filter(|id| *id != 0)
+                        .map(|id| (channel, serenity::MessageId::new(id)));
+                }
                 Err(reason) if reason.is_expected_cross_bot_skip() => continue,
                 Err(reason) => tracing::warn!(
                     provider = %provider.as_str(), channel_id = report.channel_id, %reason,
