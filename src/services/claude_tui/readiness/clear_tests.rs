@@ -228,37 +228,29 @@ fn restored_clear(init: bool) -> (ClearRig, PathBuf, impl Fn()) {
 #[test]
 fn a_restored_clear_admits_the_input_after_its_sent_turn_ends() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (r, path, turn) = restored_clear(true);
-    reserve(observe(&r.rig.session, Some(&path)).unwrap())
-        .unwrap()
-        .sent();
-    turn();
-    // The relay binds the new transcript once its first input is written.
-    let binding = TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::ClaudeTui,
-        output_path: path.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: path.file_stem().and_then(|s| s.to_str()).map(Into::into),
-        last_offset: 0,
-        relay_last_offset: None,
-    };
-    tui_prompt_dedupe::register_tmux_runtime_binding(&r.rig.session, binding);
-    assert!(
-        observe(&r.rig.session, Some(&path)).is_some(),
-        "the sent turn ended"
-    );
-}
-
-#[test]
-fn a_restored_clear_admits_the_input_after_a_pane_typed_turn_ends() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for init in [true, false] {
+    for (init, sent) in [(true, true), (true, false), (false, false)] {
         let (r, path, turn) = restored_clear(init);
+        if sent {
+            reserve(observe(&r.rig.session, Some(&path)).unwrap())
+                .unwrap()
+                .sent();
+        }
         turn();
+        if sent {
+            let binding = TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                output_path: path.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: path.file_stem().and_then(|s| s.to_str()).map(Into::into),
+                last_offset: 0,
+                relay_last_offset: None,
+            };
+            tui_prompt_dedupe::register_tmux_runtime_binding(&r.rig.session, binding);
+        }
         assert!(
             observe(&r.rig.session, Some(&path)).is_some(),
-            "init={init}"
+            "next input must be ready after turn end: init={init}, sent={sent}"
         );
     }
 }

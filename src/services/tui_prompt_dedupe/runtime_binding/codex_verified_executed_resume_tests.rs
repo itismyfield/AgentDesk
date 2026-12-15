@@ -59,33 +59,35 @@ fn restart(h: &Fixture) {
 
 #[test]
 fn executed_resume_recovers_after_marker_before_append_restart() {
-    let h = resume();
-    h.header(ID, false);
-    hook(&h, "session-start", ID, "resume", Some(&h.path(ID)));
-    let pending = h.fold().pending[0].seq;
-    restart(&h);
-    codex_verified::resolve_registered_claims();
-    let proof = h.fold().verified.expect("marker-backed executed resume");
-    assert_eq!(proof.ownership.pending_seq, Some(pending));
-    assert!(matches!(
-        proof.ownership.claim.evidence,
-        binding_events::codex::ClaimEvidence::ExplicitResume { .. }
-    ));
-    h.assert_proof();
-}
-
-#[test]
-fn executed_resume_recovers_after_append_before_publication_restart() {
-    let h = resume();
-    h.header(ID, false);
-    assert!(record(&h, ID, &h.path(ID)).unwrap());
-    let (fold, log) = (h.fold(), log_bytes(&h));
-    restart(&h);
-    fs::remove_file(h.marker()).unwrap();
-    codex_verified::resolve_registered_claims();
-    assert_eq!(log_bytes(&h), log, "publication retry appends nothing");
-    assert_eq!(h.fold(), fold);
-    h.assert_proof();
+    for append_committed in [false, true] {
+        let h = resume();
+        h.header(ID, false);
+        let before = if append_committed {
+            assert!(record(&h, ID, &h.path(ID)).unwrap());
+            Some((h.fold(), log_bytes(&h)))
+        } else {
+            hook(&h, "session-start", ID, "resume", Some(&h.path(ID)));
+            None
+        };
+        let pending = before.is_none().then(|| h.fold().pending[0].seq);
+        restart(&h);
+        if append_committed {
+            fs::remove_file(h.marker()).unwrap();
+        }
+        codex_verified::resolve_registered_claims();
+        if let Some((fold, log)) = before {
+            assert_eq!(log_bytes(&h), log, "publication retry appends nothing");
+            assert_eq!(h.fold(), fold);
+        } else {
+            let proof = h.fold().verified.expect("marker-backed executed resume");
+            assert_eq!(proof.ownership.pending_seq, pending);
+            assert!(matches!(
+                proof.ownership.claim.evidence,
+                binding_events::codex::ClaimEvidence::ExplicitResume { .. }
+            ));
+        }
+        h.assert_proof();
+    }
 }
 
 #[test]
