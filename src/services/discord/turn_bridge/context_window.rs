@@ -191,28 +191,15 @@ mod tests {
         );
     }
 
-    /// A `Done` the resolver declines moves no bytes, so it must stay out of the
-    /// readout.
     #[test]
     fn a_declined_done_records_nothing() {
         let logs = captured_logs(|| {
-            assert!(resolve_done_response("streamed prose stays", "", false, false).is_none());
-            assert!(
-                resolve_done_response("streamed prose stays", "shorter", false, false).is_none()
-            );
-        });
-        assert!(logs.is_empty(), "got: {logs}");
-    }
-
-    /// No-op parity with `bridge_entry_persist::adopt_full_response_from_inflight_row`:
-    /// a result equal to the body already in hand is not an adoption.
-    #[test]
-    fn a_done_result_equal_to_the_body_in_hand_records_nothing() {
-        let logs = captured_logs(|| {
+            for result in ["", "shorter"] {
+                assert!(
+                    resolve_done_response("streamed prose stays", result, false, false).is_none()
+                );
+            }
             let body = "COUNT-001\nCOUNT-002\n";
-            // `any_tool_used && !has_post_tool_text` takes the replace arm, so the
-            // decision really does return `Some` here — the silence comes from the
-            // no-op skip, not from the resolver declining.
             assert_eq!(
                 resolve_done_response(body, body, true, false).as_deref(),
                 Some(body)
@@ -223,66 +210,29 @@ mod tests {
 
     #[test]
     fn done_uses_terminal_result_when_streamed_response_is_tail_only() {
-        let streamed_tail = "E15-LINE-150\nE15-LINE-151\n[E2E:E15:END]";
-        let terminal_body = "[E2E:E15:BEGIN]\nE15-LINE-001\nE15-LINE-002\nE15-LINE-150\nE15-LINE-151\n[E2E:E15:END]";
-
-        let resolved = resolve_done_response(streamed_tail, terminal_body, false, false);
-
-        assert_eq!(resolved, Some(terminal_body.to_string()));
-    }
-
-    #[test]
-    fn done_uses_terminal_result_when_streamed_response_is_prefix_missing_tail() {
-        let streamed_prefix = "probe 품질 검토 결과, 현재 관측된 기준으로는";
-        let terminal_body = "probe 품질 검토 결과, 현재 관측된 기준으로는 실패입니다";
-
-        let resolved = resolve_done_response(streamed_prefix, terminal_body, false, false);
-
-        assert_eq!(resolved, Some(terminal_body.to_string()));
-    }
-
-    #[test]
-    fn done_keeps_equal_streaming_response_when_no_tools_used() {
-        let resolved = resolve_done_response("final response", "final response", false, false);
-
-        assert_eq!(resolved, None);
-    }
-
-    // #3419 R3: a tool-only turn replaces a LONG streamed `full_response` with a
-    // SHORT sentinel `result`. `retry_state::sync_response_delivery_state`
-    // clamps the prior offset to the replaced length and walks it back to a UTF-8
-    // char boundary, keeping the watcher slice valid (no relay wedge) and the
-    // `response_sent_offset_in_bounds` invariant (inflight.rs) intact.
-    #[test]
-    fn sentinel_overwrite_clamps_response_sent_offset_within_bounds() {
-        // A long streamed pre-tool narration, then a Done with a short sentinel.
-        let streamed_long = "a".repeat(900);
+        let tail = "E15-LINE-150\nE15-LINE-151\n[E2E:E15:END]";
+        let whole = "[E2E:E15:BEGIN]\nE15-LINE-001\nE15-LINE-002\nE15-LINE-150\nE15-LINE-151\n[E2E:E15:END]";
+        let prefix = "probe 품질 검토 결과, 현재 관측된 기준으로는";
+        let korean = "probe 품질 검토 결과, 현재 관측된 기준으로는 실패입니다";
+        let narrated = "a".repeat(900);
         let sentinel = "⚠ tool-only turn, no assistant text";
-        // tool used + no post-tool text → resolve replaces with the sentinel.
-        let resolved = resolve_done_response(&streamed_long, sentinel, true, false);
-        assert_eq!(resolved.as_deref(), Some(sentinel));
-
-        let replaced = resolved.expect("sentinel replacement");
-        // The prior offset tracked the long streamed body and now exceeds the
-        // replaced length — exactly the out-of-bounds the wedge came from.
-        let prior_offset = streamed_long.len();
-        assert!(prior_offset > replaced.len());
-
-        // The clamp the bridge applies right after the swap.
-        let clamped = prior_offset.min(replaced.len());
-        assert_eq!(clamped, replaced.len());
-        // Bound + char-boundary invariant (what validate_inflight_state_for_save
-        // enforces). Removing the clamp (mutation: `clamped = prior_offset`) makes
-        // BOTH assertions fail — the offset is out of bounds and the slice empties.
-        assert!(clamped <= replaced.len());
-        assert!(replaced.is_char_boundary(clamped));
-        assert!(
-            !replaced.get(clamped..).unwrap_or("").is_empty() || clamped == replaced.len(),
-            "clamped offset yields a valid (possibly empty-at-end) slice, never a panic/None"
-        );
-        // Concretely: at the clamped offset the remaining slice is well-defined,
-        // whereas the unclamped offset would slice OUT OF BOUNDS → `.get` None →
-        // watcher empty-slice wedge.
-        assert!(replaced.get(prior_offset..).is_none());
+        for (case, streamed, done, tools, expected) in [
+            ("rolled over", tail, whole, false, Some(whole)),
+            ("missing tail", prefix, korean, false, Some(korean)),
+            ("unchanged", "final response", "final response", false, None),
+            (
+                "tool-only sentinel",
+                narrated.as_str(),
+                sentinel,
+                true,
+                Some(sentinel),
+            ),
+        ] {
+            assert_eq!(
+                resolve_done_response(streamed, done, tools, false).as_deref(),
+                expected,
+                "{case}"
+            );
+        }
     }
 }

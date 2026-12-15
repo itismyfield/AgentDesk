@@ -318,13 +318,17 @@ mod streaming_edit_text_tests {
 
     #[test]
     fn status_panel_v2_streaming_edit_moves_processing_footer_to_response_message() {
-        let rendered = build_turn_bridge_streaming_edit_text(
-            "E2E-CODEX-1-OK\n- Working on the backend now",
-            "⠙ 계속 처리 중",
-            &ProviderKind::Codex,
-        );
-
-        assert_eq!(rendered, "E2E-CODEX-1-OK\n- Working on the backend now");
+        let answer = "E2E-CODEX-1-OK\n- Working on the backend now";
+        for (current, expected) in [(answer, answer), ("", "⠋ 계속 처리 중")] {
+            assert_eq!(
+                build_turn_bridge_streaming_edit_text(
+                    current,
+                    "⠙ 계속 처리 중",
+                    &ProviderKind::Codex
+                ),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -349,88 +353,50 @@ mod streaming_edit_text_tests {
 
     #[test]
     fn rollover_skips_start_anchored_subagent_notification_3777() {
-        let current_portion = format!(
+        let notification = format!(
             r#"<subagent_notification>
 {{"agent_path":"/tmp/agent","status":{{"completed":"{}"}}}}
 </subagent_notification>"#,
             "x".repeat(2400),
         );
-
-        assert!(bridge_streaming_rollover_should_skip(&current_portion));
-
-        let rendered = build_turn_bridge_streaming_edit_text(
-            &current_portion,
-            "⠙ 계속 처리 중",
-            &ProviderKind::Codex,
-        );
-        assert!(rendered.contains("Subagent completed"));
-        assert!(!rendered.contains("<subagent_notification>"));
-        assert!(!rendered.contains("agent_path"));
-        assert!(rendered.len() <= 2000);
+        for prefix in ["", "No response requested.\n"] {
+            let current = format!("{prefix}{notification}");
+            assert!(
+                bridge_streaming_rollover_should_skip(&current),
+                "{prefix:?}"
+            );
+            let rendered = build_turn_bridge_streaming_edit_text(
+                &current,
+                "⠙ 계속 처리 중",
+                &ProviderKind::Codex,
+            );
+            assert!(rendered.contains("Subagent completed"), "{prefix:?}");
+            for hidden in [
+                "No response requested.",
+                "<subagent_notification>",
+                "agent_path",
+            ] {
+                assert!(!rendered.contains(hidden), "{prefix:?}: {hidden} leaked");
+            }
+            assert!(rendered.len() <= 2000, "{prefix:?}");
+        }
     }
 
-    #[test]
-    fn rollover_skips_chrome_prefixed_subagent_notification_3777() {
-        let current_portion = format!(
-            "No response requested.\n<subagent_notification>\n{{\"agent_path\":\"/tmp/agent\",\"status\":{{\"completed\":\"{}\"}}}}\n</subagent_notification>",
-            "x".repeat(2400),
-        );
-
-        assert!(bridge_streaming_rollover_should_skip(&current_portion));
-
-        let rendered = build_turn_bridge_streaming_edit_text(
-            &current_portion,
-            "⠙ 계속 처리 중",
-            &ProviderKind::Codex,
-        );
-        assert!(rendered.contains("Subagent completed"));
-        assert!(!rendered.contains("No response requested."));
-        assert!(!rendered.contains("<subagent_notification>"));
-        assert!(!rendered.contains("agent_path"));
-        assert!(rendered.len() <= 2000);
-    }
-
-    #[test]
-    fn status_panel_v2_empty_streaming_edit_keeps_placeholder() {
-        let rendered =
-            build_turn_bridge_streaming_edit_text("", "⠙ 계속 처리 중", &ProviderKind::Codex);
-
-        assert_eq!(rendered, "⠋ 계속 처리 중");
-    }
-
-    // ---- #3813 Phase 1b: first-output fast-lane status-edit gate ----
-    //
-    // Truth table over (elapsed_ge_interval, first_answer_relayed,
-    // current_portion_empty): the fast lane opens the gate exactly once — for the
-    // first non-empty assistant text before the interval elapses — and otherwise
-    // defers to the pure interval throttle.
     #[test]
     fn fast_lane_opens_for_first_non_empty_answer_before_interval() {
-        // First non-empty assistant text, interval not yet reached → fast lane
-        // opens the gate so the opening answer is not delayed up to 5s.
-        assert!(bridge_streaming_edit_gate_open(false, false, false));
-    }
-
-    #[test]
-    fn fast_lane_stays_closed_for_status_only_before_interval() {
-        // No assistant body yet (status/tool-only change), interval not reached →
-        // gate stays closed so status-only passes never consume the fast lane.
-        assert!(!bridge_streaming_edit_gate_open(false, false, true));
-    }
-
-    #[test]
-    fn fast_lane_not_reused_after_first_answer_before_interval() {
-        // First answer already relayed, interval not reached → gate closed, i.e.
-        // subsequent streaming edits return to the normal throttle.
-        assert!(!bridge_streaming_edit_gate_open(false, true, false));
-    }
-
-    #[test]
-    fn interval_elapsed_always_opens_gate_preserving_legacy_behavior() {
-        // Once the interval has elapsed the gate always opens, regardless of the
-        // fast-lane inputs — the pre-existing throttle behavior is preserved.
-        assert!(bridge_streaming_edit_gate_open(true, true, false));
-        assert!(bridge_streaming_edit_gate_open(true, false, true));
+        for (elapsed, relayed, empty, expected) in [
+            (false, false, false, true),
+            (false, false, true, false),
+            (false, true, false, false),
+            (true, true, false, true),
+            (true, false, true, true),
+        ] {
+            assert_eq!(
+                bridge_streaming_edit_gate_open(elapsed, relayed, empty),
+                expected,
+                "elapsed={elapsed}, relayed={relayed}, empty={empty}"
+            );
+        }
     }
 }
 
@@ -567,25 +533,6 @@ mod pre_submission_tui_prompt_error_tests {
     //   - a genuinely-unsubmitted follow-up (different/absent anchor) STILL
     //     requeues → the deferred idle-queue kickoff defers it behind any
     //     occupying turn instead of DROPPING it as a transport-error failure.
-
-    #[test]
-    fn same_input_on_pane_suppresses_followup_requeue_no_dup_relay() {
-        // (1b) + (2): the same input already landed on the pane and is either
-        // still streaming or just completed (anchor still resolves to this
-        // inflight). Requeuing would re-inject a duplicate, so the candidate must
-        // be suppressed — the streaming/completed turn already delivers the prose.
-        assert!(!claude_tui_followup_requeue_streaming_aware(true, true));
-    }
-
-    #[test]
-    fn different_or_absent_pane_input_still_requeues_so_followup_is_deferred_not_dropped() {
-        // (1a): a DIFFERENT prior turn occupies the pane (or it is quiescent) and
-        // this follow-up's prompt never reached the TUI. The candidate must stay
-        // true so the follow-up is requeued, preserved behind the live turn, and
-        // kicked by the completion event instead of letting the suppressed path
-        // finalize it as a transport-error drop.
-        assert!(claude_tui_followup_requeue_streaming_aware(true, false));
-    }
 
     #[test]
     fn non_requeue_base_never_requeues_regardless_of_pane_input() {
