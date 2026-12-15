@@ -232,14 +232,16 @@ pub use crate::services::cluster::pre_accept_sweep::sweep_failed_pre_accept_once
 pub mod consent_handoff;
 pub mod consent_projection;
 mod worker_status;
+pub(crate) use worker_status::claim_pending_for_worker;
 #[cfg(test)]
 use worker_status::confirm_claim;
 #[cfg(any(test, feature = "test-support"))]
-pub use worker_status::{claim_pending_for_target, claim_pending_for_target_except, sweep_stale_pre_accept_claims};
-pub(crate) use worker_status::claim_pending_for_worker;
 pub use worker_status::{
-    mark_accepted, mark_done, mark_failed_post_accept,
-    mark_failed_pre_accept, mark_spawned, return_claimed_to_pending, sweep_stamped_claims,
+    claim_pending_for_target, claim_pending_for_target_except, sweep_stale_pre_accept_claims,
+};
+pub use worker_status::{
+    mark_accepted, mark_done, mark_failed_post_accept, mark_failed_pre_accept, mark_spawned,
+    return_claimed_to_pending, sweep_stamped_claims,
 };
 
 /// Operator-driven status query. Returns the most recent `limit` rows

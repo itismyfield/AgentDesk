@@ -346,8 +346,10 @@ fn settled(
 ) -> bool {
     let view = snapshot.execution(channel);
     let (true, Some((executor, generation))) = (authority.managed, &authority.owner) else {
-        return !authority.managed && view.is_none() && (authority.owner.is_none()
-            || cutover::intake_route::routed_home(provider.as_str(),channel).is_none());
+        return !authority.managed
+            && view.is_none()
+            && (authority.owner.is_none()
+                || cutover::intake_route::routed_home(provider.as_str(), channel).is_none());
     };
     let Some(view) = view else {
         return false;

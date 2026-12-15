@@ -448,7 +448,9 @@ impl BootChannels {
         self.execution_child(channel).map(|child| {
             let child = child?;
             if self.site(child.parent) == &Site::Home
-                || self.execution(channel).is_some_and(|view| view.permit.is_ok())
+                || self
+                    .execution(channel)
+                    .is_some_and(|view| view.permit.is_ok())
             {
                 Ok(child)
             } else {

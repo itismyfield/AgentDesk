@@ -63,7 +63,8 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
             "agents":[{"id":"custody-agent","name":"fixture",
                 "channels":{"claude":{"id":f.channel,"runtime":"tui","o_home":"mac-b"}}}],
             "tui_o":{"writer":{"all_tui":true}}
-        })).unwrap();
+        }))
+        .unwrap();
         BootChannels::validate(&config).unwrap()
     };
     let gateway = boot("mac-a");
@@ -72,47 +73,97 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
     ctx.leader_instance_id = "mac-a";
     assert!(intake_route::unread_writer("claude", channel).is_none());
     let decision = try_route_intake(&f.pool, &ctx).await;
-    let IntakeRouterDecision::Forwarded {target_instance_id, outbox_id, ..} = decision else {
+    let IntakeRouterDecision::Forwarded {
+        target_instance_id,
+        outbox_id,
+        ..
+    } = decision
+    else {
         panic!("expected durable O home delivery, got {decision:?}")
     };
     assert_eq!(target_instance_id, "mac-b");
-    assert!(matches!(try_route_intake(&f.pool,&ctx).await,
-        IntakeRouterDecision::SkippedDuplicate{..}));
+    assert!(matches!(
+        try_route_intake(&f.pool, &ctx).await,
+        IntakeRouterDecision::SkippedDuplicate { .. }
+    ));
     assert!(sqlx::query_scalar::<_,bool>(
         "SELECT routing_receipt_id IS NULL AND owner_instance_id=target_instance_id AND owner_generation=0 FROM intake_outbox WHERE id=$1"
     ).bind(outbox_id).fetch_one(&f.pool).await.unwrap());
-    gateway.install_execution_observation(channel,
-        execution::read_observation(&f.pool,"claude",channel,"mac-a",|| Ok(false)).await);
-    assert!(intake_route::remote_writer("claude",channel).is_some());
-    assert!(intake_route::unread_writer("claude",channel).is_none());
+    gateway.install_execution_observation(
+        channel,
+        execution::read_observation(&f.pool, "claude", channel, "mac-a", || Ok(false)).await,
+    );
+    assert!(intake_route::remote_writer("claude", channel).is_some());
+    assert!(intake_route::unread_writer("claude", channel).is_none());
     let worker = boot("mac-b");
     let worker_guard = cutover::test_override::force_boot(worker.clone());
     assert!(intake_route::worker_required("claude"));
     let row = claim_pending_for_worker(&f.pool, "mac-b", "claude", "worker-token", &[], true)
-        .await.unwrap().unwrap();
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(row.id, outbox_id);
-    assert!(!o_home_ready(&row,"claude", channel, "mac-b").await);
-    let permit = execution::read(&f.pool,"claude",channel,"mac-b",|| Ok(false)).await.unwrap().unwrap();
+    assert!(!o_home_ready(&row, "claude", channel, "mac-b").await);
+    let permit = execution::read(&f.pool, "claude", channel, "mac-b", || Ok(false))
+        .await
+        .unwrap()
+        .unwrap();
     let (fence, facts, _) = crate::db::o_channel_activation::owner::facts(
-        &f.pool, "claude", &f.channel, "mac-b", permit.generation,
-    ).await.unwrap();
-    assert_eq!(facts.open_intake,0);
+        &f.pool,
+        "claude",
+        &f.channel,
+        "mac-b",
+        permit.generation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(facts.open_intake, 0);
     fence.release().await.unwrap();
     worker.install_execution(channel, Some(Ok(permit)));
-    assert!(o_home_ready(&row,"claude",channel,"mac-b").await);
-    assert!(cutover::boot_ownership().iter().any(|(id,_,candidate)| *id == channel && candidate.is_some()));
+    assert!(o_home_ready(&row, "claude", channel, "mac-b").await);
+    assert!(
+        cutover::boot_ownership()
+            .iter()
+            .any(|(id, _, candidate)| *id == channel && candidate.is_some())
+    );
     let accept = intake_route::test_probe::answers(&[true]);
-    assert!(!hold_off_o_gateway(&f.pool,&row,"worker-token","claude",ChannelId::new(channel),"mac-b","final").await.unwrap());
-    let output=crate::services::cluster::intake_router_hook::owner_record::output::Scope{
-        pool:f.pool.clone(), provider:"claude".into()
+    assert!(
+        !hold_off_o_gateway(
+            &f.pool,
+            &row,
+            "worker-token",
+            "claude",
+            ChannelId::new(channel),
+            "mac-b",
+            "final"
+        )
+        .await
+        .unwrap()
+    );
+    let output = crate::services::cluster::intake_router_hook::owner_record::output::Scope {
+        pool: f.pool.clone(),
+        provider: "claude".into(),
     };
-    drop(output.acquire_for_test(&f.channel,"body",None).await.unwrap());
+    drop(
+        output
+            .acquire_for_test(&f.channel, "body", None)
+            .await
+            .unwrap(),
+    );
     sqlx::query("UPDATE intake_session_owners SET status='released' WHERE raw_channel_id=$1")
-        .bind(&f.channel).execute(&f.pool).await.unwrap();
-    assert!(output.acquire_for_test(&f.channel,"body",None).await.is_err());
+        .bind(&f.channel)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(
+        output
+            .acquire_for_test(&f.channel, "body", None)
+            .await
+            .is_err()
+    );
     let mut stale = row;
     stale.owner_generation = None;
-    assert!(!o_home_ready(&stale,"claude",channel,"mac-b").await);
+    assert!(!o_home_ready(&stale, "claude", channel, "mac-b").await);
     drop(accept);
     drop(worker_guard);
     drop(gateway_guard);

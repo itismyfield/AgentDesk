@@ -176,7 +176,7 @@ pub async fn read_observation_on(
         .map_err(ReadError::postgres)?;
     let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_one(&mut *tx).await.map_err(ReadError::postgres)?;
-    let home = crate::services::tui_o::cutover::intake_route::routed_home(provider,channel);
+    let home = crate::services::tui_o::cutover::intake_route::routed_home(provider, channel);
     if !managed && home.is_none() {
         return Ok(None);
     }
@@ -187,7 +187,7 @@ pub async fn read_observation_on(
     }
     let (executor, generation) = owner
         .ok_or_else(|| ReadError::identity("managed channel has no active execution owner"))?;
-    let activated = if !managed && let Some((parent,target)) = home {
+    let activated = if !managed && let Some((parent, target)) = home {
         let started: Option<bool> = sqlx::query_scalar(
             "SELECT bool_or(status IN ('accepted','spawned','dispatched','done')) FROM intake_outbox
              WHERE provider=$1 AND channel_id=$2 AND owner_instance_id=$3 AND owner_generation=$4
@@ -195,7 +195,9 @@ pub async fn read_observation_on(
              AND routing_plan #>> '{home_proof,policy_channel}'=$5"
         ).bind(identity.provider()).bind(identity.raw_channel_id()).bind(&executor).bind(generation)
             .bind(parent.to_string()).fetch_one(&mut *tx).await.map_err(ReadError::postgres)?;
-        started.filter(|_| target==executor).ok_or_else(||ReadError::identity("O home owner has no matching admission"))?
+        started
+            .filter(|_| target == executor)
+            .ok_or_else(|| ReadError::identity("O home owner has no matching admission"))?
     } else {
         false
     };

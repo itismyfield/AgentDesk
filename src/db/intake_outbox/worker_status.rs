@@ -83,7 +83,15 @@ pub async fn claim_pending_for_target_except(
     claim_owner: &str,
     held_channels: &[String],
 ) -> Result<Option<IntakeOutboxRow>, sqlx::Error> {
-    claim_pending_for_worker(pool, target_instance_id, provider, claim_owner, held_channels, false).await
+    claim_pending_for_worker(
+        pool,
+        target_instance_id,
+        provider,
+        claim_owner,
+        held_channels,
+        false,
+    )
+    .await
 }
 
 pub(crate) async fn claim_pending_for_worker(

@@ -148,7 +148,10 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
         assert!(foreign.proactive_channels().contains(&id));
         assert!(!foreign.hosts_output(id));
         assert!(foreign.output_candidate(id).is_none());
-        assert_eq!(legacy_sent(id, ClaudeTui).await, Err(IdentityError::ChildHeld));
+        assert_eq!(
+            legacy_sent(id, ClaudeTui).await,
+            Err(IdentityError::ChildHeld)
+        );
     }
     drop(forced);
 }

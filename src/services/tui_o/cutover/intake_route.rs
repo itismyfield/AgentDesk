@@ -6,11 +6,11 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::TransientIntake;
 
 mod input;
-pub(crate) use input::{classify_text_input_placement, selected_codex_input};
 pub use input::{
     classify_input_placement, for_claimed_input, for_input_placement, fresh_input_refused,
     held_input_channels, observe_input_placement, transient_placement,
 };
+pub(crate) use input::{classify_text_input_placement, selected_codex_input};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntakeRoute {
@@ -59,8 +59,11 @@ pub fn worker_required(provider: &str) -> bool {
     super::with_boot_channels(|snapshot| {
         snapshot.is_some_and(|boot| {
             boot.channels().iter().any(|&channel| {
-                boot.kind(channel).is_some_and(|kind| Some(kind) == provider_kind(provider))
-                    && boot.routed_home(channel).is_some_and(|node| Some(node) == boot.configured_id())
+                boot.kind(channel)
+                    .is_some_and(|kind| Some(kind) == provider_kind(provider))
+                    && boot
+                        .routed_home(channel)
+                        .is_some_and(|node| Some(node) == boot.configured_id())
             })
         })
     })

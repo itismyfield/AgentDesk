@@ -338,7 +338,12 @@ impl<'a> PreparedSweep<'a> {
         .bind(&source.execution_requirements)
         .bind(&source.attachment_refs)
         .bind(source.replay_source_message_ids.as_deref())
-        .bind(source.routing_plan.as_ref().filter(|plan| plan["home_proof"]["o_home"] == target))
+        .bind(
+            source
+                .routing_plan
+                .as_ref()
+                .filter(|plan| plan["home_proof"]["o_home"] == target),
+        )
         .fetch_one(&mut *tx)
         .await?;
         Ok((

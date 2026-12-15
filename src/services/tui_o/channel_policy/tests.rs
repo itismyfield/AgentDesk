@@ -335,7 +335,10 @@ fn o_home_routes_channel_before_agent_then_gateway() {
             .unwrap();
         let _boot = test_override::force_boot(snapshot.clone());
         assert_eq!(intake_route::worker_required("claude"), local == "worker");
-        assert_eq!(intake_route::worker_required("codex"), local == "agent-node");
+        assert_eq!(
+            intake_route::worker_required("codex"),
+            local == "agent-node"
+        );
         assert!(intake_route::routed_home("codex", 41).is_none());
         let thread = serde_json::from_value(serde_json::json!({
             "id": "44", "parent_id": "41", "type": 11, "name": "thread"
@@ -360,12 +363,19 @@ fn o_home_routes_channel_before_agent_then_gateway() {
             assert_eq!(snapshot.output_candidate(channel).is_some(), local == home);
             assert_eq!(
                 crate::services::tui_o::cutover::boot_ownership()
-                    .iter().any(|(id, _, candidate)| *id == channel && candidate.is_some()),
+                    .iter()
+                    .any(|(id, _, candidate)| *id == channel && candidate.is_some()),
                 local == home
             );
-            assert_eq!(intake_route::unread_writer(provider, channel).is_some(), channel == 43 && local != home);
-            assert_eq!(intake_route::routed_home(provider, channel),
-                (channel != 43).then(|| (if channel == 44 { 41 } else { channel }, home.to_owned())));
+            assert_eq!(
+                intake_route::unread_writer(provider, channel).is_some(),
+                channel == 43 && local != home
+            );
+            assert_eq!(
+                intake_route::routed_home(provider, channel),
+                (channel != 43)
+                    .then(|| (if channel == 44 { 41 } else { channel }, home.to_owned()))
+            );
         }
     }
 }
@@ -379,12 +389,15 @@ fn explicit_home_without_a_gateway_does_not_admit_an_unknown_destination() {
         "agents": [{"id":"one", "name":"One", "o_home":"worker",
             "channels":{"claude":{"id":"41","runtime":"tui"}}}],
         "tui_o":{"writer":{"all_tui":true}}
-    })).unwrap();
+    }))
+    .unwrap();
     let boot = BootChannels::validate(&config).unwrap();
     assert_eq!(boot.site(41), &Site::Home);
     assert_eq!(boot.site(0), &Site::Unassigned);
     let forced = test_override::force_boot(boot);
-    assert!(matches!(intake_route::route_text_for_placement("claude", "unknown"),
-        intake_route::IntakeRoute::Hold(_)));
+    assert!(matches!(
+        intake_route::route_text_for_placement("claude", "unknown"),
+        intake_route::IntakeRoute::Hold(_)
+    ));
     drop(forced);
 }

@@ -335,7 +335,10 @@ async fn recovery_home(snapshot: &BootChannels, channel: u64) -> bool {
             snapshot.record_agy_thread(&read) && snapshot.agy_target(channel).is_some()
         }
         _ => {
-            tracing::warn!(channel, "agy recovery held without a verified thread parent");
+            tracing::warn!(
+                channel,
+                "agy recovery held without a verified thread parent"
+            );
             false
         }
     }
@@ -504,8 +507,16 @@ pub async fn recover_pending<P, O>(
             .into_iter()
             .filter_map(|value| value.parse::<u64>().ok())
         {
-            if let Err(error) =
-                finish_unbound(&scope, (&gate, epoch), &snapshot, channel, node, &observe, projection).await
+            if let Err(error) = finish_unbound(
+                &scope,
+                (&gate, epoch),
+                &snapshot,
+                channel,
+                node,
+                &observe,
+                projection,
+            )
+            .await
             {
                 tracing::warn!(channel, %error, "agy pre-prompt custody could not be settled");
             }

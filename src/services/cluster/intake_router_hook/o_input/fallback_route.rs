@@ -11,14 +11,19 @@ pub(super) async fn route(
     ctx: &IntakeRouterContext<'_>,
 ) -> Option<IntakeRouterDecision> {
     let id = OwnerIdentity::new(ctx.provider, ctx.channel_id);
-    let fixed = ctx.channel_id.parse().ok()
+    let fixed = ctx
+        .channel_id
+        .parse()
+        .ok()
         .and_then(|channel| intake_route::routed_home(ctx.provider, channel));
     let policy = fixed.as_ref().map(|(parent, _)| parent.to_string());
     let policy = policy.as_deref().unwrap_or(ctx.policy_channel_id);
     let pair = match &fixed {
         Some((_, home)) => [home.clone(), ctx.leader_instance_id.into()],
-        None => crate::services::cluster::input_fallback_config::current().0
-            .pair_for(ctx.channel_id, policy)?.clone(),
+        None => crate::services::cluster::input_fallback_config::current()
+            .0
+            .pair_for(ctx.channel_id, policy)?
+            .clone(),
     };
     match switch(pool, ctx, &id, policy, pair, fixed.is_some()).await {
         Ok(decision) => decision,
@@ -115,7 +120,9 @@ async fn switch(
     if fixed {
         let target = &context.pair[0];
         let payload = build_payload_for_insert(ctx, target, &labels, &agent);
-        return admit_home(tx, id, shared, payload, ctx.has_nonportable_uploads).await.map(Some);
+        return admit_home(tx, id, shared, payload, ctx.has_nonportable_uploads)
+            .await
+            .map(Some);
     }
     tx.commit().await?;
     let target = match shared.target() {
@@ -225,7 +232,9 @@ async fn admit_home(
     let target = payload.target_instance_id.as_str();
     if nonportable {
         return Ok(IntakeRouterDecision::Blocked {
-            reason: IntakeBlockedReason::NonPortableAttachmentRoutedTarget {target_instance_id:target.into()},
+            reason: IntakeBlockedReason::NonPortableAttachmentRoutedTarget {
+                target_instance_id: target.into(),
+            },
         });
     }
     let hold = IntakeRouterDecision::Blocked {
@@ -234,9 +243,11 @@ async fn admit_home(
     if shared.availability[0] != Availability::Available {
         return Ok(hold);
     }
-    if let Some(agent) = shared.proof["agents"].as_array()
-        .and_then(|agents| agents.iter().find(|agent|agent["id"] == payload.agent_id)) {
-        payload.execution_requirements=agent["requirements"].clone();
+    if let Some(agent) = shared.proof["agents"]
+        .as_array()
+        .and_then(|agents| agents.iter().find(|agent| agent["id"] == payload.agent_id))
+    {
+        payload.execution_requirements = agent["requirements"].clone();
     }
     let occupied: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)
@@ -247,29 +258,58 @@ async fn admit_home(
     if occupied {
         return Ok(hold);
     }
-    let AcquireOutcome::AcquiredLocal{generation} = owner_record::acquire_owner_in_tx(&mut tx,id,target, |_|true).await? else {
+    let AcquireOutcome::AcquiredLocal { generation } =
+        owner_record::acquire_owner_in_tx(&mut tx, id, target, |_| true).await?
+    else {
         return Ok(hold);
     };
-    let key = owner_record::idempotency_key(id.provider(),id.raw_channel_id(),&payload.user_msg_id,1);
-    let outcome = owner_record::insert_admission_savepoint(&mut tx,&payload,AdmissionKind::Forwarded,target,generation,target,&key,1).await?;
-    let resolved_owner=ResolvedSessionOwner::NoOwner;
+    let key =
+        owner_record::idempotency_key(id.provider(), id.raw_channel_id(), &payload.user_msg_id, 1);
+    let outcome = owner_record::insert_admission_savepoint(
+        &mut tx,
+        &payload,
+        AdmissionKind::Forwarded,
+        target,
+        generation,
+        target,
+        &key,
+        1,
+    )
+    .await?;
+    let resolved_owner = ResolvedSessionOwner::NoOwner;
     let outbox_id = match outcome {
-        AdmissionOutcome::Inserted {outbox_id}=>outbox_id,
-        AdmissionOutcome::IdempotentHit{..} | AdmissionOutcome::SkippedDuplicate{..} =>
-            return Ok(IntakeRouterDecision::SkippedDuplicate{resolved_owner}),
-        AdmissionOutcome::DeferredOpenRoute {existing_outbox_id,existing_target_instance_id} =>
-            return Ok(IntakeRouterDecision::DeferredOpenRoute{
-                target_instance_id:existing_target_instance_id,open_route_status:None,open_route_id:Some(existing_outbox_id),
-                open_route_age_secs:None,resolved_owner,
-            }),
+        AdmissionOutcome::Inserted { outbox_id } => outbox_id,
+        AdmissionOutcome::IdempotentHit { .. } | AdmissionOutcome::SkippedDuplicate { .. } => {
+            return Ok(IntakeRouterDecision::SkippedDuplicate { resolved_owner });
+        }
+        AdmissionOutcome::DeferredOpenRoute {
+            existing_outbox_id,
+            existing_target_instance_id,
+        } => {
+            return Ok(IntakeRouterDecision::DeferredOpenRoute {
+                target_instance_id: existing_target_instance_id,
+                open_route_status: None,
+                open_route_id: Some(existing_outbox_id),
+                open_route_age_secs: None,
+                resolved_owner,
+            });
+        }
     };
     shared.proof["o_home"] = target.into();
-    let placement=plan::Plan{
-        version:1,home:target.into(),target:target.into(),home_proof:shared.proof,
-        expected:shared.owner.map(|owner|(owner.owner_instance_id,owner.generation,owner.status)),
+    let placement = plan::Plan {
+        version: 1,
+        home: target.into(),
+        target: target.into(),
+        home_proof: shared.proof,
+        expected: shared
+            .owner
+            .map(|owner| (owner.owner_instance_id, owner.generation, owner.status)),
     };
     sqlx::query("UPDATE intake_outbox SET routing_plan=$2 WHERE id=$1 RETURNING id")
-        .bind(outbox_id).bind(sqlx::types::Json(placement)).fetch_one(&mut *tx).await?;
+        .bind(outbox_id)
+        .bind(sqlx::types::Json(placement))
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(forwarded(target.into(),outbox_id))
+    Ok(forwarded(target.into(), outbox_id))
 }

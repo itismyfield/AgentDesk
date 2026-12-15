@@ -701,7 +701,10 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             Some(super::plan::FAILED_FOOTER.into()),
         )
         .unwrap();
-        drop(LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, execution, None).unwrap());
+        drop(
+            LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, execution, None)
+                .unwrap(),
+        );
         Journal::live_recorded(root.path(), lease, execution, None, false)
             .unwrap()
             .seal(plan.stamp())
@@ -766,14 +769,20 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     let gateway = boot("gateway");
     recover().await;
     assert_eq!(posts.load(Ordering::Relaxed), 1);
-    cutover::install_channel_lookup(provider.as_str(), Arc::new(|channel| {
-        assert_eq!(channel, 55);
-        Box::pin(async {
-            Ok(Some(serde_json::from_value(serde_json::json!({
-                "id":"55", "type":11, "parent_id":"50", "name":"thread"
-            })).unwrap()))
-        })
-    }));
+    cutover::install_channel_lookup(
+        provider.as_str(),
+        Arc::new(|channel| {
+            assert_eq!(channel, 55);
+            Box::pin(async {
+                Ok(Some(
+                    serde_json::from_value(serde_json::json!({
+                        "id":"55", "type":11, "parent_id":"50", "name":"thread"
+                    }))
+                    .unwrap(),
+                ))
+            })
+        }),
+    );
     recover().await;
     assert_eq!(posts.load(Ordering::Relaxed), 1);
     assert_eq!(effects.0.load(Ordering::Relaxed), 2);
