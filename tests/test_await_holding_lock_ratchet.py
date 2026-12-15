@@ -8,8 +8,7 @@ from `repo_root.rglob("*.rs")` to `git ls-files`:
      suppression once per nested clone, e.g. 1027 vs baseline 53, so they were
      always locally red while CI — a fresh, clone-free checkout — stayed green);
  (b) full-line and trailing `//` comments mentioning the lint are stripped;
- (c) the FAIL/NOTE/OK exit branches;
- (d) the live repo agrees with the frozen BASELINE.
+ (c) the FAIL/NOTE/OK exit branches.
 
 The (a) tests are the mutation guard: reverting `count_allows` to
 `sorted(repo_root.rglob("*.rs"))` makes them count the gitignored clone and fail
@@ -22,7 +21,6 @@ import importlib.util
 import io
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -154,12 +152,12 @@ class TrackedFileScopeTests(unittest.TestCase):
 class ExitBranchTests(unittest.TestCase):
     """FAIL/NOTE/OK branches, isolated from the real tree via mocking."""
 
-    def _run_main(self, current: int, baseline: int) -> tuple[int, str, str]:
+    def _run_main(self, current: int, baseline: int, *, require_exact: bool = False) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(ratchet, "BASELINE", baseline), mock.patch.object(
             ratchet, "count_allows", return_value=(current, ["a.rs:1"] * current)
         ), redirect_stdout(out), redirect_stderr(err):
-            code = ratchet.main()
+            code = ratchet.main(require_exact=require_exact)
         return code, out.getvalue(), err.getvalue()
 
     def test_over_baseline_fails(self):
@@ -173,25 +171,18 @@ class ExitBranchTests(unittest.TestCase):
         self.assertIn("NOTE", out)
         self.assertIn("Lower BASELINE to 52", out)
 
+    def test_ci_below_baseline_fails(self):
+        code, out, err = self._run_main(current=52, baseline=53, require_exact=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("Lower BASELINE to 52", err)
+
     def test_at_baseline_ok(self):
-        code, out, _err = self._run_main(current=53, baseline=53)
-        self.assertEqual(code, 0)
-        self.assertIn("OK", out)
-
-
-class LiveRepoBaselineTests(unittest.TestCase):
-    def test_live_repo_matches_baseline(self):
-        # The real tree matches the frozen BASELINE via git ls-files enumeration,
-        # independent of any local `.claude/worktrees` clones.
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT)],
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(f"OK: {ratchet.BASELINE}", result.stdout)
+        for require_exact in (False, True):
+            code, out, err = self._run_main(current=53, baseline=53, require_exact=require_exact)
+            self.assertEqual(code, 0)
+            self.assertEqual(err, "")
+            self.assertIn("OK", out)
 
 
 if __name__ == "__main__":
