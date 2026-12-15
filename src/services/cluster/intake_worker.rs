@@ -24,8 +24,8 @@ use crate::db::intake_outbox::{
 };
 use crate::db::intake_outbox_dispatch_stamp::observe_status;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
-use crate::db::pg_wakeup;
 use crate::services::tui_o::cutover::intake_route;
+use futures::{Stream, StreamExt as _};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 use sqlx::PgPool;
@@ -584,14 +584,16 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
     target_instance_id: String,
     provider: String,
     claim_owner: String,
-    config: IntakeWorkerConfig,
+    (config, wakeups): (IntakeWorkerConfig, impl Stream<Item = ()> + Send),
     port: IntakeTurnPort<S>,
 ) {
     // Own the probe for the lifetime of the loop; `cancelled` is the single
     // live probe handed to every checkpoint, so the loop and the tick can never
     // read different snapshots of the same flag.
     let cancelled = shared.shutdown_probe();
-    let mut wakeup = pg_wakeup::subscribe_intake(&pool, &target_instance_id, &provider);
+    let wakeups = wakeups.fuse();
+    tokio::pin!(wakeups);
+    let mut wakeup = IntakeWakeups(wakeups);
     tracing::info!(
         target_instance_id,
         provider,
@@ -657,6 +659,16 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
             .await;
         } else {
             wait_for_retry(&cancelled, config.busy_poll_interval, sleep_for).await;
+        }
+    }
+}
+
+struct IntakeWakeups<S>(S);
+
+impl<S: Stream<Item = ()> + Unpin> IntakeWakeups<S> {
+    async fn changed(&mut self) {
+        if self.0.next().await.is_none() {
+            std::future::pending::<()>().await;
         }
     }
 }

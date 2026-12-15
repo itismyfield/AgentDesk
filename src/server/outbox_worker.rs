@@ -3,8 +3,8 @@
 pub(super) mod claim;
 
 use super::{drain_message_outbox_batch_once, outbox_actionable_delivery};
-use crate::db::pg_wakeup::{self, Topic};
-use crate::services::discord::{health::HealthRegistry, terminal_delivery_custody};
+use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::pg_wakeup::{self, Topic};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,17 +37,19 @@ pub(super) async fn message_outbox_loop(
     let mut next_custody = next_queue;
     let mut next_gc_at = next_queue + Duration::from_secs(60);
     loop {
+        let (custody_added, drain_custody) =
+            crate::services::discord::terminal_delivery_custody::drain(health_registry.as_ref());
         tokio::select! {
             () = wait_for_outbox_batch(wakeup.changed(), next_queue) => {
                 next_queue = Instant::now();
             }
-            () = terminal_delivery_custody::wait_for_work() => {
+            () = custody_added => {
                 next_custody = Instant::now();
             }
             () = tokio::time::sleep_until(next_custody.min(next_gc_at)) => {}
         }
         if next_custody <= Instant::now() {
-            let remaining = terminal_delivery_custody::drain(health_registry.as_ref()).await;
+            let remaining = drain_custody.await;
             next_custody = Instant::now()
                 + if remaining {
                     WORK_RETRY
@@ -87,7 +89,7 @@ pub(super) async fn message_outbox_loop(
             {
                 BUSY_RETRY
             } else {
-                match claim::next_wakeup_delay(&pg_pool).await {
+                match claim::next_wakeup_delay(&pg_pool, pg_wakeup::FALLBACK, BUSY_RETRY).await {
                     Ok(delay) => delay,
                     Err(error) => {
                         tracing::warn!(%error, "[outbox] could not read next delivery deadline");

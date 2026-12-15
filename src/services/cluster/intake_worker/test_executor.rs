@@ -43,6 +43,14 @@ pub(crate) async fn claim_selected() {
     checkpoint(Checkpoint::ClaimSelected).await;
 }
 
+pub async fn has_pending_worker_candidate(
+    pool: &sqlx::PgPool,
+    target: &str,
+    provider: &str,
+) -> Result<bool, sqlx::Error> {
+    super::has_pending_worker_candidate(pool, target, provider).await
+}
+
 pub async fn wait_for_intake_work(
     wakeup: impl std::future::Future<Output = ()>,
     cancelled: &(dyn Fn() -> bool + Sync),

@@ -31,7 +31,6 @@ pub mod intake_outbox_open_status;
 pub mod intake_outbox_status;
 pub(crate) mod message_outbox;
 pub mod o_channel_activation;
-pub mod pg_wakeup;
 // Stays at its allowlisted path: its forwarding loop waits on a channel without a cap.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "../services/health_diagnostics/pg_wire_proxy_tests.rs"]

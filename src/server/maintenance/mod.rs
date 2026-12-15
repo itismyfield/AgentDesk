@@ -23,6 +23,7 @@ type MaintenanceFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<()>> + S
 type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
 const EXTRA_STAGGER_PER_JOB: Duration = Duration::from_secs(15);
+const MAINTENANCE_IDLE_FALLBACK: Duration = Duration::from_secs(60);
 
 // ── Per-job startup stagger offsets ─────────────────────────────────────────
 //
@@ -512,7 +513,7 @@ fn next_scheduler_delay(
     now: DateTime<Utc>,
     next_runs: impl Iterator<Item = DateTime<Utc>>,
 ) -> Duration {
-    let fallback = crate::db::pg_wakeup::FALLBACK;
+    let fallback = MAINTENANCE_IDLE_FALLBACK;
     next_runs.min().map_or(fallback, |earliest| {
         (earliest - now).to_std().unwrap_or_default().min(fallback)
     })
@@ -964,11 +965,11 @@ mod registry_membership_tests {
         );
         assert_eq!(
             next_scheduler_delay(now, [add_duration(now, DAY)].into_iter()),
-            crate::db::pg_wakeup::FALLBACK
+            MAINTENANCE_IDLE_FALLBACK
         );
         assert_eq!(
             next_scheduler_delay(now, std::iter::empty()),
-            crate::db::pg_wakeup::FALLBACK
+            MAINTENANCE_IDLE_FALLBACK
         );
         assert_eq!(next_scheduler_delay(now, [now].into_iter()), Duration::ZERO);
     }

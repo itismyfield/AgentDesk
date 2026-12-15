@@ -782,8 +782,8 @@ async fn explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg(
 
 #[tokio::test]
 async fn outbox_commit_fans_out_and_reconnect_sweeps_without_polling_pg() {
-    use super::{claim::next_wakeup_delay, wait_for_outbox_batch};
-    use crate::db::pg_wakeup::{FALLBACK, Topic, subscribe};
+    use super::{BUSY_RETRY, claim::next_wakeup_delay, wait_for_outbox_batch};
+    use crate::services::discord::pg_wakeup::{FALLBACK, Topic, subscribe};
     use std::time::Duration;
     use tokio::time::{Instant, timeout};
 
@@ -828,7 +828,12 @@ async fn outbox_commit_fans_out_and_reconnect_sweeps_without_polling_pg() {
         reason_code: None,
         session_key: None,
     };
-    assert_eq!(next_wakeup_delay(&pool).await.unwrap(), FALLBACK);
+    assert_eq!(
+        next_wakeup_delay(&pool, FALLBACK, BUSY_RETRY)
+            .await
+            .unwrap(),
+        FALLBACK
+    );
     let mut tx = pool.begin().await.unwrap();
     let first = message_outbox::enqueue_outbox_pg_on_tx(&mut tx, enqueue)
         .await
@@ -931,7 +936,7 @@ async fn outbox_commit_fans_out_and_reconnect_sweeps_without_polling_pg() {
 #[tokio::test(start_paused = true)]
 async fn outbox_wait_uses_deadline_without_short_idle_ticks() {
     use super::wait_for_outbox_batch;
-    use crate::db::pg_wakeup::FALLBACK;
+    use crate::services::discord::pg_wakeup::FALLBACK;
     use std::{future::pending, time::Duration};
     use tokio::time::{Instant, timeout};
 

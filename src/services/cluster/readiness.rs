@@ -14,8 +14,7 @@ use crate::services::{platform, provider::ProviderKind, provider_auth, provider_
 
 const PROBE_TTL_MS: i64 = 120_000;
 const POLLER_TTL_MS: i64 = 30_000;
-const NOTIFIED_POLLER_TTL_MS: i64 =
-    crate::db::pg_wakeup::FALLBACK.as_millis() as i64 + POLLER_TTL_MS;
+const NOTIFIED_POLLER_TTL_MS: i64 = 60_000 + POLLER_TTL_MS;
 const NOTIFIED_POLLER: &str = "intake_poller_pg_wakeup";
 // Refresh four times within the readiness TTL without extending stale evidence.
 const PROBE_INTERVAL: Duration = Duration::from_millis(PROBE_TTL_MS as u64 / 4);

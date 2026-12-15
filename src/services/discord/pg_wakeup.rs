@@ -8,7 +8,7 @@ use sqlx::{Acquire, PgPool};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-pub const FALLBACK: Duration = Duration::from_secs(60);
+pub(crate) const FALLBACK: Duration = Duration::from_secs(60);
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const OUTBOX: &str = "adk_outbox";
 const INTAKE: &str = "adk_cluster_intake";
@@ -17,7 +17,7 @@ const ROUTINE_DUE: &str = "adk_routine_due";
 static HUBS: Mutex<Vec<Weak<Hub>>> = Mutex::new(Vec::new());
 
 #[derive(Clone, Copy)]
-pub enum Topic {
+pub(crate) enum Topic {
     Outbox,
     RoutineDue,
 }
@@ -99,7 +99,7 @@ impl SubscriptionSource {
     }
 }
 
-pub struct Subscription {
+pub(crate) struct Subscription {
     hub: Arc<Hub>,
     source: SubscriptionSource,
     seen: u64,
@@ -111,7 +111,14 @@ impl Subscription {
         Self { hub, source, seen }
     }
 
-    pub async fn changed(&mut self) {
+    pub(crate) fn into_stream(self) -> impl futures::Stream<Item = ()> + Send {
+        futures::stream::unfold(self, |mut subscription| async move {
+            subscription.changed().await;
+            Some(((), subscription))
+        })
+    }
+
+    pub(crate) async fn changed(&mut self) {
         let signal = self.source.signal(&self.hub);
         loop {
             let notified = signal.notify.notified();
@@ -127,11 +134,11 @@ impl Subscription {
     }
 }
 
-pub fn subscribe(pool: &PgPool, topic: Topic) -> Subscription {
+pub(crate) fn subscribe(pool: &PgPool, topic: Topic) -> Subscription {
     Subscription::new(hub(pool), SubscriptionSource::Topic(topic))
 }
 
-pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscription {
+pub(crate) fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscription {
     let hub = hub(pool);
     let signal = hub.intake_signal(target, provider);
     Subscription::new(hub, SubscriptionSource::Intake(signal))

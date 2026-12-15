@@ -54,28 +54,6 @@ pub async fn run_due_tick<'a>(
     discord_logger: Option<&RoutineDiscordLogger>,
     options: impl Into<DueTickOptions<'a>>,
     pause_on_terminal_failure: bool,
-) -> Result<Vec<RoutineRunOutcome>> {
-    run_due_tick_with_claim_count(
-        store,
-        loader,
-        routine_dirs,
-        agent_executor,
-        discord_logger,
-        options,
-        pause_on_terminal_failure,
-    )
-    .await
-    .map(|(_, outcomes)| outcomes)
-}
-
-pub async fn run_due_tick_with_claim_count<'a>(
-    store: &RoutineStore,
-    loader: &RoutineScriptLoader,
-    routine_dirs: &[PathBuf],
-    agent_executor: Option<&RoutineAgentExecutor>,
-    discord_logger: Option<&RoutineDiscordLogger>,
-    options: impl Into<DueTickOptions<'a>>,
-    pause_on_terminal_failure: bool,
 ) -> Result<(usize, Vec<RoutineRunOutcome>)> {
     let options = options.into();
     let claimed = store.claim_due_runs(options.max_due_per_tick).await?;

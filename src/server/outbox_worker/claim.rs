@@ -7,7 +7,11 @@ fn routing_reclaim_seconds() -> i64 {
     routing::RECLAIM_SECONDS
 }
 
-pub(super) async fn next_wakeup_delay(pool: &PgPool) -> Result<std::time::Duration, sqlx::Error> {
+pub(super) async fn next_wakeup_delay(
+    pool: &PgPool,
+    fallback: std::time::Duration,
+    due_retry: std::time::Duration,
+) -> Result<std::time::Duration, sqlx::Error> {
     use chrono::{DateTime, Utc};
     let (now, due): (DateTime<Utc>, Option<DateTime<Utc>>) = sqlx::query_as(
         "SELECT NOW(), MIN(
@@ -24,13 +28,12 @@ pub(super) async fn next_wakeup_delay(pool: &PgPool) -> Result<std::time::Durati
     .bind(routing_reclaim_seconds())
     .fetch_one(pool)
     .await?;
-    let fallback = crate::db::pg_wakeup::FALLBACK;
     Ok(due.map_or(fallback, |due| {
         (due - now)
             .to_std()
             .ok()
             .filter(|delay| !delay.is_zero())
-            .unwrap_or(super::BUSY_RETRY)
+            .unwrap_or(due_retry)
             .min(fallback)
     }))
 }

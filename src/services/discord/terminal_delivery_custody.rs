@@ -345,10 +345,6 @@ pub async fn persist(key: &str, payload: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn wait_for_work() {
-    WORK_ADDED.notified().await;
-}
-
 async fn persist_at(root: &Path, key: &str, payload: &Value) -> Result<(), String> {
     if key.trim().is_empty() || !payload.is_object() {
         return Err("terminal custody requires episode identity and object payload".into());
@@ -390,7 +386,16 @@ async fn persist_at(root: &Path, key: &str, payload: &Value) -> Result<(), Strin
 
 /// Called by message_outbox_loop, including after restart. A failed resume
 /// keeps custody; only the terminal adapter can attest that it is settled.
-pub async fn drain(registry: &impl ChannelRuntimeLookup) -> bool {
+pub fn drain(
+    registry: &impl ChannelRuntimeLookup,
+) -> (
+    impl std::future::Future<Output = ()> + 'static,
+    impl std::future::Future<Output = bool> + '_,
+) {
+    (WORK_ADDED.notified(), drain_ready(registry))
+}
+
+async fn drain_ready(registry: &impl ChannelRuntimeLookup) -> bool {
     let result = match root() {
         Ok(root) => {
             drain_with(&root, |mut payload, checkpoint| async move {

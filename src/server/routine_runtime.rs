@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use crate::db::pg_wakeup::{self, Topic};
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::pg_wakeup::{self, Topic};
 
 use super::{routine_script_audit, routine_services};
 
@@ -19,9 +19,9 @@ pub(super) async fn routine_runtime_loop(
     instance_id: &str,
     lease_ttl_secs: u64,
 ) {
-    use crate::services::routines::runtime::run_due_tick_with_claim_count;
     use crate::services::routines::{
         DueTickOptions, RoutineAction, RoutineStore, after_startup_grace, poll_agent_turns,
+        run_due_tick,
     };
     let boot = tokio::time::Instant::now();
     let Some(tick_interval_secs) = std::num::NonZeroU64::new(tick_interval_secs) else {
@@ -215,7 +215,7 @@ pub(super) async fn routine_runtime_loop(
             }
         }
         if tokio::time::Instant::now() >= next_claim {
-            let due_tick = run_due_tick_with_claim_count(
+            let due_tick = run_due_tick(
                 &store,
                 &script_loader,
                 &routine_script_dirs,
@@ -255,7 +255,7 @@ pub(super) async fn routine_runtime_loop(
         let mut wait = pg_wakeup::FALLBACK;
         let stale_after = positive_seconds(stale_paused_alert_secs);
         let resume_after = positive_seconds(auto_resume_secs);
-        match store.scheduler_deadlines(stale_after, resume_after).await {
+        match scheduler_deadlines(store.pool(), stale_after, resume_after).await {
             Ok(deadlines) => {
                 let now = chrono::Utc::now();
                 let grace_remaining = Duration::from_secs(routines_config.startup_grace_secs)
@@ -321,6 +321,56 @@ pub(super) async fn routine_runtime_loop(
             }
         }
     }
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct SchedulerDeadlines {
+    observed_at: chrono::DateTime<chrono::Utc>,
+    pub(super) due: Option<chrono::DateTime<chrono::Utc>>,
+    active_agent: bool,
+    retry: Option<chrono::DateTime<chrono::Utc>>,
+    lease: Option<chrono::DateTime<chrono::Utc>>,
+    stale_alert: Option<chrono::DateTime<chrono::Utc>>,
+    stale_paused: bool,
+    auto_resume: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub(super) async fn scheduler_deadlines(
+    pool: &PgPool,
+    stale_paused_after: Option<i64>,
+    resume_after: Option<i64>,
+) -> anyhow::Result<SchedulerDeadlines> {
+    Ok(sqlx::query_as(
+        r#"
+            SELECT NOW() AS observed_at,
+                (SELECT next_due_at FROM routines
+                 WHERE status = 'enabled' AND next_due_at IS NOT NULL AND in_flight_run_id IS NULL
+                 ORDER BY next_due_at LIMIT 1) AS due,
+                EXISTS (SELECT 1 FROM routine_runs
+                        WHERE status = 'running' AND action = 'agent'
+                          AND result_json->>'owner_recovering' IS DISTINCT FROM 'true'
+                          AND (turn_id IS NOT NULL OR next_retry_at IS NOT NULL)) AS active_agent,
+                (SELECT MIN(next_retry_at) FROM routine_runs
+                 WHERE status = 'running' AND action = 'agent'
+                   AND result_json->>'owner_recovering' IS DISTINCT FROM 'true') AS retry,
+                (SELECT lease_expires_at FROM routine_runs
+                 WHERE status = 'running' AND lease_expires_at IS NOT NULL
+                 ORDER BY lease_expires_at LIMIT 1) AS lease,
+                (SELECT MIN(updated_at) + ($1::bigint * INTERVAL '1 second')
+                 FROM routines WHERE $1 IS NOT NULL AND status = 'paused'
+                   AND updated_at >= $3::timestamptz - ($1::bigint * INTERVAL '1 second')) AS stale_alert,
+                EXISTS (SELECT 1 FROM routines WHERE $1 IS NOT NULL AND status = 'paused'
+                        AND updated_at < $3::timestamptz - ($1::bigint * INTERVAL '1 second')) AS stale_paused,
+                (SELECT MIN(updated_at) + ($2::bigint * INTERVAL '1 second')
+                 FROM routines WHERE $2 IS NOT NULL AND status = 'paused' AND pause_reason = 'failure'
+                   AND (schedule IS NOT NULL OR next_due_at IS NOT NULL)) AS auto_resume
+            "#,
+    )
+    .bind(stale_paused_after)
+    .bind(resume_after)
+    .bind(chrono::Utc::now())
+    .fetch_one(pool)
+    .await?)
 }
 
 fn positive_seconds(secs: u64) -> Option<i64> {

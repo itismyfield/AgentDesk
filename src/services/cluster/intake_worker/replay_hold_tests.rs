@@ -1,14 +1,13 @@
 //! Replay authority remains in PostgreSQL when a worker or its in-memory runtime is replaced.
 use crate::db::intake_outbox::{
-    InsertPendingPayload, claim_pending_for_target_except, has_pending_worker_candidate,
-    insert_pending,
+    InsertPendingPayload, claim_pending_for_target_except, insert_pending,
 };
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick, test_executor};
 use crate::services::discord::health::owner_runtime_for_tests;
 use sqlx::PgPool;
 use std::time::Duration;
-use test_executor::{Checkpoint, wait_for_intake_work};
+use test_executor::{Checkpoint, has_pending_worker_candidate, wait_for_intake_work};
 
 const WORKER: &str = "replay-worker";
 
@@ -164,7 +163,7 @@ async fn committed_intake_enqueue_wakes_an_empty_worker_pg() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture_pool(&fixture).await;
     seed_agent(&pool).await;
-    let mut wakeup = crate::db::pg_wakeup::subscribe_intake(&pool, WORKER, "claude");
+    let mut wakeup = crate::services::discord::pg_wakeup::subscribe_intake(&pool, WORKER, "claude");
     tokio::time::timeout(Duration::from_secs(5), wakeup.changed())
         .await
         .expect("LISTEN must finish bootstrapping");
@@ -189,7 +188,7 @@ async fn committed_intake_enqueue_wakes_an_empty_worker_pg() {
             wakeup.changed(),
             &|| false,
             Duration::from_millis(250),
-            crate::db::pg_wakeup::FALLBACK,
+            crate::services::discord::pg_wakeup::FALLBACK,
         ),
     )
     .await

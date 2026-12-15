@@ -287,7 +287,7 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
             config: Arc::new(config),
             cluster_instance_id: Some("mac-mini-release".into()),
         };
-        let outcomes = TEST_INPUT
+        let (_, outcomes) = TEST_INPUT
             .scope(
                 (
                     context,

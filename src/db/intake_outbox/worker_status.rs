@@ -76,7 +76,7 @@ const REPLAY_CLAIM_FENCE: &str = "NOT replay_sources_blocked(io.provider, io.cha
 
 const STAMPED_CLAIM_ROUTE: &str = "(io.admission_kind='forwarded' OR (io.admission_kind='local' AND io.routing_receipt_id IS NOT NULL AND io.routing_state='admitted')) AND io.target_instance_id=io.owner_instance_id";
 
-pub async fn has_pending_worker_candidate(
+pub(crate) async fn has_pending_worker_candidate(
     pool: &PgPool,
     target: &str,
     provider: &str,
