@@ -33,7 +33,6 @@ pub(super) const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_tui_hosting: true,
         system_prompt_transport: "native",
         managed_tmux_backend: true,
-        managed_tmux_wrapper_subcommand: Some("tmux-wrapper"),
     },
     ProviderDescriptor {
         id: "codex",
@@ -62,7 +61,6 @@ pub(super) const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_tui_hosting: true,
         system_prompt_transport: "native",
         managed_tmux_backend: true,
-        managed_tmux_wrapper_subcommand: Some("codex-tmux-wrapper"),
     },
     ProviderDescriptor {
         id: "antigravity",
@@ -87,6 +85,5 @@ pub(super) const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_tui_hosting: false,
         system_prompt_transport: "envelope",
         managed_tmux_backend: false,
-        managed_tmux_wrapper_subcommand: None,
     },
 ];

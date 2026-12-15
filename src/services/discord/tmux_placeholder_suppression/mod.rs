@@ -183,7 +183,6 @@ pub(super) struct PlaceholderSuppressContext<'a> {
     pub(super) has_active_turn: bool,
     pub(super) tmux_session_name: &'a str,
     pub(super) task_notification_kind: Option<TaskNotificationKind>,
-    pub(super) reattach_offset_match: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,15 +227,6 @@ pub(super) fn decide_placeholder_suppression(
             }
         }
         PlaceholderSuppressOrigin::ActiveBridgeTurnGuard => {
-            if ctx.reattach_offset_match {
-                return PlaceholderSuppressDecision::Preserve {
-                    reason: "reattach-offset-match",
-                    cleaned_body: strip_placeholder_indicators_for_preserve(
-                        ctx.last_edit_text,
-                        ctx.provider,
-                    ),
-                };
-            }
             let footer_only_was_exposed =
                 discord::single_message_panel::streaming_footer_only_surface_was_exposed(
                     ctx.last_edit_text,
@@ -270,17 +260,13 @@ pub(super) fn decide_placeholder_suppression(
             }
         }
         PlaceholderSuppressOrigin::TaskNotificationTerminal => {
-            // #1708/#4144: production suppression currently reaches this origin
-            // only with Some(kind); the None arm is a defensive guard, not a known
-            // watcher-restart path. Preserve exposed body unless a future
-            // task-notification kind explicitly opts into destructive stamping.
-            let (preserves_body, preserve_reason) = match ctx.task_notification_kind {
-                None => (true, "unclassified-task-notification-kind"),
+            let preserve_reason = match ctx.task_notification_kind {
+                None => "unclassified-task-notification-kind",
                 Some(
                     TaskNotificationKind::Background
                     | TaskNotificationKind::Subagent
                     | TaskNotificationKind::MonitorAutoTurn,
-                ) => (true, "auto-task-notification-kind"),
+                ) => "auto-task-notification-kind",
             };
             match suppressed_placeholder_action(
                 ctx.placeholder_msg_id.is_some(),
@@ -290,21 +276,13 @@ pub(super) fn decide_placeholder_suppression(
             ) {
                 SuppressedPlaceholderAction::None => PlaceholderSuppressDecision::None,
                 SuppressedPlaceholderAction::Delete => PlaceholderSuppressDecision::Delete,
-                SuppressedPlaceholderAction::Edit(_) if preserves_body => {
-                    PlaceholderSuppressDecision::Preserve {
-                        reason: preserve_reason,
-                        cleaned_body: strip_placeholder_indicators_for_preserve(
-                            ctx.last_edit_text,
-                            ctx.provider,
-                        ),
-                    }
-                }
-                SuppressedPlaceholderAction::Edit(content) => {
-                    // Defensive only: every current task-notification kind plus
-                    // unclassified None preserves exposed bodies. Reaching this
-                    // requires a future kind to explicitly opt out above.
-                    PlaceholderSuppressDecision::Edit(content)
-                }
+                SuppressedPlaceholderAction::Edit(_) => PlaceholderSuppressDecision::Preserve {
+                    reason: preserve_reason,
+                    cleaned_body: strip_placeholder_indicators_for_preserve(
+                        ctx.last_edit_text,
+                        ctx.provider,
+                    ),
+                },
             }
         }
     }
@@ -1100,7 +1078,6 @@ No response requested.\n\
     fn active_bridge_ctx<'a>(
         placeholder: &'a str,
         response_sent_offset: usize,
-        reattach_offset_match: bool,
     ) -> PlaceholderSuppressContext<'a> {
         PlaceholderSuppressContext {
             origin: PlaceholderSuppressOrigin::ActiveBridgeTurnGuard,
@@ -1112,7 +1089,6 @@ No response requested.\n\
             has_active_turn: false,
             tmux_session_name: TEST_SESSION,
             task_notification_kind: None,
-            reattach_offset_match,
         }
     }
 
@@ -1131,17 +1107,13 @@ No response requested.\n\
             has_active_turn: false,
             tmux_session_name: TEST_SESSION,
             task_notification_kind,
-            reattach_offset_match: false,
         }
     }
 
     #[test]
     fn active_bridge_exposed_body_preserves_instead_of_internal_label() {
-        // #3533: a duplicate-relay guard on an already-exposed body (e.g. the
-        // in-flight turn that straddled a dcserver restart, reattach NOT matched)
-        // must PRESERVE the delivered body, never stamp SUPPRESSED_INTERNAL_LABEL.
         let placeholder = body_with_footer("visible assistant body");
-        let ctx = active_bridge_ctx(&placeholder, 0, false);
+        let ctx = active_bridge_ctx(&placeholder, 0);
 
         let PlaceholderSuppressDecision::Preserve {
             reason,
@@ -1160,7 +1132,7 @@ No response requested.\n\
     fn active_bridge_offset_only_empty_text_deletes() {
         // Offset alone is not proof that the target message contains body; after
         // rollover it may describe prose frozen into an earlier message.
-        let ctx = active_bridge_ctx("", 1, false);
+        let ctx = active_bridge_ctx("", 1);
         assert_eq!(
             decide_placeholder_suppression(&ctx),
             PlaceholderSuppressDecision::Delete
@@ -1173,7 +1145,7 @@ No response requested.\n\
         // footer. Keep the Discord message id untouched so the bridge-owned
         // completion footer can edit the same target instead of hitting 404.
         let placeholder = footer_only_placeholder();
-        let ctx = active_bridge_ctx(&placeholder, 0, false);
+        let ctx = active_bridge_ctx(&placeholder, 0);
 
         assert_eq!(
             decide_placeholder_suppression(&ctx),

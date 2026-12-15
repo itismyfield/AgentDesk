@@ -29,8 +29,8 @@ P2 early/clear 보완은 아래 본문에 반영했다. 새 사용자 요구의 
 | 계약 | main 코드 근거 | 이번 처리 |
 |---|---|---|
 | Herdr Busy route | `queue_io/input_owner/target.rs:86`, `provider_dispatch/owner_input.rs:1483` | 재구현하지 않음 |
-| Herdr gated paste+Enter | [기존 Herdr effect L99–L118](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/discord/queue_io/input_owner/effect/herdr.rs#L99-L118), `claude_tui/host_input.rs:558` | 기존 adapter 사용 |
-| 같은 JSONL nonce/frame receipt | [기존 Herdr effect L123–L138](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/discord/queue_io/input_owner/effect/herdr.rs#L123-L138), `claude_tui/busy_inject.rs:285-322` | 형식 추가 없음 |
+| Herdr gated paste+Enter | [기존 Herdr effect L99–L118](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/discord/queue_io/input_owner/effect/herdr.rs#L99-L118), `claude_tui/host_input.rs`의 `run_herdr` | 기존 adapter 사용 |
+| 같은 JSONL nonce/frame receipt | [기존 Herdr effect L123–L138](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/discord/queue_io/input_owner/effect/herdr.rs#L123-L138), `claude_tui/busy_inject.rs`의 `human_input_text` | 형식 추가 없음 |
 | 원문·티켓·FrontClaim·물리 writer 직렬화 | `input_owner/admission.rs:46`, `drive.rs:15`, `pump.rs:43-78`, `target.rs:16` | 그대로 사용 |
 | Bound/Pending/Created 및 legacy handoff | `claude/herdr_turn.rs:260-279`, `input_owner/claude_handoff.rs:32-224` | #8077을 다시 만들지 않음 |
 | machine-origin busy 보류 | `input_owner/origin.rs:30`, `target.rs:77-79` | 유지 |
@@ -237,10 +237,10 @@ Herdr는 본문 paste+Enter를 이미 지원하며 owner용 busy leaf도 이미 
 
 ## Herdr transport와 동일 제출 증거
 
-- `claude_tui/host_input.rs:558 run_herdr`는 generic `run_plan` 사용, `:415-424` memory load_buffer→gated paste→fixed settle→gated Enter. `HerdrInput` `:274-281`는 target.send_paste/send_keys로 구현되어 있다.
+- `claude_tui/host_input.rs`의 `run_herdr`는 공통 `execute`를 사용한다. `session_host/submit.rs`의 `AuthorizedHostTarget::submit_plan`은 준비 단계에서 pin을 반납하고, paste와 Enter는 각각 새로 승인받은 뒤 `InteractiveSessionHost::submit`으로 보낸다. 두 전송 사이의 settle은 그대로 둔다.
 - `session_host/herdr_gate.rs:525 send_paste`는 bracketed paste wrapper를 붙여 PaneSendText, literal paste-end marker는 unsent refusal. `:549 send_keys`는 PaneSendKeys; 각각 새 pin judgment를 consume `:578`하고 physical writer lease `:563`를 거친다. busy/idle 여부는 transport gate의 전송 제한이 아니다.
-- `busy_inject.rs:285 human_input_text`는 `queue-operation/enqueue` `:304`, `attachment/queued_command` `:307`, non-meta user `:322`를 읽는다. exact nonce/frame, ledger registration, file offset 범위가 공통이며 Herdr 별도 포맷 없음.
-- 기존 owner Herdr leaf의 async receipt([기존 Herdr effect L123](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/discord/queue_io/input_owner/effect/herdr.rs#L123))와 tmux async collect(`busy_inject.rs:624`)는 모두 `busy_inject::await_receipt`; 현 owner 정책은 Enter-terminal, missing receipt가 재송신을 유발하지 않는다. legacy health Herdr는 ACK 후 동기 receipt 필요하므로 policy 차이는 설계에서 유지해야 한다.
+- `busy_inject.rs`의 `human_input_text`는 `queue-operation/enqueue`, `attachment/queued_command`, non-meta user를 읽는다. exact nonce/frame, ledger registration, file offset 범위가 공통이며 Herdr 별도 포맷 없음.
+- 기존 owner Herdr leaf의 async receipt([기존 Herdr effect L123](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/discord/queue_io/input_owner/effect/herdr.rs#L123))와 tmux async collect(`busy_inject.rs`의 `collect_receipt`)는 모두 `busy_inject::await_receipt`; 현 owner 정책은 Enter-terminal, missing receipt가 재송신을 유발하지 않는다. legacy health Herdr는 ACK 후 동기 receipt 필요하므로 policy 차이는 설계에서 유지해야 한다.
 
 ## Bound source 재사용
 

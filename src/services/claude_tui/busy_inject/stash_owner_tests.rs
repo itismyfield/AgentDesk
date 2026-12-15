@@ -33,7 +33,7 @@ struct Rig {
     pane_id: String,
     renderer: PathBuf,
     trace: PathBuf,
-    pane: Pane,
+    pane: BusyTarget,
     nonce: String,
 }
 
@@ -98,7 +98,7 @@ impl Rig {
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
-        let pane = Pane::with_program(
+        let pane = BusyTarget::with_program(
             name,
             crate::services::platform::tmux::session_identity_tests::managed_fixture_program(shim),
         )
