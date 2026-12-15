@@ -428,6 +428,15 @@ impl UnitDeriver {
         self.derive_parsed(record, identity_version, (logical_session, || None), parsed)
     }
 
+    fn unit_key(&self, native_key: String, kind: UnitKind) -> UnitKey {
+        UnitKey {
+            channel_id: self.channel,
+            provider: self.provider,
+            native_key,
+            kind,
+        }
+    }
+
     fn classify_record(
         &self,
         record: &CapturedRecord,
@@ -487,13 +496,7 @@ impl UnitDeriver {
         for fact in facts {
             match fact {
                 RecordFact::Unit(native_key, kind, content) => {
-                    let (channel_id, provider) = (self.channel, self.provider);
-                    let unit_key = UnitKey {
-                        channel_id,
-                        provider,
-                        native_key,
-                        kind,
-                    };
+                    let unit_key = self.unit_key(native_key, kind);
                     let meta = (kind == UnitKind::Tool).then(|| tools.next()).flatten();
                     if track_uploads
                         && !self.user_uploads.hashes.is_empty()
@@ -529,7 +532,7 @@ impl UnitDeriver {
                     if self.provider == ShadowProvider::Codex && codex_async_question(&value) {
                         continue;
                     }
-                    let (channel_id, provider) = (self.channel, self.provider);
+                    let unit_key = self.unit_key(native_key, kind);
                     let body = self.source.as_ref().map(|source| {
                         let body = (self.provider == ShadowProvider::Codex
                             && kind == UnitKind::Body)
@@ -542,15 +545,7 @@ impl UnitDeriver {
                             });
                         (source, body)
                     });
-                    self.seals.announce(
-                        UnitKey {
-                            channel_id,
-                            provider,
-                            native_key,
-                            kind,
-                        },
-                        body,
-                    );
+                    self.seals.announce(unit_key, body);
                 }
                 boundary @ (RecordFact::Prompt(..)
                 | RecordFact::TurnStart(..)
@@ -672,24 +667,13 @@ impl UnitDeriver {
 
     /// Whether a unit with this native key was already derived or announced here.
     pub fn knows(&self, native_key: &str, kind: UnitKind) -> bool {
-        let (channel_id, provider, native_key) = (self.channel, self.provider, native_key.into());
-        self.seals.knows(&UnitKey {
-            channel_id,
-            provider,
-            native_key,
-            kind,
-        })
+        self.seals.knows(&self.unit_key(native_key.into(), kind))
     }
 
     /// Whether a unit with this native key was already derived here.
     pub fn sealed(&self, native_key: &str, kind: UnitKind) -> bool {
-        let (channel_id, provider, native_key) = (self.channel, self.provider, native_key.into());
-        self.seals.is_sealed(&UnitKey {
-            channel_id,
-            provider,
-            native_key,
-            kind,
-        })
+        self.seals
+            .is_sealed(&self.unit_key(native_key.into(), kind))
     }
 
     /// An announced unit whose sealing record is still to come keeps its spool from GC.
