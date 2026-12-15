@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getClusterNodes, getNodeSessions, getNodeSessionOutput, nodeControlUnavailable, stopNodeSession, type NodeSession } from "../../api/clusterNodes";
+import { getClusterNodes, getNodeSessions, getNodeSessionOutput, nodeControlUnavailable, probeClusterNode, probeNodeBoot, stopNodeSession, type ClusterNode, type NodeSession, type ProviderObservation } from "../../api/clusterNodes";
+import { ApiRequestError } from "../../api/httpClient";
 import { StatusBadge } from "../common/StatusBadge";
 import { FreshnessIndicator } from "../common/FreshnessIndicator";
 import { nodePlatformLabel, nodeRoleLabel, runtimeModeLabel } from "../../lib/nodeLabels";
 import { useNow } from "../../lib/useNow";
+import { ClusterJoinGuide } from "./ClusterJoinGuide";
 
 const reasons: Record<string, [string, string]> = {
   node_offline: ["노드 오프라인", "Node offline"],
@@ -18,6 +20,99 @@ const reasons: Record<string, [string, string]> = {
   trusted_forward_origin_missing: ["신뢰 전달 주소 미설정", "Trusted forwarding origin missing"],
   forward_origin_unreachable: ["전달 경로 연결 불가", "Forwarding origin unreachable"],
 };
+
+const probeErrors: Record<string, [string, string]> = {
+  node_offline: ["노드 오프라인. 장비를 연결한 뒤 다시 검사하세요.", "Node offline. Reconnect the device and retry."],
+  node_unregistered: ["등록되지 않은 장비입니다. 목록을 갱신하세요.", "Device not registered. Refresh the list."],
+  untrusted_target: ["신뢰 전달 주소와 네트워크 설정을 확인하세요.", "Check the trusted forwarding address and network settings."],
+  auth_failed: ["장비 간 인증에 실패했습니다. 연결 설정을 확인하세요.", "Node authentication failed. Check the connection settings."],
+  unsupported: ["장비 서버를 업데이트한 뒤 다시 검사하세요.", "Update the device server to enable rechecks."],
+  timeout: ["재검사 시간이 초과됐습니다. 연결을 확인하고 다시 시도하세요.", "Recheck timed out. Check connectivity and retry."],
+  identity_mismatch: ["장비가 바뀌었습니다. 목록 갱신 후 다시 검사하세요.", "Device identity changed. Refresh the list and retry."],
+  evidence_stale: ["새 관측이 없습니다. 잠시 뒤 다시 검사하세요.", "No new evidence. Retry shortly."],
+  invalid_response: ["장비의 검사 결과가 올바르지 않습니다. 서버 버전을 확인하세요.", "Invalid check result. Check the device server version."],
+  invalid_request: ["요청 정보가 잘못됐습니다. 목록을 갱신하세요.", "Invalid request. Refresh the device list."],
+  unavailable: ["재검사 실패. 장비 연결을 확인하고 다시 시도하세요.", "Recheck failed. Check the connection and retry."],
+};
+
+function newer(a?: ProviderObservation | null, b?: ProviderObservation | null) {
+  return a && (!b || a.observed_at_ms >= b.observed_at_ms) ? a : b;
+}
+
+function ProviderChecks({ node, now, stale, capacityAvailable, isKo }: {
+  node: ClusterNode; now: number; stale: boolean; capacityAvailable: boolean; isKo: boolean;
+}) {
+  const tr = (ko: string, en: string) => isKo ? ko : en;
+  const [last, setLast] = useState(node.provider_readiness);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const active = useRef<AbortController | null>(null);
+  const observation = newer(last, node.provider_readiness);
+  const probe = node.capabilities.execution_readiness;
+  const reports = Object.entries(node.execution_readiness?.providers ?? {});
+  const expired = !probe || probe.expires_at_ms <= now || stale || node.status !== "online";
+  const ahead = observation && observation.observed_at_ms > (probe?.observed_at_ms ?? 0);
+  useEffect(() => { setLast(prev => newer(prev, node.provider_readiness)); }, [node.provider_readiness]);
+  useEffect(() => () => { active.current?.abort(); }, []);
+  async function recheck() {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setPending(true);
+    setError(null);
+    const deadline = setTimeout(() => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      active.current = null;
+      setError("timeout");
+      setPending(false);
+    }, 13_000);
+    controller.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
+    try {
+      const result = await probeClusterNode(node, controller.signal);
+      if (!controller.signal.aborted) setLast(prev => newer(prev, result));
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        setError(failure instanceof ApiRequestError ? failure.serverCode ?? "unavailable" : "unavailable");
+      }
+    } finally {
+      clearTimeout(deadline);
+      if (!controller.signal.aborted) {
+        active.current = null;
+        setPending(false);
+      }
+    }
+  }
+
+  return <div className="space-y-2 text-xs">
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className="inline-flex min-h-11 items-center rounded-md border border-th-border px-3 text-th-text-secondary hover:bg-surface-subtle disabled:opacity-50"
+        onClick={recheck} disabled={pending || stale} aria-busy={pending}>
+        {pending ? tr("검사 중…", "Checking…") : tr("CLI·자격 재검사", "Recheck CLI & credentials")}
+      </button>
+      {observation && <span className="text-th-text-muted">{tr("마지막 검사", "Last check")} {new Date(observation.observed_at_ms).toLocaleTimeString()}
+        {(observation.expires_at_ms <= now || stale || node.status !== "online") && tr(" · 만료", " · Expired")}</span>}
+    </div>
+    {error && <p role="alert" className="text-[var(--th-badge-amber-text)]">{(Object.hasOwn(probeErrors, error) ? probeErrors[error] : probeErrors.unavailable)[isKo ? 0 : 1]}</p>}
+    <div aria-live="polite">{Object.entries(observation?.providers ?? {}).map(([provider, result]) => <p key={provider}>
+      <strong>{provider}</strong> · {result.cli_usable ? "CLI " + (result.version ?? tr("사용 가능", "available"))
+        : result.failure === "cli_missing" ? tr("CLI 미설치", "CLI not installed")
+        : result.failure === "cli_timeout" ? tr("CLI 응답 시간 초과", "CLI timed out") : tr("CLI 실행 불가", "CLI unavailable")}
+      {result.credential_present !== null && (result.credential_present ? tr(" · 로컬 자격 있음", " · Local credentials present")
+        : tr(" · 로컬 인증 설정 없음. 장비에서 로그인하세요.", " · Local credentials missing. Sign in on the device."))}
+    </p>)}</div>
+    {reports.length === 0 && <p className="text-[var(--th-badge-amber-text)]">{tr("프로바이더 준비 상태 미확인", "Provider readiness unknown")}</p>}
+    {reports.map(([provider, report]) => {
+      const ready = report.eligible && !expired && !ahead;
+      const reason = ahead ? tr("새 검사 반영 대기", "Awaiting heartbeat")
+        : (expired ? ["execution_evidence_stale"] : report.reasons).map(key => reasons[key]?.[isKo ? 0 : 1] ?? key).join(" · ");
+      return <div key={provider} className="flex flex-wrap gap-2 items-center">
+        <strong>{provider}</strong><StatusBadge tone={ready && capacityAvailable ? "healthy" : "warning"}>{ready ? capacityAvailable ? tr("신규 실행 가능", "Ready for new work") : tr("실행 용량 대기", "Waiting for capacity") : tr("실행 보류", "Not ready")}</StatusBadge>
+        <span>{reason}</span>
+      </div>;
+    })}
+  </div>;
+}
 
 export default function ClusterNodesPanel({ isKo }: { isKo: boolean }) {
   const tr = (ko: string, en: string) => isKo ? ko : en;
@@ -50,12 +145,11 @@ export default function ClusterNodesPanel({ isKo }: { isKo: boolean }) {
       {nodes.isPending && <p>{tr("노드 불러오는 중…", "Loading nodes…")}</p>}
       {nodes.isError && <p role="alert" className="text-[var(--th-badge-amber-text)]">{tr("노드 갱신 실패. 마지막 정보를 표시하며 제어를 잠시 중단합니다.", "Node refresh failed. Showing the last snapshot; controls are disabled.")}</p>}
       {nodes.data && !nodes.data.cluster.enabled && <p className="text-th-text-muted">{tr("이 컴퓨터 · 단독 운영", "This computer · Standalone")}</p>}
+      <ClusterJoinGuide isKo={isKo} />
       {nodes.data?.cluster.enabled && nodes.data.nodes.length === 0 && <p>{tr("등록된 노드가 없습니다.", "No registered nodes.")}</p>}
       <div className="grid min-w-0 gap-4 xl:grid-cols-2">
         {nodes.data?.cluster.enabled && nodes.data.nodes.map(node => {
           const probe = node.capabilities.execution_readiness;
-          const reports = Object.entries(node.execution_readiness?.providers ?? {});
-          const expired = !probe || probe.expires_at_ms <= now || stale;
           const slots = node.capabilities.execution_capacity?.slots;
           const capacityAvailable = slots === undefined || (node.execution_occupied ?? slots) < slots;
           const controlReason = nodeControlUnavailable(node, nodes.data.cluster.local_instance_id, stale);
@@ -77,11 +171,7 @@ export default function ClusterNodesPanel({ isKo }: { isKo: boolean }) {
             <p className="text-xs text-th-text-muted">{tr("현재 역할", "Current role")}: {nodeRoleLabel(node.effective_role, tr)} · {tr("기능 모드", "Feature mode")}: {runtimeModeLabel(probe?.runtime_profile, tr)}</p>
             <p className="text-xs text-th-text-muted">{probe ? `${nodePlatformLabel(probe.os, tr)} / ${probe.arch}` : tr("실행 정보 대기", "Awaiting execution evidence")}</p>
             <p className="text-xs">{tr("지원 백엔드", "Available backends")}: {probe?.backends.join(", ") || "—"}</p>
-            {reports.length === 0 && <p className="text-xs text-[var(--th-badge-amber-text)]">{tr("프로바이더 준비 상태 미확인", "Provider readiness unknown")}</p>}
-            {reports.map(([provider, report]) => <div key={provider} className="text-xs flex flex-wrap gap-2 items-center">
-              <strong>{provider}</strong><StatusBadge tone={report.eligible && !expired && capacityAvailable ? "healthy" : "warning"}>{report.eligible && !expired ? capacityAvailable ? tr("신규 실행 가능", "Ready for new work") : tr("실행 용량 대기", "Waiting for capacity") : tr("실행 보류", "Not ready")}</StatusBadge>
-              <span>{(expired ? ["execution_evidence_stale"] : report.reasons).map(reason => reasons[reason]?.[isKo ? 0 : 1] ?? reason).join(" · ")}</span>
-            </div>)}
+            <ProviderChecks key={probeNodeBoot(node) ?? "pending"} node={node} now={now} stale={stale} capacityAvailable={capacityAvailable} isKo={isKo} />
             <p className="text-xs text-th-text-muted">{tr("계정의 원격 인증·quota는 미검증입니다.", "Remote account authentication and quota are unverified.")}</p>
             <p className="text-xs">{tr("중앙 제어", "Central control")}: {node.instance_id === nodes.data.cluster.local_instance_id ? tr("현재 노드", "Local node") : !controlReason ? tr("인증·노드 식별 확인", "Authentication and node identity verified") : node.forwarding_diagnostics?.configured ? tr("전달 연결 확인 필요", "Forwarding connection requires verification") : tr("전달 설정 필요", "Forwarding configuration required")}</p>
             {node.forwarding_diagnostics?.configured && controlReason === "unreachable" && <p className="text-xs text-[var(--th-badge-amber-text)]">{node.forwarding_diagnostics.reachability_status}</p>}

@@ -89,6 +89,44 @@ fn final_wire_positions_survive_only_complete_lines_5304() {
     );
 }
 
+fn fixture_channel(id: u64) -> ChannelId {
+    let channel_id = ChannelId::new(id);
+    footer_registry::completion_footer_forget_registered_target(channel_id);
+    channel_id
+}
+
+fn register_final_target(channel_id: ChannelId, message_id: MessageId, now: i64) {
+    drop(footer_registry::register_completion_footer_target(
+        channel_id,
+        message_id,
+        &ProviderKind::Claude,
+        now,
+        "Final answer",
+        None,
+        true,
+    ));
+}
+
+fn register_owned_target(
+    channel_id: ChannelId,
+    message_id: MessageId,
+    owner: footer_registry::CompletionFooterOwner,
+    body: &str,
+) {
+    drop(
+        footer_registry::register_completion_footer_target_for_owner(
+            channel_id,
+            message_id,
+            owner,
+            &ProviderKind::Claude,
+            owner.started_at_unix,
+            body,
+            None,
+            true,
+        ),
+    );
+}
+
 fn panel_portion(status_block: &str) -> &str {
     status_block
         .split_once('\n')
@@ -163,15 +201,8 @@ fn push_finished_and_running_background_tasks(
 #[test]
 fn single_message_panel_flag_defaults_on_when_unset() {
     // #3560: missing env var means default-ON (opt-out), not the legacy OFF.
-    assert!(panel_flag(None));
-}
-
-#[test]
-fn single_message_panel_flag_treats_non_optout_values_as_enabled() {
-    for raw in [
-        "1", "true", "TRUE", "TrUe", " true ", "", "yes", "on", "garbage",
-    ] {
-        assert!(panel_flag(Some(raw)), "{raw:?} should enable the flag");
+    for raw in [None, Some(" TrUe "), Some(""), Some("garbage")] {
+        assert!(panel_flag(raw), "{raw:?} should enable the flag");
     }
 }
 
@@ -441,8 +472,7 @@ fn compose_completion_footer_repair_scoped_to_body_keeps_footer_marks_3394() {
 /// to the footer tail instead.
 #[test]
 fn registered_refresh_repair_scoped_to_body_keeps_footer_marks_3394() {
-    let channel_id = ChannelId::new(3_394_201);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_394_201);
     let shared = push_finished_and_running_background_tasks(channel_id);
     let body_with_dangling_fence = "Streaming reply\n\n```text\ncut off mid fence";
     let _ = footer_registry::register_completion_footer_target(
@@ -741,33 +771,19 @@ fn footer_rollover_seed_carries_merged_header_but_frozen_chunk_does_not() {
 }
 
 #[test]
-fn terminal_footer_strip_removes_panel_block() {
-    let panel = "🟢 진행 중 — Claude (<t:1700000000:R>)\n\nSubagents\n└ review inspect";
-    let rendered = format!(
-        "Final answer\n\n{}",
-        super::compose_footer_status_block("⠸", panel)
-    );
-    let finalized = super::finalize_streaming_footer(&rendered, &ProviderKind::Claude)
-        .expect("panel footer should strip at terminal reconciliation");
-
-    assert_eq!(finalized, "Final answer");
-    assert!(!finalized.contains("계속 처리 중"));
-    assert!(!finalized.contains("진행 중 — Claude"));
-    assert!(!finalized.contains("Subagents"));
-}
-
-#[test]
 fn terminal_footer_strip_preserves_body_text_that_mentions_running_status() {
     let panel = "🟢 진행 중 — Claude (<t:1700000000:R>)\n\nSubagents\n└ review inspect";
-    let body = "Final answer\n\n본문에 진행 중 문구가 있어도 유지";
-    let rendered = format!(
-        "{body}\n\n{}",
-        super::compose_footer_status_block("⠸", panel)
-    );
-    let finalized = super::finalize_streaming_footer(&rendered, &ProviderKind::Claude)
-        .expect("merged footer should strip at terminal reconciliation");
-
-    assert_eq!(finalized, body);
+    let footer = super::compose_footer_status_block("⠸", panel);
+    for body in [
+        "Final answer",
+        "Final answer\n\n본문에 진행 중 문구가 있어도 유지",
+    ] {
+        let rendered = format!("{body}\n\n{footer}");
+        assert_eq!(
+            super::finalize_streaming_footer(&rendered, &ProviderKind::Claude).as_deref(),
+            Some(body)
+        );
+    }
 }
 
 #[test]
@@ -817,24 +833,16 @@ fn subtext_footer_only_completion_surface_is_exposed_4080() {
 
 #[test]
 fn footer_only_surface_recognizes_split_fixed_kst_time_lines() {
-    let panel = "🟢 진행 중\n턴 트리거: https://discord.com/channels/1/2/3\n턴 시작 : 11-15 07:13:20 (<t:1700000000:R>)\n마지막 업데이트 : 11-15 07:18:20 (<t:1700000300:R>)";
-    let rendered = super::compose_footer_status_block("⠸", panel);
-
-    assert!(super::streaming_footer_only_surface_was_exposed(
-        &rendered,
-        &ProviderKind::Claude
-    ));
-}
-
-#[test]
-fn footer_only_surface_recognizes_legacy_combined_time_line() {
-    let panel = "🟢 진행 중\n\n마지막 업데이트 : 11-15 07:18:20 (<t:1700000300:R>) / 턴 시작 : 11-15 07:13:20 (<t:1700000000:R>)";
-    let rendered = super::compose_footer_status_block("⠸", panel);
-
-    assert!(super::streaming_footer_only_surface_was_exposed(
-        &rendered,
-        &ProviderKind::Claude
-    ));
+    for panel in [
+        "🟢 진행 중\n턴 트리거: https://discord.com/channels/1/2/3\n턴 시작 : 11-15 07:13:20 (<t:1700000000:R>)\n마지막 업데이트 : 11-15 07:18:20 (<t:1700000300:R>)",
+        "🟢 진행 중\n\n마지막 업데이트 : 11-15 07:18:20 (<t:1700000300:R>) / 턴 시작 : 11-15 07:13:20 (<t:1700000000:R>)",
+    ] {
+        let rendered = super::compose_footer_status_block("⠸", panel);
+        assert!(super::streaming_footer_only_surface_was_exposed(
+            &rendered,
+            &ProviderKind::Claude
+        ));
+    }
 }
 
 #[test]
@@ -926,8 +934,7 @@ fn completion_footer_strip_removes_frozen_supersede_shape() {
 
 #[test]
 fn registering_new_target_supersedes_old_footer_once_and_keeps_snapshot() {
-    let channel_id = ChannelId::new(3_089_021);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_089_021);
     let shared = push_unfinished_subagent(channel_id);
     assert!(
         shared
@@ -991,8 +998,7 @@ fn registering_new_target_supersedes_old_footer_once_and_keeps_snapshot() {
 
 #[test]
 fn carried_entry_notification_updates_latest_target_not_superseded_text() {
-    let channel_id = ChannelId::new(3_089_022);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_089_022);
     let shared = super::super::make_shared_data_for_tests();
     shared.ui.placeholder_live_events.push_status_event(
         channel_id,
@@ -1093,64 +1099,10 @@ fn carried_entry_notification_updates_latest_target_not_superseded_text() {
 }
 
 #[test]
-fn completion_footer_terminal_mark_renders_once_then_next_edit_drops_it() {
-    let channel_id = ChannelId::new(3_391_101);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
-    let shared = push_finished_and_running_background_tasks(channel_id);
-    let _ = footer_registry::register_completion_footer_target(
-        channel_id,
-        MessageId::new(3_391_201),
-        &ProviderKind::Claude,
-        1_800_000_000,
-        "Final answer",
-        None,
-        true,
-    );
-
-    let edit = footer_registry::completion_footer_edit_for_registered_target_at(
-        shared.as_ref(),
-        channel_id,
-        "⠸",
-        1_800_000_001,
-    )
-    .expect("first refresh should render the terminal mark");
-    assert!(edit.text.contains("Bash Finished job ✓"));
-    assert!(edit.text.contains("Bash Running job ⠸"));
-    assert!(!edit.remove_after_edit);
-
-    footer_registry::completion_footer_record_edit_result_for_edit(
-        shared.as_ref(),
-        channel_id,
-        &edit,
-        true,
-    );
-
-    let next = footer_registry::completion_footer_edit_for_registered_target_at(
-        shared.as_ref(),
-        channel_id,
-        "⠼",
-        1_800_000_002,
-    )
-    .expect("running entry keeps the target registered");
-    assert!(!next.text.contains("Finished job"));
-    assert!(next.text.contains("Bash Running job ⠼"));
-    footer_registry::completion_footer_forget_registered_target(channel_id);
-}
-
-#[test]
 fn completion_footer_failed_delivery_retries_terminal_mark() {
-    let channel_id = ChannelId::new(3_391_102);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_391_102);
     let shared = push_finished_and_running_background_tasks(channel_id);
-    let _ = footer_registry::register_completion_footer_target(
-        channel_id,
-        MessageId::new(3_391_202),
-        &ProviderKind::Claude,
-        1_800_000_000,
-        "Final answer",
-        None,
-        true,
-    );
+    register_final_target(channel_id, MessageId::new(3_391_202), 1_800_000_000);
     let edit = footer_registry::completion_footer_edit_for_registered_target_at(
         shared.as_ref(),
         channel_id,
@@ -1183,15 +1135,7 @@ fn completion_footer_failed_final_edit_keeps_target_then_retry_commits_4025() {
     let message_id = MessageId::new(4_025_101);
     footer_registry::completion_footer_forget_registered_target(channel_id);
     let shared = push_unfinished_background_task(channel_id);
-    let _ = footer_registry::register_completion_footer_target(
-        channel_id,
-        message_id,
-        &ProviderKind::Claude,
-        1_800_000_000,
-        "Final answer",
-        None,
-        true,
-    );
+    register_final_target(channel_id, message_id, 1_800_000_000);
     shared.ui.placeholder_live_events.push_status_event(
         channel_id,
         StatusEvent::BackgroundTaskEnd {
@@ -1276,67 +1220,62 @@ fn completion_footer_failed_final_edit_keeps_target_then_retry_commits_4025() {
 
 #[test]
 fn completion_footer_evicts_all_terminal_marks_delivered_by_one_edit() {
-    let channel_id = ChannelId::new(3_391_103);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
-    let shared = push_finished_and_running_background_tasks(channel_id);
-    shared.ui.placeholder_live_events.push_status_event(
-        channel_id,
-        StatusEvent::BackgroundTaskStart {
-            name: "Bash".to_string(),
-            summary: "Failed sweep".to_string(),
-            tool_use_id: "tool-fail-3391103".to_string(),
-        },
-    );
-    shared.ui.placeholder_live_events.push_status_event(
-        channel_id,
-        StatusEvent::BackgroundTaskEnd {
-            tool_use_id: "tool-fail-3391103".to_string(),
-            success: false,
-        },
-    );
-    let _ = footer_registry::register_completion_footer_target(
-        channel_id,
-        MessageId::new(3_391_203),
-        &ProviderKind::Claude,
-        1_800_000_000,
-        "Final answer",
-        None,
-        true,
-    );
-    let edit = footer_registry::completion_footer_edit_for_registered_target_at(
-        shared.as_ref(),
-        channel_id,
-        "⠸",
-        1_800_000_001,
-    )
-    .expect("first refresh should render both terminal marks");
-    assert!(edit.text.contains("Bash Finished job ✓"));
-    assert!(edit.text.contains("Bash Failed sweep ✗"));
+    for (channel, message, include_failed) in
+        [(3_391_101, 3_391_201, false), (3_391_103, 3_391_203, true)]
+    {
+        let channel_id = fixture_channel(channel);
+        let shared = push_finished_and_running_background_tasks(channel_id);
+        if include_failed {
+            shared.ui.placeholder_live_events.push_status_event(
+                channel_id,
+                StatusEvent::BackgroundTaskStart {
+                    name: "Bash".into(),
+                    summary: "Failed sweep".into(),
+                    tool_use_id: "tool-fail-3391103".into(),
+                },
+            );
+            shared.ui.placeholder_live_events.push_status_event(
+                channel_id,
+                StatusEvent::BackgroundTaskEnd {
+                    tool_use_id: "tool-fail-3391103".into(),
+                    success: false,
+                },
+            );
+        }
+        register_final_target(channel_id, MessageId::new(message), 1_800_000_000);
 
-    footer_registry::completion_footer_record_edit_result_for_edit(
-        shared.as_ref(),
-        channel_id,
-        &edit,
-        true,
-    );
+        let edit = footer_registry::completion_footer_edit_for_registered_target_at(
+            &shared,
+            channel_id,
+            "⠸",
+            1_800_000_001,
+        )
+        .expect("first refresh should render all terminal marks");
+        assert!(edit.text.contains("Bash Finished job ✓"));
+        assert_eq!(edit.text.contains("Bash Failed sweep ✗"), include_failed);
+        assert!(edit.text.contains("Bash Running job ⠸"));
+        assert!(!edit.remove_after_edit);
+        footer_registry::completion_footer_record_edit_result_for_edit(
+            &shared, channel_id, &edit, true,
+        );
 
-    let next = footer_registry::completion_footer_edit_for_registered_target_at(
-        shared.as_ref(),
-        channel_id,
-        "⠼",
-        1_800_000_002,
-    )
-    .expect("running entry keeps the target registered");
-    assert!(!next.text.contains("Finished job"));
-    assert!(!next.text.contains("Failed sweep"));
-    assert!(next.text.contains("Bash Running job ⠼"));
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+        let next = footer_registry::completion_footer_edit_for_registered_target_at(
+            &shared,
+            channel_id,
+            "⠼",
+            1_800_000_002,
+        )
+        .expect("running entry keeps the target registered");
+        assert!(!next.text.contains("Finished job"));
+        assert!(!next.text.contains("Failed sweep"));
+        assert!(next.text.contains("Bash Running job ⠼"));
+        footer_registry::completion_footer_forget_registered_target(channel_id);
+    }
 }
 
 #[test]
 fn migration_does_not_carry_delivered_terminal_marks_to_new_target() {
-    let channel_id = ChannelId::new(3_391_104);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_391_104);
     let shared = push_finished_and_running_background_tasks(channel_id);
     let old_block = shared
         .ui
@@ -1412,8 +1351,7 @@ fn migration_does_not_carry_delivered_terminal_marks_to_new_target() {
 
 #[test]
 fn ttl_freezes_carried_entries_on_latest_target() {
-    let channel_id = ChannelId::new(3_089_023);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_089_023);
     let shared = push_unfinished_background_task(channel_id);
     shared
         .ui
@@ -1465,93 +1403,58 @@ fn ttl_freezes_carried_entries_on_latest_target() {
 
 #[test]
 fn completion_footer_ttl_freezes_unfinished_entries_then_forgets_target() {
-    let channel_id = ChannelId::new(3_089_001);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
-    let shared = push_unfinished_subagent(channel_id);
-    let now = 1_800_000_000;
-    let _ = footer_registry::register_completion_footer_target(
-        channel_id,
-        MessageId::new(3_089_101),
-        &ProviderKind::Claude,
-        now - super::COMPLETION_FOOTER_MAX_IDLE_ANIMATION_SECS - 1,
-        "Final answer",
-        None,
-        true,
-    );
+    for (channel, message, setup, prefix) in [
+        (
+            3_089_001,
+            3_089_101,
+            push_unfinished_subagent as fn(ChannelId) -> std::sync::Arc<super::super::SharedData>,
+            "-# Subagents\n-# └",
+        ),
+        (
+            3_089_011,
+            3_089_111,
+            push_unfinished_background_task,
+            "-# Tasks\n-# └ Bash Run background codex",
+        ),
+    ] {
+        let channel_id = fixture_channel(channel);
+        let shared = setup(channel_id);
+        let now = 1_800_000_000;
+        register_final_target(
+            channel_id,
+            MessageId::new(message),
+            now - super::COMPLETION_FOOTER_MAX_IDLE_ANIMATION_SECS - 1,
+        );
+        let edit = footer_registry::completion_footer_edit_for_registered_target_at(
+            &shared, channel_id, "⠸", now,
+        )
+        .expect("expired unfinished footer should render one freeze edit");
 
-    let edit = footer_registry::completion_footer_edit_for_registered_target_at(
-        shared.as_ref(),
-        channel_id,
-        "⠸",
-        now,
-    )
-    .expect("expired unfinished footer should render one freeze edit");
-
-    assert!(edit.remove_after_edit);
-    assert!(edit.text.contains("-# Subagents\n-# └"));
-    assert!(edit.text.contains('…'));
-    assert!(!edit.text.contains('⠸'));
-    assert!(!edit.text.contains('✓'));
-
-    footer_registry::completion_footer_record_edit_result(channel_id, edit.remove_after_edit, true);
-    assert!(!footer_registry::completion_footer_has_registered_target(
-        channel_id
-    ));
-}
-
-#[test]
-fn completion_footer_ttl_freezes_unfinished_background_bash_task() {
-    let channel_id = ChannelId::new(3_089_011);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
-    let shared = push_unfinished_background_task(channel_id);
-    let now = 1_800_000_000;
-    let _ = footer_registry::register_completion_footer_target(
-        channel_id,
-        MessageId::new(3_089_111),
-        &ProviderKind::Claude,
-        now - super::COMPLETION_FOOTER_MAX_IDLE_ANIMATION_SECS - 1,
-        "Final answer",
-        None,
-        true,
-    );
-
-    let edit = footer_registry::completion_footer_edit_for_registered_target_at(
-        shared.as_ref(),
-        channel_id,
-        "⠸",
-        now,
-    )
-    .expect("expired unfinished background Bash footer should render one freeze edit");
-
-    assert!(edit.remove_after_edit);
-    assert!(
-        edit.text
-            .contains("-# Tasks\n-# └ Bash Run background codex")
-    );
-    assert!(edit.text.contains('…'));
-    assert!(!edit.text.contains('⠸'));
-    assert!(!edit.text.contains('✓'));
-
-    footer_registry::completion_footer_record_edit_result(channel_id, edit.remove_after_edit, true);
-    assert!(!footer_registry::completion_footer_has_registered_target(
-        channel_id
-    ));
+        assert!(edit.remove_after_edit);
+        assert!(edit.text.contains(prefix), "{}", edit.text);
+        assert!(edit.text.contains('…'));
+        assert!(!edit.text.contains('⠸'));
+        assert!(!edit.text.contains('✓'));
+        footer_registry::completion_footer_record_edit_result(
+            channel_id,
+            edit.remove_after_edit,
+            true,
+        );
+        assert!(!footer_registry::completion_footer_has_registered_target(
+            channel_id
+        ));
+    }
 }
 
 #[test]
 fn completion_footer_below_ttl_keeps_animating_registered_target() {
-    let channel_id = ChannelId::new(3_089_002);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_089_002);
     let shared = push_unfinished_subagent(channel_id);
     let now = 1_800_000_000;
-    let _ = footer_registry::register_completion_footer_target(
+    register_final_target(
         channel_id,
         MessageId::new(3_089_102),
-        &ProviderKind::Claude,
         now - super::COMPLETION_FOOTER_MAX_IDLE_ANIMATION_SECS + 1,
-        "Final answer",
-        None,
-        true,
     );
 
     let edit = footer_registry::completion_footer_edit_for_registered_target_at(
@@ -1575,19 +1478,10 @@ fn completion_footer_below_ttl_keeps_animating_registered_target() {
 
 #[test]
 fn completion_footer_skips_refresh_when_committed_text_is_unchanged_3717() {
-    let channel_id = ChannelId::new(3_717_001);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_001);
     let shared = push_unfinished_subagent(channel_id);
     let now = 1_800_000_000;
-    let _ = footer_registry::register_completion_footer_target(
-        channel_id,
-        MessageId::new(3_717_101),
-        &ProviderKind::Claude,
-        now,
-        "Final answer",
-        None,
-        true,
-    );
+    register_final_target(channel_id, MessageId::new(3_717_101), now);
 
     let first = footer_registry::completion_footer_edit_for_registered_target_at(
         shared.as_ref(),
@@ -1629,20 +1523,11 @@ fn completion_footer_skips_refresh_when_committed_text_is_unchanged_3717() {
 
 #[test]
 fn duplicate_same_message_registration_preserves_committed_noop_state_3717() {
-    let channel_id = ChannelId::new(3_717_002);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_002);
     let shared = push_unfinished_subagent(channel_id);
     let msg_id = MessageId::new(3_717_102);
     let now = 1_800_000_000;
-    let _ = footer_registry::register_completion_footer_target(
-        channel_id,
-        msg_id,
-        &ProviderKind::Claude,
-        now,
-        "Final answer",
-        None,
-        true,
-    );
+    register_final_target(channel_id, msg_id, now);
     let first = footer_registry::completion_footer_edit_for_registered_target_at(
         shared.as_ref(),
         channel_id,
@@ -1694,20 +1579,15 @@ fn duplicate_same_message_registration_preserves_committed_noop_state_3717() {
 
 #[test]
 fn stale_owner_cannot_refresh_newer_footer_target_3717() {
-    let channel_id = ChannelId::new(3_717_003);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_003);
     let shared = push_unfinished_subagent(channel_id);
     let old_owner = footer_registry::CompletionFooterOwner::new(10, 1_800_000_000);
     let new_owner = footer_registry::CompletionFooterOwner::new(11, 1_800_000_010);
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_103),
         new_owner,
-        &ProviderKind::Claude,
-        new_owner.started_at_unix,
         "New answer",
-        None,
-        true,
     );
 
     assert_eq!(
@@ -1736,20 +1616,15 @@ fn stale_owner_cannot_refresh_newer_footer_target_3717() {
 
 #[test]
 fn stale_owner_cannot_register_over_newer_footer_target_3717() {
-    let channel_id = ChannelId::new(3_717_007);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_007);
     let shared = push_unfinished_subagent(channel_id);
     let old_owner = footer_registry::CompletionFooterOwner::new(50, 1_800_000_000);
     let new_owner = footer_registry::CompletionFooterOwner::new(51, 1_800_000_010);
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_108),
         new_owner,
-        &ProviderKind::Claude,
-        new_owner.started_at_unix,
         "New answer",
-        None,
-        true,
     );
 
     assert_eq!(
@@ -1781,20 +1656,15 @@ fn stale_owner_cannot_register_over_newer_footer_target_3717() {
 
 #[test]
 fn stale_edit_snapshot_is_not_current_after_target_changes_3717() {
-    let channel_id = ChannelId::new(3_717_009);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_009);
     let shared = push_unfinished_subagent(channel_id);
     let old_owner = footer_registry::CompletionFooterOwner::new(70, 1_800_000_000);
     let new_owner = footer_registry::CompletionFooterOwner::new(71, 1_800_000_010);
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_112),
         old_owner,
-        &ProviderKind::Claude,
-        old_owner.started_at_unix,
         "Old answer",
-        None,
-        true,
     );
     let old_edit = footer_registry::completion_footer_edit_for_registered_target_at_for_owner(
         shared.as_ref(),
@@ -1808,15 +1678,11 @@ fn stale_edit_snapshot_is_not_current_after_target_changes_3717() {
         channel_id, &old_edit
     ));
 
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_113),
         new_owner,
-        &ProviderKind::Claude,
-        new_owner.started_at_unix,
         "New answer",
-        None,
-        true,
     );
 
     assert!(
@@ -1828,20 +1694,15 @@ fn stale_edit_snapshot_is_not_current_after_target_changes_3717() {
 
 #[test]
 fn stale_owner_cannot_clear_newer_footer_target_3717() {
-    let channel_id = ChannelId::new(3_717_008);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_008);
     let shared = push_unfinished_subagent(channel_id);
     let old_owner = footer_registry::CompletionFooterOwner::new(60, 1_800_000_000);
     let new_owner = footer_registry::CompletionFooterOwner::new(61, 1_800_000_010);
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_110),
         new_owner,
-        &ProviderKind::Claude,
-        new_owner.started_at_unix,
         "New answer",
-        None,
-        true,
     );
 
     assert_eq!(
@@ -1873,20 +1734,15 @@ fn stale_owner_cannot_clear_newer_footer_target_3717() {
 
 #[test]
 fn stale_edit_result_cannot_remove_newer_footer_target_3717() {
-    let channel_id = ChannelId::new(3_717_004);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_004);
     let shared = push_unfinished_subagent(channel_id);
     let old_owner = footer_registry::CompletionFooterOwner::new(20, 1_800_000_000);
     let new_owner = footer_registry::CompletionFooterOwner::new(21, 1_800_000_010);
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_104),
         old_owner,
-        &ProviderKind::Claude,
-        old_owner.started_at_unix,
         "Old answer",
-        None,
-        true,
     );
     let old_edit = footer_registry::completion_footer_edit_for_registered_target_at_for_owner(
         shared.as_ref(),
@@ -1896,15 +1752,11 @@ fn stale_edit_result_cannot_remove_newer_footer_target_3717() {
         1_800_000_001,
     )
     .expect("old owner should initially receive an edit");
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_105),
         new_owner,
-        &ProviderKind::Claude,
-        new_owner.started_at_unix,
         "New answer",
-        None,
-        true,
     );
 
     let mut stale_remove = old_edit.clone();
@@ -1930,20 +1782,15 @@ fn stale_edit_result_cannot_remove_newer_footer_target_3717() {
 
 #[test]
 fn older_turn_start_cannot_supersede_newer_footer_target_3717() {
-    let channel_id = ChannelId::new(3_717_005);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_005);
     let shared = push_unfinished_subagent(channel_id);
     let old_owner = footer_registry::CompletionFooterOwner::new(30, 1_800_000_000);
     let new_owner = footer_registry::CompletionFooterOwner::new(31, 1_800_000_010);
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_106),
         new_owner,
-        &ProviderKind::Claude,
-        new_owner.started_at_unix,
         "New answer",
-        None,
-        true,
     );
 
     assert_eq!(
@@ -1970,19 +1817,14 @@ fn older_turn_start_cannot_supersede_newer_footer_target_3717() {
 
 #[test]
 fn same_second_lower_snowflake_cannot_supersede_higher_footer_owner_3717() {
-    let channel_id = ChannelId::new(3_717_006);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_006);
     let old_owner = footer_registry::CompletionFooterOwner::new(40, 1_800_000_000);
     let new_owner = footer_registry::CompletionFooterOwner::new(41, 1_800_000_000);
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_107),
         new_owner,
-        &ProviderKind::Claude,
-        new_owner.started_at_unix,
         "New answer",
-        None,
-        true,
     );
 
     assert_eq!(
@@ -1998,20 +1840,15 @@ fn same_second_lower_snowflake_cannot_supersede_higher_footer_owner_3717() {
 
 #[test]
 fn same_second_unknown_owner_does_not_block_known_owner_3717() {
-    let channel_id = ChannelId::new(3_717_010);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_010);
     let shared = push_unfinished_subagent(channel_id);
     let unknown_owner = footer_registry::CompletionFooterOwner::new(0, 1_800_000_000);
     let known_owner = footer_registry::CompletionFooterOwner::new(81, 1_800_000_000);
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_114),
         unknown_owner,
-        &ProviderKind::Claude,
-        unknown_owner.started_at_unix,
         "Unknown owner answer",
-        None,
-        true,
     );
 
     assert!(
@@ -2042,20 +1879,15 @@ fn same_second_unknown_owner_does_not_block_known_owner_3717() {
 
 #[test]
 fn same_second_unknown_owner_cannot_register_over_known_owner_3717() {
-    let channel_id = ChannelId::new(3_717_011);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_011);
     let shared = push_unfinished_subagent(channel_id);
     let known_owner = footer_registry::CompletionFooterOwner::new(81, 1_800_000_000);
     let unknown_owner = footer_registry::CompletionFooterOwner::new(0, 1_800_000_000);
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_116),
         known_owner,
-        &ProviderKind::Claude,
-        known_owner.started_at_unix,
         "Known owner answer",
-        None,
-        true,
     );
 
     assert_eq!(
@@ -2086,20 +1918,15 @@ fn same_second_unknown_owner_cannot_register_over_known_owner_3717() {
 
 #[test]
 fn same_second_unknown_owner_cannot_supersede_known_owner_3717() {
-    let channel_id = ChannelId::new(3_717_012);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_717_012);
     let shared = push_unfinished_subagent(channel_id);
     let known_owner = footer_registry::CompletionFooterOwner::new(82, 1_800_000_000);
     let unknown_owner = footer_registry::CompletionFooterOwner::new(0, 1_800_000_000);
-    let _ = footer_registry::register_completion_footer_target_for_owner(
+    register_owned_target(
         channel_id,
         MessageId::new(3_717_118),
         known_owner,
-        &ProviderKind::Claude,
-        known_owner.started_at_unix,
         "Known owner answer",
-        None,
-        true,
     );
 
     assert_eq!(
@@ -2126,18 +1953,9 @@ fn same_second_unknown_owner_cannot_supersede_known_owner_3717() {
 
 #[test]
 fn completion_footer_consecutive_edit_failures_evict_registered_target() {
-    let channel_id = ChannelId::new(3_089_003);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_089_003);
     let shared = push_unfinished_subagent(channel_id);
-    let _ = footer_registry::register_completion_footer_target(
-        channel_id,
-        MessageId::new(3_089_103),
-        &ProviderKind::Claude,
-        1_800_000_000,
-        "Final answer",
-        None,
-        true,
-    );
+    register_final_target(channel_id, MessageId::new(3_089_103), 1_800_000_000);
 
     for expected_failures in 1..super::COMPLETION_FOOTER_MAX_CONSECUTIVE_EDIT_FAILURES {
         footer_registry::completion_footer_record_edit_result(channel_id, false, false);
@@ -2167,18 +1985,9 @@ fn completion_footer_consecutive_edit_failures_evict_registered_target() {
 
 #[test]
 fn completion_footer_forget_registered_target_suppresses_future_edits() {
-    let channel_id = ChannelId::new(3_089_004);
-    footer_registry::completion_footer_forget_registered_target(channel_id);
+    let channel_id = fixture_channel(3_089_004);
     let shared = push_unfinished_subagent(channel_id);
-    let _ = footer_registry::register_completion_footer_target(
-        channel_id,
-        MessageId::new(3_089_104),
-        &ProviderKind::Claude,
-        1_800_000_000,
-        "Final answer",
-        None,
-        true,
-    );
+    register_final_target(channel_id, MessageId::new(3_089_104), 1_800_000_000);
 
     footer_registry::completion_footer_forget_registered_target(channel_id);
 
@@ -2225,32 +2034,18 @@ fn reclaim_tail_footer_matches_when_footer_is_last_section() {
 
 #[test]
 fn reclaim_tail_footer_ignores_mid_body_footer_quote() {
-    // This channel posts bot messages that QUOTE a footer/Tasks example in
-    // the middle of ordinary prose. The quote is followed by real prose, so
-    // the trailing run never reaches it: the message must NOT be reclaimed
-    // and the body must never be truncated.
-    let quoted = "여기 패널 예시를 인용합니다:\n\nTasks\n└ Bash 실행 중 ⠧\n\n그리고 이것은 인용 뒤에 오는 실제 본문 산문입니다.";
-    assert!(
-        !super::text_has_frozen_spinner_footer(quoted),
-        "mid-body footer quote must not be detected as a frozen tail footer"
-    );
-    assert_eq!(
-        super::reclaim_finalize_text(quoted, &ProviderKind::Claude),
-        None,
-        "mid-body footer quote must never be stripped (no body truncation)"
-    );
-}
-
-#[test]
-fn reclaim_tail_footer_ignores_mid_body_streaming_status_quote() {
-    // Same risk for a streaming status line quoted mid-body.
-    let quoted =
-        "상태 라인 예시:\n\n⠧ 진행 중 — claude (<t:1700000000:R>)\n\n뒤따르는 실제 본문 산문.";
-    assert!(!super::text_has_frozen_spinner_footer(quoted));
-    assert_eq!(
-        super::reclaim_finalize_text(quoted, &ProviderKind::Claude),
-        None
-    );
+    for quoted in [
+        "여기 패널 예시를 인용합니다:\n\nTasks\n└ Bash 실행 중 ⠧\n\n그리고 이것은 인용 뒤에 오는 실제 본문 산문입니다.",
+        "상태 라인 예시:\n\n⠧ 진행 중 — claude (<t:1700000000:R>)\n\n뒤따르는 실제 본문 산문.",
+        "여기 패널 예시를 인용합니다:\n\nTasks\n└ Bash 실행 중 ⠧\n…\n\n그리고 이것은 인용 뒤에 오는 실제 본문 산문입니다.",
+    ] {
+        assert!(!super::text_has_frozen_spinner_footer(quoted), "{quoted}");
+        assert_eq!(
+            super::reclaim_finalize_text(quoted, &ProviderKind::Claude),
+            None,
+            "mid-body footer quote must never be stripped: {quoted}"
+        );
+    }
 }
 
 #[test]
@@ -2347,25 +2142,6 @@ fn reclaim_tail_footer_ignores_bare_truncation_marker_without_footer() {
     assert_eq!(
         super::reclaim_finalize_text(prose, &ProviderKind::Claude),
         None
-    );
-}
-
-#[test]
-fn reclaim_tail_footer_ignores_mid_body_quote_with_trailing_marker() {
-    // codex round-2 Medium High-b re-confirmation: a footer QUOTED mid-body
-    // (followed by real prose) must STILL not be reclaimed even though a `…`
-    // marker now passes the walk transparently. The trailing prose breaks the
-    // walk before it ever reaches the quoted footer, so the marker allowance
-    // cannot revive a mid-body quote match.
-    let quoted = "여기 패널 예시를 인용합니다:\n\nTasks\n└ Bash 실행 중 ⠧\n…\n\n그리고 이것은 인용 뒤에 오는 실제 본문 산문입니다.";
-    assert!(
-        !super::text_has_frozen_spinner_footer(quoted),
-        "mid-body footer quote (with a marker) must not be a frozen tail footer"
-    );
-    assert_eq!(
-        super::reclaim_finalize_text(quoted, &ProviderKind::Claude),
-        None,
-        "mid-body footer quote must never be stripped"
     );
 }
 
