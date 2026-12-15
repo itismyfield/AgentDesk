@@ -143,6 +143,34 @@ async fn a_restarted_writer_recovers_the_newest_post_from_its_ledger() {
     assert!(deliver::last_posted(CHANNEL) >= Some(posted));
 }
 
+#[tokio::test(start_paused = true)]
+async fn source_proof_budget_carries_across_retries_but_excludes_lease_wait() {
+    use super::resume::ProofBudget;
+    use adk_base::domain::failure_policy::Alarm;
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let mut budget = ProofBudget::default();
+    assert_eq!(
+        budget
+            .wait(tokio::time::sleep(Duration::from_secs(300)), |alarm| {
+                panic!("unexpected alarm: {alarm:?}");
+            })
+            .await,
+        Some(())
+    );
+    tokio::time::sleep(Duration::from_secs(901)).await;
+
+    let since = Instant::now();
+    let mut alarms = Vec::new();
+    let result = budget
+        .wait(std::future::pending::<()>(), |alarm| alarms.push(alarm))
+        .await;
+    assert_eq!(result, None);
+    assert_eq!(since.elapsed(), Duration::from_secs(600));
+    assert_eq!(alarms, [Alarm::RetryCapReached]);
+}
+
 #[path = "tool_card_replay_tests.rs"]
 mod tool_card_replay;
 
