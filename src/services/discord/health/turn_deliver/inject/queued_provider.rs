@@ -41,7 +41,10 @@ impl QueuedProvider {
 
     pub(super) fn run(
         self,
-        pane: (&Result<busy_inject::Pane, String>, Option<&HerdrTarget>),
+        pane: (
+            &Result<busy_inject::BusyTarget, String>,
+            Option<&HerdrTarget>,
+        ),
         (session, transcript, native_turn): (&str, &Path, Option<&str>),
         turn_id: Option<String>,
         message: MessageId,
@@ -131,7 +134,10 @@ impl QueuedProvider {
 impl<K: Clone> ReceiptAdapter<K> {
     pub(super) fn run(
         &self,
-        pane: (&Result<busy_inject::Pane, String>, Option<&HerdrTarget>),
+        pane: (
+            &Result<busy_inject::BusyTarget, String>,
+            Option<&HerdrTarget>,
+        ),
         target: (&str, &Path, Option<&str>),
         turn: Option<String>,
         message: MessageId,

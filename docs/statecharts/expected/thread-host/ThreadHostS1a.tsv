@@ -1,6 +1,7 @@
 thread-host/ThreadHostS1aAfterAll.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBoot.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterBusy.cfg	ThreadHostS1a	-	-
+thread-host/ThreadHostS1aAfterExactBootReattach.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterJournal.cfg	ThreadHostS1a	-	-
 thread-host/ThreadHostS1aAfterRestartGap.cfg	ThreadHostS1a	BoundThreadSeenAfterRestart	-
 thread-host/ThreadHostS1aBeforeAll.cfg	ThreadHostS1a	JournalKept,ConsumersAgree,NoUnknownAsTmux	-

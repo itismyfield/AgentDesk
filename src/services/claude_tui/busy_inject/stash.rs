@@ -1,15 +1,14 @@
 //! An owner is asked twice: ready before any key, and the payload start just before content.
-use std::io::Write;
 
 use super::super::owner_input;
-use super::{Outcome, Pane, Timing, Veto, WriteFailure};
+use super::{BusyTarget, Outcome, Timing, Veto, WriteFailure};
 
 pub use crate::services::session_host::KeyOutcome as Key;
-use crate::services::session_host::{HostKey, PinnedInput, SubmitPayload};
+use crate::services::session_host::{HostKey, PinnedInput, SubmitPayload, TmuxHost};
 
 #[cfg(unix)]
 pub(in crate::services::claude_tui) fn submit(
-    pane: &Pane,
+    pane: &BusyTarget,
     nonce: &str,
     text: &str,
     timing: &Timing,
@@ -20,7 +19,7 @@ pub(in crate::services::claude_tui) fn submit(
 
 #[cfg(unix)]
 pub(in crate::services::claude_tui) fn submit_control(
-    pane: &Pane,
+    pane: &BusyTarget,
     nonce: &str,
     text: &str,
     timing: &Timing,
@@ -37,11 +36,14 @@ pub(in crate::services::claude_tui) fn submit_control(
             if !control.current() {
                 return None;
             }
-            let result = pane
-                .input(SubmitPayload::PinnedControl {
-                    input,
-                    pin: control.pin(),
-                })
+            let result = TmuxHost
+                .busy_input(
+                    pane,
+                    SubmitPayload::PinnedControl {
+                        input,
+                        pin: control.pin(),
+                    },
+                )
                 .into_key();
             (!matches!(result, Key::Held)).then_some(result)
         },
@@ -49,7 +51,7 @@ pub(in crate::services::claude_tui) fn submit_control(
 }
 
 pub(in crate::services::claude_tui) fn submit_with_start(
-    pane: &Pane,
+    pane: &BusyTarget,
     nonce: &str,
     text: &str,
     timing: &Timing,
@@ -62,7 +64,7 @@ pub(in crate::services::claude_tui) fn submit_with_start(
 }
 
 fn submit_with_keys(
-    pane: &Pane,
+    pane: &BusyTarget,
     nonce: &str,
     text: &str,
     timing: &Timing,
@@ -70,29 +72,12 @@ fn submit_with_keys(
     on_first_key: impl FnOnce(),
     send_key: impl Fn(PinnedInput<'_>) -> Option<Key>,
 ) -> Outcome {
-    let session = pane.target().trim_start_matches('=').trim_end_matches(':');
+    let session = pane.session();
     if crate::services::tui_input::writer_lease::admits("tmux", session).is_err() {
         return Outcome::NotSent(Veto::LockContended);
     }
-    let Ok(mut file) = tempfile::NamedTempFile::new() else {
-        return load_failed();
-    };
-    if file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.flush())
-        .is_err()
-    {
-        return load_failed();
-    }
     let buffer = format!("agentdesk-busy-inject-{nonce}");
-    let path = file.path().to_string_lossy().into_owned();
-    if pane
-        .input_ok(SubmitPayload::LoadFile {
-            buffer: &buffer,
-            path: &path,
-        })
-        .is_none()
-    {
+    if !TmuxHost.load_busy_text(pane, &buffer, text) {
         return load_failed();
     }
     let outcome = (|| {
@@ -110,15 +95,16 @@ fn submit_with_keys(
             }
         }
         // A stop that took the writer token's first-key gate leaves the pane without a key.
-        if !pane.first_key() {
+        if !crate::services::claude_tui::guarded_outcome::first_key() {
             return Outcome::NotSent(Veto::LockContended);
         }
         on_first_key();
         if stash {
             owner_input::keyed();
-            if pane
-                .input_ok(SubmitPayload::Keys(&[HostKey::CtrlS]))
-                .is_none()
+            if !TmuxHost
+                .busy_input(pane, SubmitPayload::Keys(&[HostKey::CtrlS]))
+                .into_output()
+                .is_ok_and(|output| output.status.success())
             {
                 return Outcome::Failed(WriteFailure::Stash);
             }
@@ -146,13 +132,13 @@ fn submit_with_keys(
         }
     })();
     if outcome != Outcome::Injected {
-        let _ = pane.ok(&["delete-buffer", "-b", &buffer]);
+        TmuxHost.discard_busy_buffer(pane, &buffer);
     }
     outcome
 }
 
 /// One Enter, pinned like the submit's own keys; whether the server applied it.
-pub(in crate::services::claude_tui) fn enter(pane: &Pane) -> bool {
+pub(in crate::services::claude_tui) fn enter(pane: &BusyTarget) -> bool {
     matches!(key(pane, PinnedInput::Enter), Key::Applied)
 }
 
@@ -161,12 +147,16 @@ fn load_failed() -> Outcome {
     Outcome::NotSent(Veto::LoadFailed)
 }
 
-pub(crate) fn key(pane: &Pane, input: PinnedInput<'_>) -> Key {
-    pane.input(SubmitPayload::Pinned {
-        input,
-        codex: false,
-    })
-    .into_key()
+pub(crate) fn key(pane: &BusyTarget, input: PinnedInput<'_>) -> Key {
+    TmuxHost
+        .busy_input(
+            pane,
+            SubmitPayload::Pinned {
+                input,
+                codex: false,
+            },
+        )
+        .into_key()
 }
 
 #[cfg(all(test, unix))]

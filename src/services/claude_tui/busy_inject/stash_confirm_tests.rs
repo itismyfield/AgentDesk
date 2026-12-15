@@ -15,7 +15,7 @@ const LONG: &str = "첫 줄\n둘째 줄\n셋째 줄";
 /// Submits `text`, runs `between`, then confirms; `park` lets a visible draft be parked.
 fn submit(tui: &Tui, park: bool, between: impl FnOnce()) -> (Outcome, Result<(), ReceiptError>) {
     let session = tui.session();
-    let pane = Pane::with_program(
+    let pane = BusyTarget::with_program(
         &session,
         crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
             tui.dir.path().join("tmux"),
@@ -32,7 +32,13 @@ fn submit(tui: &Tui, park: bool, between: impl FnOnce()) -> (Outcome, Result<(),
         nonce: &nonce,
         text: LONG,
     };
-    let report = super::super::submit::inject_gated(&pane, &request, &CONFIRM, park);
+    let report = super::super::submit::inject_gated_with(
+        &pane,
+        &request,
+        &CONFIRM,
+        listed(park),
+        Policy::BUSY_ONLY,
+    );
     between();
     (report.outcome, confirm(&request, &report, &CONFIRM))
 }

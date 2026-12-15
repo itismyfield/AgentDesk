@@ -154,17 +154,6 @@ pub async fn run_pre_emit_guard(
         data_start_offset,
         current_offset,
     ) {
-        let matched_reattach = matching_recent_watcher_reattach_offset(
-            channel_id,
-            tmux_session_name,
-            data_start_offset,
-        );
-        let reattach_detail = matched_reattach.as_ref().map(|r| {
-            format!(
-                "{} range {}..{} matches reattach at {}",
-                tmux_session_name, data_start_offset, current_offset, r.offset
-            )
-        });
         let ctx = PlaceholderSuppressContext {
             origin: PlaceholderSuppressOrigin::ActiveBridgeTurnGuard,
             provider: watcher_provider,
@@ -175,7 +164,6 @@ pub async fn run_pre_emit_guard(
             has_active_turn: false,
             tmux_session_name,
             task_notification_kind: None,
-            reattach_offset_match: matched_reattach.is_some(),
         };
         apply_placeholder_suppression(
             http,
@@ -186,7 +174,7 @@ pub async fn run_pre_emit_guard(
             placeholder_msg_id,
             ctx.origin,
             decide_placeholder_suppression(&ctx),
-            reattach_detail.as_deref(),
+            None,
         )
         .await;
         let ts = chrono::Local::now().format("%H:%M:%S");

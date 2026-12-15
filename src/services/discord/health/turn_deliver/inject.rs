@@ -777,7 +777,7 @@ pub(in crate::services::discord) struct Input {
 }
 
 fn run_claude(
-    (pane, herdr): (Option<&busy_inject::Pane>, Option<&HerdrTarget>),
+    (pane, herdr): (Option<&busy_inject::BusyTarget>, Option<&HerdrTarget>),
     (session, transcript): (&str, &std::path::Path),
     turn_id: Option<String>,
     input: &Input,
@@ -838,7 +838,7 @@ fn run_claude(
 
 /// The Codex pane effect: `target` is the session, its rollout and the model turn read as open.
 fn run_codex(
-    pane: &busy_inject::Pane,
+    pane: &busy_inject::BusyTarget,
     (session, rollout, target_turn): (&str, &std::path::Path, &str),
     turn_id: Option<String>,
     message: Option<MessageId>,
@@ -909,8 +909,8 @@ fn unconfirmed(
     InjectAttempt::Unconfirmed { turn_id, detail }
 }
 
-fn pane(channel_id: u64, session: &str) -> Result<busy_inject::Pane, String> {
-    busy_inject::Pane::with_program(session, settings::channel(channel_id).program())
+fn pane(channel_id: u64, session: &str) -> Result<busy_inject::BusyTarget, String> {
+    busy_inject::BusyTarget::with_program(session, settings::channel(channel_id).program())
 }
 
 /// Per-channel mode and tmux program for tests, so parallel tests never share a switch.

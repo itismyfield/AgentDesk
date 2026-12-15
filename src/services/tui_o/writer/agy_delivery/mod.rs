@@ -88,6 +88,23 @@ pub enum Effect {
 }
 
 pub trait Projection {
+    fn steering_members(
+        &self,
+        _: crate::services::tui_o::store::agy_delivery::TurnKey,
+        _: uuid::Uuid,
+    ) -> impl Future<Output = Result<Vec<String>, String>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    fn confirm_delivery(
+        &self,
+        _: TurnLease,
+        _: uuid::Uuid,
+        _: crate::db::turns::TerminalOutcome,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Ok(()))
+    }
+
     fn apply(
         &self,
         lease: TurnLease,
@@ -196,6 +213,9 @@ impl<'a> Replay<'a> {
         };
         let match_bot = |receipt: &Receipt| receipt.bot == bot;
         let state = self.journal.state();
+        if !state.cards_settled() {
+            return Ok(Progress::Held("agy activity remains in custody".into()));
+        }
         if !state
             .receipts
             .iter()
@@ -223,8 +243,17 @@ impl<'a> Replay<'a> {
                     .await
             }
             Some(Stage::Inflight) => {
+                let outcome = self.plan.outcome();
+                let execution = state.live.as_ref().map(|live| live.execution_nonce);
                 self.project(
-                    async { projection.apply(lease, Effect::ClearInflight).await },
+                    async {
+                        if let Some(execution) = execution {
+                            projection
+                                .confirm_delivery(lease, execution, outcome)
+                                .await?;
+                        }
+                        projection.apply(lease, Effect::ClearInflight).await
+                    },
                     Stage::Release,
                 )
                 .await
