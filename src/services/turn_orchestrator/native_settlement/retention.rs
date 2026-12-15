@@ -280,10 +280,7 @@ impl Budget {
                         .is_some_and(|clear| !clear.confirmed() && clear.covers(id))
             })
             .map(|(id, attempt)| {
-                let no_key = matches!(
-                    attempt.phase,
-                    AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. }
-                );
+                let no_key = attempt.phase.closed_without_key();
                 let ordinal = attempt.phase.source().map_or(0, |source| source.ordinal);
                 (no_key, ordinal, id.clone(), size((id, attempt)))
             })

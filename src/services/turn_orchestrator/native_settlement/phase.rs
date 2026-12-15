@@ -560,6 +560,10 @@ impl AttemptPhase {
         )
     }
 
+    pub(super) fn closed_without_key(&self) -> bool {
+        matches!(self, Self::NotSent { .. } | Self::Abandoned { .. })
+    }
+
     pub fn may_have_sent(&self) -> bool {
         !matches!(
             self,

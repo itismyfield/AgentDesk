@@ -1738,7 +1738,6 @@ fn native_9054_withdrawal_notice_expiry_uses_only_discord_snowflakes() {
 #[tokio::test]
 async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
     use super::native_redesign_red::r3_boot;
-    let _trace = super::supply_trace();
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();

@@ -375,10 +375,7 @@ impl ChannelSettlement {
                     .attempts
                     .get_mut(&attempt)
                     .ok_or(Refusal::UnknownAttempt)?;
-                if !matches!(
-                    current.phase,
-                    AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. }
-                ) {
+                if !current.phase.closed_without_key() {
                     return Err(Refusal::EffectMismatch);
                 }
                 current
@@ -464,11 +461,8 @@ impl ChannelSettlement {
                 }
                 let old_ticket_source = live.ticket.source.clone();
                 let bound = current.phase.source().cloned();
-                let closed_unissued_grant = live.source_grant.is_some()
-                    && matches!(
-                        current.phase,
-                        AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. }
-                    );
+                let closed_unissued_grant =
+                    live.source_grant.is_some() && current.phase.closed_without_key();
                 let authority_changed = if let Some(authority) = authority {
                     let (binding, from) = *authority;
                     if !binding.names(&attempt, &source, &handle)
