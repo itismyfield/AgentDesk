@@ -1570,11 +1570,6 @@ pub(super) async fn handle_text_message(
             prelaunch_runtime_kind,
         );
 
-        if preserve_queued_view {
-            tv_start_current_with_attempt(shared, http, channel_id, user_msg_id, "queued_replay_input_started")
-                .await;
-        }
-
         // Create channel for streaming
         let (tx, rx) = mpsc::channel();
         let (completion_tx, completion_rx) = if wait_for_completion {
