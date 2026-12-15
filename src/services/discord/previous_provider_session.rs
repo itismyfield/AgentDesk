@@ -9,7 +9,9 @@ use crate::db::dispatched_sessions::{ProviderSessionIds, load_provider_session_i
 use crate::db::session_transcripts::PreviousProviderSession;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{binding_context, hosted_source};
-use adk_engine::services::session_selector_validity::selected_provider_session;
+#[cfg(unix)]
+use adk_engine::services::session_selector_validity::idle_cleanup_session_is_unoccupied;
+use adk_engine::services::session_selector_validity::{Expired, Probe, selected_provider_session};
 
 #[derive(Default)]
 pub(super) struct Selection<'a> {
@@ -254,8 +256,7 @@ pub(in crate::services::discord) async fn expire_before_resume(
         &mut &'static str,
     ),
 ) -> Result<bool, &'static str> {
-    let eligible = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
-    if !eligible {
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return Ok(false);
     }
     let Some(logical) = target.logical else {
@@ -302,8 +303,6 @@ pub(in crate::services::discord) async fn expire_before_resume(
     ) {
         return Err("expired_session_transition_changed");
     }
-    #[cfg(unix)]
-    let lease = target.transition;
     let turn = ExpiryTurn {
         shared: shared.clone(),
         provider: provider.clone(),
@@ -333,14 +332,15 @@ pub(in crate::services::discord) async fn expire_before_resume(
     match &host {
         crate::services::turn_host::TurnHost::Tmux => turn.vacate_tmux().await?,
         crate::services::turn_host::TurnHost::Herdr(plan) => {
-            turn.vacate_herdr(plan.row.as_ref(), Some(&plan.endpoint), lease)
+            turn.vacate_herdr(plan.row.as_ref(), Some(&plan.endpoint), target.transition)
                 .await?
         }
         crate::services::turn_host::TurnHost::Return(plan)
             if plan.record.state
                 == crate::db::dispatched_sessions::hosted_execution::HostedState::Retired =>
         {
-            turn.vacate_herdr(Some(&plan.row), None, lease).await?
+            turn.vacate_herdr(Some(&plan.row), None, target.transition)
+                .await?
         }
         _ => return Err("expired_session_host_unverified"),
     }
@@ -470,12 +470,15 @@ impl ExpiryTurn {
         if presence != HostPresence::Present {
             return Err("expired_tmux_identity_unverified");
         }
-        let Some(pool) = self.shared.pg_pool.as_ref() else {
-            return Err("expired_session_row_unavailable");
-        };
-        let Some(key) = self.key.as_deref() else {
-            return Err("expired_session_key_unavailable");
-        };
+        let pool = self
+            .shared
+            .pg_pool
+            .as_ref()
+            .ok_or("expired_session_row_unavailable")?;
+        let key = self
+            .key
+            .as_deref()
+            .ok_or("expired_session_key_unavailable")?;
         let key = self
             .legacy_selector_key(pool, key)
             .await
@@ -600,9 +603,7 @@ impl ExpiryTurn {
             HostedRecord::Unknown(_) => return Err("expired_herdr_row_unverified"),
         };
         let owner = &record.owner;
-        let Some(root) = crate::config::runtime_root() else {
-            return Err("expired_herdr_root_unavailable");
-        };
+        let root = crate::config::runtime_root().ok_or("expired_herdr_root_unavailable")?;
         if owner.provider != self.provider.as_str()
             || owner.channel_id != self.channel.get().to_string()
             || owner.discord_token_hash != self.shared.token_hash
@@ -614,9 +615,11 @@ impl ExpiryTurn {
         {
             return Err("expired_herdr_owner_changed");
         }
-        let Some(pool) = self.shared.pg_pool.as_ref() else {
-            return Err("expired_session_row_unavailable");
-        };
+        let pool = self
+            .shared
+            .pg_pool
+            .as_ref()
+            .ok_or("expired_session_row_unavailable")?;
         if root_replaced::current(pool, row).await.is_err()
             || !self.hosted_selector_matches(pool, row).await
         {
@@ -739,10 +742,6 @@ impl ExpiryTurn {
         .await
     }
 }
-
-use adk_engine::services::session_selector_validity::{
-    Expired, Probe, idle_cleanup_session_is_unoccupied,
-};
 
 fn selector_id(ids: &crate::db::dispatched_sessions::ProviderSessionIds) -> Option<&str> {
     let mut known = [

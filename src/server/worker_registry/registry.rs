@@ -223,7 +223,7 @@ impl SupervisedWorkerRegistry {
                         if spec.execution_scope == WorkerExecutionScope::WorkerLocal {
                             tokio::select! {
                                 () = scheduler => {},
-                                () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_context, protected_transcript_ids) => {},
+                                () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_context, protected_transcript_ids, crate::services::process::recorded_group_gone) => {},
                             }
                             return;
                         }

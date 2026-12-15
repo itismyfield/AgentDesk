@@ -16,6 +16,8 @@ use kernel::TranscriptProtection;
 const EVERY: Duration = Duration::from_secs(24 * 3_600);
 const DB_WAIT: Duration = Duration::from_secs(5);
 
+type GroupGone = fn(u32, u32, Option<u128>, Option<u128>) -> bool;
+
 fn cadence() -> tokio::time::Interval {
     let mut timer = tokio::time::interval(EVERY);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -27,6 +29,7 @@ pub(super) async fn run<F>(
     shutdown: Arc<AtomicBool>,
     local: impl Fn() -> Option<(PathBuf, PathBuf, Option<String>)> + Copy + Send + 'static,
     protected_ids: impl Fn(Arc<PgPool>, Duration) -> F + Copy + Send + 'static,
+    group_gone: GroupGone,
 ) where
     F: std::future::Future<Output = Option<std::collections::HashSet<Uuid>>>,
 {
@@ -56,6 +59,7 @@ pub(super) async fn run<F>(
                     &runtime_root,
                     local_node.as_deref(),
                     protected_ids(pool.clone(), DB_WAIT),
+                    group_gone,
                 ))
             };
             let report = kernel::cleanup(
@@ -81,6 +85,7 @@ async fn protection(
     runtime_root: &std::path::Path,
     local_node: Option<&str>,
     ids: impl std::future::Future<Output = Option<std::collections::HashSet<Uuid>>>,
+    group_gone: GroupGone,
 ) -> (Option<TranscriptProtection>, Option<TranscriptProtection>) {
     let Some(ids) = ids.await else {
         return (None, None);
@@ -111,7 +116,7 @@ async fn protection(
         let mut evidence = local_path_protection(ids.clone(), paths.iter().cloned())?;
         evidence
             .ids
-            .extend(local_agy_conversation_ids(runtime_root).ok()?);
+            .extend(local_agy_conversation_ids(runtime_root, group_gone).ok()?);
         Some(evidence)
     };
     let codex = tokio::time::timeout(DB_WAIT, codex).await.ok().flatten();
@@ -120,8 +125,9 @@ async fn protection(
 
 fn local_agy_conversation_ids(
     root: &std::path::Path,
+    group_gone: GroupGone,
 ) -> std::io::Result<std::collections::HashSet<Uuid>> {
-    adk_runtime::services::agy_acp::retention::protected_conversation_ids(root)
+    adk_runtime::services::agy_acp::retention::protected_conversation_ids(root, group_gone)
 }
 
 fn local_path_protection(
@@ -197,7 +203,12 @@ mod tests {
         std::fs::create_dir_all(&actor).unwrap();
         let path = actor.join("child.json");
         std::fs::write(&path, b"not a process record").unwrap();
-        let protected = || local_agy_conversation_ids(runtime.path());
+        let protected = || {
+            local_agy_conversation_ids(
+                runtime.path(),
+                crate::services::process::recorded_group_gone,
+            )
+        };
         assert!(protected().is_err());
         let pid = std::process::id();
         std::fs::write(
@@ -293,7 +304,14 @@ mod tests {
             files.push(leaf);
         }
         let ids = super::super::protected_transcript_ids(Arc::new(pool.clone()), DB_WAIT);
-        let snapshot = protection(&pool, runtime.path(), Some("unix-fixture"), ids).await;
+        let snapshot = protection(
+            &pool,
+            runtime.path(),
+            Some("unix-fixture"),
+            ids,
+            crate::services::process::recorded_group_gone,
+        )
+        .await;
         assert!(snapshot.0.is_some());
         assert!(snapshot.1.as_ref().unwrap().ids.contains(&active));
         let report = kernel::cleanup(&home_path, now, || false, || snapshot);

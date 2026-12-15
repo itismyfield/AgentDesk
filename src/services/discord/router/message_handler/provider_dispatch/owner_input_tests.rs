@@ -856,7 +856,7 @@ impl OwnerTurn {
         channel: ChannelId,
         context: &Value,
     ) -> Option<Screen> {
-        super::start_wait::observe(shared, channel, context)
+        super::start_wait::observe(shared, channel, context, super::super::expiry_home)
             .await
             .native()
     }

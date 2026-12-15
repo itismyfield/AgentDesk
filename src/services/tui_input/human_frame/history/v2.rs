@@ -297,12 +297,7 @@ pub struct Registry {
     capacity: usize,
 }
 impl Registry {
-    #[cfg(any(test, feature = "test-support"))]
     pub fn at(path: PathBuf) -> Self {
-        Self::open_path(path)
-    }
-
-    fn open_path(path: PathBuf) -> Self {
         Self {
             locks: Arc::new(lock_observation::Locks::new(&path)),
             path,
@@ -327,7 +322,7 @@ impl Registry {
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         let registry = shared
             .entry(path.clone())
-            .or_insert_with(|| Self::open_path(path))
+            .or_insert_with(|| Self::at(path))
             .clone();
         let paths: usize = shared.keys().map(|path| path.as_os_str().len()).sum();
         GAUGE.set(
@@ -745,8 +740,12 @@ impl Registry {
         .ok()
         .flatten()
     }
-    pub fn json(&self) -> Result<Value, String> {
+    fn snapshot_json(&self) -> Result<Value, String> {
         self.inspect(|state| serde_json::to_value(state).map_err(|e| e.to_string()))
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn json(&self) -> Result<Value, String> {
+        self.snapshot_json()
     }
 }
 

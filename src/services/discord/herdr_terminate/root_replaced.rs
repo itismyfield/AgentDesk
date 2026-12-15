@@ -602,9 +602,7 @@ pub async fn close_expired_bound(
     if record.state != HostedState::Bound
         || record.owner.discord_token_hash != shared.token_hash
         || record.owner.channel_id != channel.get().to_string()
-        || !shared
-            .session_transition_locks
-            .holds_guard(channel, transition)
+        || SessionTransitionLease::borrow(shared, channel, transition).is_err()
     {
         return Err(not_closed);
     }
