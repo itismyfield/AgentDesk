@@ -197,9 +197,6 @@ impl<B: BindingEvents> Sources<B> {
             .filter(|link| self.codex_fresh_candidate(store, link))
             .filter_map(|link| {
                 let cursor = store.cursor(&link.source)?;
-                if cursor.retired {
-                    return None;
-                }
                 let tried = self.codex_fresh_tried.get(&source_key(&link.source));
                 tried
                     .is_none_or(|through| cursor.captured_through > *through)
