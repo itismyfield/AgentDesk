@@ -458,11 +458,6 @@ pub fn kill_session(session_name: &str, reason: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Kill a tmux session, returning full Output for error inspection.
-pub fn kill_session_output(session_name: &str, reason: &str) -> std::io::Result<Output> {
-    kill_session_output_internal(session_name, reason)
-}
-
 /// Kill a tmux session, enforcing a caller-supplied timeout.
 pub fn kill_session_output_timeout(
     session_name: &str,

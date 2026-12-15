@@ -375,20 +375,6 @@ fn codex_permanent_rejections_leave_binding_log_and_cursor_untouched() {
 fn codex_launch_root_is_captured_and_hook_env_cannot_change_the_verdict() {
     let h = Harness::new();
     write(&h.path, &h.header);
-    let other = h.root.path().join("later-home");
-    let _changed = Guard::set_path_after_shared_test_env_lock("CODEX_HOME", &other);
-    assert_eq!(h.hook().0, 202);
-    assert_eq!(
-        h.binding().output_path,
-        h.path.canonicalize().unwrap().display().to_string(),
-        "hook must use launch root after env changes"
-    );
-}
-
-#[test]
-fn codex_missing_root_never_falls_back_to_hook_environment() {
-    let h = Harness::new();
-    write(&h.path, &h.header);
     let before = h.snapshot();
     let mut context = h.context.clone();
     context.provider_root = None;
@@ -403,6 +389,16 @@ fn codex_missing_root_never_falls_back_to_hook_environment() {
         body["binding_observation"], "NotApplicable(CodexContextUnavailable)",
         "missing root must be explicitly rejected"
     );
+
+    let other = h.root.path().join("later-home");
+    let changed = Guard::set_path_after_shared_test_env_lock("CODEX_HOME", &other);
+    assert_eq!(h.hook().0, 202);
+    assert_eq!(
+        h.binding().output_path,
+        h.path.canonicalize().unwrap().display().to_string(),
+        "hook must use launch root after env changes"
+    );
+    drop(changed);
 }
 
 #[test]
@@ -849,57 +845,30 @@ fn hooked_away(h: &Harness) -> dedupe::TuiRuntimeBinding {
 
 #[test]
 fn codex_stale_marker_and_recovery_writes_cannot_name_a_retired_source_with_hooks_on() {
-    let h = Harness::new();
-    let _tmux = dedupe::binding_context::tests::fake_tmux(h.root.path());
-    let _hooks = hooks_switch(None);
-    let old = hooked_away(&h);
-    let hooked = (h.binding(), marker_path(&h));
-    let stale = PathBuf::from(&old.output_path);
-    session::write_codex_tui_rollout_marker_with_start_offset(
-        &h.context.tmux_session,
-        &stale,
-        old.session_id.as_deref(),
-        Some(5),
-    )
-    .unwrap();
-    assert_eq!(
-        marker_path(&h),
-        hooked.1,
-        "[T4:marker] a pre-tail or rebind cursor write must not move the marker back"
-    );
-    session::install_codex_tui_runtime_binding(&h.context.tmux_session, Some(19), old);
-    assert_eq!(
-        (h.binding(), marker_path(&h)),
-        hooked,
-        "[T4:rebind] a recovery install must not rebind the pane to a retired source"
-    );
-}
-
-#[test]
-fn codex_stale_marker_and_recovery_writes_with_hooks_off_behave_as_before() {
-    let h = Harness::new();
-    let _tmux = dedupe::binding_context::tests::fake_tmux(h.root.path());
-    let _hooks = hooks_switch(Some("0"));
-    let old = hooked_away(&h);
-    let stale = PathBuf::from(&old.output_path);
-    session::write_codex_tui_rollout_marker_with_start_offset(
-        &h.context.tmux_session,
-        &stale,
-        old.session_id.as_deref(),
-        Some(5),
-    )
-    .unwrap();
-    assert_eq!(
-        marker_path(&h),
-        stale,
-        "[T5:off] the marker write goes through"
-    );
-    let hooked = h.binding();
-    session::install_codex_tui_runtime_binding(&h.context.tmux_session, Some(19), old.clone());
-    assert_ne!(hooked.output_path, old.output_path);
-    assert_eq!(
-        h.binding().output_path,
-        old.output_path,
-        "[T5:off] the recovery install goes through"
-    );
+    for off in [false, true] {
+        let h = Harness::new();
+        let tmux = dedupe::binding_context::tests::fake_tmux(h.root.path());
+        let hooks = hooks_switch(off.then_some("0"));
+        let old = hooked_away(&h);
+        let hooked = (h.binding(), marker_path(&h));
+        let stale = PathBuf::from(&old.output_path);
+        session::write_codex_tui_rollout_marker_with_start_offset(
+            &h.context.tmux_session,
+            &stale,
+            old.session_id.as_deref(),
+            Some(5),
+        )
+        .unwrap();
+        let expected_marker = if off { &stale } else { &hooked.1 };
+        assert_eq!(&marker_path(&h), expected_marker, "off={off}");
+        let old_path = old.output_path.clone();
+        session::install_codex_tui_runtime_binding(&h.context.tmux_session, Some(19), old);
+        if off {
+            assert_ne!(hooked.0.output_path, old_path);
+            assert_eq!(h.binding().output_path, old_path);
+        } else {
+            assert_eq!((h.binding(), marker_path(&h)), hooked);
+        }
+        drop((hooks, tmux));
+    }
 }
