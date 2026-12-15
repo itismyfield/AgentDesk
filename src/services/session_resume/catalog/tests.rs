@@ -122,10 +122,26 @@ fn older_than_seven_days_is_excluded_before_lookup_or_copy_but_six_days_is_usabl
     assert!(!stale_home.exists());
 }
 
-#[test]
-fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary() {
+#[tokio::test]
+async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary() {
     let f = Fixture::new();
-    let root = f.root.path().join("codex/sessions");
+    let _runtime = crate::config::pin_runtime_host_for_test();
+    let home = f.root.path().canonicalize().unwrap();
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
+    let backup = home.join(".adk/profiles/codex/backup");
+    let root = backup.join("sessions");
+    let org = crate::services::discord::runtime_store::org_schema_path().unwrap();
+    fs::create_dir_all(org.parent().unwrap()).unwrap();
+    fs::write(
+        org,
+        serde_yaml::to_string(&serde_json::json!({
+            "version": 1, "agents": {},
+            "provider_auth_profiles": {"backup": {"provider": "codex", "home": backup}},
+            "provider_auth_fallbacks": {"codex": {"enabled": true}}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     fs::create_dir_all(&root).unwrap();
     let path = root.join(format!("rollout-2026-12-06T00-00-00-{PRIOR}.jsonl"));
     fs::write(
@@ -164,6 +180,19 @@ fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary() {
     );
     backdate(Duration::from_secs(6 * 86400));
     assert!(check().is_ok());
+    let resume = || {
+        validate_codex_target_off_runtime(
+            PRIOR.into(),
+            f.current.display().to_string(),
+            Some(42),
+            "fixture".into(),
+        )
+    };
+    assert!(resume().await.is_ok());
+    backdate(Duration::from_secs(8 * 86400));
+    assert!(
+        matches!(resume().await, Err(CodexTargetError::TranscriptMissing(reason)) if reason.contains("만료"))
+    );
     fs::remove_file(&path).unwrap();
     assert!(matches!(
         check(), Err(CodexTargetError::TranscriptMissing(reason)) if reason.contains("만료")

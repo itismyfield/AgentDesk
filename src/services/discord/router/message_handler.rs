@@ -36,7 +36,7 @@ mod latency_spans;
 mod pre_admission_control;
 mod provider_dispatch;
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use self::provider_dispatch::hand_busy;
+pub(in crate::services::discord) use self::provider_dispatch::{expiry_home, hand_busy};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use self::provider_dispatch::{
     install_root_recovery_launch, owner_drive_for_test, start_idle_for_test, wake_drive_for_test,

@@ -74,6 +74,11 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
     let codex_home = std::env::var_os("CODEX_HOME")
         .map(std::path::PathBuf::from)
         .unwrap();
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &cwd);
+    let backup = cwd.join(".adk/profiles/codex/backup");
+    for dir in ["sessions", "archived_sessions"] {
+        fs::create_dir_all(backup.join(dir)).unwrap();
+    }
     let now = SystemTime::now();
     for (index, provider) in [ProviderKind::Claude, ProviderKind::Codex]
         .into_iter()
@@ -109,6 +114,18 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
         };
         if provider == ProviderKind::Codex {
             fs::create_dir_all(codex_home.join("archived_sessions")).unwrap();
+            let org = crate::services::discord::runtime_store::org_schema_path().unwrap();
+            fs::create_dir_all(org.parent().unwrap()).unwrap();
+            fs::write(
+                org,
+                serde_yaml::to_string(&serde_json::json!({
+                    "version": 1, "agents": {},
+                    "provider_auth_profiles": {"backup": {"provider": "codex", "home": backup}},
+                    "provider_auth_fallbacks": {"codex": {"enabled": true}}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
         }
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         for age_days in [Some(6), Some(8), None] {
@@ -125,6 +142,16 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
             } else {
                 fs::remove_file(&path).unwrap();
             }
+            if provider == ProviderKind::Codex && age_days == Some(6) {
+                fs::rename(
+                    &path,
+                    backup.join("sessions").join(path.file_name().unwrap()),
+                )
+                .unwrap();
+            }
+            if provider == ProviderKind::Codex && age_days == Some(8) {
+                fs::remove_file(backup.join("sessions").join(path.file_name().unwrap())).unwrap();
+            }
             let (mut session, mut memento, mut reason) = (Some(id.clone()), true, "fixture");
             let result = expire_before_resume(
                 &shared,
@@ -136,14 +163,7 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
                     logical: Some(&logical),
                     transition: &transition,
                     current: None,
-                    home: |provider, channel, logical| {
-                        crate::services::discord::org_schema::predicted_launch_home(
-                            provider,
-                            Some(channel.get()),
-                            logical,
-                        )
-                        .ok()
-                    },
+                    home: crate::services::discord::router::message_handler::expiry_home,
                 },
                 (&mut session, &mut memento, &mut reason),
             )
@@ -163,8 +183,8 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
 }
 
 #[cfg(unix)]
-#[test]
-fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
+#[tokio::test]
+async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
     use super::ExpiryForeground::{Herdr, Tmux};
     use super::{Expired, ExpiryForeground, Probe, recorded_idle};
     use crate::services::claude_tui::activity::processes::Descendants;
@@ -272,6 +292,28 @@ fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
         )
         .unwrap();
 
+        if provider == ProviderKind::Claude {
+            let ids = crate::db::dispatched_sessions::ProviderSessionIds {
+                resolved_session_key: logical.clone(),
+                claude_session_id: Some(native.clone()),
+                raw_provider_session_id: Some(uuid::Uuid::new_v4().to_string()),
+                cwd: Some(cwd.display().to_string()),
+                cache_entry_age_secs: None,
+                raw_provider_transcript_len_watermark: None,
+                raw_provider_transcript_watermark_session_id: None,
+                raw_provider_transcript_growth_proven: false,
+            };
+            let stored = super::StoredExpiry::from_ids(
+                ids,
+                provider.clone(),
+                poise::serenity_prelude::ChannelId::new(channel),
+                logical.clone(),
+                crate::services::discord::router::message_handler::expiry_home,
+            )
+            .await
+            .expect("bound expiry must use the restored selector");
+            assert_eq!(stored.1.path(), Some(path.as_path()));
+        }
         let home = crate::services::discord::org_schema::predicted_launch_home(
             provider.clone(),
             Some(channel),

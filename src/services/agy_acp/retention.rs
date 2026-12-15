@@ -170,5 +170,27 @@ mod retention_tests {
             unsettled_conversation_ids(root).unwrap(),
             HashSet::from([first, second])
         );
+        use crate::services::tui_o::store::agy_spool::Failure;
+        let resumed = Uuid::new_v4();
+        for (offset, reason) in [
+            Failure::Spawn,
+            Failure::Cancelled,
+            Failure::Child,
+            Failure::Protocol,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut input = reservation(message + 1 + offset as u64);
+            input.resume = (offset == 1).then_some(resumed);
+            AgySpool::reserve(root, input)
+                .unwrap()
+                .fail(reason)
+                .unwrap();
+        }
+        assert_eq!(
+            unsettled_conversation_ids(root).unwrap(),
+            HashSet::from([first, second, resumed])
+        );
     }
 }
