@@ -1,6 +1,7 @@
 //! Fresh local execution evidence. Heartbeats publish this snapshot without
 //! extending its lifetime; an online registry row is not execution readiness.
 use crate::services::provider::ProviderRuntimeExt;
+use crate::services::session_forwarding::probe::ProbeError;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
@@ -362,27 +363,11 @@ pub(crate) fn publish(capabilities: &mut serde_json::Map<String, Value>) {
 
 const COLLECTION_LIMIT: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ProbeError {
-    InvalidRequest,
-    NodeUnregistered,
-    NodeOffline,
-    UntrustedTarget,
-    AuthFailed,
-    Unsupported,
-    Timeout,
-    IdentityMismatch,
-    InvalidResponse,
-    EvidenceStale,
-    Unavailable,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderObservation {
     pub observed_at_ms: i64,
-    pub expires_at_ms: i64,
+    expires_at_ms: i64,
     providers: BTreeMap<String, ProviderCheck>,
 }
 
@@ -674,6 +659,29 @@ fn collect(config: &Config, start: std::time::Instant) -> Result<ExecutionProbe,
     })
 }
 
+fn capture_keychain(mut command: std::process::Command) -> Result<Option<Vec<u8>>, ()> {
+    use crate::services::process::{
+        GroupStop, capture_group_output, configure_child_process_group,
+    };
+    use std::process::Stdio;
+
+    configure_child_process_group(&mut command);
+    let Ok(child) = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return Ok(None);
+    };
+    match capture_group_output(child, Duration::from_secs(2), 64 * 1024, || false) {
+        Ok(output) if output.stop == GroupStop::Exited && !output.capture_incomplete => {
+            Ok(output.status.success().then_some(output.stdout.bytes))
+        }
+        _ => Err(()),
+    }
+}
+
 fn collect_fresh_provider(
     kind: &ProviderKind,
     catalog: &HashMap<String, ProviderAuthProfileDef>,
@@ -700,7 +708,7 @@ fn collect_fresh_provider(
     let default_present = if login_fixture {
         crate::config::test_instance::environment::claude_login_presence().unwrap_or(false)
     } else {
-        provider_auth::readiness_credential_present(id, &entry.auth)
+        provider_auth::readiness_credential_present(id, &entry.auth, capture_keychain)
             .map_err(|_| ProbeError::Timeout)?
     };
     Ok(ProviderEvidence {

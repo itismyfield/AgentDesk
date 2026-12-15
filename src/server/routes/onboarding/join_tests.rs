@@ -1,6 +1,8 @@
 use super::*;
-use crate::config::{BrowserGuardMode, ClusterNodeConfig, ClusterRole, Config, PeerFilterMode};
-use crate::services::cluster::join::RunnerJoin;
+use crate::cluster_join::RunnerJoin;
+use crate::config::{
+    BrowserGuardMode, ClusterConfig, ClusterNodeConfig, ClusterRole, Config, PeerFilterMode,
+};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use axum::{
     Router,
@@ -20,15 +22,19 @@ const PASSWORD: &str = "fixture-database-only";
 fn app(mut config: Config, pg_pool: Option<sqlx::PgPool>, dir: &std::path::Path) -> Router {
     config.server.host = "hub.example-tailnet.ts.net".into();
     config.data.dir = dir.join("data");
-    let state = AppState {
+    let state = state(config, pg_pool, Some("hub"));
+    crate::server::web_surface::router(state, &dir.join("dashboard"), false)
+}
+
+fn state(config: Config, pg_pool: Option<sqlx::PgPool>, local: Option<&str>) -> AppState {
+    AppState {
         config: Arc::new(config),
         pg_pool,
         broadcast_tx: crate::eventbus::new_broadcast(),
         batch_buffer: Default::default(),
         health_registry: None,
-        cluster_instance_id: Some("hub".into()),
-    };
-    crate::server::web_surface::router(state, &dir.join("dashboard"), false)
+        cluster_instance_id: local.map(str::to_owned),
+    }
 }
 
 fn request(method: &str, path: &str, peer: &str) -> Request<Body> {
@@ -60,7 +66,9 @@ async fn reply(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, 
 fn hub_address_requires_an_exact_operator_owned_tailnet_origin() {
     let postgres = PostgresTarget::new("db.example-tailnet.ts.net", 5432, "agentdesk").unwrap();
     let guide = |config: &ClusterConfig, local: Option<&str>, nodes: &[Value]| {
-        super::guide(config, local, nodes, Some(postgres.clone()))
+        let mut settings = Config::default();
+        settings.cluster = config.clone();
+        super::guide(&state(settings, None, local), nodes, Some(postgres.clone()))
     };
     let mut config = ClusterConfig::default();
     let advertise = |url: &str| {

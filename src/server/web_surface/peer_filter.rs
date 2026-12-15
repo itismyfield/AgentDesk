@@ -79,7 +79,7 @@ enum_labels!(
 fn classify_peer(ip: IpAddr) -> PeerClass {
     if ip.to_canonical().is_loopback() {
         PeerClass::Loopback
-    } else if crate::services::cluster::join::is_tailnet_ip(ip) {
+    } else if crate::cluster_join::is_tailnet_ip(ip) {
         PeerClass::Tailscale
     } else {
         PeerClass::Outside

@@ -25,7 +25,6 @@ pub mod intake_routing_telemetry;
 pub mod intake_turn;
 pub mod intake_worker;
 pub mod intake_worker_capabilities;
-pub mod join;
 pub mod machine_resources;
 /// Runner-node registry and leader coordination.
 pub mod node_registry;

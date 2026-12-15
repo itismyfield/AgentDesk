@@ -14,11 +14,21 @@ mod registration;
 use leader_lease::LeaderLease;
 use registration::{BootRegistration, WorkerNodeRegistration, upsert_worker_node};
 
+pub fn online_hub(nodes: &[serde_json::Value]) -> Option<&serde_json::Value> {
+    let mut hubs = nodes.iter().filter(|node| {
+        node["status"] == "online"
+            && node["effective_role"]
+                .as_str()
+                .and_then(|role| role.parse::<ClusterRole>().ok())
+                == Some(ClusterRole::Hub)
+    });
+    hubs.next().filter(|_| hubs.next().is_none())
+}
+
 pub const CLUSTER_LEADER_ADVISORY_LOCK_ID: i64 = 7_801_100;
 
-pub use super::capability_routing::{
-    CapabilityRouteCandidate, CapabilityRouteDecision, explain_capability_match,
-    select_capability_route,
+pub(crate) use super::capability_routing::{
+    CapabilityRouteCandidate, CapabilityRouteDecision, select_capability_route,
 };
 use super::intake_worker_capabilities::capabilities_with_runtime_state;
 pub use super::intake_worker_capabilities::{

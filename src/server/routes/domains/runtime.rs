@@ -35,7 +35,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/cluster/nodes", get(cluster::list_nodes))
             .route(
                 "/cluster/nodes/{id}/probe",
-                post(cluster::readiness_probe::probe_node_readiness),
+                post(cluster::probe_node_readiness),
             )
             .route("/cluster/gateway/release", post(cluster::release_gateway))
             .route(
@@ -173,7 +173,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/internal/node-probe", get(cluster::node_probe))
             .route(
                 "/internal/node-probe/readiness",
-                post(cluster::readiness_probe::probe_local_readiness),
+                post(cluster::probe_local_readiness),
             )
             .merge(herdr_routes()),
         state,

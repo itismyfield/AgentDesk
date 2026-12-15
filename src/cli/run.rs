@@ -151,7 +151,11 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             let (token, fresh) = match boot {
                 Commands::Dcserver(DcserverArgs { token }) => (token.or_else(local_token), false),
                 Commands::Cluster { action } => {
-                    match super::cluster_join::prepare(action, local_token()) {
+                    match super::direct::prepare_runner(
+                        action,
+                        local_token(),
+                        super::dcserver::instance_agentdesk_config_path(),
+                    ) {
                         Ok(token) => (Some(token), true),
                         Err(error) => return exit_for_cli(Err(error)),
                     }

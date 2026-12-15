@@ -1,7 +1,6 @@
 //! Cached, authenticated reachability through the same pinned trusted target
 //! as session control. Registry advertisements never grant transport trust.
 use super::{ForwardCallerContext, trusted_request, trusted_target::build_trusted_target};
-use crate::services::cluster::readiness::{ProbeError, ProviderObservation};
 use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -208,31 +207,65 @@ async fn read_probe_body(mut response: reqwest::Response) -> Result<Value, &'sta
     serde_json::from_slice(&body).map_err(|_| "forwarding_probe_protocol")
 }
 
-pub const READINESS_PROTOCOL: u8 = 2;
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeError {
+    InvalidRequest,
+    NodeUnregistered,
+    NodeOffline,
+    UntrustedTarget,
+    AuthFailed,
+    Unsupported,
+    Timeout,
+    IdentityMismatch,
+    InvalidResponse,
+    EvidenceStale,
+    Unavailable,
+}
+
+const READINESS_PROTOCOL: u8 = 2;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadinessRequest {
-    pub protocol: u8,
-    pub request_id: uuid::Uuid,
-    pub boot_id: String,
+    protocol: u8,
+    request_id: uuid::Uuid,
+    boot_id: String,
+}
+
+impl ReadinessRequest {
+    pub fn boot_id(&self) -> Result<&str, ProbeError> {
+        (self.protocol == READINESS_PROTOCOL)
+            .then_some(self.boot_id.as_str())
+            .ok_or(ProbeError::Unsupported)
+    }
+
+    pub fn reply<T: Serialize>(self, id: &str, evidence: T) -> impl Serialize + use<T> {
+        ReadinessReply {
+            protocol: READINESS_PROTOCOL,
+            request_id: self.request_id,
+            instance_id: id.to_owned(),
+            boot_id: self.boot_id,
+            evidence,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReadinessReply {
-    pub protocol: u8,
-    pub request_id: uuid::Uuid,
-    pub instance_id: String,
-    pub boot_id: String,
-    pub evidence: ProviderObservation,
+struct ReadinessReply<T> {
+    protocol: u8,
+    request_id: uuid::Uuid,
+    instance_id: String,
+    boot_id: String,
+    evidence: T,
 }
 
-pub async fn reprobe(
+pub async fn reprobe<T: serde::de::DeserializeOwned>(
     context: &ForwardCallerContext,
     node: &Value,
     boot_id: &str,
-) -> Result<ProviderObservation, ProbeError> {
+) -> Result<T, ProbeError> {
     use reqwest::StatusCode;
     if node["status"] != "online" {
         return Err(ProbeError::NodeOffline);
@@ -301,7 +334,7 @@ pub async fn reprobe(
     if body["protocol"] != READINESS_PROTOCOL {
         return Err(ProbeError::Unsupported);
     }
-    let reply: ReadinessReply =
+    let reply: ReadinessReply<T> =
         serde_json::from_value(body).map_err(|_| ProbeError::InvalidResponse)?;
     if reply.instance_id != target.owner_instance_id()
         || reply.boot_id != boot_id

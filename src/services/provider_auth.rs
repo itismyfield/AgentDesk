@@ -207,32 +207,14 @@ fn claude_keychain_command() -> std::process::Command {
 pub(crate) fn readiness_credential_present(
     provider: &str,
     spec: &ProviderAuthSpec,
+    capture: impl FnOnce(std::process::Command) -> Result<Option<Vec<u8>>, ()>,
 ) -> Result<bool, ()> {
-    use crate::services::process::{
-        GroupStop, capture_group_output, configure_child_process_group,
-    };
-    use std::{process::Stdio, time::Duration};
-
     let mut failed = false;
-    let file = detect_provider_file_auth(provider, || {
-        let mut command = claude_keychain_command();
-        configure_child_process_group(&mut command);
-        let child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        match capture_group_output(child, Duration::from_secs(2), 64 * 1024, || false) {
-            Ok(output) if output.stop == GroupStop::Exited && !output.capture_incomplete => output
-                .status
-                .success()
-                .then(|| parse_claude_keychain_token(output.stdout.bytes))
-                .flatten(),
-            _ => {
-                failed = true;
-                None
-            }
+    let file = detect_provider_file_auth(provider, || match capture(claude_keychain_command()) {
+        Ok(bytes) => bytes.and_then(parse_claude_keychain_token),
+        Err(()) => {
+            failed = true;
+            None
         }
     });
     if file.is_some() || spec.env_keys.iter().any(|key| env_value_present(key)) {

@@ -1,4 +1,4 @@
-use crate::services::cluster::join::is_tailnet_ip;
+use crate::cluster_join::is_tailnet_ip;
 use axum::extract::{OriginalUri, Request};
 use axum::http::Method;
 use std::net::SocketAddr;
