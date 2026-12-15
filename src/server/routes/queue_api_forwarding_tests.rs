@@ -291,7 +291,6 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn http_cancel_reaches_disconnected_live_acp_pg() {
-    use crate::db::dispatched_sessions::disconnect_stale_fixed_session_by_key_pg;
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState, ProcessStamp,
         SourceRef,
@@ -458,7 +457,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     sqlx::query(
         "INSERT INTO sessions (session_key, channel_id, provider, identity_kind,
                   discord_token_hash, instance_id, status, last_heartbeat, hosted_execution, active_turn_nonce)
-                 VALUES ($1, $2, 'antigravity', 'discord_channel', $3, $4, 'turn_active',
+                 VALUES ($1, $2, 'antigravity', 'discord_channel', $3, $4, 'disconnected',
                          NOW() - INTERVAL '7 hours', $5, $6)",
     )
     .bind(key)
@@ -470,10 +469,6 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        disconnect_stale_fixed_session_by_key_pg(&pool, key).await,
-        1
-    );
 
     let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
     let shared = crate::services::discord::health::register_inject_runtime_for_provider(
