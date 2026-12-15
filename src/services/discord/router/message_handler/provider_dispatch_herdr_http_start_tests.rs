@@ -200,6 +200,7 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
                 debt = readiness.undelivered_after(CHANNEL, LIMIT).await;
                 if debt.as_ref().is_some_and(|view| {
                     view.owed == 0
+                        && view.notice_owed == 0
                         && view.prepared == 0
                         && view.unsealed == 0
                         && view.uncaptured == 0
@@ -341,7 +342,7 @@ fn idle_endpoint(endpoint: &str) {
         fallback.assert_none();
         let next = call(&app, endpoint, "external-http-next-origin").await;
         assert_eq!(next.0, StatusCode::OK, "{endpoint}: {}", next.1);
-        completed(&intake, 2).await;
+        completed_through(&intake, 2, Some(&started.path)).await;
         assert_eq!(fx.rig.sends().len(), before + 4);
         assert_eq!(heads.lock().unwrap().len(), 4);
         assert_eq!(
