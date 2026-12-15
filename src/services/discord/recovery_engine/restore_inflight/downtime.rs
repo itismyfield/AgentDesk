@@ -17,36 +17,36 @@ pub(super) fn load(
         .then_some(restore)
 }
 
+pub(super) enum Drained<'a> {
+    OwnedOutput,
+    Restart(
+        Option<crate::services::tui_o::shadow::ShadowProvider>,
+        Option<&'a RestartCompletionReport>,
+        (&'a str, u64),
+    ),
+}
+
 pub(super) async fn settle(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
-    shadow: Option<crate::services::tui_o::shadow::ShadowProvider>,
-    report: Option<&RestartCompletionReport>,
-    (path, confirmed_end): (&str, u64),
+    boot: &mut receipt_settle::BootReceipts,
+    drained: Drained<'_>,
 ) {
     use crate::db::turns::TerminalOutcome::Failed;
+    use Drained::{OwnedOutput, Restart};
     let pool = shared.pg_pool.as_ref();
     let channel = ChannelId::new(state.channel_id);
-    let mut answer = extract_response_from_output(path, state.last_offset);
-    if answer.trim().is_empty() {
-        answer.clone_from(&state.full_response);
-    }
-    let delivery = if let Some(shadow) = shadow {
-        let Ok(owned) = completion_delivery::o_owns_recovery_body(state, state.channel_id) else {
-            return;
-        };
-        let notice = restart_notice::interrupt(
-            http,
-            shared,
-            state,
-            channel,
-            shadow,
-            "",
-            owned.then_some(provider),
-        )
-        .await;
+    let Ok(owned) = (match drained {
+        OwnedOutput => Ok(true),
+        Restart(..) => completion_delivery::captured_o_body(state),
+    }) else {
+        return;
+    };
+    let delivery = if let Restart(Some(shadow), ..) = drained {
+        let notice =
+            restart_notice::interrupt(http, shared, state, channel, shadow, "", owned).await;
         if notice == RecoveryRelayOutcome::SettlementPending {
             return;
         }
@@ -57,7 +57,21 @@ pub(super) async fn settle(
             return;
         }
         notice
+    } else if owned {
+        let handoff = completion_delivery::delegate_captured_recovery_body(shared, state).await;
+        if !handoff.outcome.delivered() {
+            return;
+        }
+        handoff.outcome
     } else {
+        let Restart(_, _, (path, confirmed_end)) = drained else {
+            return;
+        };
+        let answer = jsonl_extract::legacy_body_from_output(
+            &state.full_response,
+            Some(path),
+            state.last_offset,
+        );
         let text = if answer.trim().is_empty() {
             RECOVERED_WITHOUT_TEXT.to_owned()
         } else {
@@ -84,8 +98,7 @@ pub(super) async fn settle(
             tracing::warn!(%channel, "recovery: downtime relay failed, keeping row");
             return;
         }
-        analytics_transcript::settle_recovered_answer(shared.pg_pool.as_ref(), state, &answer)
-            .await;
+        analytics_transcript::settle_recovered_answer(pool, state, &answer).await;
         if !complete_recovery_visible_turn(
             http,
             shared,
@@ -100,10 +113,6 @@ pub(super) async fn settle(
             tracing::warn!(%channel, "recovery: downtime visible completion deferred");
             return;
         }
-        outcome
-    };
-
-    if delivery.delivered() {
         let analytics = extract_turn_analytics_from_output(
             path,
             state.turn_start_offset.unwrap_or(state.last_offset),
@@ -114,16 +123,20 @@ pub(super) async fn settle(
             state,
             state.dispatch_id.as_deref(),
             &answer,
-            delivery,
+            outcome,
             analytics,
         )
         .await;
-    }
+        outcome
+    };
 
-    let reason = if delivery.delivered() {
-        COMPLETED
-    } else {
-        "recovery_interrupted_during_downtime"
+    if owned || matches!(drained, Restart(Some(_), ..)) {
+        completion_delivery::mark_handoff(boot, state);
+    }
+    let reason = match drained {
+        OwnedOutput => "recovery_output_completed",
+        Restart(..) if delivery.delivered() => COMPLETED,
+        Restart(..) => "recovery_interrupted_during_downtime",
     };
     finish_recovered_turn_mailbox(shared, provider, channel, reason).await;
     if delivery.delivered() {
@@ -133,8 +146,10 @@ pub(super) async fn settle(
     {
         return;
     }
-    (shared.runtime_ports.clear_loaded_restart_report)(report);
-    if delivery == RecoveryRelayOutcome::NoticeOnly {
+    if let Restart(_, report, _) = drained {
+        (shared.runtime_ports.clear_loaded_restart_report)(report);
+    }
+    if owned || delivery == RecoveryRelayOutcome::NoticeOnly {
         crate::services::discord::queue_io::input_owner::closed::closed(
             shared, provider, channel, reason,
         );

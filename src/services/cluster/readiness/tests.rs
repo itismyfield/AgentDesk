@@ -77,3 +77,23 @@ fn claude_login_presence_is_metadata_only_and_fails_closed() {
         "/unavailable/metadata-probe"
     )));
 }
+
+#[test]
+fn only_notification_workers_have_the_slow_sweep_readiness_window() {
+    let now = 1_000_000;
+    let mut node = json!({
+        "status": "online",
+        "capabilities": { "intake_poller": { "claude": now - POLLER_TTL_MS - 1 } }
+    });
+    let poller_stale = |node: &Value| {
+        evaluate(node, "claude", "default", now)
+            .reasons
+            .iter()
+            .any(|reason| reason == "intake_poller_stale")
+    };
+    assert!(poller_stale(&node));
+    node["capabilities"][NOTIFIED_POLLER] = json!(true);
+    assert!(!poller_stale(&node));
+    node["capabilities"]["intake_poller"]["claude"] = json!(now - NOTIFIED_POLLER_TTL_MS - 1);
+    assert!(poller_stale(&node));
+}
