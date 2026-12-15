@@ -61,12 +61,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     pub(super) async fn edit_tool_cards(&mut self) {
         let now = Instant::now();
-        if !self.deriver.cards.as_ref().is_some_and(|cards| {
-            cards.post_deadline().is_none()
-                && cards
-                    .edits
-                    .deadline()
-                    .is_some_and(|deadline| deadline <= now)
+        if self.deriver.cards.as_ref().is_none_or(|cards| {
+            cards.post_deadline().is_some() || cards.edits.deadline().is_none_or(|due| now < due)
         }) || self.card_post_owed()
         {
             return;

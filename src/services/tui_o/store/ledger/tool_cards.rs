@@ -31,12 +31,6 @@ pub(crate) fn card_key(last: &UnitKey) -> UnitKey {
     key
 }
 
-pub(crate) fn card_last_member(key: &UnitKey) -> Option<&str> {
-    key.native_key
-        .strip_suffix("#card")
-        .filter(|_| key.kind == UnitKind::Tool)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CardEntry {
@@ -80,7 +74,7 @@ impl Cards {
     }
 
     pub(super) fn settle_membership(&mut self, key: &UnitKey) {
-        let Some(last) = card_last_member(key) else {
+        let Some(last) = key.card_last_member() else {
             return;
         };
         if let Some(card) = self.groups.get(key) {

@@ -8,7 +8,6 @@ use super::deliver::{ChannelWriter, Step};
 use super::pieces::PieceWork;
 use super::{AlarmSink, DeliveryLease, DiscordPort};
 use crate::services::tui_o::store::ChannelStore;
-use crate::services::tui_o::store::ledger::tool_cards::card_last_member;
 use crate::services::tui_o::store::ledger::{LedgerState, LocalRetryMark};
 
 mod notice_selection;
@@ -24,7 +23,26 @@ pub struct Pending {
 pub fn pending(ledger: &LedgerState) -> Option<Pending> {
     ledger
         .budget_roots(0)
-        .find_map(|serial| notice_selection::at(ledger, serial))
+        .find_map(|serial| pending_at(ledger, serial))
+}
+
+fn pending_at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
+    let (root, due) = ledger.retry_root(serial, LOCAL_RETRY_DELAY)?;
+    Some(Pending {
+        root_serial: serial,
+        piece: PieceWork {
+            tool_card_members: root.tool_card_members.clone(),
+            output_origin: ledger.output_origin(serial).cloned(),
+            unit_key: root.unit_key.clone(),
+            index: root.piece_index,
+            payload: root.payload.clone(),
+            notice_origin: root.notice_origin.clone(),
+            reply: ledger
+                .reply_to(serial)
+                .map(super::reply_anchor::ReplyRef::Fixed),
+        },
+        due,
+    })
 }
 
 /// Shared by one publishing poll. A ledger write invalidates both retry selections.
@@ -123,8 +141,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let ledger = self.store().ledger();
         ledger
             .budget_roots(0)
-            .filter_map(|serial| notice_selection::root_at(ledger, serial))
-            .any(|(root, _)| card_last_member(&root.unit_key).is_some())
+            .filter_map(|serial| ledger.retry_root(serial, LOCAL_RETRY_DELAY))
+            .any(|(root, _)| root.unit_key.card_last_member().is_some())
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -155,7 +173,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 .collect()
         });
         for serial in candidates {
-            let Some(root) = notice_selection::at(self.store().ledger(), serial) else {
+            let Some(root) = pending_at(self.store().ledger(), serial) else {
                 continue;
             };
             let notice = notice_selection::is_notice(&root.piece);
