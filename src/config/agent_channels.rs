@@ -284,7 +284,7 @@ impl Default for AgentChannelConfig {
 }
 
 impl AgentChannelConfig {
-    pub fn target(&self) -> Option<String> {
+    fn target(&self) -> Option<String> {
         self.channel_id()
             .or_else(|| self.channel_name())
             .or_else(|| {
@@ -298,7 +298,7 @@ impl AgentChannelConfig {
         normalized_channel_value(self.id.clone()).filter(|value| value.parse::<u64>().is_ok())
     }
 
-    pub fn channel_name(&self) -> Option<String> {
+    fn channel_name(&self) -> Option<String> {
         normalized_channel_value(self.name.clone())
     }
 
