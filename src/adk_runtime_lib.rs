@@ -106,6 +106,7 @@ pub mod services {
     pub mod codex;
     pub mod codex_tui;
     pub mod cswap;
+    pub mod dashboard_response;
     pub mod dcserver_singleton;
     pub mod discord_http;
     pub mod disk_monitor;
