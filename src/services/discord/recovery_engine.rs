@@ -166,7 +166,7 @@ pub(in crate::services::discord) use self::crash_resume_guard::{
 };
 
 // Re-import moved items so existing call sites stay byte-identical.
-use self::jsonl_extract::extract_response_from_output;
+use self::jsonl_extract::extract_response_from_output_pub as extract_response_from_output;
 #[cfg(unix)]
 use self::output_path_detect::{
     DetectedRebindOutputPath, StaleOutputCandidate, detect_rebind_output_path_from_candidates,

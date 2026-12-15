@@ -23,14 +23,14 @@ use v2::native::same_file_at_path;
 
 pub const CAPACITY: usize = 4096;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Event {
     key: String,
     row: Option<String>,
     kind: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
     id: String,
     provider: String,
@@ -165,19 +165,6 @@ fn update<T>(apply: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, S
     v2::keyless::update(&path()?, apply)
 }
 
-/// The V1 store's change, run by [`v2::keyless::update`] under the ledger lock.
-fn update_v1<T>(
-    path: &Path,
-    apply: impl FnOnce(&mut Store) -> Result<T, String>,
-) -> Result<T, String> {
-    let mut store = read(path)?;
-    let result = apply(&mut store)?;
-    let raw = serde_json::to_string(&store).map_err(|error| error.to_string())?;
-    crate::services::discord::runtime_store::atomic_write(path, &raw)?;
-    crate::domain::file_sync::fsync_parent_dir(path).map_err(|error| error.to_string())?;
-    Ok(result)
-}
-
 fn file_id(_meta: &std::fs::Metadata) -> [u64; 2] {
     #[cfg(unix)]
     {
@@ -242,29 +229,9 @@ fn register_inner(
     append: Option<append::State>,
 ) -> Result<(), String> {
     let file = file_id(&std::fs::metadata(transcript).map_err(|error| error.to_string())?);
-    let digest = hash(frame);
-    update(|store| {
-        if store
-            .entries
-            .iter()
-            .any(|entry| entry.id == id && entry.path == transcript)
-        {
-            return Err("frame attempt already registered".into());
-        }
-        if store.entries.len() >= CAPACITY {
-            return Err("frame ledger full".into());
-        }
-        if store.entries.iter().any(|entry| {
-            entry.provider == provider
-                && entry.session == session
-                && entry.hash == digest
-                && entry.path == transcript
-                && entry.file == file
-                && append::unbound(entry)
-        }) {
-            return Err("identical frame still unconfirmed".into());
-        }
-        store.entries.push(Entry {
+    v2::keyless::register(
+        &path()?,
+        Entry {
             id: id.into(),
             provider: provider.into(),
             session: session.into(),
@@ -272,7 +239,7 @@ fn register_inner(
             file,
             offset,
             author: author.into(),
-            hash: digest,
+            hash: hash(frame),
             body_hash: hash(frame.split_once(']').map_or("", |(_, tail)| {
                 tail.strip_prefix(' ')
                     .or_else(|| tail.strip_prefix('\n'))
@@ -287,9 +254,8 @@ fn register_inner(
             screen_prefix: screen::prefix(frame),
             events: Vec::new(),
             append,
-        });
-        Ok(())
-    })
+        },
+    )
 }
 
 pub fn withdraw(id: &str, transcript: &Path) {
