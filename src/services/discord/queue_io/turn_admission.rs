@@ -300,8 +300,15 @@ pub async fn mailbox_enqueue_observed_intervention(
     intervention: Intervention,
     observed: Option<ClaimObservation>,
 ) -> MailboxEnqueueOutcome {
-    if let Some(outcome) =
-        super::input_owner::ingress::enqueue(shared, provider, channel_id, &intervention).await
+    let history = observed.is_some() && shared.channel_restart_recovery_pending(channel_id);
+    if let Some(outcome) = super::input_owner::ingress::enqueue_ordered(
+        shared,
+        provider,
+        channel_id,
+        &intervention,
+        history,
+    )
+    .await
     {
         return outcome;
     }
@@ -310,7 +317,7 @@ pub async fn mailbox_enqueue_observed_intervention(
         .mailboxes
         .with_current_mailbox(channel_id, |mailbox| async move {
             mailbox
-                .enqueue_observed(intervention, persistence, observed)
+                .enqueue_ordered(intervention, persistence, observed, history)
                 .await
         })
         .await;

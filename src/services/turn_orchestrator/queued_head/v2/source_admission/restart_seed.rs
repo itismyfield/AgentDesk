@@ -88,8 +88,34 @@ impl Owner {
 
     /// Moves the greeting just pushed at the tail behind the protected unit, with every bind.
     pub(super) fn place_seed(&self, next: &mut SnapshotV2) -> usize {
-        let (at, last) = (self.protected_unit(), next.items.len() - 1);
-        let at = at.min(last);
+        let at = self.protected_unit().min(next.items.len() - 1);
+        Self::place_tail(next, at);
+        at
+    }
+
+    pub(super) fn place_recovered(&self, next: &mut SnapshotV2) -> bool {
+        let last = next.items.len() - 1;
+        let fresh = &next.items[last];
+        let mut at = last;
+        let protected = self.protected_unit().max(usize::from(self.seed_front()));
+        while at > protected {
+            let before = &next.items[at - 1];
+            if before.queued_generation != fresh.queued_generation
+                || before.message_id <= fresh.message_id
+                || !self.person_at(at - 1)
+            {
+                break;
+            }
+            at -= 1;
+        }
+        if at != last {
+            Self::place_tail(next, at);
+        }
+        at != last && at == 0
+    }
+
+    fn place_tail(next: &mut SnapshotV2, at: usize) {
+        let last = next.items.len() - 1;
         next.items[at..].rotate_right(1);
         for bind in &mut next.admission_binds {
             if let BindAt::Queued { index, .. } = &mut bind.at {
@@ -100,7 +126,6 @@ impl Owner {
                 }
             }
         }
-        at
     }
 
     /// The front right changes hands only when the greeting became the front itself.

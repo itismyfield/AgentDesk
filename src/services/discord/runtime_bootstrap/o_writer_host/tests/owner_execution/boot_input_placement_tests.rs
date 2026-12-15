@@ -151,7 +151,6 @@ async fn placement_case(late: bool) {
                             &f.request(),
                             Vec::new(),
                             queue_io::input_ingress::IntakeSource::Live,
-                            false,
                         ),
                     )
                     .await,
