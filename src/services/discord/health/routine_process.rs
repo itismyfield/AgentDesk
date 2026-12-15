@@ -199,7 +199,7 @@ mod tests {
                 inflight::save_inflight_state(&row).unwrap();
                 assert!(!cancel(&registry).await);
             }
-            let process_backend = RuntimeHandoffKind::from_str("process_backend").unwrap();
+            let process_backend = RuntimeHandoffKind::from_label("process_backend").unwrap();
             row.runtime_kind = Some(process_backend);
             inflight::save_inflight_state(&row).unwrap();
             let restored =

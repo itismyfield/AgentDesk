@@ -146,5 +146,5 @@ pub fn resolve_tmux_runtime_kind_marker(
 ) -> Option<crate::services::agent_protocol::RuntimeHandoffKind> {
     let path = resolve_session_temp_path(tmux_session_name, TMUX_RUNTIME_KIND_TEMP_EXT)?;
     let raw = std::fs::read_to_string(path).ok()?;
-    crate::services::agent_protocol::RuntimeHandoffKind::from_str(&raw)
+    crate::services::agent_protocol::RuntimeHandoffKind::from_label(&raw)
 }

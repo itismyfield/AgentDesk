@@ -22,6 +22,7 @@ pub struct Quota {
     five_hour: Option<Window>,
     seven_day: Option<Window>,
     fable_seven_day: Option<Window>,
+    codex_blocked_until: Option<DateTime<Utc>>,
     /// When the windows were last checked as current; remaining time is counted from it.
     as_of: DateTime<Utc>,
 }
@@ -36,6 +37,7 @@ pub enum Selected {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Window {
     percent: u8,
+    exhausted: bool,
     reset: DateTime<Utc>,
 }
 
@@ -43,6 +45,7 @@ impl Window {
     fn new(percent: f64, reset: DateTime<Utc>, now: DateTime<Utc>) -> Option<Self> {
         (percent.is_finite() && (0.0..=100.0).contains(&percent) && reset > now).then_some(Self {
             percent: percent.round() as u8,
+            exhausted: percent == 100.0,
             reset,
         })
     }
@@ -86,8 +89,12 @@ impl Quota {
         self.seven_day = self.seven_day.filter(|window| window.reset > now);
         self.fable_seven_day = self.fable_seven_day.filter(|window| window.reset > now);
         self.as_of = now;
-        (self.five_hour.is_some() || self.seven_day.is_some() || self.fable_seven_day.is_some())
-            .then_some(self)
+        self.codex_blocked_until = self.codex_blocked_until.filter(|reset| *reset > now);
+        (self.five_hour.is_some()
+            || self.seven_day.is_some()
+            || self.fable_seven_day.is_some()
+            || self.codex_blocked_until.is_some())
+        .then_some(self)
     }
 }
 
@@ -141,6 +148,7 @@ fn claude(response: &ClaudeAccountsResponse, now: DateTime<Utc>) -> Option<Quota
             .extra
             .get("scoped")
             .and_then(|scoped| fable_scoped(scoped, now)),
+        codex_blocked_until: None,
         as_of: now,
     }
     .current(now)
@@ -181,10 +189,21 @@ fn buckets(data: &str, now: DateTime<Utc>, claude: bool) -> Option<Quota> {
     let value: Value = serde_json::from_str(data).ok()?;
     let buckets = value.get("buckets")?.as_array()?;
     let window = |name: &str| bucket_window(buckets, name, now);
+    let (five_hour, seven_day) = (window("5h"), window("7d"));
+    let codex_blocked_until = (!claude)
+        .then(|| {
+            [five_hour, window("1d"), seven_day]
+                .into_iter()
+                .flatten()
+                .filter_map(|window| window.exhausted.then_some(window.reset))
+                .max()
+        })
+        .flatten();
     Quota {
-        five_hour: window("5h"),
-        seven_day: window("7d"),
+        five_hour,
+        seven_day,
         fable_seven_day: if claude { window("7d Fable") } else { None },
+        codex_blocked_until,
         as_of: now,
     }
     .current(now)
@@ -284,6 +303,35 @@ fn profile_quota(
 pub(crate) fn verified_codex_quota(profile: &str) -> Option<Quota> {
     let cache = CACHE.try_read().ok()?;
     profile_quota(&cache, "codex", profile, Utc::now())
+}
+
+pub fn codex_exhausted_reset(
+    profile: &str,
+    observed: DateTime<Utc>,
+    is_subscription: impl FnOnce(&str) -> bool,
+) -> Option<DateTime<Utc>> {
+    if !is_subscription(profile) {
+        return None;
+    }
+    let cache = CACHE.try_read().ok()?;
+    codex_cache_reset(&cache, profile, observed, Utc::now())
+}
+
+fn codex_cache_reset(
+    cache: &Cache,
+    profile: &str,
+    observed: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let (fetched, _) = cache
+        .quotas
+        .get(&("codex".to_owned(), profile.to_owned()))?;
+    if profile == "default" || !(fresh(*fetched, observed) || fresh(observed, *fetched)) {
+        return None;
+    }
+    profile_quota(cache, "codex", profile, now)?
+        .codex_blocked_until
+        .filter(|reset| *reset > observed)
 }
 
 fn cached_codex(

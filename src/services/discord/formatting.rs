@@ -195,6 +195,14 @@ pub use {
     crate::domain::tool_text::{ALL_TOOLS, canonical_tool_name},
 };
 
+pub(super) fn provider_error_detail(message: &str, stderr: &str) -> String {
+    if stderr.trim().is_empty() {
+        format!("Error: {message}")
+    } else {
+        format!("Error: {message}\nstderr: {}", truncate_str(stderr, 500))
+    }
+}
+
 pub fn owner_error_response(summary: &str, detail: &str) -> String {
     const DETAIL_PREVIEW_CHARS: usize = 1_400;
 

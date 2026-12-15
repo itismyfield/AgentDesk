@@ -45,7 +45,7 @@ fn unbound_registrations_read_only_the_resolved_config_file() {
     let _root = TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
     let canonical = crate::runtime_layout::config_file_path(&root);
-    let legacy = crate::runtime_layout::legacy_config_file_path(&root);
+    let legacy = root.join("agentdesk.yaml");
     let explicit = root.join("explicit.yaml");
     let write = |path: &std::path::Path, channel: u64| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -66,10 +66,9 @@ fn unbound_registrations_read_only_the_resolved_config_file() {
     unsafe { std::env::remove_var("AGENTDESK_CONFIG") };
 
     write(&legacy, 69_181_701);
-    assert_eq!(
-        channels(),
-        vec![69_181_701],
-        "legacy-only root keeps its file"
+    assert!(
+        channels().is_empty(),
+        "the retired path must not register a channel"
     );
     write(&canonical, 69_181_702);
     assert_eq!(channels(), vec![69_181_702]);

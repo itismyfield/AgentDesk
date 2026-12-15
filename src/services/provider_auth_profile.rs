@@ -18,6 +18,7 @@ pub mod fallback;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod instance_env_tests;
 mod profile_root;
+pub use profile_root::codex_profile_for_sessions;
 
 use crate::domain::provider_auth_profile::ProfileOverrides;
 pub use crate::domain::provider_auth_profile::{
@@ -481,25 +482,6 @@ pub fn extra_accounts_root() -> Result<PathBuf, AuthProfileError> {
         instance_env::managed_profiles_root(),
         profile_root::home_dir,
     )
-}
-
-pub(crate) fn codex_profile_for_sessions(root: &Path) -> Option<String> {
-    let home = root.parent()?;
-    if !root.is_absolute() || root.file_name()? != "sessions" {
-        return None;
-    }
-    if crate::runtime_layout::expand_user_path("~/.codex").as_deref() == Some(home) {
-        return Some(DEFAULT_PROFILE_ID.to_owned());
-    }
-    let profile = home.file_name()?.to_str()?;
-    validate_managed_profile_home(
-        &ProviderKind::Codex,
-        profile,
-        home,
-        ManagedHomeValidationMode::Existing,
-    )
-    .ok()?;
-    Some(profile.to_owned())
 }
 
 pub fn extra_account_home(

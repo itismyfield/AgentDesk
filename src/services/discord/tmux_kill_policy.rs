@@ -128,20 +128,15 @@ fn provider_native_output_offset_for_stop(
     channel_id: ChannelId,
     tmux_session_name: &str,
 ) -> Option<u64> {
-    let (provider, _) = parse_provider_and_channel_from_tmux_name(tmux_session_name)?;
-    if provider != ProviderKind::Codex {
-        return None;
-    }
+    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+    use crate::services::discord::inflight::load_inflight_state_read_only;
 
-    // A tombstone only reads the row; the compatibility backfill is left to its next writer.
-    let state = crate::services::discord::inflight::load_inflight_state_read_only(
-        &ProviderKind::Codex,
-        channel_id.get(),
-    )?;
-    if !matches!(
-        state.runtime_kind,
-        Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui)
-    ) {
+    let state = load_inflight_state_read_only(&ProviderKind::Codex, channel_id.get())?;
+    let codex = match parse_provider_and_channel_from_tmux_name(tmux_session_name) {
+        Some((kind, _)) => kind == ProviderKind::Codex,
+        None => state.tmux_session_name.as_deref() == Some(tmux_session_name),
+    };
+    if !codex || state.runtime_kind != Some(CodexTui) {
         return None;
     }
 
