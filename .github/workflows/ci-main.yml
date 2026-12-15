@@ -76,26 +76,6 @@ jobs:
           path: ${{ runner.temp }}/nextest-reused
           if-no-files-found: error
           retention-days: 14
-      - name: Rebind census evidence to the landed commit
-        id: census
-        if: steps.publish.outcome == 'success' && steps.publish.outputs.artifact-id != ''
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          BASH_ENV: /dev/null
-          GH_TOKEN: ${{ github.token }}
-        run: timeout 45s python3 scripts/ci/reuse_pr_sweep.py census
-      - name: Publish reused census evidence
-        if: steps.census.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 1
-        uses: actions/upload-artifact@v4
-        with:
-          name: legacy-body-census-test-evidence-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/legacy-body-census-reused
-          if-no-files-found: warn
-          retention-days: 7
-
   # The full nextest sweep also supplies timing data to CI PR.
   rust_build:
     needs: reuse_pr_sweep
@@ -419,15 +399,6 @@ jobs:
             --json-out "$RUNNER_TEMP/verdict.json" --summary-out "$RUNNER_TEMP/summary.md" || status=$?
           cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
-      - name: Upload census execution evidence
-        if: ${{ steps.audit.outputs.census_evidence_dir != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: legacy-body-census-test-evidence-${{ github.run_attempt }}
-          path: ${{ steps.audit.outputs.census_evidence_dir }}
-          if-no-files-found: warn
-          retention-days: 7
       - name: Verify compiled Rust test inventory
         shell: bash
         env:

@@ -528,16 +528,6 @@ jobs:
             --json-out "$RUNNER_TEMP/verdict.json" --summary-out "$RUNNER_TEMP/summary.md" || status=$?
           cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
-      - name: Upload census execution evidence
-        if: ${{ steps.audit.outputs.census_evidence_dir != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: legacy-body-census-test-evidence-${{ github.run_attempt }}
-          path: ${{ steps.audit.outputs.census_evidence_dir }}
-          if-no-files-found: warn
-          retention-days: 7
-
   postgres_full:
     name: PostgreSQL full tests
     runs-on: ubuntu-24.04
@@ -698,13 +688,10 @@ jobs:
 
       - name: shellcheck scripts
         shell: bash
-        run: |
-          set -euo pipefail
-          FAILED=0
-          while IFS= read -r f; do
-            shellcheck -S warning "$f" || FAILED=1
-          done < <(find . -name '*.sh' -not -path './target/*' -not -path './.git/*')
-          exit $FAILED
+        env:
+          BASH_ENV: /dev/null
+          PYTHON: python3
+        run: command -v shellcheck >/dev/null && ./scripts/ci-script-checks.sh --check "shellcheck scripts"
 
       - name: Check hardcoded port/path drift
         shell: bash
@@ -730,17 +717,10 @@ jobs:
 
       - name: Path integrity check
         shell: bash
-        run: |
-          set -euo pipefail
-          FAIL=0
-          echo "=== Checking Cargo.toml paths ==="
-          if grep -n '/Users/\|/home/' Cargo.toml 2>/dev/null; then
-            echo "ERROR: Absolute paths found in Cargo.toml"
-            FAIL=1
-          fi
-
-
-          exit $FAIL
+        env:
+          BASH_ENV: /dev/null
+          PYTHON: python3
+        run: ./scripts/ci-script-checks.sh --check "Path integrity check"
 
       - name: Generated tracked-doc drift (warn)
         shell: bash

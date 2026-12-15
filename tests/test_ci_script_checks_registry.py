@@ -46,7 +46,7 @@ SPLIT_INVENTORY = (
     ('census', 'Durable frontier writer per-file call-site allowlist (#5071)'),
     ('contracts2', 'Input thread mapping census'),
     ('census', 'Dependency crate test-only cfg ratchet'),
-    ('census', 'TUI O writer census: Legacy send sites and cutover gates'),
+    ('census', 'TUI O activation and retired panel boot wiring'),
     ('census', 'Config snapshot disk-reader zero guard'),
     ('census', 'Dormant boot retirement census'),
     ('e2e', 'Intake-outbox done writer per-file call-site allowlist (#5071 T2)'),
@@ -113,6 +113,7 @@ SPLIT_INVENTORY = (
     ('contracts', 'Landing regeneration contracts'),
     ('guards', 'Error string ratchet (#9101)'),
     ('cargo', 'Production PR cap'),
+    ('contracts', 'Config example top-level keys (#9111)'),
     ('e2e', 'Check generated documentation at PR head'),
     ('guards', 'dashboard build/test'),
 )
