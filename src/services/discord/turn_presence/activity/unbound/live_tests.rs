@@ -268,11 +268,22 @@ async fn pristine_thread(
     (rig, config, init, migration)
 }
 
+fn pending_delivery(child: u64) -> std::path::PathBuf {
+    let pending = runtime_store::runtime_root()
+        .unwrap()
+        .join("discord_pending_o_deliveries/claude")
+        .join(format!("{child}.json"));
+    std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+    std::fs::write(&pending, b"{").unwrap();
+    pending
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg() {
     use crate::services::discord::session_runtime::{
         known_thread_parent, remember_thread_parent_for_tests,
     };
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
     use crate::services::session_host::surface_policy::{self, Relation};
     use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
     use crate::services::tui_o::cutover::test_override::force_boot;
@@ -301,6 +312,15 @@ async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg
     let _confirmation = TestConfirmation::new(child);
     assert_eq!(surface_policy::relation(child), Relation::Child { parent });
     assert_eq!(known_thread_parent(channel), None);
+    let pending = pending_delivery(child);
+    let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), child);
+    supervisor.tick().await;
+    assert_eq!(supervisor.state()["activity"], "unknown");
+    assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
+    assert_eq!(known_thread_parent(channel), None);
+    std::fs::remove_file(pending).unwrap();
+    supervisor.tick().await;
+    assert_eq!(supervisor.state()["activity"], "idle");
     let watch = rig.watch();
     let (answer, stamp) = read(&rig.shared, &provider, channel, watch.clone()).await;
     assert_eq!(answer, observed(Activity::Idle, "no_session"));
@@ -440,12 +460,7 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
 
     let watch = rig.watch();
     let (_, empty) = read(&rig.shared, &provider, channel, watch.clone()).await;
-    let pending = runtime_store::runtime_root()
-        .unwrap()
-        .join("discord_pending_o_deliveries/claude")
-        .join(format!("{child}.json"));
-    std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
-    std::fs::write(&pending, b"{").unwrap();
+    let pending = pending_delivery(child);
     assert!(empty.publish(&watch, || ()).await.is_none());
     let (_, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
     assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
