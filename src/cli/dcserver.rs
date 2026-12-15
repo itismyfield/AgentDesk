@@ -484,10 +484,10 @@ thread_local! {
     static FRESH_RUNNER_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub(super) fn start_fresh_runner(token: String) {
+pub(super) fn with_fresh_runner_start(start: impl FnOnce()) {
     FRESH_RUNNER_START.with(|fresh| {
         let prior = fresh.replace(true);
-        handle_dcserver(Some(token));
+        start();
         fresh.set(prior);
     });
 }

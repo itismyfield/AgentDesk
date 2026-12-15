@@ -30,7 +30,7 @@ pub(crate) enum ClusterAction {
     },
 }
 
-pub(super) fn run(action: ClusterAction, token: Option<String>) -> Result<(), String> {
+pub(super) fn prepare(action: ClusterAction, token: Option<String>) -> Result<String, String> {
     let ClusterAction::Join {
         hub_id,
         hub_origin,
@@ -54,7 +54,8 @@ pub(super) fn run(action: ClusterAction, token: Option<String>) -> Result<(), St
         postgres,
     };
     let config = request.prepare()?;
-    let path = crate::config::config_path::resolved_config_path();
+    let path = super::dcserver::instance_agentdesk_config_path()
+        .ok_or("cannot locate the runner configuration under its runtime root")?;
     match std::fs::symlink_metadata(&path) {
         Ok(_) => return Err("runner join will not replace an existing configuration".into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -73,8 +74,7 @@ pub(super) fn run(action: ClusterAction, token: Option<String>) -> Result<(), St
     ))?;
     install(&path, &config)?;
     println!("Runner configuration prepared. Starting the normal registry heartbeat.");
-    super::dcserver::start_fresh_runner(token);
-    Ok(())
+    Ok(token)
 }
 
 async fn verify_database(
