@@ -292,7 +292,7 @@ pub struct Snapshot {
     core_basis: CoreExecutionBasis,
     runtime_root: Option<std::path::PathBuf>,
     config: Arc<Config>,
-    registration: u64,
+    registration: Option<u64>,
     child_session_free: bool,
     pub files: Files,
     pub exact: HostedLookup,
@@ -335,6 +335,7 @@ impl Snapshot {
         .map_err(|e| e.to_string())??;
         #[cfg(any(test, feature = "test-support"))]
         live_snapshot_hook_test_support::after_files(channel.get()).await;
+        let effective = files.effective_registration(channel, registration);
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
         let channel_text = channel.to_string();
         let identity = CanonicalSessionIdentity {
@@ -358,7 +359,7 @@ impl Snapshot {
                 .is_ok_and(|saved| !saved);
         let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
             && files.binding_only()
-            && registered_tui(&config, registration, provider)
+            && registered_tui(&config, effective, provider)
             && !crate::config::session_hosts::has_herdr_endpoint(channel.get())
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
@@ -395,7 +396,7 @@ impl Snapshot {
         let legacy_absence = match name {
             Some(name)
                 if exact != canonical
-                    && local_registration(&config, channel.get(), registration, provider) =>
+                    && local_registration(&config, channel.get(), effective, provider) =>
             {
                 Some(
                     Box::pin(legacy_divergence::collect(
