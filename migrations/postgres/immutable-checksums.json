@@ -1127,6 +1127,11 @@
       "version": 234
     },
     {
+      "path": "migrations/postgres/0235_prompt_manifest_original_bytes.sql",
+      "sha256": "786b11ab953de3116bdd48831347a0399f2ead990f2b3a47aa3a2d0fdd1c7bd8",
+      "version": 235
+    },
+    {
       "path": "migrations/postgres/0236_worker_pg_wakeup.sql",
       "sha256": "574dee9cc10380958cb3e9578a4f9de955ec3f4a3f65338af66171e5d3b3b9ca",
       "version": 236
