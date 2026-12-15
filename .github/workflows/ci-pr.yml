@@ -403,6 +403,7 @@ jobs:
               - 'src/services/discord/shared_data.rs'
               - 'src/services/discord/shared_data/**'
               - 'src/services/discord/shared_state.rs'
+              - 'src/services/discord/shared_state/**'
               - 'src/services/discord/sidecar_interaction.rs'
               - 'src/services/discord/stall_recovery.rs'
               - 'src/services/discord/startup_reclaim.rs'
