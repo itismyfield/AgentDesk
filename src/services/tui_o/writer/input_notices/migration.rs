@@ -130,11 +130,17 @@ async fn plan<P: DiscordPort>(
             (!state.settled.contains_key(id) && member(snapshot, &input.record)).then_some(input)
         })
         .collect();
+    if cohort.is_empty() && admitted.is_empty() {
+        return Plan::default();
+    }
     let blocked: BTreeSet<_> = state
         .unresolved
         .keys()
         .filter_map(|id| state.evidence.get(id)?.unit_key.as_ref())
         .collect();
+    let at_or_above_floor = |input: &RetainedNoticeEvidence, raw: &[u8]| {
+        !before_migration_floor(state, &input.record, raw, input.origin.as_deref())
+    };
     let work = state.evidence.iter().filter_map(|(id, input)| {
         let raw = input.raw_record()?;
         (!state.settled.contains_key(id)
@@ -147,15 +153,10 @@ async fn plan<P: DiscordPort>(
     });
     if cohort.is_empty() {
         let ready: BTreeSet<_> = work
-            .filter_map(|(input, _)| {
-                if !eligible_input(input)
-                    || snapshot.sources.iter().any(|source| {
-                        source.source == input.record.source && input.record.start < source.lower
-                    })
-                {
-                    return None;
-                }
-                input.unit_key.as_ref()
+            .filter_map(|(input, raw)| {
+                (eligible_input(input) && at_or_above_floor(input, raw))
+                    .then_some(input.unit_key.as_ref())
+                    .flatten()
             })
             .collect();
         return Plan {
@@ -164,10 +165,7 @@ async fn plan<P: DiscordPort>(
         };
     }
     let work: Vec<_> = work
-        .filter_map(|(input, raw)| {
-            (!before_migration_floor(state, &input.record, raw, input.origin.as_deref()))
-                .then_some(input)
-        })
+        .filter_map(|(input, raw)| at_or_above_floor(input, raw).then_some(input))
         .collect();
     let history = if work.iter().any(|input| {
         member(snapshot, &input.record)
