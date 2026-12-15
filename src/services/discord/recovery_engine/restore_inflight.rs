@@ -283,16 +283,8 @@ pub async fn restore_inflight_states(
             )
             .await;
             if let Some(result) = completed_during_downtime_drained {
-                downtime::settle(
-                    http,
-                    shared,
-                    provider,
-                    (&state, boot),
-                    shadow,
-                    restart_report.as_ref(),
-                    result,
-                )
-                .await;
+                let restart = downtime::Drained::Restart(shadow, restart_report.as_ref(), result);
+                downtime::settle(http, shared, provider, &state, boot, restart).await;
                 continue;
             }
             let tmux_name = restart_tmux_name;
@@ -560,17 +552,8 @@ pub async fn restore_inflight_states(
                 continue;
             };
             if owned {
-                let handoff =
-                    completion_delivery::delegate_captured_recovery_body(shared, &state).await;
-                if handoff.outcome.delivered() {
-                    let reason = "recovery_output_completed";
-                    boot.handled(&state);
-                    finish_recovered_turn_mailbox(shared, provider, channel_id, reason).await;
-                    inflight::clear_inflight_state_for_reconcile(provider, &state);
-                    crate::services::discord::queue_io::input_owner::closed::closed(
-                        shared, provider, channel_id, reason,
-                    );
-                }
+                let output = downtime::Drained::OwnedOutput;
+                downtime::settle(http, shared, provider, &state, boot, output).await;
                 continue;
             }
             let fast = can_fast_path_captured_full_response(&state, true);
@@ -684,7 +667,7 @@ pub async fn restore_inflight_states(
             };
             if settle_ready_without_output(shared, provider, row, relay).await {
                 if completion_delivery::captured_o_body(row) == Ok(true) {
-                    boot.handled(row);
+                    completion_delivery::mark_handoff(boot, row);
                 }
                 continue;
             }
@@ -729,7 +712,7 @@ pub async fn restore_inflight_states(
             let outcome =
                 relay_recovery_body_notice(http, shared, provider, &state, &stale_text).await;
             if owned && outcome == RecoveryRelayOutcome::NoticeOnly {
-                boot.handled(&state);
+                completion_delivery::mark_handoff(boot, &state);
             }
             if let Some(ref sk) = state.session_key {
                 crate::services::termination_audit::record_termination_with_handles(

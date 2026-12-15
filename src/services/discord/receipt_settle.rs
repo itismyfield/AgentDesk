@@ -429,13 +429,6 @@ pub async fn settle_boot(
 
 impl BootReceipts {
     pub(in crate::services::discord) fn handled(&mut self, state: &InflightTurnState) {
-        #[cfg(unix)]
-        let delegated = completed_turn_ledger::o_pending::requires_delivery_context(state);
-        #[cfg(not(unix))]
-        let delegated = false;
-        if !delegated && !state.owes_origin_receipt() {
-            return;
-        }
         self.watched
             .retain(|row| row.channel_id != state.channel_id || row.turn_nonce != state.turn_nonce);
     }

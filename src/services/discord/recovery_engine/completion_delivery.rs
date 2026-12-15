@@ -172,6 +172,19 @@ pub(super) async fn delegate_captured_recovery_body(
     .into()
 }
 
+pub(super) fn mark_handoff(
+    boot: &mut receipt_settle::BootReceipts,
+    state: &inflight::InflightTurnState,
+) {
+    #[cfg(unix)]
+    let delegated = o_pending::requires_delivery_context(state);
+    #[cfg(not(unix))]
+    let delegated = false;
+    if delegated || state.owes_origin_receipt() {
+        boot.handled(state);
+    }
+}
+
 pub(super) async fn capture_or_record(
     shared: &SharedData,
     state: &inflight::InflightTurnState,
