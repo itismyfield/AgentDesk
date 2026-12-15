@@ -447,7 +447,9 @@ pub(crate) fn prepare_claude_herdr_launch(
     hook_endpoint: String,
     auth_env_lines: &str,
 ) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
-    use crate::services::claude_tui::session::{ClaudeTuiLaunchConfig, ClaudeTuiLaunchSettings};
+    use crate::services::claude_tui::session::{
+        self, ClaudeTuiLaunchConfig, ClaudeTuiLaunchSettings,
+    };
     use crate::services::herdr_launch::{HerdrLaunchCommand, unset_herdr_env_before_exec};
     // A resume continues only the session its own launch context names.
     let context = &prepared.context;
@@ -488,11 +490,8 @@ pub(crate) fn prepare_claude_herdr_launch(
         effort,
         ..Default::default()
     };
-    let files = session_host::host_for(session_host::HostKind::Herdr).prepare_claude_tui_launch(
-        &launch_config,
-        launch,
-        false,
-    )?;
+    let files =
+        session::prepare_claude_tui_launch_with_continuation_owner(&launch_config, launch, false)?;
     session_prompt::record(launch_config.system_prompt.as_deref(), launch_config.resume);
     let path = &files.launch_script_path;
     let written = std::fs::read_to_string(path)

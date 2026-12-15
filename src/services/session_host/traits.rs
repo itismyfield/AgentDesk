@@ -1,10 +1,5 @@
 use std::path::PathBuf;
 
-#[cfg(unix)]
-use crate::services::claude_tui::session::{
-    self, ClaudeTuiLaunchConfig, ClaudeTuiLaunchSettings, ClaudeTuiSessionFiles,
-};
-
 use super::model::{
     HostCapabilities, HostError, HostKind, HostLiveness, HostMutation, HostPresence, HostSessionRef,
 };
@@ -22,19 +17,6 @@ pub trait InteractiveSessionHost: Send + Sync {
     /// Starts a launch its owner prepared and admitted; the reply is the create's, never a bind.
     fn create(&self, request: super::create::HostCreate<'_>) -> super::create::CreateOutcome {
         super::create::create(self.kind(), request)
-    }
-    #[cfg(unix)]
-    fn prepare_claude_tui_launch(
-        &self,
-        config: &ClaudeTuiLaunchConfig,
-        launch: ClaudeTuiLaunchSettings<'_>,
-        owner_first_submit: bool,
-    ) -> Result<ClaudeTuiSessionFiles, String> {
-        session::prepare_claude_tui_launch_with_continuation_owner(
-            config,
-            launch,
-            owner_first_submit,
-        )
     }
     fn kind(&self) -> HostKind;
     fn capabilities(&self) -> HostCapabilities;

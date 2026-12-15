@@ -82,10 +82,13 @@ pub(super) fn prepare(
     };
     let model_reset = launch_config.apply_relaunch_model_reset(claude_home);
     use crate::services::claude_tui::session;
-    use crate::services::session_host::{InteractiveSessionHost, TmuxHost};
     // A resume under an effort restart leaves the first submit to that restart's continuation.
     let owner_first = resume && session::owner_first_submit(resolved_session_id);
-    let session_files = TmuxHost.prepare_claude_tui_launch(&launch_config, launch, owner_first)?;
+    let session_files = session::prepare_claude_tui_launch_with_continuation_owner(
+        &launch_config,
+        launch,
+        owner_first,
+    )?;
     session_prompt::record(launch_config.system_prompt.as_deref(), resume);
     let launch_script_path = session_files.launch_script_path.clone();
     *prepared_session_files = Some(session_files);
