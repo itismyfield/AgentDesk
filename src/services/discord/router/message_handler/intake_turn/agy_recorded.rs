@@ -395,7 +395,8 @@ fn recorded_handoff_does_not_report_held_delivery_as_complete() {
 #[tokio::test(flavor = "current_thread")]
 async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedOwner, HostedState, test_support,
+        HostedCasOutcome, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
+        install_pending_pg, load_hosted_execution_pg, test_support,
     };
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
     use crate::services::discord::{
@@ -487,11 +488,19 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
             panic!("boot never adopts an absent pane")
         }
 
-        fn current_witness(
+        fn unplaced_witness(
             &self,
             _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+            nonce: &str,
         ) -> Result<crate::services::session_host::ServerWitness, String> {
-            Ok(crate::services::session_host::ServerWitness::for_test(1))
+            crate::services::tui_prompt_dedupe::binding_context::execution_context(
+                "antigravity",
+                nonce,
+            )?;
+            self.0
+                .load(Ordering::Relaxed)
+                .then(|| crate::services::session_host::ServerWitness::for_test(1))
+                .ok_or_else(|| "fixture witness unavailable".into())
         }
 
         fn channel_panes(
@@ -504,11 +513,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
                 *witness,
                 crate::services::session_host::ServerWitness::for_test(1)
             );
-            if self.0.load(Ordering::Relaxed) {
-                Ok(Vec::new())
-            } else {
-                Err("fixture snapshot unreadable".into())
-            }
+            Ok(Vec::new())
         }
     }
 
@@ -792,9 +797,20 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         (22, false, HostedState::Pending),
         (23, true, HostedState::Pending),
         (24, true, HostedState::Retired),
+        (25, true, HostedState::Pending),
     ] {
-        let execution = Uuid::new_v4();
-        let nonce = execution.simple().to_string();
+        use crate::services::herdr_launch::unplaced::QUIET;
+        use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+        let incarnation = PreparedIncarnation::prepare(
+            &owner.provider,
+            &owner.logical_key,
+            Some(channel.get()),
+            None,
+            false,
+        )
+        .unwrap();
+        let nonce = incarnation.context.execution_nonce;
+        let execution = Uuid::parse_str(&nonce).unwrap();
         let incoming = TurnKey {
             destination: turn.destination,
             id: NonZeroU64::new(original.get() + offset).unwrap(),
@@ -836,14 +852,43 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
             pending.expected = None;
             pending.source_ref.initial_source = Some("unrelated-source".into());
         }
-        absent.store(false, Ordering::Relaxed);
-        sqlx::query(
-            "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
-        )
-        .bind(sqlx::types::Json(&pending))
-        .execute(&pool)
-        .await
-        .unwrap();
+        let placed = offset == 25;
+        if placed {
+            let endpoint = &launch.plan().endpoint;
+            let mut location = test_support::location("pane-1");
+            location.execution_node.clone_from(&endpoint.execution_node);
+            location
+                .endpoint_config_key
+                .clone_from(&endpoint.config_key);
+            location.socket_addr.clone_from(&endpoint.socket_addr);
+            location.named_session.clone_from(&endpoint.herdr_session);
+            pending.location = Some(location);
+        }
+        if expected == HostedState::Pending && !placed {
+            let HostedLookup::Found(current) = load_hosted_execution_pg(
+                &pool,
+                HostedLookupKey::SessionKey("agy-recorded-fixture"),
+            )
+            .await
+            else {
+                panic!("missing fixture session")
+            };
+            assert_eq!(
+                install_pending_pg(&pool, &current, pending.clone())
+                    .await
+                    .unwrap(),
+                HostedCasOutcome::Written
+            );
+        } else {
+            sqlx::query(
+                "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
+            )
+            .bind(sqlx::types::Json(&pending))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        absent.store(true, Ordering::Relaxed);
 
         row.user_msg_id = incoming.id.get();
         row.turn_nonce = Some(incoming.nonce.to_string());
@@ -872,8 +917,26 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
             .await
             .unwrap();
         }
+        if placed {
+            let state: String = sqlx::query_scalar(
+                "SELECT hosted_execution->>'state' FROM sessions WHERE session_key='agy-recorded-fixture'",
+            ).fetch_one(&pool).await.unwrap();
+            assert_eq!(state, "pending");
+            continue;
+        }
+        let prior = QUIET.replace(Some(std::time::Duration::ZERO));
+        if expected == HostedState::Pending {
+            absent.store(false, Ordering::Relaxed);
+            recover().await;
+            assert!(
+                inflight::load_inflight_state_read_only_result(&provider, channel.get())
+                    .unwrap()
+                    .is_some()
+            );
+        }
         absent.store(true, Ordering::Relaxed);
         recover().await;
+        QUIET.set(prior);
         recover().await;
         assert!(
             inflight::load_inflight_state_read_only_result(&provider, channel.get())

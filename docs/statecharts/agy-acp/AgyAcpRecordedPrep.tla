@@ -118,15 +118,15 @@ FreshSession == /\ setup = "resume_refused" /\ relay = "open" /\ ~crossed
                 /\ setup' = "ready" /\ contextLost' = TRUE
                 /\ UNCHANGED <<turn, hosted, resident, relay, deadline>>
 StartupFailed == /\ hosted = "Bound" /\ source = "admitted" /\ ~crossed
-                 /\ setup \in {"waiting", "resume_refused"} /\ relay = "open"
-                 /\ setup' = "failed" /\ relay' = "retiring"
-                 /\ UNCHANGED <<turn, hosted, resident, deadline, contextLost>>
+                 /\ setup \in {"waiting", "resume_refused", "ready"} /\ relay = "open"
+                 /\ setup' = "failed" /\ relay' = "retiring" /\ contextLost' = FALSE
+                 /\ UNCHANGED <<turn, hosted, resident, deadline>>
 Handoff == /\ hosted = "Bound" /\ setup = "ready" /\ relay = "open" /\ PromptHandoff
            /\ UNCHANGED <<hosted, resident, lifetime>>
 
 SpawnRejected == /\ hosted = "Pending" /\ SetupFailed /\ resident' = "Ended"
                  /\ relay' = "sealed" /\ UNCHANGED <<hosted, setup, deadline, contextLost>>
-Fail == /\ hosted = "Pending" /\ SetupFailed /\ UNCHANGED <<hosted, lifetime>>
+Fail == /\ hosted = "Pending" /\ resident # "Ended" /\ SetupFailed /\ UNCHANGED <<hosted, lifetime>>
         /\ resident' \in {"Same", "Unknown", "Ended"}
 Observe == /\ hosted = "Pending" /\ source = "failed_setup" /\ resident # "Ended"
            /\ resident' \in {"Same", "Unknown", "Ended"} /\ UNCHANGED <<turn, hosted, lifetime>>

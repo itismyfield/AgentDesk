@@ -426,10 +426,10 @@ pathless print interruption.
 | Transition | Required evidence |
 |---|---|
 | `SpawnRejected` | The authenticated header exists and the definitive pre-spawn failure is sealed. A header alone is not terminal evidence. |
-| `StartupFailed` | The recorded setup request is still unanswered at its 90-second deadline, or this initialize was rejected. The relay relinquishes no accepted prompt on this path. |
+| `StartupFailed` | The first setup request starts one 90-second deadline through model selection and binding. Before prompt acceptance, timeout or controller loss retires the relay, including after a fresh selector was returned. A rejected selector cannot be reused. |
 | `ResumeRejected` / `FreshSession` | A definitive refusal for the same resume request permits one fresh selection. Its context-loss notice belongs to the accepted turn's O plan. An ambiguous response never authorizes fallback. |
 | `EofOrExit` / `ReapAndSeal` | EOF and leader exit use the same owned-child teardown. Relay exit evidence follows group cleanup and the final stdout drain; O alone completes delivery. |
 | `StopPrompt` / `ExpireCancel` | The original durable soft-cancel acceptance starts a 15-second deadline. Controller replacement does not move it. Only the matching terminal disarms it. |
-| `BootObservedUnsent` / `BootPendingInherit` | Boot checks the same Pending execution, durable source and O reservation before it may reuse the normal unsent settlement. Live, ambiguous or admitted input stays held. |
+| `BootObservedUnsent` / `BootPendingInherit` | Boot checks the same Pending execution, durable source and O reservation. An unplaced launch requires its binding context, 60 seconds of quiet, an authorized server witness and a pane census. A placed launch requires proof that its root ended. Live, ambiguous or admitted input stays held. |
 
-The updated recorded-preparation model treats each real-time deadline as an abstract transition. The timing values are covered by the targeted source regressions; TLC and the Rust regressions were not run for this change.
+The updated recorded-preparation model treats each real-time deadline as an abstract transition. Once boot verifies that the execution ended, a later launch failure cannot replace that evidence with an unknown observation. TLC checked 16,865 distinct states with the base configuration and found no errors.

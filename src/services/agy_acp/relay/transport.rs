@@ -200,11 +200,24 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
             }
         }
     };
-    tokio::select! {
+    let result = tokio::select! {
         biased;
         _ = seat.wait_for(|current| *current != epoch) => Ok(()),
         result = requests => result,
-    }
+    };
+    shared
+        .with(move |state| {
+            state.progress.send_if_modified(|progress| {
+                if progress.setup_at.is_some_and(|setup| setup.epoch == epoch) {
+                    progress.retiring = true;
+                    return true;
+                }
+                false
+            });
+            Ok(())
+        })
+        .await?;
+    result
 }
 
 async fn wait_disconnected(socket: &UnixStream) -> io::Result<()> {

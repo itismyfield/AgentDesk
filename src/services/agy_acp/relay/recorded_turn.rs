@@ -852,6 +852,7 @@ mod tests {
 
     #[derive(Default)]
     struct Observation {
+        refuse_bind: bool,
         bound: Option<String>,
         terminal: Option<String>,
         written: Option<std::sync::Arc<tokio::sync::Notify>>,
@@ -859,6 +860,9 @@ mod tests {
 
     impl RecordedObserver for Observation {
         async fn bind(&mut self, session: &str) -> Result<(), String> {
+            if self.refuse_bind {
+                return Err("fixture bind refused".into());
+            }
             self.bound = Some(session.into());
             Ok(())
         }
@@ -1048,7 +1052,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_recorded_startup_retires_before_any_prompt() {
-        for mode in ["initialize", "session/new", "refuse", "invalid"] {
+        for mode in ["initialize", "session/new", "config", "refuse", "invalid"] {
             let root = tempfile::tempdir_in("/tmp").unwrap();
             let mut relay = TestRelay::scripted(
                 root.path(),
@@ -1064,9 +1068,12 @@ mod tests {
                     *'"method":"session/new"'*)
                       if [ "$1" = invalid ]; then
                         printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
+                      elif [ "$1" = config ]; then
+                        printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","configOptions":[{"id":"model","type":"select","options":[{"value":"fixture"}]}]}}'
                       else
                         : > setup-received
                       fi ;;
+                    *'"method":"session/set_config_option"'*) : > setup-received ;;
                   esac
                 done
             "#,
@@ -1078,13 +1085,14 @@ mod tests {
             let mut started = Box::pin(prompt_recorded(
                 &relay.launch,
                 RecordedRequest {
+                    model: (mode == "config").then_some("fixture"),
                     budget: Duration::from_secs(300),
                     ..relay.request(None)
                 },
                 (&gate, epoch),
                 &mut observation,
             ));
-            if matches!(mode, "initialize" | "session/new") {
+            if matches!(mode, "initialize" | "session/new" | "config") {
                 let accepted = async {
                     while !root.path().join("setup-received").exists() {
                         tokio::task::yield_now().await;
@@ -1116,6 +1124,9 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
+            let mut prefix = Prefix::open(relay.launch.dir(), relay.launch.header()).unwrap();
+            let end = prefix.durable_end().unwrap();
+            assert!(crate::services::agy_acp::relay::sealed_quiet(prefix, end).unwrap());
             assert!(
                 Controller::attach(relay.launch.dir(), relay.launch.header())
                     .await
@@ -1228,49 +1239,80 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_first_session_setup_can_continue_without_reinitializing_the_live_relay() {
-        await_within(async {
+    async fn failed_fresh_setup_fences_the_rejected_selector_on_reattach() {
+        let old = "01234567-1234-4123-8123-0123456789ab";
+        let new = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        for (selector, failure) in [
+            (old, "rejected selector"),
+            (new, "bind refused"),
+            (new, "config refused"),
+        ] {
             let root = tempfile::tempdir_in("/tmp").unwrap();
-            let mut relay = TestRelay::scripted(root.path(),
-                    r#"attempts=0
+            let mut relay = TestRelay::scripted(
+                root.path(),
+                r#"
 while IFS= read -r frame; do
   case "$frame" in
     *'"method":"initialize"'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}' ;;
-    *'"method":"session/new"'*)
-      attempts=$((attempts+1))
-      if [ "$attempts" -eq 1 ]; then
-        printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"fixture setup refused"}}'
-      else
-        printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}}'
-      fi ;;
     *'"method":"session/resume"'*)
-      printf '%s
-' '{"jsonrpc":"2.0","id":3,"result":{}}' ;;
-    *'"method":"session/prompt"'*)
-      printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}' ;;
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32002,"message":"fixture rejected"}}' ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"%s","configOptions":[{"id":"model","type":"select","options":[{"value":"fixture"}]}]}}\n' "$1" ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"config refused"}}' ;;
   esac
 done"#,
-                [],);
+                [selector.to_owned()],
+            );
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
-            let mut seen = Observation::default();
-            let first = prompt_recorded(&relay.launch, relay.request(None), (&gate, epoch), &mut seen).await;
-            assert!(matches!(first, Err(PromptFailure::Unsent(_))));
-            assert_eq!(relay.accepted("session/prompt"), 0);
-            relay.launch.command.clear();
-            let next = RecordedRequest {
-                key: TurnKey { id: NonZeroU64::new(20).unwrap(), nonce: Uuid::new_v4(), ..relay.key },
-                resume: Some("7c9e6679-7425-40de-944b-e07fc1f90ae7"),
+            let mut seen = Observation {
+                refuse_bind: failure == "bind refused",
+                ..Observation::default()
+            };
+            let first = RecordedRequest {
+                resume: Some(old),
+                model: (failure == "config refused").then_some("fixture"),
                 ..relay.request(None)
             };
-            prompt_recorded(&relay.launch, next, (&gate, epoch), &mut seen).await.unwrap();
-            assert!(seen.bound.is_some());
-            assert_eq!(relay.accepted("initialize"), 1);
+            let result = await_within(
+                prompt_recorded(&relay.launch, first, (&gate, epoch), &mut seen),
+                WAIT_CAP,
+            )
+            .await;
+            assert!(
+                matches!(&result, Err(PromptFailure::Unsent(why)) if why.contains(failure)),
+                "{result:?}"
+            );
+            relay.launch.command.clear();
+            let next = RecordedRequest {
+                key: TurnKey {
+                    id: NonZeroU64::new(20).unwrap(),
+                    nonce: Uuid::new_v4(),
+                    ..relay.key
+                },
+                resume: Some(old),
+                ..relay.request(None)
+            };
+            let retry = await_within(
+                prompt_recorded(
+                    &relay.launch,
+                    next,
+                    (&gate, epoch),
+                    &mut Observation::default(),
+                ),
+                WAIT_CAP,
+            )
+            .await;
+            assert!(matches!(retry, Err(PromptFailure::Unsent(_))));
+            await_within(&mut relay.running, WAIT_CAP)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(relay.accepted("session/new"), 1);
-            assert_eq!(relay.accepted("session/resume"), 1);
-            assert_eq!(relay.accepted("session/prompt"), 1);
-        }, WAIT_CAP).await;
+            assert_eq!(relay.accepted("session/prompt"), 0);
+        }
     }
 
     #[tokio::test]

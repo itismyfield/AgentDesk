@@ -11,16 +11,7 @@ const STARTUP_GRACE: Duration = Duration::from_secs(90);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct SetupDeadline {
     pub(super) epoch: u64,
-    id: u64,
     pub(super) at: tokio::time::Instant,
-    method: StartupMethod,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StartupMethod {
-    Initialize,
-    New,
-    Resume,
 }
 
 pub(super) struct Activity {
@@ -57,17 +48,20 @@ impl Activity {
                 if action.key.starts_with("foreground-prompt:") {
                     self.prompt_admitted = true;
                     self.setup = None;
+                } else if !self.prompt_admitted
+                    && action.direction == super::Direction::Request
+                    && action.key.starts_with("setup:")
+                {
+                    self.setup.get_or_insert_with(|| SetupDeadline {
+                        epoch: *epoch,
+                        at: tokio::time::Instant::now() + STARTUP_GRACE,
+                    });
                 }
-                self.rpc(
-                    &action.raw,
-                    true,
-                    (!self.prompt_admitted && action.key.starts_with("setup:"))
-                        .then_some((*epoch, action)),
-                );
+                self.rpc(&action.raw, true);
             }
             Record::Inbound { raw } => {
                 self.since = now;
-                self.rpc(raw, false, None);
+                self.rpc(raw, false);
             }
             Record::WriteResult {
                 accepted_start,
@@ -82,7 +76,7 @@ impl Activity {
         }
     }
 
-    fn rpc(&mut self, raw: &[u8], outgoing: bool, setup_action: Option<(u64, &super::Action)>) {
+    fn rpc(&mut self, raw: &[u8], outgoing: bool) {
         let Ok(frame) = serde_json::from_slice::<Value>(raw) else {
             self.unreadable |= outgoing;
             return;
@@ -108,14 +102,6 @@ impl Activity {
             if !request && (frame.get("result").is_some() == frame.get("error").is_some()) {
                 self.unreadable = true;
                 return;
-            }
-            if let Some((epoch, action)) = setup_action
-                && action.direction == super::Direction::Request
-                && action.rpc_id.as_ref() == Some(id)
-            {
-                self.start_setup(&frame, epoch);
-            } else if !outgoing && !request {
-                self.end_setup(&frame, id.as_u64());
             }
             match (outgoing, request) {
                 (true, true) => {
@@ -170,51 +156,6 @@ impl Activity {
         }
     }
 
-    fn start_setup(&mut self, frame: &Value, epoch: u64) {
-        let method = match frame["method"].as_str() {
-            Some("initialize") => StartupMethod::Initialize,
-            Some("session/new") => StartupMethod::New,
-            Some("session/resume") => StartupMethod::Resume,
-            _ => return,
-        };
-        if let (Some(id), None) = (frame["id"].as_u64(), self.setup) {
-            self.setup = Some(SetupDeadline {
-                epoch,
-                id,
-                method,
-                at: tokio::time::Instant::now() + STARTUP_GRACE,
-            });
-        }
-    }
-
-    fn end_setup(&mut self, frame: &Value, id: Option<u64>) {
-        let Some(mut setup) = self.setup.filter(|setup| Some(setup.id) == id) else {
-            return;
-        };
-        let invalid = match setup.method {
-            StartupMethod::Initialize => {
-                crate::services::agy_acp::wire::parse_initialize(&frame["result"]).is_err()
-            }
-            StartupMethod::New => {
-                frame.get("result").is_some()
-                    && !crate::services::agy_acp::wire::parse_session_id(&frame["result"])
-                        .is_ok_and(|id| {
-                            crate::services::agy_acp::session_files::is_native_session_id(&id)
-                        })
-            }
-            StartupMethod::Resume => {
-                frame.get("result").is_some()
-                    && crate::services::agy_acp::protocol::parse_resume(&frame["result"]).is_err()
-            }
-        };
-        self.setup = if invalid {
-            setup.at = setup.at.min(tokio::time::Instant::now());
-            Some(setup)
-        } else {
-            None
-        };
-    }
-
     pub(super) fn setup_deadline(&self) -> Option<SetupDeadline> {
         self.setup
     }
@@ -265,6 +206,7 @@ fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std
     let first = prefix.position();
     let mut never_started = false;
     let mut exited = false;
+    let mut setup_id = None;
     let mut activity = Activity::new(Instant::now());
     while let Some(entry) = prefix.next_until(end)? {
         match &entry.record {
@@ -281,7 +223,16 @@ fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std
             {
                 never_started = true;
             }
-            Record::Exit { .. } => exited = true,
+            Record::Accepted { action, .. } if action.key.starts_with("setup:") => {
+                setup_id = action.rpc_id.as_ref().and_then(Value::as_u64);
+                activity.record(&entry.record, entry.span.start, Instant::now());
+            }
+            Record::Exit { .. } => {
+                exited = true;
+                if let Some(id) = setup_id.filter(|_| activity.setup.is_some()) {
+                    activity.outgoing.remove(&id.to_string());
+                }
+            }
             record => activity.record(record, entry.span.start, Instant::now()),
         }
     }
