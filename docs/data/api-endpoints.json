@@ -1343,7 +1343,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8787/api/agents -H 'Content-Type: application/json' -d '{\"id\":\"pm-planner\",\"name\":\"PM Planner\"}'",
-    "description": "Create an agent",
+    "description": "Create an agent record. An existing ID returns 409 already_exists without updating the record. Use PATCH /api/agents/{id} for changes.",
     "error_example": {
       "request": {
         "body": {
@@ -1352,7 +1352,12 @@
         }
       },
       "response": {
-        "error": "agent id already exists: project-agentdesk"
+        "code": "conflict",
+        "context": {
+          "id": "project-agentdesk",
+          "reason": "already_exists"
+        },
+        "error": "agent already_exists; use PATCH to update"
       },
       "scenario": "error",
       "status": 409
@@ -1373,7 +1378,7 @@
         }
       },
       "scenario": "happy",
-      "status": 200
+      "status": 201
     },
     "method": "POST",
     "params": {
@@ -1409,7 +1414,9 @@
         }
       },
       "response": {
-        "error": "agent not found: ghost"
+        "code": "not_found",
+        "context": {},
+        "error": "agent not found"
       },
       "scenario": "error",
       "status": 404
@@ -1444,7 +1451,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X PATCH http://localhost:8787/api/agents/project-agentdesk -H 'Content-Type: application/json' -d '{\"name\":\"AgentDesk\"}'",
-    "description": "Update agent metadata and prompt content",
+    "description": "Explicitly update supplied agent metadata and prompt content. Does not create a missing agent.",
     "error_example": {
       "request": {
         "body": {
@@ -1490,12 +1497,6 @@
         "location": "body",
         "required": false,
         "type": "boolean"
-      },
-      "department_id": {
-        "description": "Department id",
-        "location": "body",
-        "required": false,
-        "type": "string"
       },
       "id": {
         "description": "Agent id",

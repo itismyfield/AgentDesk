@@ -40,7 +40,7 @@ pub(super) fn send_inner(
         #[cfg(unix)]
         if readiness == PromptReadinessKind::ProvenWarmFollowup
             && !cancel_requested(cancel)
-            && busy_inject::Pane::with_program(session, "tmux".into()).is_err()
+            && busy_inject::BusyTarget::with_program(session, "tmux".into()).is_err()
         {
             let run = InputRun::Refused(InputRefusal::IdentityMismatch);
             guarded_outcome::finish(&run);
@@ -171,7 +171,7 @@ fn run(
         if cancel_requested(request.cancel) {
             return InputRun::Cancelled { confirmed: 0 };
         }
-        let Ok(pane) = busy_inject::Pane::with_program(session, "tmux".into()) else {
+        let Ok(pane) = busy_inject::BusyTarget::with_program(session, "tmux".into()) else {
             return InputRun::Refused(InputRefusal::IdentityMismatch);
         };
         if request.control.is_some()
@@ -218,7 +218,7 @@ fn run(
             reservation.not_sent();
             return refused(Refusal::NotReady);
         }
-        if !pane.first_key() {
+        if !crate::services::claude_tui::guarded_outcome::first_key() {
             reservation.not_sent();
             return InputRun::Cancelled { confirmed: 0 };
         }
@@ -285,9 +285,13 @@ pub fn wake_hint(session: &str) -> Option<String> {
     wake_hint_observed(session).ok().flatten()
 }
 
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct WakeHintUnavailable;
+
 /// Failed observation cannot authorize skipping a capped head; confirmed non-targets can.
 #[cfg(unix)]
-pub fn wake_hint_observed(session: &str) -> Result<Option<String>, ()> {
+pub fn wake_hint_observed(session: &str) -> Result<Option<String>, WakeHintUnavailable> {
     let Some(binding) =
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session)
     else {
@@ -299,16 +303,16 @@ pub fn wake_hint_observed(session: &str) -> Result<Option<String>, ()> {
     }
     match observe_claude_jsonl_turn_state(&path) {
         TuiTurnState::Idle => {}
-        TuiTurnState::Unknown => return Err(()),
+        TuiTurnState::Unknown => return Err(WakeHintUnavailable),
         _ => return Ok(None),
     }
-    composer_lock::try_with_composer_permit(session, |_| -> Result<Option<String>, ()> {
+    composer_lock::try_with_composer_permit(session, |_| {
         let pane = match SubmissionTmux.pin_guarded(session) {
             Ok(pane) => pane,
             Err(InputRefusal::Composer(Refusal::UnpredictableRender)) => return Ok(None),
-            Err(_) => return Err(()),
+            Err(_) => return Err(WakeHintUnavailable),
         };
-        let capture = pane.capture_draft().ok_or(())?;
+        let capture = pane.capture_draft().ok_or(WakeHintUnavailable)?;
         if composer_lock::composer_admission(session, || Some(capture.clone()))
             != composer_lock::ComposerAdmission::StashOnly
         {
@@ -316,14 +320,14 @@ pub fn wake_hint_observed(session: &str) -> Result<Option<String>, ()> {
         }
         match observe_claude_jsonl_turn_state(&path) {
             TuiTurnState::Idle => {}
-            TuiTurnState::Unknown => return Err(()),
+            TuiTurnState::Unknown => return Err(WakeHintUnavailable),
             _ => return Ok(None),
         }
         let screen::Composer::Text(draft) = screen::input_box(&capture) else {
             return Ok(None);
         };
         use std::os::unix::fs::MetadataExt;
-        let metadata = std::fs::metadata(path).map_err(|_| ())?;
+        let metadata = std::fs::metadata(path).map_err(|_| WakeHintUnavailable)?;
         Ok(Some(format!(
             "{:?}/{draft:?}/{}/{}/{}",
             pane.identity(),
@@ -332,7 +336,7 @@ pub fn wake_hint_observed(session: &str) -> Result<Option<String>, ()> {
             metadata.len()
         )))
     })
-    .ok_or(())?
+    .ok_or(WakeHintUnavailable)?
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
