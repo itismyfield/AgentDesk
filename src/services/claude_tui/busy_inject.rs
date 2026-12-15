@@ -63,6 +63,7 @@ pub use stash_tests::{FAKE_TUI as FAKE_STASH_TUI, StashChannelGuard};
 
 pub use crate::services::session_host::BusyTarget;
 use crate::services::session_host::TmuxHost;
+use crate::services::tui_input::human_frame::history;
 use std::io::{BufRead, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -128,20 +129,19 @@ impl Report {
     }
 }
 
-/// How the transcript answered a sent paste.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Receipt {
-    Observed,
-    /// The frame was submitted together with other composer text.
-    Contaminated,
-    /// Nothing within the receipt window.
-    Missing,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiptError {
     ContaminatedSubmit,
     NotObserved,
+}
+
+impl ReceiptError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::ContaminatedSubmit => "contaminated_submit",
+            Self::NotObserved => "not_observed",
+        }
+    }
 }
 
 pub struct Timing {
@@ -181,29 +181,18 @@ pub fn fresh_nonce() -> String {
 /// The header line keeps the first character off `/`, `!` and `#` and names the person.
 pub use crate::services::tui_input::human_frame::plain_inject as frame;
 
-fn marker(nonce: &str) -> String {
-    format!(" · {nonce}]")
-}
-
 pub(super) fn transcript_submission(
     path: &Path,
     offset: u64,
     nonce: &str,
-    expected: Option<&str>,
+    expected: &str,
 ) -> Option<bool> {
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return None;
-    };
-    if file.metadata().map(|meta| meta.len()).unwrap_or(0) < offset
-        || file.seek(SeekFrom::Start(offset)).is_err()
-    {
+    let handle = same_file::Handle::from_path(path).ok()?;
+    let mut file = handle.as_file();
+    if file.metadata().ok()?.len() < offset || !history::registered(nonce, path, expected) {
         return None;
     }
-    let marker = marker(nonce);
-    let legacy = expected.is_none_or(|frame| !frame.starts_with("[User: "));
-    let registered = expected.is_some_and(|frame| {
-        crate::services::tui_input::human_frame::history::registered(nonce, path, frame)
-    });
+    file.seek(SeekFrom::Start(offset)).ok()?;
     let mut reader = std::io::BufReader::new(file);
     let mut line = Vec::new();
     let mut position = offset;
@@ -215,40 +204,30 @@ pub(super) fn transcript_submission(
         position += line.len() as u64;
         if line.ends_with(b"\n")
             && let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line)
-            && let Some((text, has_nontext)) = human_input_text(&record, expected.is_some())
+            && let Some((text, has_nontext)) = human_input_text(&record)
+            && text.contains(expected)
         {
-            if legacy && text.contains(&marker) {
-                return Some(
-                    expected.is_none_or(|expected| !has_nontext && receipt::exact(&text, expected)),
-                );
+            if !same_file::Handle::from_path(path).is_ok_and(|current| current == handle) {
+                return None;
             }
-            if registered && let Some(expected) = expected {
-                if !has_nontext && receipt::exact(&text, expected) {
-                    let kind = match record.get("type").and_then(|v| v.as_str()) {
-                        Some("queue-operation") => "enqueue",
-                        Some("attachment") => "command",
-                        _ => "user",
-                    };
-                    let row = record.get("uuid").and_then(|v| v.as_str()).or_else(|| {
-                        record
-                            .pointer("/attachment/source_uuid")
-                            .and_then(|v| v.as_str())
-                    });
-                    if let Some(confirmed) =
-                        crate::services::tui_input::human_frame::history::receipt(
-                            nonce, path, start, kind, row, expected,
-                        )
-                    {
-                        return Some(confirmed);
-                    }
-                } else if text.contains(expected)
-                    // Another attempt's whole frame, or a mixed row it already took, stays its own.
-                    && (receipt::exact(text.trim(), expected.trim())
-                        || !crate::services::tui_input::human_frame::history::known(&text))
-                    && receipt::take_mixed(path, nonce, &text)
-                {
-                    return Some(false);
+            if !has_nontext && receipt::exact(&text, expected) {
+                let kind = match record.get("type").and_then(|v| v.as_str()) {
+                    Some("queue-operation") => "enqueue",
+                    Some("attachment") => "command",
+                    _ => "user",
+                };
+                let row = record.get("uuid").and_then(|v| v.as_str()).or_else(|| {
+                    record
+                        .pointer("/attachment/source_uuid")
+                        .and_then(|v| v.as_str())
+                });
+                if let Some(confirmed) = history::receipt(nonce, path, start, kind, row, expected) {
+                    return Some(confirmed);
                 }
+            } else if (receipt::exact(text.trim(), expected.trim()) || !history::known(&text))
+                && receipt::take_mixed(path, nonce, &text)
+            {
+                return Some(false);
             }
         }
         line.clear();
@@ -258,7 +237,10 @@ pub(super) fn transcript_submission(
 
 /// Text and non-text presence in an enqueue, queued command or non-meta user prompt.
 /// Extra non-text blocks prevent an exact frame receipt even when its text matches.
-fn human_input_text(record: &serde_json::Value, prompt_only: bool) -> Option<(String, bool)> {
+fn human_input_text(record: &serde_json::Value) -> Option<(String, bool)> {
+    if record.get("isSidechain").and_then(|v| v.as_bool()) == Some(true) {
+        return None;
+    }
     let text_of = |value: &serde_json::Value| -> Option<(String, bool)> {
         match value {
             serde_json::Value::String(text) => Some((text.clone(), false)),
@@ -285,11 +267,10 @@ fn human_input_text(record: &serde_json::Value, prompt_only: bool) -> Option<(St
             if attachment.get("type")?.as_str()? != "queued_command" {
                 return None;
             }
-            if prompt_only
-                && attachment
-                    .get("commandMode")
-                    .and_then(|mode| mode.as_str())
-                    .is_some_and(|mode| mode != "prompt")
+            if attachment
+                .get("commandMode")
+                .and_then(|mode| mode.as_str())
+                .is_some_and(|mode| mode != "prompt")
             {
                 return None;
             }
@@ -472,7 +453,7 @@ fn inject_locked(
         let Ok(offset) = std::fs::metadata(request.transcript).map(|meta| meta.len()) else {
             return Report::not_sent(Veto::TranscriptUnavailable);
         };
-        if let Err(error) = crate::services::tui_input::human_frame::history::register(
+        if let Err(error) = history::register(
             ("claude", request.session, request.nonce, request.author),
             request.transcript,
             offset,
@@ -498,10 +479,7 @@ fn inject_locked(
             draft_unproven: unproven && !matches!(outcome, Outcome::NotSent(_)),
         };
         if matches!(report.outcome, Outcome::NotSent(_)) {
-            crate::services::tui_input::human_frame::history::withdraw(
-                request.nonce,
-                request.transcript,
-            );
+            history::withdraw(request.nonce, request.transcript);
         }
         report
     })();
@@ -519,57 +497,25 @@ fn inject_locked(
     report
 }
 
-/// Records a sent paste's receipt in the frame ledger off the caller's thread; the result stays
-/// Enter-terminal, so nothing is retried and a missing receipt confirms nothing.
-pub fn collect_receipt(request: &Request<'_>, report: &Report, timing: &Timing) {
-    let Some(sent) = report.sent.clone() else {
-        return;
-    };
-    let (path, nonce) = (request.transcript.to_path_buf(), request.nonce.to_string());
-    let (window, poll) = (timing.confirm_window, timing.confirm_poll);
-    // The thread records into the same attempt's history, never another's.
-    let scope = crate::services::tui_input::human_frame::history::ReceiptScope::capture();
-    let _ = std::thread::Builder::new()
-        .name("claude-receipt".into())
-        .spawn(move || {
-            let receipt = (
-                path.as_path(),
-                sent.offset,
-                nonce.as_str(),
-                sent.text.as_str(),
-            );
-            let result = scope.enter(|| await_receipt(receipt, Instant::now() + window, poll));
-            tracing::debug!(%nonce, ?result, "Claude injection receipt diagnostic");
-        });
+pub fn confirm(
+    request: &Request<'_>,
+    report: &Report,
+    timing: &Timing,
+) -> Result<(), ReceiptError> {
+    let sent = report.sent.as_ref().ok_or(ReceiptError::NotObserved)?;
+    confirm_sent(request, sent.offset, &sent.text, timing)
 }
 
-/// Checks the transcript once for a sent paste, within the receipt window.
-pub fn confirm(request: &Request<'_>, report: &Report, timing: &Timing) -> Option<Receipt> {
-    let sent = report.sent.as_ref()?;
-    let evidence = (
-        request.transcript,
-        sent.offset,
-        request.nonce,
-        sent.text.as_str(),
-    );
-    Some(
-        match await_receipt(
-            evidence,
-            Instant::now() + timing.confirm_window,
-            timing.confirm_poll,
-        ) {
-            Ok(()) => Receipt::Observed,
-            Err(ReceiptError::ContaminatedSubmit) => Receipt::Contaminated,
-            Err(ReceiptError::NotObserved) => {
-                tracing::warn!(
-                    nonce = %request.nonce,
-                    tmux_session = %request.session,
-                    window_ms = timing.confirm_window.as_millis() as u64,
-                    "Claude injection not received in the transcript"
-                );
-                Receipt::Missing
-            }
-        },
+pub(crate) fn confirm_sent(
+    request: &Request<'_>,
+    offset: u64,
+    frame: &str,
+    timing: &Timing,
+) -> Result<(), ReceiptError> {
+    await_receipt(
+        (request.transcript, offset, request.nonce, frame),
+        Instant::now() + timing.confirm_window,
+        timing.confirm_poll,
     )
 }
 
@@ -585,7 +531,7 @@ pub fn await_receipt(
         if Instant::now() >= deadline {
             return Err(ReceiptError::NotObserved);
         }
-        if let Some(exact) = transcript_submission(transcript, offset, nonce, Some(text))
+        if let Some(exact) = transcript_submission(transcript, offset, nonce, text)
             && Instant::now() < deadline
         {
             return if exact {

@@ -203,6 +203,7 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
     for record in [
         serde_json::json!({"type": "assistant", "message": {"content": expected}}),
         serde_json::json!({"type": "user", "isMeta": true, "message": {"content": expected}}),
+        serde_json::json!({"type": "user", "isSidechain": true, "message": {"content": expected}}),
         serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": expected}]}}),
         serde_json::json!({"type": "queue-operation", "operation": "remove", "content": expected}),
         serde_json::json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "bash", "prompt": expected}}),
@@ -210,19 +211,16 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
     ] {
         writeln!(file, "{}", real(record.clone())).unwrap();
         assert_eq!(
-            transcript_submission(path, offset, NONCE, Some(&expected)),
+            transcript_submission(path, offset, NONCE, &expected),
             None,
             "this record cannot acknowledge or contaminate a prompt: {record}"
         );
     }
     write!(file, "{}", enqueue_record(&expected).trim_end_matches('\n')).unwrap();
-    assert_eq!(
-        transcript_submission(path, offset, NONCE, Some(&expected)),
-        None
-    );
+    assert_eq!(transcript_submission(path, offset, NONCE, &expected), None);
     writeln!(file).unwrap();
     assert_eq!(
-        transcript_submission(path, offset, NONCE, Some(&expected)),
+        transcript_submission(path, offset, NONCE, &expected),
         Some(true)
     );
     assert_eq!(
@@ -230,7 +228,7 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
             path,
             fs::metadata(path).unwrap().len() + 1,
             NONCE,
-            Some(&expected)
+            &expected
         ),
         None
     );
@@ -247,14 +245,18 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
     )
     .unwrap();
     assert_eq!(
-        transcript_submission(path, split_offset, NONCE, Some(&expected)),
+        transcript_submission(path, split_offset, NONCE, &expected),
         Some(true),
         "a complete frame split across text blocks is an exact receipt"
     );
     assert_eq!(
-        transcript_submission(&fake.dir.path().join("missing"), 0, NONCE, Some(&expected)),
+        transcript_submission(&fake.dir.path().join("missing"), 0, NONCE, &expected),
         None
     );
+    let old = fake.dir.path().join("old.jsonl");
+    fs::rename(path, &old).unwrap();
+    fs::copy(old, path).unwrap();
+    assert_eq!(transcript_submission(path, offset, NONCE, &expected), None);
 }
 
 /// The current frame recorded with an extra non-text block is still this attempt's submission.
@@ -278,7 +280,7 @@ fn the_current_frame_beside_an_image_is_its_own_mixed_receipt() {
     let record = json!({"type": "user", "message": {"content": content}});
     writeln!(file, "{record}").unwrap();
     assert_eq!(
-        transcript_submission(&path, 0, "ca720281", Some(&text)),
+        transcript_submission(&path, 0, "ca720281", &text),
         Some(false)
     );
 }
