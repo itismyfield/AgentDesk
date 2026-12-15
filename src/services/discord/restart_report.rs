@@ -451,7 +451,7 @@ pub(super) async fn flush_restart_reports(
                 Ok(()) => completion = Some((channel, message)),
                 Err(reason) if reason.is_expected_cross_bot_skip() => continue,
                 Err(reason) => tracing::warn!(
-                    provider = %provider, channel_id = report.channel_id, %reason,
+                    provider = %provider.as_str(), channel_id = report.channel_id, %reason,
                     "restart report is not routed to this bot"
                 ),
             }
@@ -460,12 +460,12 @@ pub(super) async fn flush_restart_reports(
             Ok(SettleOutcome::Settled) => {}
             Ok(_) => continue,
             Err(error) => {
-                tracing::warn!(provider = %provider, channel_id = report.channel_id,
+                tracing::warn!(provider = %provider.as_str(), channel_id = report.channel_id,
                     attempt = %report.attempt.as_str(), %error, "restart report cleanup failed");
                 continue;
             }
         }
-        tracing::info!(provider = %provider, channel_id = report.channel_id,
+        tracing::info!(provider = %provider.as_str(), channel_id = report.channel_id,
             attempt = %report.attempt.as_str(), state = ?report.state, "restart report settled");
         if let Some((channel, message)) = completion {
             super::turn_view_reconciler::note_intake_turn_completed(
