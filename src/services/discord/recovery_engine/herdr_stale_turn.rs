@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use super::super::herdr_terminate::root_replaced::ChannelTransition;
 use super::super::{
-    ClosedEpisodeRelease, SharedData, herdr_terminate::root_replaced, inflight, turn_finalizer,
+    SharedData, herdr_terminate::root_replaced, inflight, shared_data::CapturedMailboxTurn,
+    turn_finalizer,
 };
 use super::o_delivery_progress::{self, Proof};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -242,7 +243,11 @@ async fn release(
 
 pub struct ClosedEpisodeProof {
     observed: HostedObservation,
-    release: ClosedEpisodeRelease,
+    turn: CapturedMailboxTurn,
+    actor: Arc<CancelToken>,
+    input: String,
+    front: Option<(Option<String>, u64, u64)>,
+    apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
 }
 
 fn submitted(actor: &CancelToken, logical: &str, nonce: &str, start: &HerdrTurnStart) -> bool {
@@ -522,17 +527,17 @@ async fn collect(
     });
     Some(ClosedEpisodeProof {
         observed,
-        release: ClosedEpisodeRelease {
+        turn: CapturedMailboxTurn {
             channel,
             mailbox,
-            actor,
             nonce,
             message,
             before,
-            input,
-            front,
-            apply,
         },
+        actor,
+        input,
+        front,
+        apply,
     })
 }
 
@@ -545,12 +550,14 @@ impl ClosedEpisodeProof {
         let Some(pool) = shared.pg_pool.as_ref() else {
             return false;
         };
-        if !lease.matches(shared.as_ref(), self.release.channel)
+        if !lease.matches(shared.as_ref(), self.turn.channel)
             || root_replaced::current(pool, &self.observed).await.is_err()
         {
             return false;
         }
-        shared.closed_episode_release(self.release).await
+        self.turn
+            .release_closed_episode(shared, self.actor, self.input, self.front, self.apply)
+            .await
     }
 }
 
@@ -566,7 +573,7 @@ impl SharedData {
             Err(_) => return Some(false),
             Ok(None) => return None,
         };
-        if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &proof.release.actor)) {
+        if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &proof.actor)) {
             return Some(false);
         }
         let Ok(lease) = ChannelTransition::try_acquire(self.as_ref(), channel) else {

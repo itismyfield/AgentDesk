@@ -440,58 +440,6 @@ pub mod services {
         #[cfg(any(test, feature = "test-support"))]
         pub use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
         use queue_dispatch::kickoff::{kickoff_idle_queue_channel, kickoff_idle_queues_with_deps};
-        #[cfg(unix)]
-        struct ClosedEpisodeRelease {
-            channel: ChannelId,
-            mailbox: ChannelMailboxHandle,
-            actor: Arc<CancelToken>,
-            nonce: String,
-            message: u64,
-            before: std::time::Instant,
-            input: String,
-            front: Option<(Option<String>, u64, u64)>,
-            apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
-        }
-
-        #[cfg(unix)]
-        impl SharedData {
-            async fn closed_episode_release(
-                self: &Arc<Self>,
-                release: ClosedEpisodeRelease,
-            ) -> bool {
-                let runtime = self.clone();
-                let actor = release.actor.clone();
-                let persistence =
-                    queue_persistence_context(self, &ProviderKind::Claude, release.channel);
-                let commit =
-                    crate::services::turn_orchestrator::ReleaseCommit::VerifiedClosedEpisode {
-                        input: release.input,
-                        front: release.front,
-                        apply: release.apply,
-                        released: Box::new(move || {
-                            actor.mark_completion_cleanup();
-                            saturating_decrement_global_active(&runtime);
-                        }),
-                    };
-                let result = release
-                    .mailbox
-                    .release_turn_lease_if_matches(
-                        release.actor,
-                        serenity::MessageId::new(release.message),
-                        release.nonce,
-                        release.before,
-                        persistence,
-                        Some(commit),
-                    )
-                    .await;
-                if result.removed_token.is_none() {
-                    return false;
-                }
-                release.mailbox.recovery_done().mark_done();
-                true
-            }
-        }
-
         use queue_dispatch::persistence_context as queue_persistence_context;
         use queue_dispatch::{
             AutomaticQueueProgression, MailboxTakeNextSoftOutcome,

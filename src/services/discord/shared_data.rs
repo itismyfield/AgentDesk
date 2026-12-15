@@ -174,6 +174,15 @@ impl SharedData {
     }
 }
 
+#[cfg(unix)]
+pub(super) struct CapturedMailboxTurn {
+    pub(super) channel: ChannelId,
+    pub(super) mailbox: ChannelMailboxHandle,
+    pub(super) nonce: String,
+    pub(super) message: u64,
+    pub(super) before: std::time::Instant,
+}
+
 impl SharedData {
     pub fn has_runtime_storage(&self) -> bool {
         self.pg_pool.is_some()
