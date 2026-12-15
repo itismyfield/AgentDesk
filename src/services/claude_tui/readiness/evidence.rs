@@ -46,6 +46,7 @@ pub(super) struct Tail {
     pub stamp: Stamp,
     pub end: End,
     completed_reply: bool,
+    confirmed: bool,
     pub terminal: u64,
     pub activity: u64,
     pub activity_start: u64,
@@ -104,6 +105,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         stamp,
         end: End::None,
         completed_reply: false,
+        confirmed: false,
         terminal: 0,
         activity: 0,
         activity_start: 0,
@@ -130,12 +132,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             line.clear();
             continue;
         }
-        if let Some(native) = row.session_id() {
-            if tail.native.as_deref().is_some_and(|seen| seen != native) {
-                return None;
-            }
-            tail.native = Some(native.into());
-        }
+        let identified = row.record_session(&mut tail.native)?;
         let step = compaction.step(row);
         if start > 0
             && bytes == 256 * 1024
@@ -167,8 +164,17 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         let ended = tail.end != End::None;
         let completed_reply = row.completed_reply();
         let idle_meta = row.idle_metadata();
-        tail.completed_reply =
-            completed_reply || (tail.completed_reply && (idle_meta || row.confirmed_terminal()));
+        if !idle_meta {
+            let confirmed = row.confirmed_terminal();
+            tail.confirmed = confirmed && identified;
+            tail.completed_reply = completed_reply || (tail.completed_reply && confirmed);
+        }
+        if matches!(row.kind, Kind::User | Kind::Assistant | Kind::Progress) {
+            tail.empty = false;
+            tail.activity = offset;
+            tail.activity_start = record_start;
+            tail.activity_at = timestamp(&record);
+        }
         match row.kind {
             Kind::Result | Kind::TurnDuration => {
                 tail.end = End::Hard;
@@ -184,13 +190,9 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 tail.terminal = offset;
                 tail.empty = false;
             }
-            Kind::Init => tail.end = End::None,
+            Kind::Init | Kind::Progress => tail.end = End::None,
             kind if kind != Kind::PermissionMode && idle_meta => {}
             Kind::User | Kind::Assistant => {
-                tail.empty = false;
-                tail.activity = offset;
-                tail.activity_start = record_start;
-                tail.activity_at = timestamp(&record);
                 let content = row.content;
                 let text = content.as_str().map(str::to_owned).or_else(|| {
                     let blocks = content.as_array()?;
@@ -221,21 +223,15 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             // Claude writes it right after `mode` in its session-state block; only a resume start
             // reads that as a turn starting. Alone it is unread and ends what came before.
             Kind::PermissionMode => {
-                let completed =
-                    tail.end == End::Reply || (tail.end == End::Hard && tail.completed_reply);
+                let completed = tail.end == End::Reply
+                    || (tail.end == End::Hard && tail.completed_reply)
+                    || (tail.confirmed && identified);
                 if !after_mode && !completed {
                     tail.end = End::None;
                     tail.terminal = 0;
                 }
                 tail.empty = false;
                 tail.barrier = offset;
-            }
-            Kind::Progress => {
-                tail.empty = false;
-                tail.activity = offset;
-                tail.activity_start = record_start;
-                tail.activity_at = timestamp(&record);
-                tail.end = End::None;
             }
             Kind::Missing => return None,
             _ => tail.unlisted(row),
