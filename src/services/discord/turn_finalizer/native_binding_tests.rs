@@ -104,11 +104,13 @@ async fn reserve(
 
 impl Fixture {
     async fn new() -> Self {
-        Self::with_pool(None).await
+        Self::with_pool(crate::config::TestRuntimeRootGuard::new(), None).await
     }
 
-    async fn with_pool(pool: Option<sqlx::PgPool>) -> Self {
-        let root = crate::config::TestRuntimeRootGuard::new();
+    async fn with_pool(
+        root: crate::config::TestRuntimeRootGuard,
+        pool: Option<sqlx::PgPool>,
+    ) -> Self {
         let base = root.path().canonicalize().unwrap();
         let singleton =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
