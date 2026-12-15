@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::herdr::contract::{
-    self, CloseEffect, ForegroundProcesses, HerdrTransport, ServerWitness,
+    self, CloseEffect, ForegroundProcesses, HerdrTransport, ServerWitness, WriteAdmission,
 };
 use super::herdr::model::{HerdrCall, HerdrEndpoint, HerdrRequest};
 use super::herdr::observe::{self, RestoreResume, RestoreUnverified};
@@ -561,10 +561,14 @@ impl HerdrTarget {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn send_close_pinned_for_test(&self) -> CloseEffect {
-        self.send_close_pinned(CloseAuthority::Operator)
+        self.send_close_pinned(CloseAuthority::Operator, None)
     }
 
-    pub(crate) fn send_close_pinned(&self, authority: CloseAuthority) -> CloseEffect {
+    pub(crate) fn send_close_pinned(
+        &self,
+        authority: CloseAuthority,
+        admission: Option<&WriteAdmission>,
+    ) -> CloseEffect {
         let judged = self
             .0
             .pinned
@@ -585,7 +589,7 @@ impl HerdrTarget {
         if self.0.endpoint.mode() == crate::config::session_hosts::EndpointMode::UserDefault {
             super::herdr::policy::permit::EVENTS.with(|events| events.borrow_mut().push("Close"));
         }
-        let result = deliver_close(self.0.transport.as_ref(), &judged.witness, &call);
+        let result = deliver_close(self.0.transport.as_ref(), &judged.witness, &call, admission);
         if matches!(
             result,
             CloseEffect::Acknowledged | CloseEffect::Indeterminate(_)
@@ -764,7 +768,7 @@ impl HerdrTarget {
 }
 
 /// The close of `pane`; every close this gate sends is built here.
-fn close_call(next_id: &AtomicU64, pane: &str) -> HerdrCall {
+pub(crate) fn close_call(next_id: &AtomicU64, pane: &str) -> HerdrCall {
     next_call(
         next_id,
         HerdrRequest::PaneClose {
@@ -778,8 +782,9 @@ fn deliver_close(
     transport: &dyn HerdrTransport,
     witness: &ServerWitness,
     call: &HerdrCall,
+    admission: Option<&WriteAdmission>,
 ) -> CloseEffect {
-    let outcome = transport.call_with_witness(call, witness);
+    let outcome = transport.call_with_admission(call, witness, admission);
     contract::close_result(call, outcome)
 }
 
@@ -1214,7 +1219,7 @@ pub(crate) mod residue {
     use super::super::herdr::contract::{self, CloseEffect, HerdrTransport, ServerWitness};
     use super::super::herdr::model::{HerdrRequest, HerdrSnapshot, HerdrWorkspace};
     use super::super::herdr::pane_probe::{self, PaneOccupant, ProcessOs, RecordedProcess};
-    use super::{close_call, deliver_close, next_call};
+    use super::{WriteAdmission, close_call, deliver_close, next_call};
     use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 
     const GONE_POLLS: u32 = 15;
@@ -1237,6 +1242,7 @@ pub(crate) mod residue {
         witness: &ServerWitness,
         next_id: &AtomicU64,
         residue: &CreateResidue,
+        admission: Option<&WriteAdmission>,
     ) -> Result<(), String> {
         let snapshot = snapshot_on(transport, witness, next_id)?;
         if !untouched(&snapshot, residue) {
@@ -1255,7 +1261,12 @@ pub(crate) mod residue {
             PaneOccupant::LoneShell { root, .. } if root == residue.root => {}
             other => return Err(format!("the residue pane now reads {other:?}")),
         }
-        let closed = deliver_close(transport, witness, &close_call(next_id, &residue.pane_id));
+        let closed = deliver_close(
+            transport,
+            witness,
+            &close_call(next_id, &residue.pane_id),
+            admission,
+        );
         if let CloseEffect::NotSent(detail) = &closed {
             return Err(format!("close not sent: {detail}"));
         }
@@ -1302,7 +1313,7 @@ pub(crate) mod residue {
                 close_group: false,
             },
         );
-        deliver_close(transport, witness, &call) == CloseEffect::Acknowledged
+        deliver_close(transport, witness, &call, None) == CloseEffect::Acknowledged
     }
 
     /// The launch identity must name exactly one workspace, with only the residue pane.

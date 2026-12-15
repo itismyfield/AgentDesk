@@ -22,7 +22,6 @@ DESCRIPTIONS = {
     'AGENTDESK_E2E_CHANNEL_IDS': 'The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu…',
     'AGENTDESK_E2E_CONTROL': 'The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu…',
     'AGENTDESK_INSTANCE_ID': 'Resolve self `instance_id`, preferring the bootstrap cache, then `AGENTDESK_INSTANCE_ID`, then `{hostname}-{pid}`.',
-    'AGENTDESK_LEGACY_BODY_CENSUS_HOSTS': 'Exactly two configured trusted instance IDs, separated by a comma. Missing or unsupported IDs are inconclusive.',
     'AGENTDESK_OBSIDIAN_AGENTS_SRC': 'Optional explicit prompt source. Missing configuration leaves the deployed prompt mirror unchanged.',
     'AGENTDESK_OBSIDIAN_SKILL_ROOT': 'Optional explicit skill source for connector and manifest checks.',
     'AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES': '`AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES` accepts `5` or `60`; anything else (including the variable being unset) returns `None`.',
