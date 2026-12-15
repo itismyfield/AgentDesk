@@ -3,7 +3,7 @@ use super::{
     ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
     Value, claude_handoff, owned_busy::dead_bound, start_target,
 };
-use crate::services::discord::previous_provider_session::{self, ExpiryHome};
+use crate::services::discord::previous_provider_session;
 use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
 pub(super) async fn checked_context(
@@ -183,12 +183,7 @@ pub(super) fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
 
 /// A Herdr start under the channel's key reads its current execution; a watch never reuses an old
 /// host proof. An unclear read of a Bound execution asks the shared dead-Bound recovery.
-pub(super) async fn observe(
-    shared: &Shared,
-    channel: ChannelId,
-    context: &Value,
-    home: ExpiryHome,
-) -> Observed {
+pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value) -> Observed {
     use crate::services::claude_tui::host_input::busy::BusyState;
     let origin = super::InputOrigin::from_context(Some(context));
     // A start apart from the channel's key keeps its native wait and existing typed refusal order.
@@ -232,7 +227,7 @@ pub(super) async fn observe(
             };
             if let (Some(key), Some(logical)) = (key.as_deref(), logical.as_deref())
                 && previous_provider_session::stored_legacy_idle_expiry(
-                    shared, provider, channel, key, logical, home,
+                    shared, provider, channel, key, logical,
                 )
                 .await
             {
@@ -301,7 +296,7 @@ pub(super) async fn observe(
     let HostedRecord::Known(record) = &row.record else {
         return Observed::Native(Screen::Unknown);
     };
-    let expiry = previous_provider_session::stored_bound_expiry(shared, row, home).await;
+    let expiry = previous_provider_session::stored_bound_expiry(shared, row).await;
     if expiry.is_some()
         && let Some(result) =
             crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry(
@@ -388,7 +383,6 @@ pub(super) fn wait(
     shared: &Shared,
     channel: ChannelId,
     context: &Value,
-    home: ExpiryHome,
 ) -> super::Wait {
     let mut said = None;
     let cause = match observed {
@@ -407,7 +401,7 @@ pub(super) fn wait(
     let (shared, context) = (shared.clone(), context.clone());
     let read = move || {
         tokio::runtime::Handle::current().block_on(async {
-            let observed = observe(&shared, channel, &context, home).await;
+            let observed = observe(&shared, channel, &context).await;
             if let Observed::Unrecovered {
                 reason,
                 held_reason,

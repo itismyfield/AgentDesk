@@ -663,7 +663,6 @@ async fn start_reserved_headless_turn_admitted(
                     logical: tmux_session_name.as_deref(),
                     transition: &session_transition_guard,
                     current: Some(&cancel_token),
-                    home: super::provider_dispatch::expiry_home,
                 },
                 (
                     &mut session_id,

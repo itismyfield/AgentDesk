@@ -427,14 +427,24 @@ pub(super) async fn validate_codex_target_off_runtime(
     logical: String,
 ) -> Result<(), CodexTargetError> {
     tokio::task::spawn_blocking(move || {
-        let home = crate::services::discord::org_schema::predicted_launch_home(
+        let homes = crate::services::discord::org_schema::launch_homes(
             crate::services::provider::ProviderKind::Codex,
             channel_id,
             &logical,
         )
         .map_err(CodexTargetError::TranscriptMissing)?;
-        let sessions = home.map(|home| home.join("sessions"));
-        validate_codex_target(&id, &cwd, sessions.as_deref(), SystemTime::now())
+        let now = SystemTime::now();
+        let mut failure = None;
+        for home in homes {
+            let sessions = home.map(|home| home.join("sessions"));
+            match validate_codex_target(&id, &cwd, sessions.as_deref(), now) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        Err(failure.unwrap_or_else(|| CodexTargetError::TranscriptMissing(expired_transcript(&id))))
     })
     .await
     .map_err(|error| CodexTargetError::Filesystem(format!("transcript lookup failed: {error}")))?

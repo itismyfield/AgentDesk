@@ -30,19 +30,6 @@ pub(in crate::services::discord) use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
     owner_drive as owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
 };
-pub(in crate::services::discord) fn expiry_home(
-    provider: ProviderKind,
-    channel: poise::serenity_prelude::ChannelId,
-    logical: &str,
-) -> Option<Option<std::path::PathBuf>> {
-    crate::services::discord::org_schema::predicted_launch_home(
-        provider,
-        Some(channel.get()),
-        logical,
-    )
-    .ok()
-}
-
 pub(in crate::services::discord) fn permits_cold_dispatch(
     host: &TurnHost,
     logical: Option<&str>,

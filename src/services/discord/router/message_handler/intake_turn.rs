@@ -567,7 +567,6 @@ pub(super) async fn handle_text_message(
                     logical: tmux_session_name.as_deref(),
                     transition: intake_runtime_transition.guard(),
                     current: None,
-                    home: super::provider_dispatch::expiry_home,
                 },
                 (&mut session_id, &mut memento_context_loaded, &mut session_strategy_reason),
             )).await;

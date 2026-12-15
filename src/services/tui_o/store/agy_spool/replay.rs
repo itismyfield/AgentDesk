@@ -284,7 +284,7 @@ pub(crate) fn protect_conversations(
             (Some(id), _) => {
                 ids.insert(id);
             }
-            (None, AgyOutcome::Failed(Failure::Preparation)) => {}
+            (None, AgyOutcome::Failed(_)) => {}
             (None, _) => return Err(invalid("agy spool conversation is not yet known")),
         }
     }

@@ -163,7 +163,6 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
                     logical: Some(&logical),
                     transition: &transition,
                     current: None,
-                    home: crate::services::discord::router::message_handler::expiry_home,
                 },
                 (&mut session, &mut memento, &mut reason),
             )
@@ -186,7 +185,7 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
 #[tokio::test]
 async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
     use super::ExpiryForeground::{Herdr, Tmux};
-    use super::{Expired, ExpiryForeground, Probe, recorded_idle};
+    use super::{ExpiryForeground, StoredExpiry, recorded_idle};
     use crate::services::claude_tui::activity::processes::Descendants;
     use crate::services::discord::turn_presence::activity::tests::BindingRoot;
     use crate::services::provider::ProviderKind;
@@ -292,55 +291,38 @@ async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
         )
         .unwrap();
 
-        if provider == ProviderKind::Claude {
-            let ids = crate::db::dispatched_sessions::ProviderSessionIds {
-                resolved_session_key: logical.clone(),
-                claude_session_id: Some(native.clone()),
-                raw_provider_session_id: Some(uuid::Uuid::new_v4().to_string()),
-                cwd: Some(cwd.display().to_string()),
-                cache_entry_age_secs: None,
-                raw_provider_transcript_len_watermark: None,
-                raw_provider_transcript_watermark_session_id: None,
-                raw_provider_transcript_growth_proven: false,
-            };
-            let stored = super::StoredExpiry::from_ids(
-                ids,
+        let capture = || {
+            StoredExpiry::from_ids(
+                crate::db::dispatched_sessions::ProviderSessionIds {
+                    resolved_session_key: logical.clone(),
+                    claude_session_id: Some(native.clone()),
+                    raw_provider_session_id: Some(uuid::Uuid::new_v4().to_string()),
+                    cwd: Some(cwd.display().to_string()),
+                    cache_entry_age_secs: None,
+                    raw_provider_transcript_len_watermark: None,
+                    raw_provider_transcript_watermark_session_id: None,
+                    raw_provider_transcript_growth_proven: false,
+                },
                 provider.clone(),
                 poise::serenity_prelude::ChannelId::new(channel),
                 logical.clone(),
-                crate::services::discord::router::message_handler::expiry_home,
             )
-            .await
-            .expect("bound expiry must use the restored selector");
-            assert_eq!(stored.1.path(), Some(path.as_path()));
-        }
-        let home = crate::services::discord::org_schema::predicted_launch_home(
-            provider.clone(),
-            Some(channel),
-            &logical,
-        )
-        .unwrap();
-        let probe = Probe::in_home(
-            provider.as_str(),
-            cwd.clone(),
-            native,
-            home,
-            crate::services::codex_tui::session::prove_codex_rollout_by_session_id,
-        )
-        .unwrap();
+        };
         let pane = (logical.as_str(), channel, nonce.as_str());
-        let check = |evidence: &Expired, foreground: ExpiryForeground<'_>| {
-            recorded_idle(&provider, &probe, evidence, pane, foreground)
+        let check = |evidence: &StoredExpiry, foreground: ExpiryForeground<'_>| {
+            recorded_idle(&provider, evidence, pane, foreground)
         };
         if provider == ProviderKind::Claude {
             assert!(rows.len() > 4 * 1024 * 1024);
-            let old = probe.expired(now).unwrap();
-            assert_eq!(old.path(), Some(path.as_path()));
+            let old = capture()
+                .await
+                .expect("bound expiry must use the restored selector");
+            assert_eq!(old.0[0].1.path(), Some(path.as_path()));
             assert!(check(&old, Herdr(&|| Some(true))));
         }
         fs::remove_file(&path).unwrap();
-        let missing = probe.expired(now).unwrap();
-        assert!(missing.path().is_none());
+        let missing = capture().await.unwrap();
+        assert!(missing.0[0].1.path().is_none());
         assert!(check(&missing, Tmux(&|| Descendants::NoneObserved)));
         assert!(check(&missing, Herdr(&|| Some(true))));
         assert!(!check(&missing, Tmux(&|| Descendants::Present)));
@@ -349,7 +331,6 @@ async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
         assert!(!check(&missing, Herdr(&|| None)));
         assert!(!recorded_idle(
             &provider,
-            &probe,
             &missing,
             (&logical, channel, "different-execution"),
             Herdr(&|| Some(true)),
