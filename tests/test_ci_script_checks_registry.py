@@ -39,6 +39,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Reachability judgment-authority source lint'),
     ('guards', 'Operator routine scripts must stay out of git (docs/source-of-truth.md)'),
     ('guards', 'External toolchain draft/approval/smoke tests (#4555)'),
+    ('cargo', 'Windows GNU workspace compile'),
     ('guards', 'Crate split equivalence check tests'),
     ('guards', 'await_holding_lock ratchet guard'),
     ('guards', 'DeliveryJournal raw-writer allowlist'),
@@ -197,8 +198,37 @@ class ScriptCheckRegistry(unittest.TestCase):
                 with self.subTest(shard=shard):
                     stray = run_runner(root, "--shard", shard)
                     self.assertNotEqual(stray.returncode, 0)
-                    self.assertIn("runs outside a run_check block", stray.stderr)
+                    self.assertIn("invalid script check registration", stray.stderr)
                     self.assertNotIn("stray fixture", stray.stdout)
+
+    def test_duplicate_titles_fail_before_listing_or_executing_any_check(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-duplicate-") as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            initial, other = checks / "0010-first.sh", checks / "0020-other.sh"
+            initial.write_text('if run_check guards "same title"; then\necho "ran first"\nfi\n')
+            for shard in ("guards", "contracts"):
+                other.write_text(f'if run_check {shard} "same title"; then\necho "ran other"\nfi\n')
+                for args, env in (((), {}), ((), {"SCRIPT_CHECK_LIST": "1"}),
+                                  (("--check", "same title"), {}), (("--shard", "guards"), {})):
+                    with self.subTest(shard=shard, args=args, env=env):
+                        done = run_runner(root, *args, **env)
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertIn("duplicate script check title same title", done.stderr)
+                        self.assertIn(initial.name, done.stderr)
+                        self.assertIn(other.name, done.stderr)
+                        self.assertEqual(done.stdout, "")
+
+    def test_two_blocks_in_one_fragment_fail_before_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-multiple-") as tmp:
+            root = Path(tmp)
+            path = runner_root(root) / "0010-two-checks.sh"
+            path.write_text('if run_check guards "first"; then\necho "ran first"\nfi\n'
+                            'if run_check guards "second"; then\necho "ran second"\nfi\n')
+            done = run_runner(root, "--check", "first")
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(f"multiple script check registrations in scripts/ci/checks.d/{path.name}", done.stderr)
+            self.assertEqual(done.stdout, "")
 
     def test_adding_a_self_test_is_one_new_file(self) -> None:
         with tempfile.TemporaryDirectory(prefix="script-check-self-test-") as tmp:
