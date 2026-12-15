@@ -89,6 +89,13 @@ impl<'de> Deserialize<'de> for PersistedHostLocator {
 }
 
 impl InflightTurnState {
+    pub fn has_persisted_tmux_locator(&self) -> bool {
+        matches!(
+            self.host_locator.as_ref(),
+            Some(PersistedHostLocator::Known(locator)) if locator.host_kind == HostKind::Tmux
+        )
+    }
+
     pub fn has_confirmed_tui_runtime(&self) -> bool {
         !self.runtime_kind_unknown_on_disk
             && matches!(

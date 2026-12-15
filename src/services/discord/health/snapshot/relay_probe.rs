@@ -130,19 +130,22 @@ impl ChannelRelayVerdict {
             process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
         });
         let legacy = has_legacy_relay_vote(channel, provider_kind, owner_unrecorded, || {
-            use crate::services::discord::inflight::PersistedHostLocator;
             use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
 
             session.watcher_attached
                 || session.inflight.as_ref().is_some_and(|state| {
-                    !state.terminal_delivery_completed() && matches!(
-                        state.host_locator.as_ref(),
-                        Some(PersistedHostLocator::Known(locator)) if locator.host_kind == HostKind::Tmux
-                    )
+                    !state.terminal_delivery_completed() && state.has_persisted_tmux_locator()
                 })
-                || (!owner_unrecorded && entry.shared.tmux_watchers.authoritative_session_bindings(channel)
-                    .iter().any(|binding| read_host_kind_marker(&binding.tmux_session_name)
-                        == HostKindMarker::Known(HostKind::Tmux)))
+                || (!owner_unrecorded
+                    && entry
+                        .shared
+                        .tmux_watchers
+                        .authoritative_session_bindings(channel)
+                        .iter()
+                        .any(|binding| {
+                            read_host_kind_marker(&binding.tmux_session_name)
+                                == HostKindMarker::Known(HostKind::Tmux)
+                        }))
         });
         let cell = e2e_cells.contains(channel);
         if governs

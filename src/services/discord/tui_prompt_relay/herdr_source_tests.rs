@@ -1115,7 +1115,7 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
     let _drift = crate::services::discord::idle_relay_drift::DRIFT_TEST_LOCK.blocking_lock();
     let _tmux = crate::config::session_hosts::force_for_test(None, &[]);
     let drift_warn = crate::services::discord::idle_relay_drift::should_emit_drift_warn;
-    let before = drift_warn(logical).suppressed_count;
+    let before = drift_warn(&logical).suppressed_count;
     let candidates = herdr.rt.block_on(async {
         let mut next = tokio::time::Instant::now() + std::time::Duration::from_secs(3600);
         super::super::source_tick::codex_source_phase(&shared, &mut next).await
@@ -1125,7 +1125,7 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
             .iter()
             .any(|candidate| candidate.tmux_session_name == logical)
     );
-    assert_eq!(drift_warn(logical).suppressed_count, before + 2);
+    assert_eq!(drift_warn(&logical).suppressed_count, before + 2);
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
     polls(2);
 }
