@@ -289,3 +289,15 @@ async fn end_request_transition_cap_alarms_without_releasing_another_owner() {
     assert!(evidence.contains("RetryCapReached"), "{evidence}");
     assert!(evidence.contains("retaining custody"), "{evidence}");
 }
+
+#[test]
+fn a_known_active_actor_is_not_an_integrity_failure() {
+    use super::diagnostics::failure_for_reason;
+
+    assert_eq!(failure_for_reason("actor_mailbox"), None);
+    assert_eq!(failure_for_reason("actor_herdr_index"), None);
+    assert_eq!(
+        failure_for_reason("actor_unresolved"),
+        Some(adk_failure_policy::Failure::IntegrityUnproved)
+    );
+}

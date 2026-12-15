@@ -159,6 +159,21 @@ pub(super) fn held(
     record(provider, row, reason, "");
 }
 
+pub(super) fn failure_for_reason(reason: &str) -> Option<Failure> {
+    match reason {
+        "row_missing" | "fresh_mismatch" | "cleanup_owner_changed" => Some(Failure::IsolatedItem),
+        "ending_busy"
+        | "transition_busy"
+        | "composer_busy"
+        | "composer_draft"
+        | "transcript_open"
+        | "provider_alive_after_pane_exit"
+        | "actor_mailbox"
+        | "actor_herdr_index" => None,
+        _ => Some(Failure::IntegrityUnproved),
+    }
+}
+
 fn record(
     provider: &ProviderKind,
     row: &inflight::InflightTurnState,
@@ -175,18 +190,7 @@ fn record(
     if !entry.observe(reason, phase, now) {
         return false;
     }
-    let failure = match reason {
-        "row_missing" | "fresh_mismatch" | "cleanup_owner_changed" => Some(Failure::IsolatedItem),
-        "ending_busy"
-        | "transition_busy"
-        | "composer_busy"
-        | "composer_draft"
-        | "transcript_open"
-        | "provider_alive_after_pane_exit"
-        | "actor_present" => None,
-        _ => Some(Failure::IntegrityUnproved),
-    };
-    if let Some(failure) = failure {
+    if let Some(failure) = failure_for_reason(reason) {
         resolve(failure, |alarm| {
             tracing::warn!(
                 provider = provider.as_str(),

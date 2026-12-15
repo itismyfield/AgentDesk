@@ -12,9 +12,14 @@ pub struct RetryWait {
     pub(crate) due_at_ms: u64,
     /// The dues this front consumed for the same execution.
     pub(crate) attempts: u32,
-    #[serde(default)]
-    pub(crate) issued: u32,
     pub(crate) armed: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct HostRetryBudget {
+    pub(crate) ticket: Option<String>,
+    pub(crate) front: RefusedMember,
+    pub(crate) issued: u32,
 }
 
 /// The current wait and the last wait number issued; a number is never issued twice.
@@ -22,12 +27,14 @@ pub struct RetryWait {
 pub struct Waits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<RetryWait>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host_retries: Option<HostRetryBudget>,
     #[serde(default)]
     pub(crate) seq: u64,
 }
 
 impl Waits {
     pub(crate) fn is_unused(&self) -> bool {
-        self.wait.is_none() && self.seq == 0
+        self.wait.is_none() && self.host_retries.is_none() && self.seq == 0
     }
 }

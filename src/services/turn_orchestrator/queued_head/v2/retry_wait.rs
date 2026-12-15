@@ -2,6 +2,8 @@
 //! its due or for a read of that cause; until then the drive grants it nothing.
 use super::*;
 #[cfg(unix)]
+use super::super::v2_types::retry_wait::HostRetryBudget;
+#[cfg(unix)]
 use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
 /// The first wait; each due the front consumes doubles it, up to `MAX_WAIT_MS`.
@@ -17,6 +19,13 @@ const HOST_RETRY_CAP: u32 = 5;
 #[cfg(unix)]
 fn retry_delay(attempts: u32) -> u64 {
     (FIRST_WAIT_MS << attempts.min(8)).min(MAX_WAIT_MS)
+}
+
+#[cfg(unix)]
+fn unproven_at_max_delay(wait: &RetryWait) -> bool {
+    !wait.armed
+        && matches!(wait.cause, RetryCause::PendingUnproven { .. })
+        && retry_delay(wait.attempts.saturating_sub(1)) == MAX_WAIT_MS
 }
 
 pub(super) use super::super::v2_types::retry_wait::RetryCause;
@@ -132,19 +141,24 @@ impl Owner {
         cause: RetryCause,
         now: u64,
     ) -> Result<Option<u64>, String> {
-        let previous = self
-            .snapshot
-            .retry
-            .wait
-            .as_ref()
-            .filter(|wait| holds(wait, front));
-        let used = previous.map_or(0, |wait| wait.issued);
+        let member = refused::refused_member(&front.1);
+        let matches_front = |ticket: &Option<String>, stored: &RefusedMember| {
+            ticket == &front.0 && stored == &member
+        };
+        let retry = &self.snapshot.retry;
+        let previous = retry.wait.as_ref().filter(|wait| matches_front(&wait.ticket, &wait.front));
+        let used = retry.host_retries.as_ref()
+            .filter(|budget| matches_front(&budget.ticket, &budget.front))
+            .map_or(0, |budget| budget.issued);
+        let cap = HOST_RETRY_CAP + u32::from(previous.is_some_and(|wait| {
+            wait.cause == cause && unproven_at_max_delay(wait)
+        }));
         let idle_observer = cause == RetryCause::IdleUnobserved;
         if !idle_observer
             && resolve(
                 Failure::Transient(RetryBudget::Attempts {
                     used,
-                    cap: HOST_RETRY_CAP,
+                    cap,
                 }),
                 |alarm| {
                     tracing::warn!(
@@ -169,14 +183,20 @@ impl Owner {
         let wait_seq = next.retry.seq;
         let backoff = retry_delay(attempts);
         let attempts = attempts.saturating_add(u32::from(idle_observer));
+        if !idle_observer {
+            next.retry.host_retries = Some(HostRetryBudget {
+                ticket: front.0.clone(),
+                front: member.clone(),
+                issued: used.saturating_add(1),
+            });
+        }
         next.retry.wait = Some(RetryWait {
             ticket: front.0.clone(),
-            front: refused::refused_member(&front.1),
+            front: member,
             wait_seq,
             cause,
             due_at_ms: now.saturating_add(backoff),
             attempts,
-            issued: used.saturating_add(u32::from(!idle_observer)),
             armed: true,
         });
         self.commit(next)?;
@@ -248,15 +268,8 @@ impl Owner {
     /// Whether the claimed unproven wait has consumed a due at its maximum delay.
     #[cfg(unix)]
     pub fn pending_unproven_notice_due(&self, claim: (&Front, u64)) -> bool {
-        matches!(
-            self.never_started_close_cause(claim),
-            Some(RetryCause::PendingUnproven { .. })
-        ) && self
-            .snapshot
-            .retry
-            .wait
-            .as_ref()
-            .is_some_and(|wait| retry_delay(wait.attempts.saturating_sub(1)) == MAX_WAIT_MS)
+        self.never_started_close_cause(claim).is_some()
+            && self.snapshot.retry.wait.as_ref().is_some_and(unproven_at_max_delay)
     }
 
     #[cfg(unix)]
@@ -265,10 +278,7 @@ impl Owner {
             return Ok(false);
         }
         let mut next = self.snapshot.clone();
-        if let Some(wait) = next.retry.wait.as_mut() {
-            wait.armed = false;
-            wait.attempts = 0;
-        }
+        next.retry.wait = None;
         self.commit(next)?;
         Ok(true)
     }
@@ -309,15 +319,16 @@ impl SnapshotV2 {
 
     /// Drops the wait once its front left the queue front or was attempted; its number stays spent.
     pub(super) fn prune_retry_wait(&mut self) {
-        let front = self.items.first().filter(|_| self.head_injection.is_none());
-        let ticket = self.front_ticket();
-        let kept = (self.retry.wait.as_ref()).is_some_and(|wait| {
-            front.is_some_and(|item| {
-                wait.ticket == ticket && wait.front == refused::refused_member(item)
-            })
-        });
-        if !kept {
-            self.retry.wait = None;
+        if self.retry.wait.is_none() && self.retry.host_retries.is_none() {
+            return;
         }
+        let front = self.items.first().filter(|_| self.head_injection.is_none()).map(refused::refused_member);
+        let ticket = self.front_ticket();
+        let keeps = |stored_ticket: &Option<String>, member: &RefusedMember| {
+            stored_ticket == &ticket && front.as_ref() == Some(member)
+        };
+        self.retry.wait = self.retry.wait.take().filter(|wait| keeps(&wait.ticket, &wait.front));
+        self.retry.host_retries = self.retry.host_retries.take()
+            .filter(|budget| keeps(&budget.ticket, &budget.front));
     }
 }
