@@ -853,7 +853,7 @@ async fn retire_unsent(
     nonce: &str,
     error: HerdrLaunchError,
 ) -> HerdrLaunchError {
-    let retired = retire_own_pending_as(pool, (owner, kind), nonce, None, false).await;
+    let retired = retire_own_pending_as(pool, (owner, kind), nonce, None, false, None).await;
     if retired != Ok(HostedCasOutcome::Written) {
         tracing::warn!(nonce, ?retired, ?error, "herdr launch: unsent Pending kept");
     } else if let Err(why) = runtime_marker::clear(owner, nonce).await {
@@ -870,7 +870,7 @@ pub async fn retire_own_pending(
     nonce: &str,
     placed: Option<&HostedLocation>,
 ) -> Result<HostedCasOutcome, String> {
-    retire_own_pending_as(pool, (owner, CHANNEL_OWNER), nonce, placed, false).await
+    retire_own_pending_as(pool, (owner, CHANNEL_OWNER), nonce, placed, false, None).await
 }
 
 #[cfg(unix)]
@@ -891,6 +891,7 @@ async fn retire_own_pending_as(
     nonce: &str,
     placed: Option<&HostedLocation>,
     require_relay_inactive: bool,
+    expected_pending: Option<&HostedExecution>,
 ) -> Result<HostedCasOutcome, String> {
     let current = load_row(pool, owner, kind)
         .await
@@ -900,7 +901,8 @@ async fn retire_own_pending_as(
             if record.state == HostedState::Pending
                 && record.execution_nonce == nonce
                 && record.location.as_ref() == placed
-                && record.expected.is_none() =>
+                && record.expected.is_none()
+                && expected_pending.is_none_or(|expected| expected == record) =>
         {
             if require_relay_inactive && owner.provider == "antigravity" {
                 #[cfg(unix)]
