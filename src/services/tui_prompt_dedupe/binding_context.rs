@@ -619,12 +619,10 @@ pub use test_support::fixture_after_shared_test_env_lock;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod tests {
-    pub use super::test_support::{fixture, fixture_after_shared_test_env_lock};
+    pub use super::test_support::{fake_tmux, fixture, fixture_after_shared_test_env_lock};
     use super::*;
-    use crate::config::TestEnvVarGuard as Guard;
     #[cfg(test)]
     use SessionPresence::{Missing, Present, ProbeFailed};
-    use std::os::unix::fs::PermissionsExt;
 
     pub fn prepared() -> PreparedIncarnation {
         let tmux = format!("binding-{}", uuid::Uuid::new_v4().simple());
@@ -654,15 +652,6 @@ pub mod tests {
                 CapturedContext::Absent(AbsentReason::EnvUnset)
             );
         }
-    }
-    pub fn fake_tmux(root: &Path) -> Guard {
-        let stub = "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$AGENTDESK_ROOT_DIR/tmux.calls\"\n";
-        fs::write(root.join("tmux"), stub).unwrap();
-        fs::set_permissions(root.join("tmux"), fs::Permissions::from_mode(0o700)).unwrap();
-        crate::services::platform::tmux::session_identity_tests::mark_fixture_program(
-            root.join("tmux"),
-        );
-        Guard::prepend_path_after_shared_test_env_lock(root)
     }
     #[cfg(test)]
     pub(crate) fn launch_failures(
