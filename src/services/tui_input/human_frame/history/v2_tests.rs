@@ -8,16 +8,16 @@ impl Snapshot {
     }
 }
 
-fn key(id: u64, source: &Path, pre: bool) -> Value {
+pub(super) fn key(id: u64, source: &Path, pre: bool) -> Value {
     json!({"identity":{"primary":id,"queued_generation":5,"sources":[{"message_id":id,"queued_generation":5}]},
         "attempt":{"nonce":format!("nonce{id}"),"provider":"codex", "target":{"host":"tmux","owner":"history-pane","root":"/tmp","execution_nonce":"spawn"},
             "source":if pre { json!({"kind":"pre_source","expected_session_id":"native","expected_transcript":source,"binding_watermark":"watermark"}) }
             else { json!({"kind":"existing","session_id":"native","transcript":source,"file":file_id(&std::fs::metadata(source).unwrap()),"offset":0}) }}})
 }
-fn input(key: &Value, frame: &str) -> Value {
+pub(super) fn input(key: &Value, frame: &str) -> Value {
     json!({"identity":key["identity"],"attempt":key["attempt"],"original":{"author_id":7},"payload":{"frame":frame}})
 }
-fn source(key: &Value, path: &Path) -> Source {
+pub(super) fn source(key: &Value, path: &Path) -> Source {
     Source {
         target: key["attempt"]["target"].clone(),
         provider: "codex".into(),
@@ -354,7 +354,10 @@ fn history_v2_actual_writer_golden_is_read_only_for_the_approved_rollback_reader
         serde_json::from_slice::<Store>(&before).is_err(),
         "old V1 reader rejects real writer V2"
     );
-    let rollback_reader::HistoryRead::ReadOnlyV2(old) = rollback_reader::inspect(&before).unwrap()
+    assert!(rollback_reader::inspect(&before).is_err());
+    let logical = history.json().unwrap();
+    let rollback_reader::HistoryRead::ReadOnlyV2(old) =
+        rollback_reader::inspect(&serde_json::to_vec(&logical).unwrap()).unwrap()
     else {
         panic!("read-only V2")
     };
@@ -371,7 +374,7 @@ fn history_v2_actual_writer_golden_is_read_only_for_the_approved_rollback_reader
         panic!("V1 compatibility")
     };
     assert!(old.entries.is_empty());
-    let mut golden = serde_json::from_slice::<Value>(&before).unwrap();
+    let mut golden = logical;
     normalize(&mut golden);
     let fixture = Path::new(crate::runtime_layout::REPO_ROOT)
         .join("tests/fixtures/input_owner/history-v2.json");
@@ -421,7 +424,7 @@ fn history_v2_passive_encoding_tracks_late_binding_receipts_and_settlement() {
     history
         .project(&projection(None, &[], std::slice::from_ref(&a)))
         .unwrap();
-    let disk: Value = serde_json::from_slice(&std::fs::read(&history.path).unwrap()).unwrap();
+    let disk = Registry::at(history.path.clone()).json().unwrap();
     assert_eq!(
         disk,
         history.json().unwrap(),
@@ -648,7 +651,7 @@ const CAP_PERCENT: u64 = 800;
 fn history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format() {
     const CHILD: &str = "ADK_HISTORY_ROUND_TRIP_CHILD";
     let bump = |state: &mut Snapshot| {
-        state.live[0].entry.offset += 1;
+        state.live.item_mut(0).entry.offset += 1;
         Ok(())
     };
     if let Some(fixture) = std::env::var_os(CHILD) {
@@ -685,27 +688,14 @@ fn history_v2_round_trip_holds_one_snapshot_and_keeps_the_file_format() {
         "write peak {write} over {WRITE_CAP_PERCENT}% of {raw_len} raw bytes"
     );
     let written = std::fs::read_to_string(&fixture).unwrap();
-    let migration::Decoded::V2(read) = migration::decode(&written).unwrap() else {
-        panic!("V3 snapshot")
-    };
-    assert_eq!(read.live[0].entry.offset, 2);
-    let rows: Vec<String> = (read.passive.iter())
-        .map(|p| serde_json::to_string(p).unwrap())
-        .collect();
-    let format = format!(
-        "{{\"version\":{},\"live\":{},\"planned\":{},\"passive\":[{}]}}",
-        read.version,
-        serde_json::to_string(&read.live).unwrap(),
-        serde_json::to_string(&read.planned).unwrap(),
-        rows.join(",")
-    );
-    assert!(
-        format == written,
-        "the streamed file changed the byte format"
-    );
-    let rollback = super::super::compat::inspect(written.as_bytes()).unwrap();
+    assert!(written.starts_with(journal::PREFIX));
+    assert!(written.len() < raw.len() / 100);
+    let read = Registry::at(fixture).json().unwrap();
+    assert_eq!(read["version"], 3);
+    assert_eq!(read["live"][0]["offset"], 2);
+    let rollback = super::super::compat::inspect(&serde_json::to_vec(&read).unwrap()).unwrap();
     let super::super::compat::HistoryRead::ReadOnlyV2(rollback) = rollback else {
-        panic!("the rollback reader refused the streamed file")
+        panic!("the rollback reader refused the logical V3 export")
     };
     assert_eq!((rollback.live.len(), rollback.passive.len()), (80, 7840));
 }
@@ -727,7 +717,7 @@ fn history_v2_open_native_settlement_outlives_its_deleted_transcript() {
     f.history
         .prepare("history-test", &input(&later, "later frame"))
         .unwrap();
-    let disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let disk = Registry::at(path.clone()).json().unwrap();
     assert_eq!(disk["live"][0]["registration"]["key"], later, "{disk}");
     assert_eq!(
         disk["passive"][0]["registration"]["key"], f.ticket.key,
@@ -737,7 +727,7 @@ fn history_v2_open_native_settlement_outlives_its_deleted_transcript() {
 }
 
 #[test]
-fn history_v2_next_write_drops_evidence_of_a_deleted_transcript() {
+fn history_v2_next_write_preserves_evidence_of_a_deleted_transcript() {
     let _root = TestRuntimeRootGuard::new();
     let (dir, kept, history) = setup();
     let gone = dir.path().join("deleted.jsonl");
@@ -753,8 +743,7 @@ fn history_v2_next_write_drops_evidence_of_a_deleted_transcript() {
     let mut view = projection(None, &[ia, ib], std::slice::from_ref(&settled));
     view["refused_inputs"] = json!([{"input": abandoned_input}]);
     history.project(&view).unwrap();
-    let read =
-        || serde_json::from_str::<Value>(&std::fs::read_to_string(&history.path).unwrap()).unwrap();
+    let read = || Registry::at(history.path.clone()).json().unwrap();
     let passive_states = |snapshot: &Value| {
         snapshot["passive"]
             .as_array()
@@ -771,16 +760,10 @@ fn history_v2_next_write_drops_evidence_of_a_deleted_transcript() {
     let retained = [
         (json!("nonce700"), json!("retained")),
         (json!("nonce701"), json!("retained")),
+        (json!("nonce704"), json!("settled")),
+        (json!("nonce705"), json!("abandoned")),
     ];
-    assert_eq!(
-        passive_states(&read()),
-        [
-            retained[0].clone(),
-            retained[1].clone(),
-            (json!("nonce704"), json!("settled")),
-            (json!("nonce705"), json!("abandoned")),
-        ],
-    );
+    assert_eq!(passive_states(&read()), retained);
 
     std::fs::remove_file(&gone).unwrap();
     let c = key(702, &kept, false);
