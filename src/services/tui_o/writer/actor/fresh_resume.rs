@@ -113,10 +113,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                             prepared: None,
                         });
                     }
-                    self.deriver = configured_deriver(
-                        channel,
+                    self.deriver = configured_writer_deriver(
+                        &mut self.writer,
                         crate::services::tui_o::shadow::ShadowProvider::Codex,
-                        self.writer.store().ledger(),
                     );
                     if self.verified.is_none() {
                         self.deriver.track_owed_coords();
@@ -156,6 +155,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             }
         }
     }
+}
+
+pub(super) fn configured_writer_deriver<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    writer: &mut ChannelWriter<P, L, A>,
+    provider: ShadowProvider,
+) -> UnitDeriver {
+    let profile = writer.codex_profile_for_sessions();
+    let check = writer.codex_subscription_check();
+    configured_deriver(writer.channel(), provider, writer.store().ledger())
+        .with_codex_quota_profile(profile, check)
 }
 
 /// Startup and incarnation rebuilds retain the same durable projection dispositions.
