@@ -208,7 +208,11 @@ async fn a_herdr_claude_footer_waits_for_the_child_subagent_stop() {
                 })
                 .build()
                 .unwrap()
-                .block_on(host_gate::background_agent_pending(&host, Some(tmux)))
+                .block_on(host_gate::background_agent_pending(
+                    &CLAUDE,
+                    &host,
+                    Some(tmux),
+                ))
         });
         crate::test_support::wait::join_within(worker, crate::test_support::wait::WAIT_CAP)
     };

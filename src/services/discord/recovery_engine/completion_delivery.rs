@@ -623,12 +623,13 @@ pub(super) async fn complete_recovery_visible_turn(
         state,
         background,
         source,
-        |tmux_session_name| async move {
+        move |tmux_session_name| async move {
             // #4353: `super::tmux` is cfg(unix). No tmux pane means nothing can be
             // pending in one.
             #[cfg(unix)]
             {
                 super::tmux::sniff_background_agent_pending_for_completion(
+                    provider,
                     tmux_session_name.as_deref(),
                     true,
                 )
