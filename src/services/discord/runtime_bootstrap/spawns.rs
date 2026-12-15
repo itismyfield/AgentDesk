@@ -650,7 +650,10 @@ pub(super) fn run_bot_spawn_stale_session_gc(
         // Run every 10 minutes, initial delay 2 minutes
         tokio::time::sleep(tokio::time::Duration::from_secs(120)).await;
         loop {
-            gc_stale_fixed_working_sessions(&shared_for_session_gc).await;
+            gc_stale_fixed_working_sessions(
+                &shared_for_session_gc,
+                adk_discord::services::discord::zombie_foreground_release::inflight_episode_unclaimed_for_tmux_name,
+            ).await;
             gc_stale_thread_sessions(&shared_for_session_gc).await;
             tokio::time::sleep(tokio::time::Duration::from_secs(600)).await;
         }

@@ -415,7 +415,10 @@ mod startup_order {
         _: crate::services::discord::catch_up::RegisterCandidates,
     ) {
     }
-    async fn gc_stale_fixed_working_sessions(shared: &Arc<SharedData>) {
+    async fn gc_stale_fixed_working_sessions(
+        shared: &Arc<SharedData>,
+        _: fn(&ProviderKind, &str) -> bool,
+    ) {
         assert!(
             shared.restart.reconcile_done.load(Ordering::Acquire),
             "fixed-session GC ran before startup recovery finished"

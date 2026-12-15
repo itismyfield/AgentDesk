@@ -47,9 +47,6 @@ pub(crate) use watchdog_decisions::{
     stall_watchdog_should_force_clean,
 };
 
-mod zombie_reclaim;
-pub(crate) use zombie_reclaim::release_zombie_foreground_turn_by_tmux_name;
-
 mod stop_judgement;
 mod stop_result;
 use stop_judgement::host_guard_preserved;
@@ -89,6 +86,7 @@ pub use runtime_lookup::{
     stop_runtime_turn_preserving_watcher,
 };
 pub use runtime_stop::force_kill_provider_channel_runtime;
+pub(crate) use runtime_stop::release_zombie_foreground_turn_by_tmux_name;
 use runtime_stop::stop_judged_channel_runtime;
 pub(crate) use watchdog_pass::run_stall_watchdog_pass;
 

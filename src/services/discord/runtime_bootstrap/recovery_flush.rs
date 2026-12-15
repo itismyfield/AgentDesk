@@ -145,7 +145,10 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 provider = %provider_for_restore.as_str(),
                 "  [{ts}] ✓ Reconcile complete — intake open"
             );
-            gc_stale_fixed_working_sessions(&shared_for_tmux2).await;
+            gc_stale_fixed_working_sessions(
+                &shared_for_tmux2,
+                adk_discord::services::discord::zombie_foreground_release::inflight_episode_unclaimed_for_tmux_name,
+            ).await;
         } // end of !is_utility_bot recovery block
 
         // Kick off again to drain messages queued during reconcile window

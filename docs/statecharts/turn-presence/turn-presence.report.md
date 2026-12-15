@@ -84,7 +84,7 @@ Base `0589d7d34c`. The model covers one captured open transcript and one change 
 | Transition | Code coordinates |
 |---|---|
 | `ReleaseCapture` | `src/services/discord/turn_presence/activity/operator_boundary.rs:27` captures the key, generation, revision, file fingerprint and open offset. |
-| `ReleaseApply` | `src/services/discord/turn_finalizer/operator_release.rs:428` commits on removal of the exact token. `src/services/discord/health/recovery/zombie_reclaim.rs:36` also commits after a guarded release or confirmed empty mailbox. `operator_boundary.rs:59` checks the captured watch and fingerprint again. |
+| `ReleaseApply` | `src/services/discord/turn_finalizer/operator_release.rs:428` commits on removal of the exact token. `src/services/discord/health/recovery/runtime_stop.rs:374` also commits after a guarded release or confirmed empty mailbox. `operator_boundary.rs:59` checks the captured watch and fingerprint again. |
 | `ReleaseStopArrives` | `src/services/claude_tui/hook_server.rs:505` records hook evidence. `src/services/claude_tui/readiness/mod.rs:784` matches the final `Stop` to the current reply. `src/services/claude_tui/activity/mod.rs:263` admits the reply into the released turn's snapshot. |
 | `ReleaseChange` | `src/services/discord/turn_presence/activity.rs:706` advances the read revision on new bytes. `operator_boundary.rs:71` rejects changed source fingerprints. `src/services/claude_tui/readiness/mod.rs:115` checks the last published hook for the same file and execution. |
 | `ReleaseObserve` | `activity.rs:728` selects the released boundary. `operator_boundary.rs:81` reads Claude activity and `claude_activity.rs:110` shares the scoped terminal check. `activity.rs:738` observes a successor's fresh open transcript as Busy. |
@@ -95,7 +95,7 @@ Base `0589d7d34c`. The model covers one captured open transcript and one change 
 | Explicit operator release | `src/server/routes/domains/runtime.rs:21` → `src/server/routes/turn_lease.rs:33` → `src/services/discord/turn_lease/registry.rs:30` → `operator_release.rs:237` |
 | Bound input hold resolution | `src/services/discord/queue_io/input_owner/hold_bound.rs:366` → `operator_release.rs:299` |
 | Stalled native custody | `src/services/discord/turn_finalizer/reconcile.rs:418` → `reconcile.rs:130` → `operator_release.rs:266` |
-| Stale session reconciliation by tmux name | `src/server/routes/dispatched_sessions.rs:230` → `src/services/discord/health/recovery/zombie_reclaim.rs:28` and `:47` |
+| Stale session reconciliation by tmux name | `src/server/routes/dispatched_sessions.rs:230` → `src/services/discord/health/recovery/runtime_stop.rs:356` and `:374` |
 | Presence and effect reads | `activity.rs:157` and `:470` enter `read_now` at `:479`. The host-checked and ordinary branches at `:566` and `:568` share `judge_with_policy` and the decision at `:728`. The supervisor samples through `src/services/discord/turn_presence/supervisor.rs:903` and publishes through `supervisor.rs:487`. |
 
 | TLC 1.7.4 configuration | Result |
