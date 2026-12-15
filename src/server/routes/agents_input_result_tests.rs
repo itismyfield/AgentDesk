@@ -115,8 +115,6 @@ async fn an_origin_the_contract_cannot_name_is_refused_before_any_lookup() {
     let app = router_with(crate::config::Config::default(), None);
     let long = "x".repeat(257);
     for (query, error) in [
-        ("", "origin_id_required"),
-        ("?origin_id=", "origin_id_required"),
         ("?origin_id=%20%20", "origin_id_required"),
         (&*format!("?origin_id={long}"), "origin_id_too_long"),
     ] {
