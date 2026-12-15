@@ -98,18 +98,18 @@ fn agy_child_gets_only_declared_env_and_the_mcp_free_login_home() {
             usize::from(!with_mcp),
             "turn launches with MCP={with_mcp}"
         );
+        assert!(!root.join("home/agy-probe.log").exists());
+        assert!(login.join("agy-probe.log").is_file());
         let path = format!(
             "{}:/usr/bin:/bin",
             root.join("fixture-worktree/target/debug").display()
         );
         for (kind, env) in &runs {
-            // The version probe keeps the instance HOME; only the turn runs from the login home.
-            let home = if kind == "--version" {
-                root.join("home")
-            } else {
-                login.clone()
-            };
-            assert_eq!(env.get("HOME").map(String::as_str), home.to_str(), "{kind}");
+            assert_eq!(
+                env.get("HOME").map(String::as_str),
+                login.to_str(),
+                "{kind}"
+            );
             assert_eq!(env.get("PATH"), Some(&path), "{kind}");
             let turn_key = key.as_ref().filter(|_| kind != "--version");
             assert_eq!(env.get("GEMINI_API_KEY"), turn_key, "{case} {kind}");

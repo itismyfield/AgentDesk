@@ -698,13 +698,10 @@ jobs:
 
       - name: shellcheck scripts
         shell: bash
-        run: |
-          set -euo pipefail
-          FAILED=0
-          while IFS= read -r f; do
-            shellcheck -S warning "$f" || FAILED=1
-          done < <(find . -name '*.sh' -not -path './target/*' -not -path './.git/*')
-          exit $FAILED
+        env:
+          BASH_ENV: /dev/null
+          PYTHON: python3
+        run: command -v shellcheck >/dev/null && ./scripts/ci-script-checks.sh --check "shellcheck scripts"
 
       - name: Check hardcoded port/path drift
         shell: bash
@@ -730,17 +727,10 @@ jobs:
 
       - name: Path integrity check
         shell: bash
-        run: |
-          set -euo pipefail
-          FAIL=0
-          echo "=== Checking Cargo.toml paths ==="
-          if grep -n '/Users/\|/home/' Cargo.toml 2>/dev/null; then
-            echo "ERROR: Absolute paths found in Cargo.toml"
-            FAIL=1
-          fi
-
-
-          exit $FAIL
+        env:
+          BASH_ENV: /dev/null
+          PYTHON: python3
+        run: ./scripts/ci-script-checks.sh --check "Path integrity check"
 
       - name: Generated tracked-doc drift (warn)
         shell: bash
