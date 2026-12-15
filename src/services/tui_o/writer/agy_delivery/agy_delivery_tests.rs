@@ -680,31 +680,38 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         "tui_o":{"writer":{"channels":[7],"all_tui":false}}
     })).unwrap();
     let _home = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
-    let key = TurnKey {
-        destination: id(7),
-        id: id(100),
-        nonce: Uuid::new_v4(),
-    };
-    let lease = TurnLease {
-        key,
-        revision: id(1),
-    };
-    let execution = Uuid::new_v4();
-    let plan = Plan::record(
-        Seal {
+    let seal = |destination, message| {
+        let key = TurnKey {
+            destination: id(destination),
+            id: id(message),
+            nonce: Uuid::new_v4(),
+        };
+        let lease = TurnLease {
             key,
-            last_seq: 42,
-            terminal: Terminal::Failed,
-        },
-        None,
-        Some(super::plan::FAILED_FOOTER.into()),
-    )
-    .unwrap();
-    drop(LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, execution, None).unwrap());
-    Journal::live_recorded(root.path(), lease, execution, None, false)
-        .unwrap()
-        .seal(plan.stamp())
+            revision: id(1),
+        };
+        let execution = Uuid::new_v4();
+        let plan = Plan::record(
+            Seal {
+                key,
+                last_seq: 42,
+                terminal: Terminal::Failed,
+            },
+            None,
+            Some(super::plan::FAILED_FOOTER.into()),
+        )
         .unwrap();
+        drop(
+            LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, execution, None)
+                .unwrap(),
+        );
+        Journal::live_recorded(root.path(), lease, execution, None, false)
+            .unwrap()
+            .seal(plan.stamp())
+            .unwrap();
+        execution
+    };
+    let execution = seal(7, 100);
     let inflight = root.path().join("inflight-fixture");
     boot_recovery::discover_before_reap(inflight.clone(), Some(&pool), &provider)
         .await
@@ -745,6 +752,50 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     assert_eq!(posts.load(Ordering::Relaxed), 1);
     assert_eq!(effects.0.load(Ordering::Relaxed), 2);
     assert!(idle_clear(root.path(), 7, execution));
+
+    let child = seal(55, 101);
+    let boot = |node: &str| {
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {"enabled":true,"instance_id":node,"gateway_preferred_instance_id":"gateway"},
+            "agents": [
+                {"id":"local","name":"Local","channels":{"antigravity":{"id":"50","runtime":"tui"}}}
+            ],
+            "tui_o":{"writer":{"channels":[50],"all_tui":false}}
+        })).unwrap();
+        cutover::test_override::force_boot(BootChannels::validate(&config).unwrap())
+    };
+    let lookups = cutover::test_override::force_channel_lookups();
+    let worker = boot("worker");
+    recover().await;
+    assert_eq!(posts.load(Ordering::Relaxed), 1);
+    cutover::install_channel_lookup(
+        provider.as_str(),
+        Arc::new(|channel| {
+            assert_eq!(channel, 55);
+            Box::pin(async {
+                Ok(Some(
+                    serde_json::from_value(serde_json::json!({
+                        "id":"55", "type":11, "parent_id":"50", "name":"thread"
+                    }))
+                    .unwrap(),
+                ))
+            })
+        }),
+    );
+    recover().await;
+    assert_eq!(posts.load(Ordering::Relaxed), 1);
+    assert_eq!(effects.0.load(Ordering::Relaxed), 2);
+    assert!(!idle_clear(root.path(), 55, child));
+    drop(worker);
+    let gateway = boot("gateway");
+    recover().await;
+    recover().await;
+    assert_eq!(posts.load(Ordering::Relaxed), 2);
+    assert_eq!(effects.0.load(Ordering::Relaxed), 4);
+    assert!(idle_clear(root.path(), 55, child));
+    drop(gateway);
+    drop(lookups);
     gate.close();
     pool.close().await;
     db.drop().await;

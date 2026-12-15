@@ -16,12 +16,6 @@ pub async fn for_input_placement(provider: &str, channel: u64) -> IntakeRoute {
         .unwrap_or_else(|_| super::writer_unready(channel))
 }
 
-pub async fn text_for_input_placement(provider: &str, channel: &str) -> IntakeRoute {
-    placement(provider, channel.parse().ok())
-        .await
-        .unwrap_or_else(RemoteWriter::hold)
-}
-
 pub async fn observe_input_placement(
     provider: &str,
     channel: u64,
@@ -36,7 +30,7 @@ pub async fn classify_input_placement(
     classify(provider, Some(channel)).await
 }
 
-pub async fn classify_text_input_placement(
+pub(crate) async fn classify_text_input_placement(
     provider: &str,
     channel: &str,
 ) -> Result<IntakeRoute, TransientIntake> {
@@ -195,7 +189,7 @@ pub(super) async fn claude_missing_route(
     }
 }
 
-pub fn selected_codex_input(provider: &str, channel: u64) -> bool {
+pub(crate) fn selected_codex_input(provider: &str, channel: u64) -> bool {
     provider.trim().eq_ignore_ascii_case("codex")
         && channel == crate::services::codex_tui::canary::CANARY_CHANNEL
         && super::super::owned_kind(channel) == Some(RuntimeHandoffKind::CodexTui)
