@@ -713,97 +713,51 @@ pub(crate) mod tests {
     /// natural sentinel — silence is the success signal.
     #[tokio::test]
     async fn receiver_drops_empty_payload_for_non_stop_event() {
-        let state = HookServerState::new();
-        let mut rx = state.subscribe();
-        let app = hook_receiver_router_with_state(state);
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    // UserPromptSubmit is the canonical 1531-attachment offender
-                    // — Claude TUI fires it every turn with an essentially empty
-                    // body.
-                    .uri("/hooks/claude/UserPromptSubmit?session_id=sess-empty")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"session_id":"sess-empty"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-
-        // The broadcast must NOT see this event. Two acceptable terminal
-        // shapes:
-        //   * `Err(_)` from tokio::time::timeout (no event arrived within
-        //     150ms — the silence indicates a drop).
-        //   * `Ok(Err(RecvError::Closed))` (the only HookServerState was
-        //     dropped when `app.oneshot` consumed its router state; the
-        //     sender end closed without ever firing the event we're
-        //     watching for).
-        // Both prove the event was dropped at the broadcast boundary. The
-        // critical assertion is the *negative*: `Ok(Ok(_))` would prove the
-        // event escaped the filter.
-        let result = tokio::time::timeout(std::time::Duration::from_millis(150), rx.recv()).await;
-        match result {
-            Err(_) => {}
-            Ok(Err(broadcast::error::RecvError::Closed)) => {}
-            Ok(Err(broadcast::error::RecvError::Lagged(_))) => {
-                panic!("unexpected lag — channel saw events before close: {result:?}")
-            }
-            Ok(Ok(event)) => {
-                panic!("empty UserPromptSubmit must be dropped, but broadcast received: {event:?}")
+        for (uri, payload, expected, stop_session) in [
+            (
+                "/hooks/claude/UserPromptSubmit?session_id=sess-empty",
+                r#"{"session_id":"sess-empty"}"#,
+                StatusCode::ACCEPTED,
+                None,
+            ),
+            (
+                "/hooks/claude/Stop?session_id=sess-stop",
+                "{}",
+                StatusCode::ACCEPTED,
+                Some("sess-stop"),
+            ),
+            ("/hooks/claude/Stop", "{}", StatusCode::BAD_REQUEST, None),
+        ] {
+            let state = HookServerState::new();
+            let mut rx = state.subscribe();
+            let response = hook_receiver_router_with_state(state)
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{uri}");
+            if let Some(session) = stop_session {
+                let event = rx.recv().await.unwrap();
+                assert_eq!(event.kind, HookEventKind::Stop);
+                assert_eq!(event.session_id, session);
+            } else if expected == StatusCode::ACCEPTED {
+                let result =
+                    tokio::time::timeout(std::time::Duration::from_millis(150), rx.recv()).await;
+                assert!(
+                    matches!(
+                        result,
+                        Err(_) | Ok(Err(broadcast::error::RecvError::Closed))
+                    ),
+                    "empty UserPromptSubmit escaped the broadcast filter: {result:?}"
+                );
             }
         }
-    }
-
-    /// The Stop / SubagentStop exemption is load-bearing — `codex_completion_
-    /// hook_matches` uses the broadcast event as a turn-completion signal and
-    /// Claude TUI sends Stop with an empty body in the common case. This test
-    /// pins the inverse property: even with an empty body, Stop must still
-    /// reach subscribers.
-    #[tokio::test]
-    async fn receiver_keeps_stop_event_even_with_empty_payload() {
-        let state = HookServerState::new();
-        let mut rx = state.subscribe();
-        let app = hook_receiver_router_with_state(state);
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/hooks/claude/Stop?session_id=sess-stop")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-        let event = rx.recv().await.unwrap();
-        assert_eq!(event.kind, HookEventKind::Stop);
-        assert_eq!(event.session_id, "sess-stop");
-    }
-
-    #[tokio::test]
-    async fn receiver_rejects_missing_session_id() {
-        let app = hook_receiver_router_with_state(HookServerState::new());
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/hooks/claude/Stop")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

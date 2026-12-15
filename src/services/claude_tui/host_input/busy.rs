@@ -139,7 +139,7 @@ impl BusyOperation {
         let (submit, host_tag): (BusySubmit, Option<&'static str>) = match target {
             InputTarget::Tmux(session) => {
                 let adapter = tmux::Adapter {
-                    pane: busy_inject::Pane::with_program(&session, program)?,
+                    pane: busy_inject::BusyTarget::with_program(&session, program)?,
                     timing,
                     declared,
                     cancel,
