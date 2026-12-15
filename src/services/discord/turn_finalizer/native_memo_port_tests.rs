@@ -150,6 +150,45 @@ async fn poll(capture: &mut SupplyCapture, port: &NativePort) {
     capture.sources.offer_native(port).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn idle_native_retries_skip_the_mailbox_observation_without_custody() {
+    use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::ChannelId;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let (singleton, shared) = activate(&root, None);
+    let channel = ChannelId::new(73369830);
+    let owner = shared
+        .restart
+        .native_channel_owners
+        .get()
+        .unwrap()
+        .channel(channel.get())
+        .await
+        .unwrap();
+    let revision = owner.lock().await.settlement().revision();
+    assert!(owner.lock().await.settlement().attempts().next().is_none());
+    drop(shared.mailbox(channel));
+    let mut barrier = shared.mailboxes.install_health_barrier_for_test(channel);
+    await_within(shared.mailbox(channel).try_snapshot(), WAIT_CAP)
+        .await
+        .unwrap();
+    barrier.first_answered().await;
+
+    let bindings = ChannelBindingLog::new(channel.get(), ShadowProvider::Claude);
+    let port = port_for_tests(channel.get(), shared, Arc::new(bindings));
+    for _ in 0..2 {
+        await_within(port.inner.retry(), WAIT_CAP).await;
+    }
+    assert_eq!(owner.lock().await.settlement().revision(), revision);
+    drop(port);
+    drop(barrier);
+    drop(owner);
+    drop(singleton);
+}
+
 #[tokio::test]
 async fn a_cleanup_left_by_a_failed_submit_is_finished_by_the_kept_ports_retry_pg() {
     let runtime = crate::config::TestRuntimeRootGuard::new();

@@ -120,28 +120,20 @@ async fn native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_bo
 
 #[tokio::test]
 async fn native_9054_foreign_prompt_cancels_unanswered_input_live_and_after_boot_pg() {
-    foreign_prompt_cancels_unanswered_input(90540100, "외부 입력".into(), None).await;
-}
-
-#[tokio::test]
-async fn native_9054_foreign_prompt_cancels_input_with_meta_before_reply_live_and_after_boot_pg() {
     let meta = serde_json::json!({"type":"user","uuid":"meta","isMeta":true,"sessionId":"native","message":{"content":"<task-notification>done</task-notification>"}});
-    foreign_prompt_cancels_unanswered_input(90540102, "외부 입력".into(), Some(meta)).await;
-}
-
-#[tokio::test]
-async fn native_9054_two_foreign_prompts_cancel_input_live_and_after_boot_pg() {
     let second = serde_json::json!({"type":"user","uuid":"foreign2","sessionId":"native","message":{"content":"두 번째 입력"}});
-    foreign_prompt_cancels_unanswered_input(90540104, "외부 입력".into(), Some(second)).await;
-}
-
-#[tokio::test]
-async fn native_9054_multimodal_foreign_prompt_cancels_unanswered_input_live_and_after_boot_pg() {
-    let content = serde_json::json!([
+    let multimodal = serde_json::json!([
         {"type":"text","text":"외부 입력"},
         {"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}}
     ]);
-    foreign_prompt_cancels_unanswered_input(90540106, content, None).await;
+    for (channel, foreign, before_reply) in [
+        (90540100, "외부 입력".into(), None),
+        (90540102, "외부 입력".into(), Some(meta)),
+        (90540104, "외부 입력".into(), Some(second)),
+        (90540106, multimodal, None),
+    ] {
+        foreign_prompt_cancels_unanswered_input(channel, foreign, before_reply).await;
+    }
 }
 
 async fn foreign_prompt_cancels_unanswered_input(

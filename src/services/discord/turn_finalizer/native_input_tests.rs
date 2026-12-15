@@ -703,35 +703,46 @@ async fn native_8148_receipt_actual_o_capture_settles_without_fixture_receipt_pg
     let pool = db.connect_and_migrate().await;
     let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let shared = r3_boot(&root, &singleton, &pool, 1);
-    let channel = 81489888;
-    let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel).await;
-    r3_keyed(&shared, channel, &id, &key).await;
-    let owner = r3_channel(&shared, channel).await;
-    assert!(
-        owner
-            .lock()
-            .await
-            .settlement()
-            .attempt(&id)
-            .unwrap()
-            .phase
-            .receipts()
-            .is_none()
-    );
-    let capture = SupplyCapture::new(&fixture, &dir.join("writer-actual-receipt"), true);
-    assert_eq!(deliver_fixture(&shared, capture, &id).await, Ok(true));
-    let state = owner.lock().await;
-    let attempt = state.settlement().attempt(&id).unwrap();
-    assert_eq!(attempt.phase.receipts().unwrap().len(), 1);
-    drop(state);
-    let completed: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM turns WHERE turn_id=$1 AND terminal_outcome='completed'",
-    )
-    .bind(crate::db::turns::discord_turn_id(channel, turn.user_msg_id))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(completed, 1);
+    for (channel, existing_receipt) in [(81489888, false), (81489889, true)] {
+        let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel).await;
+        r3_keyed(&shared, channel, &id, &key).await;
+        let owner = r3_channel(&shared, channel).await;
+        assert!(
+            owner
+                .lock()
+                .await
+                .settlement()
+                .attempt(&id)
+                .unwrap()
+                .phase
+                .receipts()
+                .is_none()
+        );
+        if existing_receipt {
+            let source = fixture.ticket.source.as_ref().unwrap();
+            let bytes = std::fs::read(&source.transcript).unwrap();
+            let end = bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+            terminal::exact_member(&owner, &id, &fixture, end as u64, bytes.len() as u64).await;
+        }
+        let capture = SupplyCapture::new(
+            &fixture,
+            &dir.join(format!("writer-actual-receipt-{channel}")),
+            true,
+        );
+        assert_eq!(deliver_fixture(&shared, capture, &id).await, Ok(true));
+        let state = owner.lock().await;
+        let attempt = state.settlement().attempt(&id).unwrap();
+        assert_eq!(attempt.phase.receipts().unwrap().len(), 1);
+        drop(state);
+        let completed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM turns WHERE turn_id=$1 AND terminal_outcome='completed'",
+        )
+        .bind(crate::db::turns::discord_turn_id(channel, turn.user_msg_id))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(completed, 1);
+    }
     pool.close().await;
     db.drop().await;
 }

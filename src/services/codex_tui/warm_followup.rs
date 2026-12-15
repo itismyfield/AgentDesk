@@ -654,9 +654,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn warm_followup_kills_and_relaunches_only_a_confirmed_tmux_session() {
-        use crate::services::codex_tui::host_input::spy::{
-            SpyGuard, SpyState, known, non_tmux_targets, resolved,
-        };
+        use crate::services::codex_tui::host_input::spy::{SpyGuard, SpyState, known, resolved};
+        use crate::services::codex_tui::host_input::tests::non_tmux_cases;
         use crate::services::codex_tui::host_input::{InputRefusal, InputRun, StopCause};
         use crate::services::session_host::HostKind;
 
@@ -698,7 +697,7 @@ mod tests {
         };
         let session = "AgentDesk-codex-p6b";
 
-        for (target, refusal) in non_tmux_targets() {
+        for (target, refusal) in non_tmux_cases() {
             let guard = SpyGuard::install(pinned());
             let (sender, _receiver) = std::sync::mpsc::channel();
             let entry = warm_followup_on(
