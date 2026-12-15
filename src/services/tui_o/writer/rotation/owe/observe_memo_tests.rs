@@ -176,10 +176,12 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
     );
     let seed = &native.seeds[&source];
     let anchored = (&[1][..], channel, &[][..]);
-    let stamp = seed.stamp(Use::Anchored, anchored, || &[]).unwrap();
+    let stamp = seed
+        .stamp_prepared(Use::Anchored, anchored, Vec::new)
+        .unwrap();
     assert!(stamp.spelled.is_none(), "anchors keep no spelling");
     let cached = seed
-        .stamp(Use::Anchored, anchored, || {
+        .stamp_prepared(Use::Anchored, anchored, || {
             panic!("memo hit prepared registrations")
         })
         .unwrap();
@@ -209,7 +211,7 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
 
 #[tokio::test]
 async fn an_open_barrier_reuses_only_the_exact_live_source_and_binding_tail() {
-    use super::super::Sources;
+    use super::super::{Lookup, Sources};
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::writer::actor::native_input::{EvidencePort, NativePort};
     use crate::services::tui_o::writer::binding::{

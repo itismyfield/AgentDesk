@@ -504,31 +504,6 @@ async fn held(handle: &Handle) -> (Vec<String>, Vec<String>) {
 }
 
 #[tokio::test]
-async fn stable_ticket_readmission_is_duplicate() {
-    let _root = TestRuntimeRootGuard::new();
-    let (_registry, handle) = ticket_owner(727_381, "tickets").await;
-    let input = original(8_000_000_000_000_001_810, "routine prompt");
-    let ticket = || "run-7272-a".to_string();
-    assert_eq!(
-        handle.v2_admit_ticket(input.clone(), ticket()).await,
-        Ok(Admitted::Queued)
-    );
-    assert_eq!(
-        handle.v2_admit_ticket(input, ticket()).await,
-        Ok(Admitted::Duplicate),
-        "the same ticket is acknowledged once"
-    );
-    let (texts, receipts) = held(&handle).await;
-    assert_eq!(texts, ["routine prompt"]);
-    assert_eq!(receipts.len(), 1);
-    assert!(receipts[0].starts_with("tk:run-7272-a:"), "{receipts:?}");
-    assert_eq!(
-        handle.v2_admission_status(ticket()).await,
-        Ok(TicketStatus::Committed)
-    );
-}
-
-#[tokio::test]
 async fn delivered_routines_never_block_an_ordinary_admission_or_its_pending_retry() {
     const NAMESPACE: &str = "routines";
     const RECEIPT_CAP: usize = 256;

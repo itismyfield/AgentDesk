@@ -178,32 +178,30 @@ pub(super) fn step(
     }
 }
 
-struct JudgedHistory {
+pub(crate) struct JudgedHistory {
     read: Arc<LogRead<Logged>>,
     reclaimed: Vec<bool>,
     ordered: bool,
 }
 
-/// `binding_events_since` with whether each record superseded its pane's waiting Pending as a
-/// prompt reclaim, judged by replaying the log through the writer's own fold.
-pub(crate) fn binding_events_judged_since(
-    channel_id: u64,
-    after_seq: u64,
-) -> io::Result<Vec<(BindingEvent, bool)>> {
-    let Some(path) = log_path(channel_id)? else {
-        return Ok(Vec::new());
-    };
-    judged_since_at(&path, after_seq, || {})
+impl JudgedHistory {
+    pub(crate) fn since(&self, after: u64) -> impl Iterator<Item = (&BindingEvent, bool)> {
+        let records = &self.read.records;
+        let start = if self.ordered {
+            records.partition_point(|line| line.event.seq <= after)
+        } else {
+            0
+        };
+        records[start..]
+            .iter()
+            .zip(self.reclaimed[start..].iter().copied())
+            .filter(move |(line, _)| line.event.seq > after)
+            .map(|(line, reclaimed)| (&line.event, reclaimed))
+    }
 }
 
-pub(super) fn judged_since_at(
-    path: &Path,
-    after_seq: u64,
-    mut on_apply: impl FnMut(),
-) -> io::Result<Vec<(BindingEvent, bool)>> {
-    // Holding the lock keeps a record that is being rolled back out of every read.
-    let _logs = lock_logs();
-    let history = read_cache::read(path, |path| {
+fn judged(path: &Path, mut on_apply: impl FnMut()) -> io::Result<Arc<JudgedHistory>> {
+    read_cache::read(path, |path| {
         let read = read_log::<Logged>(path)?;
         if read.lines != read.records.len() as u64 {
             let unreadable = read.lines - read.records.len() as u64;
@@ -227,18 +225,48 @@ pub(super) fn judged_since_at(
             reclaimed,
             ordered,
         })
-    })?;
-    let records = &history.read.records;
-    let start = if history.ordered {
-        records.partition_point(|line| line.event.seq <= after_seq)
-    } else {
-        0
+    })
+}
+
+pub(crate) fn binding_judgments(channel: u64) -> io::Result<Option<Arc<JudgedHistory>>> {
+    let Some(path) = log_path(channel)? else {
+        return Ok(None);
     };
-    Ok(records[start..]
-        .iter()
-        .zip(&history.reclaimed[start..])
-        .filter(|(line, _)| line.event.seq > after_seq)
-        .map(|(line, reclaimed)| (line.event.clone(), *reclaimed))
+    let _logs = lock_logs();
+    judged(&path, || {}).map(Some)
+}
+
+#[cfg(unix)]
+pub(crate) fn project_binding_history<T: Send + Sync + 'static>(
+    channel: u64,
+    project: impl FnOnce(Option<&JudgedHistory>) -> io::Result<T>,
+) -> io::Result<Arc<T>> {
+    let Some(path) = log_path(channel)? else {
+        return project(None).map(Arc::new);
+    };
+    let _logs = lock_logs();
+    read_cache::read(&path, |path| project(Some(&*judged(path, || {})?)))
+}
+
+pub(crate) fn binding_events_judged_since(
+    channel: u64,
+    after: u64,
+) -> io::Result<Vec<(BindingEvent, bool)>> {
+    let Some(path) = log_path(channel)? else {
+        return Ok(Vec::new());
+    };
+    judged_since_at(&path, after, || {})
+}
+
+pub(super) fn judged_since_at(
+    path: &Path,
+    after: u64,
+    on_apply: impl FnMut(),
+) -> io::Result<Vec<(BindingEvent, bool)>> {
+    let _logs = lock_logs();
+    Ok(judged(path, on_apply)?
+        .since(after)
+        .map(|(event, reclaimed)| (event.clone(), reclaimed))
         .collect())
 }
 

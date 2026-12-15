@@ -38,6 +38,7 @@ use super::actor::native_input::{hold, stopped, unless_stopped};
 pub use activation_io::{Custody, FencedFacts};
 pub use child_retirement::{ChildStores, keep_stoppable};
 pub use fresh_input::initial_fresh_refusal;
+pub(super) use managed_start::BootRetry;
 use recover::{Recovered, recover_boot};
 /// Only pane writers enter the native turn retirement callback.
 pub enum PaneAdoptionProvider {
@@ -145,15 +146,20 @@ pub trait HostIo: Send + Sync + 'static {
 /// Channels reserved by a host claim, and those whose actor is ready to take work.
 #[derive(Default)]
 pub struct Readiness {
-    hosted: Mutex<BTreeMap<u64, u64>>,
+    hosted: Mutex<BTreeMap<u64, HostSlot>>,
     ready: Mutex<BTreeSet<u64>>,
     live: Mutex<BTreeMap<u64, Live>>,
     startup_failures: Mutex<BTreeMap<u64, String>>,
     claims: AtomicU64,
 }
 
+struct HostSlot {
+    generation: u64,
+    boot: Option<managed_start::BootPriority>,
+}
+
 /// Keeps a channel reserved until every child settled; an abnormal exit closes readiness.
-pub struct ReadinessClaim {
+struct ReadinessClaim {
     readiness: Arc<Readiness>,
     channel: u64,
     generation: u64,
@@ -168,21 +174,6 @@ impl ReadinessClaim {
 
     fn record_startup_failure(&self, detail: &str) {
         locked(&self.readiness.startup_failures).insert(self.channel, detail.to_owned());
-    }
-
-    fn clear(&self, release: bool) {
-        let readiness = &self.readiness;
-        let mut hosted = locked(&readiness.hosted);
-        if hosted.get(&self.channel) != Some(&self.generation) {
-            return;
-        }
-        locked(&readiness.ready).remove(&self.channel);
-        locked(&readiness.live).remove(&self.channel);
-        if release {
-            hosted.remove(&self.channel);
-        } else if !self.settled.load(Ordering::SeqCst) {
-            self.record_startup_failure("writer actor ended abnormally");
-        }
     }
 }
 
@@ -220,7 +211,9 @@ impl Readiness {
     /// The generation whose claim hosts `channel`, read now. A claim is not a live host: one whose
     /// actor ended abnormally keeps it. No claim does mean no host, as each claims before it spawns.
     pub fn hosted_by(&self, channel: u64) -> Option<u64> {
-        locked(&self.hosted).get(&channel).copied()
+        locked(&self.hosted)
+            .get(&channel)
+            .map(|slot| slot.generation)
     }
     pub fn is_ready(&self, channel: u64) -> bool {
         locked(&self.ready).contains(&channel)
@@ -242,7 +235,13 @@ impl Readiness {
             return None;
         }
         let generation = self.claims.fetch_add(1, Ordering::SeqCst) + 1;
-        hosted.insert(channel, generation);
+        hosted.insert(
+            channel,
+            HostSlot {
+                generation,
+                boot: None,
+            },
+        );
         let readiness = Arc::clone(self);
         Some(ReadinessClaim {
             readiness,
@@ -311,7 +310,7 @@ impl Readiness {
 
     /// Rotated-away sources the channel's running actor has not retired, as its last poll read
     /// them; `None` when no actor runs, its store could not be read or Herdr is not configured.
-    pub fn rotation_unsettled(&self, channel: u64) -> Option<usize> {
+    fn rotation_unsettled(&self, channel: u64) -> Option<usize> {
         let live = locked(&self.live);
         let unsettled = &live.get(&channel)?.unsettled;
         unsettled.has_changed().ok()?;
@@ -663,7 +662,7 @@ impl ManagedWriterHandle {
     }
 }
 
-pub use managed_start::start_managed;
+pub use managed_start::{prioritize_waiting_input, start_managed};
 
 /// Resolves once the writer is told to stop; a detached writer, whose sender is gone, never is.
 /// A channel not adopted before its first `init` stays Legacy's for this process.
@@ -749,6 +748,7 @@ async fn host_channel<I: HostIo>(
             return hold(&alarms, channel, &error.detail);
         }
     };
+    claim.stop_prioritizing();
     // Seeded before the port wait, so a recovered panel tick already knows O's newest post.
     let phase = boot.phase("wait_metadata");
     let metadata = fresh_input::wait_metadata(&store, &alarms, &stopping).await;

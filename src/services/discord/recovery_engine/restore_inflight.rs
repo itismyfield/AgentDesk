@@ -84,7 +84,11 @@ pub async fn restore_inflight_turns(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
-    let states = inflight::load_inflight_states(provider);
+    let mut states = inflight::load_inflight_states(provider);
+    states.retain(|state| {
+        state.born_generation != shared.restart.current_generation
+            || shared.inflight_restart_in_scope(ChannelId::new(state.channel_id))
+    });
     let (states, mut boot) = super::receipt_settle::settle_boot(shared, states).await;
     observe_restore_inflight_snapshot(
         provider,
@@ -116,6 +120,7 @@ pub async fn restore_inflight_states(
     #[cfg(unix)]
     let channels: Vec<u64> = states.iter().map(|state| state.channel_id).collect();
     for mut state in states {
+        let _finishing = shared.finishing_inflight(ChannelId::new(state.channel_id));
         if state.agy_recorded_output || replay_hold::hold_agy_imessage(&state) {
             continue;
         }

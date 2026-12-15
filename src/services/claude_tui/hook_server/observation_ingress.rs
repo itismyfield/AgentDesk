@@ -6,7 +6,10 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::services::tui_prompt_dedupe::binding_context::{BINDING_HEADER, decode_binding_header};
+use crate::services::tui_prompt_dedupe::binding_context::{
+    BINDING_HEADER, BindingContext, decode_binding_header, execution_context,
+};
+pub(super) use crate::services::tui_prompt_dedupe::pane_registration::claude_source_before_pin as before_pin;
 pub use crate::services::tui_prompt_dedupe::pane_registration::note_claude_pane_registration;
 use crate::services::tui_prompt_dedupe::pane_registration::pane_registration_failed;
 use axum::Json;
@@ -242,13 +245,16 @@ pub fn observe_binding_hook(
     }
 }
 
+pub(super) fn current_context(provider: &str, context: &BindingContext) -> bool {
+    execution_context(provider, &context.execution_nonce)
+        .is_ok_and(|canonical| canonical == *context)
+}
+
 pub(super) fn wake_writer(accepted: bool, event: &super::HookEvent) {
-    use crate::services::tui_prompt_dedupe::binding_context::execution_context;
     if accepted
         && let Some(context) = &event.original_context
         && let Some(channel) = context.channel_id
-        && execution_context(&event.provider, &context.execution_nonce)
-            .is_ok_and(|canonical| canonical == *context)
+        && current_context(&event.provider, context)
     {
         crate::services::tui_o::store::wake::wake(channel);
     }
