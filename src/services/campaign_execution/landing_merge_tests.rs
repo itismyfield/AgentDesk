@@ -350,7 +350,6 @@ async fn m7_fixed_worker_waits_for_approval_and_observes_main_after_stop_pg() {
                         findings: Vec::new(),
                         unverified: Vec::new(),
                         inherited: Vec::new(),
-                        webgpt: Vec::new(),
                     },
                 }),
             },

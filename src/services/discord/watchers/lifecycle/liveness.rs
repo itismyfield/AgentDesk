@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::discord::host_liveness;
 use crate::services::provider::session_probe::SessionLiveness;
+use crate::services::tmux_diagnostics::tmux_exit_reason_is_normal_completion;
 
 pub(crate) fn evaluate_liveness_probe(
     marker_present: bool,
@@ -119,8 +120,9 @@ pub(crate) async fn handle_tmux_watcher_observed_death(
         tracing::info!("  [{ts}] 👁 tmux session {tmux_session_name} ended, watcher stopping");
     }
     let reason_short = read_tmux_exit_reason(tmux_session_name);
-    let is_normal_completion =
-        tmux_death_is_normal_completion(reason_short.as_deref(), diagnostic.as_deref());
+    let is_normal_completion = reason_short
+        .as_deref()
+        .is_some_and(tmux_exit_reason_is_normal_completion);
     // The watcher cleanup path that follows an explicit cancel (user removed
     // the activity reaction or invoked /stop) writes
     // `record_tmux_exit_reason("watcher cleanup: dead session after turn")`
@@ -171,15 +173,6 @@ pub(crate) async fn handle_tmux_watcher_observed_death(
         cancel_induced_candidate,
         terminal_delivery_observed,
     );
-    // #3898 — the legacy "session ended … start a new session" Discord notice was
-    // removed. It false-fired on normal idle / cleanup / force-kill teardown
-    // (no `turn completed` / `exit:0` / `routine fresh` marker → classified
-    // abnormal) and was factually wrong (a pane death resumes via `--resume`, it
-    // does not start a fresh session). The genuine mid-turn crash signal is the
-    // restart handoff below; cancel suppression is still computed because it
-    // gates that handoff. `is_normal_completion` already folds in the exit-reason
-    // normal-completion check (`tmux_death_is_normal_completion`), so it is the
-    // single source of truth for the restart-handoff suppression.
     let attempt_restart_handoff = tmux_death_should_attempt_restart_handoff(
         cancel_induced,
         prompt_too_long_killed,
