@@ -92,6 +92,7 @@ fn probe_refuses_a_context_of_another_nonce() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn pane_checks_allow_identity_and_reject_other_herdr_variables() {
     let _root = crate::config::TestRuntimeRootGuard::new();
