@@ -19,16 +19,15 @@ impl<I: HostIo> Hosted<'_, I> {
                     (cursor.source.clone(), present)
                 })
                 .collect();
-            let observation =
-                resume::with_proof_budget(Box::pin(observed.starting(&self)), |alarm| {
-                    hold_after_policy(
-                        &self.alarms,
-                        channel,
-                        "missing-source restart metadata wait cap reached",
-                        alarm,
-                    );
-                });
-            let Some(observation) = unless_stopped(&self.stopping, observation).await else {
+            let start = resume::with_proof_budget(Box::pin(observed.starting(&self)), |alarm| {
+                hold_after_policy(
+                    &self.alarms,
+                    channel,
+                    "missing-source restart metadata wait cap reached",
+                    alarm,
+                );
+            });
+            let Some(observation) = unless_stopped(&self.stopping, start).await else {
                 break;
             };
             let Some(absent) = observation else {
