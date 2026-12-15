@@ -41,15 +41,11 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
     let mut paced_scan_phase2 = false;
     for candidate in candidates.values() {
         let channel_id = candidate.channel_id;
-        let _finished = if context.deps.boot.is_some() {
-            Some(shared_state::FinishingRestart(
-                shared,
-                channel_id,
-                shared_state::RestartWork::History,
-            ))
-        } else {
-            None
-        };
+        let _finished = context
+            .deps
+            .boot
+            .is_some()
+            .then(|| shared.finishing_history(channel_id));
 
         if unowned_channels.contains(&channel_id)
             || incomplete_recent_channels.contains(&channel_id)

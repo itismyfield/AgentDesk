@@ -128,14 +128,10 @@ fn release_stalled(
     });
     let (shared, provider) = (shared.clone(), provider.clone());
     tokio::spawn(async move {
-        if super::super::recovery_engine::herdr_stale_turn::try_closed(
-            &shared,
-            &provider,
-            turn_key.channel_id,
-            Some(&actor),
-        )
-        .await
-        .is_some()
+        if shared
+            .try_closed(&provider, turn_key.channel_id, Some(&actor))
+            .await
+            .is_some()
             || !legacy
             || !watcher_backstop_turn_is_terminal(&shared, turn_key, &provider, false)
         {
@@ -285,7 +281,7 @@ pub async fn reconcile(
 ) {
     let now = Instant::now();
     #[cfg(unix)]
-    super::native_prepare::reconcile_closed_boot(ledger, shared).await;
+    shared.reconcile_closed_boot(ledger).await;
     #[cfg(unix)]
     for entry in ledger.values_mut() {
         super::terminal_handler::native_policy::reconcile(entry, shared).await;

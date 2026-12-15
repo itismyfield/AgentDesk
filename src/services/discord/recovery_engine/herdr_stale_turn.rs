@@ -4,7 +4,7 @@ use std::fs::{File, Metadata};
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
-use super::super::session_transition::SessionTransitionLease;
+use super::super::herdr_terminate::root_replaced::ChannelTransition;
 use super::super::{SharedData, herdr_terminate::root_replaced, inflight, turn_finalizer};
 use super::o_delivery_progress::{self, Proof};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -38,7 +38,7 @@ pub async fn release_if_idle(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<bool> {
-    if let Some(released) = try_closed(shared, provider, channel, None).await {
+    if let Some(released) = shared.try_closed(provider, channel, None).await {
         return Some(released);
     }
     let row = inflight::load_inflight_state_read_only(provider, channel.get())?;
@@ -247,7 +247,9 @@ pub struct ClosedEpisodeProof {
     nonce: String,
     message: u64,
     before: Instant,
-    commit: ReleaseCommit,
+    input: String,
+    front: Option<(Option<String>, u64, u64)>,
+    apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
 }
 
 fn submitted(actor: &CancelToken, logical: &str, nonce: &str, start: &HerdrTurnStart) -> bool {
@@ -267,52 +269,55 @@ fn submitted(actor: &CancelToken, logical: &str, nonce: &str, start: &HerdrTurnS
         })
 }
 
-pub async fn collect_closed_episode_proof(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Result<Option<ClosedEpisodeProof>, String> {
-    if *provider != ProviderKind::Claude {
-        return Ok(None);
-    }
-    if let Some(row) = inflight::load_inflight_state_read_only_result(provider, channel.get())? {
-        if row.tui_terminal_kind == Some(NativeTerminalKind::Aborted) {
+impl SharedData {
+    pub async fn collect_closed_episode_proof(
+        self: &Arc<Self>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+    ) -> Result<Option<ClosedEpisodeProof>, String> {
+        if *provider != ProviderKind::Claude {
             return Ok(None);
         }
-        if row.herdr_turn_start.is_some()
-            && turn_finalizer::native_prepare::holds_row(shared, &row).await
+        if let Some(row) = inflight::load_inflight_state_read_only_result(provider, channel.get())?
         {
-            return collect(shared, channel, row)
-                .await
-                .map(Some)
-                .ok_or_else(|| "closed episode unproved".into());
-        }
-    }
-    if let Some(mailbox) = shared.mailbox_peek(channel) {
-        let active = mailbox
-            .try_snapshot()
-            .await
-            .map_err(|_| "mailbox unavailable")?;
-        if let Some(actor) = active.cancel_token
-            && actor
-                .herdr_interrupt_state()
-                .is_some_and(|state| state.turn_start.get().is_some())
-        {
-            let key = TurnKey::new(
-                channel,
-                active
-                    .active_user_message_id
-                    .ok_or("actor message missing")?
-                    .get(),
-                shared.restart.current_generation,
-            )
-            .with_episode_nonce(active.active_turn_nonce.as_deref());
-            if shared.turn_finalizer.native_scope(key, &actor).await? {
-                return Err("native episode start projection unavailable".into());
+            if row.tui_terminal_kind == Some(NativeTerminalKind::Aborted) {
+                return Ok(None);
+            }
+            if row.herdr_turn_start.is_some()
+                && turn_finalizer::native_prepare::holds_row(self, &row).await
+            {
+                return collect(self, channel, row)
+                    .await
+                    .map(Some)
+                    .ok_or_else(|| "closed episode unproved".into());
             }
         }
+        if let Some(mailbox) = self.mailbox_peek(channel) {
+            let active = mailbox
+                .try_snapshot()
+                .await
+                .map_err(|_| "mailbox unavailable")?;
+            if let Some(actor) = active.cancel_token
+                && actor
+                    .herdr_interrupt_state()
+                    .is_some_and(|state| state.turn_start.get().is_some())
+            {
+                let key = TurnKey::new(
+                    channel,
+                    active
+                        .active_user_message_id
+                        .ok_or("actor message missing")?
+                        .get(),
+                    self.restart.current_generation,
+                )
+                .with_episode_nonce(active.active_turn_nonce.as_deref());
+                if self.turn_finalizer.native_scope(key, &actor).await? {
+                    return Err("native episode start projection unavailable".into());
+                }
+            }
+        }
+        Ok(None)
     }
-    Ok(None)
 }
 
 async fn collect(
@@ -440,15 +445,9 @@ async fn collect(
         Err(ODeliveryError::Unknown(_)) => return None,
         Err(ODeliveryError::Pending(_)) => {
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-            if !super::super::outbound::o_delivery_evidence::o_range_receipts_delivered(
-                shared,
-                channel,
-                &start.source,
-                file,
-                (opener, end),
-                deadline,
-            )
-            .await?
+            if !shared
+                .o_range_receipts_delivered(channel, &start.source, file, (opener, end), deadline)
+                .await?
             {
                 return None;
             }
@@ -478,14 +477,7 @@ async fn collect(
     let proof = serde_json::json!({"row":row,"file":file,"start":opener,"end":end});
     let apply = Box::new(move || {
         let provider = &ProviderKind::Claude;
-        let path = inflight::inflight_state_path(
-            &inflight::inflight_runtime_root().ok_or("missing runtime")?,
-            provider,
-            channel.get(),
-        );
-        let _pin = inflight::try_lock_inflight_state_path(&path)?;
-        let current = inflight::load_inflight_state_read_only_result(provider, channel.get())?
-            .ok_or("inflight row missing")?;
+        let (_pin, current) = inflight::try_pin_current_row(provider, channel.get())?;
         if current.save_generation != row.save_generation
             || current.updated_at != row.updated_at
             || current.output_path != row.output_path
@@ -535,17 +527,6 @@ async fn collect(
         }
         history.try_prove_closed_episode(&namespace, &ticket, &proof, revision)
     });
-    let (state, finished) = (shared.clone(), actor.clone());
-    let released = Box::new(move || {
-        finished.mark_completion_cleanup();
-        super::super::saturating_decrement_global_active(&state);
-    });
-    let commit = ReleaseCommit::VerifiedClosedEpisode {
-        input,
-        front,
-        apply,
-        released,
-    };
     Some(ClosedEpisodeProof {
         channel,
         mailbox,
@@ -554,70 +535,83 @@ async fn collect(
         nonce,
         message,
         before,
-        commit,
+        input,
+        front,
+        apply,
     })
 }
 
-pub async fn commit_closed_episode_under_transition(
-    shared: &Arc<SharedData>,
-    lease: &SessionTransitionLease<'_, SharedData>,
-    proof: ClosedEpisodeProof,
-) -> bool {
-    let ClosedEpisodeProof {
-        channel,
-        mailbox,
-        observed,
-        actor,
-        nonce,
-        message,
-        before,
-        commit,
-    } = proof;
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        return false;
-    };
-    if !lease.matches(shared.as_ref(), channel)
-        || root_replaced::current(pool, &observed).await.is_err()
-    {
-        return false;
-    }
-    let persistence =
-        super::super::queue_persistence_context(shared, &ProviderKind::Claude, channel);
-    let result = mailbox
-        .release_turn_lease_if_matches(
+impl ClosedEpisodeProof {
+    pub async fn commit_under_transition(
+        self,
+        shared: &Arc<SharedData>,
+        lease: &ChannelTransition<'_>,
+    ) -> bool {
+        let ClosedEpisodeProof {
+            channel,
+            mailbox,
+            observed,
             actor,
-            poise::serenity_prelude::MessageId::new(message),
             nonce,
+            message,
             before,
-            persistence,
-            Some(commit),
-        )
-        .await;
-    if result.removed_token.is_none() {
-        return false;
+            input,
+            front,
+            apply,
+        } = self;
+        let Some(pool) = shared.pg_pool.as_ref() else {
+            return false;
+        };
+        if !lease.matches(shared.as_ref(), channel)
+            || root_replaced::current(pool, &observed).await.is_err()
+        {
+            return false;
+        }
+        let (persistence, released) = shared.closed_episode_release(channel, actor.clone());
+        let commit = ReleaseCommit::VerifiedClosedEpisode {
+            input,
+            front,
+            apply,
+            released,
+        };
+        let result = mailbox
+            .release_turn_lease_if_matches(
+                actor,
+                poise::serenity_prelude::MessageId::new(message),
+                nonce,
+                before,
+                persistence,
+                Some(commit),
+            )
+            .await;
+        if result.removed_token.is_none() {
+            return false;
+        }
+        mailbox.recovery_done().mark_done();
+        true
     }
-    mailbox.recovery_done().mark_done();
-    true
 }
 
-pub(in crate::services::discord) async fn try_closed(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    expected: Option<&Arc<CancelToken>>,
-) -> Option<bool> {
-    let proof = match collect_closed_episode_proof(shared, provider, channel).await {
-        Ok(Some(proof)) => proof,
-        Err(_) => return Some(false),
-        Ok(None) => return None,
-    };
-    if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &proof.actor)) {
-        return Some(false);
+impl SharedData {
+    pub(in crate::services::discord) async fn try_closed(
+        self: &Arc<Self>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        expected: Option<&Arc<CancelToken>>,
+    ) -> Option<bool> {
+        let proof = match self.collect_closed_episode_proof(provider, channel).await {
+            Ok(Some(proof)) => proof,
+            Err(_) => return Some(false),
+            Ok(None) => return None,
+        };
+        if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &proof.actor)) {
+            return Some(false);
+        }
+        let Ok(lease) = ChannelTransition::try_acquire(self.as_ref(), channel) else {
+            return Some(false);
+        };
+        Some(proof.commit_under_transition(self, &lease).await)
     }
-    let Ok(lease) = SessionTransitionLease::try_acquire(shared.as_ref(), channel) else {
-        return Some(false);
-    };
-    Some(commit_closed_episode_under_transition(shared, &lease, proof).await)
 }
 
 pub(super) fn read_ended_turn(

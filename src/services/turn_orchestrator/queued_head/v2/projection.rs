@@ -133,7 +133,7 @@ pub async fn readopt(
     Ok(adopted)
 }
 
-pub type EpisodeFront = Option<(Option<String>, u64, u64)>;
+type EpisodeFront = Option<(Option<String>, u64, u64)>;
 
 impl Owner {
     pub fn episode_front(&self) -> Result<EpisodeFront, String> {

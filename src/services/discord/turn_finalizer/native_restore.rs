@@ -293,14 +293,14 @@ impl RestoredInput {
         self.proof()?;
         if let Some(proof) = self.record.settlement.closed_episode_proof() {
             if !self.record.settlement.closed_episode_acked() {
-                super::settle_closed(
-                    shared,
-                    history,
-                    &self.record.namespace,
-                    &self.record.settlement.ticket,
-                    proof,
-                )
-                .await?;
+                shared
+                    .settle_closed(
+                        history,
+                        &self.record.namespace,
+                        &self.record.settlement.ticket,
+                        proof,
+                    )
+                    .await?;
                 self.record.settlement = history.try_native_settlement(
                     &self.record.namespace,
                     &self.record.settlement.ticket,
@@ -649,23 +649,87 @@ pub(super) async fn restore(
     failure.map_or(Ok(()), Err)
 }
 
-pub(in crate::services::discord::turn_finalizer) async fn reconcile_closed_boot(
-    ledger: &mut HashMap<LedgerKey, LedgerEntry>,
-    shared: &Arc<SharedData>,
-) {
-    let pending: Vec<_> = ledger
-        .values()
-        .flat_map(|entry| entry.native_boot_inputs.values())
-        .filter(|input| !input.settled && input.record.settlement.closed_episode_proof().is_some())
-        .map(|input| (**input).clone())
-        .collect();
-    if !pending.is_empty()
-        && let Err(error) = restore(pending, RestoreStep::Settle, shared, ledger).await
-    {
-        tracing::warn!(%error, "closed episode boot retry deferred");
+impl SharedData {
+    pub(in crate::services::discord::turn_finalizer) async fn settle_closed(
+        &self,
+        history: &Registry,
+        namespace: &str,
+        ticket: &Ticket,
+        proof: &serde_json::Value,
+    ) -> Result<bool, String> {
+        use super::super::super::{
+            inflight::{self, GuardedClearOutcome, InflightTurnState},
+            receipt_settle, runtime_store,
+        };
+        use crate::db::turns::TerminalOutcome;
+        let settlement = history.try_native_settlement(namespace, ticket)?;
+        if namespace.strip_prefix("claude/") != Some(self.token_hash.as_str())
+            || settlement.closed_episode_proof() != Some(proof)
+        {
+            return Err("closed episode proof ownership changed".into());
+        }
+        let channel = ChannelId::new(ticket.channel_id);
+        let mailbox = self.mailbox(channel);
+        let idle = || async { matches!(mailbox.has_active_turn().await, Ok(false)) };
+        if !settlement.closed_episode_acked() {
+            if !idle().await {
+                return Err("closed episode still has a live actor".into());
+            }
+            let row: InflightTurnState =
+                serde_json::from_value(proof["row"].clone()).map_err(|e| e.to_string())?;
+            let pool = self
+                .pg_pool
+                .as_ref()
+                .ok_or("closed episode receipt pool missing")?;
+            receipt_settle::commit_native_receipt(
+                pool,
+                &row,
+                &row.input_origin_ids,
+                chrono::Utc::now(),
+                TerminalOutcome::Completed,
+            )
+            .await?;
+            let (clear, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
+                &ProviderKind::Claude,
+                &row,
+                true,
+            );
+            if !matches!(
+                (clear, detail.reason),
+                (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
+            ) {
+                return Err(format!(
+                    "closed episode projection retained: {}",
+                    detail.reason
+                ));
+            }
+            history.try_ack_closed_episode(namespace, ticket, proof)?;
+        }
+        let root = runtime_store::runtime_root().ok_or("closed episode boot root missing")?;
+        let record = history.try_native_boot_record(namespace, ticket)?;
+        inflight::persist_native_boot_record_off_worker(root, record).await?;
+        Ok(idle().await)
+    }
+
+    pub(in crate::services::discord::turn_finalizer) async fn reconcile_closed_boot(
+        self: &Arc<Self>,
+        ledger: &mut HashMap<LedgerKey, LedgerEntry>,
+    ) {
+        let pending: Vec<_> = ledger
+            .values()
+            .flat_map(|entry| entry.native_boot_inputs.values())
+            .filter(|input| {
+                !input.settled && input.record.settlement.closed_episode_proof().is_some()
+            })
+            .map(|input| (**input).clone())
+            .collect();
+        if !pending.is_empty()
+            && let Err(error) = restore(pending, RestoreStep::Settle, self, ledger).await
+        {
+            tracing::warn!(%error, "closed episode boot retry deferred");
+        }
     }
 }
-
 pub async fn boot_ready(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     if !super::enabled() {
         return true;

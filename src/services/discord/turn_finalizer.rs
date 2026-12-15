@@ -40,7 +40,7 @@ pub mod native_effects;
 pub mod native_prepare;
 use actor_state::{panic_payload_summary, resolve_ledger_key};
 pub mod cleanup;
-pub mod completion_admission;
+mod completion_admission;
 mod completion_admission_actor;
 pub(in crate::services::discord) mod completion_signal;
 pub mod episode;

@@ -830,7 +830,7 @@ pub fn note_hook(
 
 /// A stop settled the unanswered turn ending at `end` of `path`: a fence at or before `end` (its
 /// own input and UserPromptSubmit hook) is spent; one past `end` belongs to a later input and stays.
-pub fn settle_unanswered_stop(path: &Path, end: u64) {
+pub(crate) fn settle_unanswered_stop(path: &Path, end: u64) {
     let canonical = std::fs::canonicalize(path).ok();
     let same = |other: &Path| {
         other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
@@ -856,10 +856,10 @@ pub fn empty_draft(capture: &str) -> bool {
         super::busy_inject::screen::Composer::Empty
     )
 }
-pub fn watch_draft(session: &str, path: Option<&Path>) {
+pub(crate) fn watch_draft(session: &str, path: Option<&Path>) {
     watch(session, path, true, None);
 }
-pub fn watch_current(session: &str, path: Option<&Path>) {
+pub(crate) fn watch_current(session: &str, path: Option<&Path>) {
     watch(session, path, false, None);
 }
 #[cfg(unix)]

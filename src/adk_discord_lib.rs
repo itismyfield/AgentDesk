@@ -438,6 +438,32 @@ pub mod services {
         #[cfg(any(test, feature = "test-support"))]
         pub use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
         use queue_dispatch::kickoff::{kickoff_idle_queue_channel, kickoff_idle_queues_with_deps};
+        #[cfg(unix)]
+        impl SharedData {
+            fn closed_episode_release(
+                self: &Arc<Self>,
+                channel: ChannelId,
+                actor: Arc<crate::services::provider::CancelToken>,
+            ) -> (
+                crate::services::turn_orchestrator::QueuePersistenceContext,
+                Box<dyn FnOnce() + Send>,
+            ) {
+                let runtime = self.clone();
+                let persistence = queue_persistence_context(
+                    self,
+                    &crate::services::provider::ProviderKind::Claude,
+                    channel,
+                );
+                (
+                    persistence,
+                    Box::new(move || {
+                        actor.mark_completion_cleanup();
+                        saturating_decrement_global_active(&runtime);
+                    }),
+                )
+            }
+        }
+
         use queue_dispatch::persistence_context as queue_persistence_context;
         use queue_dispatch::{
             AutomaticQueueProgression, MailboxTakeNextSoftOutcome,

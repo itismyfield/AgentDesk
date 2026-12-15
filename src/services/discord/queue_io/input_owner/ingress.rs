@@ -36,11 +36,11 @@ pub async fn notice_claimed<F: std::future::Future>(claimed: bool, future: F) ->
 }
 
 /// The one Pending contract; code, tests and the report state it in these words.
-pub const PENDING_CONTRACT: &str = "Pending은 Accepted·Consumed·재접수 가능한 일반 오류가 아니다. 재호출·복구에서 원 입력과 identity를 유지한다.";
+const PENDING_CONTRACT: &str = "Pending은 Accepted·Consumed·재접수 가능한 일반 오류가 아니다. 재호출·복구에서 원 입력과 identity를 유지한다.";
 
 /// The owner has not confirmed this ticket's admission; see [`PENDING_CONTRACT`].
 #[derive(Debug, PartialEq, Eq)]
-pub struct OwnerPending(pub AdmissionTicket);
+pub struct OwnerPending(pub(super) AdmissionTicket);
 
 impl std::fmt::Display for OwnerPending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -543,7 +543,7 @@ async fn admit_raw(
 
 /// The ticket a Discord original derives from its provider, channel and sources, so every
 /// re-entry of the same message, after Pending or a restart, names the same admission.
-pub fn discord_ticket(
+fn discord_ticket(
     provider: &ProviderKind,
     channel: ChannelId,
     message: u64,

@@ -9,9 +9,6 @@ use super::queue_io::input_owner::{
     origin::InputOrigin,
 };
 use crate::services::discord::queue_io::{input_owner::ingress, retained_notice};
-use crate::services::discord::recovery_engine::herdr_stale_turn::{
-    collect_closed_episode_proof, commit_closed_episode_under_transition,
-};
 use crate::services::discord::turn_lease;
 use crate::services::discord::{ChannelId, SharedData, session_transition::SessionTransitionLease};
 use crate::services::provider::ProviderKind;
@@ -379,7 +376,7 @@ async fn release(
     release_with(
         shared, channel, hold,
         |expected| async move {
-            match collect_closed_episode_proof(shared, &hold.provider, id).await {
+            match shared.collect_closed_episode_proof(&hold.provider, id).await {
                 Ok(Some(proof)) => Ok(HoldWitness::Closed(proof)),
                 Ok(None) => observe(shared, channel, &expected).await.map(HoldWitness::Legacy),
                 Err(error) => {
@@ -388,7 +385,7 @@ async fn release(
                 }
             }
         },
-        |lease, proof| async move { commit_closed_episode_under_transition(shared, &lease, proof).await },
+        |lease, proof| async move { proof.commit_under_transition(shared, &lease).await },
     ).await
 }
 

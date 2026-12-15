@@ -37,7 +37,7 @@ pub(super) fn turn_nonce_guard_matches(
 pub enum ReleaseCommit {
     VerifiedClosedEpisode {
         input: String,
-        front: super::queued_head::v2::projection::EpisodeFront,
+        front: Option<(Option<String>, u64, u64)>,
         apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
         released: Box<dyn FnOnce() + Send>,
     },

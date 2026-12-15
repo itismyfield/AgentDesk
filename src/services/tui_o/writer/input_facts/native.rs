@@ -97,7 +97,7 @@ pub use crate::services::tui_input::human_frame::history::v2::native::{
 use crate::services::tui_input::human_frame::history::v2::native::same_registered_file;
 
 #[cfg(unix)]
-pub fn with_devices(mut registration: Registration, devices: &[u64]) -> Registration {
+pub(crate) fn with_devices(mut registration: Registration, devices: &[u64]) -> Registration {
     if !devices.is_empty() {
         std::sync::Arc::make_mut(&mut registration)
             .devices
@@ -287,7 +287,7 @@ mod projection {
             state: super::super::TurnState::Idle,
             through: offset,
         };
-        let mut queued = super::super::queued::QueuedInputs::default();
+        let mut queued = super::super::new_queue_tracker();
         let (mut opened, mut ended, mut closed) = (None, false, false);
         while projection.through < end {
             let prior = capture.read_through();

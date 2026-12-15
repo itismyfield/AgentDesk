@@ -8,7 +8,6 @@ use super::*;
 #[path = "native_restore.rs"]
 mod native_restore;
 use crate::services::tui_input::human_frame::history::v2::{Registry, native::Ticket};
-pub(super) use native_restore::reconcile_closed_boot;
 pub use native_restore::{BootInputs, boot_ready};
 pub(in crate::services::discord) use native_restore::{RestoreStep, RestoredInput};
 
@@ -327,64 +326,6 @@ pub(in crate::services::discord) async fn closed_input(
         return None;
     }
     input.closed_identity()
-}
-
-pub(super) async fn settle_closed(
-    shared: &Arc<SharedData>,
-    history: &Registry,
-    namespace: &str,
-    ticket: &Ticket,
-    proof: &serde_json::Value,
-) -> Result<bool, String> {
-    use super::super::{
-        inflight::{self, GuardedClearOutcome, InflightTurnState},
-        receipt_settle, runtime_store,
-    };
-    use crate::db::turns::TerminalOutcome;
-    let settlement = history.try_native_settlement(namespace, ticket)?;
-    if namespace.strip_prefix("claude/") != Some(shared.token_hash.as_str())
-        || settlement.closed_episode_proof() != Some(proof)
-    {
-        return Err("closed episode proof ownership changed".into());
-    }
-    let channel = ChannelId::new(ticket.channel_id);
-    let mailbox = shared.mailbox(channel);
-    let idle = || async { matches!(mailbox.has_active_turn().await, Ok(false)) };
-    if !settlement.closed_episode_acked() {
-        if !idle().await {
-            return Err("closed episode still has a live actor".into());
-        }
-        let row: InflightTurnState =
-            serde_json::from_value(proof["row"].clone()).map_err(|e| e.to_string())?;
-        let pool = shared
-            .pg_pool
-            .as_ref()
-            .ok_or("closed episode receipt pool missing")?;
-        receipt_settle::commit_native_receipt(
-            pool,
-            &row,
-            &row.input_origin_ids,
-            chrono::Utc::now(),
-            TerminalOutcome::Completed,
-        )
-        .await?;
-        let (clear, detail) =
-            GuardedClearOutcome::for_native_snapshot_with_detail(&ProviderKind::Claude, &row, true);
-        if !matches!(
-            (clear, detail.reason),
-            (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
-        ) {
-            return Err(format!(
-                "closed episode projection retained: {}",
-                detail.reason
-            ));
-        }
-        history.try_ack_closed_episode(namespace, ticket, proof)?;
-    }
-    let root = runtime_store::runtime_root().ok_or("closed episode boot root missing")?;
-    let record = history.try_native_boot_record(namespace, ticket)?;
-    inflight::persist_native_boot_record_off_worker(root, record).await?;
-    Ok(idle().await)
 }
 
 pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntry>) {

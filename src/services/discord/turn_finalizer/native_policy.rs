@@ -350,14 +350,9 @@ pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
             let input = Arc::clone(primary);
             entry.native_control = Some(tokio::spawn(async move {
                 let proof = closed.closed_episode_proof()?;
-                match super::super::native_prepare::settle_closed(
-                    &shared,
-                    &input.history,
-                    &input.namespace,
-                    &closed.ticket,
-                    proof,
-                )
-                .await
+                match shared
+                    .settle_closed(&input.history, &input.namespace, &closed.ticket, proof)
+                    .await
                 {
                     Ok(wake) => Some(wake),
                     Err(error) => {

@@ -699,6 +699,10 @@ impl SharedData {
         FinishingRestart(self, channel, RestartWork::Inflight)
     }
 
+    pub fn finishing_history(self: &Arc<Self>, channel: ChannelId) -> impl Drop + '_ {
+        FinishingRestart(self, channel, RestartWork::History)
+    }
+
     pub fn remaining_restart_work(&self, work: RestartWork) -> Vec<ChannelId> {
         self.restart
             .channel_recovery
@@ -710,7 +714,7 @@ impl SharedData {
     }
 }
 
-pub struct FinishingRestart<'a>(pub &'a Arc<SharedData>, pub ChannelId, pub RestartWork);
+struct FinishingRestart<'a>(&'a Arc<SharedData>, ChannelId, RestartWork);
 
 impl Drop for FinishingRestart<'_> {
     fn drop(&mut self) {

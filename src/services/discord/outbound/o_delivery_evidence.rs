@@ -372,57 +372,51 @@ async fn terminal_manifest(root: &Path, frame: &Frame<'_>, deadline: Instant) ->
     .flatten()
 }
 
-pub(in crate::services::discord) async fn o_range_receipts_delivered(
-    shared: &SharedData,
-    channel: ChannelId,
-    path: &Path,
-    file: (u64, u64),
-    range: (u64, u64),
-    deadline: Instant,
-) -> Option<bool> {
-    let bot = shared
-        .http
-        .cached_serenity_ctx
-        .get()?
-        .cache
-        .current_user()
-        .id
-        .get();
-    if bot == 0 {
-        return None;
+impl SharedData {
+    pub(in crate::services::discord) async fn o_range_receipts_delivered(
+        &self,
+        channel: ChannelId,
+        path: &Path,
+        file: (u64, u64),
+        range: (u64, u64),
+        deadline: Instant,
+    ) -> Option<bool> {
+        let bot = self
+            .http
+            .cached_serenity_ctx
+            .get()?
+            .cache
+            .current_user()
+            .id
+            .get();
+        if bot == 0 {
+            return None;
+        }
+        let root = crate::config::runtime_root()?;
+        let dir = root.clone();
+        let path = path.to_path_buf();
+        let channel = channel.get();
+        let plan = tokio::time::timeout_at(
+            deadline,
+            tokio::task::spawn_blocking(move || {
+                manifest::build_closed_episode(
+                    &dir,
+                    manifest::Query {
+                        provider: &ProviderKind::Claude,
+                        channel,
+                        path: &path,
+                        file,
+                        range,
+                    },
+                    deadline,
+                )
+            }),
+        )
+        .await
+        .ok()?
+        .ok()??;
+        range_receipts(&root, channel, self.pg_pool.as_ref(), bot, &plan, deadline).await
     }
-    let root = crate::config::runtime_root()?;
-    let dir = root.clone();
-    let path = path.to_path_buf();
-    let channel = channel.get();
-    let plan = tokio::time::timeout_at(
-        deadline,
-        tokio::task::spawn_blocking(move || {
-            manifest::build_closed_episode(
-                &dir,
-                manifest::Query {
-                    provider: &ProviderKind::Claude,
-                    channel,
-                    path: &path,
-                    file,
-                    range,
-                },
-                deadline,
-            )
-        }),
-    )
-    .await
-    .ok()?
-    .ok()??;
-    range_receipts(
-        &root,
-        channel,
-        shared.pg_pool.as_ref(),
-        bot,
-        &plan,
-        deadline,
-    )
-    .await
 }
 
 async fn range_receipts(
