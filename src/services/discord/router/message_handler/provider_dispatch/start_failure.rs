@@ -448,9 +448,9 @@ impl Failure {
         // A refusal typed by a cause a later look may clear waits; it counts no failed start.
         if unsent
             && !stopped
-            && let Some(pending) = pending
+            && let Some((cause, read)) = pending
         {
-            self.wait_for_retry(turn.channel_id, pending.cause, Some(pending.read));
+            self.wait_for_retry(turn.channel_id, cause, Some(read));
         }
         if stopped || unsent {
             // A cleanup cancel (the producer's own pre-key unwind) publishes no cause; a stop does,

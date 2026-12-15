@@ -2,7 +2,7 @@
 use super::*;
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::services::discord::queue_io::input_admission::Admission;
-use crate::services::discord::queue_io::input_ingress;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::router::boot_probe::install_final_local_probe;
 use crate::services::discord::shared_state::test_rest;
 use serde_json::json;
@@ -105,7 +105,7 @@ async fn owner_front_reentry_rechecks_changed_requirements_pg() {
         item.source_message_ids,
         submission.request.source_message_ids
     );
-    let original = input_ingress::original(&ProviderKind::Claude, channel, None, &item).unwrap();
+    let original = ingress::original(&ProviderKind::Claude, channel, None, &item).unwrap();
     assert!(matches!(
         original.admit(&mailbox).await,
         Admission::Accepted(_)

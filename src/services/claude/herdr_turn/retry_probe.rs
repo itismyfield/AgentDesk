@@ -14,10 +14,7 @@ use crate::services::claude_tui::busy_inject::Screen;
 /// One read of the cause a retry wait holds on.
 pub type CauseRead = Box<dyn FnMut() -> Screen + Send>;
 
-pub struct RetryObservation {
-    pub cause: Cause,
-    pub read: CauseRead,
-}
+pub type RetryObservation = (Cause, CauseRead);
 
 thread_local! {
     static LEFT: RefCell<Option<RetryObservation>> = const { RefCell::new(None) };
@@ -38,7 +35,7 @@ pub(super) fn refused(
         session_id.to_owned(),
         cause.clone(),
     );
-    LEFT.with(|left| *left.borrow_mut() = Some(RetryObservation { cause, read }));
+    LEFT.with(|left| *left.borrow_mut() = Some((cause, read)));
     wire
 }
 

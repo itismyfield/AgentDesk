@@ -3,7 +3,7 @@
 use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
-use crate::services::discord::queue_io::input_ingress;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::shared_state::test_rest;
 use crate::services::discord::{Intervention, SharedData};
 use crate::services::provider::ProviderKind;
@@ -134,7 +134,7 @@ fn arrival(message: u64, author: u64, bot: bool, merge: bool) -> Intervention {
 async fn catch_up_enqueue(shared: &Arc<SharedData>, item: &Intervention) {
     shared.restart.reconcile_done.store(false, Relaxed);
     let queued =
-        input_ingress::enqueue(shared, &ProviderKind::Claude, ChannelId::new(CHANNEL), item).await;
+        ingress::enqueue(shared, &ProviderKind::Claude, ChannelId::new(CHANNEL), item).await;
     assert!(queued.is_some_and(|outcome| outcome.enqueued));
 }
 

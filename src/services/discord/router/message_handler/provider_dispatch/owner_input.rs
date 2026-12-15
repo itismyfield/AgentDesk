@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use super::StreamingTurn;
-use crate::services::claude::herdr_turn::{retry_probe::RetryObservation, take_retry_probe};
+use crate::services::claude::herdr_turn::retry_probe::{self, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::BusyOperation;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
@@ -24,7 +24,7 @@ use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure, NoKey, Refusal,
 };
 use crate::services::discord::queue_io::input_owner::{
-    delay_notice, held_watch, pump, restart_seed, target,
+    delay_notice, held_watch, ingress, pump, restart_seed, start, target,
 };
 use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -204,7 +204,6 @@ pub(in crate::services::discord) fn owner_drive(
         #[cfg(unix)]
         let settle = (runtime.clone(), front.1.message_id);
         let handoff = async move {
-            use crate::services::discord::queue_io::input_ingress as ingress;
             let original = front.clone();
             #[cfg(unix)]
             if runtime.as_ref().is_some_and(|shared| {
@@ -786,9 +785,8 @@ pub(in crate::services::discord) async fn admit_start(
     channel: ChannelId,
     (turn_id, text): (&str, &str),
     mut provenance: serde_json::Value,
-) -> Option<crate::services::discord::queue_io::input_ingress::Intake> {
-    use crate::services::discord::queue_io::input_ingress::{self as ingress, Intake};
-    use crate::services::discord::queue_io::input_owner::start;
+) -> Option<ingress::Intake> {
+    use ingress::Intake;
     let execution = ingress::execution(&shared.provider, channel.get());
     if !execution.owner_takes(InputOrigin::HttpStart) {
         return None;
@@ -1567,9 +1565,9 @@ impl Launch {
         self,
         drive: impl FnOnce() -> Result<(), String>,
     ) -> (Attempt, Option<RetryObservation>) {
-        drop(take_retry_probe());
+        drop(retry_probe::take());
         let driven = drive();
-        let pending = take_retry_probe();
+        let pending = retry_probe::take();
         if let Some(Err(error)) = self.attempted.take() {
             return (Err(error), None);
         }
