@@ -180,6 +180,8 @@ pub(crate) mod tests;
 
 #[cfg(unix)]
 pub type Projection = projection::Projection;
+#[cfg(unix)]
+pub use projection::closed_episode;
 
 #[cfg(unix)]
 mod projection {
@@ -244,6 +246,157 @@ mod projection {
         projection: Projection,
         partial: Vec<u8>,
         error: Option<String>,
+    }
+    pub fn closed_episode(
+        path: &std::path::Path,
+        session: &str,
+        file: (u64, u64),
+        offset: u64,
+        end: u64,
+        submitted_at: chrono::DateTime<chrono::Utc>,
+    ) -> Option<u64> {
+        use crate::services::tui_o::shadow::{
+            CaptureOutcome, SourceId,
+            capture::{Fingerprint, observation::ObservationCapture},
+        };
+
+        let limit = 64 * 1024 * 1024;
+        if session.is_empty() || offset >= end || end - offset > limit {
+            return None;
+        }
+        let source = SourceId {
+            session_id: session.to_owned(),
+            path: path.to_path_buf(),
+            dev: file.0,
+            ino: file.1,
+        };
+        let before = Fingerprint::path(&source).ok()?;
+        if before.len != end || (before.dev, before.ino) != file {
+            return None;
+        }
+        let mut capture = ObservationCapture::open(source.clone(), offset).ok()?;
+        let mut projection = Projection {
+            binding: SourceBinding {
+                channel_id: 0,
+                provider: ShadowProvider::Claude,
+                source,
+            },
+            facts: Vec::new(),
+            tracker: TurnTracker::starting_at(0),
+            awaiting_first_reply: None,
+            state: super::super::TurnState::Idle,
+            through: offset,
+        };
+        let mut queued = super::super::queued::QueuedInputs::default();
+        let (mut opened, mut ended, mut closed) = (None, false, false);
+        while projection.through < end {
+            let prior = capture.read_through();
+            let CaptureOutcome::Batch(batch) = capture.poll_until(256 * 1024, end, limit) else {
+                return None;
+            };
+            if capture.read_through() == prior {
+                return None;
+            }
+            for record in batch.records {
+                if record.start != projection.through {
+                    return None;
+                }
+                projection.through = record.end;
+                if record.line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                let value: Value = serde_json::from_slice(&record.line).ok()?;
+                if !terminal::parent_row(&projection.binding, &value).ok()? {
+                    continue;
+                }
+                let duration = value["type"] == "system" && value["subtype"] == "turn_duration";
+                let summary = value["type"] == "system" && value["subtype"] == "stop_hook_summary";
+                if summary
+                    && ((!value["preventedContinuation"].is_null()
+                        && value["preventedContinuation"] != false)
+                        || (!value["stopReason"].is_null() && value["stopReason"] != "")
+                        || ["hookErrors", "hookAdditionalContext"].iter().any(|key| {
+                            let entries = &value[*key];
+                            !(entries.is_null() || entries.as_array().is_some_and(Vec::is_empty))
+                        }))
+                {
+                    return None;
+                }
+                let completed_reply = value["type"] == "assistant"
+                    && value["message"]["stop_reason"] == "end_turn"
+                    && !value["message"]["content"]
+                        .as_array()
+                        .is_some_and(|blocks| {
+                            blocks.iter().any(|block| block["type"] == "tool_use")
+                        });
+                let facts = if summary {
+                    Vec::new()
+                } else if completed_reply
+                    && value["message"]["content"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+                {
+                    vec![RecordFact::Assistant]
+                } else {
+                    super::super::scoped_facts(&projection.binding, &projection.state, &value)
+                };
+                if closed && (duration || !facts.is_empty())
+                    || value["type"] == "result"
+                    || value["isApiErrorMessage"] == true
+                {
+                    return None;
+                }
+                let prompt = facts
+                    .iter()
+                    .any(|fact| matches!(fact, RecordFact::Prompt(true, _)));
+                if value["type"] == "assistant" {
+                    ended = opened.is_some() && completed_reply;
+                } else if prompt {
+                    ended = false;
+                }
+                let range = (record.start, record.end);
+                projection
+                    .read_value(range, &value, &record.line, facts)
+                    .ok()?;
+                let edges = projection
+                    .facts
+                    .last()
+                    .filter(|fact| fact.range == range)
+                    .map_or(&[][..], |fact| fact.boundaries.as_slice());
+                let new_open = match edges {
+                    [
+                        Edge::Opened {
+                            range,
+                            native_turn_id: Some(id),
+                        },
+                    ] if opened.is_none() && prompt && !id.is_empty() => {
+                        let timestamp =
+                            chrono::DateTime::parse_from_rfc3339(value["timestamp"].as_str()?)
+                                .ok()?;
+                        if timestamp.with_timezone(&chrono::Utc) < submitted_at {
+                            return None;
+                        }
+                        opened = Some(range.0);
+                        true
+                    }
+                    [Edge::Closed { aborted: false, .. }]
+                        if duration && ended && value["durationMs"].as_u64().is_some() =>
+                    {
+                        queued.closed();
+                        closed = true;
+                        false
+                    }
+                    [] if !duration => false,
+                    _ => return None,
+                };
+                queued.read(ShadowProvider::Claude, &value, !projection.idle(), new_open);
+            }
+        }
+        capture.validate_handoff().ok()?;
+        (closed
+            && queued.owed() == 0
+            && Fingerprint::path(&projection.binding.source).ok()? == before)
+            .then_some(opened?)
     }
     impl Projection {
         /// Kept facts and an estimate of their bytes, rows and boundaries included.
@@ -446,9 +599,18 @@ mod projection {
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());
             }
-            let row = row_key(&value);
-            let mut boundaries = Vec::new();
             let facts = super::super::scoped_facts(&self.binding, &self.state, &value);
+            self.read_value(range, &value, line, facts)
+        }
+        fn read_value(
+            &mut self,
+            range: (u64, u64),
+            value: &Value,
+            line: &[u8],
+            facts: Vec<RecordFact>,
+        ) -> Result<(), String> {
+            let row = row_key(value);
+            let mut boundaries = Vec::new();
             let strict = terminal::strict(&facts);
             for fact in facts {
                 if let (
@@ -497,7 +659,7 @@ mod projection {
                         _ if self.state != super::super::TurnState::Idle => {
                             boundaries.push(Edge::Closed {
                                 range,
-                                aborted: super::super::aborted(self.binding.provider, &value),
+                                aborted: super::super::aborted(self.binding.provider, value),
                             })
                         }
                         _ => {}
@@ -505,7 +667,7 @@ mod projection {
                     self.state = next;
                 }
             }
-            let queued = (!strict).then(|| super::classify(&value)).flatten();
+            let queued = (!strict).then(|| super::classify(value)).flatten();
             let event = queued.map(|event| match event {
                 QueueRecord::Enqueue(b) => {
                     Event::Enqueue(b.as_deref().map(frame_hashes).unwrap_or_default())
@@ -553,15 +715,15 @@ mod projection {
                     range,
                     row: value["uuid"].as_str().map(str::to_string),
                     receipt: (!strict)
-                        .then(|| receipt::read(&value, line, range))
+                        .then(|| receipt::read(value, line, range))
                         .flatten(),
-                    notice_absorption: notice_absorption::removal(&value, line),
-                    interrupt: strict.then(|| terminal::interrupt_hashes(&value)).flatten(),
+                    notice_absorption: notice_absorption::removal(value, line),
+                    interrupt: strict.then(|| terminal::interrupt_hashes(value)).flatten(),
                     event,
                     boundaries,
                     meta: value["isMeta"] == true
                         || crate::services::tui_o::shadow::identity::record_is_compact_summary(
-                            &value,
+                            value,
                         ),
                 });
             }

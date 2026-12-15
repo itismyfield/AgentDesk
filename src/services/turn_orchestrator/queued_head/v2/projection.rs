@@ -133,7 +133,21 @@ pub async fn readopt(
     Ok(adopted)
 }
 
+pub type EpisodeFront = Option<(Option<String>, u64, u64)>;
+
 impl Owner {
+    pub fn episode_front(&self) -> Result<EpisodeFront, String> {
+        let front = self.front();
+        if self.pending.is_some()
+            || self.native_reservation.is_some()
+            || self.snapshot.head_injection.is_some()
+            || (front.is_none() && !self.snapshot.items.is_empty())
+        {
+            return Err("queue front is reserved".into());
+        }
+        Ok(front.map(|(ticket, item)| (ticket, item.message_id, item.queued_generation)))
+    }
+
     /// The committed snapshot a checked purge compares, namespace included.
     pub fn fingerprint(&self) -> Result<String, String> {
         serde_json::to_string(&self.snapshot).map_err(|e| e.to_string())
@@ -148,6 +162,16 @@ impl Owner {
 }
 
 impl ChannelMailboxState {
+    pub(crate) fn episode_front(&self) -> Result<EpisodeFront, String> {
+        if let Some(owner) = &self.queued_head.v2 {
+            return owner.episode_front();
+        }
+        Ok(self
+            .intervention_queue
+            .first()
+            .map(|item| (None, item.message_id.get(), item.queued_generation)))
+    }
+
     /// The V2 owner's waiting depth, by [`Owner::waiting`].
     pub(crate) fn v2_len(&self) -> Option<usize> {
         (self.queued_head.v2.as_ref()).map(Owner::waiting)

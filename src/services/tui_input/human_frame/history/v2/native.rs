@@ -4,6 +4,8 @@ pub use crate::domain::human_input::native_source::{Episode, Ticket};
 #[cfg(unix)]
 #[path = "native_barrier.rs"]
 pub(crate) mod barrier;
+#[path = "native_closed_episode.rs"]
+mod closed_episode;
 #[cfg(unix)]
 #[path = "native_control.rs"]
 pub mod control;
@@ -58,6 +60,7 @@ fn scoped_registrations(
     (settlement_items(state, false))
         .filter(|(_, _, r)| {
             r.ticket.channel_id == ticket.channel_id
+                && !r.closed_episode_acked()
                 && r.ticket.source.as_ref().is_none_or(|s| {
                     s.provider == source.provider
                         && s.session_id == source.session_id
@@ -195,7 +198,9 @@ impl RestoredRecord {
         if record.namespace.is_empty()
             || record.namespace != record.registration.namespace
             || record.registration.native_settlement.as_ref() != Some(&record.settlement)
-            || (record.settlement.cleanup_complete && record.settlement.outcome.is_none())
+            || (record.settlement.cleanup_complete
+                && record.settlement.outcome.is_none()
+                && !record.settlement.closed_episode_acked())
         {
             return Err("native custody registration mismatch".into());
         }
@@ -247,7 +252,10 @@ pub(super) fn boot_records_in(snapshot: &Snapshot, provider: &str) -> Result<Vec
             registration
                 .native_settlement
                 .as_ref()
-                .filter(|s| !s.cleanup_complete)
+                .filter(|s| {
+                    !s.cleanup_complete
+                        || (s.closed_episode_proof().is_some() && !s.closed_episode_acked())
+                })
                 .map(|s| (registration, s, entry))
         })
         .map(|(registration, settlement, entry)| {
@@ -384,6 +392,7 @@ impl Registry {
                         }
                         settled.extra.insert(key.clone(), value.clone());
                     }
+                    settled.validate_registration(&normalized)?;
                     normalized.native_settlement = Some(settled);
                     incoming = normalized;
                 }
@@ -561,7 +570,10 @@ impl Registry {
                 .native_settlement
                 .as_mut()
                 .ok_or("native ticket missing")?;
-            if current.ticket != *ticket || !outcome.valid() {
+            if current.ticket != *ticket
+                || !outcome.valid()
+                || current.closed_episode_proof().is_some()
+            {
                 return Err("native result ticket mismatch".into());
             }
             match &current.outcome {
@@ -645,7 +657,10 @@ impl Registry {
                     .native_settlement
                     .as_mut()
                     .ok_or("native ticket missing")?;
-                if current.ticket != *ticket || !outcome.valid() {
+                if current.ticket != *ticket
+                    || !outcome.valid()
+                    || current.closed_episode_proof().is_some()
+                {
                     return Err("native result ticket mismatch".into());
                 }
                 match &current.outcome {

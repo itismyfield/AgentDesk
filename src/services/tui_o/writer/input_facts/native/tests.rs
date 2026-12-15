@@ -354,3 +354,84 @@ fn native_9054_fifo_terminal_boundary() {
         );
     }
 }
+
+#[test]
+fn closed_episode_keeps_a_single_merged_run_and_rejects_new_or_pending_work() {
+    let f = Fixture::new();
+    let path = &f.binding.source.path;
+    let timestamp = "2026-12-15T08:41:55Z";
+    let submitted = chrono::DateTime::parse_from_rfc3339(timestamp)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let prompt =
+        |id: &str| json!({"type":"user","uuid":id,"timestamp":timestamp,"message":{"content":id}});
+    let answer = json!({
+        "type":"assistant","uuid":"reply","apiBlockIndex":0,
+        "message":{"id":"reply","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}
+    });
+    let duration = json!({"type":"system","subtype":"turn_duration","durationMs":23});
+    let summary =
+        json!({"type":"system","subtype":"stop_hook_summary","preventedContinuation":false});
+    let merged = [prompt("F1"), prompt("F2"), prompt("F3"), answer, summary];
+    let file = (f.binding.source.dev, f.binding.source.ino);
+    let range = |start| {
+        closed_episode(
+            path,
+            "parent",
+            file,
+            start,
+            std::fs::metadata(path).unwrap().len(),
+            submitted,
+        )
+    };
+    f.append(&[json!({"type":"system","subtype":"metadata"})]);
+    let start = std::fs::metadata(path).unwrap().len();
+    f.append(&merged);
+    let before_close = std::fs::metadata(path).unwrap().len();
+    assert_eq!(
+        range(start),
+        None,
+        "stop-hook metadata cannot close this episode"
+    );
+    f.append(&[duration.clone()]);
+    let closed = std::fs::metadata(path).unwrap().len();
+    assert_eq!(range(start), Some(start));
+    assert_eq!(range(start - 1), None, "start cannot split a line");
+    for late in [
+        prompt("another-run"),
+        duration.clone(),
+        json!({"type":"queue-operation","operation":"enqueue","content":"unprocessed"}),
+    ] {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(closed)
+            .unwrap();
+        f.append(&[late]);
+        assert_eq!(range(start), None);
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(before_close)
+        .unwrap();
+    f.append(&[json!({"type":"user","uuid":"interrupt","message":{"content":"[Request interrupted by user]"}})]);
+    assert_eq!(range(start), None);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(before_close)
+        .unwrap();
+    f.append(&[duration]);
+    assert_eq!(range(start), Some(start));
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(b"{")
+        .unwrap();
+    assert_eq!(range(start), None);
+}

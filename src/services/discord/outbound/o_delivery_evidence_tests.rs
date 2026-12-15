@@ -335,10 +335,14 @@ impl Fixture {
                 _=>json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":format!("body-{index}"),"content":[{"type":"output_text","text":text}]}}),
             });
         }
-        values.push(ending.unwrap_or_else(|| match provider {
+        let ending = ending.unwrap_or_else(|| match provider {
             ProviderKind::Claude => json!({"type":"system","subtype":"stop_hook_summary"}),
             _ => json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1"}}),
-        }));
+        });
+        match ending {
+            serde_json::Value::Array(ending) => values.extend(ending),
+            record => values.push(record),
+        }
         let mut raw = vec![b' '; prefix.map_or(0, |(bytes, _)| bytes)];
         if let Some(last) = raw.last_mut() {
             *last = b'\n';
@@ -807,6 +811,10 @@ async fn i7441b_mixed_local_and_pg_receipts_cover_all_pieces_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(test)]
+#[path="o_closed_episode_tests.rs"]
+mod closed_episode;
 
 #[cfg(test)]
 #[tokio::test]

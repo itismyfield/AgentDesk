@@ -98,9 +98,11 @@ async fn actual_actor_uncaptured_end_cannot_close_carried_turn() {
             ..owes(0, 0, 0, 0)
         })
     );
+    let file =
+        crate::services::tui_o::shadow::capture::file_identity(&std::fs::metadata(&path).unwrap());
     assert_eq!(
         drained.captured,
-        vec![(path.clone(), len)],
+        vec![(path.clone(), file, len)],
         "captured through the end"
     );
 
@@ -109,10 +111,10 @@ async fn actual_actor_uncaptured_end_cannot_close_carried_turn() {
     append(&path, &row("m1", "last"));
     let end = std::fs::metadata(&path).unwrap().len();
     let stale = owed.borrow().clone().unwrap();
-    assert!(stale.captured.iter().all(|(_, through)| *through < end));
+    assert!(stale.captured.iter().all(|(_, _, through)| *through < end));
     polls(2).await;
     let caught = owed.borrow().clone().unwrap();
-    assert_eq!(caught.captured, vec![(path.clone(), end)]);
+    assert_eq!(caught.captured, vec![(path.clone(), file, end)]);
     assert_eq!(harness.port.posts(), ["last"]);
 
     // A line still being written is read past by the file length but not captured: the actor
@@ -126,7 +128,7 @@ async fn actual_actor_uncaptured_end_cannot_close_carried_turn() {
     assert_eq!(partial.uncaptured, 1, "{partial:?}");
     assert_eq!(
         partial.captured,
-        vec![(path.clone(), end)],
+        vec![(path.clone(), file, end)],
         "short of the torn line"
     );
     assert!(end < len);
@@ -135,7 +137,7 @@ async fn actual_actor_uncaptured_end_cannot_close_carried_turn() {
     let whole = std::fs::metadata(&path).unwrap().len();
     assert_eq!(
         owed.borrow().clone().unwrap().captured,
-        vec![(path.clone(), whole)]
+        vec![(path.clone(), file, whole)]
     );
     halt(stop, task).await;
 }

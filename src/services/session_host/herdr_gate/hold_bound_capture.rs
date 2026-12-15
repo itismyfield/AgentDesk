@@ -82,6 +82,9 @@ impl HerdrTarget {
             return false;
         };
         let now = chrono::Utc::now();
+        let Ok(witness) = self.0.transport.server_witness() else {
+            return false;
+        };
         if context.tmux_session != *session
             || context.owner_runtime_root != owner.runtime_root
             || context
@@ -100,9 +103,6 @@ impl HerdrTarget {
         let call = self
             .0
             .call(contract::capture_ansi_request(self.pane_id(), 0));
-        let Ok(witness) = self.0.transport.server_witness() else {
-            return false;
-        };
         let (outcome, answered) = self.0.transport.call(&call);
         if answered.as_ref() != Ok(&witness) {
             return false;

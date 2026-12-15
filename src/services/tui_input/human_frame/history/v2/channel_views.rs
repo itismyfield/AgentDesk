@@ -87,7 +87,10 @@ pub(super) fn settlement_items(
 }
 
 fn evidence_open(settlement: &native::Settlement) -> bool {
-    settlement.outcome.is_none() && !settlement.cleanup_complete && !settlement.not_sent()
+    settlement.outcome.is_none()
+        && !settlement.cleanup_complete
+        && !settlement.not_sent()
+        && !settlement.closed_episode_acked()
 }
 
 pub(super) fn evidence_item((registration, entry, settlement): Item<'_>) -> Derived {
@@ -96,7 +99,9 @@ pub(super) fn evidence_item((registration, entry, settlement): Item<'_>) -> Deri
     Ok(Arc::new(native::EvidenceRegistration {
         devices: Vec::new(),
         namespace: registration.namespace.clone(),
-        candidate: open && !settlement.extra.contains_key("foreign_prompt_barrier"),
+        candidate: open
+            && !settlement.extra.contains_key("foreign_prompt_barrier")
+            && settlement.closed_episode_proof().is_none(),
         not_sent: settlement.not_sent(),
         barrier: match open {
             true => settlement.known_barrier(&registration.namespace)?,
@@ -321,10 +326,11 @@ impl Views {
         self.ensure(state)?;
         let index = self.index.as_ref().ok_or("channel index missing")?;
         Ok(index.members(Some(channel)).any(|(slot, item)| {
-            item.stored
-                && slot
-                    .item(state)
-                    .is_some_and(|(_, _, s)| s.outcome.is_none())
+            slot.item(state).is_some_and(|(_, _, s)| {
+                s.outcome.is_none()
+                    && !s.closed_episode_acked()
+                    && (item.stored || s.closed_episode_proof().is_some())
+            })
         }))
     }
 
@@ -377,7 +383,10 @@ impl Views {
                     fresh
                 }
             };
-            registrations.push(result?);
+            let result = result?;
+            if !item.2.closed_episode_acked() {
+                registrations.push(result);
+            }
         }
         Ok(registrations)
     }

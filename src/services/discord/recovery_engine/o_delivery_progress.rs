@@ -16,6 +16,25 @@ pub async fn o_delivered_through(
     path: &Path,
     end: u64,
 ) -> Result<(), ODeliveryError> {
+    o_delivered_through_source(channel, path, None, end).await
+}
+
+#[cfg(unix)]
+pub(super) async fn o_delivered_through_file(
+    channel: ChannelId,
+    path: &Path,
+    file: (u64, u64),
+    end: u64,
+) -> Result<(), ODeliveryError> {
+    o_delivered_through_source(channel, path, Some(file), end).await
+}
+
+async fn o_delivered_through_source(
+    channel: ChannelId,
+    path: &Path,
+    file: Option<(u64, u64)>,
+    end: u64,
+) -> Result<(), ODeliveryError> {
     let readiness = crate::services::tui_o::writer::host::process_readiness();
     let Some(owed) = readiness
         .undelivered_after(channel.get(), OWED_READ_LIMIT)
@@ -26,6 +45,24 @@ pub async fn o_delivered_through(
             "o_unanswered:hosted={hosted}"
         )));
     };
+    check_delivery(&owed, path, file, end)
+}
+
+fn check_delivery(
+    owed: &crate::services::tui_o::writer::actor::Undelivered,
+    path: &Path,
+    file: Option<(u64, u64)>,
+    end: u64,
+) -> Result<(), ODeliveryError> {
+    let source = owed.captured.iter().find(|(captured, identity, _)| {
+        file.is_none_or(|expected| expected == *identity) && same_source(captured, path)
+    });
+    if file.is_some() && source.is_none() {
+        return Err(ODeliveryError::Unknown(format!(
+            "o_source_incarnation_unbound:sources={}",
+            owed.captured.len()
+        )));
+    }
     let drained = owed.owed == owed.notice_owed
         && owed.prepared == 0
         && owed.unsealed == 0
@@ -47,13 +84,9 @@ pub async fn o_delivered_through(
             owed.notice_owed
         )));
     }
-    let source = owed
-        .captured
-        .iter()
-        .find(|(captured, _)| same_source(captured, path));
     match source {
-        Some((_, through)) if *through >= end => Ok(()),
-        Some((_, through)) => Err(ODeliveryError::Pending(format!(
+        Some((_, _, through)) if *through >= end => Ok(()),
+        Some((_, _, through)) => Err(ODeliveryError::Pending(format!(
             "o_capture_behind:{through}<{end}"
         ))),
         None => Err(ODeliveryError::Unknown(format!(

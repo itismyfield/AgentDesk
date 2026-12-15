@@ -1655,3 +1655,6 @@ async fn hold_bound_target_incident_unbound_lease_declines_with_one_notice_pg() 
     drop(pool);
     db.drop().await;
 }
+
+#[path = "admission_closed_episode_tests.rs"]
+mod closed_episode;

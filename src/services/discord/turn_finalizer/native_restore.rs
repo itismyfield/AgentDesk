@@ -96,11 +96,16 @@ impl RestoredInput {
         {
             return Err("native boot identity changed".into());
         }
+        let record = history.native_boot_record(namespace, &ticket)?;
         if let Some(source) = &ticket.source {
-            source.validate(&ticket.key)?;
+            if record.settlement.closed_episode_proof().is_some() {
+                source.validate_stored_identity(&ticket.key)?;
+            } else {
+                source.validate(&ticket.key)?;
+            }
         }
         let current = Self {
-            record: history.native_boot_record(namespace, &ticket)?,
+            record,
             row: self.row.clone(),
             key: self.key,
             settled: self.settled,
@@ -223,6 +228,9 @@ impl RestoredInput {
         shared: &Arc<SharedData>,
         history: &Registry,
     ) -> Result<bool, String> {
+        if self.record.settlement.closed_episode_proof().is_some() {
+            return Ok(true);
+        }
         let (namespace, ticket) = self.identity();
         let settlement = super::super::terminal_handler::prepare_saved_notice(
             history, namespace, ticket, shared,
@@ -248,7 +256,8 @@ impl RestoredInput {
             )
             .await;
         }
-        Ok(current.settlement.outcome.is_some())
+        Ok(current.settlement.closed_episode_proof().is_some()
+            || current.settlement.outcome.is_some())
     }
 
     fn proof(&self) -> Result<(), String> {
@@ -282,6 +291,27 @@ impl RestoredInput {
         self.record.settlement = history
             .try_native_settlement(&self.record.namespace, &self.record.settlement.ticket)?;
         self.proof()?;
+        if let Some(proof) = self.record.settlement.closed_episode_proof() {
+            if !self.record.settlement.closed_episode_acked() {
+                super::settle_closed(
+                    shared,
+                    history,
+                    &self.record.namespace,
+                    &self.record.settlement.ticket,
+                    proof,
+                )
+                .await?;
+                self.record.settlement = history.try_native_settlement(
+                    &self.record.namespace,
+                    &self.record.settlement.ticket,
+                )?;
+            }
+            if self.record.settlement.closed_episode_acked() {
+                self.preserve_terminal(history).await?;
+                self.settled = true;
+            }
+            return Ok(());
+        }
         let Some(outcome) = self.record.settlement.outcome.clone() else {
             return Ok(());
         };
@@ -411,7 +441,12 @@ impl BootInputs {
         let adopted = history.adopt_native_records(&records)?;
         let mut inputs = std::collections::BTreeMap::new();
         for record in adopted {
-            if record.settlement.extra.get("not_sent") == Some(&serde_json::Value::Bool(true)) {
+            if record.settlement.closed_episode_acked() {
+                continue;
+            }
+            if record.settlement.closed_episode_proof().is_none()
+                && record.settlement.extra.get("not_sent") == Some(&serde_json::Value::Bool(true))
+            {
                 if record.settlement.outcome.is_some()
                     || record.settlement.extra.get("any_key")
                         == Some(&serde_json::Value::Bool(true))
@@ -420,7 +455,8 @@ impl BootInputs {
                 }
                 continue;
             }
-            if owner_proves_not_sent(&record) {
+            if record.settlement.closed_episode_proof().is_none() && owner_proves_not_sent(&record)
+            {
                 // A refused record stays a boot input for this channel; no other channel waits on it.
                 match history.native_not_sent_blocking(&record.namespace, &record.settlement.ticket)
                 {
@@ -451,12 +487,17 @@ impl BootInputs {
             .native_boot_held
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = self.held.keys().copied().collect();
-        self.send(self.inputs.clone(), RestoreStep::Register, shared)
-            .await?;
         let history = Registry::runtime()?;
+        let inputs = self
+            .inputs
+            .iter()
+            .map(|input| input.refreshed(&history))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.send(inputs.clone(), RestoreStep::Register, shared)
+            .await?;
         // A result saved later must pass through its own recording attempt.
         let mut ready = Vec::new();
-        for input in &self.inputs {
+        for input in &inputs {
             if input.prepare_completion(shared, &history).await? {
                 ready.push(input.clone());
             }
@@ -548,7 +589,11 @@ pub(super) async fn restore(
             }),
         };
         if let Err(error) = result {
-            failure.get_or_insert(error);
+            if input.record.settlement.closed_episode_proof().is_some() {
+                tracing::warn!(%error, "closed episode boot acknowledgement deferred");
+            } else {
+                failure.get_or_insert(error);
+            }
         }
         let key = input.key;
         let id =
@@ -567,6 +612,8 @@ pub(super) async fn restore(
         if let Some(known) = entry.native_boot_inputs.get(&id)
             && known.settled
             && known.record.settlement.ticket == input.record.settlement.ticket
+            && known.record.settlement.closed_episode_proof()
+                == input.record.settlement.closed_episode_proof()
             && known.record.settlement.barrier(&known.record.namespace)?
                 == input.record.settlement.barrier(&input.record.namespace)?
         {
@@ -602,6 +649,23 @@ pub(super) async fn restore(
     failure.map_or(Ok(()), Err)
 }
 
+pub(in crate::services::discord::turn_finalizer) async fn reconcile_closed_boot(
+    ledger: &mut HashMap<LedgerKey, LedgerEntry>,
+    shared: &Arc<SharedData>,
+) {
+    let pending: Vec<_> = ledger
+        .values()
+        .flat_map(|entry| entry.native_boot_inputs.values())
+        .filter(|input| !input.settled && input.record.settlement.closed_episode_proof().is_some())
+        .map(|input| (**input).clone())
+        .collect();
+    if !pending.is_empty()
+        && let Err(error) = restore(pending, RestoreStep::Settle, shared, ledger).await
+    {
+        tracing::warn!(%error, "closed episode boot retry deferred");
+    }
+}
+
 pub async fn boot_ready(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     if !super::enabled() {
         return true;
@@ -622,10 +686,17 @@ async fn unsettled_ended(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     let (ack, rx) = oneshot::channel();
     let asked = FinalizeMsg::NativeInputs { channel, ack };
     let _ = shared.turn_finalizer.tx.send(asked);
-    let Ok((_, mut unsettled)) = rx.await else {
+    let Ok((live, mut unsettled)) = rx.await else {
         return false;
     };
     unsettled.retain(|input| !input.settled);
+    if live.iter().any(|input| input.awaiting_closed_ack())
+        || unsettled
+            .iter()
+            .any(|input| input.record.settlement.closed_episode_proof().is_some())
+    {
+        return false;
+    }
     let Some(pool) = shared.pg_pool.as_ref() else {
         return unsettled.is_empty();
     };

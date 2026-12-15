@@ -117,6 +117,9 @@ pub(in crate::services::discord) async fn commit_native_receipt(
     {
         return Err("native receipt episode or outcome mismatch".into());
     }
+    let confirmed_at = row
+        .terminal_receipt
+        .map_or(confirmed_at, |stamp| stamp.confirmed_at);
     let (turn_id, channel) = execution_key(row);
     let receipt = TurnReceipt {
         turn_id: &turn_id,
@@ -129,7 +132,7 @@ pub(in crate::services::discord) async fn commit_native_receipt(
         outcome,
         confirmed_at,
     };
-    record_turn_receipt(pool, &receipt)
+    crate::db::turns::record_native_turn_receipt(pool, &receipt)
         .await
         .map_err(|error| error.to_string())
 }
