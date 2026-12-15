@@ -244,7 +244,7 @@ pub async fn tmux_output_watcher_with_restore(
     };
     let host = HostSnapshot::read(&shared, &watcher_provider, channel_id, &tmux_session_name).await;
     let watcher_thread_channel_id =
-        provider_session_persistence::thread_channel_id_for_watched_session(
+        crate::services::discord::session_canonical_identity::thread_channel_id_for_watched_session(
             &watcher_provider,
             &tmux_session_name,
         );

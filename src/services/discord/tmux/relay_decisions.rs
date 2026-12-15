@@ -21,17 +21,14 @@ pub(in crate::services::discord) async fn sniff_background_agent_pending_for_com
     tmux_session_name: Option<&str>,
     pane_readable: bool,
 ) -> bool {
-    let Some(tmux_session_name) = tmux_session_name
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    else {
+    let Some(tmux_session_name) = tmux_session_name.map(str::trim) else {
         return false;
     };
-    let tmux_session_name = tmux_session_name.to_string();
     let claude = *provider == ProviderKind::Claude;
-    if !claude && !pane_readable {
+    if tmux_session_name.is_empty() || !claude && !pane_readable {
         return false;
     }
+    let tmux_session_name = tmux_session_name.to_owned();
     tokio::time::timeout(
         BACKGROUND_AGENT_PENDING_SNIFF_TIMEOUT,
         tokio::task::spawn_blocking(move || {
