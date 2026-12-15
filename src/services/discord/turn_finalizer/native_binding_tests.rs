@@ -132,7 +132,7 @@ impl Fixture {
                 ShadowProvider::Claude,
             )),
             registry: Registry::runtime().ok(),
-            registry_seen: Mutex::default(),
+            work_seen: Mutex::default(),
             pending: Mutex::default(),
             retried: Default::default(),
             offered: Default::default(),
