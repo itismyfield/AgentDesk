@@ -292,7 +292,7 @@ pub struct Snapshot {
     core_basis: CoreExecutionBasis,
     runtime_root: Option<std::path::PathBuf>,
     config: Arc<Config>,
-    registration: u64,
+    registration: Option<u64>,
     child_session_free: bool,
     pub files: Files,
     pub exact: HostedLookup,
@@ -312,8 +312,8 @@ impl Snapshot {
         ports: Arc<LivePorts>,
     ) -> Result<Self, String> {
         let config = crate::config_live_reload::current().ok_or("host config unavailable")?;
-        let registration = super::registration_channel(shared, &config, channel).await;
-        let child_parent = scope::checked_claude_child_parent(provider, channel, registration);
+        let raw_registration = super::registration_channel(shared, &config, channel).await;
+        let child_parent = scope::checked_claude_child_parent(provider, channel, raw_registration);
         let runtime_root = crate::config::runtime_root();
         let core_basis = {
             let core = shared.core.lock().await;
@@ -335,9 +335,7 @@ impl Snapshot {
         .map_err(|e| e.to_string())??;
         #[cfg(any(test, feature = "test-support"))]
         live_snapshot_hook_test_support::after_files(channel.get()).await;
-        let registration = registration
-            .or_else(|| files.pristine_child.as_ref()?.policy_parent)
-            .unwrap_or(channel.get());
+        let registration = files.registration_id(channel.get(), raw_registration);
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
         let channel_text = channel.to_string();
         let identity = CanonicalSessionIdentity {
@@ -427,7 +425,7 @@ impl Snapshot {
             core_basis,
             runtime_root,
             config,
-            registration,
+            registration: raw_registration,
             child_session_free,
             files,
             exact,
@@ -731,11 +729,7 @@ impl Snapshot {
             &self.provider,
             self.channel.get(),
             self.basis.as_deref(),
-            scope::checked_claude_child_parent(
-                &self.provider,
-                self.channel,
-                Some(self.registration),
-            ),
+            scope::checked_claude_child_parent(&self.provider, self.channel, self.registration),
             &self.ports,
         )
         .map_err(|_| Rejection::ReadFailed {

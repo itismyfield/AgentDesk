@@ -41,6 +41,12 @@ pub(super) fn pristine_child_init(
 }
 
 impl Files {
+    pub(super) fn registration_id(&self, channel: u64, observed: Option<u64>) -> u64 {
+        observed
+            .or_else(|| self.pristine_child.as_ref()?.policy_parent)
+            .unwrap_or(channel)
+    }
+
     pub(super) fn historical_binding_name(&self) -> Option<&str> {
         if !self.binding_only() {
             return None;
@@ -56,8 +62,8 @@ impl Files {
 }
 
 impl Snapshot {
-    fn historical_scope(&self, candidates: &Candidates, absent: Scope) -> Scope {
-        if !registered_tui(&self.config, self.registration, &self.provider) {
+    fn historical_scope(&self, candidates: &Candidates, absent: Scope, registration: u64) -> Scope {
+        if !registered_tui(&self.config, registration, &self.provider) {
             return Scope::Hold("historical_scope_unresolved");
         }
         let prefix = self.provider.build_tmux_session_name("");
@@ -113,6 +119,8 @@ impl Snapshot {
     }
 
     pub fn scope(&self, shared: &SharedData) -> HostScope {
+        let channel = self.channel.get();
+        let registration = self.files.registration_id(channel, self.registration);
         let candidates = self.files.candidates.as_ref().ok();
         let name = candidates.and_then(|c| c.current.as_deref());
         if self
@@ -121,7 +129,7 @@ impl Snapshot {
             .is_some_and(|owners| owners.routine_thread_running())
         {
             return HostScope {
-                channel: self.channel.get(),
+                channel,
                 provider: self.provider.clone(),
                 name: name.unwrap_or_default().into(),
                 result: Scope::Hold("routine_running"),
@@ -136,7 +144,7 @@ impl Snapshot {
                 if self.exact == self.canonical
                     && row.record == HostedRecord::Legacy
                     && matches!(self.files.row, Ok(None))
-                    && crate::config::session_hosts::has_herdr_endpoint(self.channel.get()) =>
+                    && crate::config::session_hosts::has_herdr_endpoint(channel) =>
             {
                 name.filter(|name| {
                     self.canonical_target.as_ref().is_some_and(|target| {
@@ -151,37 +159,33 @@ impl Snapshot {
         };
         if let (Some((name, absent)), Some(candidates)) = (historical, candidates) {
             return HostScope {
-                channel: self.channel.get(),
+                channel,
                 provider: self.provider.clone(),
                 name: name.into(),
-                result: self.historical_scope(candidates, absent),
+                result: self.historical_scope(candidates, absent, registration),
             };
         }
         let hold = |reason| HostScope {
-            channel: self.channel.get(),
+            channel,
             provider: self.provider.clone(),
             name: name.unwrap_or_default().into(),
             result: Scope::Hold(reason),
         };
         let Some(name) = name else {
-            let registered =
-                self.files.fallback.iter().any(|r| {
-                    r.channel_id == self.channel.get() && r.owner_provider == self.provider
-                });
+            let registered = self
+                .files
+                .fallback
+                .iter()
+                .any(|r| r.channel_id == channel && r.owner_provider == self.provider);
             let child = self.child_session_free
                 && self.files.pristine_child.is_some()
-                && registered_tui(&self.config, self.registration, &self.provider)
+                && registered_tui(&self.config, registration, &self.provider)
                 && self
                     .ownership
                     .as_ref()
                     .is_some_and(|owners| owners.recovery_reads_valid(std::iter::empty()));
             let local = registered
-                && local_registration(
-                    &self.config,
-                    self.channel.get(),
-                    self.registration,
-                    &self.provider,
-                );
+                && local_registration(&self.config, channel, registration, &self.provider);
             return if (local || child)
                 && candidates.is_some_and(|c| c.names.is_empty() && !c.inflight)
                 && matches!(self.files.row, Ok(None))
@@ -238,8 +242,8 @@ impl Snapshot {
                 .unwrap_or_default(),
         };
         host_scope(HostReads {
-            channel: self.channel.get(),
-            registration: self.registration,
+            channel,
+            registration,
             provider: &self.provider,
             token_hash: &shared.token_hash,
             name,
