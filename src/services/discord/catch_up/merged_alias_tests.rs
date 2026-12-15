@@ -32,19 +32,13 @@ fn append_episode(fx: &Fixture, channel_id: ChannelId, primary: MessageId, nonce
 
 /// P's episode absorbed H and was delivered, so the next scan settles H with no
 /// enqueue and advances; a restart agrees only while the ledger survives.
-async fn assert_restart_after_delivered_episode(
-    channel_id: ChannelId,
-    ledger_kept: bool,
-    with_dispatch_evidence: bool,
-) {
+async fn assert_restart_after_delivered_episode(channel_id: ChannelId, ledger_kept: bool) {
     let fx = Fixture::new().await;
     // Isolate delivery-ledger evidence; missing dispatch proof must still rescan.
-    let _failure = (!with_dispatch_evidence).then(|| {
-        crate::services::discord::inject_disposition::dispatched::fail_writes_for_tests(
-            &fx.provider,
-            channel_id,
-        )
-    });
+    let failure = crate::services::discord::inject_disposition::dispatched::fail_writes_for_tests(
+        &fx.provider,
+        channel_id,
+    );
     let (checkpoint, h, p) = (id(1, 600), id(2, 150), id(3, 120));
     fx.seed_checkpoint(channel_id, checkpoint);
     let nonce = absorb_and_claim(&fx.shared, &fx.provider, channel_id, &[h], p).await;
@@ -75,13 +69,7 @@ async fn assert_restart_after_delivered_episode(
     let api = StrictApi::new(&shared).with_history(channel_id, history);
     run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &fx.provider)).await;
     assert_phase1_read(&api, after(checkpoint), &[h, p]);
-    if !ledger_kept && with_dispatch_evidence {
-        assert_eq!(accepted(&api), Vec::<u64>::new());
-        assert!(
-            completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel_id.get()).is_empty()
-        );
-        return;
-    }
+    drop(failure);
     if !ledger_kept {
         // Negative control: without the ledger evidence both ids are recovered.
         let recovered = accepted(&api);
@@ -100,10 +88,7 @@ async fn assert_restart_after_delivered_episode(
 
 #[tokio::test(flavor = "current_thread")]
 async fn t_s1_a_delivered_episode_settles_what_it_absorbed() {
-    assert_restart_after_delivered_episode(ChannelId::new(4_603_552), true, false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn t_s1_a_restart_without_the_ledger_recovers_h_and_p() {
-    assert_restart_after_delivered_episode(ChannelId::new(4_603_560), false, false).await;
+    for (channel, ledger_kept) in [(4_603_552, true), (4_603_560, false)] {
+        assert_restart_after_delivered_episode(ChannelId::new(channel), ledger_kept).await;
+    }
 }
