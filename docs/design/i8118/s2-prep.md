@@ -109,7 +109,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E12 | 핵심 | `discord/host_defer_gate.rs:109,298,309` | `returning_session_key`/`host_decision_of`/`configured_refusal` | E6/E11 | E11 | B | S1 |
 | E13 | 첫 턴 | `discord/router/message_handler/intake_turn/host_refusal.rs:19` | `admitted_owner_uploads` | `intake_refusal_before_turn` | 통과 | A | S2 `Launch` |
 | E14 | 첫 턴 | `intake_turn.rs:1643` | `handle_text_message` | `for_turn` | **Tmux** | A | S2 `Launch` |
-| E15 | 첫 턴 | `intake_turn.rs:1799` → `discord/turn_teardown_clearance.rs:11` → `discord/inflight/host_recovery_guard.rs:94-110` | 정리 허가 | `host_decision_for_key` → keyed gate | Tmux | B | S1 `CmdTmuxOp` |
+| E15 | 첫 턴 | `intake_turn.rs` → `discord/turn_teardown_clearance.rs:11` → `discord/inflight/host_recovery_guard.rs:94-110` | 정리 허가 | `host_decision_for_key` → keyed gate | Tmux | B | S1 `CmdTmuxOp` |
 | E16 | 첫 턴 | `discord/router/message_handler/provider_dispatch.rs:360-371` | `drive` | 받은 `TurnHost` 그대로 | tmux driver | B(Herdr면 `herdr_turn` `:574`) | S2 `Launch` |
 | E17 | tmux 가드 | `claude/tui_session_launch.rs:91-94,106-108` | `prepare_and_create_claude_tui_session` | `herdr_configured_for_tui_launch`(`herdr_launch.rs:64,75` 자기 boot) | false → tmux 생성 | **F** | S2 `Launch`(Tmux 분기) |
 | E18 | tmux 가드 | `claude.rs:2602` | `execute_streaming_local_tmux` | 같음 | false | F | 〃 |

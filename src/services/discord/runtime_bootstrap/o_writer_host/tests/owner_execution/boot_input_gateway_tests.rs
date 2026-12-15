@@ -18,7 +18,7 @@ async fn prepare_gateway(f: &Fixture) {
     crate::services::discord::host_defer_gate::tests::map_channel(
         &f.shared,
         channel,
-        "boot-gateway",
+        BOOT_GATEWAY,
     )
     .await;
     let ctx = f
@@ -72,7 +72,6 @@ fn gateway_message(f: &Fixture) -> serenity::FullEvent {
     message.channel_id = request.channel_id;
     message.author.id = request.request_owner;
     message.author.name = request.request_owner_name;
-    message.guild_id = Some(serenity::GuildId::new(940_487_400_000_009));
     serenity::FullEvent::Message {
         new_message: message,
     }
@@ -792,11 +791,11 @@ async fn history_response(
             .into_response();
         }
         if path == format!("/api/v10/channels/{}", state.channel) {
-            return axum::Json(json!({"id":state.channel.to_string(), "type":1,
-                "last_message_id":null,"last_pin_timestamp":null,"recipients":[{
-                    "id":"7","username":"boot-user","discriminator":"0001","avatar":null,
-                    "bot":false}]}))
-            .into_response();
+            return axum::Json(discord_mock::guild_channel_json(state.channel, BOOT_GATEWAY))
+                .into_response();
+        }
+        if let Some(threads) = discord_mock::empty_active_threads(&path) {
+            return axum::Json(threads).into_response();
         }
         if path == format!("/api/v10/channels/{}/messages", state.channel) {
             state.fetched.fetch_add(1, Ordering::SeqCst);
@@ -1239,10 +1238,10 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 assert_eq!(restored.token_hash, f.shared.token_hash);
                 *restored.settings.write().await = f.shared.settings.read().await.clone();
                 crate::services::discord::host_defer_gate::tests::map_channel(
-                    &restored, channel, "boot-gateway",
+                    &restored, channel, BOOT_GATEWAY,
                 ).await;
                 let fresh_posts = discord_mock::DiscordMockState::new();
-                fresh_posts.allow_channel(f.channel);
+                fresh_posts.allow_guild_channel(f.channel, BOOT_GATEWAY);
                 let mut visible = discord_mock::history_message_json(f.message + 1, notice, true);
                 visible["channel_id"] = json!(channel.to_string());
                 visible["embeds"] = f.discord.posts.lock().unwrap().iter()

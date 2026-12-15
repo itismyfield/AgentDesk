@@ -309,7 +309,6 @@ impl RelayE2eHarness {
             &root.path().join("config").join("agentdesk.yaml"),
         );
         let mock = discord_mock::DiscordMockState::new();
-        mock.name_channel(CHANNEL_ID, "relay-e2e-cc");
         let (proxy, gateway_url, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy.clone(), gateway_url).await;
         // Storage opens after the shared test-env lock, the canonical lock order.
@@ -346,6 +345,7 @@ impl RelayE2eHarness {
         let channel_id = ChannelId::new(CHANNEL_ID);
         let cwd = root.path().to_str().expect("utf8 test root").to_string();
         if !unbound {
+            mock.allow_guild_channel(CHANNEL_ID, "relay-e2e-cc");
             let rebind = crate::services::discord::rebind_channel_session;
             rebind(
                 &shared,
@@ -584,6 +584,7 @@ impl RelayE2eHarness {
     /// Registers the channel in the role map with no checkpoint, which is what
     /// makes `catch_up` scan it in `Recent` mode.
     pub(super) fn register_channel_in_role_map(&self) {
+        self.mock.unname_channel(CHANNEL_ID);
         crate::services::discord::agentdesk_config::write_bindings_for_test(
             self.root.path(),
             serde_json::json!([{"id": "adk-cc", "name": "Relay", "provider": PROVIDER_KEY,

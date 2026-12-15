@@ -22,6 +22,7 @@ pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
 
 pub(in crate::services::discord) const CHANNEL_ID: u64 = 940_487_400_000_001;
 pub(in crate::services::discord) const USER_ID: u64 = 940_487_400_000_002;
+const GUILD_ID: u64 = 940_487_400_000_009;
 const FIRST_RESPONSE_MESSAGE_ID: u64 = 940_487_400_000_021;
 
 /// Minted message id to `(reply_to, latest content)`.
@@ -225,6 +226,11 @@ impl DiscordMockState {
             .insert(channel_id);
     }
 
+    pub(in crate::services::discord) fn allow_guild_channel(&self, channel: u64, name: &str) {
+        self.allow_channel(channel);
+        self.name_channel(channel, name);
+    }
+
     /// Answers a channel `GET` for `channel` as a guild text channel named `name`.
     pub(in crate::services::discord) fn name_channel(&self, channel: u64, name: &str) {
         let mut named = self.named.lock().expect("named channels");
@@ -282,21 +288,20 @@ pub(in crate::services::discord::tui_prompt_relay) struct HistoryQuery {
     pub(in crate::services::discord::tui_prompt_relay) after: Option<u64>,
 }
 
-fn private_channel_json() -> Value {
-    json!({
-        "id": CHANNEL_ID.to_string(),
-        "last_message_id": null,
-        "last_pin_timestamp": null,
-        "type": 1,
-        "recipients": [discord_user_json(USER_ID, "queue-user", false)]
-    })
+pub(in crate::services::discord) fn guild_channel_json(id: u64, name: &str) -> Value {
+    json!({"id": id.to_string(), "type": 0, "guild_id": GUILD_ID.to_string(), "name": name})
+}
+
+pub(in crate::services::discord) fn empty_active_threads(path: &str) -> Option<Value> {
+    (path == format!("/api/v10/guilds/{GUILD_ID}/threads/active"))
+        .then(|| json!({"threads": [], "members": [], "has_more": false}))
 }
 
 fn thread_channel_json(id: u64, parent: u64, kind: u8) -> Value {
     json!({
         "id": id.to_string(),
         "type": kind,
-        "guild_id": "940487400000009",
+        "guild_id": GUILD_ID.to_string(),
         "parent_id": parent.to_string(),
         "name": "busy-thread"
     })
@@ -442,35 +447,28 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         .and_then(|rest| rest.split('/').next())
         .and_then(|id| id.parse::<u64>().ok());
     let channel_allowed = route_channel.is_some_and(|id| state.accepts_channel(id));
-    let named = route_channel.and_then(|id| state.named.lock().expect("named").get(&id).cloned());
     if method == Method::GET
         && let Some(id) = route_channel
         && path == format!("/api/v10/channels/{id}")
-        && state.failing.lock().expect("failing").contains(&id)
     {
-        state.failed_reads.fetch_add(1, Ordering::SeqCst);
-        let failed = json!({"message": "channel lookup failed", "code": 0});
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(failed)).into_response();
-    }
-    if method == Method::GET
-        && let (Some(id), Some(name)) = (route_channel, named)
-        && path == format!("/api/v10/channels/{id}")
-    {
-        let channel = json!({"id": id.to_string(), "type": 0, "guild_id": "940487400000009",
-            "name": name});
-        return Json(channel).into_response();
-    }
-    if method == Method::GET
-        && channel_allowed
-        && route_channel.is_some_and(|id| path == format!("/api/v10/channels/{id}"))
-    {
-        let id = route_channel.unwrap();
+        if state.failing.lock().expect("failing").contains(&id) {
+            state.failed_reads.fetch_add(1, Ordering::SeqCst);
+            let failed = json!({"message": "channel lookup failed", "code": 0});
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(failed)).into_response();
+        }
+        if let Some(name) = state.named.lock().expect("named").get(&id) {
+            return Json(guild_channel_json(id, name)).into_response();
+        }
         if let Some((parent, kind)) = state.threads.lock().expect("threads").get(&id).copied() {
             return Json(thread_channel_json(id, parent, kind)).into_response();
         }
-        let mut channel = private_channel_json();
-        channel["id"] = json!(id.to_string());
-        return Json(channel).into_response();
+        if channel_allowed {
+            let unknown = json!({"message": "Unknown Channel", "code": 10003});
+            return (StatusCode::NOT_FOUND, Json(unknown)).into_response();
+        }
+    }
+    if method == Method::GET && let Some(threads) = empty_active_threads(&path) {
+        return Json(threads).into_response();
     }
     let message_channel = path
         .strip_prefix("/api/v10/channels/")
@@ -708,7 +706,7 @@ pub(in crate::services::discord) fn user_message(id: u64, text: &str) -> serenit
     let mut message = serenity::Message::default();
     message.id = MessageId::new(id);
     message.channel_id = ChannelId::new(CHANNEL_ID);
-    message.guild_id = Some(serenity::GuildId::new(940_487_400_000_009));
+    message.guild_id = Some(serenity::GuildId::new(GUILD_ID));
     message.author.id = UserId::new(USER_ID);
     message.author.name = "queue-user".to_string();
     message.content = text.to_string();

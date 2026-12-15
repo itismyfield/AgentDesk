@@ -18,10 +18,13 @@ async fn closed_pool() -> sqlx::PgPool {
 }
 
 #[cfg(unix)]
+const BOOT_GATEWAY: &str = "boot-gateway";
+
+#[cfg(unix)]
 async fn gateway_context(shared: &SharedData, channel: u64) -> tokio::task::JoinHandle<()> {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let state = discord_mock::DiscordMockState::new();
-    state.allow_channel(channel);
+    state.allow_guild_channel(channel, BOOT_GATEWAY);
     let (proxy, gateway, server) = discord_mock::start(state).await;
     let context = discord_mock::serenity_context(proxy, gateway).await;
     assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
