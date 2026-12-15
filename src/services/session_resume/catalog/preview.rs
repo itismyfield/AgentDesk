@@ -91,7 +91,6 @@ pub(super) fn preview(path: &Path, modified: SystemTime, len: u64) -> Preview {
     result
 }
 
-// Read at most two windows; incomplete edge records never trigger a longer read.
 pub(super) fn read_preview(mut reader: impl Read + Seek) -> std::io::Result<Preview> {
     let len = reader.seek(SeekFrom::End(0))?;
     reader.seek(SeekFrom::Start(0))?;
