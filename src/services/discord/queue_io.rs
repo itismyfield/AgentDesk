@@ -15,8 +15,9 @@ pub use backstop::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use backstop::{
-    DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
-    emit_idle_queue_backstop_warn, idle_queue_backstop_backlog_units,
+    BackstopSlot as BackstopSlotForTests, DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY,
+    deferred_idle_queue_initial_presleep, emit_idle_queue_backstop_warn,
+    hook_tests as backstop_hooks_for_tests, idle_queue_backstop_backlog_units,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fires_for_tests};
