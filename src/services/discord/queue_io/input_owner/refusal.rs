@@ -30,6 +30,13 @@ pub enum Cause {
     ProviderUnsupported,
     BootstrapWaiting,
     InvalidPrompt,
+    OutputNotReady,
+    DeadBoundReobserve,
+    DeadBoundRetry,
+    PendingRetry(std::mem::Discriminant<crate::domain::retry_wait::RetryCause>),
+    TargetChanged,
+    RootRecoveryHeld,
+    ClaudeHandoffHeld,
     Other,
 }
 
@@ -69,6 +76,18 @@ impl NoKey {
     }
 }
 
+impl From<String> for NoKey {
+    fn from(detail: String) -> Self {
+        Self::new(Cause::Other, detail)
+    }
+}
+
+impl From<&str> for NoKey {
+    fn from(detail: &str) -> Self {
+        Self::new(Cause::Other, detail)
+    }
+}
+
 impl std::fmt::Display for NoKey {
     fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Display::fmt(&self.detail, fmt)
@@ -88,15 +107,15 @@ pub struct Failure {
 }
 
 impl Failure {
-    pub fn before_key(detail: impl Into<String>) -> Self {
+    pub fn before_key(detail: impl Into<NoKey>) -> Self {
         let detail = detail.into();
-        if detail.strip_prefix("NotSent(\"").is_some() {
+        if detail.as_str().strip_prefix("NotSent(\"").is_some() {
             return Self {
-                proof: Refusal::BeforeKey(Cause::Other),
-                wire: detail,
+                proof: Refusal::BeforeKey(detail.cause),
+                wire: detail.detail,
             };
         }
-        Self::veto(NoKey::new(Cause::Other, detail))
+        Self::veto(detail)
     }
 
     pub fn before_effect(

@@ -15,7 +15,6 @@ use crate::services::provider::CancelToken;
 use crate::services::session_host::HerdrTarget;
 
 pub type BusyProbe = Box<dyn FnMut() -> Screen + Send>;
-const TARGET_CHANGED: &str = "busy_target_identity_changed";
 
 #[derive(Clone, Copy)]
 pub enum BusyWait {
@@ -39,6 +38,7 @@ pub enum BusyOutcome {
 pub enum BusyRefusal {
     Veto(Veto),
     Target(InputRefusal),
+    TargetChanged,
     Owner,
     Other(String),
 }
@@ -48,6 +48,7 @@ impl BusyRefusal {
         match self {
             Self::Veto(veto) => format!("{veto:?}"),
             Self::Target(refusal) => format!("input_target_refused: {refusal:?}"),
+            Self::TargetChanged => "busy_target_identity_changed".into(),
             Self::Owner => "owner_refused".into(),
             Self::Other(reason) => reason.clone(),
         }
@@ -333,7 +334,7 @@ impl BusyObservation {
 
     fn target_changed(&self) -> BusyReport {
         BusyReport::outcome(BusyOutcome::NotSent {
-            refusal: BusyRefusal::Other(TARGET_CHANGED.into()),
+            refusal: BusyRefusal::TargetChanged,
             wait: BusyWait::Unproven,
             probe: Some(self.probe()),
         })

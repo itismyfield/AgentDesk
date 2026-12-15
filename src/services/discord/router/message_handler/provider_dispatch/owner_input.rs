@@ -1574,7 +1574,13 @@ impl Launch {
         }
         let not_owned = || Failure::before_key("launch_not_owned");
         match (driven, pending) {
-            (Err(detail), Some(probe)) => (Err(Failure::before_key(detail)), Some(probe)),
+            (Err(detail), Some(probe)) => {
+                let cause = Cause::PendingRetry(std::mem::discriminant(&probe.0));
+                (
+                    Err(Failure::before_key(NoKey::new(cause, detail))),
+                    Some(probe),
+                )
+            }
             (result, _) => (
                 self.guard.finish(result.map_err(Failure::from), not_owned),
                 None,

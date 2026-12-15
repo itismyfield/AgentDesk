@@ -122,6 +122,7 @@ impl BusyClaude {
                         },
                         BusyRefusal::Target(InputRefusal::Waits(WaitCause::Modal)) => Cause::Dialog,
                         BusyRefusal::Owner => Cause::OwnerRefused,
+                        BusyRefusal::TargetChanged => Cause::TargetChanged,
                         BusyRefusal::Target(_) | BusyRefusal::Other(_) => Cause::Other,
                     };
                     refused(NoKey::new(cause, refusal.detail()), wait, pre_key_hold)

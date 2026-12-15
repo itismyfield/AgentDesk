@@ -27,7 +27,7 @@ fn source_hold(observation: &BusyObservation) -> HoldKind {
 
 fn held_source(observation: &BusyObservation) -> Failure {
     if observation.output_not_ready() {
-        return Failure::before_key("output_not_ready");
+        return Failure::veto(NoKey::new(Cause::OutputNotReady, "output_not_ready"));
     }
     let detail = observation.held_reason().map_or_else(
         || SOURCE_HELD.to_owned(),
@@ -243,7 +243,7 @@ impl OwnerTurn {
             move || marked.mark(),
         )
         .await;
-        let (reason, probe) = match recovery {
+        let (cause, reason, probe) = match recovery {
             Ok(()) => return Ok((Some(self.finish_reobservation().await?), false)),
             Err(Refused(reason)) => {
                 decided(channel, "discard", &reason, observation);
@@ -257,6 +257,7 @@ impl OwnerTurn {
                 return Err(());
             }
             Err(Reobserve(reason)) => (
+                Cause::DeadBoundReobserve,
                 reason,
                 recovery_probe(
                     host,
@@ -266,12 +267,12 @@ impl OwnerTurn {
                     self.front(),
                 ),
             ),
-            Err(Retry(reason)) => (reason, None),
+            Err(Retry(reason)) => (Cause::DeadBoundRetry, reason, None),
         };
         decided(channel, "hold", &reason, observation);
         // When the exact read cannot be built, re-resolve on the next look.
         let probe = probe.unwrap_or_else(|| Box::new(|| Screen::Ready));
-        let refusal = Failure::before_key(reason);
+        let refusal = Failure::before_key(NoKey::new(cause, reason));
         hold(
             (shared, HoldKind::Identity, &refusal),
             &self.mailbox,
@@ -433,7 +434,7 @@ fn prepare(
 ) -> Result<Registration, Failure> {
     let unavailable = || Failure::veto(NoKey::new(Cause::PaneUnavailable, SOURCE_HELD));
     if observation.output_not_ready() {
-        return Err(Failure::before_key("output_not_ready"));
+        return Err(held_source(&observation));
     }
     let transcript = observation
         .transcript()
