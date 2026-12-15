@@ -145,10 +145,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
             .await;
             let sends = fx.rig.sends();
             if expected == BusyState::Held {
-                assert!(
-                    result.is_err_and(|error| error.starts_with("NotSent(")),
-                    "{case}"
-                );
+                assert!(result.is_err_and(|error| error.proof().no_key()), "{case}");
                 assert_eq!(
                     sends.len(),
                     before,

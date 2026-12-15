@@ -431,9 +431,8 @@ async fn refresh_sequence_keeps_wip_warning(worktree: &Path) {
 #[tokio::test]
 async fn confirmed_tui_footer_refresh_leaves_existing_body_alone() {
     use crate::services::agent_protocol::{RuntimeHandoffKind, StatusEvent};
-    use crate::services::discord::{
-        footer_view_reconciler as fvr, outbound::body_census::BodySource,
-    };
+    use crate::services::discord::footer_view_reconciler as fvr;
+    let _root = crate::config::TestRuntimeRootGuard::new();
 
     for (case, provider, runtime, body, replace, expected) in [
         (
@@ -488,6 +487,7 @@ async fn confirmed_tui_footer_refresh_leaves_existing_body_alone() {
             0,
         );
         state.runtime_kind = Some(runtime);
+        crate::services::discord::inflight::save_inflight_state(&state).unwrap();
         let shared = make_status_panel_v2_shared_for_tests();
         shared.ui.placeholder_live_events.push_status_event(
             channel,
@@ -500,20 +500,19 @@ async fn confirmed_tui_footer_refresh_leaves_existing_body_alone() {
         let sink = fvr::FooterViewTestSink::default();
         let writer = fvr::FooterViewWriter::test(shared.as_ref(), &sink);
         assert!(
-            BodySource::from_state(&state)
-                .scope(fvr::note_turn_completed_footer(
-                    writer,
-                    channel,
-                    Some(message),
-                    owner,
-                    &provider,
-                    body,
-                    "⠋",
-                    false,
-                    false,
-                    "test",
-                ))
-                .await
+            fvr::note_turn_completed_footer(
+                writer,
+                channel,
+                Some(message),
+                owner,
+                &provider,
+                body,
+                "⠋",
+                false,
+                false,
+                "test",
+            )
+            .await
         );
         assert_eq!(sink.edits().len(), 1, "initial edit for case {case}");
 

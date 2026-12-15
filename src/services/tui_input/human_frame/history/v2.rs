@@ -10,6 +10,7 @@ pub mod carried;
 #[cfg(unix)]
 mod channel_views;
 mod collision;
+mod journal;
 pub(super) mod keyless;
 mod lock_observation;
 mod migration;
@@ -28,6 +29,7 @@ mod slots;
 use slots::Slots;
 
 /// A 64-bit content digest; equal digests stand for equal bytes.
+#[cfg(unix)]
 fn digest(bytes: &[u8]) -> u64 {
     let hash = blake3::hash(bytes);
     let mut head = [0; 8];
@@ -40,7 +42,7 @@ mod digest_observation {
     pub(super) use super::read_stamp::tests::{IndexWork, record_digest};
 }
 
-#[cfg(not(all(test, unix)))]
+#[cfg(all(not(test), unix))]
 mod digest_observation {
     #[inline(always)]
     pub(super) fn record_digest(_: &blake3::Hasher) {}
@@ -60,6 +62,7 @@ mod digest_observation {
     }
 }
 
+#[cfg(unix)]
 fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
     let mut hasher = blake3::Hasher::new();
     serde_json::to_writer(&mut hasher, value).map_err(|e| e.to_string())?;
@@ -140,12 +143,12 @@ struct Passive {
     registration: Option<Registration>,
     entry: Option<Entry>,
     state: String,
-    /// When a prune pass first saw the entry retired, in seconds since the epoch.
     retired_at: Option<u64>,
 }
 #[derive(Clone)]
 struct Digested<T> {
     value: T,
+    #[cfg(unix)]
     digest: Option<u64>,
     registered_at: Option<NonZeroU64>,
 }
@@ -153,6 +156,7 @@ impl<T> From<T> for Digested<T> {
     fn from(value: T) -> Self {
         Self {
             value,
+            #[cfg(unix)]
             digest: None,
             registered_at: None,
         }
@@ -166,10 +170,14 @@ impl<T> std::ops::Deref for Digested<T> {
 }
 impl<T> std::ops::DerefMut for Digested<T> {
     fn deref_mut(&mut self) -> &mut T {
-        self.digest = None;
+        #[cfg(unix)]
+        {
+            self.digest = None;
+        }
         &mut self.value
     }
 }
+#[cfg(unix)]
 impl Digested<Passive> {
     fn digest(&mut self) -> Result<u64, String> {
         if let Some(digest) = self.digest {
@@ -218,29 +226,6 @@ struct Snapshot {
     passive: Slots<Digested<Passive>>,
 }
 impl Snapshot {
-    fn write(&self, out: impl std::io::Write) -> std::io::Result<()> {
-        let mut out = std::io::BufWriter::with_capacity(1 << 16, out);
-        serde_json::to_writer(&mut out, self)?;
-        std::io::Write::flush(&mut out)
-    }
-    fn digest(&self) -> Result<blake3::Hash, String> {
-        let mut hasher = blake3::Hasher::new();
-        self.write(&mut hasher).map_err(|e| e.to_string())?;
-        digest_observation::record_digest(&hasher);
-        Ok(hasher.finalize())
-    }
-    fn shape(&mut self) -> Result<u64, String> {
-        let mut parts = vec![
-            u64::from(self.version),
-            encoded_digest(&self.live)?,
-            encoded_digest(&self.planned)?,
-        ];
-        for at in 0..self.passive.len() {
-            parts.push(self.passive.digest_at(at)?);
-        }
-        let bytes: Vec<u8> = parts.into_iter().flat_map(u64::to_le_bytes).collect();
-        Ok(digest(&bytes))
-    }
     fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
         if let Some(at) = self.live.find(namespace, key) {
             return Some((&self.live[at].registration, Some(&self.live[at].entry)));
@@ -266,13 +251,6 @@ impl Snapshot {
                     .filter_map(|p| p.entry.as_ref().map(|e| (p.registration.as_ref(), e))),
             )
     }
-}
-
-/// What a transaction found under the ledger lock.
-enum Ledger<'a> {
-    /// A V1 store, which the V1 writer still changes in place.
-    V1,
-    V2(&'a mut Snapshot),
 }
 
 type PendingPublication = Option<(blake3::Hash, blake3::Hash)>;
@@ -346,23 +324,15 @@ impl Registry {
         check: impl FnOnce(&Snapshot) -> Result<(), String>,
         apply: impl FnOnce(&mut Snapshot) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.locked(false, check, |ledger| match ledger {
-            Ledger::V2(state) => apply(state),
-            Ledger::V1 => Err("a migrating transaction found a V1 store".into()),
-        })
+        self.locked(false, check, apply)
     }
-    /// One transaction under the `cached` mutex and the `.lock` flock. A `keyless` writer gets a V1
-    /// file as [`Ledger::V1`] instead of migrating, and V1's success without a directory fsync.
     #[track_caller]
     fn locked<T>(
         &self,
         keyless: bool,
         check: impl FnOnce(&Snapshot) -> Result<(), String>,
-        apply: impl FnOnce(Ledger<'_>) -> Result<T, String>,
+        apply: impl FnOnce(&mut Snapshot) -> Result<T, String>,
     ) -> Result<T, String> {
-        use crate::services::discord::runtime_store::{
-            AtomicWriteContext, durable_publish::FlushStatus,
-        };
         let mut observation = self.locks.observe(None);
         let mut cached = observation
             .cache
@@ -378,63 +348,35 @@ impl Registry {
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let _lock = observation.history.hold(lock);
-        let context = || AtomicWriteContext::new("injected_frames_v2");
         let mut pending = observation
             .publication
             .hold(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
         let present =
             self.refresh_transaction_cache(&mut cached, &mut pending, CANDIDATE_UNCONFIRMED)?;
-        if keyless && present && cached.legacy() {
-            cached.clear();
-            return apply(Ledger::V1);
-        }
         check(cached.state().ok_or("history cache unavailable")?)?;
         let state = cached.state_mut().ok_or("history cache unavailable")?;
-        let pruned = self.prune_due(state);
-        let applied = apply(Ledger::V2(state)).and_then(|result| {
+        let pruned = present && self.prune_due(state);
+        let result = apply(state).and_then(|result| {
             if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err("history encoding failed".to_string());
+                return Err("history encoding failed".into());
+            }
+            self.commit_journal(&mut cached, &mut pending, keyless)?;
+            #[cfg(unix)]
+            if pruned && self.confirm_native_durability().is_ok() {
+                cached.reap_orphans(&self.path);
             }
             Ok(result)
         });
-        let (result, shape) = match applied.and_then(|result| Ok((result, cached.changed()?))) {
-            Ok(value) => value,
-            Err(error) => {
-                cached.clear();
-                if pruned {
-                    *self
-                        .pruned
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner()) = None;
-                }
-                return Err(error);
-            }
-        };
-        let Some(shape) = shape else {
-            cached.measure();
-            return Ok(result);
-        };
-        let published = cached.publish(&self.path, context());
-        match published {
-            Ok((FlushStatus::Flushed, candidate)) => {
-                cached.published(candidate, shape)?;
-                #[cfg(unix)]
-                self.note_confirmed();
-                Ok(result)
-            }
-            // The V1 writer it replaces confirms a rename alone on Windows (no directory fsync).
-            Ok((FlushStatus::UnflushedPlatform, candidate)) if keyless => {
-                cached.published(candidate, shape)?;
-                Ok(result)
-            }
-            status => {
-                let old = cached.take_digest();
-                if let Ok((_, candidate)) = status {
-                    *pending = old.map(|old| (old, candidate));
-                }
-                Err(PUBLICATION_UNCONFIRMED.into())
+        if result.is_err() {
+            cached.clear();
+            if pruned {
+                *self
+                    .pruned
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = None;
             }
         }
+        result
     }
     pub fn prepare(&self, namespace: &str, input: &Value) -> Result<(), String> {
         let key = json!({"identity":input["identity"],"attempt":input["attempt"]});
@@ -587,38 +529,34 @@ impl Registry {
                 }
                 Some("retained")
             };
-            let mut live = Vec::new();
-            for bound in state.live.drain(..) {
-                if let Some(status) = disposition(&bound.registration) {
-                    let mut passive = Passive {
-                        registration: Some(bound.registration),
-                        entry: Some(bound.entry),
-                        state: status.into(),
-                        retired_at: None,
-                    };
-                    passive.compact();
-                    state.passive.push(passive.into());
-                } else {
-                    live.push(bound);
-                }
+            let remove_bound = state
+                .live
+                .extract_if(|bound| disposition(&bound.registration).is_some());
+            for bound in remove_bound {
+                let status = disposition(&bound.registration).ok_or("frame projection changed")?;
+                let mut passive = Passive {
+                    registration: Some(bound.registration),
+                    entry: Some(bound.entry),
+                    state: status.into(),
+                    retired_at: None,
+                };
+                passive.compact();
+                state.passive.push(passive.into());
             }
-            state.live = live.into();
-            let mut planned = Vec::new();
-            for registration in state.planned.drain(..) {
-                if let Some(status) = disposition(&registration) {
-                    let mut passive = Passive {
-                        registration: Some(registration),
-                        entry: None,
-                        state: status.into(),
-                        retired_at: None,
-                    };
-                    passive.compact();
-                    state.passive.push(passive.into());
-                } else {
-                    planned.push(registration);
-                }
+            let remove_planned = state
+                .planned
+                .extract_if(|registration| disposition(registration).is_some());
+            for registration in remove_planned {
+                let status = disposition(&registration).ok_or("frame projection changed")?;
+                let mut passive = Passive {
+                    registration: Some(registration),
+                    entry: None,
+                    state: status.into(),
+                    retired_at: None,
+                };
+                passive.compact();
+                state.passive.push(passive.into());
             }
-            state.planned = planned.into();
             // Evidence only advances: retained to abandoned or settled, abandoned to settled.
             let rank = |state: &str| {
                 ["retained", collision::ABANDONED, "settled"]
@@ -643,7 +581,6 @@ impl Registry {
     fn inspect<T>(&self, apply: impl FnOnce(&Snapshot) -> Result<T, String>) -> Result<T, String> {
         self.inspect_cache(|cache| apply(cache.state().ok_or("history cache missing")?))
     }
-    /// `apply` over the cache once it holds the file's current history, under the history lock.
     #[track_caller]
     fn inspect_cache<T>(
         &self,
@@ -653,15 +590,21 @@ impl Registry {
         let mut cache = observation
             .cache
             .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.path.with_extension("lock"))
-            .map_err(|e| e.to_string())?;
-        lock.lock().map_err(|e| e.to_string())?;
-        let _lock = observation.history.hold(lock);
+        let mut options = std::fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+        let _lock = match options.open(self.path.with_extension("lock")) {
+            Ok(lock) => {
+                if !lock.metadata().map_err(|e| e.to_string())?.is_file() {
+                    return Err("history lock is not a regular file".into());
+                }
+                lock.lock_shared().map_err(|e| e.to_string())?;
+                Some(observation.history.hold(lock))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        };
         cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
         apply(&mut cache)
     }
@@ -890,15 +833,6 @@ pub(super) fn scoped() -> bool {
     context().is_some()
 }
 
-/// Whether the file is the V2 writer's; a missing file is not.
-pub(super) fn is_v2(path: &Path) -> Result<bool, String> {
-    match compat::v2_prefix(path) {
-        Ok(v2) => Ok(v2),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
 /// Live, unabandoned passive and stand-in unbound entries as one V1 list, each beside the passive
 /// slot of a keyless entry (no registration), the only kind a non-scoped writer may change.
 fn owned(
@@ -906,6 +840,12 @@ fn owned(
     include: impl Fn(&OwnedEntry<'_>) -> bool,
     mut on_materialize: impl FnMut(),
 ) -> impl Iterator<Item = (Entry, Option<usize>)> {
+    candidates(state)
+        .filter(move |(candidate, _)| include(candidate))
+        .map(move |(candidate, slot)| (materialize(candidate, &mut on_materialize), slot))
+}
+
+fn candidates(state: &Snapshot) -> impl Iterator<Item = (OwnedEntry<'_>, Option<usize>)> {
     let live = (state.live.iter()).map(|b| (OwnedEntry::Bound(&b.entry), None));
     let planned = state.planned.iter().map(|r| (OwnedEntry::Unbound(r), None));
     let passive = state.passive.iter().enumerate().filter_map(|(at, p)| {
@@ -918,12 +858,10 @@ fn owned(
             (None, None) => None,
         }
     });
-    live.chain(planned)
-        .chain(passive)
-        .filter(move |(candidate, _)| include(candidate))
-        .map(move |(candidate, slot)| (materialize(candidate, &mut on_materialize), slot))
+    live.chain(planned).chain(passive)
 }
 
+#[derive(Clone, Copy)]
 enum OwnedEntry<'a> {
     Bound(&'a Entry),
     Unbound(&'a Registration),

@@ -321,7 +321,7 @@ async fn queued_lane_backlog_units(
 /// An input owner's queue is woken by its own events, never by a backstop timer.
 async fn owned(shared: &SharedData, channel_id: ChannelId) -> bool {
     #[cfg(unix)]
-    return super::input_ingress::installed(&shared.mailbox(channel_id)).await == Ok(true);
+    return super::input_owner::ingress::installed(&shared.mailbox(channel_id)).await == Ok(true);
     #[cfg(not(unix))]
     {
         let _ = (shared, channel_id);

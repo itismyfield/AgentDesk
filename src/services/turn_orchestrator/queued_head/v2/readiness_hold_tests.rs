@@ -40,7 +40,9 @@ fn reserve(owner: &mut Owner, (front, number): &(Front, u64)) -> Result<AttemptR
         attribution: json!({}),
         followers,
     };
-    owner.reserve_claimed((front, *number), attempt, payload)
+    owner
+        .reserve_claimed((front, *number), attempt, payload)
+        .map_err(String::from)
 }
 
 #[test]

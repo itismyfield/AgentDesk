@@ -352,7 +352,7 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
         let target =
             serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":path});
         let primary = step != "ran";
-        let f = Fixture::at_message(path.clone(), channel, channel + message, primary, target);
+        let f = Fixture::at_message(path, channel, channel + message, primary, target);
         let h = &f.history;
         match step {
             "no" => h.native_not_sent_blocking(ns, &f.ticket).unwrap(),
@@ -375,7 +375,7 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
                     .unwrap();
             }
         }
-        frames.push(serde_json::from_slice(&fs::read(path).unwrap()).unwrap());
+        frames.push(h.json().unwrap());
     }
     let mut merged = frames[0].clone();
     for frame in &frames[1..] {

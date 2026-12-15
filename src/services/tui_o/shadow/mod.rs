@@ -10,6 +10,8 @@ pub mod unit_plan;
 
 pub mod tap;
 
+#[cfg(unix)]
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
@@ -49,6 +51,14 @@ pub struct UnitKey {
     pub provider: ShadowProvider,
     pub native_key: String,
     pub kind: UnitKind,
+}
+
+impl UnitKey {
+    pub(super) fn card_last_member(&self) -> Option<&str> {
+        self.native_key
+            .strip_suffix("#card")
+            .filter(|_| self.kind == UnitKind::Tool)
+    }
 }
 
 /// A borrowed unit identity with the same field order for hashing as `UnitKey`.
@@ -102,6 +112,14 @@ pub struct SourceRange {
     pub source: SourceId,
     pub start: u64,
     pub end: u64,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+pub(super) struct BindingOrigins {
+    pub(super) first: Option<(String, String)>,
+    pub(super) latest: Option<(String, String)>,
+    pub(super) targets: HashMap<String, HashMap<String, u64>>,
 }
 
 /// One split piece of a sealed unit; `units` counts UTF-16 code units.

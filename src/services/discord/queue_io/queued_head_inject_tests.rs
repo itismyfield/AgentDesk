@@ -772,7 +772,9 @@ async fn s2b_a_received_queued_head_lets_the_same_body_be_injected_again_pg() {
     let ledger = crate::config::runtime_root()
         .unwrap()
         .join("runtime/injected_frames.json");
-    let stored: Value = serde_json::from_slice(&std::fs::read(ledger).unwrap()).unwrap();
+    let stored = crate::services::tui_input::human_frame::history::v2::Registry::at(ledger)
+        .json()
+        .unwrap();
     assert!(
         stored["passive"].as_array().unwrap().iter().any(|passive| {
             let entry = &passive["entry"];
