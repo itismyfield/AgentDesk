@@ -9,41 +9,6 @@ enum HeldWait {
     Readiness,
     ConfirmedTurn,
 }
-#[cfg(unix)]
-impl super::super::HeadLedger {
-    pub(in crate::services::turn_orchestrator) fn holds_native_primary(
-        &self,
-        message: MessageId,
-        nonce: &str,
-        attempt: Option<&crate::services::turn_orchestrator::native_settlement::AttemptId>,
-    ) -> bool {
-        let Some(owner) = self.v2.as_ref() else {
-            return false;
-        };
-        let owns = |input: &InputAttempt| {
-            input.identity.primary == message.get()
-                && attempt.is_none_or(|id| {
-                    owner.snapshot.namespace.as_deref() == Some(id.namespace.as_str())
-                        && input
-                            .attempt
-                            .as_ref()
-                            .is_some_and(|attempt| attempt.nonce == id.key)
-                })
-                && input.payload.as_ref().is_some_and(|payload| {
-                    let primary = &payload.attribution["native_intent"]["Primary"];
-                    primary["user_message_id"].as_u64() == Some(message.get())
-                        && primary["turn_nonce"].as_str() == Some(nonce)
-                })
-        };
-        owner.snapshot.head_injection.iter().any(owns)
-            || owner
-                .snapshot
-                .retained_inputs
-                .iter()
-                .any(|entry| entry.native_held() && owns(&entry.input))
-    }
-}
-
 impl Owner {
     /// Positive no-content ends this attempt; the original keeps its queue slot and receipt.
     /// Only the distinct successor may acquire a new effect permit.
@@ -654,7 +619,7 @@ impl RetainedInput {
                     "retained_retry_required"
                 ) | (None, "unconfirmed")
             ) || (self.disposition.is_none()
-                && self.notice.kind == CLEARED_NOTICE
+                && self.notice.is_cleared()
                 && matches!(self.reason, RetainedReason::Unconfirmed))))
     }
 
@@ -662,7 +627,7 @@ impl RetainedInput {
     /// clear has answered it, so a later delivery or retry may still follow.
     pub fn holds_custody(&self, message: u64) -> bool {
         self.owed_to_owner()
-            && self.notice.kind != CLEARED_NOTICE
+            && !self.notice.is_cleared()
             && self.input.members().any(|item| {
                 item.message_id == message || item.source_message_ids.contains(&message)
             })
@@ -856,5 +821,3 @@ pub(super) fn remove_members(
     }
     Ok(())
 }
-
-pub(super) const CLEARED_NOTICE: &str = "cleared";

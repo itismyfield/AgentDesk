@@ -19,11 +19,18 @@ pub struct Snapshot {
 pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitness, String>;
 
 #[cfg(unix)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum NoticeOwner {
-    Other,
-    Pending,
-    Injected,
+pub use super::super::input_notices::ownership::NoticeOwner;
+
+#[cfg(unix)]
+impl NativePort {
+    pub(super) fn notice_lookup(
+        &self,
+    ) -> super::super::input_notices::ownership::Lookup<super::super::input_notices::NoticeOrigin> {
+        let port = Arc::clone(&self.inner);
+        Arc::new(move |origin, prompt, input_uuid, command_uuid| {
+            port.notice_owner(origin, prompt, input_uuid, command_uuid)
+        })
+    }
 }
 
 #[cfg(unix)]

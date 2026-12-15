@@ -1092,7 +1092,7 @@ async fn start_idle(
         refusal: refusal.clone(),
     };
     let now = (std::time::SystemTime::now(), std::time::Instant::now());
-    let join = crate::services::turn_orchestrator::pending_queue_persistence::joined_intervention;
+    let join = crate::services::turn_orchestrator::joined_intervention;
     let intervention = join(front.1, owner.claim.followers(), now);
     #[cfg(any(test, feature = "test-support"))]
     let owner = match root_recovery_probe::root_recovery_launch(channel, owner, &intervention.text)

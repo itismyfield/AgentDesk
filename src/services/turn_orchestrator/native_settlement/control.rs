@@ -55,7 +55,7 @@ pub struct ClearFence {
     pub targets: ClearTargets,
     pub selector: SelectorExpectation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queue: Option<crate::services::turn_orchestrator::queued_head::v2::NativeQueueClear>,
+    pub queue: Option<crate::services::turn_orchestrator::queued_head::NativeQueueClear>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<ClearHostTarget>,
 }

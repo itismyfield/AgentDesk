@@ -79,6 +79,33 @@ fn reader_paths() -> Option<HashSet<PathBuf>> {
 }
 
 /// The transcript holding the entry's rows; `None` when it names none.
+impl Passive {
+    pub(super) fn compact(&mut self) {
+        if !matches!(self.state.as_str(), "settled" | collision::ABANDONED) {
+            return;
+        }
+        let Some(registration) = self.registration.as_mut() else {
+            return;
+        };
+        let frame = &mut registration.frame;
+        let mut texts = vec![
+            &mut frame.author,
+            &mut frame.body_hash,
+            &mut frame.header,
+            &mut frame.screen_prefix,
+        ];
+        if let Some(entry) = self.entry.as_mut() {
+            texts.extend([
+                &mut entry.author,
+                &mut entry.body_hash,
+                &mut entry.header,
+                &mut entry.screen_prefix,
+            ]);
+        }
+        texts.into_iter().for_each(|text| *text = String::new());
+    }
+}
+
 fn transcript(passive: &Digested<Passive>) -> Option<&Path> {
     let entry = passive.entry.as_ref().map(|e| e.path.as_path());
     let source = (passive.registration.as_ref())

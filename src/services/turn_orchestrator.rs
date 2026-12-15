@@ -19,6 +19,7 @@ mod clear_fence;
 mod closed_verdict;
 mod dispatch_cleanup;
 mod dispatch_reservation;
+pub mod effort_intent;
 mod episode_identity;
 mod front_requeue;
 mod headless_start;
@@ -42,7 +43,7 @@ pub use http_terminate::{Expected, HttpTerminate, Released};
 pub use mailbox_observation::MailboxObservationFailure;
 pub mod checked_purge;
 mod overflow;
-pub mod pending_queue_persistence;
+mod pending_queue_persistence;
 pub mod policy_close;
 mod queue_cancellation;
 mod queue_enqueue;
@@ -101,7 +102,6 @@ pub use intervention::{Intervention, InterventionMode, SourceMessageTextSegment}
 use lease_release::release_active_turn_anchor;
 pub(crate) use overflow::SoftInterventionProbe;
 use overflow::drain_head_overflow;
-use pending_queue_persistence::channel_queue_files_present;
 #[cfg(any(test, feature = "test-support"))]
 use pending_queue_persistence::load_channel_pending_queue;
 #[cfg(any(test, feature = "test-support"))]
@@ -109,12 +109,13 @@ pub use pending_queue_persistence::save_channel_queue;
 #[cfg(unix)]
 pub use pending_queue_persistence::v2_channels;
 pub use pending_queue_persistence::{
-    PendingQueueItem, cleanup_stale_pending_queue_tmp_files_all_tokens,
+    PendingQueueItem, channel_queue_files_present,
+    cleanup_stale_pending_queue_tmp_files_all_tokens, joined_intervention,
     load_channel_pending_dispatch_marker, load_channel_pending_dispatch_marker_checked,
     load_channel_pending_queue_checked, load_pending_dispatch_markers, load_pending_queues,
-    pending_queue_item_to_intervention, queue_holds_source,
-    remove_channel_pending_queue_files_all_tokens, save_channel_pending_dispatch_marker,
-    v2_held_sources, warn_legacy_pending_queue_files,
+    pending_queue_file_path, pending_queue_item_to_intervention, persisted_holds_input,
+    queue_holds_source, remove_channel_pending_queue_files_all_tokens,
+    save_channel_pending_dispatch_marker, v2_held_sources, warn_legacy_pending_queue_files,
 };
 #[cfg(test)]
 use pending_queue_persistence::{
@@ -141,7 +142,6 @@ pub use queued_head::PreKeyPin;
 pub use queued_head::RetryWaitCause;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use queued_head::assert_original_and_ticket_kept;
-pub use queued_head::effort_intent;
 #[cfg(unix)]
 pub use queued_head::proves_not_sent;
 pub use queued_head::{

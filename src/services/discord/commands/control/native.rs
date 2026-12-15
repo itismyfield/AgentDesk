@@ -50,11 +50,9 @@ mod settlement {
     };
     use crate::services::discord::{
         herdr_terminate::{OperatorTerminate, TerminationResult, terminate_explicit_herdr},
-        turn_finalizer::{
-            cancel_owned,
-            native_effects::{ChannelOwner, NativeClearPorts, NativeEffectPorts},
-        },
+        turn_finalizer::{native_control::cancel_owned, native_effects::NativeEffectPorts},
     };
+    use adk_discord::services::discord::{native_owners::ChannelOwner, shared_state::NativeClearPorts};
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::native_settlement::{
         AttemptPhase, ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult,

@@ -10,7 +10,7 @@ pub(super) async fn run_publishing<P, L, A, B>(
     bindings: Arc<B>,
     (mut stop, resumed): (watch::Receiver<bool>, watch::Sender<bool>),
     (unsettled, owing): (Unsettled, Owing),
-    (utc, readers, producer_absent, _native): (
+    (utc, readers, producer_absent, native): (
         Option<chrono::DateTime<chrono::Utc>>,
         Option<ReaderConfig>,
         bool,
@@ -30,12 +30,16 @@ where
     let mut writer = writer.with_repost_stop(stop.clone());
     let mut deriver =
         fresh_resume::configured_deriver(writer.channel(), provider, writer.store().ledger());
-    deriver.native_notices(_native.clone());
-    writer.native_notices = _native.clone();
+    #[cfg(unix)]
+    let native_notices = native.as_ref().map(native_input::NativePort::notice_lookup);
+    #[cfg(not(unix))]
+    let native_notices = None;
+    deriver.native_notices(native_notices.clone());
+    writer.native_notices = native_notices;
     let mut sources = Sources::new(writer.channel(), provider, Arc::clone(&bindings))
         .with_suspension(writer.suspension.clone())
         .with_producer_absent(producer_absent)
-        .with_native_inputs(_native.is_some());
+        .with_native_inputs(native.is_some());
     if let Some(readers) = readers {
         sources = sources.with_readers(readers);
     }
@@ -168,7 +172,7 @@ where
                 actor.sources.publish_reader_count(&mut actor.writer);
             }
             #[cfg(unix)]
-            if let Some(port) = &_native {
+            if let Some(port) = &native {
                 // Native registry revisions and reply anchors can change without a transcript write.
                 actor.sources.offer_native(port).await;
             }
@@ -233,7 +237,7 @@ where
                 }
             }
         }
-        actor.prepare_notices(&fresh).await;
+        actor.prepare_notices(&fresh, native.as_ref()).await;
         actor.observe_waiting(false);
         let drain = actor.writer.boot.first_drain();
         let serial_before = drain
@@ -292,10 +296,10 @@ where
             next = Some(Duration::ZERO);
         }
         #[cfg(unix)]
-        if let Some(port) = &_native {
+        if let Some(port) = &native {
             actor.sources.offer_native(port).await;
         }
-        actor.prepare_notices(&fresh).await;
+        actor.prepare_notices(&fresh, native.as_ref()).await;
         actor.poll_transition(sources_resumed, &unsettled).await;
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();

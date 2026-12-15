@@ -127,7 +127,7 @@ pub async fn submit_channel_front(
     intent: crate::services::tui_input::human_frame::history::v2::native::Intent,
     clock: Clock,
     leaf: Leaf,
-    owner: Arc<crate::services::discord::turn_finalizer::native_effects::ChannelOwner>,
+    owner: Arc<crate::services::discord::native_owners::ChannelOwner>,
 ) -> Result<Completion, String> {
     let attribution = intent.attribution(&prepared.sources);
     submit_with_attribution(

@@ -6,7 +6,7 @@ use super::*;
 
 fn generic_backstop_allowed(shared: &SharedData, entry: &LedgerEntry) -> bool {
     #[cfg(unix)]
-    if super::native_prepare::holds_finalizer(shared, &entry.provider, entry.turn_key) {
+    if shared.holds_native_finalizer(&entry.provider, entry.turn_key) {
         return false;
     }
     #[cfg(not(unix))]

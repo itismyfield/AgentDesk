@@ -6,7 +6,7 @@ use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 fn activate(shared: &Shared, root: &std::path::Path) {
-    use crate::services::discord::turn_finalizer::native_effects::ChannelOwners;
+    use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     let root = root.canonicalize().unwrap();
     let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
@@ -24,7 +24,7 @@ fn activate(shared: &Shared, root: &std::path::Path) {
 async fn native_owner(
     shared: &Shared,
     channel: ChannelId,
-) -> Arc<crate::services::discord::turn_finalizer::native_effects::ChannelOwner> {
+) -> Arc<crate::services::discord::native_owners::ChannelOwner> {
     shared
         .restart
         .native_channel_owners

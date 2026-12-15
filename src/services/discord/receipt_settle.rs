@@ -344,7 +344,7 @@ pub(in crate::services::discord) fn keep_marked(
 async fn native_held(shared: &SharedData, state: &InflightTurnState) -> bool {
     #[cfg(unix)]
     {
-        super::turn_finalizer::native_prepare::holds_row(shared, state).await
+        shared.holds_native_row(state).await
     }
     #[cfg(not(unix))]
     {

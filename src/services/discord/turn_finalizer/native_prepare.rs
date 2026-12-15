@@ -10,7 +10,7 @@ pub async fn prepare_channel_input(
     actor: Option<&Arc<CancelToken>>,
     namespace: &str,
     ticket: &Ticket,
-    owner: &super::native_effects::ChannelOwner,
+    owner: &crate::services::discord::native_owners::ChannelOwner,
 ) -> Result<(), String> {
     if let Some(actor) = actor {
         let current = shared.mailbox(key.channel_id).snapshot().await;
@@ -201,78 +201,6 @@ pub async fn ingress_ready(shared: &SharedData, channel: ChannelId) -> bool {
     }
 }
 
-pub(super) fn owns_attempt(
-    state: &crate::services::turn_orchestrator::native_settlement::ChannelSettlement,
-    key: TurnKey,
-) -> Option<bool> {
-    use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
-    state
-        .attempts()
-        .filter_map(|(_, attempt)| {
-            let episode = attempt.attribution.as_ref()?.owning_episode.as_ref()?;
-            (episode.generation == key.generation
-                && (key.user_msg_id == 0 || episode.user_message_id == key.user_msg_id)
-                && key.matches_episode_nonce(Some(&episode.turn_nonce)))
-            .then(|| {
-                matches!(
-                    attempt.phase,
-                    AttemptPhase::Planned { .. }
-                        | AttemptPhase::Bound { .. }
-                        | AttemptPhase::Keyed { .. }
-                        | AttemptPhase::Receipted { .. }
-                        | AttemptPhase::Barriered { .. }
-                        | AttemptPhase::OutcomeCommitted { .. }
-                )
-            })
-        })
-        .reduce(|left, right| left || right)
-}
-
-pub(in crate::services::discord) async fn episode(
-    shared: &SharedData,
-    key: TurnKey,
-) -> Result<Option<bool>, String> {
-    let Some(owners) = shared.restart.native_channel_owners.get() else {
-        return Ok(None);
-    };
-    let Some(owner) = owners.existing(key.channel_id.get()).await? else {
-        return Ok(None);
-    };
-    Ok(owns_attempt(owner.lock().await.settlement(), key))
-}
-
-pub(super) fn holds_finalizer(shared: &SharedData, provider: &ProviderKind, key: TurnKey) -> bool {
-    if *provider != ProviderKind::Claude {
-        return false;
-    }
-    let Some(owners) = shared.restart.native_channel_owners.get() else {
-        return false;
-    };
-    let channel = key.channel_id.get();
-    match owners.opened(channel) {
-        Some(owner) => owner.try_lock().map_or(true, |store| {
-            owns_attempt(store.settlement(), key).is_some()
-        }),
-        None => owners.knows(channel),
-    }
-}
-
-pub async fn holds_row(
-    shared: &SharedData,
-    row: &super::super::inflight::InflightTurnState,
-) -> bool {
-    if row.provider != ProviderKind::Claude.as_str() {
-        return false;
-    }
-    let key = TurnKey::new(
-        ChannelId::new(row.channel_id),
-        row.effective_finalizer_turn_id(),
-        row.born_generation,
-    )
-    .with_episode_nonce(row.turn_nonce.as_deref());
-    !matches!(episode(shared, key).await, Ok(None))
-}
-
 pub fn legacy_quiescent(
     owned: &crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
     base: &std::path::Path,
@@ -413,7 +341,7 @@ pub(in crate::services::discord) mod fixtures {
     use std::path::Path;
 
     pub fn activate(shared: &SharedData, base: &Path) {
-        use super::super::native_effects::ChannelOwners;
+        use crate::services::discord::shared_state::ChannelOwners;
         let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(base).unwrap();
         let namespace = format!("claude/{}", shared.token_hash);
         let active = ActivationRoot::activate(&root, base, &namespace, || Ok(())).unwrap();

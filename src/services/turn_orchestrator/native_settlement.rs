@@ -7,7 +7,6 @@ mod phase;
 mod retention;
 #[cfg(test)]
 mod settlement_tests;
-mod source;
 mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,14 +25,13 @@ pub use effects::{
     EffectCapture, EffectClaim, EffectConfirmation, EffectDebt, EffectEvent, EffectReason,
     EffectStep,
 };
-pub use evidence::Attribution;
 pub use phase::{
-    AttemptPhase, Barrier, Command, Control, Disposition, Frame, FrameHash, Outcome, Receipt,
-    ReceiptKind, Receipts, Refusal, SourceHandle, SourceId, Supersession,
+    AttemptPhase, Attribution, Barrier, Command, Control, Disposition, Frame, FrameHash, Outcome,
+    Receipt, ReceiptKind, Receipts, Refusal, SourceBinding, SourceGrant, SourceHandle, SourceId,
+    SourceRelease, SourceRoute, SourceSeal, Supersession,
 };
 use retention::Obligation;
 pub use retention::{Budget, Provenance};
-pub use source::{SourceBinding, SourceGrant, SourceRelease, SourceRoute, SourceSeal};
 pub use store::{ChannelStore, StoreError};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -186,71 +184,6 @@ struct MigrationDrain {
     quota: u64,
 }
 
-impl MigrationDrain {
-    fn freeze(state: &State, normalized_bytes: usize) -> Result<Self, String> {
-        let mut frozen = Self {
-            inputs: state.inputs.keys().copied().collect(),
-            attempts: state.attempts.keys().cloned().collect(),
-            sources: state.floor.sources.clone(),
-            normalized_bytes: normalized_bytes as u64,
-            quota: u64::MAX,
-        };
-        let metadata = serde_json::to_vec(&frozen).map_err(|error| error.to_string())?;
-        let envelope_and_counters = 128 + 21 * frozen.sources.len() as u128;
-        let total = normalized_bytes as u128
-            + metadata.len() as u128
-            + envelope_and_counters
-            + frozen.completion_reserve(state)?;
-        frozen.quota = u64::try_from(total).map_err(|error| error.to_string())?;
-        Ok(frozen)
-    }
-
-    fn permits(&self, state: &State, event: &SettlementEvent) -> bool {
-        match event {
-            SettlementEvent::Plan {
-                attempt, ticket, ..
-            } => {
-                self.inputs.contains(&ticket.input)
-                    && self.attempts.contains(attempt)
-                    && state.attempts.contains_key(attempt)
-            }
-            SettlementEvent::Attempt { attempt, command } => {
-                state.attempts.get(attempt).is_some_and(|held| {
-                    self.attempts.contains(attempt)
-                        && self.inputs.contains(&held.ticket.input)
-                        && match command {
-                            Command::BindSource(handle) => {
-                                matches!(held.phase, AttemptPhase::Keyed { source: None, .. })
-                                    && self.sources.get(&handle.source) == Some(&handle.ordinal)
-                            }
-                            Command::MarkKeyed => held.phase.may_have_sent(),
-                            Command::RecordReceipt(row) => self.sources.contains_key(&row.source),
-                            _ => true,
-                        }
-                })
-            }
-            SettlementEvent::CloseSource { ordinal } => self.sources.values().any(|n| n == ordinal),
-            SettlementEvent::Effect(event) => self.attempts.contains(event.attempt()),
-            SettlementEvent::Clear(_) | SettlementEvent::NativeControl(_) => true,
-            #[cfg(unix)]
-            SettlementEvent::RecordObservedBarrier { attempt, .. } => {
-                self.attempts.contains(attempt)
-            }
-            SettlementEvent::CompactDrain => true,
-            #[cfg(unix)]
-            SettlementEvent::StageSourceGrant { .. }
-            | SettlementEvent::BindExactSource { .. }
-            | SettlementEvent::SealSource { .. }
-            | SettlementEvent::ReleaseSource { .. }
-            | SettlementEvent::RecordExactMembership { .. }
-            | SettlementEvent::AdvanceExactSource { .. }
-            | SettlementEvent::ConfirmNativeRefusal(_)
-            | SettlementEvent::AckNativeRefusal(_)
-            | SettlementEvent::AbandonNativeUnkeyed(_) => false,
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct ChannelSettlement {
     channel: u64,
@@ -293,25 +226,6 @@ impl ChannelSettlement {
         self.committed.attempts.iter()
     }
 
-    pub fn episode_pending(&self, input: u64, generation: u64, nonce: &str) -> Option<bool> {
-        self.committed
-            .attempts
-            .values()
-            .filter(|attempt| {
-                attempt
-                    .attribution
-                    .as_ref()
-                    .and_then(|a| a.owning_episode.as_ref())
-                    .is_some_and(|episode| {
-                        episode.user_message_id == input
-                            && episode.generation == generation
-                            && episode.turn_nonce == nonce
-                    })
-            })
-            .map(|attempt| attempt.phase.unresolved())
-            .reduce(|left, right| left || right)
-    }
-
     pub fn apply(&mut self, epoch: u64, event: SettlementEvent) -> Result<Option<u64>, Refusal> {
         if self.pending.is_some() {
             return Err(Refusal::CommitPending);
@@ -347,7 +261,7 @@ impl ChannelSettlement {
             }
             #[cfg(unix)]
             SettlementEvent::ConfirmNativeRefusal(NativeRefusal { attempt, reason }) => {
-                let reason = evidence::NoKeyQueueDebt::Refused(reason);
+                let reason = phase::NoKeyQueueDebt::Refused(reason);
                 let current = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
                 let live = current
                     .attribution
@@ -430,7 +344,7 @@ impl ChannelSettlement {
                         .and_then(|a| a.attribution.as_mut())
                         .and_then(|a| a.live.as_mut())
                         .ok_or(Refusal::UnknownAttempt)?;
-                    live.queue_refusal = Some(evidence::NoKeyQueueDebt::Interrupted);
+                    live.queue_refusal = Some(phase::NoKeyQueueDebt::Interrupted);
                 }
                 changed
             }
@@ -543,7 +457,7 @@ impl ChannelSettlement {
                     {
                         return Err(Refusal::ForeignSource);
                     }
-                    source::bind(&mut next, &attempt, &handle, binding, from)?
+                    retention::bind_route(&mut next, &attempt, &handle, binding, from)?
                 } else {
                     false
                 };
@@ -669,12 +583,14 @@ impl ChannelSettlement {
                 }
             }
             #[cfg(unix)]
-            SettlementEvent::SealSource { source: id, seal } => source::seal(&mut next, &id, seal)?,
+            SettlementEvent::SealSource { source: id, seal } => {
+                retention::seal_route(&mut next, &id, seal)?
+            }
             #[cfg(unix)]
             SettlementEvent::ReleaseSource {
                 source: id,
                 release,
-            } => source::close(&mut next, &id, release)?,
+            } => retention::release_route(&mut next, &id, release)?,
             SettlementEvent::CloseSource { ordinal } => close_source(&mut next, ordinal)?,
             SettlementEvent::Effect(event) => self.apply_effect(&mut next, event)?,
             SettlementEvent::Clear(event) => self.apply_clear(&mut next, event)?,
@@ -969,6 +885,47 @@ impl Attempt {
 }
 
 impl State {
+    fn validate_boot(
+        &self,
+        namespace: &str,
+        channel: u64,
+        epoch: u64,
+        size: usize,
+    ) -> Result<(), StoreError> {
+        if epoch == 0
+            || self
+                .migration_drain
+                .as_ref()
+                .is_some_and(|frozen| size as u64 > frozen.quota)
+            || self.attempts.iter().any(|(id, input)| {
+                matches!(input.phase, AttemptPhase::OutcomeCommitted { .. })
+                    && !self.effects.contains_key(id)
+            })
+        {
+            return Err(StoreError::Corrupt(
+                "native boot obligations invalid".into(),
+            ));
+        }
+        #[cfg(unix)]
+        if let Some(clear) = &self.clear
+            && let SelectorExpectation::Captured(value) = &clear.fence().selector
+        {
+            use crate::db::dispatched_sessions::rotation_selector::SelectorSnapshot;
+            let selector = serde_json::from_value::<SelectorSnapshot>(value.clone())
+                .map_err(|_| StoreError::Corrupt("native boot selector invalid".into()))?;
+            if !namespace
+                .split_once('/')
+                .is_some_and(|(provider, token)| selector.matches_scope(provider, token, channel))
+            {
+                return Err(StoreError::Corrupt(
+                    "native boot selector scope mismatch".into(),
+                ));
+            }
+        }
+        let _ = (namespace, channel);
+        Ok(())
+    }
+
     fn check_floor(&self, input: u64) -> Result<(), Refusal> {
         if self.controls.cancelled(input)
             || self

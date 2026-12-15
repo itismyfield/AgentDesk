@@ -30,8 +30,7 @@ pub async fn state(
         if row.turn_nonce.as_deref() != token.turn_nonce() {
             return State::Legacy;
         }
-        use super::super::turn_finalizer::native_prepare;
-        match native_prepare::episode(shared, key).await {
+        match shared.native_episode(key).await {
             Ok(Some(false)) => return State::Settled,
             Ok(Some(true)) | Err(_) => return State::Pending,
             Ok(None) => {}

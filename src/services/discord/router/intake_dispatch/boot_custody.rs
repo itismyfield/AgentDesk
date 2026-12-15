@@ -19,7 +19,7 @@ mod retry {
 
     use crate::services::discord::outbound::raw_output::RequestError;
     use crate::services::discord::runtime_store::{self, AtomicWriteContext, record_lock};
-    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::services::turn_orchestrator::pending_queue_file_path;
     use poise::serenity_prelude::{self as serenity, ChannelId, Http, MessageId};
     use tokio::time::{Instant, sleep_until};
 

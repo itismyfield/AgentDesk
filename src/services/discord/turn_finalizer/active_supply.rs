@@ -1,4 +1,5 @@
-use super::native_effects::{ChannelOwner, NativeEffectPorts, capture_evidence};
+use super::native_effects::{NativeEffectPorts, capture_evidence};
+use crate::services::discord::native_owners::ChannelOwner;
 use super::terminal_handler::{
     native_row_matches,
     native_supply::{

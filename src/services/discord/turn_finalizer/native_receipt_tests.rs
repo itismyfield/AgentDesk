@@ -783,7 +783,7 @@ async fn receipt_fixture(owner: &EffectOwner, id: &AttemptId, path: &Path) -> Fi
 
 async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
     use crate::services::claude_tui::owner_input;
-    use crate::services::discord::turn_finalizer::native_effects::ChannelOwners;
+    use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     use discord::{
         queue_io::cancel_backstop_test_support as probe, tui_prompt_relay::relay_e2e::discord_mock,

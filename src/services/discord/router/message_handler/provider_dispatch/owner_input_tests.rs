@@ -646,7 +646,7 @@ fn running_row(rig: &Rig, pane: &str) {
 #[test]
 fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::services::turn_orchestrator::pending_queue_file_path;
     use crate::test_support::wait::poll_within;
 
     let _root = crate::config::TestRuntimeRootGuard::new();

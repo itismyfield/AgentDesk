@@ -314,7 +314,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         fresh
     }
 
-    pub(super) async fn prepare_notices(&mut self, fresh: &[UnitKey]) {
+    pub(super) async fn prepare_notices(
+        &mut self,
+        fresh: &[UnitKey],
+        native: Option<&super::native_input::NativePort>,
+    ) {
+        #[cfg(not(unix))]
+        let _ = native;
         if !self.deriver.input_notices_enabled() || self.writer.is_stopped() {
             return;
         }
@@ -388,8 +394,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
         let mut owners = std::mem::take(&mut self.writer.notice_owners);
         {
-            #[cfg(unix)]
-            let native = self.writer.native_notices.clone();
             let store = self.writer.store();
             #[cfg(unix)]
             let lookup = |origin: &_, stamp: &_, consumed: &_| {
@@ -399,7 +403,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     origin,
                     stamp,
                     consumed,
-                    native.as_ref(),
+                    native,
                 )
             };
             #[cfg(unix)]
@@ -699,7 +703,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     pub async fn prepare_notices_for_test(&mut self, fresh: &[UnitKey]) {
-        self.prepare_notices(fresh).await;
+        self.prepare_notices(fresh, None).await;
     }
 
     pub fn notice_debt_extra_for_test(&mut self) -> usize {

@@ -34,7 +34,7 @@ pub(super) struct PathBTranscript<'a> {
 pub(super) async fn native_held(shared: &SharedData, row: Option<&InflightTurnState>) -> bool {
     match row {
         Some(row) => {
-            crate::services::discord::turn_finalizer::native_prepare::holds_row(shared, row).await
+            shared.holds_native_row(row).await
         }
         None => false,
     }

@@ -2,7 +2,8 @@ use super::*;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::{
     queue_dispatch::persistence_context,
-    turn_finalizer::native_effects::{ChannelOwner, ChannelOwners},
+    native_owners::ChannelOwner,
+    shared_state::ChannelOwners,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};

@@ -186,7 +186,7 @@ impl<H> Drop for LeaseReturn<H> {
 }
 
 pub struct ChannelWriter<P, L, A> {
-    pub(super) native_notices: Option<super::actor::native_input::NativePort>,
+    pub(super) native_notices: Option<super::input_notices::NativeNoticeLookup>,
     pub(super) notice_owners: crate::services::tui_input::human_frame::history::notice_owner::Batch,
     pub(super) notice_cache:
         crate::services::tui_input::human_frame::history::notice_owner::generation::WorkCache,

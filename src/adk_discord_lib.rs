@@ -267,6 +267,8 @@ pub mod services {
         pub mod mailbox_probe;
         pub mod mailbox_stop;
         pub mod metrics;
+        #[cfg(unix)]
+        pub mod native_owners;
         pub mod outbound;
         pub mod placeholder_cleanup;
         pub mod placeholder_controller;

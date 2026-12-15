@@ -930,7 +930,7 @@ mod tests {
         Registry::at(history_path.clone())
             .seed_native_custody_fixture(&archived)
             .unwrap();
-        inflight::persist_native_boot_record(&runtime, &archived).unwrap();
+        inflight::removal::persist_native_boot_record(&runtime, &archived).unwrap();
 
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared)

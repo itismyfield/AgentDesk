@@ -147,6 +147,56 @@ impl Slots<Digested<Passive>> {
     }
 }
 
+impl Snapshot {
+    pub(super) fn write(&self, out: impl std::io::Write) -> std::io::Result<()> {
+        let mut out = std::io::BufWriter::with_capacity(1 << 16, out);
+        serde_json::to_writer(&mut out, self)?;
+        std::io::Write::flush(&mut out)
+    }
+    pub(super) fn digest(&self) -> Result<blake3::Hash, String> {
+        let mut hasher = blake3::Hasher::new();
+        self.write(&mut hasher).map_err(|e| e.to_string())?;
+        digest_observation::record_digest(&hasher);
+        Ok(hasher.finalize())
+    }
+    pub(super) fn shape(&mut self) -> Result<u64, String> {
+        let mut parts = vec![
+            u64::from(self.version),
+            encoded_digest(&self.live)?,
+            encoded_digest(&self.planned)?,
+        ];
+        for at in 0..self.passive.len() {
+            parts.push(self.passive.digest_at(at)?);
+        }
+        let bytes: Vec<u8> = parts.into_iter().flat_map(u64::to_le_bytes).collect();
+        Ok(digest(&bytes))
+    }
+    pub(super) fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
+        if let Some(at) = self.live.find(namespace, key) {
+            return Some((&self.live[at].registration, Some(&self.live[at].entry)));
+        }
+        if let Some(at) = self.planned.find(namespace, key) {
+            return Some((&self.planned[at], None));
+        }
+        let passive = &self.passive[self.passive.find(namespace, key)?];
+        Some((passive.registration.as_ref()?, passive.entry.as_ref()))
+    }
+    pub(super) fn abandoned(&self, namespace: &str, key: &Value) -> bool {
+        (self.passive.positions(namespace, key))
+            .any(|at| self.passive[at].state == collision::ABANDONED)
+    }
+    pub(super) fn entries(&self) -> impl Iterator<Item = (Option<&Registration>, &Entry)> {
+        self.live
+            .iter()
+            .map(|b| (Some(&b.registration), &b.entry))
+            .chain(
+                self.passive
+                    .iter()
+                    .filter_map(|p| p.entry.as_ref().map(|e| (p.registration.as_ref(), e))),
+            )
+    }
+}
+
 pub(super) struct ItemMut<'a, T: Keyed> {
     slots: &'a mut Slots<T>,
     at: usize,

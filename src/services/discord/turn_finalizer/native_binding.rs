@@ -110,7 +110,7 @@ pub(in crate::services::discord) async fn pin_channel_source(
     shared: &Arc<SharedData>,
     namespace: &str,
     ticket: &Ticket,
-    owner: &crate::services::discord::turn_finalizer::native_effects::ChannelOwner,
+    owner: &crate::services::discord::native_owners::ChannelOwner,
 ) -> Result<(), String> {
     let id = channel_attempt(namespace, ticket)?;
     if owner

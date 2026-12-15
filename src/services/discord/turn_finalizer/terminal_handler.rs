@@ -31,7 +31,7 @@ pub async fn handle_terminal(
         key
     };
     #[cfg(unix)]
-    if super::native_prepare::holds_finalizer(shared, &provider, key) {
+    if shared.holds_native_finalizer(&provider, key) {
         return FinalizeOutcome::Deferred;
     }
 

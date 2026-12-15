@@ -5,7 +5,9 @@ use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::{
     SharedData,
     turn_completion_events::subscribe_turn_completion_events,
-    turn_finalizer::native_effects::{ChannelOwner, ChannelOwners, port_for_tests},
+    native_owners::ChannelOwner,
+    shared_state::ChannelOwners,
+    turn_finalizer::native_effects::port_for_tests,
 };
 use crate::services::tui_input::human_frame::history::v2::{Registry, Source};
 use crate::services::tui_o::{

@@ -34,7 +34,7 @@ pub(super) async fn clear(
         .ok()?;
     let row = inflight::load_inflight_state_read_only(provider, channel.get())?;
     #[cfg(unix)]
-    if discord::turn_finalizer::native_prepare::holds_row(shared, &row).await {
+    if shared.holds_native_row(&row).await {
         return Some(false);
     }
 

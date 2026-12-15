@@ -437,8 +437,7 @@ impl Owner {
             if owes_cancelled(entry) {
                 owed.push(entry.input.clone());
             }
-            entry.notice.enqueued = true;
-            entry.notice.kind = super::retained::CLEARED_NOTICE.into();
+            entry.notice.mark_cleared();
         }
         for input in owed {
             next.owe_attempt(&input, TerminalOutcome::Cancelled, at);
@@ -466,12 +465,12 @@ impl Owner {
 
 /// A retained entry a clear takes: every one an earlier clear has not already answered.
 fn clears_retained(entry: &RetainedInput) -> bool {
-    !entry.native_held() && entry.notice.kind != super::retained::CLEARED_NOTICE
+    !entry.native_held() && !entry.notice.is_cleared()
 }
 
 /// Only a proven-unsent attempt without an earlier terminal notice can acquire cancellation debt.
 pub(super) fn owes_cancelled(entry: &RetainedInput) -> bool {
-    entry.notice.kind != super::retained::CLEARED_NOTICE
+    !entry.notice.is_cleared()
         && matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
         && entry.input.attempt.is_some()
         && !entry.notice.enqueued

@@ -34,14 +34,10 @@ use crate::services::turn_orchestrator::policy_close::{Point, PolicyRetain, Poli
 use super::SharedData;
 
 #[cfg(unix)]
-pub(in crate::services::discord) mod active_supply;
-#[cfg(unix)]
-pub use active_supply::port as native_writer_port;
+pub mod active_supply;
 pub mod actor_state;
 #[cfg(unix)]
-pub(in crate::services::discord) mod native_control;
-#[cfg(unix)]
-pub use native_control::cancel_owned;
+pub mod native_control;
 #[cfg(unix)]
 pub mod native_effects;
 #[cfg(unix)]

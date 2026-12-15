@@ -9,7 +9,6 @@ pub mod actor;
 mod attempt;
 pub(crate) mod claude_handoff;
 pub(crate) mod clear;
-pub use clear::NativeQueueClear;
 #[cfg(unix)]
 mod cold_source;
 mod commit;

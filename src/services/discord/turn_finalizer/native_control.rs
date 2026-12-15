@@ -1,147 +1,8 @@
-use super::{Arc, CancelToken, ChannelId, SharedData};
-use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, AttemptPhase, ControlFence, NativeControlKind, NativeControlPermit,
-    NativeControlResult,
-};
-
-pub(in crate::services::discord) enum Authority {
-    Ordinary,
-    AlreadyRequested,
-    Claimed(Claim),
-}
-
-pub(in crate::services::discord) struct Claim {
-    store: Arc<super::native_effects::ChannelOwner>,
-    authority: ControlFence,
-    permit: NativeControlPermit,
-    id: AttemptId,
-}
-
-impl Claim {
-    pub async fn record(self, result: NativeControlResult) -> Result<(), String> {
-        self.store
-            .lock()
-            .await
-            .commit_native_control(self.permit.confirm(result))
-            .await
-            .map_err(|error| format!("{error:?}"))
-    }
-
-    pub fn attempt(&self) -> &AttemptId {
-        &self.id
-    }
-
-    pub fn fence(&self) -> &ControlFence {
-        &self.authority
-    }
-}
-
-pub(in crate::services::discord) async fn begin(
-    shared: &SharedData,
-    channel: ChannelId,
-    token: &Arc<CancelToken>,
-    kind: NativeControlKind,
-) -> Result<Authority, String> {
-    let Some(owners) = shared.restart.native_channel_owners.get() else {
-        return Ok(Authority::Ordinary);
-    };
-    let Some(nonce) = token.turn_nonce() else {
-        return Ok(Authority::Ordinary);
-    };
-    let Some(store) = owners.existing(channel.get()).await? else {
-        return Ok(Authority::Ordinary);
-    };
-    let mailbox = shared
-        .mailbox_peek(channel)
-        .ok_or("native control mailbox unavailable")?;
-    let snapshot = mailbox.try_snapshot().await.map_err(|e| format!("{e:?}"))?;
-    if !snapshot
-        .cancel_token
-        .as_ref()
-        .is_some_and(|active| Arc::ptr_eq(active, token))
-    {
-        return Err("native control actor superseded".into());
-    }
-    let mut state = store.lock().await;
-    let matches: Vec<_> = state
-        .settlement()
-        .attempts()
-        .filter_map(|(id, candidate)| {
-            let episode = candidate.attribution.as_ref()?.owning_episode.as_ref()?;
-            (episode.turn_nonce == nonce
-                && snapshot.active_user_message_id.map(|id| id.get())
-                    == Some(episode.user_message_id)
-                && !matches!(
-                    candidate.phase,
-                    AttemptPhase::Retired { .. }
-                        | AttemptPhase::NotSent { .. }
-                        | AttemptPhase::Abandoned { .. }
-                ))
-            .then_some((id.clone(), candidate.phase.unresolved()))
-        })
-        .collect();
-    let id = match matches.as_slice() {
-        [] => return Ok(Authority::Ordinary),
-        [(_, false)] => return Ok(Authority::AlreadyRequested),
-        [(id, true)] => id.clone(),
-        _ => return Err("native control current attempt ambiguous".into()),
-    };
-    if kind == NativeControlKind::Stop
-        && state.settlement().native_control_result(&id)
-            == Some(NativeControlResult::InterruptAccepted)
-    {
-        return Ok(Authority::AlreadyRequested);
-    }
-    let authority = state
-        .settlement()
-        .control_fence(&id)
-        .ok_or("native control has no committed key authority")?;
-    let event = state
-        .settlement()
-        .request_native_control(authority.clone(), &snapshot, kind)
-        .map_err(|error| format!("{error:?}"))?;
-    state
-        .commit_native_control(event)
-        .await
-        .map_err(|error| format!("{error:?}"))?;
-    let permit = state
-        .claim_native_control(&authority, &snapshot)
-        .await
-        .map_err(|error| format!("{error:?}"))?;
-    drop(state);
-    let claim = Claim {
-        store,
-        authority,
-        permit,
-        id,
-    };
-    let authorized = async {
-        let current = mailbox.try_snapshot().await.map_err(|e| format!("{e:?}"))?;
-        if !shared
-            .mailbox_peek(channel)
-            .is_some_and(|current| current.same_actor(&mailbox))
-        {
-            return Err("native control mailbox changed".into());
-        }
-        claim
-            .permit
-            .authorize(
-                claim.store.lock().await.settlement(),
-                &claim.authority,
-                &current,
-            )
-            .map_err(|error| format!("{error:?}"))
-    }
-    .await;
-    if let Err(error) = authorized {
-        claim.record(NativeControlResult::Unconfirmed).await?;
-        return Err(error);
-    }
-    Ok(Authority::Claimed(claim))
-}
+use super::SharedData;
+use crate::services::turn_orchestrator::native_settlement::{AttemptId, NativeControlResult};
 
 pub(super) async fn recover_terminated(
-    owner: &super::native_effects::ChannelOwner,
+    owner: &crate::services::discord::native_owners::ChannelOwner,
     channel: u64,
 ) -> Result<(), String> {
     let attempts = {
@@ -172,7 +33,7 @@ pub(super) async fn recover_terminated(
 }
 
 pub async fn cancel_owned(
-    store: &super::native_effects::ChannelOwner,
+    store: &crate::services::discord::native_owners::ChannelOwner,
     id: &AttemptId,
     row: &crate::services::discord::inflight::InflightTurnState,
 ) -> Result<(), String> {
@@ -234,7 +95,7 @@ pub(super) async fn operator_release(
 }
 
 async fn settle_owned(
-    store: &super::native_effects::ChannelOwner,
+    store: &crate::services::discord::native_owners::ChannelOwner,
     id: &AttemptId,
     row: &crate::services::discord::inflight::InflightTurnState,
     operator: Option<Option<uuid::Uuid>>,

@@ -59,7 +59,7 @@ async fn waiting_native_owner(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
-) -> Result<Option<std::sync::Arc<super::turn_finalizer::native_effects::ChannelOwner>>, String> {
+) -> Result<Option<std::sync::Arc<super::native_owners::ChannelOwner>>, String> {
     if *provider != ProviderKind::Claude {
         return Ok(None);
     }

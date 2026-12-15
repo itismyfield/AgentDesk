@@ -2,7 +2,7 @@ use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscript
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::outbound::completed_turn_ledger::o_pending;
-use crate::services::discord::turn_finalizer::native_effects::ChannelOwner;
+use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::turn_finalizer::transcript_lines::{
     WatcherToolState, process_watcher_lines,
 };

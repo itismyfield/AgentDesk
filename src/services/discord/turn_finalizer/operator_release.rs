@@ -366,7 +366,8 @@ async fn release_on_actor(
         .with_episode_nonce(Some(&current.turn_nonce));
     #[cfg(unix)]
     if *provider == ProviderKind::Claude
-        && let Some(released) = super::native_control::operator_release(
+        && let Some(owners) = shared.restart.native_channel_owners.get()
+        && let Some(released) = (owners.effects().release)(
             shared,
             key,
             row.as_ref(),

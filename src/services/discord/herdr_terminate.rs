@@ -340,7 +340,7 @@ pub async fn settle_captured(
     };
     #[cfg(unix)]
     if !matches!(
-        super::turn_finalizer::native_prepare::episode(shared, key).await,
+        shared.native_episode(key).await,
         Ok(None)
     ) {
         return TerminationResult::Indeterminate(
@@ -655,16 +655,17 @@ async fn terminate_with_scope(
     run_probe(&AFTER_FENCE).await;
     #[cfg(unix)]
     let native_claim = if provider == ProviderKind::Claude && proof != ExplicitProof::Clear {
-        use super::turn_finalizer::native_control::{self, Authority};
+        use super::native_owners::control::{self, Authority};
         use crate::services::turn_orchestrator::native_settlement::{
             NativeControlKind, NativeControlResult,
         };
         match turn.as_ref() {
-            Some(turn) => match native_control::begin(
-                &shared,
-                channel,
+            Some(turn) => match control::begin(
+                shared.restart.native_channel_owners.get(),
+                channel.get(),
                 &turn.token,
                 NativeControlKind::Terminate,
+                || shared.mailbox_peek(channel),
             )
             .await
             {
@@ -794,9 +795,8 @@ async fn settle_owned_termination(
     persisted: &HostedObservation,
     execution: &HostedExecution,
     turn: Option<&CapturedTurn>,
-    claim: Option<super::turn_finalizer::native_control::Claim>,
+    claim: Option<super::native_owners::control::Claim>,
 ) -> Result<bool, TerminationResult> {
-    use super::turn_finalizer::{native_control::cancel_owned, native_effects::NativeEffectPorts};
     use crate::services::turn_orchestrator::native_settlement::{
         ClearHostResult, NativeControlResult,
     };
@@ -854,8 +854,7 @@ async fn settle_owned_termination(
         .await
         .map_err(failure)?;
         if let Some(id) = id {
-            NativeEffectPorts::new(shared)
-                .drive(&owner, &id)
+            (owners.effects().drive)(shared, &owner, &id)
                 .await
                 .map_err(failure)?;
         }
@@ -878,9 +877,8 @@ async fn settle_owned_termination(
                 && row.hosted_execution_nonce.as_deref() == Some(execution.execution_nonce.as_str())
         })
         .ok_or_else(|| failure("native terminated row changed".into()))?;
-        cancel_owned(&owner, &id, &row).await.map_err(failure)?;
-        NativeEffectPorts::new(shared)
-            .drive(&owner, &id)
+        (owners.effects().cancel)(&owner, &id, &row).await.map_err(failure)?;
+        (owners.effects().drive)(shared, &owner, &id)
             .await
             .map_err(failure)?;
         return Ok(true);

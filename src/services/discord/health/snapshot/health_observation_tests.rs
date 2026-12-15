@@ -158,7 +158,7 @@ fn health_mailbox_omits_retired_stall_shadow_verdict() {
 
 #[test]
 fn health_detail_reports_persisted_queue_holds_input() {
-    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::services::turn_orchestrator::pending_queue_file_path;
     use serde_json::json;
 
     let _root = crate::config::TestRuntimeRootGuard::new();

@@ -29,7 +29,7 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
     #[cfg(unix)]
     if *provider == ProviderKind::Claude {
         use crate::services::discord::commands::control::native;
-        use crate::services::discord::turn_finalizer::native_effects::ChannelOwners;
+        use adk_discord::services::discord::shared_state::ChannelOwners;
 
         let sigterm = super::super::boot_sigterm::watch();
         let attempt = || async move {

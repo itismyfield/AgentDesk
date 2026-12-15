@@ -412,11 +412,14 @@ pub(super) async fn herdr_command_stop_on_row(
         );
         return HerdrStop::Refused(refusal);
     }
-    use crate::services::discord::turn_finalizer::native_control::{self, Authority};
+    use crate::services::discord::native_owners::control::{self, Authority};
     use crate::services::turn_orchestrator::native_settlement::{
         NativeControlKind, NativeControlResult,
     };
-    let claim = match native_control::begin(shared, channel, token, NativeControlKind::Stop).await {
+    let claim = match control::begin(
+        shared.restart.native_channel_owners.get(), channel.get(), token, NativeControlKind::Stop,
+        || shared.mailbox_peek(channel),
+    ).await {
         Ok(Authority::Ordinary) => None,
         Ok(Authority::AlreadyRequested) => return HerdrStop::AlreadyRequested,
         Ok(Authority::Claimed(claim)) => Some(claim),

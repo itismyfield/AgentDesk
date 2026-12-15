@@ -9,6 +9,7 @@ use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use super::{ChannelStore, StoreError, store};
 
 use store::BootStamp;
+pub use store::confirm_legacy_file;
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct Activation {
@@ -650,31 +651,4 @@ pub fn legacy_queue_quiescent(
         confirm_legacy_file(&runtime, &path)?;
     }
     Ok(())
-}
-
-pub fn confirm_legacy_file(runtime: &Path, path: &Path) -> Result<(), String> {
-    use crate::services::discord::runtime_store::durable_publish::{
-        FlushStatus, flush_chain_before_publish,
-    };
-    if !path.starts_with(runtime) || path.canonicalize().map_err(|error| error.to_string())? != path
-    {
-        return Err("legacy native authority escaped its root".into());
-    }
-    let held = same_file::Handle::from_path(path).map_err(|error| error.to_string())?;
-    let file = held.as_file();
-    if !file
-        .metadata()
-        .map_err(|error| error.to_string())?
-        .is_file()
-    {
-        return Err("legacy native authority is not a regular file".into());
-    }
-    file.sync_all().map_err(|error| error.to_string())?;
-    if same_file::Handle::from_path(path).map_err(|error| error.to_string())? != held {
-        return Err("legacy native authority changed during confirmation".into());
-    }
-    match flush_chain_before_publish(runtime, path) {
-        FlushStatus::Flushed => Ok(()),
-        failure => Err(format!("legacy native authority not durable: {failure:?}")),
-    }
 }

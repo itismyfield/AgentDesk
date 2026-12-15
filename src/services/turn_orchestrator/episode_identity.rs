@@ -318,7 +318,7 @@ pub(super) fn finish_turn_if_matches(
                     && state.queued_head.holds_native_primary(
                         expected_user_message_id,
                         &episode.turn_nonce,
-                        Some(claim.attempt()),
+                        Some((&claim.attempt().namespace, &claim.attempt().key)),
                     )
             }))
         .then_some(())

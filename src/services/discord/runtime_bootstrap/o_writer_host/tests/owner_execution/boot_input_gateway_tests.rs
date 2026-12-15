@@ -171,7 +171,7 @@ async fn assert_pending_without_effect(f: &Fixture) {
 #[tokio::test(flavor = "current_thread")]
 async fn boot_input_recovery_clears_writer_starting_notice_pg() {
     use crate::services::cluster::intake_router_hook::TransientIntake;
-    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::services::turn_orchestrator::pending_queue_file_path;
     use crate::test_support::wait::poll_within;
 
     const CASE: &str =
@@ -671,7 +671,7 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 assert_eq!(before.queue_depth(), 1);
                 assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
                 let posted = if v2 {
-                    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+                    use crate::services::turn_orchestrator::pending_queue_file_path;
                     let input = serenity::MessageId::new(f.message);
                     if let Some(watch) = router::abort_transient_watch_for_test(&f.shared, channel, input) {
                         crate::test_support::wait::poll_within(async || {
@@ -1357,7 +1357,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
         scenario_with_lock_timeout(CASE, channel_id, "mac-a", Some("100ms"), move |f| {
             Box::pin(async move {
                 use crate::services::discord::{queue_io, runtime_store};
-                use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+                use crate::services::turn_orchestrator::pending_queue_file_path;
                 use crate::test_support::wait::poll_within;
                 use router::message_handler::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
 

@@ -1,4 +1,5 @@
 //! Explicit clear changes the V2 owner's durable snapshot and memory in the same actor turn.
+use super::super::{ClearMarker, NativeQueueClear};
 use super::*;
 use crate::db::turns::TerminalOutcome;
 use crate::services::provider::ProviderKind;
@@ -291,12 +292,6 @@ impl Owner {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct ClearMarker {
-    identity: QueueIdentity,
-    digest: String,
-}
-
 fn clear_marker(
     provider: &ProviderKind,
     token: &str,
@@ -308,36 +303,6 @@ fn clear_marker(
             digest,
         })
     })
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct NativeQueueClear {
-    originals: Vec<QueueIdentity>,
-    reservation: Option<AttemptRef>,
-    retained: Vec<(AttemptRef, Vec<QueueIdentity>)>,
-    marker: Option<ClearMarker>,
-}
-
-impl NativeQueueClear {
-    pub fn originals(&self) -> std::collections::BTreeSet<u64> {
-        self.originals
-            .iter()
-            .chain(self.retained.iter().flat_map(|(_, items)| items))
-            .chain(self.marker.iter().map(|marker| &marker.identity))
-            .flat_map(|item| item.sources.iter().map(|source| source.message_id))
-            .collect()
-    }
-
-    pub fn reservation(&self) -> Option<&AttemptRef> {
-        self.reservation.as_ref()
-    }
-
-    pub fn markers(&self) -> std::collections::BTreeSet<u64> {
-        self.marker
-            .iter()
-            .map(|marker| marker.identity.primary)
-            .collect()
-    }
 }
 
 impl Owner {
@@ -371,7 +336,7 @@ impl Owner {
             .map_or(0, |head| head.members().count());
         let mut retained = Vec::new();
         for entry in &self.snapshot.retained_inputs {
-            if entry.native_held() || entry.notice.kind == super::retained::CLEARED_NOTICE {
+            if entry.native_held() || entry.notice.is_cleared() {
                 continue;
             }
             if !matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent)) {
@@ -496,8 +461,7 @@ impl Owner {
                 })
                 .ok_or("native clear retained original changed")?;
             let debt = control::owes_cancelled(entry).then(|| entry.input.clone());
-            entry.notice.enqueued = true;
-            entry.notice.kind = super::retained::CLEARED_NOTICE.into();
+            entry.notice.mark_cleared();
             if let Some(debt) = debt {
                 next.owe_attempt(&debt, TerminalOutcome::Cancelled, at);
             }

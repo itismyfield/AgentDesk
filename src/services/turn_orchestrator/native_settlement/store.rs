@@ -5,7 +5,12 @@ use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Budget, ChannelSettlement, MigrationDrain, Refusal, SettlementEvent, State};
+use super::{
+    AttemptId, Budget, ChannelSettlement, MigrationDrain, Refusal, SettlementEvent, SourceBinding,
+    SourceId, SourceRoute, State,
+};
+#[cfg(unix)]
+use super::{SourceGrant, SourceRelease, SourceSeal};
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::runtime_store::AtomicWriteContext;
 use crate::services::discord::runtime_store::durable_publish::{
@@ -142,7 +147,9 @@ impl ChannelStore {
             return Err(StoreError::Corrupt("native boot lineage mismatch".into()));
         }
         if let (Some((envelope, size)), Some(_)) = (&current, activation) {
-            validate_boot_state(namespace, channel, envelope, *size)?;
+            envelope
+                .state
+                .validate_boot(namespace, channel, envelope.epoch, *size)?;
         }
         let mut settlement = load(current.map(|(envelope, _)| envelope), channel, budget)?;
         let bytes = opening_snapshot(namespace, lineage, &mut settlement)?;
@@ -285,7 +292,7 @@ impl ChannelStore {
                     )),
                 };
                 verify()?;
-                super::boot::confirm_legacy_file(&root, &path).map_err(StoreError::Unconfirmed)?;
+                confirm_legacy_file(&root, &path).map_err(StoreError::Unconfirmed)?;
                 verify()
             })
             .await
@@ -511,7 +518,9 @@ pub(super) fn protected_projection(
     {
         return Err(StoreError::Corrupt("native boot lineage mismatch".into()));
     }
-    validate_boot_state(namespace, channel, &envelope, size)?;
+    envelope
+        .state
+        .validate_boot(namespace, channel, envelope.epoch, size)?;
     let state = envelope.state;
     Ok(state.clear.is_some_and(|clear| !clear.confirmed())
         || state.attempts.values().any(|attempt| {
@@ -524,47 +533,6 @@ pub(super) fn protected_projection(
                 )
         })
         || state.effects.values().any(|debt| debt.next().is_some()))
-}
-
-fn validate_boot_state(
-    namespace: &str,
-    channel: u64,
-    envelope: &Envelope<State>,
-    size: usize,
-) -> Result<(), StoreError> {
-    let state = &envelope.state;
-    if envelope.epoch == 0
-        || state
-            .migration_drain
-            .as_ref()
-            .is_some_and(|frozen| size as u64 > frozen.quota)
-        || state.attempts.iter().any(|(id, input)| {
-            matches!(input.phase, super::AttemptPhase::OutcomeCommitted { .. })
-                && !state.effects.contains_key(id)
-        })
-    {
-        return Err(StoreError::Corrupt(
-            "native boot obligations invalid".into(),
-        ));
-    }
-    #[cfg(unix)]
-    if let Some(clear) = &state.clear
-        && let super::SelectorExpectation::Captured(value) = &clear.fence().selector
-    {
-        use crate::db::dispatched_sessions::rotation_selector::SelectorSnapshot;
-        let selector = serde_json::from_value::<SelectorSnapshot>(value.clone())
-            .map_err(|_| StoreError::Corrupt("native boot selector invalid".into()))?;
-        if !namespace
-            .split_once('/')
-            .is_some_and(|(provider, token)| selector.matches_scope(provider, token, channel))
-        {
-            return Err(StoreError::Corrupt(
-                "native boot selector scope mismatch".into(),
-            ));
-        }
-    }
-    let _ = (namespace, channel);
-    Ok(())
 }
 
 fn publish(root: PathBuf, path: PathBuf, bytes: String) -> Result<Worker, String> {
@@ -758,5 +726,141 @@ pub(super) mod pairs {
         D: Deserializer<'de>,
     {
         Vec::<(K, V)>::deserialize(deserializer).map(|pairs| pairs.into_iter().collect())
+    }
+}
+
+#[cfg(unix)]
+pub fn confirm_legacy_file(runtime: &Path, path: &Path) -> Result<(), String> {
+    use crate::services::discord::runtime_store::durable_publish::{
+        FlushStatus, flush_chain_before_publish,
+    };
+    if !path.starts_with(runtime) || path.canonicalize().map_err(|error| error.to_string())? != path
+    {
+        return Err("legacy native authority escaped its root".into());
+    }
+    let held = same_file::Handle::from_path(path).map_err(|error| error.to_string())?;
+    let file = held.as_file();
+    if !file
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("legacy native authority is not a regular file".into());
+    }
+    file.sync_all().map_err(|error| error.to_string())?;
+    if same_file::Handle::from_path(path).map_err(|error| error.to_string())? != held {
+        return Err("legacy native authority changed during confirmation".into());
+    }
+    match flush_chain_before_publish(runtime, path) {
+        FlushStatus::Flushed => Ok(()),
+        failure => Err(format!("legacy native authority not durable: {failure:?}")),
+    }
+}
+
+impl ChannelStore {
+    pub fn source_route(&self, source: &SourceId) -> Option<&SourceRoute> {
+        self.settlement().committed.floor.routes.get(source)
+    }
+
+    pub fn source_bindings(&self, nonce: &str) -> Vec<(SourceId, SourceBinding)> {
+        self.settlement()
+            .committed
+            .floor
+            .routes
+            .iter()
+            .filter(|(_, route)| {
+                route.release.is_none() && route.seal.is_none() && route.binding.nonce == nonce
+            })
+            .map(|(source, route)| (source.clone(), route.binding.clone()))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    pub async fn stage_source_grant(
+        &mut self,
+        attempt: &AttemptId,
+        grant: SourceGrant,
+    ) -> Result<(), StoreError> {
+        self.commit_event(super::SettlementEvent::StageSourceGrant {
+            attempt: attempt.clone(),
+            grant,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    #[cfg(unix)]
+    pub fn staged_source_grants(&self) -> Vec<(AttemptId, SourceGrant)> {
+        self.settlement()
+            .attempts()
+            .filter_map(|(id, attempt)| {
+                let grant = attempt
+                    .attribution
+                    .as_ref()?
+                    .live
+                    .as_ref()?
+                    .source_grant
+                    .as_ref()?;
+                Some((id.clone(), grant.clone()))
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    pub async fn seal_source(
+        &mut self,
+        source: SourceId,
+        seal: SourceSeal,
+    ) -> Result<(), StoreError> {
+        self.commit_event(super::SettlementEvent::SealSource { source, seal })
+            .await
+            .map(|_| ())
+    }
+
+    #[cfg(unix)]
+    pub fn check_source_release(
+        &self,
+        source: &SourceId,
+        release: &SourceRelease,
+    ) -> Result<(), StoreError> {
+        super::retention::closing_ordinals(&self.settlement().committed, source, release)
+            .map(drop)
+            .map_err(StoreError::Refused)
+    }
+
+    #[cfg(unix)]
+    pub async fn release_source(
+        &mut self,
+        source: SourceId,
+        release: SourceRelease,
+    ) -> Result<(), StoreError> {
+        self.commit_event(super::SettlementEvent::ReleaseSource { source, release })
+            .await
+            .map(|_| ())
+    }
+
+    pub(super) fn check_source_owner(
+        &self,
+        attempt: &AttemptId,
+        range: Option<(u64, u64)>,
+    ) -> Result<(), StoreError> {
+        if !self.is_activated() {
+            return Ok(());
+        }
+        let source = self
+            .settlement()
+            .attempt(attempt)
+            .and_then(|attempt| attempt.phase.source())
+            .ok_or(StoreError::Refused(Refusal::Unbound))?;
+        if !self.source_route(&source.source).is_some_and(|route| {
+            route.allows(source)
+                && range.is_none_or(|(start, end)| {
+                    route.floor <= start
+                        && route.seal.as_ref().is_none_or(|seal| end <= seal.through)
+                })
+        }) {
+            return Err(StoreError::Refused(Refusal::ForeignSource));
+        }
+        Ok(())
     }
 }

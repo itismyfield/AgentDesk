@@ -1109,7 +1109,7 @@ mod native_redesign_red {
         pool: Option<sqlx::PgPool>,
         generation: u64,
     ) -> Arc<SharedData> {
-        use crate::services::discord::turn_finalizer::native_effects::ChannelOwners;
+        use crate::services::discord::shared_state::ChannelOwners;
         use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
         let mut shared = b2b_shared(pool);
         let data = Arc::get_mut(&mut shared).unwrap();
@@ -1127,14 +1127,14 @@ mod native_redesign_red {
 
     fn r3_owners(
         shared: &SharedData,
-    ) -> &crate::services::discord::turn_finalizer::native_effects::ChannelOwners {
+    ) -> &crate::services::discord::shared_state::ChannelOwners {
         shared.restart.native_channel_owners.get().unwrap()
     }
 
     pub(super) async fn r3_channel(
         shared: &SharedData,
         channel: u64,
-    ) -> Arc<crate::services::discord::turn_finalizer::native_effects::ChannelOwner> {
+    ) -> Arc<crate::services::discord::native_owners::ChannelOwner> {
         r3_owners(shared).channel(channel).await.unwrap()
     }
 

@@ -75,7 +75,7 @@ impl Producer {
     fn wrap_channel(
         self: &Arc<Self>,
         leaf: effect::Leaf,
-        owner: Arc<crate::services::discord::turn_finalizer::native_effects::ChannelOwner>,
+        owner: Arc<crate::services::discord::native_owners::ChannelOwner>,
     ) -> effect::Leaf {
         let producer = self.clone();
         Box::new(move |frame| {

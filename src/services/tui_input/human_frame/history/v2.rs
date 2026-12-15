@@ -163,35 +163,6 @@ impl Digested<Passive> {
         Ok(digest)
     }
 }
-impl Passive {
-    /// Settled or abandoned queue evidence keeps every key and matched field; only display text no
-    /// reader of it reads is emptied. Migrated V1 and retained entries keep everything.
-    fn compact(&mut self) {
-        if !matches!(self.state.as_str(), "settled" | collision::ABANDONED) {
-            return;
-        }
-        let Some(registration) = self.registration.as_mut() else {
-            return;
-        };
-        let frame = &mut registration.frame;
-        let mut texts = vec![
-            &mut frame.author,
-            &mut frame.body_hash,
-            &mut frame.header,
-            &mut frame.screen_prefix,
-        ];
-        if let Some(entry) = self.entry.as_mut() {
-            texts.extend([
-                &mut entry.author,
-                &mut entry.body_hash,
-                &mut entry.header,
-                &mut entry.screen_prefix,
-            ]);
-        }
-        // Drop the allocation too: `clear` would keep every compacted frame's bytes resident.
-        texts.into_iter().for_each(|text| *text = String::new());
-    }
-}
 #[derive(Default, Serialize, Deserialize)]
 struct Snapshot {
     version: u32,
@@ -200,58 +171,7 @@ struct Snapshot {
     planned: Slots<Registration>,
     passive: Slots<Digested<Passive>>,
 }
-impl Snapshot {
-    fn write(&self, out: impl std::io::Write) -> std::io::Result<()> {
-        let mut out = std::io::BufWriter::with_capacity(1 << 16, out);
-        serde_json::to_writer(&mut out, self)?;
-        std::io::Write::flush(&mut out)
-    }
-    fn digest(&self) -> Result<blake3::Hash, String> {
-        let mut hasher = blake3::Hasher::new();
-        self.write(&mut hasher).map_err(|e| e.to_string())?;
-        digest_observation::record_digest(&hasher);
-        Ok(hasher.finalize())
-    }
-    fn shape(&mut self) -> Result<u64, String> {
-        let mut parts = vec![
-            u64::from(self.version),
-            encoded_digest(&self.live)?,
-            encoded_digest(&self.planned)?,
-        ];
-        for at in 0..self.passive.len() {
-            parts.push(self.passive.digest_at(at)?);
-        }
-        let bytes: Vec<u8> = parts.into_iter().flat_map(u64::to_le_bytes).collect();
-        Ok(digest(&bytes))
-    }
-    fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
-        if let Some(at) = self.live.find(namespace, key) {
-            return Some((&self.live[at].registration, Some(&self.live[at].entry)));
-        }
-        if let Some(at) = self.planned.find(namespace, key) {
-            return Some((&self.planned[at], None));
-        }
-        let passive = &self.passive[self.passive.find(namespace, key)?];
-        Some((passive.registration.as_ref()?, passive.entry.as_ref()))
-    }
-    /// The queue proved this attempt was never sent, so no native row can be its own.
-    fn abandoned(&self, namespace: &str, key: &Value) -> bool {
-        (self.passive.positions(namespace, key))
-            .any(|at| self.passive[at].state == collision::ABANDONED)
-    }
-    fn entries(&self) -> impl Iterator<Item = (Option<&Registration>, &Entry)> {
-        self.live
-            .iter()
-            .map(|b| (Some(&b.registration), &b.entry))
-            .chain(
-                self.passive
-                    .iter()
-                    .filter_map(|p| p.entry.as_ref().map(|e| (p.registration.as_ref(), e))),
-            )
-    }
-}
 
-/// What a transaction found under the ledger lock.
 enum Ledger<'a> {
     /// A V1 store, which the V1 writer still changes in place.
     V1,
