@@ -65,7 +65,9 @@ impl GatewayPort {
 
     #[cfg(unix)]
     pub(in crate::services::discord) async fn for_agy_boot(
-        http: &Arc<serenity::Http>, pool: &sqlx::PgPool, provider: &str,
+        http: &Arc<serenity::Http>,
+        pool: &sqlx::PgPool,
+        provider: &str,
     ) -> Option<Self> {
         let Ok(Ok(bot)) =
             tokio::time::timeout(std::time::Duration::from_secs(5), http.get_current_user()).await

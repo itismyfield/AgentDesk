@@ -31,8 +31,8 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::services::process::reaping::ReapingChild;
 use crate::services::process::child_group::{EXIT_DRAIN, UnreapedChild};
+use crate::services::process::reaping::ReapingChild;
 
 pub(crate) use cancel::CancelExecution;
 pub(super) use idle::sealed_quiet;

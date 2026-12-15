@@ -243,7 +243,11 @@ pub(super) async fn retire_unadmitted_pending(
     (gate, epoch): (&Arc<OwnershipGate>, u64),
     (transition, (port, host)): BootHost,
 ) -> Result<bool, String> {
-    let channel = record.owner.channel_id.parse().map_err(|_| "agy Pending destination is invalid")?;
+    let channel = record
+        .owner
+        .channel_id
+        .parse()
+        .map_err(|_| "agy Pending destination is invalid")?;
     let target = crate::services::tui_o::cutover::boot_snapshot()
         .and_then(|boot| boot.agy_target(channel))
         .ok_or("agy Pending destination is not authorized")?;
@@ -256,7 +260,8 @@ pub(super) async fn retire_unadmitted_pending(
         host,
         (&transition, (gate, epoch), port),
         Some(&record),
-    ).await?;
+    )
+    .await?;
     Ok(matches!(resolved.record, HostedRecord::Known(next)
         if next.state == HostedState::Retired
             && next.execution_nonce == record.execution_nonce

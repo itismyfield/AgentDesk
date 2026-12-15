@@ -69,7 +69,10 @@ fn close_unrecorded<'a>(
 }
 
 #[cfg(unix)]
-pub(super) type BootOwner = (OwnerPort, std::sync::Arc<dyn crate::services::herdr_launch::HerdrLaunchHost>);
+pub(super) type BootOwner = (
+    OwnerPort,
+    std::sync::Arc<dyn crate::services::herdr_launch::HerdrLaunchHost>,
+);
 
 #[cfg(unix)]
 pub(super) fn agy_boot_host() -> Result<BootOwner, String> {

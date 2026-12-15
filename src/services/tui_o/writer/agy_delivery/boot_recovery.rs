@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use super::producer::BootHost;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedState, http_force::herdr_execution,
 };
@@ -6,8 +8,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::future::Future;
-#[cfg(unix)]
-use super::producer::BootHost;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -643,7 +643,14 @@ where
                 let Some(host) = permit(channel)? else {
                     return Ok(());
                 };
-                if !super::producer::retire_unadmitted_pending(scope.pool, record, (gate, epoch), host).await? {
+                if !super::producer::retire_unadmitted_pending(
+                    scope.pool,
+                    record,
+                    (gate, epoch),
+                    host,
+                )
+                .await?
+                {
                     return Ok(());
                 }
                 resolved_source = Some(source);

@@ -25,7 +25,8 @@ type AgyBootHost = (UnplacedLease, super::super::herdr_owner_port::BootOwner);
 #[cfg(unix)]
 impl SharedData {
     pub(in crate::services::discord) fn try_agy_boot_host(
-        &self, channel: poise::serenity_prelude::ChannelId,
+        &self,
+        channel: poise::serenity_prelude::ChannelId,
     ) -> Result<AgyBootHost, String> {
         let transition = UnplacedLease::try_acquire(self, channel)
             .map_err(|_| "agy Pending channel transition busy")?;
