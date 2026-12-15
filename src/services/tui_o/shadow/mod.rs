@@ -54,6 +54,14 @@ pub struct UnitKey {
     pub kind: UnitKind,
 }
 
+impl UnitKey {
+    pub(super) fn card_last_member(&self) -> Option<&str> {
+        self.native_key
+            .strip_suffix("#card")
+            .filter(|_| self.kind == UnitKind::Tool)
+    }
+}
+
 /// A borrowed unit identity with the same field order for hashing as `UnitKey`.
 #[derive(Clone, Copy, Hash)]
 pub(super) struct UnitKeyRef<'a> {
