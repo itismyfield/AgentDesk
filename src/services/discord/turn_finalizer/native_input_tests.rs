@@ -1135,7 +1135,7 @@ mod native_redesign_red {
     pub(super) async fn r3_channel(
         shared: &SharedData,
         channel: u64,
-    ) -> Arc<crate::services::discord::native_owners::ChannelOwner> {
+    ) -> Arc<adk_discord::services::discord::native_owners::ChannelOwner> {
         r3_owners(shared).channel(channel).await.unwrap()
     }
 

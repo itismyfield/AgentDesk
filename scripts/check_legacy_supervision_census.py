@@ -36,10 +36,9 @@ PROTECTED = {
         'start_standby_runtime': 'fe2e996b7e5fa48866d44cf039ba3d975dd5fbd15fceac68309f5db2b1cd3b6d'},
     'src/services/discord/inflight/removal/boot_reaper.rs': {
         'run_once': '6364c6e13da83bbf08092a6460de03dda10281c0af81b5f1293ab51b3ace9858',
-        'prepare_before_reap': 'b078ba7304120c19b2674048a5ab645dc3059f0eb80bda94ef953cde50c45e19',
-        'reap_inflight_rows_at_boot_blocking': '8a00433e9d5a2469bf2bc2314aa5155d5854fdc443897c3b59ddfd9b7f92a4c8',
-        'reap_inflight_rows_at_boot_with_guard': 'b9514db5ef63f34a8b1d99d383b9989ca0bd3ef7429030a041833e735bc9fbaf',
-        'reap_inflight_rows_after_preparation': 'bdc7ef941ae4f3b7da82e5bc40089fcab821d5f521e72729425c6bee078af36f'},
+        'prepare_before_reap': 'ad677afe13fa933f1580894b0c0d89e55398b674b0bdfb3a1c32d4eb3ce3c9a1',
+        'reap_inflight_rows_at_boot_blocking': 'b0d53cf9a55882fd0ee4d273f1428c77f2fe9f69ffd2cf0e9346b573f545f576',
+        'reap_boot_pass': 'e5469bbcd8bcd4743b7c20d088eb32920ee60c5d8d6a3dc0173452fdd3d40543'},
     'src/services/discord/tui_direct_pending_start/turn_retirement.rs': {'confirm_at_boot': '53c1e84d73a6cfd3aa95d1c1c62b525d4e86528fb759bb5cf577b190df8bb1b3'},
     'src/services/discord/runtime_bootstrap/o_writer_host.rs': {'adopted': '0fe2f48e1465b84da5a3b7155df25e012efc1510762c78a4c61ae55ea48f2a23'},
     'src/services/discord/health/snapshot.rs': {'build_health_snapshot_inner': '060791a2c474b02998add507d9350a7162f133443333304d5d4ff6d91617f47c'}}

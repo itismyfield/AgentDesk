@@ -986,7 +986,7 @@ async fn under_terminal_latch_after<W, F: Future<Output = ()>>(
     ))
 }
 
-pub(super) type EffectOwner = Arc<crate::services::discord::native_owners::ChannelOwner>;
+pub(super) type EffectOwner = Arc<adk_discord::services::discord::native_owners::ChannelOwner>;
 
 pub(super) async fn effect_fixture(
     shared: &Arc<SharedData>,

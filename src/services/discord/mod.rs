@@ -121,8 +121,6 @@ mod turn_teardown_clearance;
 // + stall-watchdog cleanup paths so neither leaks `global_active` / cancel tokens.
 pub use adk_runtime::services::discord::runtime_store;
 pub(crate) mod session_identity;
-#[cfg(unix)]
-use adk_discord::services::discord::native_owners;
 use adk_discord::services::discord::session_idle_cleanup;
 use adk_discord::services::discord::session_runtime;
 use adk_discord::services::discord::session_status_hook;

@@ -24,7 +24,7 @@ fn activate(shared: &Shared, root: &std::path::Path) {
 async fn native_owner(
     shared: &Shared,
     channel: ChannelId,
-) -> Arc<crate::services::discord::native_owners::ChannelOwner> {
+) -> Arc<adk_discord::services::discord::native_owners::ChannelOwner> {
     shared
         .restart
         .native_channel_owners

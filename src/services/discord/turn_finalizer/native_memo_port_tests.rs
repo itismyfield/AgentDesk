@@ -3,7 +3,7 @@ use super::{Fixture, SupplyCapture, b2b_active, b2b_row, b2b_shared, supply_rows
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::{
-    SharedData, native_owners::ChannelOwner, shared_state::ChannelOwners,
+    SharedData, shared_state::ChannelOwners,
     turn_completion_events::subscribe_turn_completion_events,
     turn_finalizer::native_effects::port_for_tests,
 };
@@ -16,6 +16,7 @@ use crate::services::turn_orchestrator::{
     native_settlement::{AttemptId, AttemptPhase, Disposition, boot::ActivationRoot},
     queued_head::v2_types::AttemptRef,
 };
+use adk_discord::services::discord::native_owners::ChannelOwner;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{io::Write, os::unix::fs::MetadataExt, path::Path, sync::Arc};
