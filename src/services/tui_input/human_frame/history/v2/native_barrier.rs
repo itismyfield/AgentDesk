@@ -49,11 +49,12 @@ impl Barrier {
 }
 
 impl Settlement {
-    pub(in super::super) fn validate_for_other_channel(
+    pub(in super::super) fn validate_history(
         &self,
         registration: &Registration,
+        archived: bool,
     ) -> Result<(), String> {
-        if !self.closed_episode_acked() && (!self.cleanup_complete || self.outcome.is_none()) {
+        if !archived && !self.closed_episode_acked() {
             return self.validate(registration);
         }
         self.validate_registration(registration)?;

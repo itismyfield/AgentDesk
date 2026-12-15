@@ -1,10 +1,13 @@
 use super::owner_input::OwnerTurn;
 use super::*;
 use crate::db::turns::TerminalOutcome;
-use crate::services::claude::herdr_turn::retry_probe::CauseRead;
+use crate::services::claude::herdr_turn::retry_probe::{CauseRead, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::inflight::row_removed;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
+use crate::services::discord::queue_io::input_owner::refusal::{
+    Attempt, Cause, Failure as EffectFailure, Refusal,
+};
 use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
@@ -32,7 +35,7 @@ pub(in crate::services::discord) fn confirmed(refusal: &HerdrRefusal) -> Option<
 type Shared = Arc<crate::services::discord::SharedData>;
 
 /// A start whose recorded execution this owner can never recover: nothing was sent.
-pub(super) const RECOVERY_REFUSED: &str = "NotSent(\"hosted_recovery_refused\")";
+pub(super) const RECOVERY_REFUSED: &str = "hosted_recovery_refused";
 
 #[derive(Clone, Default)]
 pub(super) struct MissingRecovery(Arc<std::sync::atomic::AtomicBool>);
@@ -51,7 +54,7 @@ pub(super) async fn greeting_permit(
     channel: poise::serenity_prelude::ChannelId,
     kept: Option<&serde_json::Value>,
     failed: Failure,
-) -> Result<Failure, String> {
+) -> Result<Failure, EffectFailure> {
     use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
     let Some(context) =
         kept.filter(|kept| InputOrigin::from_context(Some(kept)) == InputOrigin::RestartSeed)
@@ -67,7 +70,7 @@ pub(super) async fn greeting_permit(
     failed
         .commit(kind, detail, Ok(None), shared, channel, None)
         .await?;
-    Err("NotSent(\"owner_start_failed\")".into())
+    Err(EffectFailure::before_key("owner_start_failed"))
 }
 
 #[derive(Clone)]
@@ -104,13 +107,13 @@ impl Failure {
         &self,
         shared: &Shared,
         channel: poise::serenity_prelude::ChannelId,
-        started: &Result<(), String>,
+        started: &Attempt,
     ) -> Result<bool, String> {
         if self.recovery.repaired()
             && let Err(error) = started
         {
             self.clone()
-                .discard(Some(shared.clone()), channel, error.clone())
+                .discard(Some(shared.clone()), channel, error.as_str().to_owned())
                 .await?;
             return Ok(true);
         }
@@ -215,9 +218,7 @@ impl Failure {
             let front = front.clone();
             // An unreserved exact claim waits for the failure commit, and a refusal no key followed
             // for its row's rewind even after a reserve spent the claim; EffectOwned settles now.
-            let unsent = result
-                .as_ref()
-                .is_err_and(|error| error.starts_with("NotSent("));
+            let unsent = result.as_ref().is_err_and(|error| error.proof().no_key());
             let untouched =
                 unsent && crate::services::provider::herdr_before_start::ended_untouched(&token);
             let before_input = result.is_err()
@@ -410,15 +411,15 @@ impl Failure {
         }
         Ok(decision)
     }
-    pub(super) fn finish(
+    pub(super) fn finish_attempt(
         self,
         turn: &StreamingTurn<'_>,
         watch: Result<Option<row_removed::Watch>, String>,
-        result: Result<(), String>,
-    ) -> Result<(), String> {
+        result: Attempt,
+        pending: Option<RetryObservation>,
+    ) -> Attempt {
         let pre_key_hold =
             crate::services::claude_tui::owner_input::pre_key_hold_enabled(turn.channel_id);
-        let read = crate::services::claude::herdr_turn::take_retry_probe();
         let Err(error) = result else { return Ok(()) };
         let bound = crate::services::claude::herdr_turn::take_owner_bound_failure();
         let cancelled = turn
@@ -427,16 +428,17 @@ impl Failure {
             .load(std::sync::atomic::Ordering::Acquire);
         let before_key = turn.cancel.native_stop.receipt_sink().stopped_before_key();
         let stopped = cancelled || before_key;
-        let unsent = !self.recovery.repaired() && !bound && error.starts_with("NotSent(");
+        let proof = error.proof();
+        let unsent = !self.recovery.repaired() && !bound && proof.no_key();
         if self.herdr_seed_stopped(&turn.cancel) {
             return Err(error);
         }
-        if pre_key_hold && unsent && !stopped && error.starts_with("NotSent(\"invalid_prompt:") {
+        if pre_key_hold && unsent && !stopped && proof == Refusal::BeforeKey(Cause::InvalidPrompt) {
             let channel = poise::serenity_prelude::ChannelId::new(turn.channel_id);
             let result = tokio::runtime::Handle::current().block_on(self.fail(
                 turn.shared.cloned(),
                 channel,
-                error.clone(),
+                error.as_str().to_owned(),
             ));
             if let Err(cause) = result {
                 tracing::warn!(channel_id = turn.channel_id, %cause, "invalid input settlement deferred");
@@ -446,9 +448,9 @@ impl Failure {
         // A refusal typed by a cause a later look may clear waits; it counts no failed start.
         if unsent
             && !stopped
-            && let Some(cause) = RetryWaitCause::from_refusal(&error)
+            && let Some((cause, read)) = pending
         {
-            self.wait_for_retry(turn.channel_id, cause, read);
+            self.wait_for_retry(turn.channel_id, cause, Some(read));
         }
         if stopped || unsent {
             // A cleanup cancel (the producer's own pre-key unwind) publishes no cause; a stop does,
@@ -471,14 +473,14 @@ impl Failure {
         let shared = turn.shared.cloned();
         match tokio::runtime::Handle::current().block_on(self.commit(
             kind,
-            error.clone(),
+            error.as_str().to_owned(),
             watch,
             shared,
             poise::serenity_prelude::ChannelId::new(turn.channel_id),
             Some(turn.cancel.clone()),
         )) {
             Ok(None) => Err(error),
-            Ok(Some(_)) | Err(_) => Err("NotSent(\"owner_start_failed\")".into()),
+            Ok(Some(_)) | Err(_) => Err(EffectFailure::before_key("owner_start_failed")),
         }
     }
 }
@@ -555,7 +557,7 @@ pub(super) fn run(
 ) -> Result<(), String> {
     let failure = owner.as_ref().map(Failure::owner);
     if failure.is_none() {
-        return super::execute_inner(turn, start, sender, owner);
+        return super::execute_inner(turn, start, sender, owner).map_err(String::from);
     }
     crate::services::claude::herdr_turn::take_owner_bound_failure();
     let watch = row_removed::watch(turn.provider, turn.channel_id);
@@ -566,7 +568,7 @@ pub(super) fn run(
     let result = match result {
         Ok(result) => result,
         Err(info) => match producer_panic("owner streaming", info) {
-            StreamMessage::Error { message, .. } => Err(message),
+            StreamMessage::Error { message, .. } => Err(message.into()),
             _ => unreachable!(),
         },
     };
@@ -592,7 +594,8 @@ pub(super) fn run(
     }
     failure
         .expect("owner failure context")
-        .finish(&context, watch, result)
+        .finish_attempt(&context, watch, result, None)
+        .map_err(String::from)
 }
 
 #[cfg(any(test, feature = "test-support"))]

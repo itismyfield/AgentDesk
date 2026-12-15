@@ -42,9 +42,14 @@ pub fn success_result_end_offset_after_offset(output_path: &str, start_offset: u
     None
 }
 
-/// Extract accumulated assistant text from output JSONL after the given offset.
-pub(super) fn extract_response_from_output(output_path: &str, start_offset: u64) -> String {
-    extract_response_from_output_pub(output_path, start_offset)
+pub(super) fn legacy_body_from_output<'a>(
+    saved: &'a str,
+    path: Option<&str>,
+    start: u64,
+) -> std::borrow::Cow<'a, str> {
+    path.map(|path| extract_response_from_output_pub(path, start))
+        .filter(|body| !body.trim().is_empty())
+        .map_or_else(|| saved.into(), Into::into)
 }
 
 /// Public wrapper for turn_bridge fallback recovery.

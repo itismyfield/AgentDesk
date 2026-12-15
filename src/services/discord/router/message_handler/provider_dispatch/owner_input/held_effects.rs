@@ -4,8 +4,8 @@ use poise::serenity_prelude::ChannelId;
 
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::drive::Front;
-use crate::services::discord::queue_io::input_owner::hold_once;
 use crate::services::discord::queue_io::input_owner::ingress;
+use crate::services::discord::queue_io::input_owner::{hold_once, refusal::Attempt};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
@@ -14,7 +14,7 @@ pub(super) async fn settle(
     mailbox: &ChannelMailboxHandle,
     channel: u64,
     original: &Front,
-    result: &Result<(), String>,
+    result: &Attempt,
 ) {
     let Err(error) = result else {
         return;
@@ -25,13 +25,13 @@ pub(super) async fn settle(
     }
     let id = ChannelId::new(channel);
     if let Some(hold) =
-        ingress::owed_notice(shared, id, error).filter(|hold| hold.waits_for_person())
+        ingress::owed_notice(shared, id, error.proof()).filter(|hold| hold.waits_for_person())
     {
         #[cfg(any(test, feature = "test-support"))]
         spy::note(channel, 0);
         ingress::handoff_held(shared, provider, id, original, hold).await;
     }
-    if error.starts_with("NotSent(") {
+    if error.proof().no_key() {
         let handback = super::super::super::super::intake_gate::busy_inject::handback_originals;
         let originals = handback(shared, id, original).await;
         #[cfg(any(test, feature = "test-support"))]

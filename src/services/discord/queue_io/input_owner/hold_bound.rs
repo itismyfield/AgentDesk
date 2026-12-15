@@ -96,7 +96,7 @@ pub(in crate::services::discord) fn attach(
             Box::pin(async move {
                 let result = handoff(front.clone()).await;
                 if let Err(error) = &result {
-                    record(&shared, provider, channel, mailbox, front, error).await;
+                    record(&shared, provider, channel, mailbox, front, error.proof()).await;
                 }
                 result
             })
@@ -111,7 +111,7 @@ async fn record(
     channel: u64,
     mailbox: ChannelMailboxHandle,
     front: Front,
-    error: &str,
+    error: super::queue_io::input_owner::refusal::Refusal,
 ) {
     let since = Instant::now();
     let notice = ingress::owed_notice(shared, ChannelId::new(channel), error)

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support as counted;
-use crate::services::discord::queue_io::input_owner::ingress as input_ingress;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
@@ -301,15 +301,15 @@ async fn fixture(failure: &'static str, held: bool, live: bool, recover: bool, c
             ));
             continue;
         }
-        let admitted = input_ingress::intake(
+        let admitted = ingress::intake(
             &shared,
             &ProviderKind::Claude,
             &request(channel, id),
             Vec::new(),
-            input_ingress::IntakeSource::Live,
+            ingress::IntakeSource::Live,
         )
         .await;
-        assert_eq!(admitted, Some(input_ingress::Intake::Accepted));
+        assert_eq!(admitted, Some(ingress::Intake::Accepted));
     }
     while let Ok(signal) = received.try_recv() {
         assert!(

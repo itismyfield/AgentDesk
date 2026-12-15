@@ -5,6 +5,7 @@ mod held_once_tests {
     use super::super::super::super::owner_input::held_effects::spy;
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
     use crate::services::discord::queue_io::input_owner::drive::{self, Front, Handoff};
+    use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext};
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -104,15 +105,15 @@ mod held_once_tests {
 
         // Five looks under one Modal hold whose detail changes, CopyMode, Modal and a repeat; a
         // ninth look's reach proves the eighth settled, and it waits until all is observed.
-        const HOLDS: [&str; 8] = [
-            "Modal: /tmp/pane-a 1",
-            "Modal: /tmp/pane-b 2",
-            "Modal: /tmp/pane-c 3",
-            "Modal: /tmp/pane-d 4",
-            "Modal: /tmp/pane-e 5",
-            "CopyMode",
-            "Modal",
-            "Modal: /tmp/pane-f 6",
+        const HOLDS: [(Cause, &str); 8] = [
+            (Cause::Modal, "Modal: /tmp/pane-a 1"),
+            (Cause::Modal, "Modal: /tmp/pane-b 2"),
+            (Cause::Modal, "Modal: /tmp/pane-c 3"),
+            (Cause::Modal, "Modal: /tmp/pane-d 4"),
+            (Cause::Modal, "Modal: /tmp/pane-e 5"),
+            (Cause::CopyMode, "CopyMode"),
+            (Cause::Modal, "Modal"),
+            (Cause::Modal, "Modal: /tmp/pane-f 6"),
         ];
         let (look, mut looks) = tokio::sync::mpsc::unbounded_channel();
         let observed = Arc::new(Notify::new());
@@ -125,7 +126,7 @@ mod held_once_tests {
             Box::pin(async move {
                 let _ = look.send(index);
                 await_within(release.notified(), WAIT_CAP).await;
-                let Some(hold) = HOLDS.get(index) else {
+                let Some(&(cause, detail)) = HOLDS.get(index) else {
                     let ctx = QueuePersistenceContext::new(&ProviderKind::Codex, "held", None);
                     let id = MessageId::new(front.1.message_id);
                     held.cancel_queued_primary_message(id, ctx).await;
@@ -133,7 +134,7 @@ mod held_once_tests {
                 };
                 let held = held.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
                 held.await.unwrap();
-                Err(format!("NotSent({hold:?})"))
+                Err(Failure::veto(NoKey::new(cause, detail)))
             })
         });
         let at = (ProviderKind::Codex, channel);
@@ -259,12 +260,11 @@ mod held_once_tests {
                 seen.lock().unwrap().push(message);
                 let hold = queue.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
                 hold.await.unwrap();
-                let reason = if message == held && first {
-                    "NotSent(\"owner_start_failed\")"
+                Err(if message == held && first {
+                    Failure::before_key("owner_start_failed")
                 } else {
-                    "NotSent(\"LockContended\")"
-                };
-                Err(reason.to_string())
+                    Failure::veto(NoKey::new(Cause::WriterBusy, "LockContended"))
+                })
             })
         });
         let drive = owner_drive(
@@ -300,14 +300,17 @@ mod held_once_tests {
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
-        for (offset, (refusal, hold)) in [
-            ("NotSent(\"DraftNotFullyVisible\")", Hold::Draft),
-            ("NotSent(\"Waits(Modal)\")", Hold::Dialog),
+        for (offset, (cause, detail, hold)) in [
+            (Cause::DraftUnproven, "DraftNotFullyVisible", Hold::Draft),
+            (Cause::Dialog, "Waits(Modal)", Hold::Dialog),
         ]
         .into_iter()
         .enumerate()
         {
-            assert_eq!(Hold::from_refusal(refusal), Some(hold));
+            assert_eq!(
+                Hold::from_refusal(Failure::veto(NoKey::new(cause, detail)).proof()),
+                Some(hold)
+            );
             let channel = 100_000_009_284_320 + offset as u64;
             let message = channel + 10;
             let id = ChannelId::new(channel);
@@ -352,7 +355,7 @@ mod held_once_tests {
                             queue
                                 .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
                                 .await?;
-                            return Err(refusal.into());
+                            return Err(Failure::veto(NoKey::new(cause, detail)));
                         }
                         let claim = claim_turn(&queue, message, &front).await?.unwrap();
                         queue

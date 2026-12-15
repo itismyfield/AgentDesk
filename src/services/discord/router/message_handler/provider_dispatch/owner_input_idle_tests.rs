@@ -182,14 +182,24 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
     use crate::services::discord::shared_state::test_rest::recording_mock;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
+    use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
     for (offset, (refusal, retry)) in [
-        ("NotSent(\"LockContended\")", true),
         (
-            "NotSent(\"busy_target_identity_unavailable: source_authority_busy\")",
+            Failure::veto(NoKey::new(Cause::WriterBusy, "LockContended")),
             true,
         ),
-        ("NotSent(\"TurnChanged\")", true),
-        ("WriteUncertain(\"TurnChanged\")", false),
+        (
+            Failure::veto(NoKey::new(
+                Cause::SourceAuthorityBusy,
+                "busy_target_identity_unavailable: source_authority_busy",
+            )),
+            true,
+        ),
+        (
+            Failure::veto(NoKey::new(Cause::TurnChanged, "TurnChanged")),
+            true,
+        ),
+        (Failure::from("WriteUncertain(\"TurnChanged\")"), false),
     ]
     .into_iter()
     .enumerate()
@@ -229,6 +239,7 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
         let (result, regrant) = owned_busy::retry_front(&mailbox, front.clone(), |front| {
             attempts += 1;
             let first = attempts == 1;
+            let refusal = refusal.clone();
             let queue = mailbox.clone();
             async move {
                 assert_eq!(front.1.message_id, message);
@@ -236,7 +247,7 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
                     queue
                         .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
                         .await?;
-                    return Err(refusal.into());
+                    return Err(refusal);
                 }
                 let claim = claim_turn(&queue, message, &front).await?.unwrap();
                 queue
@@ -247,6 +258,7 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
                         )
                     })
                     .await
+                    .map_err(Failure::from)
             }
         })
         .await;
@@ -560,7 +572,7 @@ fn start_tmux_turn(
         *CLAUDE_LEGACY_PROBE.lock().unwrap() = Some((rig.channel, driver));
     }
     let _entered = rig.runtime.enter();
-    let result = execute_owned(turn, sender, owner);
+    let result = execute_owned(turn, sender, owner).map_err(String::from);
     (result, receiver.try_iter().collect())
 }
 
@@ -923,7 +935,7 @@ pub(crate) fn claimed_root_recovery_launch(
         registration,
         text.into(),
         (scope::Lineage::Created, None),
-        (Some(claim), reply_once(Some(settled))),
+        (Some(claim), reply_once(Some(settled)), Default::default()),
     )
 }
 

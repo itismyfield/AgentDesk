@@ -168,7 +168,7 @@ mod route_claim_tests {
         use super::*;
         use crate::services::discord::{
             self,
-            queue_io::{input_admission::Admission, input_owner::ingress as input_ingress},
+            queue_io::{input_admission::Admission, input_owner::ingress},
         };
 
         #[tokio::test]
@@ -233,8 +233,7 @@ mod route_claim_tests {
                 if id == first {
                     entry = entry.with_route(route);
                 }
-                let original =
-                    input_ingress::original(&shared.provider, channel, None, &entry).unwrap();
+                let original = ingress::original(&shared.provider, channel, None, &entry).unwrap();
                 assert!(matches!(
                     original.admit(&mailbox).await,
                     Admission::Accepted(_)
