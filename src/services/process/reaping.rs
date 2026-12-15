@@ -3,11 +3,9 @@
 use std::io::{self, Read};
 use std::ops::{Deref, DerefMut};
 use std::process::{Child, Command, ExitStatus, Output};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ScopedJoinHandle;
 use std::time::Duration;
-
-use crate::services::provider::CancelToken;
 
 #[cfg(unix)]
 pub(crate) fn wait_for_group_exit(
@@ -40,20 +38,15 @@ struct PendingQueue {
 
 struct PendingChild {
     child: Child,
-    cancel: Option<CancelRegistration>,
+    reap_wait: Option<ReapWait>,
 }
 
-struct CancelRegistration {
-    token: Weak<CancelToken>,
-    generation: u64,
-}
+type ReapWait = Box<dyn Fn(&mut Child) -> io::Result<Option<ExitStatus>> + Send + Sync>;
 
 impl PendingChild {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        if let Some(registration) = &self.cancel
-            && let Some(token) = registration.token.upgrade()
-        {
-            return token.try_reap_child(&mut self.child, registration.generation);
+        if let Some(wait) = &self.reap_wait {
+            return wait(&mut self.child);
         }
         self.child.try_wait()
     }
@@ -116,7 +109,7 @@ fn pending() -> io::Result<Pending> {
 pub struct ReapingChild {
     child: Option<Child>,
     pending: Pending,
-    cancel: Option<CancelRegistration>,
+    reap_wait: Option<ReapWait>,
 }
 
 pub trait CommandReapExt {
@@ -130,7 +123,7 @@ impl CommandReapExt for Command {
         Ok(ReapingChild {
             child: Some(self.spawn()?),
             pending,
-            cancel: None,
+            reap_wait: None,
         })
     }
 }
@@ -162,11 +155,11 @@ impl ReapingChild {
         drop(self.child.take());
     }
 
-    pub fn track_cancel_token(&mut self, token: Option<&Arc<CancelToken>>) {
-        self.cancel = token.map(|token| CancelRegistration {
-            token: Arc::downgrade(token),
-            generation: token.child_reap_generation(),
-        });
+    pub(crate) fn track_reap(
+        &mut self,
+        wait: Option<impl Fn(&mut Child) -> io::Result<Option<ExitStatus>> + Send + Sync + 'static>,
+    ) {
+        self.reap_wait = wait.map(|wait| Box::new(wait) as ReapWait);
     }
 
     pub(crate) fn wait_with_output(mut self) -> io::Result<Output> {
@@ -214,7 +207,7 @@ fn join_pipe(
 impl Drop for ReapingChild {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            if self.cancel.is_none() && matches!(child.try_wait(), Ok(Some(_))) {
+            if self.reap_wait.is_none() && matches!(child.try_wait(), Ok(Some(_))) {
                 return;
             }
             drop(child.stdin.take());
@@ -226,7 +219,7 @@ impl Drop for ReapingChild {
                 .unwrap_or_else(|error| error.into_inner())
                 .push(PendingChild {
                     child,
-                    cancel: self.cancel.take(),
+                    reap_wait: self.reap_wait.take(),
                 });
             self.pending.ready.notify_one();
         }

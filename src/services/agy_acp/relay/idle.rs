@@ -6,6 +6,13 @@ use serde_json::Value;
 use super::{Header, Prefix, Record, State};
 
 const MIN_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
+const STARTUP_GRACE: Duration = Duration::from_secs(90);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SetupDeadline {
+    pub(super) epoch: u64,
+    pub(super) at: tokio::time::Instant,
+}
 
 pub(super) struct Activity {
     since: Instant,
@@ -13,6 +20,8 @@ pub(super) struct Activity {
     incoming: HashSet<String>,
     writes: HashSet<u64>,
     tools: HashSet<(String, String)>,
+    setup: Option<SetupDeadline>,
+    prompt_admitted: bool,
     unreadable: bool,
 }
 
@@ -24,6 +33,8 @@ impl Activity {
             incoming: HashSet::new(),
             writes: HashSet::new(),
             tools: HashSet::new(),
+            setup: None,
+            prompt_admitted: false,
             unreadable: false,
         }
     }
@@ -31,9 +42,21 @@ impl Activity {
     pub(super) fn record(&mut self, record: &Record, start: u64, now: Instant) {
         match record {
             Record::Intent { .. } => self.since = now,
-            Record::Accepted { action, .. } => {
+            Record::Accepted { action, epoch } => {
                 self.since = now;
                 self.writes.insert(start);
+                if action.key.starts_with("foreground-prompt:") {
+                    self.prompt_admitted = true;
+                    self.setup = None;
+                } else if !self.prompt_admitted
+                    && action.direction == super::Direction::Request
+                    && action.key.starts_with("setup:")
+                {
+                    self.setup.get_or_insert_with(|| SetupDeadline {
+                        epoch: *epoch,
+                        at: tokio::time::Instant::now() + STARTUP_GRACE,
+                    });
+                }
                 self.rpc(&action.raw, true);
             }
             Record::Inbound { raw } => {
@@ -72,6 +95,10 @@ impl Activity {
                 }
             };
             let request = frame["method"].is_string();
+            if outgoing && frame["method"] == "session/prompt" {
+                self.prompt_admitted = true;
+                self.setup = None;
+            }
             if !request && (frame.get("result").is_some() == frame.get("error").is_some()) {
                 self.unreadable = true;
                 return;
@@ -129,6 +156,10 @@ impl Activity {
         }
     }
 
+    pub(super) fn setup_deadline(&self) -> Option<SetupDeadline> {
+        self.setup
+    }
+
     pub(super) fn quiet(&self) -> bool {
         !self.unreadable
             && self.outgoing.is_empty()
@@ -161,20 +192,47 @@ impl State {
 }
 
 pub(in crate::services::agy_acp) fn sealed_quiet(
-    mut prefix: Prefix,
+    prefix: Prefix,
     end: u64,
 ) -> std::io::Result<bool> {
+    sealed_inactive(prefix, end, false)
+}
+
+pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> std::io::Result<bool> {
+    sealed_inactive(prefix, end, true)
+}
+
+fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std::io::Result<bool> {
+    let first = prefix.position();
+    let mut never_started = false;
     let mut exited = false;
+    let mut setup_id = None;
     let mut activity = Activity::new(Instant::now());
     while let Some(entry) = prefix.next_until(end)? {
         match &entry.record {
             Record::Seal => {
-                return Ok(exited
-                    && activity.quiet()
+                return Ok((never_started || exited && activity.quiet())
+                    && !(require_no_prompt && activity.prompt_admitted)
                     && entry.span.end == end
                     && prefix.durable_end()? == end);
             }
-            Record::Exit { .. } => exited = true,
+            _ if never_started => return Ok(false),
+            Record::Intent { epoch: 0, body }
+                if entry.span.start == first
+                    && *body == serde_json::json!({"kind": super::SPAWN_FAILED}) =>
+            {
+                never_started = true;
+            }
+            Record::Accepted { action, .. } if action.key.starts_with("setup:") => {
+                setup_id = action.rpc_id.as_ref().and_then(Value::as_u64);
+                activity.record(&entry.record, entry.span.start, Instant::now());
+            }
+            Record::Exit { .. } => {
+                exited = true;
+                if let Some(id) = setup_id.filter(|_| activity.setup.is_some()) {
+                    activity.outgoing.remove(&id.to_string());
+                }
+            }
             record => activity.record(record, entry.span.start, Instant::now()),
         }
     }

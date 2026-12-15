@@ -329,6 +329,32 @@ mod tests {
              session rotation strands"
         );
     }
+
+    #[test]
+    fn plain_tmux_names_cannot_claim_a_rehydrated_claude_channel() {
+        assert_eq!(
+            ["adk-cc", "adk-cc-2"].map(|name| {
+                rehydrated_channel_id_for_segment(&ProviderKind::Claude, name, "adk-cc", 42)
+            }),
+            [None, None]
+        );
+    }
+
+    #[test]
+    fn rehydration_compares_the_parent_segment_of_prefixed_sessions() {
+        let provider = ProviderKind::Claude;
+        let parent = "adk-cc";
+        let source = provider.build_tmux_session_name("adk-cc-t1504455726595051591");
+        assert_eq!(
+            rehydrated_channel_id_for_segment(&provider, &source, parent, 42),
+            Some(1504455726595051591)
+        );
+        let source = provider.build_tmux_session_name("adk-cc-1504455726595051591");
+        assert_eq!(
+            rehydrated_channel_id_for_segment(&provider, &source, parent, 42),
+            None
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -354,10 +380,9 @@ pub(in crate::services::discord) fn resolve_known_tmux_channel_id(
                 .map(|channel| channel.get())
         })
         .or_else(|| {
-            let (provider, _) =
-                crate::services::provider::parse_provider_and_channel_from_tmux_name(
-                    tmux_session_name,
-                )?;
+            let provider = crate::services::provider::session_source::tmux_session_provider(
+                tmux_session_name,
+            )?;
             resolve_rehydrated_tmux_channel_id(&provider, tmux_session_name)
         })
         .or_else(|| {
@@ -418,25 +443,15 @@ pub(super) fn rehydrated_channel_id_for_segment(
     segment: &str,
     parent_channel_id: u64,
 ) -> Option<u64> {
-    let base_session_name = provider.build_tmux_session_name(segment);
-    if base_session_name == tmux_session_name {
+    let base = provider.build_tmux_session_name(segment);
+    if base == tmux_session_name {
         return Some(parent_channel_id);
     }
-
-    let (session_provider, session_segment) =
-        crate::services::provider::parse_provider_and_channel_from_tmux_name(tmux_session_name)?;
-    if &session_provider != provider {
+    let (parent, id) = crate::domain::provider::naming::legacy_thread_parts(tmux_session_name)?;
+    if parent != base {
         return None;
     }
-    let (_base_provider, base_segment) =
-        crate::services::provider::parse_provider_and_channel_from_tmux_name(&base_session_name)?;
-    let thread_suffix = session_segment
-        .strip_prefix(&base_segment)?
-        .strip_prefix("-t")?;
-    if thread_suffix.is_empty() || !thread_suffix.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    thread_suffix.parse::<u64>().ok()
+    id.parse().ok()
 }
 
 #[cfg(unix)]

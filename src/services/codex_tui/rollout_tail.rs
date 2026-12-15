@@ -665,6 +665,9 @@ fn explicit_finalize_path(
     state: &mut RolloutParseState,
     enable_task_complete_fast_path: bool,
 ) -> Option<RolloutFinalizePath> {
+    if state.terminal_error.is_some() {
+        return Some(RolloutFinalizePath::Envelope);
+    }
     if state.has_pending_tool_call() {
         return None;
     }

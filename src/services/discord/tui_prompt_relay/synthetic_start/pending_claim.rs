@@ -125,7 +125,7 @@ pub(in crate::services::discord::tui_prompt_relay) fn pending_start_claim_fn()
             lease.runtime_kind = record
                 .lease_runtime_kind
                 .as_deref()
-                .and_then(RuntimeHandoffKind::from_str);
+                .and_then(RuntimeHandoffKind::from_label);
             let claim = claim::claim_tui_direct_synthetic_turn_inner::<true>(
                 shared,
                 &provider,

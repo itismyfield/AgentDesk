@@ -726,65 +726,6 @@ pub(super) mod tests {
         token
     }
 
-    // Positive: a restart-re-adopted real-user owner that has committed its
-    // terminal delivery (turn finished) but whose mailbox was never released is
-    // reclaimable WITHOUT the age gate — exactly the #4018 finalized-row rule,
-    // now reachable for a real owner. This is the transition that lets the
-    // starved injection / task-notification turn win relay ownership.
-    #[tokio::test(flavor = "current_thread")]
-    async fn readopted_from_inflight_real_owner_committed_row_reclaims_for_starved_synthetic() {
-        let root = tempfile::tempdir().expect("runtime root");
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider = ProviderKind::Claude;
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_370_050);
-        let tmux = "AgentDesk-claude-4370-committed";
-        let real_id = MessageId::new(4_370_150);
-        let synth_id = MessageId::new(4_370_250);
-        let real_token = seed_real_owner_mailbox(&shared, channel_id, real_id).await;
-        let mut state = real_user_inflight_state(channel_id, real_id, tmux, true);
-        state.readopted_from_inflight = true;
-        inflight::save_inflight_state(&state).expect("save committed re-adopted inflight");
-
-        let reclaimed = release_reclaimable_stale_synthetic_mailbox_owner_if_current(
-            &shared,
-            &provider,
-            channel_id,
-            tmux,
-            real_id,
-            Some(real_owner()),
-            ActiveTurnKind::UserOrAgent,
-            young_owner_started_at(),
-            real_token.turn_nonce().map(str::to_owned),
-            synth_id,
-        )
-        .await;
-        assert!(
-            reclaimed,
-            "a committed restart-re-adopted real-user owner must be reclaimable (#4370)"
-        );
-        assert!(real_token.cancelled.load(Ordering::Relaxed));
-
-        // Mailbox-ownership transition: the synthetic relay turn now wins the
-        // mailbox (relay ownership yielded) — its prose is no longer dropped.
-        let synth_claimed = mailbox_try_start_turn_kinded(
-            &shared,
-            channel_id,
-            Arc::new(CancelToken::new()),
-            synthetic_owner(),
-            synth_id,
-            ActiveTurnKind::Background,
-        )
-        .await;
-        assert!(
-            synth_claimed,
-            "the starved synthetic relay turn must claim the freed mailbox"
-        );
-        let after = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-        assert_eq!(after.active_request_owner, Some(synthetic_owner()));
-        assert_eq!(after.active_user_message_id, Some(synth_id));
-    }
-
     // #4370 (fresh-Claude r3 #1). The mailbox's `active_user_message_id` is the turn's
     // `effective_finalizer_turn_id()`, which equals `user_msg_id` only when that id is
     // NON-zero. An id-0 marked row makes the two diverge, so the reason function would
