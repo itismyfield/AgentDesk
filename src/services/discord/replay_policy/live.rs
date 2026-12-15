@@ -20,6 +20,7 @@ pub fn can_activate_for_test(
     seal::can_activate(provider, driver, runtime)
 }
 mod tap;
+pub use seal::permits_exact_retry;
 pub use tap::RawTap;
 
 /// Activity after start that makes an automatic rerun unsafe.
@@ -361,12 +362,4 @@ impl LiveAttempt {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
-}
-
-pub fn permits_exact_retry(
-    provider: &crate::services::provider::ProviderKind,
-    driver: crate::services::provider_hosting::ProviderSessionDriver,
-    runtime: &str,
-) -> bool {
-    runtime == "owned_direct" && seal::can_activate(provider.clone(), driver, None)
 }
