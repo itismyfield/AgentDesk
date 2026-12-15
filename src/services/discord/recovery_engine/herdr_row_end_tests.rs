@@ -283,6 +283,7 @@ async fn another_inode_is_unknown_even_when_the_path_is_drained() {
 
 #[test]
 fn current_completed_claude_is_live_even_without_a_queue_but_codex_is_not() {
+    let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
     let _root = root();
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let claude = provider == ProviderKind::Claude;
