@@ -223,21 +223,6 @@ fn keep<T>(row: &InflightTurnState, why: &str) -> Option<T> {
     None
 }
 
-/// The row disconnects only while it still records this retired execution and no dispatch; the
-/// provider session id stays for a resume. A row that moved on is left as it is.
-async fn disconnect_ended(
-    pool: &sqlx::PgPool,
-    observation: &HostedObservation,
-    record: &HostedExecution,
-) {
-    let id = observation.session_id();
-    match disconnect_retired_pg(pool, id, record, None, true).await {
-        Ok(true) => {}
-        Ok(false) => tracing::info!(row_id = id, "ended Herdr row moved on; not disconnected"),
-        Err(error) => tracing::warn!(row_id = id, %error, "ended Herdr row disconnect failed"),
-    }
-}
-
 /// The pinned execution's end with whether this pass must still retire it (`false` once it is
 /// already retired); another execution, or an unconfirmed end, is `None`.
 async fn execution_gone(
