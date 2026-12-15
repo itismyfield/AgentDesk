@@ -226,6 +226,10 @@ impl RelayLaunch {
     /// Attaches to this execution's endpoint with its own header. An endpoint that serves another
     /// execution holds the attach. A ready socket is not a ready ACP session.
     pub async fn attach(&self, within: Duration) -> io::Result<Controller> {
+        self.attach_for_turn(within, true).await
+    }
+
+    async fn attach_for_turn(&self, within: Duration, steering: bool) -> io::Result<Controller> {
         let deadline = Instant::now() + within;
         while let Err(error) = check_socket(&self.dir) {
             if Instant::now() >= deadline {
@@ -234,9 +238,12 @@ impl RelayLaunch {
             let retry = Instant::now() + Duration::from_millis(20);
             tokio::time::sleep_until(retry.min(deadline)).await;
         }
-        tokio::time::timeout_at(deadline, Controller::attach(&self.dir, &self.header))
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "relay attach timed out"))?
+        tokio::time::timeout_at(
+            deadline,
+            Controller::attach_for_turn(&self.dir, &self.header, steering),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "relay attach timed out"))?
     }
 }
 
