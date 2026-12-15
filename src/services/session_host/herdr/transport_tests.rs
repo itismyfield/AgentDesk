@@ -513,3 +513,42 @@ fn herdr_socket_writes_a_mutation_only_to_the_verified_server() {
     thread::sleep(Duration::from_millis(50));
     assert!(server.conns().is_empty(), "neither dialled");
 }
+
+#[test]
+fn guarded_close_hands_off_no_bytes_after_admission_is_lost() {
+    use crate::services::session_host::herdr::contract::FrameWrite;
+
+    let server = serve(vec![ok()]);
+    let transport = transport_with(&server, config(), vec![SEVEN]);
+    let verified = witness(&server, 7, 1_000);
+    let close = HerdrCall {
+        id: "adk-close".into(),
+        request: HerdrRequest::PaneClose {
+            pane_id: PANE.into(),
+        },
+    };
+    let denied = HerdrTransportError::NotSent("superseded epoch".into());
+    assert_eq!(
+        transport.call_with_admission(
+            &close,
+            &verified,
+            Some(&{
+                let denied = denied.clone();
+                move |_: FrameWrite<'_>| Err(denied.clone())
+            })
+        ),
+        Err(denied)
+    );
+    let allowed = |write: FrameWrite<'_>| write();
+    assert!(
+        transport
+            .call_with_admission(&close, &verified, Some(&allowed))
+            .is_ok()
+    );
+    let observed = server.shared.clone();
+    drop(server);
+    let conns = observed.conns.lock().unwrap();
+    assert_eq!(conns.len(), 2);
+    assert_eq!(conns[&0].bytes, 0);
+    assert_eq!(conns[&1].request.as_ref().unwrap()["method"], "pane.close");
+}

@@ -1,6 +1,8 @@
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
+use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+
 pub const SESSION_TRANSITION_LOCK_WAIT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(3);
 
@@ -56,6 +58,11 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
             channel,
             hold: TransitionHold::Borrowed(guard),
         })
+    }
+
+    pub(crate) fn covers(&self, owner: &HostedOwner) -> bool {
+        owner.discord_token_hash == self.shared.transition_token_hash()
+            && owner.channel_id == self.channel.to_string()
     }
 
     pub fn matches(&self, shared: &S, channel: ChannelId) -> bool {
@@ -115,10 +122,7 @@ impl UnplacedLease {
     }
 
     /// Whether the row `owner` names is this bot's row of this channel.
-    pub(crate) fn covers(
-        &self,
-        owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-    ) -> bool {
+    pub(crate) fn covers(&self, owner: &HostedOwner) -> bool {
         owner.discord_token_hash == self.token_hash && owner.channel_id == self.channel.to_string()
     }
 }

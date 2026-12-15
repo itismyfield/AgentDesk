@@ -24,6 +24,8 @@ pub enum HerdrTransportError {
 }
 
 pub type HerdrOutcome = Result<HerdrReply, HerdrTransportError>;
+pub type FrameWrite<'a> = Box<dyn FnOnce() -> Result<(), HerdrTransportError> + 'a>;
+pub type WriteAdmission = dyn Fn(FrameWrite<'_>) -> Result<(), HerdrTransportError> + Send + Sync;
 
 /// One request per connection: Herdr answers one and closes, so the transport dials anew
 /// for each call, and every answer comes with the server that gave it.
@@ -34,6 +36,19 @@ pub trait HerdrTransport: Send + Sync {
     /// Writes `call` only on a connection whose server is `expected`; a different or
     /// unreadable server gets 0 bytes and `NotSent`.
     fn call_with_witness(&self, call: &HerdrCall, expected: &ServerWitness) -> HerdrOutcome;
+    fn call_with_admission(
+        &self,
+        call: &HerdrCall,
+        expected: &ServerWitness,
+        admission: Option<&WriteAdmission>,
+    ) -> HerdrOutcome {
+        if admission.is_some() {
+            return Err(HerdrTransportError::NotSent(
+                "guarded Herdr write unsupported".into(),
+            ));
+        }
+        self.call_with_witness(call, expected)
+    }
     /// A ping on its own connection. A transport that cannot name its peer never lets E7
     /// read `Off`.
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {

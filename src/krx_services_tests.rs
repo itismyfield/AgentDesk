@@ -236,6 +236,10 @@ fn recorded_relay_enters_from_test_instance_herdr_home() {
         .env(ROLE, "relay")
         .env("HOME", root.join("herdr-home"))
         .env("XDG_CONFIG_HOME", root.join("herdr-home/.config"))
+        .env("XDG_STATE_HOME", root.join("herdr-home/state"))
+        .env("XDG_DATA_HOME", root.join("herdr-home/data"))
+        .env("XDG_CACHE_HOME", root.join("herdr-home/cache"))
+        .env("XDG_RUNTIME_DIR", root.join("runtime/herdr"))
         .output()
         .unwrap();
     test_support::assert_single_test_passed(&result, TEST);

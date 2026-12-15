@@ -5,12 +5,14 @@ use super::{
     serenity,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
-use crate::services::discord::inflight;
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort, agy::AgyProjection,
 };
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart;
+use crate::services::discord::{
+    HERDR_OWNER_PORT, inflight, session_transition::SessionTransitionLease,
+};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
 use crate::services::tui_o::writer::host::agy_host::AgyShadowHost;
@@ -19,8 +21,8 @@ use crate::services::tui_o::{
     ownership::{self, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
-        ApprovedTurn, Placement, ProduceFailure, TurnLease, finish_recorded, finish_unreserved,
-        idle_scan_complete, prepare_recorded, produce_recorded,
+        ApprovedTurn, PendingAdmission, Placement, ProduceFailure, TurnLease, finish_recorded,
+        finish_unreserved, idle_scan_complete, prepare_recorded, produce_recorded,
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
@@ -171,7 +173,7 @@ impl Candidate {
         state: &InflightTurnState,
         input: Input<'_>,
         start: &ReplayStart,
-        ordinary: bool,
+        (ordinary, transition): (bool, &tokio::sync::OwnedMutexGuard<()>),
     ) -> Result<(Handoff, TurnHost), String> {
         let provider = ProviderKind::Antigravity;
         let channel = self.destination.get();
@@ -276,6 +278,9 @@ impl Candidate {
             .session_key
             .as_deref()
             .ok_or("agy recorded session key is unavailable")?;
+        let transition =
+            SessionTransitionLease::borrow(shared.as_ref(), self.destination, transition)
+                .map_err(|_| "agy recorded admission lost its channel transition")?;
         let (placement, host) = prepare_recorded(
             &self.root,
             pool,
@@ -283,6 +288,11 @@ impl Candidate {
             (session, &shared.token_hash),
             &request,
             launch_context,
+            PendingAdmission {
+                transition: &transition,
+                gateway: (&self.gate, self.epoch.get()),
+                owner_port: HERDR_OWNER_PORT,
+            },
         )
         .await?;
         Ok((

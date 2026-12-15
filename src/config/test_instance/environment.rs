@@ -243,30 +243,32 @@ fn required_runtime_path(worktree: &Path, claude_login: bool) -> Result<String, 
     Ok(base)
 }
 
+const FORBIDDEN_KEYS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "XAI_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "NVIDIA_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "BASH_ENV",
+    "ENV",
+    "ZDOTDIR",
+    "USERPROFILE",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    "QWEN_HOME",
+    "GEMINI_CLI_HOME",
+    "GROK_HOME",
+    "OPENCODE_CONFIG",
+];
+
 fn forbidden(key: &str) -> bool {
-    matches!(
-        key,
-        "ANTHROPIC_API_KEY"
-            | "OPENAI_API_KEY"
-            | "XAI_API_KEY"
-            | "DASHSCOPE_API_KEY"
-            | "GEMINI_API_KEY"
-            | "GOOGLE_API_KEY"
-            | "NVIDIA_API_KEY"
-            | "CLAUDE_CODE_OAUTH_TOKEN"
-            | "BASH_ENV"
-            | "ENV"
-            | "ZDOTDIR"
-            | "USERPROFILE"
-            | "XDG_DATA_HOME"
-            | "XDG_STATE_HOME"
-            | "XDG_CACHE_HOME"
-            | "XDG_RUNTIME_DIR"
-            | "QWEN_HOME"
-            | "GEMINI_CLI_HOME"
-            | "GROK_HOME"
-            | "OPENCODE_CONFIG"
-    ) || key.starts_with("MEMENTO_")
+    FORBIDDEN_KEYS.contains(&key)
+        || key.starts_with("MEMENTO_")
         || key.starts_with("OP_")
         || key.starts_with("AGENT_OP_")
         || key.contains("DISCORD") && (key.ends_with("TOKEN") || key.ends_with("KEY"))
@@ -282,15 +284,8 @@ fn scope() -> Result<Option<&'static Environment>, String> {
     Ok(Some(&instance.environment))
 }
 
-pub(crate) fn relay_home_exports() -> Result<String, String> {
-    let Some(env) = scope()? else {
-        return Ok(String::new());
-    };
-    Ok(format!(
-        "HOME={} XDG_CONFIG_HOME={} ",
-        crate::services::process::shell_escape(&env.required["HOME"]),
-        crate::services::process::shell_escape(&env.required["XDG_CONFIG_HOME"])
-    ))
+pub(crate) fn relay_shell_environment() -> Result<String, String> {
+    Ok(scope()?.map_or_else(String::new, |snapshot| snapshot.shell_script(" && ")))
 }
 
 pub(crate) fn runtime_path() -> Result<Option<&'static str>, String> {
@@ -468,21 +463,31 @@ pub fn shell_environment() -> Result<String, String> {
     let Some(snapshot) = scope()? else {
         return Ok(String::new());
     };
-    // A long-lived tmux server can retain credentials absent from this process.
-    let mut script = String::from(
-        "unset BASH_ENV ENV ZDOTDIR USERPROFILE XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR CLAUDE_CODE_OAUTH_TOKEN QWEN_HOME GEMINI_CLI_HOME GROK_HOME OPENCODE_CONFIG ANTHROPIC_API_KEY OPENAI_API_KEY XAI_API_KEY DASHSCOPE_API_KEY GEMINI_API_KEY GOOGLE_API_KEY NVIDIA_API_KEY MEMENTO_ACCESS_KEY OP_SERVICE_ACCOUNT_TOKEN OP_CONNECT_TOKEN AGENTDESK_TOKEN DISCORD_TOKEN DISCORD_BOT_TOKEN CLAUDE_BOT_TOKEN CODEX_BOT_TOKEN DRIVER_BOT_TOKEN TMUX TMUX_PANE\n",
-    );
-    script.push_str("for adk_instance_env_key in $(/usr/bin/env | /usr/bin/sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do\ncase \"$adk_instance_env_key\" in MEMENTO_*|OP_*|AGENT_OP_*|*DISCORD*TOKEN|*DISCORD*KEY|*_BOT_TOKEN) unset \"$adk_instance_env_key\";; esac\ndone\nunset adk_instance_env_key\n");
-    if snapshot.claude_login.is_some() {
-        script.push_str("unset AGENTDESK_TEST_CLAUDE_LOGIN CLAUDE_SECURESTORAGE_CONFIG_DIR\n");
+    Ok(snapshot.shell_script("\n"))
+}
+
+impl Environment {
+    fn shell_script(&self, separator: &str) -> String {
+        let mut script = format!(
+            "unset {} MEMENTO_ACCESS_KEY OP_SERVICE_ACCOUNT_TOKEN OP_CONNECT_TOKEN AGENTDESK_TOKEN DISCORD_TOKEN DISCORD_BOT_TOKEN CLAUDE_BOT_TOKEN CODEX_BOT_TOKEN DRIVER_BOT_TOKEN TMUX TMUX_PANE{separator}",
+            FORBIDDEN_KEYS.join(" ")
+        );
+        script.push_str(r#"for adk_instance_env_key in $(/usr/bin/env | /usr/bin/sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do case "$adk_instance_env_key" in MEMENTO_*|OP_*|AGENT_OP_*|*DISCORD*TOKEN|*DISCORD*KEY|*_BOT_TOKEN) unset "$adk_instance_env_key";; esac; done"#);
+        script.push_str(separator);
+        script.push_str("unset adk_instance_env_key");
+        script.push_str(separator);
+        if self.claude_login.is_some() {
+            script.push_str("unset AGENTDESK_TEST_CLAUDE_LOGIN CLAUDE_SECURESTORAGE_CONFIG_DIR");
+            script.push_str(separator);
+        }
+        for (key, value) in self.flags.iter().chain(&self.required) {
+            script.push_str(&format!(
+                "export {key}={}{separator}",
+                crate::services::process::shell_escape(value)
+            ));
+        }
+        script
     }
-    for (key, value) in snapshot.flags.iter().chain(&snapshot.required) {
-        script.push_str(&format!(
-            "export {key}={}\n",
-            crate::services::process::shell_escape(value)
-        ));
-    }
-    Ok(script)
 }
 
 pub fn validate_api_target(target: &str) -> Result<(), String> {

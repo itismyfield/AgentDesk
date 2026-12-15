@@ -1,4 +1,3 @@
-//! Close evidence for a placed Claude Pending whose provider was never observed.
 use super::*;
 use crate::domain::{atomic_write, file_sync};
 use crate::services::herdr_launch::workspace_marker;
@@ -34,7 +33,7 @@ impl PlacedPendingTarget {
         stored: &HostedExecution,
         evidence: Result<ExistingMutationEvidence, Unverified>,
     ) -> Option<Self> {
-        if stored.owner.provider != "claude"
+        if !matches!(stored.owner.provider.as_str(), "claude" | "antigravity")
             || stored.state != HostedState::Pending
             || stored.expected.is_some()
         {
@@ -74,7 +73,7 @@ impl PlacedPendingTarget {
             pid: witness.pid,
             start: pane_probe::start_text(witness.start),
         };
-        let path = context_path("claude", &gate.nonce)
+        let path = context_path(&self.record.owner.provider, &gate.nonce)
             .map_err(|error| error.to_string())?
             .with_extension("placed-close");
         let prior: Option<CloseEvidence> = match fs::read(&path) {

@@ -1,5 +1,6 @@
 //! Operator-close proof and replies; only the parent can issue the proof.
 
+use crate::services::session_host::herdr::contract::WriteAdmission;
 use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingClose;
 use crate::services::session_host::{HerdrGateRefusal, HerdrTarget, TerminationFence};
 
@@ -10,7 +11,11 @@ pub struct OperatorTerminateWarrant<'a> {
 
 pub(crate) enum HerdrCloseProof<'a> {
     Recorded(HerdrTarget, Option<&'a TerminationFence>),
-    Placed(Box<PlacedPendingClose>, &'a TerminationFence),
+    Placed(
+        Box<PlacedPendingClose>,
+        &'a TerminationFence,
+        Option<&'a WriteAdmission>,
+    ),
 }
 
 #[derive(Debug, PartialEq, Eq)]
