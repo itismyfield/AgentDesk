@@ -134,10 +134,6 @@ pub(in crate::services::discord) fn native_fast_mode_supported(provider: &Provid
     matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
 }
 
-pub(in crate::services::discord) fn codex_goals_supported(provider: &ProviderKind) -> bool {
-    matches!(provider, ProviderKind::Codex)
-}
-
 pub(in crate::services::discord) fn session_toggle_reset_line(reset_pending: bool) -> &'static str {
     if reset_pending {
         "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
@@ -201,19 +197,11 @@ pub(in crate::services::discord) async fn channel_codex_goals_setting(
         .copied()
 }
 
-// #3038 S2: the session-override bookkeeping helpers (the fast-mode
-// reset-entry codec, the reset-pending probes/clears, the fast-mode /
-// Codex-goals enablement probes, and `sync_session_reset_pending`) moved
-// verbatim to the `shared_state` sibling module alongside
-// `SessionOverrideState` — they are the free-function surface that
-// exclusively owns that cluster. Re-exported here so every existing
-// `super::config::*` importer (control.rs / fast_mode.rs / goals.rs) and
-// every unqualified call site in this module stays frozen.
 pub(in crate::services::discord) use super::super::shared_state::{
-    channel_codex_goals_enabled, channel_fast_mode_enabled,
-    clear_codex_goals_reset_pending_for_channel, clear_fast_mode_reset_pending_for_channel,
-    clear_fast_mode_reset_pending_for_provider, fast_mode_reset_entry_matches_provider,
-    fast_mode_reset_pending_for_provider, fast_mode_reset_pending_key, sync_session_reset_pending,
+    channel_fast_mode_enabled, clear_codex_goals_reset_pending_for_channel,
+    clear_fast_mode_reset_pending_for_channel, clear_fast_mode_reset_pending_for_provider,
+    fast_mode_reset_entry_matches_provider, fast_mode_reset_pending_for_provider,
+    fast_mode_reset_pending_key, sync_session_reset_pending,
 };
 pub(in crate::services::discord) async fn effective_model_snapshot(
     shared: &Arc<SharedData>,
@@ -355,8 +343,8 @@ pub(in crate::services::discord) use effort::{
     herdr_codex_thread_refusal, herdr_now, update_channel_effort, validate_effort_entry,
 };
 pub(in crate::services::discord) use provider_settings::{
-    claude_local_tui_relaunch_applies, pending_relaunch, update_channel_codex_goals,
-    update_channel_fast_mode, update_channel_model_override,
+    claude_local_tui_relaunch_applies, pending_relaunch, update_channel_fast_mode,
+    update_channel_model_override,
 };
 
 pub(in crate::services::discord) fn would_channel_model_override_change(
@@ -732,14 +720,16 @@ mod session_override_cluster_characterization_tests {
             crate::config::session_hosts::force_for_test(Some("local"), &[(6487, "remote")]);
         let shared = make_shared_data_for_tests();
         let channel = serenity::ChannelId::new(6487);
-        let result = test_rt().block_on(update_channel_codex_goals(
+        let result = test_rt().block_on(update_channel_fast_mode(
             &shared,
             "test-token",
             channel,
+            &ProviderKind::Codex,
             true,
+            channel,
         ));
         assert!(result.is_err());
-        assert!(!shared.overrides.codex_goals_channels.contains(&channel));
+        assert!(!shared.overrides.fast_mode_channels.contains(&channel));
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 }

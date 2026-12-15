@@ -5,7 +5,6 @@
 //! primitives.
 
 use std::sync::OnceLock;
-pub mod body_census;
 pub mod bot_http;
 
 pub mod completed_turn_ledger; // #4564

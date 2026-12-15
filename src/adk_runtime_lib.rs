@@ -113,7 +113,6 @@ pub mod services {
     pub mod git;
     pub mod herdr_admission;
     pub mod herdr_launch;
-    pub mod legacy_body_census;
     pub mod mcp_config;
     pub mod memory;
     #[allow(dead_code)]

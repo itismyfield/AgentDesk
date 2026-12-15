@@ -7,7 +7,6 @@ pub(in crate::services::discord) struct Restore<'a> {
     pub session_id: &'a mut Option<String>,
     pub memento_context_loaded: &'a mut bool,
     pub reason: &'a mut &'static str,
-    pub force_fresh: bool,
     pub cleared: bool,
     pub session_key: Option<&'a str>,
     pub tmux: Option<&'a str>,
@@ -20,13 +19,7 @@ pub(in crate::services::discord) async fn restore(
     state: Restore<'_>,
 ) {
     if state.session_id.is_none() {
-        if state.force_fresh {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ↻ Skipping DB provider session restore for channel {} due to /goal fresh session request",
-                channel_id.get()
-            );
-        } else if state.cleared {
+        if state.cleared {
             *state.reason = "session_cleared_by_user";
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
