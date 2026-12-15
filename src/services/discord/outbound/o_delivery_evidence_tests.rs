@@ -813,7 +813,7 @@ async fn i7441b_mixed_local_and_pg_receipts_cover_all_pieces_pg() {
 }
 
 #[cfg(test)]
-#[path="o_closed_episode_tests.rs"]
+#[path = "o_closed_episode_tests.rs"]
 mod closed_episode;
 
 #[cfg(test)]

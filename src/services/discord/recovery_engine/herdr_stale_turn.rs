@@ -272,19 +272,44 @@ pub async fn collect_closed_episode_proof(
     if *provider != ProviderKind::Claude {
         return Ok(None);
     }
-    let Some(row) = inflight::load_inflight_state_read_only_result(provider, channel.get())? else {
-        return Ok(None);
-    };
-    if row.herdr_turn_start.is_none()
-        || row.tui_terminal_kind == Some(NativeTerminalKind::Aborted)
-        || !turn_finalizer::native_prepare::holds_row(shared, &row).await
-    {
-        return Ok(None);
+    if let Some(row) = inflight::load_inflight_state_read_only_result(provider, channel.get())? {
+        if row.tui_terminal_kind == Some(NativeTerminalKind::Aborted) {
+            return Ok(None);
+        }
+        if row.herdr_turn_start.is_some()
+            && turn_finalizer::native_prepare::holds_row(shared, &row).await
+        {
+            return collect(shared, channel, row)
+                .await
+                .map(Some)
+                .ok_or_else(|| "closed episode unproved".into());
+        }
     }
-    collect(shared, channel, row)
-        .await
-        .map(Some)
-        .ok_or_else(|| "closed episode unproved".into())
+    if let Some(mailbox) = shared.mailbox_peek(channel) {
+        let active = mailbox
+            .try_snapshot()
+            .await
+            .map_err(|_| "mailbox unavailable")?;
+        if let Some(actor) = active.cancel_token
+            && actor
+                .herdr_interrupt_state()
+                .is_some_and(|state| state.turn_start.get().is_some())
+        {
+            let key = TurnKey::new(
+                channel,
+                active
+                    .active_user_message_id
+                    .ok_or("actor message missing")?
+                    .get(),
+                shared.restart.current_generation,
+            )
+            .with_episode_nonce(active.active_turn_nonce.as_deref());
+            if shared.turn_finalizer.native_scope(key, &actor).await? {
+                return Err("native episode start projection unavailable".into());
+            }
+        }
+    }
+    Ok(None)
 }
 
 async fn collect(
@@ -464,6 +489,12 @@ async fn collect(
             || current.session_id != row.session_id
             || current.tmux_session_name != row.tmux_session_name
             || current.runtime_kind != row.runtime_kind
+            || current.runtime_kind_unknown_on_disk
+            || current.provider != row.provider
+            || current.turn_source != row.turn_source
+            || current.effective_finalizer_turn_id() != message
+            || current.rebind_origin
+            || current.long_running_placeholder_active
             || current.restart_mode.is_some()
             || current.herdr_before_start_stop.is_some()
             || current.terminal_receipt != row.terminal_receipt

@@ -105,15 +105,7 @@ async fn closed_merged_range_needs_all_local_and_pg_receipts_without_http_pg() {
     let reads = f.port.reads.load(Ordering::SeqCst);
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
     assert_eq!(
-        range_receipts(
-            &f.root,
-            f.row.channel_id,
-            Some(&pool),
-            42,
-            &plan,
-            deadline
-        )
-        .await,
+        range_receipts(&f.root, f.row.channel_id, Some(&pool), 42, &plan, deadline).await,
         Some(false)
     );
     assert_eq!(f.port.reads.load(Ordering::SeqCst), reads);
@@ -158,15 +150,7 @@ async fn closed_merged_range_needs_all_local_and_pg_receipts_without_http_pg() {
         .unwrap();
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
     assert_eq!(
-        range_receipts(
-            &f.root,
-            f.row.channel_id,
-            Some(&pool),
-            42,
-            &plan,
-            deadline
-        )
-        .await,
+        range_receipts(&f.root, f.row.channel_id, Some(&pool), 42, &plan, deadline).await,
         Some(true)
     );
     assert_eq!(f.port.reads.load(Ordering::SeqCst), reads);

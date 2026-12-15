@@ -175,9 +175,11 @@ DeliveredEventuallyAnswered == st.front = "Delivered" ~> st.front = "Answered"
 
 ClosedInit ==
     /\ Scenario = "ClosedIdleLease"
-    /\ \E owner \in {"Same", "Successor"}, case \in {"Closed", "Running", "MissingO"} :
+    /\ \E owner \in {"Same", "Successor"}, case \in {"Closed", "Running", "MissingO"},
+          pane \in {"Idle", "Busy"} :
         st = [runtime |-> "Live", restarted |-> FALSE, actor |-> owner, evidence |-> case,
-              host |-> "Idle", lease |-> TRUE, controlCustody |-> TRUE, ticketOutcome |-> "None",
+              host |-> pane, lease |-> TRUE, controlCustody |-> TRUE, ticketOutcome |-> "None",
+              ackLost |-> FALSE,
               closedBarrier |-> "None", bootReady |-> FALSE, inflight |-> TRUE,
               front |-> "Held", wake |-> FALSE, decrements |-> 0, injections |-> 0,
               deadline |-> "NativeCustody", priorPosts |-> IF case = "MissingO" THEN 0 ELSE 1]
@@ -193,6 +195,10 @@ CommitClosed ==
     /\ st.lease /\ st.controlCustody
     /\ st' = [st EXCEPT !.lease = FALSE, !.controlCustody = (Mode = "NoCustodyRelease"),
                         !.decrements = @ + 1]
+
+LoseClosedAck ==
+    /\ st.runtime = "Live" /\ st.closedBarrier = "Proved" /\ ~st.lease /\ ~st.ackLost
+    /\ st' = [st EXCEPT !.ackLost = TRUE]
 
 ReconcileClosedProof ==
     /\ st.runtime = "Live" /\ st.closedBarrier = "Proved" /\ ~st.lease
@@ -211,7 +217,7 @@ ClosedInject ==
     /\ st.runtime = "Live" /\ st.wake /\ st.bootReady /\ ~st.lease /\ st.front = "Held"
     /\ st' = [st EXCEPT !.front = "Delivered", !.wake = FALSE, !.injections = @ + 1]
 
-ClosedNext == CollectClosed \/ CommitClosed \/ ReconcileClosedProof \/ ClosedRestart
+ClosedNext == CollectClosed \/ CommitClosed \/ LoseClosedAck \/ ReconcileClosedProof \/ ClosedRestart
            \/ ClosedRestore \/ ClosedInject \/ NativeStallRelease
 ClosedIdleLease == ClosedInit /\ [][ClosedNext]_vars
     /\ WF_vars(CollectClosed) /\ WF_vars(CommitClosed) /\ WF_vars(ReconcileClosedProof)

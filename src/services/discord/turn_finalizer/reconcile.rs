@@ -113,10 +113,19 @@ fn release_stalled(
     turn_key: TurnKey,
     provider: &ProviderKind,
 ) {
-    let Some(actor) = entry.native_inputs.values().find_map(|input| input.actor.clone()) else {
+    let Some(actor) = entry
+        .native_inputs
+        .values()
+        .find_map(|input| input.actor.clone())
+    else {
         return;
     };
-    let legacy=entry.native_inputs.values().all(|input| input.actor.as_ref().is_some_and(|other| Arc::ptr_eq(other,&actor)));
+    let legacy = entry.native_inputs.values().all(|input| {
+        input
+            .actor
+            .as_ref()
+            .is_some_and(|other| Arc::ptr_eq(other, &actor))
+    });
     let (shared, provider) = (shared.clone(), provider.clone());
     tokio::spawn(async move {
         if super::super::recovery_engine::herdr_stale_turn::try_closed(
@@ -126,7 +135,9 @@ fn release_stalled(
             Some(&actor),
         )
         .await
-        .is_some() || !legacy || !watcher_backstop_turn_is_terminal(&shared, turn_key, &provider, false)
+        .is_some()
+            || !legacy
+            || !watcher_backstop_turn_is_terminal(&shared, turn_key, &provider, false)
         {
             return;
         }
