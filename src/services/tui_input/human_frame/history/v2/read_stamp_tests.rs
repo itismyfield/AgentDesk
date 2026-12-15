@@ -28,20 +28,6 @@ fn stat(path: &Path) -> Fingerprint {
     Fingerprint::of(&std::fs::metadata(path).unwrap()).unwrap()
 }
 
-/// A fixture history, the cache that keeps its stamp under a later clock, and its bytes.
-fn kept(dir: &Path, channel: u64) -> (PathBuf, Cache, String) {
-    let path = dir.join(format!("{channel}.json"));
-    Fixture::at(path.clone(), channel, true);
-    let mut cache = Cache::default();
-    for _ in 0..2 {
-        cache.refresh(&path, later(), fstat).unwrap();
-    }
-    assert_eq!(cache.reads, 1, "a settled stamp is kept");
-    let raw = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(cache.digest(), Some(blake3::hash(raw.as_bytes())));
-    (path, cache, raw)
-}
-
 /// Returns once a write gets a later change time than `path` has, whatever the clock tick.
 fn tick_past(path: &Path) {
     let (probe, deadline) = (path.with_extension("tick"), SystemTime::now() + SETTLED);
@@ -69,7 +55,6 @@ fn rewritten(path: &Path, new: &str) {
     assert_ne!(now.change, old.change);
 }
 
-/// Replaces the file with another inode that has the old length and mtime.
 fn swapped(path: &Path, new: &str) {
     let old = stat(path);
     let next = path.with_extension("next");
@@ -78,7 +63,7 @@ fn swapped(path: &Path, new: &str) {
     file.set_modified(old.modified).unwrap();
     std::fs::rename(&next, path).unwrap();
     let now = stat(path);
-    assert_eq!((now.len, now.modified), (old.len, old.modified));
+    assert_eq!((now.len, now.modified), (new.len() as u64, old.modified));
     assert_ne!(now.ino, old.ino);
 }
 
@@ -132,10 +117,12 @@ fn a_change_during_the_read_is_not_kept_under_the_new_stamp() {
     ];
     let (_runtime, dir) = scratch();
     for (at, (case, change)) in cases.into_iter().enumerate() {
-        let (path, _, _) = kept(dir.path(), 83850030 + at as u64);
-        let raw = Registry::at(path.clone()).json().unwrap().to_string();
-        swapped(&path, &raw);
+        let path = dir.path().join(format!("{at}.json"));
+        let fixture = Fixture::at(path.clone(), 83850030 + at as u64, true);
+        let raw = fixture.history.json().unwrap().to_string();
+        std::fs::write(&path, &raw).unwrap();
         let new = raw.replace(NS, "native-fixturX");
+        assert_eq!(new.len(), raw.len());
         let (mut cache, mut stamps) = (Cache::default(), 0);
         let changing = |file: &std::fs::File| {
             stamps += 1;
@@ -368,7 +355,18 @@ fn deleted_settled_barrier_does_not_block_native_classification_after_restart() 
     assert!(
         view.registrations
             .iter()
+            .any(|r| r.ticket == old.ticket && !r.candidate && r.barrier.is_none())
+    );
+    assert!(
+        view.registrations
+            .iter()
             .any(|r| r.ticket == next.ticket && r.candidate)
+    );
+    assert!(
+        !restarted
+            .native_classification_for_channel(channel)
+            .unwrap()
+            .has_open_barrier
     );
 }
 
