@@ -15,87 +15,79 @@ fn ready_fixture(channel: u64) -> Fixture {
 #[tokio::test(flavor = "current_thread")]
 async fn partial_eof_delivers_only_unposted_response_and_releases_for_next_input() {
     let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    for watcher_offset in [None, Some(19)] {
-        let fixture = ready_fixture(5_071_801);
-        let mut state = fixture.state.clone();
-        state.last_watcher_relayed_offset = watcher_offset;
+    for (channel, watcher_offset, retry) in [
+        (5_071_801, None, false),
+        (5_071_801, Some(19), false),
+        (5_071_802, None, true),
+    ] {
+        let mut fixture = ready_fixture(channel);
+        if retry {
+            fixture.state.response_sent_offset = 0;
+            fixture.state.last_watcher_relayed_offset = Some(fixture.state.last_offset);
+        }
         fixture.claim().await;
+        let channel = ChannelId::new(channel);
         let expected = super::super::super::formatting::format_for_discord_with_provider(
-            "unposted suffix",
+            if retry {
+                &fixture.state.full_response
+            } else {
+                "unposted suffix"
+            },
             &ProviderKind::Claude,
         );
-        let mut delivered = Vec::new();
-        assert!(
-            fixture
-                .settle(&state, |text| {
-                    assert!(
-                        fixture.load().is_some(),
-                        "obligation survives until transport completes"
-                    );
-                    delivered.push(text);
-                    std::future::ready(RecoveryRelayOutcome::Delivered)
-                },)
-                .await
-        );
+        let mut attempts = Vec::new();
+        for outcome in [
+            RecoveryRelayOutcome::TransientFailure,
+            RecoveryRelayOutcome::Delivered,
+        ]
+        .into_iter()
+        .skip(usize::from(!retry))
+        {
+            let mut state = fixture.load().expect("retryable obligation");
+            if !retry {
+                state.last_watcher_relayed_offset = watcher_offset;
+            }
+            assert!(
+                fixture
+                    .settle(&state, |text| {
+                        assert!(
+                            fixture.load().is_some(),
+                            "obligation survives until transport completes"
+                        );
+                        attempts.push(text);
+                        std::future::ready(outcome)
+                    })
+                    .await
+            );
+            if matches!(outcome, RecoveryRelayOutcome::TransientFailure) {
+                let retained = fixture.load().expect("transient transport preserves row");
+                assert_eq!(retained.full_response, fixture.state.full_response);
+                assert!(!retained.terminal_delivery_completed());
+                assert!(
+                    mailbox_snapshot(&fixture.shared, channel)
+                        .await
+                        .cancel_token
+                        .is_some()
+                );
+            }
+        }
         assert_eq!(
-            delivered,
-            vec![expected],
-            "a positive prefix offset is not a terminal receipt"
+            attempts,
+            vec![expected; 1 + usize::from(retry)],
+            "a watcher offset, even at EOF, is not a terminal receipt"
         );
         assert!(fixture.load().is_none());
-        let channel = ChannelId::new(state.channel_id);
         assert!(
             mailbox_snapshot(&fixture.shared, channel)
                 .await
                 .cancel_token
                 .is_none()
         );
-        let mut next = state;
+        let mut next = fixture.state.clone();
         next.user_msg_id += 10;
         next.turn_nonce = Some("next-input".to_string());
         assert!(fixture.next_input_claims(&next).await);
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn watcher_offset_at_eof_preserves_unsent_body_on_failed_delivery_then_retries() {
-    let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let mut fixture = ready_fixture(5_071_802);
-    fixture.state.response_sent_offset = 0;
-    fixture.state.last_watcher_relayed_offset = Some(fixture.state.last_offset);
-    fixture.claim().await;
-    let expected = super::super::super::formatting::format_for_discord_with_provider(
-        &fixture.state.full_response,
-        &ProviderKind::Claude,
-    );
-    let mut attempts = Vec::new();
-    for outcome in [
-        RecoveryRelayOutcome::TransientFailure,
-        RecoveryRelayOutcome::Delivered,
-    ] {
-        let state = fixture.load().expect("retryable obligation");
-        assert!(
-            fixture
-                .settle(&state, |text| {
-                    attempts.push(text);
-                    std::future::ready(outcome)
-                },)
-                .await
-        );
-        if matches!(outcome, RecoveryRelayOutcome::TransientFailure) {
-            let retained = fixture.load().expect("transient transport preserves row");
-            assert_eq!(retained.full_response, fixture.state.full_response);
-            assert!(!retained.terminal_delivery_completed());
-            assert!(
-                mailbox_snapshot(&fixture.shared, ChannelId::new(state.channel_id))
-                    .await
-                    .cancel_token
-                    .is_some()
-            );
-        }
-    }
-    assert_eq!(attempts, vec![expected.clone(), expected]);
-    assert!(fixture.load().is_none());
 }
 
 async fn claim_actor(fixture: &Fixture) -> (ChannelId, Arc<CancelToken>) {
