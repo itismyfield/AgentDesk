@@ -127,7 +127,10 @@ pub async fn host_alive(
 }
 
 /// The provider the watcher keys its own inflight reads by.
-pub(super) async fn watcher_provider(shared: &SharedData, name: &str) -> ProviderKind {
+pub(in crate::services::discord::tmux::tmux_watcher) async fn watcher_provider(
+    shared: &SharedData,
+    name: &str,
+) -> ProviderKind {
     match parse_provider_and_channel_from_tmux_name(name) {
         Some((provider, _)) => provider,
         None => shared.settings.read().await.provider.clone(),
