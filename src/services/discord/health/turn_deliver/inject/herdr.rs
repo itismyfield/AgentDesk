@@ -7,31 +7,13 @@ use std::time::Instant;
 use super::names::veto_name;
 use super::{InjectAttempt, Input, unconfirmed};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
-use crate::services::claude_tui::busy_inject::{self, ReceiptError, Veto};
+use crate::services::claude_tui::busy_inject::{self, Veto};
 use crate::services::claude_tui::composer_lock::{self, ComposerAdmission};
 use crate::services::claude_tui::host_input::{InputRun, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HerdrTarget, herdr_endpoints};
-
-/// Herdr retains transcript-based confirmation independently of Claude tmux injection.
-#[derive(Clone, Copy)]
-enum Unconfirmed {
-    PasteFailed,
-    EnterFailed,
-    ContaminatedSubmit,
-    NotObserved,
-}
-
-fn unconfirmed_name(detail: Unconfirmed) -> &'static str {
-    match detail {
-        Unconfirmed::PasteFailed => "paste_failed",
-        Unconfirmed::EnterFailed => "enter_failed",
-        Unconfirmed::ContaminatedSubmit => "contaminated_submit",
-        Unconfirmed::NotObserved => "not_observed",
-    }
-}
 
 /// The Herdr gate refused before the paste; nothing reached the pane.
 const HERDR_REFUSED: &str = "herdr_refused";
@@ -109,7 +91,6 @@ pub(in crate::services::discord) fn run(
             TuiInputAction::Enter,
         ];
         let result = match run_herdr(pane, &plan, None) {
-            // Herdr keeps its transcript receipt policy after the server's write ACK.
             InputRun::Applied => {
                 let timing = &busy_inject::TIMING;
                 let deadline = Instant::now() + timing.confirm_window;
@@ -117,11 +98,7 @@ pub(in crate::services::discord) fn run(
                 if let Err(detail) =
                     busy_inject::await_receipt(receipt, deadline, timing.confirm_poll)
                 {
-                    let detail = match detail {
-                        ReceiptError::NotObserved => Unconfirmed::NotObserved,
-                        ReceiptError::ContaminatedSubmit => Unconfirmed::ContaminatedSubmit,
-                    };
-                    return unconfirmed(input, session, turn_id, unconfirmed_name(detail));
+                    return unconfirmed(input, session, turn_id, detail.reason());
                 }
                 tracing::info!(
                     channel_id = input.channel,
@@ -136,15 +113,9 @@ pub(in crate::services::discord) fn run(
                 InjectAttempt::NotSent(HERDR_REFUSED)
             }
             InputRun::Indeterminate { confirmed: 0, .. } => {
-                let detail = unconfirmed_name(Unconfirmed::PasteFailed);
-                unconfirmed(input, session, turn_id, detail)
+                unconfirmed(input, session, turn_id, "paste_failed")
             }
-            _ => unconfirmed(
-                input,
-                session,
-                turn_id,
-                unconfirmed_name(Unconfirmed::EnterFailed),
-            ),
+            _ => unconfirmed(input, session, turn_id, "enter_failed"),
         };
         if matches!(result, InjectAttempt::NotSent(_)) {
             crate::services::tui_input::human_frame::history::withdraw(&input.nonce, transcript);
