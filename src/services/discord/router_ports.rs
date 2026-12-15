@@ -12,7 +12,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::{self as serenity, ChannelId, UserId};
 
 #[cfg(unix)]
-use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::cluster::intake_turn::{IntakeExecution, IntakeRequest};
 #[cfg(unix)]
@@ -48,13 +48,12 @@ type CaptureDormantPartial = for<'a> fn(
 ) -> PortFuture<'a, Option<DormantSyntheticClaim>>;
 
 #[cfg(unix)]
-type AttachRestartedHerdrSource =
-    for<'a> fn(
-        &'a sqlx::PgPool,
-        &'a HostedOwner,
-        u64,
-        &'a dyn HerdrExecutionReader,
-    ) -> Pin<Box<dyn Future<Output = HerdrSourceAttach> + 'a>>;
+type AttachRestartedHerdrSource = for<'a> fn(
+    &'a sqlx::PgPool,
+    &'a HostedObservation,
+    u64,
+    &'a (dyn HerdrExecutionReader + Sync),
+) -> PortFuture<'a, HerdrSourceAttach>;
 
 type QueuedHeadGate = fn(ChannelId, Option<ChannelId>) -> bool;
 

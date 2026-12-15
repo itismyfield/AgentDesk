@@ -263,25 +263,58 @@ pub(crate) fn restore_herdr_execution_under_source_authority(
 
 /// The reconcile admitted execution `nonce` on `logical`, unless a newer one is installed there.
 pub fn admit_herdr_execution(logical: &str, nonce: &str) {
-    change_hold(logical, |executions| match executions.get(logical) {
-        Some((listed, _)) if listed != nonce => {}
-        _ => drop(executions.insert(logical.to_owned(), (nonce.to_owned(), true))),
+    change_hold(logical, |executions| {
+        admit_current(executions, logical, nonce);
     });
+}
+
+pub fn admit_herdr_execution_under_source_authority(
+    authority: &TmuxSourceAuthority<'_>,
+    nonce: &str,
+) -> bool {
+    let mut executions = HERDR_EXECUTIONS.lock_for_change();
+    admit_current(&mut executions, authority.session(), nonce)
+}
+
+fn admit_current(executions: &mut HerdrExecutions, logical: &str, nonce: &str) -> bool {
+    match executions.entry(logical.to_owned()) {
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            entry.insert((nonce.to_owned(), true));
+            true
+        }
+        std::collections::hash_map::Entry::Occupied(mut entry) if entry.get().0 == nonce => {
+            entry.get_mut().1 = true;
+            true
+        }
+        std::collections::hash_map::Entry::Occupied(_) => false,
+    }
 }
 
 /// The reconcile refused execution `nonce` on `logical`, or could not name one (`None`): that
 /// only withholds a listed pane, and a refusal of another execution leaves the listed one alone.
 pub fn withhold_herdr_execution(logical: &str, nonce: Option<&str>) {
     change_hold(logical, |executions| {
-        match (executions.get_mut(logical), nonce) {
-            (Some((listed, _)), Some(nonce)) if nonce != listed => {}
-            (Some((_, admitted)), _) => *admitted = false,
-            (None, Some(nonce)) => {
-                drop(executions.insert(logical.to_owned(), (nonce.to_owned(), false)))
-            }
-            (None, None) => {}
-        }
+        withhold_current(executions, logical, nonce)
     });
+}
+
+pub fn withhold_herdr_execution_under_source_authority(
+    authority: &TmuxSourceAuthority<'_>,
+    nonce: &str,
+) {
+    let mut executions = HERDR_EXECUTIONS.lock_for_change();
+    withhold_current(&mut executions, authority.session(), Some(nonce));
+}
+
+fn withhold_current(executions: &mut HerdrExecutions, logical: &str, nonce: Option<&str>) {
+    match (executions.get_mut(logical), nonce) {
+        (Some((listed, _)), Some(nonce)) if nonce != listed => {}
+        (Some((_, admitted)), _) => *admitted = false,
+        (None, Some(nonce)) => {
+            drop(executions.insert(logical.to_owned(), (nonce.to_owned(), false)))
+        }
+        (None, None) => {}
+    }
 }
 
 /// Execution `nonce` left `logical` for tmux: its listing ends, so the pane's hooks and watcher
@@ -323,6 +356,75 @@ pub fn herdr_listed_execution(logical: &str) -> Option<String> {
 /// The execution listed on `logical` and whether a reconcile admitted it; the lock is a leaf.
 pub fn herdr_listing(logical: &str) -> Option<(String, bool)> {
     HERDR_EXECUTIONS.lock().get(logical).cloned()
+}
+
+fn recorded_herdr_source(
+    channel: u64,
+    logical: &str,
+    nonce: &str,
+    live: &TuiRuntimeBinding,
+) -> Option<binding_events::SourceId> {
+    use binding_events::BindingTarget;
+
+    let event = binding_events::binding_events_since(channel, 0)
+        .ok()?
+        .into_iter()
+        .rev()
+        .find(|event| {
+            event.tmux_session == logical && !matches!(event.new, BindingTarget::Rejected { .. })
+        })?;
+    let (BindingTarget::Source(source) | BindingTarget::Resolved { source, .. }) = event.new else {
+        return None;
+    };
+    let provider = match live.runtime_kind {
+        RuntimeHandoffKind::ClaudeTui => "claude",
+        RuntimeHandoffKind::CodexTui => "codex",
+        _ => return None,
+    };
+    (event.execution_nonce.as_deref() == Some(nonce)
+        && event.provider == provider
+        && live.session_id.as_deref() == Some(source.session_id.as_str())
+        && std::path::Path::new(&live.output_path) == source.path)
+        .then_some(source)
+}
+
+#[cfg(unix)]
+pub fn rollback_herdr_reconnect(logical: &str, nonce: &str, channel: u64) {
+    let order = herdr_listing_order(logical);
+    let _listed = order.lock().unwrap_or_else(|p| p.into_inner());
+    let _ = with_tmux_source_authority(logical, |authority| {
+        if !herdr_execution_is(logical, nonce) {
+            return None;
+        }
+        withhold_herdr_execution_under_source_authority(authority, nonce);
+        let live = match runtime_observation_under_source_authority(authority) {
+            RuntimeObservation::Present(live)
+            | RuntimeObservation::Withheld(live)
+            | RuntimeObservation::Expired(live) => live,
+            RuntimeObservation::Missing => return None,
+        };
+        recorded_herdr_source(channel, logical, nonce, &live)?;
+        evict_tmux_mirror_if_current_under_source_authority(authority, Some(&live), Some(channel))
+    });
+}
+
+pub fn admitted_herdr_source_at(channel: u64, logical: &str, nonce: &str) -> bool {
+    use crate::services::tui_prompt_dedupe::binding_events::codex::source_file_matches;
+
+    let order = herdr_listing_order(logical);
+    let _listed = order
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    with_tmux_source_authority(logical, |authority| {
+        if crate::services::session_host::execution_closing(nonce)
+            || !herdr_listing(logical).is_some_and(|(current, yes)| yes && current == nonce)
+        {
+            return false;
+        }
+        runtime_binding_for_tmux_session_under_source_authority(authority)
+            .and_then(|live| recorded_herdr_source(channel, logical, nonce, &live))
+            .is_some_and(|source| source_file_matches(&source))
+    })
 }
 
 /// Whether hooks must leave the pane on its current source; the lock is a leaf.

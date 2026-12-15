@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
+pub const READABLE_VERSIONS: [u32; 4] = [1, 2, 3, 4];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -186,6 +187,12 @@ impl State {
 
     pub(crate) fn sealed(&self) -> bool {
         self.recorded.is_some()
+    }
+
+    pub(crate) fn cards_settled(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_none_or(|live| live.cards.iter().all(|card| card.pending.is_none()))
     }
 
     fn valid_live(&self) -> bool {
@@ -581,6 +588,28 @@ pub fn holds_recorded(
             .is_some_and(|live| live.execution_nonce == execution_nonce))
 }
 
+#[cfg(unix)]
+pub(crate) fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
+    let base = root.join(super::STORE_DIR_NAME);
+    let mut channels = Vec::new();
+    if directory_exists(&base)? {
+        for entry in fs::read_dir(base)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(channel) = name
+                .to_str()
+                .and_then(|name| name.parse::<NonZeroU64>().ok())
+                && name == channel.to_string().as_str()
+                && directory_exists(&entry.path())?
+                && directory_exists(&entry.path().join(DIR))?
+            {
+                channels.push(channel.get());
+            }
+        }
+    }
+    Ok(channels)
+}
+
 pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
     let base = root.join(super::STORE_DIR_NAME);
     let channel_dir = base.join(channel.to_string());
@@ -609,7 +638,7 @@ pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError
             != Some(state.key.id.to_string().as_str())
             || state.key.destination.get() != channel
             || state.key.nonce.is_nil()
-            || !matches!(state.version, 1..=4)
+            || !READABLE_VERSIONS.contains(&state.version)
             || !state.valid_live()
         {
             return Err(damage("invalid agy delivery journal identity"));
