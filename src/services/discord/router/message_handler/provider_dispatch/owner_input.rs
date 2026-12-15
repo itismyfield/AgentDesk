@@ -579,8 +579,9 @@ async fn paste_busy(
     for item in std::iter::once(&head).chain(claim.followers()) {
         match super::super::input_payload::busy_body(channel, item, pool.as_ref()).await {
             Ok(body) => bodies.push(body),
-            Err(error) => {
-                let _ = settled.send(Err(error));
+            Err(_) => {
+                let refusal = NoKey::new(Cause::Uploads, "upload_materialization_failed");
+                let _ = settled.send(Err(Failure::veto(refusal)));
                 return None;
             }
         }
