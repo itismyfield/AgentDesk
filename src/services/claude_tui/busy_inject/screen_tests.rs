@@ -85,6 +85,14 @@ fn focus_keeps_permission_controls_beyond_the_adjacent_submit_chrome() {
     check(&draft, false, false);
     check(&format!("Allow or Deny\n{draft}"), false, true);
     check(&format!("Esc to cancel{draft}"), true, true);
+    let empty = boxed("❯ ", "");
+    let permission = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
+    for panel in [permission, "Allow or Deny", "Effort\n\n←/→ to adjust"] {
+        check(&format!("{panel}\n{empty}"), false, true);
+    }
+    for field in [&empty, &draft] {
+        check(&format!("{permission}\n✻ Baked for 2s\n{field}"), false, false);
+    }
     check(&boxed("❯ [Image #1] Esc to cancel", ""), false, true);
     check("❯ Enter to confirm", true, true);
     check("❯Enter to confirm\n─", false, true);
