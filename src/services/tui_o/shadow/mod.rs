@@ -5,7 +5,7 @@ pub mod capture;
 
 pub mod identity;
 mod recap;
-pub(in crate::services::tui_o) mod seal;
+pub(super) mod seal;
 pub mod unit_plan;
 
 pub mod tap;

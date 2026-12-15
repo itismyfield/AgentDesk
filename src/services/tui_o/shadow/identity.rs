@@ -72,7 +72,7 @@ pub fn row_key(record: &Value) -> Option<String> {
     str_at(record, "uuid").map(str::to_owned)
 }
 
-pub(in crate::services::tui_o) fn claude_turn_end(record: &Value) -> bool {
+pub(crate) fn claude_turn_end(record: &Value) -> bool {
     envelope_is_turn_end_terminator(&ClaudeKind, record)
 }
 
