@@ -138,7 +138,20 @@ async fn unverified_thread_cold_resume_starts_fresh() {
                 session_key: None,
                 tmux: pane.map(|_| TMUX),
             };
+            let target = (state.tmux, state.session_key);
             prep::restore(&shared, &provider, channel, state).await;
+            super::apply(
+                &shared,
+                &provider,
+                channel,
+                target,
+                super::Selected {
+                    session_id: &mut session,
+                    memento_context_loaded: &mut memento,
+                    reason: &mut reason,
+                },
+            )
+            .await;
         }
         let kept = (!fresh).then_some(NATIVE);
         let code = if fresh { REASON } else { "before" };

@@ -1357,7 +1357,7 @@ pub(super) fn execute_owned(
         ..turn
     };
     if late.expired_start && !super::permits_cold_dispatch(turn.host, turn.tmux_session_name) {
-        let error = effect::unsent("expired_session_host_changed".into());
+        let error = Failure::before_key("expired_session_host_changed");
         let _ = settled.send(Err(error.clone()));
         return Err(error);
     }
