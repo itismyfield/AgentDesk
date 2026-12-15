@@ -160,7 +160,7 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
         queue(&shared, &ProviderKind::Claude, legacy, new).await;
     }));
     let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider);
-    deps.boot = Some(super::super::runtime_bootstrap::register_candidates);
+    deps.boot = Some(discord::runtime_bootstrap::register_candidates);
     run_catch_up_sweep(deps).await;
     let state = snapshot(&fx, channel).await;
     set_owner_wake_for_tests(channel, previous);
