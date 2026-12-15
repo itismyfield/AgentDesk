@@ -61,17 +61,17 @@ pub(crate) fn worker_api_base_url_from_capabilities(capabilities: &Value) -> Opt
 }
 
 #[derive(serde::Serialize)]
-pub(crate) struct SessionOwnerResponse {
+pub struct SessionOwnerResponse {
     instance_id: Option<String>,
     scope: String,
-    pub(crate) is_local: bool,
+    pub is_local: bool,
     node_status: Option<String>,
     api_base_url: Option<String>,
     routable: bool,
     reason: Option<String>,
 }
 
-pub(crate) fn session_owner_routing_status(
+pub fn session_owner_routing_status(
     owner_instance_id: Option<&str>,
     local_instance_id: Option<&str>,
     worker_nodes: &[Value],
