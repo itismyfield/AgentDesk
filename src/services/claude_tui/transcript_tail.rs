@@ -500,10 +500,7 @@ mod tests {
         let encoded =
             encode_project_path(Path::new("/Users/user/.adk/release/workspaces/agentdesk"));
 
-        assert_eq!(
-            encoded,
-            "-Users-itismyfield--adk-release-workspaces-agentdesk"
-        );
+        assert_eq!(encoded, "-Users-user--adk-release-workspaces-agentdesk");
     }
 
     #[test]
