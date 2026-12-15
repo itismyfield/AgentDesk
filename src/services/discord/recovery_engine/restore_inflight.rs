@@ -283,14 +283,11 @@ pub async fn restore_inflight_states(
             )
             .await;
             if let Some(result) = completed_during_downtime_drained {
-                if shadow.is_some() {
-                    boot.handled(&state);
-                }
                 downtime::settle(
                     http,
                     shared,
                     provider,
-                    &state,
+                    (&state, boot),
                     shadow,
                     restart_report.as_ref(),
                     result,
@@ -559,17 +556,22 @@ pub async fn restore_inflight_states(
             .unwrap_or(false);
 
         if terminal_success_drained {
-            match completion_delivery::captured_o_body(&state) {
-                Ok(false) => {}
-                Ok(true) => {
+            let Ok(owned) = completion_delivery::captured_o_body(&state) else {
+                continue;
+            };
+            if owned {
+                let handoff =
+                    completion_delivery::delegate_captured_recovery_body(provider, &state).await;
+                if handoff.outcome.delivered() {
+                    let reason = "recovery_output_completed";
                     boot.handled(&state);
-                    settle_ready_without_output(shared, provider, &state, |_| {
-                        std::future::ready(RecoveryRelayOutcome::SettlementPending)
-                    })
-                    .await;
-                    continue;
+                    finish_recovered_turn_mailbox(shared, provider, channel_id, reason).await;
+                    inflight::clear_inflight_state_for_reconcile(provider, &state);
+                    crate::services::discord::queue_io::input_owner::closed::closed(
+                        shared, provider, channel_id, reason,
+                    );
                 }
-                Err(_) => continue,
+                continue;
             }
             let fast = can_fast_path_captured_full_response(&state, true);
             let (assistant_response, analytics, branch, stop_source) = if fast {
@@ -676,24 +678,14 @@ pub async fn restore_inflight_states(
                 inflight_or_legacy_tmux_ready_for_input(provider, &state, name, true)
             })
         {
-            if completion_delivery::captured_o_body(&state) == Ok(true) {
-                boot.handled(&state);
-            }
-            if settle_ready_without_output(shared, provider, &state, |final_text| {
-                let state = &state;
-                async move {
-                    relay_captured_recovery_terminal_notice(
-                        http,
-                        shared,
-                        provider,
-                        state,
-                        &final_text,
-                    )
-                    .await
+            let row = &state;
+            let relay = |text: String| async move {
+                relay_captured_recovery_terminal_notice(http, shared, provider, row, &text).await
+            };
+            if settle_ready_without_output(shared, provider, row, relay).await {
+                if completion_delivery::captured_o_body(row) == Ok(true) {
+                    boot.handled(row);
                 }
-            })
-            .await
-            {
                 continue;
             }
         }

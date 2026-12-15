@@ -21,7 +21,10 @@ pub(super) async fn settle(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    state: &inflight::InflightTurnState,
+    (state, boot): (
+        &inflight::InflightTurnState,
+        &mut receipt_settle::BootReceipts,
+    ),
     shadow: Option<crate::services::tui_o::shadow::ShadowProvider>,
     report: Option<&RestartCompletionReport>,
     (path, confirmed_end): (&str, u64),
@@ -29,10 +32,10 @@ pub(super) async fn settle(
     use crate::db::turns::TerminalOutcome::Failed;
     let pool = shared.pg_pool.as_ref();
     let channel = ChannelId::new(state.channel_id);
+    let Ok(owned) = completion_delivery::captured_o_body(state) else {
+        return;
+    };
     let delivery = if let Some(shadow) = shadow {
-        let Ok(owned) = completion_delivery::o_owns_recovery_body(state, state.channel_id) else {
-            return;
-        };
         let notice = restart_notice::interrupt(
             http,
             shared,
@@ -53,10 +56,13 @@ pub(super) async fn settle(
             return;
         }
         notice
-    } else {
-        if completion_delivery::captured_o_body(state) != Ok(false) {
+    } else if owned {
+        let handoff = completion_delivery::delegate_captured_recovery_body(provider, state).await;
+        if !handoff.outcome.delivered() {
             return;
         }
+        handoff.outcome
+    } else {
         let answer = jsonl_extract::legacy_body_from_output(
             &state.full_response,
             Some(path),
@@ -120,6 +126,9 @@ pub(super) async fn settle(
         outcome
     };
 
+    if owned || shadow.is_some() {
+        boot.handled(state);
+    }
     let reason = if delivery.delivered() {
         COMPLETED
     } else {

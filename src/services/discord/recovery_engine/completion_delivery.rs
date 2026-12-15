@@ -347,18 +347,14 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
     let Ok(owned) = o_owns_recovery_body(state, channel_id.get()) else {
         return RecoveryRelayOutcome::TransientFailure;
     };
-    let withheld_body = owned && carries_body(state, text);
-    if owned {
-        let handoff = match state.provider_kind() {
-            Some(provider) => {
-                delegate_captured_recovery_body(&provider, state)
-                    .await
-                    .outcome
-            }
-            None => RecoveryRelayOutcome::SettlementPending,
+    let notice_only = owned && matches!(payload, state_extractors::RecoveryPayload::Text(_));
+    if notice_only {
+        let Some(provider) = state.provider_kind() else {
+            return RecoveryRelayOutcome::SettlementPending;
         };
-        if withheld_body && !handoff.delivered() {
-            return handoff;
+        let handoff = delegate_captured_recovery_body(&provider, state).await;
+        if !handoff.outcome.delivered() {
+            return handoff.outcome;
         }
     }
     let marker = payload.marker(state, owned);
@@ -389,7 +385,7 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
     )
     .await
     {
-        Ok(BodySend::Sent(RecoveryRelayOutcome::Delivered)) if withheld_body => {
+        Ok(BodySend::Sent(RecoveryRelayOutcome::Delivered)) if notice_only => {
             RecoveryRelayOutcome::NoticeOnly
         }
         Ok(BodySend::Sent(outcome)) => outcome,

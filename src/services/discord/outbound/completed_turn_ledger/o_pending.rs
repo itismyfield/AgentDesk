@@ -161,8 +161,10 @@ pub(in crate::services::discord) fn requires_delivery_context(row: &InflightTurn
 
 fn o_answers_input(row: &InflightTurnState) -> bool {
     requires_delivery_context(row)
-        && cutover::peek_o_owns_tui_output_for_channel_quiet(row.channel_id, row.runtime_kind)
-            == Ok(true)
+        && cutover::peek_o_owns_tui_output_for_channel_quiet(
+            row.channel_id,
+            row.body_runtime_kind(),
+        ) == Ok(true)
 }
 
 /// The bridge marks the input here when it deferred the answer to O.
