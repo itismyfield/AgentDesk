@@ -2,6 +2,16 @@ use super::*;
 use crate::services::{discord::inflight::InflightTurnState, provider::ProviderKind};
 use std::sync::{Arc, atomic::AtomicUsize};
 
+pub(super) async fn drain_with<F, Fut>(root: &Path, resume: F) -> Result<usize, String>
+where
+    F: FnMut(Value, Arc<CustodyCheckpoint>) -> Fut,
+    Fut: std::future::Future<Output = (Value, Result<bool, String>)>,
+{
+    super::drain_with(root, resume)
+        .await
+        .map(|(settled, _)| settled)
+}
+
 pub(super) fn payload() -> Value {
     let mut state = InflightTurnState::new(
         ProviderKind::Claude,

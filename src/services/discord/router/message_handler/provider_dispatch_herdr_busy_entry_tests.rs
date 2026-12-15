@@ -4,6 +4,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
     Admission as OwnerAdmission, AdmissionTicket, admit,
 };
 use crate::services::discord::queue_io::input_owner::claude_handoff;
+
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{self as discord, SharedData, inflight};
 use crate::services::session_host;
@@ -766,11 +767,7 @@ fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
             (1, 0),
             "actual early refusal, no late rescue"
         );
-        assert!(
-            result
-                .unwrap()
-                .is_err_and(|error| error.starts_with("NotSent("))
-        );
+        assert!(result.unwrap().is_err_and(|error| error.proof().no_key()));
         assert_eq!(
             fx.rig.sends().len(),
             before,
@@ -903,11 +900,9 @@ fn source_retry_drive(
     let shared = intake.shared.clone();
     let idle: Handoff = Arc::new(move |front| {
         let shared = shared.clone();
-        Box::pin(dispatch::start_idle_for_test(
-            shared,
-            ChannelId::new(CHANNEL),
-            front,
-        ))
+        Box::pin(async move {
+            dispatch::start_idle_for_test(shared, ChannelId::new(CHANNEL), front).await
+        })
     });
     dispatch::owner_drive_for_test(
         (intake.mailbox.clone(), intake.shared.pg_pool.clone()),
@@ -1092,11 +1087,7 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             resume.send(()).unwrap();
         };
         let (result, ()) = tokio::join!(tokio::time::timeout(LIMIT, start), holder);
-        assert!(
-            result
-                .unwrap()
-                .is_err_and(|error| error.starts_with("NotSent("))
-        );
+        assert!(result.unwrap().is_err_and(|error| error.proof().no_key()));
         let after = dispatch::OwnerTurn::probes(CHANNEL);
         assert_eq!((after.0 - counts.0, after.1 - counts.1), (1, 0));
         assert_eq!(fx.rig.sends().len(), before);

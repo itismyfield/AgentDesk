@@ -28,20 +28,6 @@ fn stat(path: &Path) -> Fingerprint {
     Fingerprint::of(&std::fs::metadata(path).unwrap()).unwrap()
 }
 
-/// A fixture history, the cache that keeps its stamp under a later clock, and its bytes.
-fn kept(dir: &Path, channel: u64) -> (PathBuf, Cache, String) {
-    let path = dir.join(format!("{channel}.json"));
-    Fixture::at(path.clone(), channel, true);
-    let mut cache = Cache::default();
-    for _ in 0..2 {
-        cache.refresh(&path, later(), fstat).unwrap();
-    }
-    assert_eq!(cache.reads, 1, "a settled stamp is kept");
-    let raw = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(cache.digest(), Some(blake3::hash(raw.as_bytes())));
-    (path, cache, raw)
-}
-
 /// Returns once a write gets a later change time than `path` has, whatever the clock tick.
 fn tick_past(path: &Path) {
     let (probe, deadline) = (path.with_extension("tick"), SystemTime::now() + SETTLED);
@@ -69,7 +55,6 @@ fn rewritten(path: &Path, new: &str) {
     assert_ne!(now.change, old.change);
 }
 
-/// Replaces the file with another inode that has the old length and mtime.
 fn swapped(path: &Path, new: &str) {
     let old = stat(path);
     let next = path.with_extension("next");
@@ -78,7 +63,7 @@ fn swapped(path: &Path, new: &str) {
     file.set_modified(old.modified).unwrap();
     std::fs::rename(&next, path).unwrap();
     let now = stat(path);
-    assert_eq!((now.len, now.modified), (old.len, old.modified));
+    assert_eq!((now.len, now.modified), (new.len() as u64, old.modified));
     assert_ne!(now.ino, old.ino);
 }
 
@@ -132,8 +117,12 @@ fn a_change_during_the_read_is_not_kept_under_the_new_stamp() {
     ];
     let (_runtime, dir) = scratch();
     for (at, (case, change)) in cases.into_iter().enumerate() {
-        let (path, _, raw) = kept(dir.path(), 83850030 + at as u64);
+        let path = dir.path().join(format!("{at}.json"));
+        let fixture = Fixture::at(path.clone(), 83850030 + at as u64, true);
+        let raw = fixture.history.json().unwrap().to_string();
+        std::fs::write(&path, &raw).unwrap();
         let new = raw.replace(NS, "native-fixturX");
+        assert_eq!(new.len(), raw.len());
         let (mut cache, mut stamps) = (Cache::default(), 0);
         let changing = |file: &std::fs::File| {
             stamps += 1;
@@ -309,7 +298,7 @@ fn a_renumbered_barrier_leaves_another_channels_classification_readable() {
     );
     check(true);
 
-    let raw = std::fs::read_to_string(&path).unwrap();
+    let raw = history.json().unwrap().to_string();
     let [dev, ino] = barred.ticket.source.as_ref().unwrap().file;
     let [stored, renumbered] = [json!([dev, ino]), json!([dev + 1, ino])].map(|f| f.to_string());
     std::fs::write(&path, raw.replace(&stored, &renumbered)).unwrap();
@@ -366,7 +355,18 @@ fn deleted_settled_barrier_does_not_block_native_classification_after_restart() 
     assert!(
         view.registrations
             .iter()
+            .any(|r| r.ticket == old.ticket && !r.candidate && r.barrier.is_none())
+    );
+    assert!(
+        view.registrations
+            .iter()
             .any(|r| r.ticket == next.ticket && r.candidate)
+    );
+    assert!(
+        !restarted
+            .native_classification_for_channel(channel)
+            .unwrap()
+            .has_open_barrier
     );
 }
 
@@ -402,6 +402,8 @@ fn rejected_native_receipt_keeps_a_twelve_megabyte_history_warm() {
     std::fs::write(&path, &raw).unwrap();
 
     let history = Registry::at(path.clone());
+    assert_eq!(history.json().unwrap()["version"], synthetic["version"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     history
         .cached
         .lock()
@@ -442,6 +444,22 @@ fn rejected_native_receipt_keeps_a_twelve_megabyte_history_warm() {
         raw.len(),
         cache_stamp().0 - before.0
     );
+
+    assert_eq!(
+        history
+            .try_control_transaction_checked::<(), ()>(
+                &f.ticket,
+                |_| Ok(()),
+                |state, ()| {
+                    state.version = 2;
+                    Err("fixture control refused".into())
+                },
+            )
+            .unwrap_err(),
+        "fixture control refused"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    assert_eq!(history.json().unwrap()["version"], synthetic["version"]);
 
     let expected = native::registrations_fingerprint(&view).unwrap();
     history
@@ -863,7 +881,7 @@ fn a_native_write_keeps_other_writers_history_indexed() {
 #[test]
 fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
     let (_runtime, dir) = scratch();
-    let first = Fixture::at(dir.path().join("frames.json"), 83850101, true);
+    let first = Fixture::at(path().unwrap(), 83850101, true);
     let history = &first.history;
     let next = Fixture::at_target(
         dir.path().join("next.json"),
@@ -899,7 +917,14 @@ fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
         .unwrap();
     assert_eq!(view(channel)[0].ticket, next.ticket);
     assert_eq!(view(first.ticket.channel_id)[0].ticket, first.ticket);
-    std::fs::remove_file(&first.ticket.source.as_ref().unwrap().transcript).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&first.ticket.source.as_ref().unwrap().transcript)
+        .unwrap()
+        .set_modified(SystemTime::now() - 2 * retention::RETENTION)
+        .unwrap();
+    Registry::prune_idle().unwrap();
+    assert!(view(first.ticket.channel_id).is_empty());
     history.try_native_not_sent(NS, &next.ticket).unwrap();
     assert!(view(first.ticket.channel_id).is_empty());
     let remaining = view(channel);
