@@ -294,7 +294,6 @@ jobs:
               - 'src/services/provider_usage/**'
               - 'src/services/dispatched_sessions/**'
               - 'src/services/krx_config_tests/**'
-              - 'src/services/legacy_body_census/**'
               # queue/ and the cancel lookup wire the forced Herdr cancel behind cfg(unix).
               - 'src/services/queue/**'
               - 'src/services/session_forwarding/acp_cancel.rs'
@@ -417,6 +416,7 @@ jobs:
               - 'src/services/discord/tmux_watcher_registry/**'
               - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
               - 'src/services/discord/tui_direct_abort_marker/**'
+              - 'src/services/discord/tui_direct_pending_start.rs'
               - 'src/services/discord/tui_direct_pending_start/**'
               - 'src/services/discord/tui_prompt_relay.rs'
               - 'src/services/discord/tui_prompt_relay/bridge_completion.rs'
@@ -1186,15 +1186,6 @@ jobs:
           path: ${{ runner.temp }}/scope-observation.json
           if-no-files-found: error
           retention-days: 14
-      - name: Upload census execution evidence
-        if: ${{ steps.audit.outputs.census_evidence_dir != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: legacy-body-census-test-evidence-${{ github.run_attempt }}
-          path: ${{ steps.audit.outputs.census_evidence_dir }}
-          if-no-files-found: warn
-          retention-days: 7
       - name: Bind reusable evidence to the checkout
         id: sweep_proof
         if: steps.audit.outcome == 'success' && needs.changes.outputs.sweep_proof == 'true'
@@ -1274,7 +1265,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 04dceb18189d4c0a24832d7fd3aa1a5cc404691a2f4c78cb66d2bcf0cb8a71f3
+          pin scripts/check-ci-runner-hardening.sh 4a1fe18ab160c6171ceef9e2a73601abc7bc18c5cd09eefcfb6fabcedf062c50
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

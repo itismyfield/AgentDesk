@@ -9,7 +9,7 @@ use super::{
     ChannelId, SharedData, adk_session,
     health::HealthRegistry,
     herdr_terminate::{test_queue, test_turn},
-    session_locator::{RegistrationScope, observe_old_for_tests},
+    session_locator::{PreparedRegistration, observe_old_for_tests},
 };
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace;
@@ -139,7 +139,7 @@ impl PromotionRig {
                 .success()
         );
         assert!(observe_old_for_tests(id, &rig.old, channel));
-        let scope = RegistrationScope::enter(
+        let registration = PreparedRegistration::discover(
             Some(&rig.pool),
             &rig.shared.token_hash,
             &ProviderKind::Claude,
@@ -148,6 +148,7 @@ impl PromotionRig {
             Some("new"),
             Some(false),
         )
+        .await
         .unwrap();
         let prepared = PreparedIncarnation::create(BindingContext {
             schema: 1,
@@ -202,15 +203,17 @@ with os.fdopen(fd) as stream:
         );
         crate::services::tmux_common::write_tmux_owner_marker(&rig.name).unwrap();
         session_host::record_tmux_host_marker(&rig.name);
-        prepared
-            .finish_spawn(
-                crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
-                    &rig.name,
-                    Some(&prepared),
-                ),
-            )
-            .unwrap();
-        drop(scope);
+        let stamped = crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
+            &rig.name,
+            Some(&prepared),
+        );
+        tokio::task::spawn_blocking(move || {
+            let _scope = registration.enter();
+            prepared.finish_spawn(stamped)
+        })
+        .await
+        .unwrap()
+        .unwrap();
         let stored: (String, Option<String>) =
             sqlx::query_as("SELECT session_key, active_turn_nonce FROM sessions WHERE id = $1")
                 .bind(id)

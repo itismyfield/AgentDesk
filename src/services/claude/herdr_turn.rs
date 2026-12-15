@@ -137,8 +137,9 @@ impl HerdrLaunchHost for Boot<'_> {
         endpoint: &HerdrLaunchEndpoint,
         nonce: &str,
         residue: &unplaced::Residue,
+        admission: Option<&crate::services::session_host::herdr::contract::WriteAdmission>,
     ) -> Result<(), String> {
-        self.0.dispose_residue(endpoint, nonce, residue)
+        self.0.dispose_residue(endpoint, nonce, residue, admission)
     }
 }
 

@@ -72,31 +72,6 @@ pub(super) fn ended_without_output(source: &SourceId) -> bool {
     })
 }
 
-/// Whether the bytes from `from` to the end are complete metadata records of `source`'s session,
-/// as Claude appends when its session ends or is cleared.
-pub(in crate::services::tui_o::writer::late_adopt) fn metadata_since(
-    source: &SourceId,
-    from: u64,
-) -> Result<(), String> {
-    let bytes = read(source).map_err(|verdict| format!("{verdict:?}"))?;
-    let tail = usize::try_from(from)
-        .ok()
-        .and_then(|from| bytes.get(from..))
-        .ok_or_else(|| format!("the transcript is shorter than {from}"))?;
-    if !tail.is_empty() && tail.last() != Some(&b'\n') {
-        return Err("the transcript ends inside a record".into());
-    }
-    let mut start = from;
-    for line in tail.split_inclusive(|b| *b == b'\n') {
-        match record(line, start, source)? {
-            Line::Blank | Line::Sessionless | Line::Meta => {}
-            Line::Prompt => return Err(format!("a user prompt at {start}")),
-        }
-        start += line.len() as u64;
-    }
-    Ok(())
-}
-
 enum Line {
     Blank,
     /// Metadata that names no session, so it proves none.

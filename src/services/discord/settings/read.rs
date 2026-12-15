@@ -240,35 +240,6 @@ async fn kv_meta_value(pool: &sqlx::PgPool, key: &str) -> Result<Option<String>,
         .map_err(|error| format!("load kv_meta {key}: {error}"))
 }
 
-fn load_kv_meta_value_pg(pg_pool: Option<&sqlx::PgPool>, key: &str) -> Option<String> {
-    let pg_pool = pg_pool?;
-    let key = key.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pg_pool,
-        move |pool| async move { kv_meta_value(&pool, &key).await },
-        |message| message,
-    )
-    .ok()
-    .flatten()
-    .filter(|value| !value.trim().is_empty())
-}
-
-fn load_kv_meta_value(pg_pool: Option<&sqlx::PgPool>, key: &str) -> Option<String> {
-    if let Ok(value) = crate::services::discord::internal_api::get_kv_value(key) {
-        return value.filter(|value| !value.trim().is_empty());
-    }
-
-    load_kv_meta_value_pg(pg_pool, key)
-}
-
-pub fn load_last_session_path(
-    pg_pool: Option<&sqlx::PgPool>,
-    token_hash: &str,
-    channel_id: u64,
-) -> Option<String> {
-    load_kv_meta_value(pg_pool, &last_session_path_key(token_hash, channel_id))
-}
-
 pub async fn load_last_session_path_async(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,

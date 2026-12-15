@@ -254,7 +254,7 @@ pub async fn restore_inflight_states(
             provider,
             is_dm,
         };
-        if state.agy_drain() {
+        if restart_notice::drains_agy(&state) {
             use super::routing_orphan::Destination;
             if matches!(
                 route.classify(&state, None).await,
@@ -1015,11 +1015,13 @@ pub async fn restore_inflight_states(
                 .map(|(_, ch)| ch)
             });
             {
-                let persisted_session_path = load_last_session_path(
+                let persisted_session_path = load_last_session_path_async(
                     shared.pg_pool.as_ref(),
                     &shared.token_hash,
                     channel_id.get(),
-                );
+                    crate::utils::bridge_deadline::current(),
+                )
+                .await;
                 let recovery_adk_cwd = match recovery_spawn_adk_cwd(&state, persisted_session_path)
                 {
                     Ok(path) => path,
@@ -1067,20 +1069,16 @@ pub async fn restore_inflight_states(
                             None,
                             shared.restart.current_generation,
                         );
-                        let relay_ok =
-                            super::completion_delivery::observe_worktree_recovery_refusal(
-                                &state,
-                                relay_recovered_terminal_text_to_placeholder(
-                                    http,
-                                    shared,
-                                    channel_id,
-                                    current_msg_id,
-                                    &format!("❌ {error}\nmain workspace fallback blocked."),
-                                    recovery_context.as_ref(),
-                                ),
-                            )
-                            .await
-                            .delivered();
+                        let relay_ok = Box::pin(relay_recovered_terminal_text_to_placeholder(
+                            http,
+                            shared,
+                            channel_id,
+                            current_msg_id,
+                            &format!("❌ {error}\nmain workspace fallback blocked."),
+                            recovery_context.as_ref(),
+                        ))
+                        .await
+                        .delivered();
                         if should_advance_recovery_dispatch_after_relay(relay_ok) {
                             clear_loaded_restart_report(restart_report.as_ref());
                             super::inflight::clear_inflight_state_for_reconcile(provider, &state);
@@ -1281,11 +1279,13 @@ pub async fn restore_inflight_states(
             .recovering_channels
             .insert(channel_id, std::time::Instant::now());
 
-        let persisted_session_path = load_last_session_path(
+        let persisted_session_path = load_last_session_path_async(
             shared.pg_pool.as_ref(),
             &shared.token_hash,
             channel_id.get(),
-        );
+            crate::utils::bridge_deadline::current(),
+        )
+        .await;
         let recovery_adk_cwd = match recovery_spawn_adk_cwd(&state, persisted_session_path) {
             Ok(path) => path,
             Err(error) => {
@@ -1331,17 +1331,14 @@ pub async fn restore_inflight_states(
                     None,
                     shared.restart.current_generation,
                 );
-                let relay_ok = super::completion_delivery::observe_worktree_recovery_refusal(
-                    &state,
-                    relay_recovered_terminal_text_to_placeholder(
-                        http,
-                        shared,
-                        channel_id,
-                        current_msg_id,
-                        &format!("❌ {error}\nmain workspace fallback blocked."),
-                        recovery_context.as_ref(),
-                    ),
-                )
+                let relay_ok = Box::pin(relay_recovered_terminal_text_to_placeholder(
+                    http,
+                    shared,
+                    channel_id,
+                    current_msg_id,
+                    &format!("❌ {error}\nmain workspace fallback blocked."),
+                    recovery_context.as_ref(),
+                ))
                 .await
                 .delivered();
                 if should_advance_recovery_dispatch_after_relay(relay_ok) {

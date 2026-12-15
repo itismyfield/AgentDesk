@@ -8,6 +8,7 @@ use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::Sou
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 #[cfg(unix)]
 use std::{
     fs::File,
@@ -17,7 +18,9 @@ use std::{
 use chrono::{DateTime, Utc};
 
 use super::super::binding_context::BindingContext;
-use super::{BindingEvent, BindingTarget, Logged, Writer, lock_logs, log_path, read_log};
+use super::{
+    BindingEvent, BindingTarget, LogRead, Logged, Writer, lock_logs, log_path, read_cache, read_log,
+};
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::claude_tui::source_verify::{Left, SourceHistory, Visit};
 
@@ -175,6 +178,12 @@ pub(super) fn step(
     }
 }
 
+struct JudgedHistory {
+    read: Arc<LogRead<Logged>>,
+    reclaimed: Vec<bool>,
+    ordered: bool,
+}
+
 /// `binding_events_since` with whether each record superseded its pane's waiting Pending as a
 /// prompt reclaim, judged by replaying the log through the writer's own fold.
 pub(crate) fn binding_events_judged_since(
@@ -184,24 +193,52 @@ pub(crate) fn binding_events_judged_since(
     let Some(path) = log_path(channel_id)? else {
         return Ok(Vec::new());
     };
+    judged_since_at(&path, after_seq, || {})
+}
+
+pub(super) fn judged_since_at(
+    path: &Path,
+    after_seq: u64,
+    mut on_apply: impl FnMut(),
+) -> io::Result<Vec<(BindingEvent, bool)>> {
     // Holding the lock keeps a record that is being rolled back out of every read.
     let _logs = lock_logs();
-    let read = read_log::<Logged>(&path)?;
-    if read.lines != read.records.len() as u64 {
-        let unreadable = read.lines - read.records.len() as u64;
-        return Err(io::Error::other(format!(
-            "{unreadable} unreadable binding event line(s) in {}",
-            path.display()
-        )));
-    }
-    let mut replay = Writer::default();
-    let records = read.records.iter().map(|line| {
-        let reclaimed = replay.apply(&line.event, line.verified, line.published_at);
-        (&line.event, reclaimed)
-    });
-    Ok(records
-        .filter(|(record, _)| record.seq > after_seq)
-        .map(|(record, reclaimed)| (record.clone(), reclaimed))
+    let history = read_cache::read(path, |path| {
+        let read = read_log::<Logged>(path)?;
+        if read.lines != read.records.len() as u64 {
+            let unreadable = read.lines - read.records.len() as u64;
+            return Err(io::Error::other(format!(
+                "{unreadable} unreadable binding event line(s) in {}",
+                path.display()
+            )));
+        }
+        let mut replay = Writer::default();
+        let ordered = read.records.iter().is_sorted_by_key(|line| line.event.seq);
+        let reclaimed = read
+            .records
+            .iter()
+            .map(|line| {
+                on_apply();
+                replay.apply(&line.event, line.verified, line.published_at)
+            })
+            .collect();
+        Ok(JudgedHistory {
+            read,
+            reclaimed,
+            ordered,
+        })
+    })?;
+    let records = &history.read.records;
+    let start = if history.ordered {
+        records.partition_point(|line| line.event.seq <= after_seq)
+    } else {
+        0
+    };
+    Ok(records[start..]
+        .iter()
+        .zip(&history.reclaimed[start..])
+        .filter(|(line, _)| line.event.seq > after_seq)
+        .map(|(line, reclaimed)| (line.event.clone(), *reclaimed))
         .collect())
 }
 

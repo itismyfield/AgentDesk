@@ -65,50 +65,45 @@ async fn busy(
 
 #[tokio::test]
 async fn episode_claim_types_and_logs_identity_mismatch() {
-    super::super::tests::with_isolated_runtime_root(|| async {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel = ChannelId::new(843_501);
-        let actor = busy(&shared, channel, Some("claim-active")).await;
-        let key = TurnKey::new(channel, 123, 1).with_episode_nonce(Some("claim-other"));
-        let (result, logs) = logged(claim_episode(
-            &shared,
-            &ProviderKind::Codex,
-            key,
-            false,
-            Some(actor),
-            None,
-        ))
+    for (channel_id, wrong_nonce) in [(843_501, true), (843_502, false)] {
+        super::super::tests::with_isolated_runtime_root(|| async {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let channel = ChannelId::new(channel_id);
+            let own = busy(&shared, channel, Some("claim-active")).await;
+            let (actor, nonce, expected) = if wrong_nonce {
+                (own, "claim-other", ClaimRejection::IdentityMismatch)
+            } else {
+                let other = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+                    "claim-active".into(),
+                )));
+                (other, "claim-active", ClaimRejection::ActorMiss)
+            };
+            let key = TurnKey::new(channel, 123, 1).with_episode_nonce(Some(nonce));
+            let (result, logs) = logged(claim_episode(
+                &shared,
+                &ProviderKind::Codex,
+                key,
+                false,
+                Some(actor),
+                None,
+            ))
+            .await;
+            assert_eq!(result.err(), Some(expected), "{channel}");
+            if wrong_nonce {
+                let warnings = lines(&logs, "episode_claim_rejected");
+                assert_eq!(warnings.len(), 1, "{logs}");
+                for field in [
+                    "WARN",
+                    "channel_id=843501",
+                    "turn_nonce=\"claim-active\"",
+                    "reason=IdentityMismatch",
+                ] {
+                    assert!(warnings[0].contains(field), "{logs}");
+                }
+            }
+        })
         .await;
-        assert_eq!(result.err(), Some(ClaimRejection::IdentityMismatch));
-        let warnings = lines(&logs, "episode_claim_rejected");
-        assert_eq!(warnings.len(), 1, "{logs}");
-        for field in [
-            "WARN",
-            "channel_id=843501",
-            "turn_nonce=\"claim-active\"",
-            "reason=IdentityMismatch",
-        ] {
-            assert!(warnings[0].contains(field), "{logs}");
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn episode_claim_types_actor_miss_for_same_nonce() {
-    super::super::tests::with_isolated_runtime_root(|| async {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel = ChannelId::new(843_502);
-        busy(&shared, channel, Some("claim-active")).await;
-        let other = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
-            "claim-active".into(),
-        )));
-        let key = TurnKey::new(channel, 123, 1).with_episode_nonce(Some("claim-active"));
-        let result =
-            claim_episode(&shared, &ProviderKind::Codex, key, false, Some(other), None).await;
-        assert_eq!(result.err(), Some(ClaimRejection::ActorMiss));
-    })
-    .await;
+    }
 }
 
 struct RejectCustody;
