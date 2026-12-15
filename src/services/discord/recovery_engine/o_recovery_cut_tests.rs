@@ -588,6 +588,27 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
         let channel = 9_425_011;
         let recorder = start(channel).await;
         let state = recovery_state(channel, 0, RuntimeHandoffKind::ClaudeTui);
+        #[cfg(unix)]
+        {
+            let pending = runtime_store::runtime_root()
+                .unwrap()
+                .join("discord_pending_o_deliveries/claude")
+                .join(format!("{channel}.json"));
+            let fault = runtime_store::rename_fault::Armed::new(&pending);
+            let outcome = relay_recovery_body_to_placeholder(
+                &recorder.http,
+                &shared,
+                &state,
+                ChannelId::new(channel),
+                None,
+                &interrupted_recovery_message(&state, ""),
+                None,
+            )
+            .await;
+            assert_eq!(fault.evidence().1.len(), 1);
+            assert_eq!(outcome, RecoveryRelayOutcome::SettlementPending);
+            assert!(recorder.calls().is_empty());
+        }
         let delivery = relay_captured_recovery_terminal_notice(
             &recorder.http,
             &shared,
