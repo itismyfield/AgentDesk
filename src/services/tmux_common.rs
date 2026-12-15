@@ -31,13 +31,10 @@ use crate::services::session_host::{
 use crate::services::tmux_diagnostics::clear_tmux_exit_reason;
 use crate::services::tui_input::human_frame;
 
+use crate::services::claude_tui::busy_inject::screen as claude_screen;
+pub use crate::services::claude_tui::busy_inject::screen::CLAUDE_TUI_READINESS_SCAN_LINES;
+
 const CLAUDE_TUI_READY_SCAN_LINES: usize = 12;
-pub const CLAUDE_TUI_READINESS_SCAN_LINES: usize = 36;
-const CLAUDE_TUI_DRAFT_SCAN_LINES: usize = CLAUDE_TUI_READINESS_SCAN_LINES;
-// Readiness must never accept a composer from deeper scrollback than the busy
-// classifiers can veto. Keep the acceptance window inside the veto window.
-const CLAUDE_TUI_ACTIVE_SCAN_LINES: usize = CLAUDE_TUI_READINESS_SCAN_LINES;
-const _: () = assert!(CLAUDE_TUI_DRAFT_SCAN_LINES <= CLAUDE_TUI_ACTIVE_SCAN_LINES);
 const CLAUDE_TUI_READY_BANNER: &str = "Ready for input (type message + Enter)";
 const CLAUDE_TUI_PROMPT_MARKER: &str = "\u{276f}";
 
@@ -55,13 +52,8 @@ pub(crate) fn tmux_line_is_claude_tui_ready_prompt(line: &str) -> bool {
 /// an idle transcript. The bottom-most prompt marker must be exactly `❯`; a
 /// historical prompt, ghost text, or editable draft never qualifies.
 pub fn tmux_capture_indicates_claude_tui_exact_empty_composer(capture: &str) -> bool {
-    capture
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .rev()
-        .take(CLAUDE_TUI_DRAFT_SCAN_LINES)
-        .find(|line| trim_prompt_line(line).starts_with(CLAUDE_TUI_PROMPT_MARKER))
-        .is_some_and(|line| tmux_line_is_claude_tui_ready_prompt(line))
+    claude_screen::last_prompt(&claude_screen::recent(capture))
+        .is_some_and(|(line, _)| tmux_line_is_claude_tui_ready_prompt(line))
 }
 
 /// Strict modal veto for machine steering. Normal busy chrome (including
@@ -69,37 +61,19 @@ pub fn tmux_capture_indicates_claude_tui_exact_empty_composer(capture: &str) -> 
 /// modal. Permission approval cards, startup/resume selectors, and generic
 /// confirmation selectors are rejected before any machine key is sent.
 pub fn tmux_capture_indicates_claude_tui_interactive_modal(capture: &str) -> bool {
-    if tmux_capture_indicates_claude_tui_selector_open(capture) {
-        return true;
-    }
-    let recent = capture
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .rev()
-        .take(CLAUDE_TUI_DRAFT_SCAN_LINES)
+    claude_screen::controls(capture).modal
+}
+
+fn claude_prompt_text(line: &str) -> Option<&str> {
+    trim_prompt_line(line)
+        .strip_prefix(CLAUDE_TUI_PROMPT_MARKER)
         .map(trim_prompt_line)
-        .collect::<Vec<_>>();
-    let lower = recent
-        .iter()
-        .map(|line| line.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    let has_confirm_footer = lower.iter().any(|line| {
-        line.contains("enter to confirm")
-            || line.contains("esc to cancel")
-            || (line.contains("enter") && line.contains("select"))
-    });
-    let has_permission_choices = lower.iter().any(|line| line.contains("allow"))
-        && lower
-            .iter()
-            .any(|line| line.contains("deny") || line.contains("reject"));
-    has_confirm_footer || has_permission_choices
 }
 
 fn tmux_line_is_claude_tui_prompt_draft(line: &str) -> bool {
-    let Some(rest) = trim_prompt_line(line).strip_prefix(CLAUDE_TUI_PROMPT_MARKER) else {
+    let Some(rest) = claude_prompt_text(line) else {
         return false;
     };
-    let rest = rest.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{00a0}');
     // AgentDesk injects submitted Discord turns as lines like
     // `❯ [User: name (ID: ...)] ...`. Those are pane history, not an active
     // composer draft (a running turn's `· 📱` input still is one).
@@ -107,19 +81,15 @@ fn tmux_line_is_claude_tui_prompt_draft(line: &str) -> bool {
     !rest.is_empty() && !discord_submitted_prompt
 }
 
+fn nonzero_tool_summary(line: &str) -> bool {
+    line.contains("Tools:") && line.contains(" done") && !line.contains("Tools: 0 done")
+}
+
 fn tmux_lines_after_claude_prompt_show_completed_history(lines: &[&str]) -> bool {
-    lines.iter().any(|line| {
-        let line = trim_prompt_line(line);
-        let nonzero_tool_summary =
-            line.contains("Tools:") && line.contains(" done") && !line.contains("Tools: 0 done");
-        line.starts_with('⏺')
-            || line.starts_with("✻ ")
-            || line.contains("Baked for")
-            || line.contains("Brewed for")
-            || line.contains("Crunched for")
-            || line.contains("Cogitated for")
-            || nonzero_tool_summary
-    })
+    tmux_lines_after_claude_prompt_show_response_output(lines)
+        || lines
+            .iter()
+            .any(|line| nonzero_tool_summary(trim_prompt_line(line)))
 }
 
 /// #3924: genuine ASSISTANT RESPONSE output after a prompt line — the
@@ -179,10 +149,7 @@ fn tmux_lines_after_claude_prompt_show_idle_suggestion_chrome(lines: &[&str]) ->
         // A completed-work footer (`Tools: N>0 done`) or the permission-mode
         // banner are the genuine idle markers; mirrors the `!Tools: 0 done` guard
         // in `..._show_completed_history`.
-        line.contains("bypass permissions")
-            || (line.contains("Tools:")
-                && line.contains(" done")
-                && !line.contains("Tools: 0 done"))
+        line.contains("bypass permissions") || nonzero_tool_summary(line)
     });
     separator && idle_footer
 }
@@ -200,27 +167,14 @@ fn tmux_lines_after_claude_prompt_show_freshly_submitted_footer(lines: &[&str]) 
 }
 
 pub fn tmux_capture_indicates_claude_tui_ready_for_input(capture: &str) -> bool {
-    let non_empty = capture
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>();
-    let active_start = non_empty.len().saturating_sub(CLAUDE_TUI_ACTIVE_SCAN_LINES);
-    let active_forward = &non_empty[active_start..];
-    let active_recent = active_forward.iter().rev().copied().collect::<Vec<_>>();
-
-    if active_recent
+    let active_forward = claude_screen::recent(capture);
+    if active_forward
         .iter()
         .any(|line| line.contains(CLAUDE_TUI_READY_BANNER))
     {
         return true;
     }
-    // `active_recent` is reverse-ordered for bottom-up lookup. Restore screen
-    // order inside the active-work helper before evaluating wrapped spinner head
-    // → interrupt-tail adjacency. This predicate is only a prompt-marker
-    // producer; every production readiness acceptance also runs the full forward
-    // capture through `snapshot_allows_prompt_readiness`, whose shared busy
-    // classifier remains the final veto.
-    if tmux_recent_lines_show_claude_tui_active_work(&active_recent) {
+    if tmux_recent_lines_show_claude_tui_active_work(&active_forward) {
         return false;
     }
 
@@ -228,14 +182,8 @@ pub fn tmux_capture_indicates_claude_tui_ready_for_input(capture: &str) -> bool 
     // background-agent chrome can push a real composer beyond the 24-line active
     // work window; only the bottom-most prompt in the bounded 36-line window may
     // qualify, so an older historical prompt cannot make a draft look ready.
-    let composer_start = non_empty.len().saturating_sub(CLAUDE_TUI_DRAFT_SCAN_LINES);
-    let composer_forward = &non_empty[composer_start..];
-    if let Some(line) = composer_forward
-        .iter()
-        .rev()
-        .find(|line| trim_prompt_line(line).starts_with(CLAUDE_TUI_PROMPT_MARKER))
-        && tmux_line_is_claude_tui_ready_prompt(line)
-    {
+    let last = claude_screen::last_prompt(&active_forward);
+    if last.is_some_and(|(line, _)| tmux_line_is_claude_tui_ready_prompt(line)) {
         return true;
     }
 
@@ -250,16 +198,11 @@ pub fn tmux_capture_indicates_claude_tui_ready_for_input(capture: &str) -> bool 
     // Empty-composer ready panes are already returned above; a finished 0-tool
     // turn (idle suggestion) is intentionally not-ready here but is still
     // reported by `tmux_capture_indicates_claude_tui_idle_suggestion`.
-    if let Some(last_prompt_idx) = active_forward
-        .iter()
-        .rposition(|line| trim_prompt_line(line).starts_with(CLAUDE_TUI_PROMPT_MARKER))
+    if let Some((_, tail)) = last
+        && tmux_lines_after_claude_prompt_show_freshly_submitted_footer(tail)
+        && !tmux_lines_after_claude_prompt_show_completed_history(tail)
     {
-        let tail = &active_forward[last_prompt_idx + 1..];
-        if tmux_lines_after_claude_prompt_show_freshly_submitted_footer(tail)
-            && !tmux_lines_after_claude_prompt_show_completed_history(tail)
-        {
-            return false;
-        }
+        return false;
     }
 
     // #4888: scan the whole active window instead of its bottom 12 lines. The
@@ -344,18 +287,11 @@ pub fn tmux_capture_indicates_claude_tui_actively_streaming(capture: &str) -> bo
 /// the `esc to interrupt` footer are DROPPED. Anything that is not a
 /// recognizable Claude-TUI in-progress frame biases to FALSE.
 pub fn tmux_capture_indicates_claude_tui_busy(capture: &str) -> bool {
-    let non_empty = capture
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>();
-    if non_empty.is_empty() {
-        return false;
-    }
-    let start = non_empty.len().saturating_sub(CLAUDE_TUI_ACTIVE_SCAN_LINES);
-    let recent = &non_empty[start..];
-    tmux_recent_lines_show_claude_tui_interrupt_chrome(recent)
-        || tmux_capture_indicates_claude_tui_structured_spinner(capture)
-        || tmux_recent_forward_lines_show_claude_tui_active_work(recent)
+    let recent = claude_screen::recent(capture);
+    !recent.is_empty()
+        && (tmux_recent_lines_show_claude_tui_interrupt_chrome(&recent)
+            || tmux_capture_indicates_claude_tui_structured_spinner(capture)
+            || tmux_recent_forward_lines_show_claude_tui_active_work(&recent))
 }
 
 /// A conservative live-turn signal for Claude TUI spinner chrome. The status
@@ -372,7 +308,7 @@ pub fn tmux_capture_indicates_claude_tui_structured_spinner(capture: &str) -> bo
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
         .rev()
-        .nth(CLAUDE_TUI_ACTIVE_SCAN_LINES.saturating_sub(1))
+        .nth(CLAUDE_TUI_READINESS_SCAN_LINES.saturating_sub(1))
         .map(|(index, _)| index)
         .unwrap_or(0);
     let balanced_fences = claude_tui_balanced_markdown_fence_ranges(&lines);
@@ -395,15 +331,7 @@ pub fn tmux_capture_indicates_claude_tui_structured_spinner(capture: &str) -> bo
 /// anchored tightly so assistant body text that merely mentions a "background agent" (e.g.
 /// the voice handoff line) does NOT trip a false keep-alive.
 pub(crate) fn tmux_capture_indicates_claude_tui_background_agent_pending(capture: &str) -> bool {
-    let non_empty = capture
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>();
-    if non_empty.is_empty() {
-        return false;
-    }
-    let start = non_empty.len().saturating_sub(CLAUDE_TUI_ACTIVE_SCAN_LINES);
-    let recent = non_empty[start..].join("\n");
+    let recent = claude_screen::recent(capture).join("\n");
     !crate::services::claude_tui::prompt_readiness::claude_tui_background_agent_status_line_indexes(
         &recent,
     )
@@ -618,47 +546,23 @@ pub fn tmux_capture_indicates_claude_tui_prompt_draft(capture: &str) -> bool {
 }
 
 pub fn tmux_capture_indicates_claude_tui_idle_suggestion(capture: &str) -> bool {
-    let non_empty = capture
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>();
-    let start = non_empty.len().saturating_sub(CLAUDE_TUI_DRAFT_SCAN_LINES);
-    let recent = &non_empty[start..];
-    recent
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(index, line)| {
-            if !trim_prompt_line(line).starts_with(CLAUDE_TUI_PROMPT_MARKER) {
-                return None;
-            }
-            if !tmux_line_is_claude_tui_prompt_draft(line) {
-                return Some(false);
-            }
-            let after_prompt = &recent[index + 1..];
-            if tmux_lines_after_claude_prompt_show_completed_history(after_prompt) {
-                return Some(false);
-            }
-            Some(tmux_lines_after_claude_prompt_show_idle_suggestion_chrome(
-                after_prompt,
-            ))
-        })
-        .unwrap_or(false)
+    let recent = claude_screen::recent(capture);
+    let Some((line, after)) = claude_screen::last_prompt(&recent) else {
+        return false;
+    };
+    tmux_line_is_claude_tui_prompt_draft(line)
+        && !tmux_lines_after_claude_prompt_show_completed_history(after)
+        && tmux_lines_after_claude_prompt_show_idle_suggestion_chrome(after)
 }
 
-fn tmux_recent_lines_show_claude_tui_active_work(lines_reverse_ordered: &[&str]) -> bool {
-    let forward = lines_reverse_ordered
-        .iter()
-        .rev()
-        .copied()
-        .collect::<Vec<_>>();
+fn tmux_recent_lines_show_claude_tui_active_work(forward: &[&str]) -> bool {
     // Prompt-marker detection intentionally consumes only decisive in-flight
     // chrome. A suffix-free early spinner can coexist briefly with an already
     // painted empty composer, so it remains marker-ready here; the final
     // readiness boundary independently applies the full structured-spinner busy
     // veto to the same capture.
-    tmux_recent_lines_show_claude_tui_interrupt_chrome(&forward)
-        || tmux_recent_forward_lines_show_claude_tui_active_work_without_spinner(&forward)
+    tmux_recent_lines_show_claude_tui_interrupt_chrome(forward)
+        || tmux_recent_forward_lines_show_claude_tui_active_work_without_spinner(forward)
 }
 
 fn tmux_recent_forward_lines_show_claude_tui_active_work(lines: &[&str]) -> bool {
@@ -682,46 +586,19 @@ fn tmux_recent_forward_lines_show_claude_tui_active_work_without_spinner(lines: 
 pub(crate) fn tmux_capture_claude_tui_prompt_draft_backspace_budget(
     capture: &str,
 ) -> Option<usize> {
-    let non_empty = capture
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>();
-    let start = non_empty.len().saturating_sub(CLAUDE_TUI_DRAFT_SCAN_LINES);
-    let recent = &non_empty[start..];
-    recent
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(index, line)| {
-            if !trim_prompt_line(line).starts_with(CLAUDE_TUI_PROMPT_MARKER) {
-                return None;
-            }
-            let after_prompt = &recent[index + 1..];
-            if !tmux_line_is_claude_tui_prompt_draft(line) {
-                // A `❯ [User: …] …` line is normally submitted Discord history
-                // (its Enter landed, so it is pane scrollback, not a composer
-                // draft). But #3924: the SAME shape can be a STRANDED follow-up
-                // whose submit Enter was DROPPED — it then sits in the composer
-                // below a finished-turn block under ONLY idle-suggestion chrome.
-                // Pure capture text cannot finally separate the two; recognizing
-                // the stranded SHAPE here lets the recovery net's authoritative
-                // JSONL transcript cross-check (Idle/Unknown vs running) decide.
-                return Some(claude_tui_stranded_followup_draft_backspace_budget(
-                    line,
-                    after_prompt,
-                ));
-            }
-            // Claude keeps submitted prompt lines in the pane history. If the
-            // prompt line is followed by rendered assistant/completion output,
-            // it is historical text, not an editable composer draft.
-            if tmux_lines_after_claude_prompt_show_completed_history(after_prompt)
-                || tmux_lines_after_claude_prompt_show_idle_suggestion_chrome(after_prompt)
-            {
-                return Some(None);
-            }
-            Some(claude_tui_prompt_draft_backspace_budget_from_line(line))
-        })
-        .unwrap_or(None)
+    let recent = claude_screen::recent(capture);
+    let (line, after) = claude_screen::last_prompt(&recent)?;
+    let rest = claude_prompt_text(line)?;
+    if human_frame::opens_discord_prompt(rest) {
+        return claude_tui_stranded_followup_draft_backspace_budget(rest, after);
+    }
+    if rest.is_empty()
+        || tmux_lines_after_claude_prompt_show_completed_history(after)
+        || tmux_lines_after_claude_prompt_show_idle_suggestion_chrome(after)
+    {
+        return None;
+    }
+    Some(draft_budget(rest))
 }
 
 /// #3924: budget to clear a STRANDED Discord follow-up draft, or `None` when the
@@ -753,17 +630,9 @@ pub(crate) fn tmux_capture_claude_tui_prompt_draft_backspace_budget(
 /// freshly-submitted guard), so promoting this shape to a draft cannot
 /// double-submit a live turn there either.
 fn claude_tui_stranded_followup_draft_backspace_budget(
-    line: &str,
+    rest: &str,
     after_prompt: &[&str],
 ) -> Option<usize> {
-    let rest = trim_prompt_line(line)
-        .strip_prefix(CLAUDE_TUI_PROMPT_MARKER)?
-        .trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{00a0}');
-    // Only AgentDesk-injected `[User: …]` text is recoverable this way; an empty
-    // composer or a non-injected suggestion ghost is handled by the normal path.
-    if !human_frame::opens_discord_prompt(rest) {
-        return None;
-    }
     // A genuine stranded draft sits under ONLY idle-suggestion chrome. (That
     // chrome detector already returns false when a live busy/spinner marker —
     // `esc to interrupt`/processing/thinking/running — is present, so a visibly
@@ -782,17 +651,11 @@ fn claude_tui_stranded_followup_draft_backspace_budget(
     }
     // Budget covers the whole injected line (`[User: …] <text>`) plus a margin so
     // the clear erases the entire stranded draft.
-    Some(rest.chars().count().saturating_add(4).min(512))
+    Some(draft_budget(rest))
 }
 
-pub(crate) fn claude_tui_prompt_draft_backspace_budget_from_line(line: &str) -> Option<usize> {
-    let rest = trim_prompt_line(line)
-        .strip_prefix(CLAUDE_TUI_PROMPT_MARKER)?
-        .trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{00a0}');
-    if rest.is_empty() || human_frame::opens_discord_prompt(rest) {
-        return None;
-    }
-    Some(rest.chars().count().saturating_add(4).min(512))
+fn draft_budget(rest: &str) -> usize {
+    rest.chars().count().saturating_add(4).min(512)
 }
 
 pub(crate) fn tmux_capture_indicates_generic_ready_banner(capture: &str) -> bool {
@@ -821,35 +684,7 @@ pub(crate) fn tmux_capture_indicates_generic_ready_banner(capture: &str) -> bool
 ///
 /// An overlay a person opened locally is a modal no machine key may be sent into.
 pub fn tmux_capture_indicates_claude_tui_selector_open(capture: &str) -> bool {
-    let non_empty = capture
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>();
-    let start = non_empty.len().saturating_sub(CLAUDE_TUI_DRAFT_SCAN_LINES);
-    let recent = &non_empty[start..];
-
-    let has_footer = recent.iter().any(|line| line_is_slider_adjust_footer(line));
-    let has_heading = recent
-        .iter()
-        .any(|line| line_is_effort_slider_heading(line));
-    has_footer && has_heading
-}
-
-/// True for the slider's instructional footer, e.g. `←/→ to adjust` or
-/// `← / → to adjust` (Claude renders the arrow glyphs `←`/`→` paired with the
-/// word "adjust"). We accept either arrow glyph plus the "adjust" keyword so a
-/// minor copy/spacing change does not silently disable the detector.
-fn line_is_slider_adjust_footer(line: &str) -> bool {
-    let lower = trim_prompt_line(line).to_lowercase();
-    (lower.contains('←') || lower.contains('→')) && lower.contains("adjust")
-}
-
-/// True for the `/effort` slider heading line — the overlay labels the control
-/// with the word "effort". Required alongside the adjust footer so a stray
-/// scrollback line containing only one of the two signals is not read as a
-/// live overlay.
-fn line_is_effort_slider_heading(line: &str) -> bool {
-    trim_prompt_line(line).to_lowercase().contains("effort")
+    claude_screen::controls(capture).selector
 }
 
 /// Format a tmux session name as an exact-match target.

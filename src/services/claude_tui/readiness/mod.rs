@@ -151,14 +151,6 @@ pub struct Proof {
     resumed: bool,
     origin: ProofOrigin,
 }
-impl Proof {
-    pub(crate) fn restart(&self) -> bool {
-        matches!(
-            self.origin,
-            ProofOrigin::RestoredHard | ProofOrigin::RestoredReply
-        )
-    }
-}
 pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
     evidence(session, path, None, false)
 }
