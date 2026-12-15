@@ -6,9 +6,9 @@ use crate::services::session_host::{HostedRuntimeLocator, InteractiveSessionHost
 
 mod contract;
 
-use contract::TerminateProof;
 #[cfg(unix)]
 pub(crate) use contract::HerdrTermination;
+use contract::TerminateProof;
 pub use contract::{CloseAuthority, HostTerminateEffect, HostTerminateWarrant, TERMINATE_OP};
 
 /// The execution-identity owner's comparison for the target, as it returned it.

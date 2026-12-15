@@ -59,7 +59,10 @@ impl UnreapedChild {
         if !self.owned_group {
             return Ok(false);
         }
-        match (super::process_group_probe(self.pid), super::unix_process_presence(self.pid)) {
+        match (
+            super::process_group_probe(self.pid),
+            super::unix_process_presence(self.pid),
+        ) {
             (Live, Gone) => Ok(true),
             (Gone, _) | (_, Live) => Ok(false),
             (ProbeError, _) | (_, ProbeError) => Err(io::Error::other("relay group probe failed")),

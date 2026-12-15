@@ -23,7 +23,9 @@ enum Outgoing {
 fn recorded_setup(action: &Action, frame: &Value) -> bool {
     action.direction == Direction::Request
         && action.rpc_id.as_ref() == frame.get("id")
-        && frame["id"].as_u64().is_some_and(|id| action.key == format!("setup:{id}"))
+        && frame["id"]
+            .as_u64()
+            .is_some_and(|id| action.key == format!("setup:{id}"))
         && frame.get("result").is_none()
         && frame.get("error").is_none()
         && matches!(
@@ -108,7 +110,8 @@ impl Activity {
             self.unreadable |= outgoing || frame.get("id").is_some();
             return false;
         }
-        let setup = !self.prompt_admitted && action.is_some_and(|action| recorded_setup(action, &frame));
+        let setup =
+            !self.prompt_admitted && action.is_some_and(|action| recorded_setup(action, &frame));
         if let Some(id) = frame.get("id") {
             let key = match (id.as_u64(), id.as_str()) {
                 (Some(number), None) => number.to_string(),
@@ -146,10 +149,9 @@ impl Activity {
                 }
                 (false, false) => {
                     if let Some(Outgoing::Prompt(session)) = self.outgoing.remove(&key)
-                        && !self
-                            .outgoing
-                            .values()
-                            .any(|kind| matches!(kind, Outgoing::Prompt(owner) if owner == &session))
+                        && !self.outgoing.values().any(
+                            |kind| matches!(kind, Outgoing::Prompt(owner) if owner == &session),
+                        )
                     {
                         self.tools.retain(|(owner, _)| owner != &session);
                     }
@@ -200,7 +202,9 @@ impl Activity {
             && self.incoming.is_empty()
             && self.tools.is_empty()
             && if allow_setup_debt {
-                self.outgoing.values().all(|kind| matches!(kind, Outgoing::Setup))
+                self.outgoing
+                    .values()
+                    .all(|kind| matches!(kind, Outgoing::Setup))
                     && self.writes.values().all(|setup| *setup)
             } else {
                 !self.setup_write_failed && self.outgoing.is_empty() && self.writes.is_empty()
@@ -249,7 +253,8 @@ fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std
     while let Some(entry) = prefix.next_until(end)? {
         match &entry.record {
             Record::Seal => {
-                return Ok((never_started || exited && activity.quiet_with_setup_debt(!activity.prompt_admitted))
+                return Ok((never_started
+                    || exited && activity.quiet_with_setup_debt(!activity.prompt_admitted))
                     && !(require_no_prompt && activity.prompt_admitted)
                     && entry.span.end == end
                     && prefix.durable_end()? == end);
@@ -351,7 +356,11 @@ mod tests {
             None,
         );
         assert!(!idle.expired(later + MIN_IDLE));
-        idle.rpc(br#"{"jsonrpc":"2.0","id":"server","result":{}}"#, true, None);
+        idle.rpc(
+            br#"{"jsonrpc":"2.0","id":"server","result":{}}"#,
+            true,
+            None,
+        );
         assert!(idle.expired(later + MIN_IDLE));
     }
 
@@ -400,28 +409,45 @@ mod tests {
             let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
             let relay = Relay::create(&dir, header.clone()).unwrap();
             let mut state = relay.state.0.lock().unwrap();
-            let setup = state.append(Record::Accepted {
-                epoch: 1,
-                action: Action {
-                    key: "setup:1".into(),
-                    cause: 0,
-                    members: Vec::new(),
-                    direction: Direction::Request,
-                    rpc_id: Some(json!(1)),
-                    raw: serde_json::to_vec(&json!({
-                        "jsonrpc":"2.0","id":1,
-                        "method": if impostor { "unrelated" } else { "initialize" }
-                    })).unwrap(),
-                },
-            }).unwrap();
+            let setup = state
+                .append(Record::Accepted {
+                    epoch: 1,
+                    action: Action {
+                        key: "setup:1".into(),
+                        cause: 0,
+                        members: Vec::new(),
+                        direction: Direction::Request,
+                        rpc_id: Some(json!(1)),
+                        raw: serde_json::to_vec(&json!({
+                            "jsonrpc":"2.0","id":1,
+                            "method": if impostor { "unrelated" } else { "initialize" }
+                        }))
+                        .unwrap(),
+                    },
+                })
+                .unwrap();
             if let Some(complete) = complete {
-                state.append(Record::WriteResult { accepted_start: setup.start, complete }).unwrap();
+                state
+                    .append(Record::WriteResult {
+                        accepted_start: setup.start,
+                        complete,
+                    })
+                    .unwrap();
             }
             if unknown {
-                state.append(Record::WriteResult { accepted_start: setup.start - 1, complete: false }).unwrap();
+                state
+                    .append(Record::WriteResult {
+                        accepted_start: setup.start - 1,
+                        complete: false,
+                    })
+                    .unwrap();
             }
             if prompt {
-                state.append(Record::Inbound { raw: br#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_vec() }).unwrap();
+                state
+                    .append(Record::Inbound {
+                        raw: br#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_vec(),
+                    })
+                    .unwrap();
                 let admitted = state.append(Record::Accepted {
                     epoch: 1,
                     action: Action {
@@ -433,17 +459,38 @@ mod tests {
                         raw: br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s"}}"#.to_vec(),
                     },
                 }).unwrap();
-                state.append(Record::WriteResult { accepted_start: admitted.start, complete: true }).unwrap();
-                state.append(Record::Inbound { raw: br#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#.to_vec() }).unwrap();
+                state
+                    .append(Record::WriteResult {
+                        accepted_start: admitted.start,
+                        complete: true,
+                    })
+                    .unwrap();
+                state
+                    .append(Record::Inbound {
+                        raw: br#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#
+                            .to_vec(),
+                    })
+                    .unwrap();
             }
-            state.append(Record::Exit { code: Some(0), signal: None }).unwrap();
+            state
+                .append(Record::Exit {
+                    code: Some(0),
+                    signal: None,
+                })
+                .unwrap();
             if sealed {
                 state.append(Record::Seal).unwrap();
             }
             let end = state.log.end();
             drop(state);
-            assert_eq!(sealed_quiet(Prefix::open(&dir, &header).unwrap(), end).unwrap(), quiet);
-            assert_eq!(sealed_unadmitted(Prefix::open(&dir, &header).unwrap(), end).unwrap(), quiet);
+            assert_eq!(
+                sealed_quiet(Prefix::open(&dir, &header).unwrap(), end).unwrap(),
+                quiet
+            );
+            assert_eq!(
+                sealed_unadmitted(Prefix::open(&dir, &header).unwrap(), end).unwrap(),
+                quiet
+            );
         }
     }
 

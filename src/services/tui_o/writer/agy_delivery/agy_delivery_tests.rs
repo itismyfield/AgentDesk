@@ -1666,8 +1666,8 @@ mod pending {
         HerdrLaunchHost, OwnerPort, workspace_marker,
     };
     use crate::services::session_host::{
-        EvidenceGap, HerdrEndpoint, HerdrRegistry, HostKind, HostRecover, HostRecovery, RestoreResume,
-        RestoreUnverified, ServerWitness, SocketHerdrReader, host_for,
+        EvidenceGap, HerdrEndpoint, HerdrRegistry, HostKind, HostRecover, HostRecovery,
+        RestoreResume, RestoreUnverified, ServerWitness, SocketHerdrReader,
         herdr_for_test::{
             contract::{HerdrOutcome, HerdrTransport, ServerHello, Witnessed, WriteAdmission},
             model::{HERDR_PROTOCOL, HerdrCall, HerdrRequest, HerdrResult},
@@ -1675,6 +1675,7 @@ mod pending {
             provenance::ProcessStart,
         },
         herdr_registry_for_test::force_for_test,
+        host_for,
     };
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_prompt_dedupe::binding_context::context_path;
@@ -1896,7 +1897,9 @@ mod pending {
         }
 
         fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
-            if pid == 124 && let Some(path) = &*self.provider_context.lock().unwrap() {
+            if pid == 124
+                && let Some(path) = &*self.provider_context.lock().unwrap()
+            {
                 return Ok(vec![format!("AGENTDESK_BINDING_CONTEXT={path}")]);
             }
             Err(RestoreUnverified::ProcessUnreadable)

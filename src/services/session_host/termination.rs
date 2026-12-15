@@ -3,11 +3,11 @@
 use super::{HostKind, HostRefusal};
 pub(super) use crate::services::termination_audit::host_terminate::CloseAuthority;
 #[cfg(unix)]
+use crate::services::termination_audit::host_terminate::HerdrTermination;
+#[cfg(unix)]
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrCloseProof, HerdrTerminateResult, TerminateRefusal,
 };
-#[cfg(unix)]
-use crate::services::termination_audit::host_terminate::HerdrTermination;
 use crate::services::termination_audit::host_terminate::{
     HostTerminateEffect, HostTerminateWarrant, TERMINATE_OP,
 };
@@ -24,12 +24,12 @@ pub(super) fn terminate(kind: HostKind, warrant: HostTerminateWarrant<'_>) -> Ho
     if let Some(request) = warrant.into_herdr() {
         return HostTerminateEffect::Close(match request {
             HerdrTermination::Checked(proof, authority) => close_herdr(proof, authority),
-            HerdrTermination::PlacedRecovery(warrant) => warrant.proof
-                .close(warrant.fence)
-                .map_or_else(
+            HerdrTermination::PlacedRecovery(warrant) => {
+                warrant.proof.close(warrant.fence).map_or_else(
                     |why| HerdrTerminateResult::Refused(TerminateRefusal::Gate(why)),
                     Into::into,
-                ),
+                )
+            }
         });
     }
     HostTerminateEffect::Refused(HostRefusal::Unsupported {

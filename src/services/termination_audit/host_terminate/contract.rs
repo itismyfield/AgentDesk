@@ -55,7 +55,10 @@ impl<'a> HostTerminateWarrant<'a> {
 
     pub(crate) fn from_operator(warrant: OperatorTerminateWarrant<'a>) -> Self {
         Self {
-            proof: TerminateProof::Herdr(HerdrTermination::Checked(warrant.into_proof(), CloseAuthority::Operator)),
+            proof: TerminateProof::Herdr(HerdrTermination::Checked(
+                warrant.into_proof(),
+                CloseAuthority::Operator,
+            )),
         }
     }
 

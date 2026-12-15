@@ -5,7 +5,11 @@ use crate::services::session_host::herdr::contract::{FrameWrite, HerdrTransportE
 use crate::services::session_host::herdr::model::HerdrWorkspace;
 use crate::services::tui_prompt_dedupe::binding_context::context_path;
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::PathBuf, time::{Instant, SystemTime}};
+use std::{
+    fs, io,
+    path::PathBuf,
+    time::{Instant, SystemTime},
+};
 
 pub struct PlacedPendingTarget {
     target: HerdrTarget,
@@ -158,14 +162,14 @@ impl PlacedPendingTarget {
 
 impl PlacedPendingClose {
     pub(crate) fn recovery(self, admission: Arc<WriteAdmission>) -> PlacedPendingRecovery {
-        PlacedPendingRecovery { proof: self, admission }
+        PlacedPendingRecovery {
+            proof: self,
+            admission,
+        }
     }
 
     /// Prepare the durable proof before the final shell check and the pinned close.
-    pub(crate) fn pin(
-        self,
-        fence: &TerminationFence,
-    ) -> Result<HerdrTarget, HerdrGateRefusal> {
+    pub(crate) fn pin(self, fence: &TerminationFence) -> Result<HerdrTarget, HerdrGateRefusal> {
         let gate = &self.target.0;
         if !Arc::ptr_eq(&gate.fence, &fence.0.fence) {
             return Err(HerdrGateRefusal::OtherNonce);
@@ -203,10 +207,7 @@ impl PlacedPendingClose {
 }
 
 impl PlacedPendingRecovery {
-    pub(crate) fn close(
-        self,
-        fence: &TerminationFence,
-    ) -> Result<CloseEffect, HerdrGateRefusal> {
+    pub(crate) fn close(self, fence: &TerminationFence) -> Result<CloseEffect, HerdrGateRefusal> {
         let Self { proof, admission } = self;
         let record = proof.evidence.record.clone();
         if record.owner.provider != "antigravity" {
@@ -215,7 +216,9 @@ impl PlacedPendingRecovery {
         let target = proof.pin(fence)?;
         let admitted = move |write: FrameWrite<'_>| {
             if !matches!(relay_inactive(&record), Ok(true)) {
-                return Err(HerdrTransportError::NotSent("agy relay end unconfirmed".into()));
+                return Err(HerdrTransportError::NotSent(
+                    "agy relay end unconfirmed".into(),
+                ));
             }
             admission(write)
         };

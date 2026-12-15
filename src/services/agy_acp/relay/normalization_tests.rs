@@ -643,7 +643,9 @@ fn launch_lifecycle_fixture(
 async fn exited_relay_without_descendants_does_not_wait_for_group_grace() {
     use super::{RelayChild, UnreapedChild, await_exit, reap};
     use crate::services::process::reaping::CommandReapExt;
-    use crate::services::process::{ProcessGroupProbe, configure_child_process_group, process_group_probe};
+    use crate::services::process::{
+        ProcessGroupProbe, configure_child_process_group, process_group_probe,
+    };
     use tokio::signal::unix::{SignalKind, signal};
 
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
@@ -657,11 +659,15 @@ async fn exited_relay_without_descendants_does_not_wait_for_group_grace() {
     crate::test_support::wait::await_within(
         await_exit(&UnreapedChild::new(pid, true), &mut sigchld),
         crate::test_support::wait::WAIT_CAP,
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     let (keep_open, eof) = tokio::sync::oneshot::channel();
     tokio::time::pause();
     let start = tokio::time::Instant::now();
-    let status = reap(&mut child, eof, &relay.state, relay.progress).await.unwrap();
+    let status = reap(&mut child, eof, &relay.state, relay.progress)
+        .await
+        .unwrap();
     assert_eq!(status.code(), Some(7));
     assert!(start.elapsed() < std::time::Duration::from_millis(200));
     assert_eq!(process_group_probe(pid), ProcessGroupProbe::Gone);
@@ -869,22 +875,35 @@ async fn soft_cancel_after_broken_stdin_arms_one_retirement_deadline() {
                 controller.after(end).await.unwrap();
             }
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 
-    let cause = controller.intent(json!("write after stdin close")).await.unwrap().start;
-    let failed = controller.accept(Action {
-        key: "configure".into(),
-        cause,
-        members: Vec::new(),
-        direction: Direction::Request,
-        rpc_id: Some(json!(2)),
-        raw: b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/set_config_option\"}\n".to_vec(),
-    }).await.unwrap();
+    let cause = controller
+        .intent(json!("write after stdin close"))
+        .await
+        .unwrap()
+        .start;
+    let failed = controller
+        .accept(Action {
+            key: "configure".into(),
+            cause,
+            members: Vec::new(),
+            direction: Direction::Request,
+            rpc_id: Some(json!(2)),
+            raw: b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/set_config_option\"}\n"
+                .to_vec(),
+        })
+        .await
+        .unwrap();
     tokio::time::timeout(WAIT_CAP, async {
         loop {
             let end = prefix.durable_end().unwrap();
             if let Some(entry) = prefix.next_until(end).unwrap() {
-                if let Record::WriteResult { accepted_start, complete } = entry.record
+                if let Record::WriteResult {
+                    accepted_start,
+                    complete,
+                } = entry.record
                     && accepted_start == failed.start
                 {
                     assert!(!complete);
@@ -894,7 +913,9 @@ async fn soft_cancel_after_broken_stdin_arms_one_retirement_deadline() {
                 controller.after(end).await.unwrap();
             }
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 
     let control = controller.prompt_control(&header, 1, key.into());
     tokio::time::pause();
@@ -917,7 +938,9 @@ async fn soft_cancel_after_broken_stdin_arms_one_retirement_deadline() {
     let mut exit = false;
     let mut sealed = false;
     while let Some(entry) = prefix.next_until(end).unwrap() {
-        assert!(!matches!(&entry.record, Record::Accepted { action, .. } if action.key == format!("cancel:{key}")));
+        assert!(
+            !matches!(&entry.record, Record::Accepted { action, .. } if action.key == format!("cancel:{key}"))
+        );
         exit |= matches!(entry.record, Record::Exit { .. });
         sealed = matches!(entry.record, Record::Seal);
     }
