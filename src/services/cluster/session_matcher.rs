@@ -498,6 +498,10 @@ mod tests {
         }]);
 
         let parent_session = ProviderKind::Claude.build_tmux_session_name(parent);
+        assert_eq!(
+            (parent_session.as_str(), session.as_str()),
+            ("adk-cc", "adk-cc-1504455726595051591")
+        );
         let parent_match =
             match_session(&parent_session, "claude", &directory).expect("parent match");
         assert!(

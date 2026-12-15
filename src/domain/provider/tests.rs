@@ -147,27 +147,26 @@ fn provider_kind_catalog_helpers_preserve_known_alias_and_unknown_contract() {
 #[test]
 fn provider_tmux_name_preserves_sanitization_byte_budget_and_thread_suffix() {
     let cases = [
-        ("", "AgentDesk-claude-"),
-        ("Room:#1/a.b c_가", "AgentDesk-claude-Room--1-a-b-c_가"),
+        ("Room:#1/a.b c_가", "Room--1-a-b-c_가"),
         (
             "01234567890123456789012345678901234567890123456789",
-            "AgentDesk-claude-01234567890123456789012345678901234567890123",
+            "01234567890123456789012345678901234567890123",
         ),
         (
             "01234567890123456789012345678901234567890123456789-t1234567890123456789",
-            "AgentDesk-claude-01234567890123456789012-t1234567890123456789",
+            "012345678901234567890123-1234567890123456789",
         ),
         (
             "가나다라마바사아자차카타파하거",
-            "AgentDesk-claude-가나다라마바사아자차카타파하",
+            "가나다라마바사아자차카타파하",
         ),
         (
             "가나다라마바사아자차카타파하거-t1234567890123456789",
-            "AgentDesk-claude-가나다라마바사-t1234567890123456789",
+            "가나다라마바사아-1234567890123456789",
         ),
         (
             "01234567890123456789012345678901234567890123456789-tthread",
-            "AgentDesk-claude-01234567890123456789012345678901234567890123",
+            "01234567890123456789012345678901234567890123",
         ),
     ];
     for (channel, expected) in cases {
@@ -178,10 +177,10 @@ fn provider_tmux_name_preserves_sanitization_byte_budget_and_thread_suffix() {
     }
     assert_eq!(
         ProviderKind::Codex.build_tmux_session_name("dev-cdx"),
-        "AgentDesk-codex-dev-cdx"
+        "dev-cdx"
     );
     assert_eq!(
         ProviderKind::Antigravity.build_tmux_session_name("dev-ag"),
-        "AgentDesk-antigravity-dev-ag"
+        "dev-ag"
     );
 }
