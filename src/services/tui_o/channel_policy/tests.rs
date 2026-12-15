@@ -401,3 +401,22 @@ fn explicit_home_without_a_gateway_does_not_admit_an_unknown_destination() {
     ));
     drop(forced);
 }
+
+#[test]
+fn o_home_change_rejects_nonpreferred_agy_at_boot() {
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
+        "agents":[{"id":"moved","name":"Moved","o_home":"worker",
+            "channels":{"antigravity":{"id":"50","runtime":"tui"}}}],
+        "tui_o":{"writer":{"channels":[50],"all_tui":false}}
+    })).unwrap();
+    let error = BootChannels::validate(&config)
+        .err()
+        .expect("nonpreferred agy home must fail boot")
+        .to_string();
+    assert!(
+        error.contains("o_home") && (error.contains("agy") || error.contains("antigravity")),
+        "{error}"
+    );
+}

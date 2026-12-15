@@ -277,3 +277,159 @@ async fn input_fallback_switch_resumes_retired_pending_and_announces_once_pg() {
         f.finish().await;
     }
 }
+
+fn home_boot(
+    channel: &str,
+    home: Option<&str>,
+) -> crate::services::tui_o::cutover::test_override::ChannelsGuard {
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster": {"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
+        "agents":[{"id":"custody-agent","name":"fixture",
+            "channels":{"claude":{"id":channel,"runtime":"tui","o_home":home}}}],
+        "tui_o":{"writer":{"all_tui":true}}
+    }))
+    .unwrap();
+    cutover::test_override::force_boot(BootChannels::validate(&config).unwrap())
+}
+
+fn home_input(channel: &str) -> IntakeRouterContext<'_> {
+    let mut ctx = ctx_for_channel(IntakeRoutingMode::Disabled, channel);
+    ctx.leader_instance_id = "mac-a";
+    ctx
+}
+
+async fn finish_switch(f: &Fixture, pending: i64, old: &str, target: &str) {
+    assert_eq!(row(f, pending).await.0, "held");
+    let work = cleanup::due(&f.pool, "claude", old)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(work.routing_cleanup.pending, pending);
+    assert_eq!(work.routing_cleanup.target, target);
+    let claim = cleanup::claim(&f.pool, &work).await.unwrap().unwrap();
+    assert!(cleanup::begin_end(&f.pool, &claim).await.unwrap());
+    assert!(
+        cleanup::respond(&f.pool, &claim, cleanup::Response::Ended)
+            .await
+            .unwrap()
+    );
+    cleanup::advance_pending(&f.pool, "claude").await.unwrap();
+    assert_eq!(
+        row(f, pending).await,
+        ("admitted".into(), target.into(), Some(1))
+    );
+    let owners: Vec<(String,String)> = sqlx::query_as("SELECT owner_instance_id,status FROM intake_session_owners WHERE raw_channel_id=$1 ORDER BY generation")
+        .bind(&f.channel).fetch_all(&f.pool).await.unwrap();
+    assert_eq!(
+        owners,
+        vec![
+            (old.into(), "superseded".into()),
+            (target.into(), "active".into())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn o_home_change_adopts_idle_gateway_session_pg() {
+    use crate::services::{session_host, tui_prompt_dedupe::binding_context::PreparedIncarnation};
+    let _config = install(|_| {});
+    let _instance = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_INSTANCE_ID",
+        "mac-a".as_ref(),
+    );
+    let f = Fixture::new("8486011").await;
+    let owner = "idle-8486011";
+    let binding =
+        PreparedIncarnation::prepare_at("claude", owner, Some(8486011), None, false, None).unwrap();
+    let marker = std::path::PathBuf::from(session_host::session_temp_path(owner, "spawn_nonce"));
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, binding.context.execution_nonce).unwrap();
+    sqlx::query("INSERT INTO sessions(session_key,provider,status,channel_id,instance_id) VALUES($1,'claude','idle',$2,'mac-a')")
+        .bind(format!("fixture:{owner}")).bind(&f.channel).execute(&f.pool).await.unwrap();
+    let _boot = home_boot(&f.channel, Some("mac-b"));
+    let pending = forwarded(&f, &home_input(&f.channel)).await;
+    finish_switch(&f, pending, "mac-a", "mac-b").await;
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn o_home_change_moves_active_worker_pg() {
+    let _config = install(|_| {});
+    let f = Fixture::new("8486012").await;
+    sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) SELECT 'mac-c',status,NOW(),capabilities FROM worker_nodes WHERE instance_id='mac-b'")
+        .execute(&f.pool).await.unwrap();
+    let mut ctx = home_input(&f.channel);
+    let first = home_boot(&f.channel, Some("mac-b"));
+    done(&f, forwarded(&f, &ctx).await).await;
+    drop(first);
+    let _boot = home_boot(&f.channel, Some("mac-c"));
+    ctx.user_msg_id = "10001";
+    let pending = forwarded(&f, &ctx).await;
+    finish_switch(&f, pending, "mac-b", "mac-c").await;
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn o_home_change_accepts_completed_fallback_history_pg() {
+    let _config = install(active("8486013"));
+    let f = Fixture::new("8486013").await;
+    offline(&f, "mac-a").await;
+    let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, &f.channel);
+    ctx.leader_instance_id = "mac-b";
+    let previous = forwarded(&f, &ctx).await;
+    assert_eq!(row(&f, previous).await.0, "admitted");
+    done(&f, previous).await;
+    reinstall(|_| {});
+    let _boot = home_boot(&f.channel, Some("mac-b"));
+    let mut next = home_input(&f.channel);
+    next.user_msg_id = "10002";
+    let pending = forwarded(&f, &next).await;
+    assert_eq!(
+        row(&f, pending).await,
+        ("admitted".into(), "mac-b".into(), Some(0))
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn o_home_change_removal_fences_worker_before_gateway_return_pg() {
+    use crate::services::tui_o::ownership::execution;
+    let _config = install(|_| {});
+    let f = Fixture::new("8486014").await;
+    let mut ctx = home_input(&f.channel);
+    let first = home_boot(&f.channel, Some("mac-b"));
+    done(&f, forwarded(&f, &ctx).await).await;
+    drop(first);
+    let _boot = home_boot(&f.channel, None);
+    let observe = || execution::read(&f.pool, "claude", 8486014, "mac-a", || Ok(false));
+    assert!(observe().await.is_err());
+    ctx.user_msg_id = "10003";
+    let pending = forwarded(&f, &ctx).await;
+    finish_switch(&f, pending, "mac-b", "mac-a").await;
+    assert_eq!(observe().await.unwrap().unwrap().generation, 1);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn o_home_change_drains_when_worker_recovers_pg() {
+    let _config = install(|_| {});
+    let f = Fixture::new("8486015").await;
+    let _boot = home_boot(&f.channel, Some("mac-b"));
+    offline(&f, "mac-b").await;
+    let pending = forwarded(&f, &home_input(&f.channel)).await;
+    cleanup::advance_pending(&f.pool, "claude").await.unwrap();
+    assert_eq!(row(&f, pending).await.0, "held");
+    sqlx::query("UPDATE worker_nodes SET last_heartbeat_at=NOW() WHERE instance_id='mac-b'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    cleanup::advance_pending(&f.pool, "claude").await.unwrap();
+    assert_eq!(
+        row(&f, pending).await,
+        ("admitted".into(), "mac-b".into(), Some(0))
+    );
+    f.finish().await;
+}
