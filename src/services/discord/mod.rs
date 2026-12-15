@@ -287,7 +287,7 @@ pub(crate) use queue_io::input_owner::{
 #[cfg(all(test, unix))]
 pub(crate) use router::TurnKind;
 #[cfg(test)]
-pub(crate) use router::{checkpoint_waits_for_admission, execute_intake_turn_core};
+pub(crate) use router::execute_intake_turn_core;
 #[cfg(unix)]
 pub(crate) use session_relay_sink::run_session_bound_discord_relay_supervisor;
 pub(in crate::services::discord) use shared_state::{

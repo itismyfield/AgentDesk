@@ -371,7 +371,6 @@ class RepositoryTests(SourceTreeFixture):
             "AGENTDESK_ROOT_DIR",
             "AGENTDESK_API_URL",
             "AGENTDESK_TOKEN",
-            "AGENTDESK_RELAY_CIRCUIT_STAMP",
             "RUST_LOG",
         ):
             self.assertIn(expected, variables, expected)

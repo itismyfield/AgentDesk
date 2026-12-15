@@ -76,12 +76,10 @@ async fn worker_replay_admission(
     shared: &Arc<SharedData>,
     request: &IntakeRequest,
 ) -> Option<IntakeExecution> {
-    use crate::domain::process_incarnation::incarnation;
     use crate::services::cluster::intake_router_hook::owner_record::input_start;
     use crate::services::discord::router::intake_dispatch::replay_admission::{
-        self as admission, ReplayAdmissionContext, ReplayPreflight,
+        self as admission, ReplayPreflight,
     };
-    let channel = request.channel_id.get().to_string();
     if request.intake_outbox_id.is_none() {
         return None;
     }
@@ -99,12 +97,8 @@ async fn worker_replay_admission(
     if input_start::has_custody(pool, &input).await.unwrap_or(true) {
         return Some(IntakeExecution::Deferred);
     }
-    let instance =
-        crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let ctx =
-        ReplayAdmissionContext::production(pool, &instance, incarnation()).for_channel(&channel);
-    match admission::preflight_source(&ctx, &input).await {
-        ReplayPreflight::Admit(_) | ReplayPreflight::LegacyUnprotected => None,
+    match admission::preflight_source(pool, &input).await {
+        ReplayPreflight::LegacyUnprotected => None,
         ReplayPreflight::ConsumeProtected(_) => Some(IntakeExecution::ConsumedProtected),
         ReplayPreflight::Defer(_) => Some(IntakeExecution::Deferred),
     }

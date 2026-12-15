@@ -19,7 +19,6 @@ use crate::services::discord::outbound::{
 use crate::services::discord::recovery_engine::o_cut_recorder;
 use crate::services::discord::recovery_engine::restore_inflight;
 use crate::services::discord::recovery_engine::restore_inflight_turns;
-use crate::services::discord::replay_policy::activation::test_activation;
 use crate::services::discord::restart_report;
 use crate::services::session_host::test_support::{InjectedLivenessGuard, InjectedPresenceGuard};
 use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
@@ -475,7 +474,6 @@ async fn p3_restart_backfills_old_withheld_without_readopting_pg() {
     let (db, pool) = fixture().await;
     let shared = shared_on(&pool).await;
     let channel = 1_479_671_301_387_171_100;
-    let _active = test_activation::activate(channel);
     let mut state = row(channel, "p3-old-held".into());
     state.full_response.clear();
     state.response_sent_offset = 0;
@@ -528,11 +526,9 @@ async fn recovery_malformed_notice_retains_raw_episode_and_has_a_healthy_control
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = fixture().await;
     let shared = shared_on(&pool).await;
-    let mut guards = Vec::new();
     let mut damaged = None;
     for (n, malformed) in [true, false].into_iter().enumerate() {
         let channel = 1_479_671_301_387_181_000 + n as u64 * 10;
-        guards.push(test_activation::activate(channel));
         let mut state = row(channel, "malformed-no-runtime".into());
         state.full_response.clear();
         state.response_sent_offset = 0;
@@ -625,7 +621,6 @@ async fn recovery_history_retry_reads_the_canonical_fence_before_and_after_http_
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     for (n, when) in ["before", "during", "unprotected"].into_iter().enumerate() {
         let channel = 1_479_671_301_387_182_000 + n as u64 * 10;
-        let _active = test_activation::activate(channel);
         let state = row(channel, "canonical-history-no-runtime".into());
         if when == "before" {
             receipt(&pool, &state, "withheld").await;
@@ -684,7 +679,6 @@ async fn recovery_unprojected_lookup_failure_retains_bytes_until_authority_retur
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = fixture().await;
     let channel = 1_479_671_301_387_184_000;
-    let _active = test_activation::activate(channel);
     let mut state = row(channel, "read-error-no-runtime".into());
     state.full_response.clear();
     state.response_sent_offset = 0;

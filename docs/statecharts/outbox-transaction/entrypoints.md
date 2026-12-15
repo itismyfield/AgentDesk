@@ -68,8 +68,7 @@ V=source 검증(일반 경로의 live known-agent 또는 replay hold의 정적 �
 |`src/services/discord/queue_io/retained_notice.rs:96` (`carried_unverified_closed`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|retained 사용자 입력·초안 복구 안내; retained_input_notice|
 |`src/services/discord/queue_overflow_dlq.rs:110` (`maybe_notify_orphan_queue_overflow`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|queue overflow 시스템; queue_overflow_notice|
 |`src/services/discord/recovery_engine/manual_rebind/adoption.rs:453` (`announce_adopt_fence_forward`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|운영자 rebind 명령 결과; adopt_fence_forward_notice|
-|`src/services/discord/relay_recovery_circuit_alert_producer.rs:55` (`legacy_enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|circuit 시스템 안내; stall_watchdog; legacy/stamped 분기|
-|`src/services/discord/relay_recovery_circuit_alert_producer.rs:131` (`enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|circuit 시스템 안내; stall_watchdog; legacy/stamped 분기|
+|`src/services/discord/relay_recovery/circuit_alert.rs` (`PgCircuitAlertEnqueue::enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|circuit 시스템 안내; stall_watchdog; 새 행은 비스탬프|
 |`src/services/discord/router/message_handler/goal_lifecycle.rs:149` (`send_codex_goal_lifecycle_notice`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|사용자 goal 제어 명령 lifecycle; lifecycle_notifier|
 |`src/services/discord/router/message_handler/pre_admission_control.rs:171` (`send_pre_admission_notice`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|사용자 제어 명령의 admission 전 거절 안내; lifecycle_notifier|
 |`src/services/discord/task_notification_delivery/footer_only_marker.rs:66` (`enqueue_footer_only_marker`)|`src/services/discord/task_notification_delivery/footer_only_marker.rs:65`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|도구/background 작업 완료 시스템; lifecycle_notifier|
@@ -142,7 +141,7 @@ raw `Option<&str>`와 원문 source/reason/session을 보유하는 값 생성이
 |`src/services/discord/queue_io/retained_notice.rs:98` (`carried_unverified_closed`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|retained 사용자 입력·초안 복구 안내; retained_input_notice|
 |`src/services/discord/queue_overflow_dlq.rs:112` (`maybe_notify_orphan_queue_overflow`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|queue overflow 시스템; queue_overflow_notice|
 |`src/services/discord/recovery_engine/manual_rebind/adoption.rs:445` (`announce_adopt_fence_forward`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|운영자 rebind 명령 결과; adopt_fence_forward_notice|
-|`src/services/discord/relay_recovery_circuit_alert_producer.rs:26` (`legacy_message`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|circuit 시스템 안내; stall_watchdog; legacy/stamped 분기|
+|`src/services/discord/relay_recovery/circuit_alert.rs` (`alert_message`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|circuit 시스템 안내; stall_watchdog; 새 행은 비스탬프|
 |`src/services/discord/task_notification_delivery/footer_only_marker.rs:68` (`enqueue_footer_only_marker`)|`src/services/discord/task_notification_delivery/footer_only_marker.rs:65`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|도구/background 작업 완료 시스템; lifecycle_notifier|
 |`src/services/discord/tmux_watcher/terminal_token_update.rs:145` (`run_watcher_terminal_token_update`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|context 자동 압축 시스템; system|
 |`src/services/turn_orchestrator/followup/preparation_notice.rs:34` (`enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|follow-up 준비 시스템; system|
@@ -366,7 +365,7 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/message_outbox/source_registry.rs:184`|extra-calls.git-grep.txt|`original_external_contract_and_fail_closed_variants_are_pinned`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox/source_registry.rs:186`|extra-calls.git-grep.txt|`original_external_contract_and_fail_closed_variants_are_pinned`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox/source_registry.rs:194`|extra-calls.git-grep.txt|`original_external_contract_and_fail_closed_variants_are_pinned`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/discord/relay_recovery_circuit_alert_producer.rs:274`|extra-calls.git-grep.txt|`activate_unknown_status_fails_safe_without_reopen_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/discord/relay_recovery/circuit_alert.rs`|extra-calls.git-grep.txt|`activate_unknown_status_fails_safe_without_reopen_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/runtime_bootstrap/o_writer_host_custody_tests.rs:133`|dto.git-grep.txt|`takeover`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/runtime_bootstrap/o_writer_host_custody_tests.rs:141`|i7353-d1314-calls.txt|`takeover`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/terminal_delivery_custody/pg_tests.rs:30`|i7353-d1314-calls.txt|`foreign_terminal_custody_pg_failure_restart_and_exact_dedupe`|fixture가 pool API에 위임; fixture 자체 관측 없음|

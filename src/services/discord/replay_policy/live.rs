@@ -363,4 +363,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-pub(crate) use seal::can_activate;
+pub fn permits_exact_retry(
+    provider: &crate::services::provider::ProviderKind,
+    driver: crate::services::provider_hosting::ProviderSessionDriver,
+    runtime: &str,
+) -> bool {
+    runtime == "owned_direct" && seal::can_activate(provider.clone(), driver, None)
+}
