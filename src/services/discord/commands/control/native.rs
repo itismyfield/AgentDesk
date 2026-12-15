@@ -60,7 +60,7 @@ mod settlement {
         AttemptPhase, ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult,
         ClearHostTarget, ClearTargets, Control, SelectorExpectation, SelectorResult,
     };
-    use serenity::{ChannelId, MessageId};
+    use poise::serenity_prelude::{ChannelId, MessageId};
 
     pub(in crate::services::discord) fn clear_ports() -> NativeClearPorts {
         NativeClearPorts {

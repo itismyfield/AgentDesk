@@ -95,7 +95,7 @@ fn flush(base: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
-pub(in crate::services::discord::turn_finalizer) fn stage(
+pub fn stage(
     base: &Path,
     expected: &InflightTurnState,
     effect: blake3::Hash,

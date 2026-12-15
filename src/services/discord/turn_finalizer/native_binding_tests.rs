@@ -652,7 +652,7 @@ async fn native_8148_coldsource_owner_only_and_unflushed_history_recover_after_r
         }
         let f = f.reopen().await;
         f.owners()
-            .recover_source_grants_for_tests(f.ticket.channel_id, &f.owner)
+            .recover_source_grants(f.ticket.channel_id, &f.owner)
             .await
             .unwrap();
         f.bind().await.unwrap();

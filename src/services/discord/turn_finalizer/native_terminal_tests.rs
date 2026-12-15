@@ -1763,7 +1763,7 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
         let mut capture = SupplyCapture::new(&f, &root.join(format!("withdraw-{channel}")), true);
         capture.poll(&shared).await;
         capture.poll(&shared).await;
-        assert_retired(&owner, &id, settlement::Disposition::WithdrawnNotExecuted).await;
+        assert_retired(&owner, &id, settlement::Disposition::Withdrawn).await;
         let notices: Vec<String> = sqlx::query_scalar(
             "SELECT content FROM message_outbox WHERE target=$1 AND source='retained_input_notice'",
         )

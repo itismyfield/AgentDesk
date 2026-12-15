@@ -11,7 +11,7 @@ use crate::services::tui_input::human_frame::history::v2::native::{Outcome, Sett
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use serde_json::json;
 use sqlx::PgPool;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const NS: &str = "native-fixture";
 
@@ -180,9 +180,10 @@ mod work_dispatch {
             namespace: id.namespace.clone(),
             key: "waiting-after-refusal".into(),
         };
+        let epoch = store.settlement().epoch();
         store
             .apply(
-                store.settlement().epoch(),
+                epoch,
                 owner::SettlementEvent::Plan {
                     attempt: waiting.clone(),
                     ticket: owner::Ticket {

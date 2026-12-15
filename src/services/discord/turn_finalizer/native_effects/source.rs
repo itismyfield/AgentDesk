@@ -200,7 +200,7 @@ impl ChannelOwners {
         .map_err(|error| error.to_string())?
     }
 
-    pub(in crate::services::discord) async fn recover_source_grants(
+    pub async fn recover_source_grants(
         &self,
         channel: u64,
         owner: &ChannelOwner,

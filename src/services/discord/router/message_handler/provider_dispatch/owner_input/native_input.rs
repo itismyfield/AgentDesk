@@ -223,7 +223,7 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
         (Ok(queue), Ok(history)) => {
             let at = (shared.provider.as_str(), channel.get(), now);
             let pool = shared.pg_pool.as_ref();
-            recovery::recover_owner(&shared.mailbox(channel), queue, history, pool, at).await
+            recovery::recover(&shared.mailbox(channel), queue, history, pool, at).await
         }
         (Err(error), _) | (_, Err(error)) => Err(error),
     };
@@ -258,7 +258,7 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
             claude_handoff::recover(shared.clone(), channel);
             crate::services::discord::commands::effort_restart::resume_owed(shared, channel).await;
             if native {
-                crate::services::discord::turn_finalizer::active_supply::resume_at_boot(
+                crate::services::discord::turn_finalizer::resume_at_boot(
                     shared.clone(),
                     channel.get(),
                 );

@@ -1,7 +1,7 @@
+use crate::services::discord::SharedData;
 use crate::services::discord::turn_finalizer::{
     FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey, actor_state::LedgerEntry,
 };
-use crate::services::discord::{SharedData, inflight::RelayOwnerKind};
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::ChannelId;
 use std::{collections::HashMap, sync::Arc};
@@ -151,7 +151,9 @@ fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     std::fs::write(&path, &bytes).unwrap();
     let root = runtime.path().canonicalize().unwrap();
     let effect = blake3::hash(b"fixture captured projection effect");
-    let result = super::native_effects::projection::stage(&root, &captured, effect);
+    let result = crate::services::discord::turn_finalizer::native_effects::stage_projection(
+        &root, &captured, effect,
+    );
     assert!(matches!(result, Err(reason) if reason == "native_runtime_changed"));
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
@@ -766,7 +768,7 @@ mod native_redesign_red {
     use crate::services::tui_input::human_frame::history::v2::Registry;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
     use serde_json::{Value, json};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     const NS: &str = "native-fixture";
     const FRAME: &str = "한국어 원본 입력";
@@ -1023,7 +1025,7 @@ mod native_redesign_red {
             tokio::spawn(async move {
                 r3_channel(&shared, channel(3)).await;
                 crate::services::discord::commands::clear_channel_session_state(
-                    &Arc::new(serenity::Http::new("")),
+                    &Arc::new(poise::serenity_prelude::Http::new("")),
                     &shared,
                     &ProviderKind::Claude,
                     ChannelId::new(channel(3)),
@@ -1507,7 +1509,7 @@ mod native_redesign_red {
                 .await
                 .unwrap();
             r3_owners(&shared)
-                .recover_source_grants_for_tests(b, &owner)
+                .recover_source_grants(b, &owner)
                 .await
                 .unwrap();
             let mut store = owner.lock().await;

@@ -8,24 +8,7 @@ use crate::services::turn_orchestrator::ChannelMailboxHandle;
 pub async fn recover(
     handle: &ChannelMailboxHandle,
     (path, namespace): (std::path::PathBuf, String),
-    history: Registry,
-    pool: Option<&sqlx::PgPool>,
-    (provider, channel, now): (&str, u64, u64),
-) -> Result<usize, String> {
-    recover_owner(
-        handle,
-        (path, namespace),
-        Some(history),
-        pool,
-        (provider, channel, now),
-    )
-    .await
-}
-
-pub(crate) async fn recover_owner(
-    handle: &ChannelMailboxHandle,
-    (path, namespace): (std::path::PathBuf, String),
-    history: Option<Registry>,
+    history: impl Into<Option<Registry>>,
     pool: Option<&sqlx::PgPool>,
     (provider, channel, now): (&str, u64, u64),
 ) -> Result<usize, String> {
@@ -45,7 +28,7 @@ pub(crate) async fn recover_owner(
             owner.recover_retained_inputs(pre_key_hold).map(drop)
         })
         .await?;
-    if let Some(history) = history {
+    if let Some(history) = history.into() {
         let synced = handle
             .v2_request(move |slot| {
                 slot.as_ref()

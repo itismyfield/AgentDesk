@@ -28,7 +28,9 @@ use crate::services::turn_orchestrator::native_settlement::{
     EffectClaim, EffectConfirmation, EffectReason, EffectStep, Outcome, ReceiptKind,
 };
 
-pub(super) mod projection;
+mod projection;
+#[cfg(any(test, feature = "test-support"))]
+pub use projection::stage as stage_projection;
 mod source;
 
 type Channel = Arc<ChannelOwner>;
@@ -141,15 +143,6 @@ impl ChannelOwners {
         ordinal: u64,
     ) -> Result<(), String> {
         self.bind_source(channel, attempt, source, ordinal).await
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn recover_source_grants_for_tests(
-        &self,
-        channel: u64,
-        owner: &ChannelOwner,
-    ) -> Result<(), String> {
-        self.recover_source_grants(channel, owner).await
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -334,7 +327,7 @@ pub fn capture_evidence(
     ))
 }
 
-pub(super) async fn pin_classifier_view(
+pub async fn pin_classifier_view(
     shared: &SharedData,
     capture: &mut EffectCapture,
 ) -> Result<(), String> {

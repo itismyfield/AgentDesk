@@ -72,7 +72,7 @@ impl HostIo for SourceHost {
         channel: u64,
         provider: ShadowProvider,
     ) -> Option<crate::services::tui_o::writer::actor::native_input::NativePort> {
-        Some(discord::turn_finalizer::active_supply::port(
+        Some(discord::turn_finalizer::native_writer_port(
             channel,
             self.shared.clone(),
             self.bindings(channel, provider),

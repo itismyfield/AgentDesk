@@ -36,7 +36,7 @@ use super::SharedData;
 #[cfg(unix)]
 pub(in crate::services::discord) mod active_supply;
 #[cfg(unix)]
-pub use active_supply::port as native_writer_port;
+pub use active_supply::{port as native_writer_port, resume_at_boot};
 pub mod actor_state;
 #[cfg(unix)]
 pub(in crate::services::discord) mod native_control;
