@@ -451,17 +451,30 @@ pub(crate) fn launch_command_eligible(cwd: &Path, command: &str) -> Result<(), S
     Ok(())
 }
 
-/// Removes the listed Herdr variables on the line before the script's provider `exec`, after
-/// every export; the first `exec` line, since its arguments may hold any text.
+pub(crate) fn unset_herdr_env(keep_identity: bool) -> String {
+    let (identity, other) = HERDR_PROVIDER_ENV;
+    let (remove, preserve) = if keep_identity {
+        let keys = identity.join("|");
+        (
+            other,
+            format!(r#"case "$adk_herdr_key" in {keys}) continue ;; esac; "#),
+        )
+    } else {
+        (HERDR_PANE_ENV.as_slice(), String::new())
+    };
+    format!(
+        r#"unset {} && for adk_herdr_key in $(/usr/bin/env | LC_ALL=C /usr/bin/sed -n 's/^\(HERDR_[A-Za-z0-9_]*\)=.*/\1/p'); do {preserve}unset "$adk_herdr_key"; done && unset adk_herdr_key"#,
+        remove.join(" ")
+    )
+}
+
 pub fn unset_herdr_env_before_exec(script: &str) -> Result<String, String> {
-    // Herdr reporting requires the socket path, and Moshi identifies panes using HERDR_ENV and HERDR_PANE_ID.
-    let (_, unset_env) = HERDR_PROVIDER_ENV;
     let exec = script
         .find("\nexec ")
         .ok_or("launch script has no provider exec")?
         + 1;
-    let unset = format!("unset {}\n", unset_env.join(" "));
-    Ok(format!("{}{unset}{}", &script[..exec], &script[exec..]))
+    let (setup, command) = script.split_at(exec);
+    Ok(format!("{setup}{} &&\n{command}", unset_herdr_env(true)))
 }
 
 /// Prepares and starts one Herdr execution for `launch.owner`'s canonical channel row.

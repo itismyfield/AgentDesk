@@ -20,7 +20,7 @@ use super::journal::{check_socket, invalid, open_private};
 use super::{Controller, Header, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
-use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint};
+use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint, unset_herdr_env};
 use crate::services::process::reaping::CommandReapExt;
 use crate::services::session_host::ServerWitness;
 use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
@@ -116,8 +116,8 @@ impl RelayLaunch {
         let environment = crate::config::test_instance::environment::relay_shell_environment()
             .map_err(io::Error::other)?;
         let child = format!(
-            "unset {} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
-            HERDR_PANE_ENV.join(" ")
+            "{} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
+            unset_herdr_env(false)
         );
         let command = format!(
             "unset {CONTEXT_ENV} {RELAY_ENV} && /bin/sh -c {} relay {} {} {}",
@@ -326,8 +326,17 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
     for key in &spec.unset_env {
         command.env_remove(key);
     }
+    for (key, _) in std::env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"HERDR_") {
+            command.env_remove(key);
+        }
+    }
     command.env_remove(RELAY_ENV);
-    command.envs(spec.env);
+    command.envs(
+        spec.env
+            .into_iter()
+            .filter(|(key, _)| !key.starts_with("HERDR_")),
+    );
     if let Err(error) =
         crate::config::test_instance::environment::configure_child_command(&mut command)
     {
