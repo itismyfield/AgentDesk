@@ -93,8 +93,8 @@ pub mod session_identity_tests;
 pub mod session_inventory;
 
 pub use availability::{
-    cached_unavailable_due_to_missing, invalidate_cache as invalidate_availability_cache,
-    is_available, mark_available_from_live_session,
+    invalidate_cache as invalidate_availability_cache, is_available,
+    mark_available_from_live_session,
 };
 
 /// Get tmux version string (e.g. "tmux 3.4").
@@ -483,25 +483,6 @@ pub fn send_keys(session_name: &str, keys: &[&str]) -> Result<Output, String> {
     tmux_output(&args).map_err(|e| format!("tmux send-keys failed: {e}"))
 }
 
-/// Send keys to a tmux session, enforcing a caller-supplied timeout.
-pub fn send_keys_timeout(
-    session_name: &str,
-    keys: &[&str],
-    timeout: Duration,
-) -> Result<Output, String> {
-    session_identity::require_managed_with_program(
-        session_name,
-        std::path::Path::new("tmux"),
-        timeout,
-    )?;
-    let target = exact_target(session_name);
-    let mut args = vec!["send-keys", "-t", &target];
-    args.extend(keys);
-    let mut command = tmux_command().map_err(|e| format!("tmux send-keys spawn failed: {e}"))?;
-    command.args(&args);
-    wait_for_tmux_output(command, timeout, "tmux send-keys")
-}
-
 /// Send literal text to a tmux session without interpreting tmux key names.
 pub fn send_literal(session_name: &str, text: &str) -> Result<Output, String> {
     session_identity::require_managed(session_name)?;
@@ -670,7 +651,6 @@ pub fn capture_pane_with_escapes(session_name: &str, scroll_back: i32) -> Option
 }
 
 pub use session_list::list_session_names;
-pub use session_list::list_session_names_with_timeout;
 
 /// A single tmux session as enumerated by [`list_sessions_with_pane_command`].
 /// Field order mirrors the tmux `-F` format string in that helper.
@@ -1384,43 +1364,6 @@ pub mod timeout_tests {
             PaneLiveness::Live
         );
         unsafe { std::env::remove_var("FAKE_TMUX_MODE") };
-    }
-
-    #[test]
-    fn send_keys_timeout_reports_hung_tmux() {
-        let temp = tempfile::TempDir::new().expect("temp dir");
-        write_fake_tmux(temp.path(), "sleep 5");
-        let _path = PathOverride::prepend(temp.path());
-
-        let error = send_keys_timeout(
-            "AgentDesk-timeout-fixture",
-            &["/compact", "Enter"],
-            Duration::from_millis(20),
-        )
-        .expect_err("hung tmux should time out");
-
-        assert!(error.contains("timed out"), "unexpected error: {error}");
-    }
-
-    #[test]
-    fn send_keys_timeout_preserves_tmux_stderr_on_fast_failure() {
-        let temp = tempfile::TempDir::new().expect("temp dir");
-        write_fake_tmux(temp.path(), "echo 'no such session' >&2; exit 2");
-        let _path = PathOverride::prepend(temp.path());
-
-        let output = send_keys_timeout(
-            "AgentDesk-timeout-fixture",
-            &["/compact", "Enter"],
-            Duration::from_secs(1),
-        )
-        .expect("fake tmux should exit before timeout");
-
-        assert!(!output.status.success());
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("no such session"),
-            "stderr should be preserved, got: {stderr:?}"
-        );
     }
 
     #[test]
