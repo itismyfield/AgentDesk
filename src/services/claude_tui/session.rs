@@ -625,28 +625,20 @@ mod tests {
 
     #[test]
     fn tui_args_resume_existing_session_by_id() {
-        let mut config = sample_config();
-        config.resume = true;
-
-        let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
-
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["--resume", "01234567-89ab-cdef-0123-456789abcdef"])
-        );
-        assert!(!args.iter().any(|arg| arg == "--session-id"));
-    }
-
-    // Ordinary resumes keep the last session model without overriding user settings.
-    #[test]
-    fn tui_args_omit_model_when_resuming_without_one() {
-        let mut config = sample_config();
-        config.model = None;
-        config.resume = true;
-
-        let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
-
-        assert!(!args.iter().any(|arg| arg == "--model"));
+        for model in [Some("sonnet"), None] {
+            let mut config = sample_config();
+            config.resume = true;
+            config.model = model.map(str::to_owned);
+            let args = build_claude_tui_args(&config, Path::new("/tmp/settings.json"));
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--resume", "01234567-89ab-cdef-0123-456789abcdef"])
+            );
+            assert!(!args.iter().any(|arg| arg == "--session-id"));
+            if model.is_none() {
+                assert!(!args.iter().any(|arg| arg == "--model"));
+            }
+        }
     }
 
     #[test]

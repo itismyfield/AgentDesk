@@ -761,6 +761,19 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         .execute(&pool)
         .await
         .unwrap();
+    let legacy_layer: i64 = sqlx::query_scalar(
+        "WITH manifest AS (
+             INSERT INTO prompt_manifests (turn_id, channel_id)
+             VALUES ('legacy-byte-count', '42') RETURNING id
+         )
+         INSERT INTO prompt_manifest_layers
+             (manifest_id, layer_name, enabled, chars, content_sha256, content_visibility, full_content)
+         SELECT id, 'body', TRUE, 2, 'hash', 'adk_provided', '한글' FROM manifest
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let before = sqlx::query_as::<_, MigrationRow>(RECORDS)
         .fetch_all(&pool)
         .await
@@ -1142,6 +1155,10 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "index:agy_acp_steering_episode",
             ],
         ),
+        (
+            235,
+            &["not_null_column:prompt_manifest_layers.original_bytes"],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
@@ -1165,6 +1182,13 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     .await
     .unwrap();
     assert_eq!(legacy, (None, None));
+    let bytes: i64 =
+        sqlx::query_scalar("SELECT original_bytes FROM prompt_manifest_layers WHERE id=$1")
+            .bind(legacy_layer)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(bytes, 6);
 
     let previous = Migrator::with_migrations(
         embedded
@@ -1198,6 +1222,11 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
             "table" => "SELECT to_regclass($1) IS NOT NULL",
             "column" => {
                 "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=split_part($1,'.',1) AND column_name=split_part($1,'.',2))"
+            }
+            "not_null_column" => {
+                "SELECT EXISTS(SELECT 1 FROM information_schema.columns
+                   WHERE table_schema='public' AND table_name=split_part($1,'.',1)
+                     AND column_name=split_part($1,'.',2) AND is_nullable='NO')"
             }
             "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
             "validated_constraint" => {
