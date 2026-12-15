@@ -777,7 +777,7 @@ impl CleanupRow {
         })
     }
 
-    pub fn hosted_record(&self) -> Result<HostedRecord, SessionIdentityConflictKind> {
+    pub(crate) fn hosted_record(&self) -> Result<HostedRecord, SessionIdentityConflictKind> {
         let record = HostedRecord::decode(self.raw.as_ref());
         if let HostedRecord::Known(known) = &record
             && !owner_matches_row(&known.owner, &self.identity)
@@ -796,7 +796,7 @@ impl CleanupRow {
         self.raw.is_none()
     }
 
-    pub fn locator_keys(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn locator_keys(&self) -> impl Iterator<Item = &str> {
         self.session_key
             .iter()
             .chain(&self.aliases)
