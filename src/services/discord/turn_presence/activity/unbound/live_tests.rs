@@ -212,7 +212,7 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
     use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
     use crate::services::tui_o::cutover::test_override::force_boot;
     use crate::services::tui_o::store::{
-        InitOrigin, Initialized, OStore, STORE_DIR_NAME, StoreConfig,
+        InitOrigin, Initialized, LEDGER_FILE, OStore, STORE_DIR_NAME, StoreConfig,
     };
     use crate::services::tui_o::turn_mode::TestConfirmation;
     use serde_json::json;
@@ -261,6 +261,21 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
         .unwrap();
     let dir = rig.root.path().join(STORE_DIR_NAME).join(child.to_string());
     let original = std::fs::read(dir.join("init")).unwrap();
+    let init_json: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    assert!(init_json.get("origin").is_none());
+    let ledger = dir.join(LEDGER_FILE);
+    let migration = json!({
+        "at": init.at,
+        "entry": {"type": "input_notice", "entry": {
+            "kind": "migration_started",
+            "snapshot": {
+                "sources": [],
+                "binding_checkpoint": 0,
+                "history": {"kind": "fixed", "lower": 0, "upper": child}
+            }
+        }}
+    });
+    let migration_line = format!("{migration}\n");
     let reopened = || {
         let stored = OStore::existing(rig.root.path())
             .unwrap()
@@ -272,8 +287,8 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
         force_boot(boot)
     };
     let _confirmation = TestConfirmation::new(child);
-    for reboot in [false, true] {
-        if reboot {
+    for copies in 0..=2 {
+        if copies != 0 {
             let store = OStore::existing(rig.root.path()).unwrap();
             let era = store.read_era().unwrap().unwrap();
             store
@@ -282,6 +297,13 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
                 .unwrap()
                 .set_binding_checkpoint(0)
                 .unwrap();
+            std::fs::write(&ledger, migration_line.repeat(copies)).unwrap();
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
+            assert_eq!(store.read_init_origin(child).unwrap(), InitOrigin::Fresh);
+            assert_eq!(
+                store.pristine_child_prelaunch(child, parent),
+                Some(init.clone())
+            );
         }
         let _boot = reopened();
         assert_eq!(surface_policy::relation(child), Relation::Child { parent });
@@ -361,10 +383,52 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
     assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
     assert_eq!(std::fs::read(&pending).unwrap(), b"{");
     std::fs::remove_file(pending).unwrap();
-    let ledger = dir.join("ledger.jsonl");
-    std::fs::write(&ledger, b"{").unwrap();
-    let (_, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
-    assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
-    assert_eq!(std::fs::read(ledger).unwrap(), b"{");
+    let mut with_source = migration.clone();
+    with_source["entry"]["entry"]["snapshot"]["sources"] = json!([{
+        "source": {"path": "prior.jsonl", "session_id": "fixture", "dev": 1, "ino": 1},
+        "lower": 0, "upper": 1, "prefix_hash": "a".repeat(64)
+    }]);
+    let mut with_checkpoint = migration.clone();
+    with_checkpoint["entry"]["entry"]["snapshot"]["binding_checkpoint"] = json!(1);
+    let posted = json!({"at": init.at, "entry": {"type": "posted", "serial": 0, "msg_id": child}});
+    let history_line = |history| {
+        let mut entry = migration.clone();
+        entry["entry"]["entry"]["snapshot"]["history"] = history;
+        format!("{entry}\n")
+    };
+    let conflicting = history_line(json!({"kind": "fixed", "lower": 0, "upper": child + 1}));
+    for (case, dirty) in [
+        ("source", format!("{migration_line}{with_source}\n")),
+        ("checkpoint", format!("{migration_line}{with_checkpoint}\n")),
+        ("posted", format!("{migration_line}{posted}\n")),
+        ("malformed JSON", format!("{migration_line}{{\n")),
+        ("unfinished line", format!("{migration_line}{migration}")),
+        (
+            "reversed history",
+            history_line(json!({"kind": "fixed", "lower": 2, "upper": 1})),
+        ),
+        (
+            "nonzero history floor",
+            history_line(json!({"kind": "fixed", "lower": 1, "upper": child})),
+        ),
+        (
+            "unavailable history",
+            history_line(json!({"kind": "unavailable", "reason": "fixture"})),
+        ),
+        (
+            "conflicting histories",
+            format!("{migration_line}{conflicting}"),
+        ),
+    ] {
+        std::fs::write(&ledger, &dirty).unwrap();
+        let (answer, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
+        assert_eq!(
+            answer,
+            observed(Activity::Unknown, "session_identity_unresolved"),
+            "{case}"
+        );
+        assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"), "{case}");
+        assert_eq!(std::fs::read(&ledger).unwrap(), dirty.as_bytes(), "{case}");
+    }
     assert_eq!(std::fs::read(dir.join("init")).unwrap(), original);
 }

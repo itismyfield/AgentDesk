@@ -53,7 +53,7 @@ fn an_owner_input_whose_idle_transcript_moved_once_ends_refused_without_a_key() 
         let mut file = OpenOptions::new().append(true).open(path).unwrap();
         writeln!(file, "{}", json!({"type":"ai-title","sessionId":native})).unwrap();
     });
-    let pane = crate::services::claude_tui::busy_inject::Pane::with_program(
+    let pane = crate::services::session_host::BusyTarget::with_program(
         &r.session,
         crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
             "tmux".into(),

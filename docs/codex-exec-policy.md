@@ -10,9 +10,8 @@ hosting. The decision point is whether the path may continue to invoke
 
 | Runtime kind | Code path | `codex exec --json` policy | Reason |
 | --- | --- | --- | --- |
-| Direct TUI | `execute_streaming_local_tui_tmux` | Disallowed | This is the hosted Codex TUI rollout path. It launches `codex` directly with TUI arguments and tails Codex rollout transcripts instead of depending on JSONL stdout. |
-| Legacy wrapper fallback | `execute_streaming_local_tmux` -> `codex-tmux-wrapper` | Allowed fallback | This keeps the pre-rollout tmux wrapper contract available when TUI hosting is disabled or unavailable. The wrapper still translates `codex exec --json` into AgentDesk stream events. |
-| ProcessBackend | `execute_streaming_local_process_codex` -> `codex-tmux-wrapper` in pipe mode | Allowed fallback | This is the no-tmux/non-Unix fallback and uses the same wrapper JSONL translation without an interactive terminal. |
+| Direct TUI | `execute_streaming_local_tui_tmux` or `codex::herdr_turn::execute` | Disallowed | Hosted panes launch Codex as a TUI and read the rollout, not process stdout. |
+| Standalone wrapper CLI | Explicit `agentdesk codex-tmux-wrapper` invocation | Allowed, not a managed fallback | The standalone command translates JSONL. Managed channel turns no longer spawn it in tmux or pipe mode. |
 | Remote direct | none (dispatcher refuses remote profiles) | Not allowed now | AgentDesk has no remote SSH runtime and must not grow a silent `codex exec --json` implementation without a new policy decision. |
 | Remote tmux | refusal in `execute_command_streaming` | Not allowed now | Remote tmux execution is currently disabled. If it is implemented later, it should choose explicitly between direct TUI hosting and a documented fallback. |
 | Direct headless | `execute_streaming_direct` | Allowed | Non-tmux structured execution that streams `StreamMessage` events from the JSONL contract. Covers both fresh one-shot runs and JSONL session resume (`codex exec resume <session> --json`) — see "Headless resume" below. |
@@ -20,17 +19,14 @@ hosting. The decision point is whether the path may continue to invoke
 
 ## Decision
 
-Direct TUI hosting is an opt-in local interactive Codex path and must not use
-`codex exec --json`. The default local Discord Codex path is the legacy tmux
-wrapper unless `providers.codex.tui_hosting: true` is explicitly configured.
-The remaining local wrapper and headless paths may continue to use
-`codex exec --json` because they are either explicit fallback paths or
-intentionally non-interactive.
+Direct TUI hosting must not use `codex exec --json`. A managed Codex turn
+uses its selected TUI host or is refused; it does not silently fall back to the
+wrapper. Standalone wrapper invocations and explicit headless turns may still
+use the JSONL contract.
 
 This issue does not migrate launch-option parity (#2173) or typed handoff
 (#2174). Those changes should keep the runtime-kind split intact: TUI hosting
-uses Codex as a TUI, while fallback/headless paths use JSONL only when their
-caller cannot host a TUI.
+uses Codex as a TUI, while explicitly non-interactive paths use JSONL.
 
 ## Caller-facing interface
 
@@ -39,7 +35,7 @@ caller-facing API. Callers select Codex behavior by choosing one of two
 discoverable entrypoints in `src/services/codex.rs`:
 
 - `execute_command_streaming(...)` — the single entrypoint for streaming
-  (interactive TUI, tmux fallback, ProcessBackend, direct headless). The
+  (interactive TUI or explicit direct headless). The
   runtime kind is derived from the session/transport shape
   (`tmux_session_name`, `session_id`, remote/local) and logged.
 - `execute_command_simple_with_timeout(...)` — the single entrypoint for

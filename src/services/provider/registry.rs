@@ -28,7 +28,6 @@ pub struct ProviderRegistryEntry {
     pub supports_tui_hosting: bool,
     pub system_prompt_transport: &'static str,
     pub managed_tmux_backend: bool,
-    pub managed_tmux_wrapper_subcommand: Option<&'static str>,
     pub auth: ProviderAuthSpec,
 }
 
@@ -52,7 +51,6 @@ impl ProviderRegistryEntry {
             supports_tui_hosting: value.supports_tui_hosting,
             system_prompt_transport: value.system_prompt_transport,
             managed_tmux_backend: value.managed_tmux_backend,
-            managed_tmux_wrapper_subcommand: value.managed_tmux_wrapper_subcommand,
             auth,
         }
     }

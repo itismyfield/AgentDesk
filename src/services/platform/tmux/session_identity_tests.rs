@@ -88,7 +88,6 @@ fn identity_gate_refuses_foreign_send_paste_and_kill_without_mutation() {
     );
     let refused = [
         send_keys(&name, &["unexpected"]),
-        send_keys_timeout(&name, &["Enter"], Duration::from_secs(1)),
         send_literal(&name, "unexpected"),
         paste_buffer(&name, "s1-foreign", true),
     ];
@@ -322,7 +321,7 @@ fn identity_checked_panes_refuse_unmarked_submission_target() {
     .expect("unmarked fixture independently proves readiness");
     let before = rig.snapshot(&name);
     let program = rig.dir.path().join("tmux");
-    let busy = crate::services::claude_tui::busy_inject::Pane::with_program(&name, program.clone());
+    let busy = crate::services::session_host::BusyTarget::with_program(&name, program.clone());
     let operation = std::panic::catch_unwind(|| {
         crate::services::claude_tui::host_input::BusyOperation::for_session(
             &name,
@@ -333,9 +332,9 @@ fn identity_checked_panes_refuse_unmarked_submission_target() {
             std::sync::Arc::new(crate::services::provider::CancelToken::new()),
         )
     });
-    use crate::services::claude_tui::host_input::InputTransport;
-    let submit = crate::services::tui_input::submission_tmux::SubmissionTmux
-        .send_literal(&name, "unexpected");
+    use crate::services::session_host::{AuthorizedHostTarget, SubmitPayload};
+    let submit =
+        AuthorizedHostTarget::submission(&name).submit_plan(SubmitPayload::Literal("unexpected"));
     let submitted = crate::services::claude_tui::input::send_prompt_with_readiness(
         &name,
         "unexpected",
