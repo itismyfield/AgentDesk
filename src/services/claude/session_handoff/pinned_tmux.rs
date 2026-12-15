@@ -206,10 +206,6 @@ fn exited(pid: u32) -> bool {
     }
 }
 impl Pin {
-    pub fn execution_nonce(&self) -> &str {
-        &self.nonce
-    }
-
     /// A failed read is never an absence witness; PID reuse is observed, never signalled.
     pub(crate) fn gone(&self) -> bool {
         use crate::services::process::{ProcessIdentity, ProcessIdentityProbe};
@@ -238,28 +234,14 @@ impl Pin {
 /// Persist and recheck this exact pane before its only destructive command. Reconnects do not
 /// inherit a previous connection's authority, even if the numeric pane id is the same.
 pub async fn end<F, Fut>(
+    provider: &str,
     logical: &str,
     channel: u64,
     expected: Option<&Pin>,
     authorize: F,
 ) -> Result<(), String>
 where
-    F: FnMut(Pin) -> Fut,
-    Fut: std::future::Future<Output = Result<bool, String>>,
-{
-    let command = crate::services::platform::binary_resolver::runtime_command("tmux")
-        .map_err(|e| e.to_string())?;
-    end_with(command, "claude", logical, channel, expected, authorize).await
-}
-
-pub async fn end_for_provider<F, Fut>(
-    provider: &str,
-    logical: &str,
-    channel: u64,
-    authorize: F,
-) -> Result<(), String>
-where
-    F: FnMut(Pin) -> Fut,
+    F: FnMut(Pin, String) -> Fut,
     Fut: std::future::Future<Output = Result<bool, String>>,
 {
     if !matches!(provider, "claude" | "codex") {
@@ -267,7 +249,7 @@ where
     }
     let command = crate::services::platform::binary_resolver::runtime_command("tmux")
         .map_err(|e| e.to_string())?;
-    end_with(command, provider, logical, channel, None, authorize).await
+    end_with(command, provider, logical, channel, expected, authorize).await
 }
 
 /// The pinned end against an injected tmux command, for tests outside this module.
@@ -277,13 +259,16 @@ pub async fn end_with_for_test<F, Fut>(
     logical: &str,
     channel: u64,
     expected: Option<&Pin>,
-    authorize: F,
+    mut authorize: F,
 ) -> Result<(), String>
 where
     F: FnMut(Pin) -> Fut,
     Fut: std::future::Future<Output = Result<bool, String>>,
 {
-    end_with(command, "claude", logical, channel, expected, authorize).await
+    end_with(command, "claude", logical, channel, expected, |pin, _| {
+        authorize(pin)
+    })
+    .await
 }
 
 async fn end_with<F, Fut>(
@@ -295,7 +280,7 @@ async fn end_with<F, Fut>(
     mut authorize: F,
 ) -> Result<(), String>
 where
-    F: FnMut(Pin) -> Fut,
+    F: FnMut(Pin, String) -> Fut,
     Fut: std::future::Future<Output = Result<bool, String>>,
 {
     // The name is spliced into control-mode command text. Letters and digits of any script, as
@@ -318,7 +303,7 @@ where
             SpawnNonceMarker::Unreadable => return Err("legacy marker unreadable".into()),
             _ => (),
         }
-        return if authorize(pin.clone()).await? {
+        return if authorize(pin.clone(), pin.nonce.clone()).await? {
             Ok(())
         } else {
             Err("handoff generation revoked".into())
@@ -354,7 +339,7 @@ where
     if expected.is_some_and(|old| old != &pin) {
         return Err("legacy pane replaced; no close authority".into());
     }
-    if !authorize(pin.clone()).await? {
+    if !authorize(pin.clone(), pin.nonce.clone()).await? {
         return Err("handoff generation revoked".into());
     }
     let same = fields(
@@ -377,7 +362,7 @@ where
     {
         return Err("legacy identity changed before close".into());
     }
-    if !authorize(pin.clone()).await? {
+    if !authorize(pin.clone(), pin.nonce.clone()).await? {
         return Err("handoff generation revoked before close".into());
     }
     control
@@ -638,7 +623,7 @@ pub mod tests {
             logical,
             8077,
             None,
-            move |pin| {
+            move |pin, _| {
                 let mut seen = observed.lock().unwrap();
                 seen.push(pin);
                 let allowed = seen.len() == 1;
@@ -692,7 +677,7 @@ except ProcessLookupError:
                 logical,
                 8077,
                 Some(&pin),
-                |_| async { Ok(true) }
+                |_, _| async { Ok(true) }
             )
             .await
             .is_ok()

@@ -12,13 +12,7 @@ pub fn expired_at(modified: SystemTime, now: SystemTime) -> bool {
     now.duration_since(modified).is_ok_and(|age| age > MAX_IDLE)
 }
 
-pub struct Transcript {
-    pub metadata: Metadata,
-    pub modified: SystemTime,
-    pub expired: bool,
-}
-
-pub fn inspect(path: &Path, now: SystemTime) -> io::Result<Option<Transcript>> {
+pub fn inspect(path: &Path, now: SystemTime) -> io::Result<Option<(Metadata, SystemTime, bool)>> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => metadata,
         Ok(_) => {
@@ -31,11 +25,7 @@ pub fn inspect(path: &Path, now: SystemTime) -> io::Result<Option<Transcript>> {
         Err(error) => return Err(error),
     };
     let modified = metadata.modified()?;
-    Ok(Some(Transcript {
-        metadata,
-        modified,
-        expired: expired_at(modified, now),
-    }))
+    Ok(Some((metadata, modified, expired_at(modified, now))))
 }
 
 pub fn protected_paths() -> io::Result<HashSet<PathBuf>> {

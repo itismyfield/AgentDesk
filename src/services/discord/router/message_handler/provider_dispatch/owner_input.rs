@@ -1309,10 +1309,7 @@ pub(super) fn execute_owned(
         ..turn
     };
     if late.expired_start
-        && !crate::services::discord::previous_provider_session::permits_cold_dispatch(
-            turn.host,
-            turn.tmux_session_name,
-        )
+        && !crate::services::turn_host::permits_cold_dispatch(turn.host, turn.tmux_session_name)
     {
         let error = effect::unsent("expired_session_host_changed".into());
         let _ = settled.send(Err(error.clone()));

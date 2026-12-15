@@ -45,10 +45,7 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
         channel: ChannelId,
         guard: &'a tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<Self, SessionTransitionBusy> {
-        if !Arc::ptr_eq(
-            tokio::sync::OwnedMutexGuard::mutex(guard),
-            &shared.transition_locks().lock(channel),
-        ) {
+        if !shared.transition_locks().holds_guard(channel, guard) {
             return Err(SessionTransitionBusy);
         }
         Ok(Self {
@@ -65,10 +62,7 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
         };
         std::ptr::eq(self.shared, shared)
             && self.channel == channel
-            && Arc::ptr_eq(
-                tokio::sync::OwnedMutexGuard::mutex(guard),
-                &shared.transition_locks().lock(channel),
-            )
+            && shared.transition_locks().holds_guard(channel, guard)
     }
 }
 
@@ -131,6 +125,17 @@ pub struct SessionTransitionLocks(
 );
 
 impl SessionTransitionLocks {
+    pub fn holds_guard(
+        &self,
+        channel: ChannelId,
+        guard: &tokio::sync::OwnedMutexGuard<()>,
+    ) -> bool {
+        Arc::ptr_eq(
+            tokio::sync::OwnedMutexGuard::mutex(guard),
+            &self.lock(channel),
+        )
+    }
+
     pub fn lock(&self, channel_id: ChannelId) -> Arc<tokio::sync::Mutex<()>> {
         if let Some(lock) = self.0.get(&channel_id).and_then(|lock| lock.upgrade()) {
             return lock;

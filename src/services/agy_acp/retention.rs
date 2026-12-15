@@ -4,39 +4,25 @@ use std::path::Path;
 use std::{fs, io};
 
 use crate::services::tui_o::shadow::capture::file_identity;
-use crate::services::tui_o::store::STORE_DIR_NAME;
 use crate::services::tui_o::store::agy_delivery::{Stage, State, Terminal};
 use crate::services::tui_o::store::agy_spool::replay::{
-    AgyOutcome, AgyReplay, checked_dir, open_regular, protect_conversations,
+    AgyOutcome, AgyReplay, checked_dir, for_each_channel, open_regular, protect_conversations,
 };
 use uuid::Uuid;
 
 pub fn protected_conversation_ids(root: &Path) -> io::Result<HashSet<Uuid>> {
-    let mut ids = super::child::live_conversation_ids(root)?;
+    let mut ids = super::child_record::live_conversation_ids(root)?;
     ids.extend(unsettled_conversation_ids(root)?);
     Ok(ids)
 }
 
 fn unsettled_conversation_ids(root: &Path) -> io::Result<HashSet<Uuid>> {
-    let store = checked_dir(root.to_owned())?.join(STORE_DIR_NAME);
-    let store = match checked_dir(store) {
-        Ok(store) => store,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashSet::new()),
-        Err(error) => return Err(error),
-    };
     let mut ids = HashSet::new();
-    for entry in fs::read_dir(store)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if let Some(channel) = name.to_str().and_then(|name| name.parse::<u64>().ok()) {
-            if !entry.file_type()?.is_dir() {
-                return Err(io::Error::from(io::ErrorKind::InvalidData));
-            }
-            protect_conversations(root, channel, &mut ids, |version, replay| {
-                delivery_complete(version, channel, replay)
-            })?;
-        }
-    }
+    for_each_channel(root, |channel| {
+        protect_conversations(root, channel, &mut ids, |version, replay| {
+            delivery_complete(version, channel, replay)
+        })
+    })?;
     Ok(ids)
 }
 
@@ -81,6 +67,7 @@ fn delivery_complete(version: &Path, destination: u64, replay: &AgyReplay) -> bo
 #[cfg(all(test, unix))]
 mod retention_tests {
     use super::*;
+    use crate::services::tui_o::store::STORE_DIR_NAME;
 
     #[cfg(unix)]
     #[test]

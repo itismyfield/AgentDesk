@@ -842,3 +842,41 @@ pub fn launch_endpoint(endpoint: ChannelEndpoint) -> HerdrLaunchEndpoint {
 #[cfg(test)]
 #[path = "turn_host_tests.rs"]
 pub(crate) mod tests;
+
+pub fn permits_cold_dispatch(host: &TurnHost, logical: Option<&str>) -> bool {
+    use crate::services::session_host::{HostKind, HostSessionRef, host_for};
+    cold_dispatch(
+        host,
+        logical.map(|logical| host_for(HostKind::Tmux).presence(HostSessionRef::tmux(logical))),
+    )
+}
+
+fn cold_dispatch(
+    host: &TurnHost,
+    presence: Option<crate::services::session_host::HostPresence>,
+) -> bool {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+    use crate::services::session_host::HostPresence;
+
+    if presence != Some(HostPresence::Missing) {
+        return false;
+    }
+    match host {
+        TurnHost::Herdr(plan) => plan.row.as_ref().is_none_or(|row| match &row.record {
+            HostedRecord::Legacy => true,
+            HostedRecord::Known(record) => record.state == HostedState::Retired,
+            HostedRecord::Unknown(_) => false,
+        }),
+        TurnHost::Tmux => true,
+        TurnHost::Return(plan) => plan.record.state == HostedState::Retired,
+        TurnHost::Refused(_) => false,
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn cold_dispatch_for_tests(
+    host: &TurnHost,
+    presence: Option<crate::services::session_host::HostPresence>,
+) -> bool {
+    cold_dispatch(host, presence)
+}

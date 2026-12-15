@@ -188,26 +188,7 @@ pub(crate) async fn cleanup_row_is_unoccupied_pg(
         && idle_cleanup_session_is_unoccupied(pool, session_key).await
 }
 
-/// Keep background work and approval waits even if the foreground provider is
-/// at a prompt. DB errors or missing rows are unknown, hence not cleanup proof.
-pub async fn idle_cleanup_session_is_unoccupied(pool: &sqlx::PgPool, session_key: &str) -> bool {
-    sqlx::query_scalar::<_, bool>(
-        "SELECT status IN ('idle', 'disconnected', 'aborted')
-             AND active_dispatch_id IS NULL
-             AND COALESCE(active_children, 0) = 0
-             AND NOT EXISTS (
-                 SELECT 1 FROM sessions child
-                 WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL
-             )
-         FROM sessions WHERE session_key = $1",
-    )
-    .bind(session_key)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or(false)
-}
+pub use crate::db::dispatched_sessions::idle_cleanup_session_is_unoccupied;
 
 #[cfg(test)]
 mod idle_cleanup_tests {

@@ -304,7 +304,7 @@ jobs:
               - 'src/services/replay_evidence/root_issuer.rs'
               - 'src/services/session_host/**'
               - 'src/services/session_resume/background.rs'
-              - 'src/services/session_resume/catalog/expiry.rs'
+              - 'src/services/session_selector_validity/transcript.rs'
               - 'src/services/session_resume/catalog/tests.rs'
               - 'src/services/session_resume/host_rebind_tests.rs'
               - 'src/services/stale_turn_reconciler/root_lookup_tests.rs'

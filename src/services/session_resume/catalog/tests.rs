@@ -195,7 +195,7 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
         (ProviderKind::Codex, &home, &codex),
     ] {
         let probe = Probe::in_home(
-            provider,
+            provider.as_str(),
             f.current.clone(),
             PRIOR.into(),
             Some(home.clone()),

@@ -75,7 +75,7 @@ impl Drop for Handle {
 pub(super) fn spawn(record_dir: Option<PathBuf>, cancel_grace: Duration) -> Handle {
     let (tx, rx) = channel();
     let mut actor = Actor {
-        record: record_dir.map(|dir| dir.join(child::RECORD)),
+        record: record_dir.map(|dir| dir.join(super::child_record::RECORD)),
         cancel_grace,
         tx: tx.clone(),
         incarnation: 0,
@@ -166,7 +166,7 @@ impl Actor {
             && *incarnation == self.recorded
         {
             self.recorded = 0;
-            if let Some(Err(error)) = self.record.as_deref().map(child::forget) {
+            if let Some(Err(error)) = self.record.as_deref().map(super::child_record::forget) {
                 tracing::warn!(%error, "agy acp child record kept");
             }
         }
@@ -225,7 +225,7 @@ impl Actor {
         }
         self.stop_child();
         if let Some(record) = &self.record
-            && let Err(error) = child::sweep_recorded(record)
+            && let Err(error) = super::child_record::sweep_recorded(record)
         {
             return self.finish(Err(Failure::Start(format!("이전 agy 정리 실패: {error}"))));
         }
@@ -353,7 +353,7 @@ impl Actor {
                 Ok(session) => {
                     if let Some(path) = &self.record
                         && let Ok(conversation) = uuid::Uuid::parse_str(&session)
-                        && let Err(error) = child::record_session(path, conversation)
+                        && let Err(error) = super::child_record::record_session(path, conversation)
                     {
                         tracing::warn!(%error, "agy retention conversation not recorded");
                     }

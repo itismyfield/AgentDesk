@@ -66,3 +66,22 @@ pub(super) async fn load_for_hosted_execution_pg(
     .await
     .map_err(|error| error.to_string())
 }
+
+pub async fn idle_cleanup_session_is_unoccupied(pool: &sqlx::PgPool, session_key: &str) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT status IN ('idle', 'disconnected', 'aborted')
+             AND active_dispatch_id IS NULL
+             AND COALESCE(active_children, 0) = 0
+             AND NOT EXISTS (
+                 SELECT 1 FROM sessions child
+                 WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL
+             )
+         FROM sessions WHERE session_key = $1",
+    )
+    .bind(session_key)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}

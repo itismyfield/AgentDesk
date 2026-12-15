@@ -21,8 +21,10 @@ use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::herdr_launch::unplaced::{
     Resolution, UNPLACED_QUIET, Unplaced, resolve_unplaced,
 };
-use crate::services::session_host::autostart::spawn::{self as autostart, Ensured};
-use crate::services::session_host::{GrantedServer, PaneProvider, PaneReading, herdr_endpoints};
+use adk_runtime::services::session_host::autostart::spawn::{self as autostart, Ensured};
+use adk_runtime::services::session_host::{
+    GrantedServer, PaneProvider, PaneReading, herdr_endpoints,
+};
 
 /// The channel's user_default endpoint, only when this node executes it.
 pub(in crate::services::discord) fn local_endpoint(
@@ -114,7 +116,7 @@ pub(in crate::services::discord) async fn granted_server(
 
 /// The endpoint's socket has no server, nothing else may start one, and this host may.
 pub(in crate::services::discord) async fn absent(launch: &HerdrLaunchEndpoint) -> bool {
-    use crate::services::session_host::autostart::presence::{self, Presence};
+    use adk_runtime::services::session_host::autostart::presence::{self, Presence};
     let socket = std::path::PathBuf::from(&launch.socket_addr);
     if !autostart::supported(&socket) {
         return false;
@@ -249,21 +251,24 @@ async fn prepare_server(launch: &HerdrLaunchEndpoint) -> Result<(), String> {
 pub async fn recover_expiry(
     shared: &Arc<SharedData>,
     row: &HostedObservation,
-    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    transition: Option<&tokio::sync::OwnedMutexGuard<()>>,
     claimed: bool,
 ) -> Option<Result<(), &'static str>> {
     let pool = shared.pg_pool.as_ref()?;
-    let candidate = expiry_candidate(shared, row).await?;
+    let (candidate, provider, channel) = expiry_candidate(shared, row).await?;
     if claimed {
-        let HostedRecord::Known(record) = &row.record else {
-            return None;
-        };
-        let (provider, channel) = root_replaced::local(shared, record).ok()?;
         root_replaced::remember_candidate(&candidate);
         request(shared, &provider, channel);
         return Some(Err("expired_herdr_recovery_held"));
     }
-    let recovery = root_replaced::recover(shared, pool, &candidate, transition).await;
+    let transition = match transition
+        .map(|guard| SessionTransitionLease::borrow(shared.as_ref(), channel, guard))
+        .transpose()
+    {
+        Ok(transition) => transition,
+        Err(_) => return Some(Err("expired_session_transition_changed")),
+    };
+    let recovery = root_replaced::recover(shared, pool, &candidate, transition.as_ref()).await;
     Some(
         (recovery == root_replaced::Recovery::Retired)
             .then_some(())
@@ -274,7 +279,7 @@ pub async fn recover_expiry(
 async fn expiry_candidate(
     shared: &SharedData,
     row: &HostedObservation,
-) -> Option<RootReplacedCandidate> {
+) -> Option<(RootReplacedCandidate, ProviderKind, ChannelId)> {
     let HostedRecord::Known(record) = &row.record else {
         return None;
     };
@@ -285,7 +290,7 @@ async fn expiry_candidate(
     let pool = shared.pg_pool.as_ref()?;
     root_replaced::current(pool, row).await.ok()?;
     if let Some(candidate) = root_replaced::candidate_for(row) {
-        return Some(candidate);
+        return Some((candidate, provider, channel));
     }
     let launch = local_endpoint(shared, channel.get())?;
     let nonce = on_endpoint(row, &launch)?;
@@ -300,7 +305,11 @@ async fn expiry_candidate(
     let GrantedServer::Replaced(server) = granted_server(&launch, &nonce).await? else {
         return None;
     };
-    RootReplacedCandidate::from_replaced_server(row, &server)
+    Some((
+        RootReplacedCandidate::from_replaced_server(row, &server)?,
+        provider,
+        channel,
+    ))
 }
 
 async fn recover(
@@ -371,7 +380,7 @@ async fn rebooted_pending(
     row: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<(), String> {
-    use crate::services::session_host::{StartIdentity, boot_time};
+    use adk_runtime::services::session_host::{StartIdentity, boot_time};
     let context = crate::services::tui_prompt_dedupe::binding_context::execution_context(
         &record.owner.provider,
         &record.execution_nonce,

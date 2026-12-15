@@ -73,19 +73,9 @@ async fn protection(
     runtime_root: &std::path::Path,
     local_node: Option<&str>,
 ) -> (Option<TranscriptProtection>, Option<TranscriptProtection>) {
-    let Some(ids) = tokio::time::timeout(
-        DB_WAIT,
-        crate::db::dispatched_sessions::load_live_bound_session_ids_pg(pool),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok) else {
+    let Some(ids) = super::protected_transcript_ids(pool, DB_WAIT).await else {
         return (None, None);
     };
-    let ids = ids
-        .into_iter()
-        .filter_map(|id| Uuid::parse_str(id.trim()).ok())
-        .collect::<std::collections::HashSet<_>>();
     let Ok(paths) = transcript_evidence::protected_paths() else {
         return (None, None);
     };

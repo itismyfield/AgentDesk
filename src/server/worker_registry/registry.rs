@@ -5,6 +5,25 @@ use super::*;
 #[cfg(unix)]
 mod transcript_cleanup;
 
+#[cfg(unix)]
+async fn protected_transcript_ids(
+    pool: &PgPool,
+    wait: Duration,
+) -> Option<std::collections::HashSet<uuid::Uuid>> {
+    let ids = tokio::time::timeout(
+        wait,
+        crate::db::dispatched_sessions::load_live_bound_session_ids_pg(pool),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)?;
+    Some(
+        ids.into_iter()
+            .filter_map(|id| uuid::Uuid::parse_str(id.trim()).ok())
+            .collect(),
+    )
+}
+
 impl SupervisedWorkerRegistry {
     pub(crate) fn new(
         config: Config,

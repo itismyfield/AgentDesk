@@ -220,11 +220,11 @@ impl Snapshot {
                 .or_insert_with(|| transcript_evidence::inspect(path, now))
             {
                 Ok(None) => grace_elapsed || (!retained && !executed(passive)),
-                Ok(Some(obs)) => {
+                Ok(Some((metadata, _, expired))) => {
                     !missing_only
-                        && obs.expired
+                        && *expired
                         && (grace_elapsed || (retained && age_from.is_none() && file[1] != 0))
-                        && (cfg!(not(unix)) || (file[1] != 0 && file_id(&obs.metadata) == file))
+                        && (cfg!(not(unix)) || (file[1] != 0 && file_id(metadata) == file))
                 }
                 Err(_) => false,
             };

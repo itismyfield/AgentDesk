@@ -3,7 +3,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 mod transcript;
-pub use transcript::selected_provider_session;
+pub use transcript::{Expired, Probe, selected_provider_session};
 pub(crate) use transcript::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
     selected_provider_resume_selector_with_claude_home,

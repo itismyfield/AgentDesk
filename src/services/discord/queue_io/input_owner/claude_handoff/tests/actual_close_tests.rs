@@ -551,7 +551,7 @@ async fn exact_close_interleaves_with_idle_keep_without_closing_the_remaining_pe
     let entered = tokio::sync::Barrier::new(2);
     let release = tokio::sync::Barrier::new(2);
     let checks = AtomicUsize::new(0);
-    let close = pinned_tmux::end(logical, channel, None, |_| {
+    let close = pinned_tmux::end("claude", logical, channel, None, |_, _| {
         let first = checks.fetch_add(1, Ordering::SeqCst) == 0;
         let (entered, release) = (&entered, &release);
         async move {

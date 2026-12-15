@@ -2,7 +2,7 @@
 pub(in crate::services::discord) mod missing_marker {
     //! An exact marker-loss refusal is a candidate, never proof that its provider ended.
     use super::*;
-    use crate::services::session_host::HerdrUnknown;
+    use adk_runtime::services::session_host::HerdrUnknown;
 
     pub(in crate::services::discord) struct MissingMarkerCandidate(HostedObservation);
     impl MissingMarkerCandidate {
@@ -39,8 +39,8 @@ use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
 use crate::services::discord::recovery_engine::host_reconcile::HostReconcile;
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::herdr_launch::retired_hold::{self, RetiredHoldOutcome};
-use crate::services::session_host::{HerdrExecutionMatch, HerdrMismatch};
 use crate::services::tui_prompt_dedupe as dedupe;
+use adk_runtime::services::session_host::{HerdrExecutionMatch, HerdrMismatch};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +63,7 @@ impl RootReplacedCandidate {
     /// the strict proof still requires its pane gone or left to a lone shell.
     pub(in crate::services::discord) fn from_replaced_server(
         row: &HostedObservation,
-        server: &crate::services::session_host::ReplacedServer,
+        server: &adk_runtime::services::session_host::ReplacedServer,
     ) -> Option<Self> {
         matches!(&row.record, HostedRecord::Known(record)
             if record.state == HostedState::Bound && server.startup)
@@ -243,7 +243,7 @@ pub fn local(
     let node = crate::config::session_hosts::local_node().ok_or("local node unavailable")?;
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
     // A thread's execution is compared with its parent's endpoint, where it runs.
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    use adk_runtime::services::session_host::thread_host::{PolicyHost, parent_policy};
     let PolicyHost::Herdr { endpoint, .. } = parent_policy(channel) else {
         return Err("endpoint unavailable".into());
     };
@@ -592,7 +592,7 @@ pub async fn close_expired_bound(
     shared: &SharedData,
     channel: ChannelId,
     row: &HostedObservation,
-    transition: &SessionTransitionLease<'_, SharedData>,
+    transition: &tokio::sync::OwnedMutexGuard<()>,
     holds: impl std::future::Future<Output = bool>,
 ) -> Result<(), &'static str> {
     let not_closed = "expired_herdr_not_closed";
@@ -602,7 +602,9 @@ pub async fn close_expired_bound(
     if record.state != HostedState::Bound
         || record.owner.discord_token_hash != shared.token_hash
         || record.owner.channel_id != channel.get().to_string()
-        || !transition.matches(shared, channel)
+        || !shared
+            .session_transition_locks
+            .holds_guard(channel, transition)
     {
         return Err(not_closed);
     }

@@ -260,8 +260,7 @@ async fn t7638_a_pane_reads_as_ended_across_a_reboot_only_on_a_replacing_server(
 async fn expired_thirty_day_bound_row_restarts_without_a_cached_candidate_pg() {
     use crate::services::discord::herdr_terminate::root_replaced;
     use crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry;
-    use crate::services::discord::session_transition::SessionTransitionLease;
-    use adk_engine::services::session_resume::catalog::Probe;
+    use adk_engine::services::session_selector_validity::Probe;
 
     let mut real = Real::new().await;
     let claude_home = real.home.home.join("fixture-claude");
@@ -304,7 +303,13 @@ async fn expired_thirty_day_bound_row_restarts_without_a_cached_candidate_pg() {
     crate::services::claude::herdr_turn::hold(NONCE).unwrap();
     real.serve();
     let channel = ChannelId::new(CHANNEL);
-    let probe = Probe::for_channel(ProviderKind::Claude, cwd, id, CHANNEL, LOGICAL).unwrap();
+    let home = crate::services::discord::org_schema::predicted_launch_home(
+        ProviderKind::Claude,
+        Some(CHANNEL),
+        LOGICAL,
+    )
+    .unwrap();
+    let probe = Probe::in_home("claude", cwd, id, home).unwrap();
     assert!(probe.expired(modified).is_none());
     assert!(probe.expired(now).is_some());
     let row = real.fx.row().await.unwrap();
@@ -317,10 +322,8 @@ async fn expired_thirty_day_bound_row_restarts_without_a_cached_candidate_pg() {
             .acquire(channel)
             .await
             .unwrap();
-        let lease =
-            SessionTransitionLease::borrow(real.fx.shared.as_ref(), channel, &transition).unwrap();
         assert_eq!(
-            recover_expiry(&real.fx.shared, &row, Some(&lease), false).await,
+            recover_expiry(&real.fx.shared, &row, Some(&transition), false).await,
             Some(Ok(())),
         );
     }

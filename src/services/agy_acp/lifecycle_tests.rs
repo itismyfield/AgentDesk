@@ -717,7 +717,7 @@ fn an_earlier_child_exit_never_removes_the_next_child_record() {
     );
     let next = pid_file(&dir, "short.log.pid");
     let recorded = || {
-        let record = std::fs::read_to_string(dir.join(child::RECORD)).unwrap_or_default();
+        let record = std::fs::read_to_string(dir.join(child_record::RECORD)).unwrap_or_default();
         record.contains(&format!("\"pid\":{next},"))
     };
     let lost = eventually(Duration::from_millis(500), || !recorded());
@@ -766,7 +766,7 @@ impl Drop for Group {
 
 #[cfg(test)]
 fn write_record(dir: &Path, pid: u32, starttime: Option<u128>, lstart: Option<u128>) -> PathBuf {
-    let path = dir.join(child::RECORD);
+    let path = dir.join(child_record::RECORD);
     let record = serde_json::json!({"pid": pid, "pgid": pid, "starttime": starttime, "macos_lstart_hash": lstart});
     std::fs::write(&path, record.to_string()).unwrap();
     path
@@ -791,7 +791,7 @@ fn boot_sweep_clears_only_the_recorded_group_and_holds_on_probe_errors() {
         identity.persisted_macos_lstart_hash(),
     );
     let reaper = std::thread::spawn(move || leader.child.wait());
-    assert_eq!(child::sweep_recorded(&record), Ok(()));
+    assert_eq!(child_record::sweep_recorded(&record), Ok(()));
     assert!(group_gone(pid) && !record.exists());
     join_within(reaper, WAIT_CAP).unwrap();
 
@@ -800,12 +800,12 @@ fn boot_sweep_clears_only_the_recorded_group_and_holds_on_probe_errors() {
     let wrong = identity.persisted_starttime().map(|t| t + 1);
     let lstart = identity.persisted_macos_lstart_hash().map(|t| t + 1);
     let record = write_record(dir, pid, wrong, lstart);
-    assert_eq!(child::sweep_recorded(&record), Ok(()));
+    assert_eq!(child_record::sweep_recorded(&record), Ok(()));
     assert!(alive(pid) && !record.exists());
 
     // An unverifiable live PID holds: record kept, the actor spawns nothing.
     let record = write_record(dir, pid, None, None);
-    assert!(child::sweep_recorded(&record).is_err() && record.exists() && alive(pid));
+    assert!(child_record::sweep_recorded(&record).is_err() && record.exists() && alive(pid));
     let launch = fake_launch(dir, "short");
     let held = run(
         &actor::spawn(Some(dir.into()), QUICK_CANCEL),

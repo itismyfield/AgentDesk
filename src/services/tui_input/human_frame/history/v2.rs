@@ -297,7 +297,12 @@ pub struct Registry {
     capacity: usize,
 }
 impl Registry {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn at(path: PathBuf) -> Self {
+        Self::open_path(path)
+    }
+
+    fn open_path(path: PathBuf) -> Self {
         Self {
             locks: Arc::new(lock_observation::Locks::new(&path)),
             path,
@@ -325,7 +330,7 @@ impl Registry {
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         let registry = shared
             .entry(path.clone())
-            .or_insert_with(|| Self::at(path))
+            .or_insert_with(|| Self::open_path(path))
             .clone();
         let paths: usize = shared.keys().map(|path| path.as_os_str().len()).sum();
         GAUGE.set(
@@ -674,7 +679,7 @@ impl Registry {
                 .ok_or_else(|| "source not bound".into())
         })
     }
-    pub fn registered(&self, namespace: &str, key: &Value, path: &Path, frame: &str) -> bool {
+    fn registered(&self, namespace: &str, key: &Value, path: &Path, frame: &str) -> bool {
         self.inspect(|state| {
             Ok(state.locate(namespace, key).is_some_and(|(r, e)| {
                 r.frame.hash == hash(frame)

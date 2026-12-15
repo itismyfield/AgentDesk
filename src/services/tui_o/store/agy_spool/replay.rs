@@ -198,6 +198,29 @@ pub(crate) fn replay(
     Ok(result)
 }
 
+pub(crate) fn for_each_channel(
+    root: &Path,
+    mut check: impl FnMut(u64) -> io::Result<()>,
+) -> io::Result<()> {
+    let store = checked_dir(root.to_owned())?.join(STORE_DIR_NAME);
+    let store = match checked_dir(store) {
+        Ok(store) => store,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in fs::read_dir(store)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some(channel) = name.to_str().and_then(|name| name.parse::<u64>().ok()) {
+            if !entry.file_type()?.is_dir() {
+                return Err(io::Error::from(io::ErrorKind::InvalidData));
+            }
+            check(channel)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn protect_conversations(
     root: &Path,
     destination: u64,

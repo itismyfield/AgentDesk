@@ -1300,7 +1300,7 @@ async fn start_reserved_headless_turn_admitted(
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         if expired_provider_session
                             && owner.is_none()
-                            && !previous_provider_session::permits_cold_dispatch(
+                            && !crate::services::turn_host::permits_cold_dispatch(
                                 &turn_host,
                                 tmux_session_name.as_deref(),
                             )

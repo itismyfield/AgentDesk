@@ -5,6 +5,7 @@ mod actor;
 #[cfg(unix)]
 pub use actor::recorded_steering;
 mod child;
+mod child_record;
 #[cfg(unix)]
 mod idle;
 pub mod retention;
