@@ -111,48 +111,38 @@ mod tests {
 
     #[test]
     fn parses_minimal_request_defaults_mode_announce() {
-        let parsed =
-            parse_send_to_agent_body(r#"{"role_id":"td","message":"hi"}"#).expect("should parse");
-        assert_eq!(
-            parsed,
-            ParsedSendToAgentRequest {
-                role_id: "td".to_string(),
-                message: "hi".to_string(),
-                mode: UtilityBotRole::Announce,
-            }
-        );
-    }
-
-    #[test]
-    fn trims_role_id_and_respects_explicit_mode() {
-        let parsed =
-            parse_send_to_agent_body(r#"{"role_id":"  td  ","message":"hi","mode":"notify"}"#)
-                .expect("should parse");
-        assert_eq!(parsed.role_id, "td");
-        assert_eq!(parsed.mode, UtilityBotRole::Notify);
+        for (body, mode) in [
+            (
+                r#"{"role_id":"td","message":"hi"}"#,
+                UtilityBotRole::Announce,
+            ),
+            (
+                r#"{"role_id":"  td  ","message":"hi","mode":"notify"}"#,
+                UtilityBotRole::Notify,
+            ),
+        ] {
+            assert_eq!(
+                parse_send_to_agent_body(body).expect("should parse"),
+                ParsedSendToAgentRequest {
+                    role_id: "td".into(),
+                    message: "hi".into(),
+                    mode,
+                }
+            );
+        }
     }
 
     #[test]
     fn rejects_missing_role_id() {
-        assert_eq!(
-            parse_send_to_agent_body(r#"{"message":"hi"}"#),
-            Err("role_id is required")
-        );
-    }
-
-    #[test]
-    fn rejects_missing_message() {
-        assert_eq!(
-            parse_send_to_agent_body(r#"{"role_id":"td"}"#),
-            Err("message is required")
-        );
-    }
-
-    #[test]
-    fn rejects_unknown_mode() {
-        assert_eq!(
-            parse_send_to_agent_body(r#"{"role_id":"td","message":"hi","mode":"shout"}"#),
-            Err("mode must be announce or notify")
-        );
+        for (body, message) in [
+            (r#"{"message":"hi"}"#, "role_id is required"),
+            (r#"{"role_id":"td"}"#, "message is required"),
+            (
+                r#"{"role_id":"td","message":"hi","mode":"shout"}"#,
+                "mode must be announce or notify",
+            ),
+        ] {
+            assert_eq!(parse_send_to_agent_body(body), Err(message), "{body}");
+        }
     }
 }
