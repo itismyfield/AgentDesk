@@ -62,7 +62,7 @@ fn frozen_cohort(
     bound: &[super::super::binding::BindingEvent],
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<MigrationSnapshot, String> {
-    use super::super::binding::{BindingRecord, BindingTarget};
+    use super::super::binding::bound_source;
     let checkpoint = (store.binding_checkpoint())
         .map_err(|error| format!("input notice migration checkpoint: {error:?}"))?;
     let checkpoint = store.init().binding_floor(checkpoint).unwrap_or(0);
@@ -73,15 +73,7 @@ fn frozen_cohort(
         })
         .collect();
     // A source bound before the freeze but not attached yet starts where its attach will start.
-    for event in bound {
-        let source = match &event.record {
-            BindingRecord::Bound {
-                new: BindingTarget::Source(source),
-                ..
-            }
-            | BindingRecord::Resolved { source, .. } => source,
-            _ => continue,
-        };
+    for source in bound.iter().filter_map(bound_source) {
         if frozen.iter().any(|(known, ..)| known == source) {
             continue;
         }
