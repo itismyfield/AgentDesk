@@ -71,24 +71,13 @@ pub(super) fn observe_bridge_completion(channel: ChannelId, task: tokio::task::J
     }
 }
 
-pub static WRONG_CAPTURE_CHANNEL: std::sync::Mutex<Option<ChannelId>> = std::sync::Mutex::new(None);
-pub(super) fn capture_channel(channel: ChannelId) -> ChannelId {
-    let mut wrong = WRONG_CAPTURE_CHANNEL.lock().unwrap();
-    if *wrong == Some(channel) {
-        *wrong = None;
-        ChannelId::new(channel.get() + 1)
-    } else {
-        channel
-    }
-}
-
 pub fn completion_postlude_fixture(
     bridge: &mut TurnBridgeContext,
     durable: InflightTurnState,
     shared: &Arc<SharedData>,
     pin: WatcherClaimIncarnation,
     clear_fence: tokio::sync::OnceCell<ChannelClearFence>,
-    completion: Option<(&str, String, &str)>,
+    completion: Option<(&str, String)>,
 ) -> impl std::future::Future<Output = ()> + use<> {
     let owner = bridge.channel_id;
     let (completion_guard, mut inflight_guard) =
@@ -167,21 +156,15 @@ pub fn completion_postlude_fixture(
         inflight_guard,
         inflight_state: durable.clone(),
     };
-    if let Some((response, turn_id, case)) = completion {
+    if let Some((response, turn_id)) = completion {
         ctx.turn_id = turn_id;
         ctx.user_msg_id = Some(MessageId::new(9001)); // Predates the routine's own clear.
         state.adk_session_key = Some("isolated-routine-attempt".into());
         state.new_session_id = Some("routine-provider-session".into());
         state.full_response = response.into();
         state.user_text_owned = "브리핑".into();
-        (
-            state.terminal_delivery_committed,
-            state.preserve_inflight_for_cleanup_retry,
-            state.cancelled,
-        ) = (true, false, case == "cancelled");
-        if case == "token_cancelled" {
-            ctx.cancel_token.cancelled.store(true, Ordering::Release);
-        }
+        state.terminal_delivery_committed = true;
+        state.preserve_inflight_for_cleanup_retry = false;
     }
     completion_postlude::run_completion_postlude(ctx, state)
 }
