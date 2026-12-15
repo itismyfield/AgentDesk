@@ -8,8 +8,12 @@ use super::clock::{CatchUpClock, SYSTEM_CLOCK};
 use super::{CatchUpRetryState, SharedData};
 use crate::services::provider::ProviderKind;
 
+pub(in crate::services::discord) type RegisterCandidates =
+    fn(&SharedData, &ProviderKind, Vec<ChannelId>);
+
 // Retry inputs and the clock share the sweep's lifetime.
 pub(super) struct CatchUpDeps<'a, A: CatchUpDiscordApi + ?Sized> {
+    pub(super) boot: Option<RegisterCandidates>,
     pub(super) api: &'a A,
     pub(super) shared: &'a Arc<SharedData>,
     pub(super) provider: &'a ProviderKind,
@@ -25,6 +29,7 @@ static EMPTY_PENDING_RETRY_CHANNELS: LazyLock<HashSet<ChannelId>> = LazyLock::ne
 impl<'a, A: CatchUpDiscordApi + ?Sized> CatchUpDeps<'a, A> {
     pub(super) fn new(api: &'a A, shared: &'a Arc<SharedData>, provider: &'a ProviderKind) -> Self {
         Self {
+            boot: None,
             api,
             shared,
             provider,

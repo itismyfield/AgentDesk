@@ -12,9 +12,7 @@ use super::super::outbound::delivery_record as dr;
 use super::super::outbound::turn_output_controller as toc;
 use super::super::placeholder_controller::{PlaceholderKey, PlaceholderLifecycle};
 use super::super::turn_finalizer::TurnKey;
-use crate::services::discord::{
-    DeliveryLeaseCell, DeliveryLeaseHeartbeat, DeliveryLeaseKey, LeaseHolder, lease_now_ms,
-};
+use crate::services::discord::{DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder};
 /// #3089 A5: the bridge short-replace cut-over decision, computed at the site-5
 /// lease-acquire site (mod.rs ~6134).
 ///
@@ -116,34 +114,6 @@ pub(super) fn bridge_terminal_lease_range(
     cutover_range.filter(|_| !cutover_short_replace)
 }
 
-/// #3089 A5: adapts the bridge's `DeliveryLeaseHeartbeat` to [`toc::PostHeartbeat`].
-/// Holds the `Arc` (the controller drives the lease behind a borrowed `&cell`) and
-/// spawns the SAME `DeliveryLeaseHeartbeat::spawn` the legacy `BridgeDeliveryLease::acquire`
-/// used (terminal_delivery.rs:529, #3041 P1-2 / #3151 — identical renew cadence);
-/// the guard Drop aborts the renew task BEFORE the inline commit (#3151 ordering).
-/// Mirrors A4's `WatcherPostHeartbeat`.
-pub(super) struct BridgePostHeartbeat {
-    pub(super) cell: Arc<DeliveryLeaseCell>,
-}
-
-impl toc::PostHeartbeat for BridgePostHeartbeat {
-    fn start(
-        &self,
-        holder: LeaseHolder,
-        key: DeliveryLeaseKey,
-    ) -> Box<dyn toc::PostHeartbeatGuard> {
-        Box::new(BridgePostHeartbeatGuard {
-            _heartbeat: DeliveryLeaseHeartbeat::spawn(self.cell.clone(), holder, key),
-        })
-    }
-}
-
-struct BridgePostHeartbeatGuard {
-    _heartbeat: DeliveryLeaseHeartbeat,
-}
-
-impl toc::PostHeartbeatGuard for BridgePostHeartbeatGuard {}
-
 fn prepare_bridge_delivery<'a>(
     shared: &'a SharedData,
     watcher_owner_channel_id: ChannelId,
@@ -152,13 +122,11 @@ fn prepare_bridge_delivery<'a>(
     expected_range: (u64, u64),
 ) -> (
     LeaseHolder,
-    BridgePostHeartbeat,
+    Arc<DeliveryLeaseCell>,
     impl Fn((u64, u64)) -> bool + 'a,
 ) {
-    let holder = super::terminal_delivery::next_bridge_lease_holder();
-    // Reclaim before controller acquisition; the heartbeat retains the same cell.
-    cell.reclaim_if_expired(lease_now_ms());
-    let heartbeat = BridgePostHeartbeat { cell: cell.clone() };
+    let holder = LeaseHolder::Bridge;
+    let heartbeat = cell.clone();
     let advance = move |range: (u64, u64)| -> bool {
         debug_assert_eq!(range, expected_range);
         super::terminal_delivery::advance_tmux_relay_confirmed_end(
@@ -1468,6 +1436,10 @@ mod tests {
             delivery_channel: ChannelId,
             owner_channel: ChannelId,
         ) -> toc::DeliveryOutcome {
+            let owner_turn = TurnKey {
+                channel_id: owner_channel,
+                ..turn()
+            };
             deliver_short_replace_via_controller(
                 gw,
                 shared.as_ref(),
@@ -1480,8 +1452,8 @@ mod tests {
                 MessageId::new(MSG),
                 "answer body",
                 "answer body",
-                turn(),
-                Some(lease_key()),
+                owner_turn,
+                Some(DeliveryLeaseKey::from(owner_turn)),
                 START,
                 END,
                 None,
@@ -2009,12 +1981,18 @@ mod tests {
         // mid-POST and is stopped before the commit so the renew loop never races it.
         #[tokio::test(flavor = "current_thread", start_paused = true)]
         async fn bridge_short_replace_heartbeat_before_commit() {
-            use crate::services::discord::{DELIVERY_LEASE_HEARTBEAT_MS, DeliveryLeaseHeartbeat};
-            let cell = Arc::new(DeliveryLeaseCell::new(ch()));
-            let holder = LeaseHolder::Bridge { attempt_id: 1 };
-            let short = lease_now_ms().saturating_add(100);
-            assert!(cell.try_acquire(lease_key(), holder, START, END, short));
-            let hb = DeliveryLeaseHeartbeat::spawn(cell.clone(), holder, lease_key());
+            use crate::services::discord::DeliveryLeaseHeartbeat;
+            use crate::services::discord::delivery_lease_cell::DELIVERY_LEASE_HEARTBEAT_MS;
+            use std::sync::atomic::{AtomicU64, Ordering};
+            let clock = Arc::new(AtomicU64::new(0));
+            let cell = Arc::new(DeliveryLeaseCell::with_clock_for_test(ch(), clock.clone()));
+            let holder = LeaseHolder::Bridge;
+            let short = 100;
+            let epoch = cell
+                .acquire(lease_key(), holder, START, END, short)
+                .expect("lease");
+            let hb = DeliveryLeaseHeartbeat::spawn(cell.clone(), epoch);
+            clock.store(90, Ordering::Relaxed);
             for _ in 0..3 {
                 tokio::time::advance(std::time::Duration::from_millis(
                     DELIVERY_LEASE_HEARTBEAT_MS,
@@ -2022,6 +2000,7 @@ mod tests {
                 .await;
                 tokio::task::yield_now().await;
             }
+            clock.store(short + 1, Ordering::Relaxed);
             let renewed = match cell.read() {
                 LeaseSnapshot::Leased { deadline_ms, .. } => deadline_ms,
                 other => panic!("still Leased mid-POST, got {other:?}"),
@@ -2030,13 +2009,7 @@ mod tests {
             hb.stop();
             tokio::task::yield_now().await;
             assert!(
-                cell.commit(
-                    holder,
-                    lease_key(),
-                    START,
-                    END,
-                    crate::services::discord::LeaseOutcome::Delivered
-                ),
+                cell.commit(epoch, crate::services::discord::LeaseOutcome::Delivered),
                 "the holder's own commit succeeds after heartbeat-stop (#3151)"
             );
         }
@@ -2095,15 +2068,30 @@ mod tests {
         async fn bridge_short_replace_routes_edit_to_delivery_channel() {
             let shared = make_shared_data_for_tests();
             // The lease cell is keyed by the OWNER channel (delivery_lease(owner)).
-            let cell = Arc::new(DeliveryLeaseCell::new(owner_ch()));
+            let cell = shared.delivery_lease(owner_ch());
             assert_ne!(CH, OWNER_CH, "delivery and owner channels must differ");
             assert_eq!(shared.committed_relay_offset(ch()), 0);
             assert_eq!(shared.committed_relay_offset(owner_ch()), 0);
 
-            let gw = gateway(ReplaceLongMessageOutcome::EditedOriginal, true);
+            let mut gw = gateway(ReplaceLongMessageOutcome::EditedOriginal, true);
+            let owner_cell = cell.clone();
+            gw.hook = Some(Arc::new(move || {
+                assert!(matches!(
+                    owner_cell.read(),
+                    LeaseSnapshot::Leased { holder: LeaseHolder::Bridge, key, start: START, end: END, .. }
+                    if key.channel_id() == owner_ch()
+                ));
+            }));
             let outcome = run_split(&gw, &shared, &cell, ch(), owner_ch()).await;
             assert!(
-                matches!(outcome, toc::DeliveryOutcome::Delivered { .. }),
+                matches!(
+                    outcome,
+                    toc::DeliveryOutcome::Delivered {
+                        committed_to: END,
+                        replace_kind: Some(toc::ReplaceDeliveryKind::EditedOriginal),
+                        ..
+                    }
+                ),
                 "EditedOriginal → Delivered"
             );
 

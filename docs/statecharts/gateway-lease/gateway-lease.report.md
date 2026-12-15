@@ -109,7 +109,7 @@ intake and posting boundary.
 | `PAcquire` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:281` checks and takes the lock while polling. |
 | `NTryLock`, `NStart` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:471` starts lease selection and uses the lock attempt at `src/services/discord/runtime_bootstrap/gateway_lease.rs:379`. |
 | `NYieldEnd`, `NAfterGrace` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:183` checks the holder and grace during the yield loop and `src/services/discord/runtime_bootstrap/gateway_lease.rs:522` attempts acquisition after that path. |
-| `NStandbyTake` | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:634` starts the standby acquisition loop. |
+| `NStandbyTake` | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs` `spawn_standby_gateway_retry` starts the standby acquisition loop. |
 | `NKeepaliveYield` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:804` decides to hand back and `src/services/discord/runtime_bootstrap/gateway_lease.rs:822` releases. |
 | `Arrive` | `src/services/discord/router/intake_gate.rs:585` checks for a remote writer before attachments and busy queue effects. `src/services/discord/router/intake_dispatch/writer_hold.rs:4` checks direct admission and its asynchronous placement recheck is at `src/services/discord/router/intake_dispatch/writer_hold.rs:18`. |
 | `Deliver` | `src/services/discord/catch_up.rs:552` runs both sweeps. `src/services/discord/catch_up/phase1_sweep.rs:703` and `src/services/discord/catch_up/phase2_sweep.rs:468` enqueue under the current owner observation and claim token. |
@@ -125,7 +125,7 @@ paths below.
 | PG execution observation at boot and refresh | `src/services/discord/runtime_bootstrap.rs:274` prepares the observation. `src/services/discord/runtime_bootstrap/owner_cleanup.rs:98` refreshes it. `src/services/discord/runtime_bootstrap/owner_execution.rs:115` installs it at boot, `src/services/discord/runtime_bootstrap/owner_execution.rs:197` suspends on a remote observation and `src/services/discord/runtime_bootstrap/owner_execution.rs:202` and `src/services/discord/runtime_bootstrap/owner_execution.rs:238` resume or install the local view. |
 | Gateway live text and busy-inject | `src/services/discord/router/intake_gate/gate.rs:38` stops the remote input at the gateway. The early check also protects the busy branch at `src/services/discord/router/intake_gate.rs:993`. |
 | Gateway attachments and direct text dispatch | `src/services/discord/router/intake_gate.rs:499` handles attachment admission. `src/services/discord/router/intake_dispatch.rs:200` and `src/services/discord/router/intake_dispatch.rs:229` admit before moving the O checkpoint. `src/services/discord/router/intake_dispatch.rs` handles nonlocal attachments. `src/services/discord/router/intake_dispatch.rs:293` preserves the checkpoint on a writer block and `src/services/discord/router/intake_dispatch/notice.rs:33` returns silently for a remote O writer. |
-| Boot history catch-up | `src/services/discord/runtime_bootstrap/recovery_flush.rs:43` runs the boot sweep through `src/services/discord/catch_up/tenure_gate.rs:14`. Provisional tenure schedules a retry at `src/services/discord/catch_up/tenure_gate.rs:30`. |
+| Boot history catch-up | `src/services/discord/runtime_bootstrap/recovery_flush.rs:43` calls `boot_catch_up` in `src/services/discord/catch_up/tenure_gate.rs`. The implementation (`boot_catch_up` in `src/services/discord/catch_up.rs`) schedules the retry for provisional tenure. |
 | Periodic catch-up | `src/services/discord/runtime_bootstrap/framework_setup.rs:117` starts the periodic job, which calls catch-up at `src/services/discord/runtime_bootstrap/spawns.rs:578`. |
 | Queue-drain catch-up | `src/services/discord/runtime_bootstrap/shared_data.rs:5` wires the retry entry at `src/services/discord/catch_up.rs:416`. |
 | Both sweep phases | `src/services/discord/catch_up/o_threads.rs:20` discovers active O children. `src/services/discord/catch_up/o_threads.rs:70` skips remote candidates without moving their recovery cursor. `src/services/discord/catch_up/o_threads.rs:119` prepares any original attachments and rechecks the owner at enqueue. The phases advance the durable frontier at `src/services/discord/catch_up/phase1_sweep.rs:242` and `src/services/discord/catch_up/phase2_sweep.rs:213`. |
@@ -204,6 +204,12 @@ TLC 1.7.4 checked the 18 `GatewayTenureQueue` configurations on WSL (`java -work
 | Other expected violations | `DesignKnownGaps` `NoReverseDuplicate`; `DesignKnownGapsFrontGuard` `NoLiveLeftDuplicate`; `R1Refused` `NewInputServed`; `R3Handback`, `R3HandbackNoExec` `NoLeaselessRetryBlock` |
 
 After the reacquire attempt is refused, the holder lookup opens its own connection from the pool's options (`gateway_lease_diagnostics::read_holder`). Because of that, a saturated `PgPool` cannot hide a peer holder, and the keepalive still self-fences.
+
+### Heartbeat and grant-epoch fence
+
+`GatewayLease.tla` acquire/yield and `GatewayTenureQueue.tla` `NLose`, `NBackendEnd`, `NReacquire` and `NTaken` keep the same transitions. `AdvisoryLockLease::try_acquire_with_application_name` assigns the PostgreSQL grant epoch only when the advisory session wins. `AdvisoryLockLease::ping` renews that session's idle timeout; client-side EOF or projected expiry does not release another session's lock. `OwnershipGate::{begin_gateway,refresh_gateway,suspend_gateway,resume_gateway,close_gateway}` projects that authority for writer admission. A late heartbeat or old gateway task cannot reopen a newer or closed runtime.
+
+Gateway heartbeat remains 15 seconds with a default 300-second PostgreSQL idle expiry. The cluster leader uses the same session grant/heartbeat mechanism with idle expiry no shorter than three heartbeat intervals. The separate delivery cell uses a 15-second lease and 5-second heartbeat: a fresh claimant can replace an expired grant, but cannot displace a live grant or change its predecessor's settled delivery evidence. These correspondences were traced in code; TLC was not rerun for the grant-epoch fences.
 
 ### Post-deploy observation
 

@@ -47,12 +47,7 @@ fn a_sink_frame_waits_only_for_its_confirmed_admission() {
             registry
                 .register(ProviderKind::Codex.as_str().to_string(), shared)
                 .await;
-            let gateway = Arc::new(ShortReplaceFakeGateway {
-                outcome: super::super::super::formatting::ReplaceLongMessageOutcome::EditedOriginal,
-                ok: true,
-                replace_calls: std::sync::atomic::AtomicUsize::new(0),
-                on_replace: None,
-            });
+            let gateway = Arc::new(ShortReplaceFakeGateway::default());
             let mut sink = SessionBoundDiscordRelaySink::new(registry);
             sink.test_gateway = Some(gateway.clone());
             let mut delivery = delivery_with_fence_offset(session, None, 702, "B", Some(0));
