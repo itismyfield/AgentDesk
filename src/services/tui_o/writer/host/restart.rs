@@ -12,7 +12,6 @@ impl<I: HostIo> Hosted<'_, I> {
         let mut retried = false;
         let mut observed = missing::Observation::default();
         loop {
-            // Preserve evidence from before this run, including changes before it joined.
             let known: Vec<_> = store
                 .cursors()
                 .map(|cursor| {
@@ -20,14 +19,15 @@ impl<I: HostIo> Hosted<'_, I> {
                     (cursor.source.clone(), present)
                 })
                 .collect();
-            let observation = resume::with_proof_budget(observed.starting(&self), |alarm| {
-                hold_after_policy(
-                    &self.alarms,
-                    channel,
-                    "missing-source restart metadata wait cap reached",
-                    alarm,
-                );
-            });
+            let observation =
+                resume::with_proof_budget(Box::pin(observed.starting(&self)), |alarm| {
+                    hold_after_policy(
+                        &self.alarms,
+                        channel,
+                        "missing-source restart metadata wait cap reached",
+                        alarm,
+                    );
+                });
             let Some(observation) = unless_stopped(&self.stopping, observation).await else {
                 break;
             };
@@ -147,7 +147,7 @@ impl<I: HostIo> Hosted<'_, I> {
             };
             let successor = unless_stopped(
                 &self.stopping,
-                budget.wait(proof, |alarm| {
+                budget.wait(Box::pin(proof), |alarm| {
                     hold_after_policy(
                         &self.alarms,
                         self.channel,
