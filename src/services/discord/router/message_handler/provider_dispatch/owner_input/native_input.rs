@@ -158,7 +158,7 @@ pub(super) fn submit(
     prepared: PreparedPayload,
     leaf: effect::Leaf,
     native: Option<Producer>,
-) -> Result<(), String> {
+) -> Attempt {
     let completion = match native {
         Some(native) => {
             let intent = native.intent.clone();
@@ -174,10 +174,7 @@ pub(super) fn submit(
         None => tokio::runtime::Handle::current()
             .block_on(pump::submit_front(mailbox, front, prepared, clock, leaf))?,
     };
-    match completion {
-        Completion::Submitted => Ok(()),
-        other => Err(format!("{other:?}")),
-    }
+    completion.for_handoff()
 }
 
 #[cfg(test)]

@@ -35,10 +35,12 @@ pub struct HerdrInterruptState {
     pub(crate) turn_nonce: Option<String>,
     #[cfg(unix)]
     pub recovery_notices: Mutex<std::collections::HashSet<String>>,
+    #[cfg(unix)]
+    pub exit_logged: AtomicBool,
 }
 
 /// Writes a recorded turn start to that turn's durable row; the Discord layer installs it.
-pub type TurnStartSink =
+type TurnStartSink =
     fn(&crate::db::dispatched_sessions::hosted_execution::HostedOwner, &str, &HerdrTurnStart);
 static TURN_START_SINK: std::sync::OnceLock<TurnStartSink> = std::sync::OnceLock::new();
 
@@ -512,6 +514,8 @@ impl CancelToken {
             turn_nonce: self.turn_nonce().map(str::to_owned),
             #[cfg(unix)]
             recovery_notices: Mutex::default(),
+            #[cfg(unix)]
+            exit_logged: AtomicBool::new(false),
         });
         self.bind_interrupt_session(provider, &owner.logical_key);
         if let Some(nonce) = self.turn_nonce() {

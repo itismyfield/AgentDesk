@@ -2,6 +2,8 @@ use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
+pub(crate) use crate::services::agent_protocol::claude_record::claude_sidechain_record;
 use crate::services::agent_protocol::{RuntimeHandoffKind, codex_payload_turn_id};
 use crate::services::provider::ProviderKind;
 
@@ -12,10 +14,8 @@ mod claude_meta;
 pub use claude_meta::native_notification_turn_open;
 pub(crate) use claude_meta::recent_background_activity;
 pub(crate) use claude_meta::{
-    CompactionStep, IdleCompaction, claude_idle_without_marker,
-    closed_compactions as claude_closed_compactions, completed_reply as claude_completed_reply,
-    confirmed_terminal as claude_confirmed_terminal, idle_metadata as claude_idle_metadata,
-    quiet_stop_summary as claude_quiet_stop_summary, record_session as claude_record_session,
+    CompactionStep, IdleCompaction, claude_idle_without_marker, claude_interrupt_text,
+    closed_compactions as claude_closed_compactions,
 };
 #[path = "tui_turn_state/completion_scan.rs"]
 mod completion_scan;
@@ -188,7 +188,7 @@ fn latest_record_in(provider: &ProviderKind, lines: &[String]) -> Option<i64> {
 fn provider_record_is_conversation(provider: &ProviderKind, json: &Value) -> bool {
     match provider {
         ProviderKind::Claude => matches!(
-            claude_envelope_turn_state(json),
+            ClaudeRecord::new(json).turn_state(),
             Some(TuiTurnState::Idle | TuiTurnState::Streaming | TuiTurnState::UserSubmitted)
         ),
         ProviderKind::Codex => match json.get("type").and_then(Value::as_str) {
@@ -504,149 +504,6 @@ fn read_recent_jsonl_window(
         lines,
         window_covers_file: start == 0,
     })
-}
-
-/// #3221: the exact set of trailing `[Request interrupted by user…]` markers
-/// claude writes when a turn is aborted by a session-preserving interrupt (ESC
-/// for the TUI / stream-json `control_request{interrupt}` for the wrapper,
-/// #3207). Verified from real transcripts — these are the only two variants.
-///
-/// Matching is by EXACT equality (not prefix), so a user-TYPED prompt like
-/// `[Request interrupted by user story…]` can never false-positive. A future
-/// unknown variant becoming a false-NEGATIVE is safe (the turn merely stays busy
-/// and self-heals on the next turn); a false-POSITIVE is not (it would drop a
-/// real in-flight user turn). Add new variants here as they are observed.
-const CLAUDE_INTERRUPT_MARKERS: [&str; 2] = [
-    "[Request interrupted by user]",
-    "[Request interrupted by user for tool use]",
-];
-
-/// #3221: detect the trailing `[Request interrupted by user]` envelope claude
-/// writes when a turn is aborted by a session-preserving interrupt (ESC for the
-/// TUI / stream-json `control_request{interrupt}` for the wrapper, #3207).
-///
-/// The marker is a `type=user` envelope whose `message.content` is effectively a
-/// SINGLE text block that IS exactly one of `CLAUDE_INTERRUPT_MARKERS` (the
-/// plain and the `… for tool use` variants). Matching is deliberately narrow on
-/// two axes:
-///   - single-block only: a multi-block user message that merely *includes* a
-///     marker-looking block alongside real content is rejected, so a genuine
-///     in-flight user turn is never dropped;
-///   - exact equality (not prefix): a user-typed prompt such as
-///     `[Request interrupted by user story…]` never trips it.
-/// `content` may also be a plain string (older shape); the same exact check
-/// applies. Coincidental conversation text or `tool_result` payloads that merely
-/// mention "interrupted" therefore never match.
-fn claude_user_envelope_is_interrupt_marker(json: &Value) -> bool {
-    let Some(content) = json
-        .get("message")
-        .and_then(|message| message.get("content"))
-    else {
-        return false;
-    };
-    let text = match content {
-        // Plain-string content: the whole string must be the marker.
-        Value::String(text) => text.as_str(),
-        // Array content: must be exactly one block, and that block must be a
-        // `text` block whose text is the marker. Rejecting >1 block prevents a
-        // multi-block message that merely embeds a marker-looking block from
-        // being misclassified as a turn terminator.
-        Value::Array(blocks) => {
-            let [block] = blocks.as_slice() else {
-                return false;
-            };
-            if block.get("type").and_then(Value::as_str) != Some("text") {
-                return false;
-            }
-            let Some(text) = block.get("text").and_then(Value::as_str) else {
-                return false;
-            };
-            text
-        }
-        _ => return false,
-    };
-    let text = text.trim();
-    CLAUDE_INTERRUPT_MARKERS
-        .iter()
-        .any(|marker| text == *marker)
-}
-
-fn claude_envelope_turn_state(json: &Value) -> Option<TuiTurnState> {
-    if claude_sidechain_record(json) {
-        return None;
-    }
-    match json.get("type").and_then(Value::as_str)? {
-        "result" => Some(TuiTurnState::Idle),
-        "assistant" => Some(TuiTurnState::Streaming),
-        // #3221: a turn aborted via a session-preserving interrupt leaves a
-        // trailing `[Request interrupted by user]` user envelope as the newest
-        // entry. It is `type=user` but marks the turn as ENDED, not a fresh
-        // submission. Classifying it `UserSubmitted` left the JSONL-authoritative
-        // busy gate (#3208) reporting the stopped turn as in-flight forever, so
-        // the next user message was wrongly queued as `*_tui_busy_pre_submit`
-        // after a ⏳-removal / `!stop` / `/stop` / watchdog stop. Treat the
-        // interrupt marker as Idle so the next input starts a fresh turn.
-        "user" if claude_user_envelope_is_interrupt_marker(json) => Some(TuiTurnState::Idle),
-        "user" => Some(TuiTurnState::UserSubmitted),
-        // `permission-mode` envelopes (e.g. `bypassPermissions` adoption after
-        // a fresh session start triggered by hard_reset or `/compact`) are not
-        // turn-state signals. If we returned `None` here, the tail walker
-        // would skip them and fall back to the previous turn's `result`
-        // envelope — declaring the new turn already idle and tearing the
-        // watcher down before the first assistant line gets written
-        // (#2712, #2716). Map them to `Unknown` so the gate keeps waiting
-        // for a real turn-state envelope.
-        //
-        // NOTE (#3030): we intentionally do NOT generalize this to the whole
-        // `is_interactive_mode_housekeeping_type` family here. In the *standard*
-        // observer (`observe_jsonl_window_turn_state`) `None` means "walk back to the
-        // prior envelope" while `Unknown` means "stop and report Unknown". A
-        // completed turn legitimately trails housekeeping like `{"type":"mode"}`
-        // (see `structured_jsonl_ready_terminator_with_trailing_housekeeping`),
-        // and the observer must walk back across it to the real terminator and
-        // report Idle. The `permission-mode` special case is the lone exception
-        // because it appears on a *fresh session restart* with only a stale
-        // previous `result` beneath it (the #2712 race). The structural
-        // mode-family hardening for #3030 lives in the strict offset-behind scan
-        // and the torn-write skip, where `None`/`Unknown` are treated
-        // identically (both skipped), so it cannot regress this walk-back.
-        "permission-mode" => Some(TuiTurnState::Unknown),
-        "system" => match json.get("subtype").and_then(Value::as_str) {
-            Some("turn_duration" | "stop_hook_summary" | "init") => Some(TuiTurnState::Idle),
-            // A scheduled task starts its turn before its first conversation record lands.
-            Some("scheduled_task_fire") => Some(TuiTurnState::UserSubmitted),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-pub(crate) fn claude_sidechain_record(record: &Value) -> bool {
-    record["isSidechain"] == true
-}
-
-fn claude_partial_turn_state(line: &str) -> Option<TuiTurnState> {
-    if !line.trim_start().starts_with('{') {
-        return None;
-    }
-    match top_level_string_field_fragment(line, "type")?.as_str() {
-        "assistant" => Some(TuiTurnState::Streaming),
-        "user" => Some(TuiTurnState::UserSubmitted),
-        "result" => Some(TuiTurnState::Idle),
-        // Mirror the full-envelope classifier: do not fall back through
-        // permission-mode lines (#2712, #2716).
-        "permission-mode" => Some(TuiTurnState::Unknown),
-        "system" => match top_level_string_field_fragment(line, "subtype")?.as_str() {
-            "turn_duration" | "stop_hook_summary" | "init" => Some(TuiTurnState::Idle),
-            "scheduled_task_fire" => Some(TuiTurnState::UserSubmitted),
-            _ => None,
-        },
-        // As with `claude_envelope_turn_state`, the broader mode-family
-        // hardening (#3030) is intentionally NOT applied here — the partial
-        // classifier feeds the same walk-back observer, which must reach the
-        // real terminator beneath a completed turn's trailing `mode` line.
-        _ => None,
-    }
 }
 
 fn top_level_string_field_fragment(line: &str, expected_key: &str) -> Option<String> {
@@ -1260,7 +1117,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            claude_envelope_turn_state(&prose),
+            ClaudeRecord::new(&prose).turn_state(),
             Some(TuiTurnState::UserSubmitted)
         );
         assert!(!envelope_is_turn_end_terminator(
@@ -1288,7 +1145,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            claude_envelope_turn_state(&multi_block),
+            ClaudeRecord::new(&multi_block).turn_state(),
             Some(TuiTurnState::UserSubmitted)
         );
         assert!(!envelope_is_turn_end_terminator(
@@ -1314,7 +1171,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            claude_envelope_turn_state(&marker),
+            ClaudeRecord::new(&marker).turn_state(),
             Some(TuiTurnState::Idle)
         );
         assert!(envelope_is_turn_end_terminator(
