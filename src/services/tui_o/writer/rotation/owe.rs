@@ -18,6 +18,8 @@ use crate::services::tui_o::store::spool::source_key;
 #[cfg(unix)]
 mod observe_memo;
 #[cfg(unix)]
+mod terminal_capture;
+#[cfg(unix)]
 use super::super::input_facts::native::receipt_note::{held, held_pending, unbound};
 
 /// Receives every owed record with its stored source, even when derivation yields nothing.
@@ -558,115 +560,6 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     #[cfg(unix)]
-    fn native_idle(&self, source: &SourceId) -> bool {
-        // The typed port rechecks the latest binding; Current is a resume-time history hint.
-        self.native
-            .as_ref()
-            .and_then(|native| native.seeds.get(source))
-            .is_some_and(|seed| {
-                seed.projection().is_ok_and(|seed| {
-                    seed.idle()
-                        && self
-                            .complete_native_capture(source, seed.through())
-                            .is_some()
-                })
-            })
-    }
-
-    /// The buffered unterminated tail, once the seed has every complete record before it.
-    #[cfg(unix)]
-    pub fn raw_tail(
-        &self,
-        source: &SourceId,
-    ) -> Option<super::super::input_facts::native::terminal::Tail> {
-        let reader = self.readers.iter().find(|r| &r.source == source)?;
-        let capture = reader
-            .capture
-            .as_ref()
-            .filter(|_| reader.pending.is_none())?;
-        let seed = self.native.as_ref()?.seeds.get(source)?.projection().ok()?;
-        let fingerprint = capture.fingerprint().ok()?;
-        let buffered = !capture.tail().is_empty() && fingerprint.len == capture.read_through();
-        (buffered && seed.through() == capture.captured_through()).then(|| {
-            super::super::input_facts::native::terminal::Tail {
-                through: seed.through(),
-                prefix_hash: capture.prefix_hash(),
-                digest: blake3::hash(capture.tail()).to_hex().to_string(),
-                fingerprint,
-            }
-        })
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn reuse_raw_witness<'a>(
-        &self,
-        source: &SourceId,
-        raw: &'a super::super::input_facts::native::terminal::RawWitness,
-    ) -> Option<&'a super::super::input_facts::native::terminal::RawWitness> {
-        (self.raw_tail(source).as_ref() == Some(&raw.tail)).then_some(raw)
-    }
-
-    /// Asks the port to prove a whole strict closer at EOF for one exact receipted ticket, then
-    /// re-reads the registrations with that closer applied as a terminal-only edge.
-    #[cfg(unix)]
-    async fn raw_closer(
-        &mut self,
-        port: &super::super::actor::native_input::NativePort,
-        bindings: &NativeBindings,
-        source: &SourceId,
-        record: &CapturedRecord,
-        observed: &super::super::input_facts::native::Observation,
-    ) -> Option<(
-        super::super::input_facts::native::Observation,
-        super::super::input_facts::native::terminal::RawWitness,
-    )> {
-        use super::super::input_facts::native::terminal;
-        let tail = self.raw_tail(source)?;
-        let reader = self.readers.iter().find(|r| &r.source == source)?;
-        terminal::raw_closer(&observed.binding, reader.capture.as_ref()?.tail()).ok()?;
-        let native = self.native.as_ref()?;
-        let origin = self.native_origin(bindings, source, record, None).ok()?;
-        let snapshot = port.inner.snapshot(origin).await.ok()?;
-        for ticket in snapshot.registrations {
-            let ticket = super::super::input_facts::native::with_devices(ticket, &observed.devices);
-            let receipted = ticket.candidate && !ticket.receipts.is_empty();
-            let Some(held) = ticket.ticket.source.clone().filter(|_| receipted) else {
-                continue;
-            };
-            if !ticket.matches(&observed.binding) {
-                continue;
-            }
-            let Ok(origin) = self.native_origin(bindings, source, record, Some(&held.target))
-            else {
-                continue;
-            };
-            let mut offered = observed.clone();
-            offered.binding_seq = origin.binding_seq;
-            let proof = port
-                .inner
-                .terminal(offered, ticket, tail.clone(), origin.clone());
-            let raw = match proof.await {
-                Ok(raw) => raw,
-                Err(error) => {
-                    tracing::debug!(channel=self.channel, %error, "native terminal proof held");
-                    continue;
-                }
-            };
-            let snapshot = port.inner.snapshot(origin.clone()).await.ok()?;
-            let closed = native.observe(
-                (self.channel, &observed.devices),
-                source,
-                &origin,
-                &snapshot,
-                Some(&raw),
-            );
-            return closed.ok().map(|(closed, _)| (closed, raw));
-        }
-        None
-    }
-
-    /// An unread or partial tail can become terminal evidence without advancing the seed.
-    #[cfg(unix)]
     fn complete_native_capture(&self, source: &SourceId, through: u64) -> Option<Fingerprint> {
         let reader = self.readers.iter().find(|r| &r.source == source)?;
         if reader.pending.is_some() {
@@ -688,6 +581,22 @@ impl<B: BindingEvents> Sources<B> {
             _ => return None,
         };
         (through == fingerprint.len).then_some(fingerprint)
+    }
+
+    #[cfg(unix)]
+    fn native_idle(&self, source: &SourceId) -> bool {
+        // The typed port rechecks the latest binding; Current is a resume-time history hint.
+        self.native
+            .as_ref()
+            .and_then(|native| native.seeds.get(source))
+            .is_some_and(|seed| {
+                seed.projection().is_ok_and(|seed| {
+                    seed.idle()
+                        && self
+                            .complete_native_capture(source, seed.through())
+                            .is_some()
+                })
+            })
     }
 
     #[cfg(unix)]

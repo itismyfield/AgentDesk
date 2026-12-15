@@ -56,7 +56,7 @@ struct NativeStamp {
     binding: Option<u64>,
     ledger: u64,
     signal: u64,
-    port: Option<native_input::WorkStamp>,
+    port: Option<u64>,
 }
 
 #[cfg(unix)]
@@ -169,9 +169,8 @@ impl Tick {
         #[cfg(unix)]
         let offer = native.map_or(Offer::Unchanged, |(port, (source, in_progress))| {
             let work = match port.inner.work_stamp() {
-                native_input::WorkSample::Ready(work) => Some(work),
-                native_input::WorkSample::Deferred => return Offer::Deferred,
-                native_input::WorkSample::Untracked => None,
+                std::task::Poll::Ready(work) => work,
+                std::task::Poll::Pending => return Offer::Deferred,
             };
             let observed = NativeStamp {
                 writer: stamp.clone(),

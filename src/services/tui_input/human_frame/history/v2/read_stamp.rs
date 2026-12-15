@@ -14,7 +14,7 @@ struct Kept {
     shape: Option<u64>,
     state: Snapshot,
     legacy: bool,
-    #[cfg(unix)]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     revision: u64,
     /// The read descriptor's stamp, kept only once both of its times had settled.
     stamp: Option<Fingerprint>,
@@ -57,7 +57,7 @@ impl Cache {
             shape: None,
             state,
             legacy,
-            #[cfg(unix)]
+            #[cfg(all(unix, any(test, feature = "test-support")))]
             revision: next_revision(),
             stamp: None,
         });
@@ -154,7 +154,7 @@ impl Cache {
         kept.shape = Some(shape);
         kept.stamp = None;
         kept.legacy = false;
-        #[cfg(unix)]
+        #[cfg(all(unix, any(test, feature = "test-support")))]
         {
             kept.revision = next_revision();
         }
@@ -308,6 +308,7 @@ fn settled(stamp: &Fingerprint, now: SystemTime) -> bool {
 
 #[cfg(unix)]
 impl Cache {
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn revision(&self) -> Result<u64, String> {
         self.kept
             .as_ref()

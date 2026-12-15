@@ -6,13 +6,10 @@ use crate::services::tui_o::shadow::capture::Fingerprint;
 #[cfg(unix)]
 #[path = "native_barrier.rs"]
 pub(crate) mod barrier;
-
 #[cfg(unix)]
-pub struct NativeRegistryStamp {
-    channel: u64,
-    file: Option<Fingerprint>,
-    revision: u64,
-}
+mod boot_merge;
+#[cfg(unix)]
+use boot_merge::{merge_entry, merge_source, same_entry};
 
 #[cfg(unix)]
 #[path = "native_control.rs"]
@@ -515,6 +512,7 @@ impl Registry {
     }
 
     #[cfg(unix)]
+    #[cfg(any(test, feature = "test-support"))]
     #[track_caller]
     pub fn native_classification_revision(&self) -> Result<u64, String> {
         self.inspect_cache(|cache| cache.revision())
@@ -531,7 +529,7 @@ impl Registry {
     pub fn try_native_classification_revision_since(
         &self,
         channel: u64,
-        observed: &mut Option<NativeRegistryStamp>,
+        observed: &mut Option<(u64, Option<Fingerprint>, u64)>,
     ) -> Result<Option<u64>, String> {
         let stamp = || -> Result<Option<Fingerprint>, String> {
             match std::fs::metadata(&self.path) {
@@ -543,9 +541,9 @@ impl Registry {
         let before = stamp()?;
         if let Some(known) = observed
             .as_ref()
-            .filter(|known| known.channel == channel && known.file == before)
+            .filter(|(known_channel, file, _)| *known_channel == channel && file == &before)
         {
-            return Ok(Some(known.revision));
+            return Ok(Some(known.2));
         }
         let revision = if before.is_some() {
             let mut cache = match self.cached.try_lock() {
@@ -574,11 +572,7 @@ impl Registry {
         } else {
             0
         };
-        *observed = Some(NativeRegistryStamp {
-            channel,
-            file: before,
-            revision,
-        });
+        *observed = Some((channel, before, revision));
         Ok(Some(revision))
     }
 
@@ -933,112 +927,4 @@ pub fn scoped_ticket() -> Result<(Registry, String, Ticket), String> {
         .registry
         .native_ticket(&context.namespace, &context.key)?;
     Ok((context.registry, context.namespace, ticket))
-}
-
-#[cfg(unix)]
-fn merge_source(
-    key: &Value,
-    a: Option<&Source>,
-    b: Option<&Source>,
-) -> Result<Option<Source>, String> {
-    if a.zip(b).is_some_and(|(a, b)| a != b) {
-        return Err("native bound source conflicts".into());
-    }
-    let Some(source) = a.or(b) else {
-        return Ok(None);
-    };
-    let expected = &key["attempt"]["source"];
-    let valid = match expected["kind"].as_str() {
-        Some("existing") => {
-            expected["session_id"] == source.session_id
-                && expected["transcript"] == json!(source.transcript)
-                && expected["file"] == json!(source.file)
-                && expected["offset"] == source.offset
-        }
-        Some("pre_source") => [
-            (&expected["expected_session_id"], json!(source.session_id)),
-            (&expected["expected_transcript"], json!(source.transcript)),
-            (
-                &expected["binding_watermark"],
-                json!(source.binding_watermark),
-            ),
-        ]
-        .iter()
-        .all(|(wanted, actual)| wanted.is_null() || *wanted == actual),
-        _ => false,
-    };
-    if !valid
-        || source.target != key["attempt"]["target"]
-        || source.provider != key["attempt"]["provider"]
-        || source.session_id.is_empty()
-        || source.file == [0, 0]
-        || source.target["execution_nonce"]
-            .as_str()
-            .is_none_or(str::is_empty)
-    {
-        return Err("native source expectation mismatch".into());
-    }
-    Ok(Some(source.clone()))
-}
-
-#[cfg(unix)]
-fn same_entry(a: &Entry, b: &Entry) -> Result<(), String> {
-    let mut a = serde_json::to_value(a).map_err(|e| e.to_string())?;
-    let mut b = serde_json::to_value(b).map_err(|e| e.to_string())?;
-    let display = ["author", "body_hash", "header", "screen_prefix"];
-    let compact = [&a, &b]
-        .iter()
-        .any(|v| display.iter().all(|k| v[*k].as_str() == Some("")));
-    for v in [&mut a, &mut b] {
-        let object = v.as_object_mut().ok_or("native receipt object missing")?;
-        object.remove("events");
-        object.remove("append");
-        if compact {
-            for key in display {
-                object.remove(key);
-            }
-        }
-    }
-    if a != b {
-        return Err("native receipt identity mismatch".into());
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn merge_entry(a: Option<&Entry>, b: Option<&Entry>) -> Result<Option<Entry>, String> {
-    let Some(mut entry) = a.or(b).cloned() else {
-        return Ok(None);
-    };
-    if let Some(other) = b {
-        same_entry(&entry, other)?;
-        for event in &other.events {
-            if event.kind.is_empty()
-                || !event.key.starts_with(&format!("{}:", event.kind))
-                || event.row.as_ref().is_some_and(|row| {
-                    row.is_empty() || event.key != format!("{}:{row}", event.kind)
-                })
-            {
-                return Err("native receipt event malformed".into());
-            }
-            if let Some(old) = entry.events.iter().find(|old| old.key == event.key) {
-                if serde_json::to_value(old).map_err(|e| e.to_string())?
-                    != serde_json::to_value(event).map_err(|e| e.to_string())?
-                {
-                    return Err("native receipt event conflicts".into());
-                }
-            } else {
-                entry.events.push(event.clone());
-            }
-        }
-        if entry.append.is_none() {
-            entry.append = other.append.clone();
-        } else if other.append.is_some()
-            && serde_json::to_value(&entry.append).map_err(|e| e.to_string())?
-                != serde_json::to_value(&other.append).map_err(|e| e.to_string())?
-        {
-            return Err("native receipt append conflicts".into());
-        }
-    }
-    Ok(Some(entry))
 }

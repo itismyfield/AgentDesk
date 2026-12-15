@@ -8,7 +8,7 @@ use crate::services::discord::turn_finalizer::{
 };
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::tui_o::writer::actor::native_input::{
-    EvidencePort, NativePort, Snapshot, Terminal, WorkSample,
+    EvidencePort, NativePort, Snapshot, Terminal,
 };
 use crate::services::tui_o::writer::input_facts::native::{Barrier, Registration, terminal::Tail};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
@@ -1187,7 +1187,7 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     let capture = SupplyCapture::new(&f, &runtime.path().join("generation-store"), true);
     let port = port_for(&f, &shared, &capture);
     let work_stamp = || match port.inner.work_stamp() {
-        WorkSample::Ready(stamp) => stamp,
+        std::task::Poll::Ready(Some(stamp)) => stamp,
         _ => panic!("a readable registry has a channel work stamp"),
     };
     let first = work_stamp();
@@ -1248,7 +1248,7 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     )
     .await
     .unwrap();
-    assert!(matches!(deferred, WorkSample::Deferred));
+    assert!(matches!(deferred, std::task::Poll::Pending));
     drop(lock);
     assert!(
         work_stamp() != first,

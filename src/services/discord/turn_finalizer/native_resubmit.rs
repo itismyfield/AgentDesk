@@ -7,6 +7,8 @@ use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::writer::actor::native_input::ReceiptHold;
+use std::path::{Path, PathBuf};
+use std::task::Poll;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -35,15 +37,97 @@ pub(super) fn db_failures(channel: u64) -> u64 {
     RETRIES.get(&channel).map_or(0, |retry| retry.db_failures)
 }
 
-pub(super) fn retry_epoch(channel: u64) -> u64 {
+fn retry_epoch(channel: u64) -> u64 {
     RETRIES.get(&channel).map_or(0, |retry| retry.epoch)
 }
 
-pub(super) fn file_stamp(path: &std::path::Path) -> Result<Option<Fingerprint>, String> {
+fn file_stamp(path: &std::path::Path) -> Result<Option<Fingerprint>, String> {
     match std::fs::metadata(path) {
         Ok(meta) => Fingerprint::of(&meta).map(Some).map_err(|e| e.to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+fn row_stamp(channel: u64) -> Result<Option<Fingerprint>, String> {
+    use crate::services::discord::inflight::{inflight_runtime_root, inflight_state_path};
+    inflight_runtime_root().map_or(Ok(None), |root| {
+        file_stamp(&inflight_state_path(&root, &ProviderKind::Claude, channel))
+    })
+}
+
+#[derive(PartialEq)]
+struct WorkStamp {
+    retry_epoch: u64,
+    registry: u64,
+    generation: u64,
+    files: [Option<Fingerprint>; 2],
+    pg_ready: Option<bool>,
+}
+
+#[derive(Default)]
+pub(super) struct WorkState {
+    registry: Option<(u64, Option<Fingerprint>, u64)>,
+    stamp: Option<WorkStamp>,
+    revision: u64,
+}
+
+impl Port {
+    pub(super) fn sample_work(
+        &self,
+        binding_path: impl FnOnce() -> std::io::Result<Option<PathBuf>>,
+    ) -> Poll<Option<u64>> {
+        let Some(registry) = &self.registry else {
+            return Poll::Ready(None);
+        };
+        let mut work = match self.work_seen.try_lock() {
+            Ok(work) => work,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Poll::Pending,
+        };
+        let revision = match registry
+            .try_native_classification_revision_since(self.channel, &mut work.registry)
+        {
+            Ok(Some(revision)) => revision,
+            Ok(None) => return Poll::Pending,
+            Err(_) => return Poll::Ready(None),
+        };
+        let Some(stamp) = binding_path()
+            .ok()
+            .and_then(|path| self.work_files(revision, path.as_deref()))
+        else {
+            return Poll::Ready(None);
+        };
+        if work.stamp.as_ref() != Some(&stamp) {
+            let Some(revision) = work.revision.checked_add(1) else {
+                return Poll::Ready(None);
+            };
+            work.stamp = Some(stamp);
+            work.revision = revision;
+        }
+        Poll::Ready(Some(work.revision))
+    }
+
+    fn work_files(&self, registry: u64, log: Option<&Path>) -> Option<WorkStamp> {
+        let files = [
+            row_stamp(self.channel).ok()?,
+            log.map_or(Ok(None), file_stamp).ok()?,
+        ];
+        let waiting = self
+            .retry_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        let pool = waiting.then(|| self.shared.pg_pool.as_ref()).flatten();
+        Some(WorkStamp {
+            retry_epoch: retry_epoch(self.channel),
+            registry,
+            generation: self.shared.restart.current_generation,
+            files,
+            pg_ready: pool.map(|pool| {
+                pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections()
+            }),
+        })
     }
 }
 
@@ -547,14 +631,7 @@ impl Port {
             }
             None => None,
         };
-        use crate::services::discord::inflight::{inflight_runtime_root, inflight_state_path};
-        let row = match inflight_runtime_root() {
-            Some(root) => {
-                let path = inflight_state_path(&root, &ProviderKind::Claude, self.channel);
-                file_stamp(&path)?
-            }
-            None => None,
-        };
+        let row = row_stamp(self.channel)?;
         // A connection could be taken without waiting.
         let pool = (self.shared.pg_pool.as_ref())
             .map(|pool| pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections());

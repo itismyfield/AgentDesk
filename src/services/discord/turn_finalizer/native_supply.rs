@@ -3,11 +3,11 @@ use super::*;
 use crate::services::session_host::with_tmux_source_authority;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
-    native::{NativeRegistryStamp, Outcome, Ticket},
+    native::{Outcome, Ticket},
 };
 use crate::services::tui_o::writer::{
-    actor::native_input::{EvidencePort, NativePort, Snapshot, WorkSample, WorkStamp},
-    binding::{BindingEvents, BindingRecord, BindingTarget},
+    actor::native_input::{EvidencePort, NativePort, Snapshot},
+    binding::BindingEvents,
     input_facts::native::Observation,
     input_notices::NoticeOrigin,
 };
@@ -59,7 +59,7 @@ struct Port {
     shared: Arc<SharedData>,
     bindings: Arc<dyn BindingEvents>,
     registry: Option<Registry>,
-    registry_seen: Mutex<Option<NativeRegistryStamp>>,
+    work_seen: Mutex<native_resubmit::WorkState>,
     pending: Mutex<HashMap<String, Job>>,
     retried: native_resubmit::Seen,
     offered: native_resubmit::Seen,
@@ -73,7 +73,7 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
             shared,
             bindings,
             registry: Registry::runtime().ok(),
-            registry_seen: Mutex::default(),
+            work_seen: Mutex::default(),
             pending: Mutex::new(HashMap::new()),
             retried: Default::default(),
             offered: Default::default(),
@@ -153,42 +153,13 @@ fn check_origin(
     channel: u64,
     origin: &NoticeOrigin,
 ) -> Result<(), String> {
-    let index = bindings.native_bindings(channel)?;
-    let event = index
-        .at(origin.binding_seq)
-        .ok_or("native binding missing")?;
-    let source = match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        } => Some(source),
-        BindingRecord::Bound {
-            new: BindingTarget::Pending { .. },
-            ..
-        } => index.first_resolution(event.seq),
-        _ => None,
-    };
-    if event.channel_id != channel
-        || event.provider != crate::services::tui_o::shadow::ShadowProvider::Claude
-        || event.tmux_session != origin.logical_session
-        || event.execution_nonce != origin.execution_nonce
-        || origin.binding_seq == 0
-        || origin.execution_nonce.is_empty()
-        || source != Some(&origin.record.source)
-    {
-        return Err("native source binding superseded".into());
-    }
-    if index
-        .refreshed_after(
-            &origin.logical_session,
-            &origin.record.source,
-            origin.binding_seq,
-        )
-        .is_some_and(|new| new != &origin.record.source)
-    {
-        return Err("native source refresh superseded the proof".into());
-    }
-    Ok(())
+    bindings.verify_native_origin(
+        channel,
+        origin.binding_seq,
+        &origin.logical_session,
+        &origin.execution_nonce,
+        &origin.record.source,
+    )
 }
 
 fn receipt_registry(
@@ -512,8 +483,7 @@ impl Port {
         if !idle {
             return Ok(());
         }
-        let index = self.bindings.native_bindings(self.channel)?;
-        if index.latest().is_none_or(|e| e.seq != origin.binding_seq) {
+        if self.bindings.latest_native_binding_seq(self.channel)? != Some(origin.binding_seq) {
             return Err("abstain current binding changed".into());
         }
         for input in live {
@@ -733,53 +703,10 @@ fn check_target(target: &serde_json::Value, origin: &NoticeOrigin) -> Result<(),
     Ok(())
 }
 impl EvidencePort for Port {
-    fn work_stamp(&self) -> WorkSample {
-        use crate::services::discord::inflight::{inflight_runtime_root, inflight_state_path};
-        use crate::services::tui_prompt_dedupe::binding_events;
-        let Some(registry) = &self.registry else {
-            return WorkSample::Untracked;
-        };
-        let registry_revision = {
-            let mut observed = match self.registry_seen.try_lock() {
-                Ok(seen) => seen,
-                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => return WorkSample::Deferred,
-            };
-            match registry.try_native_classification_revision_since(self.channel, &mut observed) {
-                Ok(Some(revision)) => revision,
-                Ok(None) => return WorkSample::Deferred,
-                Err(_) => return WorkSample::Untracked,
-            }
-        };
-        let sample = || {
-            let paths = [
-                inflight_runtime_root()
-                    .map(|root| inflight_state_path(&root, &ProviderKind::Claude, self.channel)),
-                binding_events::log_path(self.channel).ok()?,
-            ];
-            let mut files = [None, None];
-            for (file, path) in files.iter_mut().zip(paths) {
-                if let Some(path) = path {
-                    *file = native_resubmit::file_stamp(&path).ok()?;
-                }
-            }
-            let waiting = self
-                .retry_at
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_some();
-            let pool = waiting.then(|| self.shared.pg_pool.as_ref()).flatten();
-            Some(WorkStamp {
-                revision: native_resubmit::retry_epoch(self.channel),
-                registry_revision,
-                generation: self.shared.restart.current_generation,
-                files,
-                pg_ready: pool.map(|pool| {
-                    pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections()
-                }),
-            })
-        };
-        sample().map_or(WorkSample::Untracked, WorkSample::Ready)
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        self.sample_work(|| {
+            crate::services::tui_prompt_dedupe::binding_events::log_path(self.channel)
+        })
     }
 
     fn retry_pending(&self) -> bool {

@@ -1,7 +1,7 @@
 //! A publishing actor skips quiescent native offers without changing which records it posts.
 use super::*;
 use crate::services::tui_o::writer::actor::native_input::{
-    EvidencePort, NativePort, Snapshot, WorkSample, WorkStamp, spawn_native,
+    EvidencePort, NativePort, Snapshot, spawn_native,
 };
 use crate::services::tui_o::writer::input_facts::native::Observation;
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
@@ -20,14 +20,11 @@ struct Unregistered {
     blocked: AtomicBool,
 }
 impl EvidencePort for Unregistered {
-    fn work_stamp(&self) -> WorkSample {
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
         if self.blocked.load(Ordering::SeqCst) {
-            return WorkSample::Deferred;
+            return std::task::Poll::Pending;
         }
-        WorkSample::Ready(WorkStamp {
-            registry_revision: self.registry_revision.load(Ordering::SeqCst),
-            ..Default::default()
-        })
+        std::task::Poll::Ready(Some(self.registry_revision.load(Ordering::SeqCst)))
     }
 
     fn snapshot(&self, _: NoticeOrigin) -> Held<'_, Result<Snapshot, String>> {

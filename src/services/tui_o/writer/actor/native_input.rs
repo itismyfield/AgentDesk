@@ -64,26 +64,9 @@ impl ReceiptHold {
 pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitness, String>;
 
 #[cfg(unix)]
-#[derive(Default, PartialEq)]
-pub struct WorkStamp {
-    pub revision: u64,
-    pub registry_revision: u64,
-    pub generation: u64,
-    pub files: [Option<crate::services::tui_o::shadow::capture::Fingerprint>; 2],
-    pub pg_ready: Option<bool>,
-}
-
-#[cfg(unix)]
-pub enum WorkSample {
-    Ready(WorkStamp),
-    Deferred,
-    Untracked,
-}
-
-#[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
-    fn work_stamp(&self) -> WorkSample {
-        WorkSample::Untracked
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        std::task::Poll::Ready(None)
     }
     fn retry_pending(&self) -> bool {
         false
