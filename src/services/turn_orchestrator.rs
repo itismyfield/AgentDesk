@@ -1117,6 +1117,7 @@ enum ChannelMailboxMsg {
         intervention: Intervention,
         persistence: QueuePersistenceContext,
         observed: Option<ClaimObservation>,
+        history: bool,
         reply: oneshot::Sender<EnqueueInterventionResult>,
     },
     HasPendingSoftQueue {
@@ -1805,6 +1806,7 @@ fn input_mailbox_step(
             mut intervention,
             persistence,
             observed,
+            history,
             reply,
         } => {
             state.last_persistence = Some(persistence.clone());
@@ -1841,6 +1843,7 @@ fn input_mailbox_step(
                 state.active_user_message_id,
                 Some((&persistence.provider, channel_id)),
                 reserved_front,
+                history,
             );
             if enqueue_result.enqueued
                 && let Err(error) = persist_queue_or_restore(

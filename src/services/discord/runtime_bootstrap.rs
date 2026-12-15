@@ -1,4 +1,4 @@
-use super::catch_up::tenure_gate::boot_catch_up;
+use super::catch_up::tenure_gate::{boot_catch_up, register_candidates};
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
