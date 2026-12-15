@@ -891,6 +891,8 @@ Sonnet 5.5's safeguards flagged this session.
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
             std::fs::write(session_host::session_temp_path(&logical, marker), value).unwrap();
         }
+        let _events =
+            measured.then(|| tui_prompt_dedupe::hosted_source::tests::BindingRoot::at(root.path()));
         tui_prompt_dedupe::register_tmux_runtime_binding(
             &logical,
             TuiRuntimeBinding {
