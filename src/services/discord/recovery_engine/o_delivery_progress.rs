@@ -72,13 +72,13 @@ fn same_source(left: &Path, right: &Path) -> bool {
 }
 
 #[cfg(unix)]
-use crate::services::{
-    tui_o::shadow::{
+use crate::services::tui_o::{
+    shadow::{
         ShadowProvider, SourceBinding,
         capture::{Fingerprint, same_file},
     },
-    tui_o::store::delivery_evidence,
-    tui_o::writer::{
+    store::delivery_evidence,
+    writer::{
         binding::{BindingEvent, BindingEvents, BindingLog, BindingRecord, bound_source},
         input_facts::{InputFacts, PreparedPhysicalEnd},
         pieces::PieceWork,
@@ -147,12 +147,9 @@ fn delivery_status(
         return Body::Notice;
     }
     let keys = pieces.iter().map(|p| (p.unit_key.clone(), p.index));
-    let posted = delivery_evidence::local_batches(
-        root,
-        channel,
-        &keys.collect::<Vec<_>>(),
-        deadline,
-        |range, ledger| {
+    let keys: Vec<_> = keys.collect();
+    let posted =
+        delivery_evidence::local_batches(root, channel, &keys, deadline, |range, ledger| {
             pieces[range].iter().all(|piece| {
                 ledger
                     .latest_piece(&piece.unit_key, piece.index)
@@ -163,8 +160,7 @@ fn delivery_status(
                         )
                     })
             })
-        },
-    );
+        });
     match posted {
         None => Body::Pending,
         Some(_) if draining => Body::Drained,
