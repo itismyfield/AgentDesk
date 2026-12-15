@@ -233,6 +233,7 @@ pub mod consent_projection;
 mod worker_status;
 #[cfg(test)]
 use worker_status::confirm_claim;
+pub(crate) use worker_status::has_pending_worker_candidate;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker_status::{claim_pending_for_target, sweep_stale_pre_accept_claims};
 pub use worker_status::{

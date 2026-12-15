@@ -224,12 +224,22 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
         });
         reserved.await.unwrap();
         use crate::services::discord::queue_io::input_owner::effect;
+        use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
         let modal: effect::Leaf = Box::new(|_| {
             crate::services::claude_tui::owner_input::vetoed(effect::MODAL);
-            Ok(effect::Completion::Held(effect::MODAL.into()))
+            Ok(effect::Completion::Held(NoKey::new(
+                Cause::Modal,
+                effect::MODAL,
+            )))
         });
         let held = effect::run(&handle, Arc::new(|| 1), modal).await;
-        assert_eq!(held, Ok(effect::Completion::NotSent(effect::MODAL.into())));
+        assert_eq!(
+            held,
+            Ok(effect::Completion::NotSent(NoKey::new(
+                Cause::Modal,
+                effect::MODAL
+            )))
+        );
         let state = handle.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
         let state = state.await.unwrap();
         let kinds: Vec<_> = (state["admission_binds"].as_array().unwrap().iter())
