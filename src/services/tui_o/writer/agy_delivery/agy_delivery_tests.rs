@@ -728,6 +728,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             &Delivery,
             &effects,
             |_| std::future::ready(Ok(None)),
+            |_, _| std::future::ready(Ok(false)),
         )
     };
     sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id)

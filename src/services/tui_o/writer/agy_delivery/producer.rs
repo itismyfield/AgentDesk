@@ -153,6 +153,17 @@ pub(super) async fn available(
     host: Arc<dyn HerdrLaunchHost>,
     (transition, (gate, epoch), owner_port): PendingAdmission<'_>,
 ) -> Result<HostedObservation, String> {
+    available_for(pool, owner, endpoint, host, (transition, (gate, epoch), owner_port), None).await
+}
+
+pub(super) async fn available_for(
+    pool: &PgPool,
+    owner: &HostedOwner,
+    endpoint: &HerdrLaunchEndpoint,
+    host: Arc<dyn HerdrLaunchHost>,
+    (transition, (gate, epoch), owner_port): PendingAdmission<'_>,
+    expected: Option<&HostedExecution>,
+) -> Result<HostedObservation, String> {
     let resolve = async {
         let HostedLookup::Found(current) =
             load_hosted_execution_pg(pool, lookup(owner, SessionIdentityKind::DiscordChannel))
@@ -163,6 +174,9 @@ pub(super) async fn available(
         let HostedRecord::Known(record) = &current.record else {
             return Ok(current);
         };
+        if expected.is_some_and(|expected| expected != record) {
+            return Err("agy boot Pending execution changed".into());
+        }
         if record.owner != *owner || !transition.covers(owner) {
             return Err("agy recorded execution still holds its channel".into());
         }
@@ -186,7 +200,7 @@ pub(super) async fn available(
                 quiet: unplaced::quiet(),
                 close_unrecorded: owner_port.close_unrecorded,
             };
-            return match unplaced::resolve_leased(transition, &target, Some(close)).await {
+            return match unplaced::resolve_leased(transition, &target, Some(close), expected).await {
                 Resolution::Retired => retired_row(pool, record).await,
                 Resolution::Adopted => Err("agy adopted execution still holds its channel".into()),
                 Resolution::Held(reason) => Err(reason),

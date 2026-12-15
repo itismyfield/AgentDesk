@@ -1,11 +1,13 @@
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, time::Duration};
+
+use tokio::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Action, Direction, Header, Progress, Record, State};
-use crate::services::agy_acp::wire;
+use crate::services::agy_acp::{rpc, wire};
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct CancelExecution {
@@ -93,13 +95,19 @@ pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
                     });
                 }
             }
-        } else if !sent && message.get("method").is_none() {
+        } else if rpc::exact_prompt_terminal(&message) {
             prompts.active.remove(&id);
         }
     }
 }
 
 impl Prompts {
+    pub(super) fn owns_cancel(&self, id: u64) -> bool {
+        self.stopping.is_some()
+            && !self.active.is_empty()
+            && self.foreground.as_ref().is_some_and(|prompt| prompt.id == id)
+    }
+
     pub(super) fn steering(&self, key: &str) -> Option<(u64, String)> {
         let front = self
             .foreground
@@ -211,6 +219,11 @@ impl State {
                 start: span.start,
                 finished: false,
             });
+            if !stop.force {
+                self.progress.send_modify(|p| {
+                    p.cancel_at = Some((stop.id, Instant::now() + Duration::from_secs(15)));
+                });
+            }
         }
         Ok(if !stop.force {
             Accepted

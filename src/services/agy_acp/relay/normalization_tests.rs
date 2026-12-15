@@ -625,13 +625,14 @@ fn launch_lifecycle_fixture(
     header: &Header,
     script: &str,
 ) -> tokio::task::JoinHandle<std::io::Result<()>> {
+    use crate::services::process::reaping::CommandReapExt;
     use std::process::{Command, Stdio};
     let relay = Relay::create(dir, header.clone()).unwrap();
     let mut command = Command::new("/bin/sh");
     crate::services::process::configure_child_process_group(&mut command);
-    command.args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::piped());
-    let child = tokio::process::Command::from(command).kill_on_drop(true).spawn().unwrap();
-    tokio::spawn(relay.run(child))
+    let child = command.args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::piped())
+        .spawn_reaping().unwrap();
+    tokio::spawn(relay.run_reaping(child))
 }
 
 #[tokio::test]
@@ -701,6 +702,10 @@ async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
         direction: Direction::Request, rpc_id: Some(json!(2)), raw,
     }).await.unwrap();
     tokio::time::pause();
+    let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
+    let clock = tokio::task::spawn_blocking(move || {
+        hold_clock.recv_timeout(crate::test_support::wait::WAIT_CAP)
+    });
     assert!(first.prompt_control(&header, 1, key.into()).stop(&dir, false).await.unwrap());
     tokio::time::advance(Duration::from_secs(8)).await;
     let second = Controller::attach(&dir, &header).await.unwrap();
@@ -709,5 +714,17 @@ async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
     assert!(!server.is_finished());
     tokio::time::advance(Duration::from_secs(1)).await;
     tokio::time::resume();
+    release_clock.send(()).unwrap();
+    clock.await.unwrap().unwrap();
     tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap().unwrap();
+    let end = watch.durable_end().unwrap();
+    let mut cancels = 0;
+    let mut sealed = false;
+    while let Some(entry) = watch.next_until(end).unwrap() {
+        cancels += usize::from(matches!(&entry.record, Record::Accepted { action, .. }
+            if action.key == format!("cancel:{key}")));
+        sealed = matches!(entry.record, Record::Seal);
+    }
+    assert_eq!(cancels, 1);
+    assert!(sealed);
 }

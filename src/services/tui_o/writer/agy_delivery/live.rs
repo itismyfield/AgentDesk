@@ -177,6 +177,9 @@ impl<'a> LiveReplay<'a> {
                 .map_or(true, |message| !prompt.steered.contains(&message))
         });
         let with_notice = |mut footer: String| {
+            if prompt.context_lost {
+                footer.push_str("\n-# 이전 Antigravity 세션을 이어갈 수 없어 새 세션을 시작했습니다.");
+            }
             if refused {
                 footer.push_str("\n-# ");
                 footer.push_str(STEERING_NOTICE);

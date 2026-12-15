@@ -380,7 +380,7 @@ The Rust regression `only_the_current_acp_prompt_error_step_fails_its_turn` (①
 | `Bind` | `producer.rs::launch_bound` verifies the approved nonce, pane and source before `bind_pg` compares the Pending row and commits Bound under the ownership gate. Prompt handoff requires a fresh read of that Bound execution. |
 | `Launch` / `Fail` / `Observe` | A failed bind leaves the hosted nonce Pending across boot. A live process or uncertain observation holds the channel. An empty location alone cannot prove absence. |
 | `RetirePending` / `NextLaunch` | Once absence is proven, a fair cleanup attempt releases the exact Pending row. A fair next request can launch after the unsent plan is staged. This release is independent of idle journal retirement. |
-| `SetupFailed` / `ExactTerminal` / `ExactExit` | A proven pre-handoff failure seals the failure plan without a provider record; never promote a lost accept acknowledgement to unsent. `agy_acp/relay/recorded_output.rs::recorded_prompt` requires the exact prompt and confirmed write for success. A durable seal without a response, or an exit plus verified relay disappearance, closes the exact admitted prompt as failed rather than retrying it. An exit in a still-draining stream is not an end. |
+| `SetupFailed` / `ExactTerminal` / `ReapAndSeal` | A proven pre-handoff failure seals the failure plan without a provider record; never promote a lost accept acknowledgement to unsent. `agy_acp/relay/recorded_output.rs::recorded_prompt` requires the exact prompt and confirmed write for success. A durable seal without a response, or an exit plus verified relay disappearance, closes the exact admitted prompt as failed rather than retrying it. An exit in a still-draining stream is not an end. |
 | `ControllerLost` / `Reattach` / `AskPermission` / `ReplyPermission` | `agy_delivery/recovery.rs::recover_custody` holds the turn's journal while reconnecting a verified live execution. `agy_acp/relay/recorded_turn.rs::recover_prompt` only acquires a vacant controller seat, replays unanswered request causes from the verified attachment barrier, keeps the original session and cancellation permission policy, and never resends the prompt. A controller disconnected during `After` releases its seat even when the provider is parked on permission. |
 | `StopPrompt` / `ForcePrompt` | `agy_acp/relay/recorded_turn.rs::watch_cancel` observes the existing token while the controller awaits a frontier. The private relay checks the same header and live prompt at the original controller epoch. Force starts the existing child termination path after the cancel's write result or the existing stop-poll interval; a stop request alone is not a terminal proof. |
 | `PrepareCard` / `SendCard` / `ConfirmCard` | `tui_o/writer/agy_delivery/live.rs::LiveReplay::advance` records an immutable handoff before Discord POST/edit. Unknown is reconciled against exact evidence, never automatically resent. |
@@ -419,3 +419,17 @@ the recorded terminal has confirmed its Discord output; it then releases
 the durable membership. `src/services/discord/recovery_engine/restart_notice.rs`
 leaves these recorded turns to boot custody instead of settling them as a
 pathless print interruption.
+
+
+### Recorded relay failure boundaries
+
+| Transition | Required evidence |
+|---|---|
+| `SpawnRejected` | The authenticated header exists and the definitive pre-spawn failure is sealed. A header alone is not terminal evidence. |
+| `StartupFailed` | The recorded setup request is still unanswered at its 90-second deadline, or this initialize was rejected. The relay relinquishes no accepted prompt on this path. |
+| `ResumeRejected` / `FreshSession` | A definitive refusal for the same resume request permits one fresh selection. Its context-loss notice belongs to the accepted turn's O plan. An ambiguous response never authorizes fallback. |
+| `EofOrExit` / `ReapAndSeal` | EOF and leader exit use the same owned-child teardown. Relay exit evidence follows group cleanup and the final stdout drain; O alone completes delivery. |
+| `StopPrompt` / `ExpireCancel` | The original durable soft-cancel acceptance starts a 15-second deadline. Controller replacement does not move it. Only the matching terminal disarms it. |
+| `BootObservedUnsent` / `BootPendingInherit` | Boot checks the same Pending execution, durable source and O reservation before it may reuse the normal unsent settlement. Live, ambiguous or admitted input stays held. |
+
+The updated recorded-preparation model treats each real-time deadline as an abstract transition. The timing values are covered by the targeted source regressions; TLC and the Rust regressions were not run for this change.

@@ -20,7 +20,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::session_host::{PaneOccupant, ServerWitness, herdr::contract::WriteAdmission};
 use crate::services::tui_prompt_dedupe::binding_context::{
-    BindingContext, context_of_env_path, execution_context,
+    BindingContext, context_of_env_path, context_path, execution_context,
 };
 
 /// How long after a launch's last client work, or this process's start, before it is judged.
@@ -245,7 +245,7 @@ pub struct Unplaced<'a> {
 
 /// Resolves the Pending while `lease` holds its channel; every write is a CAS on what was read.
 pub async fn resolve_unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> Resolution {
-    resolve_leased(lease, target, None).await
+    resolve_leased(lease, target, None, None).await
 }
 
 pub(crate) type BorrowedLease<'a> = &'a UnplacedLease;
@@ -254,9 +254,10 @@ pub(crate) async fn resolve_leased(
     lease: BorrowedLease<'_>,
     target: &Unplaced<'_>,
     admission: Option<Arc<WriteAdmission>>,
+    expected: Option<&HostedExecution>,
 ) -> Resolution {
     let resolution = if lease.covers(target.owner) {
-        resolve(target, admission).await
+        resolve(target, admission, expected).await
     } else {
         Resolution::Held("the lease is another channel's".into())
     };
@@ -269,7 +270,9 @@ pub(crate) async fn resolve_leased(
     resolution
 }
 
-async fn resolve(target: &Unplaced<'_>, admission: Option<Arc<WriteAdmission>>) -> Resolution {
+async fn resolve(
+    target: &Unplaced<'_>, admission: Option<Arc<WriteAdmission>>, expected: Option<&HostedExecution>,
+) -> Resolution {
     let (owner, nonce) = (target.owner, target.nonce);
     // Callers read only this node's rows and endpoints; the row must name both and this runtime.
     let root = crate::config::runtime_root().map(|root| root.display().to_string());
@@ -280,13 +283,33 @@ async fn resolve(target: &Unplaced<'_>, admission: Option<Arc<WriteAdmission>>) 
     }
     let mut closed = false;
     for _ in 0..PASSES {
-        match unplaced(target).await {
+        match unplaced(target, expected).await {
             Ok(true) => {}
             Ok(false) => return Resolution::Retired,
             Err(why) => return Resolution::Held(why),
         }
+        let context_absent = || context_path(&owner.provider, nonce).is_ok_and(|path| {
+            std::fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        });
         let created: SystemTime = match execution_context(&owner.provider, nonce) {
             Ok(ctx) => ctx.created_at.into(),
+            Err(_) if owner.provider == "antigravity" && admission.is_some() && context_absent() =>
+            {
+                let (endpoint, key) = (target.endpoint.clone(), owner.logical_key.clone());
+                let absent = on_blocking_thread(&target.host, move |host| {
+                    let witness = host.current_witness(&endpoint)?;
+                    let empty = host.channel_panes(&endpoint, &key, &witness)?.is_empty();
+                    Ok::<_, String>(empty && host.current_witness(&endpoint)? == witness)
+                }).await;
+                return if absent == Some(Ok(true))
+                    && !launch_in_flight(target.nonce)
+                    && context_absent()
+                {
+                    retire(target, expected).await
+                } else {
+                    Resolution::Held("agy pre-create absence is unverified".into())
+                };
+            }
             Err(why) => return Resolution::Held(why),
         };
         if let Err(why) = quiet_since(nonce, created, target.quiet) {
@@ -334,12 +357,14 @@ async fn resolve(target: &Unplaced<'_>, admission: Option<Arc<WriteAdmission>>) 
                     root,
                     witness,
                 };
-                if let Err(why) = dispose(target, residue, admission.clone()).await {
+                if let Err(why) = dispose(target, residue, admission.clone(), expected).await {
                     return Resolution::Held(why);
                 }
             }
+            Plan::Adopt { .. } if expected.is_some() =>
+                return Resolution::Held("agy boot Pending still has a provider".into()),
             Plan::Adopt { pane_id } => return adopt(target, witness, pane_id, created).await,
-            Plan::Retire => return retire(target).await,
+            Plan::Retire => return retire(target, expected).await,
         }
     }
     Resolution::Held("the channel's panes kept changing".into())
@@ -380,7 +405,7 @@ thread_local! {
 }
 
 /// `Ok(true)` while the row is still `nonce`'s Pending with no pane; `Ok(false)` once it is retired.
-async fn unplaced(target: &Unplaced<'_>) -> Result<bool, String> {
+async fn unplaced(target: &Unplaced<'_>, expected: Option<&HostedExecution>) -> Result<bool, String> {
     let current = load_row(target.pool, target.owner, super::CHANNEL_OWNER)
         .await
         .map_err(|error| format!("{error:?}"))?;
@@ -388,7 +413,8 @@ async fn unplaced(target: &Unplaced<'_>) -> Result<bool, String> {
         HostedRecord::Known(record) if record.execution_nonce == target.nonce => {
             match record.state {
                 HostedState::Retired => Ok(false),
-                HostedState::Pending if record.location.is_none() && record.expected.is_none() => {
+                HostedState::Pending if record.location.is_none() && record.expected.is_none()
+                    && expected.is_none_or(|expected| expected == record) => {
                     Ok(true)
                 }
                 _ => Err("the row changed".into()),
@@ -402,8 +428,9 @@ async fn dispose(
     target: &Unplaced<'_>,
     residue: Residue,
     admission: Option<Arc<WriteAdmission>>,
+    expected: Option<&HostedExecution>,
 ) -> Result<(), String> {
-    if !unplaced(target).await? {
+    if !unplaced(target, expected).await? {
         return Err("the row changed".into());
     }
     let (endpoint, nonce) = (target.endpoint.clone(), target.nonce.to_owned());
@@ -456,7 +483,7 @@ async fn close_orphans(
                 source_ref(target.owner, &nonce),
             )
         };
-        let holds = Box::pin(async { unplaced(target).await == Ok(true) });
+        let holds = Box::pin(async { unplaced(target, None).await == Ok(true) });
         (target.close_unrecorded)(&orphan, holds)
             .await
             .map_err(|why| format!("orphan {nonce} not closed: {why}"))?;
@@ -488,13 +515,13 @@ async fn adopt(
     }
 }
 
-async fn retire(target: &Unplaced<'_>) -> Resolution {
+async fn retire(target: &Unplaced<'_>, expected: Option<&HostedExecution>) -> Resolution {
     let owner = (target.owner, super::CHANNEL_OWNER);
-    let retired = retire_own_pending_as(target.pool, owner, target.nonce, None, true).await;
+    let retired = retire_own_pending_as(target.pool, owner, target.nonce, None, true, expected).await;
     if retired == Ok(HostedCasOutcome::Written) {
         return Resolution::Retired;
     }
-    match unplaced(target).await {
+    match unplaced(target, expected).await {
         Ok(false) => Resolution::Retired,
         _ => Resolution::Held(format!("retire not recorded: {retired:?}")),
     }
