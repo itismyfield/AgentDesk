@@ -481,17 +481,6 @@ pub(super) async fn boot_catch_up(
             let Some(seq) = tenure_sequence(shared) else {
                 return register_candidates(shared, provider, Vec::new());
             };
-            if let Some(root) = runtime_store::last_message_root() {
-                let bindings = settings::list_registered_channel_bindings();
-                let foreign = channels_owned_by_other_providers(&bindings, provider.as_str());
-                let (candidates, _) = collect_catch_up_channel_candidates_with_bindings(
-                    &root.join(provider.as_str()),
-                    provider,
-                    bindings,
-                );
-                register_checkpoints(shared, provider, &foreign, &candidates, register_candidates)
-                    .await;
-            }
             let (http, shared, provider) = (http.clone(), shared.clone(), provider.clone());
             crate::services::discord::task_supervisor::spawn_observed(
                 "catch_up_after_provisional_tenure",
@@ -503,9 +492,8 @@ pub(super) async fn boot_catch_up(
                         .shutting_down
                         .load(std::sync::atomic::Ordering::Acquire);
                     if current == Some(seq) && !stopping {
-                        run_boot_sweep(&http, &shared, &provider, register_candidates).await;
+                        catch_up_missed_messages(&http, &shared, &provider).await;
                     }
-                    finish_boot_history(&shared);
                 },
             );
         }
