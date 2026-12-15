@@ -421,7 +421,9 @@ impl Failure {
             crate::services::claude_tui::owner_input::pre_key_hold_enabled(turn.channel_id);
         let pending = crate::services::claude::herdr_turn::take_retry_probe();
         let Err(error) = result else { return Ok(()) };
-        let pending = pending.filter(|pending| pending.wire == error.as_str());
+        let pending = pending.filter(|pending| {
+            RetryWaitCause::from_refusal(error.as_str()).as_ref() == Some(&pending.cause)
+        });
         let error = if pending.is_some() && error.proof() == Refusal::Unknown {
             EffectFailure::before_key(String::from(error))
         } else {

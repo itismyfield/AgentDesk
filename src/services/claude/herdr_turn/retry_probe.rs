@@ -15,7 +15,6 @@ use crate::services::claude_tui::busy_inject::Screen;
 pub type CauseRead = Box<dyn FnMut() -> Screen + Send>;
 
 pub struct RetryObservation {
-    pub wire: String,
     pub cause: Cause,
     pub read: CauseRead,
 }
@@ -39,13 +38,7 @@ pub(super) fn refused(
         session_id.to_owned(),
         cause.clone(),
     );
-    LEFT.with(|left| {
-        *left.borrow_mut() = Some(RetryObservation {
-            wire: wire.clone(),
-            cause,
-            read,
-        })
-    });
+    LEFT.with(|left| *left.borrow_mut() = Some(RetryObservation { cause, read }));
     wire
 }
 
