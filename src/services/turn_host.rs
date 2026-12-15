@@ -195,7 +195,7 @@ pub async fn for_key(
 ) -> TurnHost {
     let (host, verified_bound) =
         resolve(pool, provider, channel_id, session_key, (true, None)).await;
-    if channel_key {
+    if channel_key && *provider != ProviderKind::Antigravity {
         // Synchronous readers of a thread's current execution read this final judgement.
         thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
     }
@@ -226,14 +226,8 @@ fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
 }
 
 #[cfg(unix)]
-pub fn recorded_endpoint(channel: u64) -> Option<HerdrLaunchEndpoint> {
-    let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn);
-    let ThreadLaunch::Herdr { endpoint, .. } = facts.preflight(Some(&ProviderKind::Antigravity))?
-    else {
-        return None;
-    };
-    (session_hosts::local_node().as_deref() == Some(endpoint.execution_node.as_str()))
-        .then(|| launch_endpoint(endpoint))
+pub fn recorded_endpoint(channel: u64, logical_channel: u64) -> Option<HerdrLaunchEndpoint> {
+    session_hosts::recorded_channel_endpoint(channel, logical_channel).map(launch_endpoint)
 }
 
 /// The turn host of `plan`'s turn. Without a recorded relay it is [`for_turn`]'s judgement; with
@@ -338,23 +332,37 @@ async fn resolve(
     session_key: Option<&str>,
     (execution, recorded): (bool, Option<&RecordedStdio>),
 ) -> (TurnHost, bool) {
-    let facts = ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn);
-    let preflight = facts.preflight(Some(provider));
-    if let Some(ThreadLaunch::Herdr { endpoint, .. }) = preflight {
-        let host = match recorded {
-            Some(plan) => {
+    #[cfg(unix)]
+    if let Some(plan) = recorded {
+        let host = match session_hosts::recorded_channel_endpoint(channel_id, plan.logical_channel)
+        {
+            Some(endpoint) if *provider == ProviderKind::Antigravity => {
                 recorded_turn(pool, plan, provider, channel_id, session_key, endpoint).await
             }
-            None => {
-                let execution = (endpoint, execution);
-                configured_turn(pool, provider, channel_id, session_key, execution, None).await
-            }
+            _ => TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { detail: "endpoint" }),
         };
         return (host, false);
     }
+    #[cfg(not(unix))]
     if recorded.is_some() {
-        let held = HerdrRefusal::RecordedPlanHeld { detail: "endpoint" };
-        return (TurnHost::Refused(held), false);
+        return (
+            TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { detail: "endpoint" }),
+            false,
+        );
+    }
+    let facts = ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn);
+    let preflight = facts.preflight(Some(provider));
+    if let Some(ThreadLaunch::Herdr { endpoint, .. }) = preflight {
+        let host = configured_turn(
+            pool,
+            provider,
+            channel_id,
+            session_key,
+            (endpoint, execution),
+            None,
+        )
+        .await;
+        return (host, false);
     }
 
     let row = read_row(pool, session_key).await;
@@ -627,6 +635,7 @@ async fn configured_plan(
 
 /// For a configured relay turn, checks the endpoint, local node, row readability and ownership,
 /// and the admission switch. Output writer readiness is outside this check.
+#[cfg(unix)]
 async fn recorded_turn(
     pool: Option<&PgPool>,
     plan: &RecordedStdio,

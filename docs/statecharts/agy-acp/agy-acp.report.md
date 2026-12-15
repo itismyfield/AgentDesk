@@ -386,3 +386,31 @@ The Rust regression `only_the_current_acp_prompt_error_step_fails_its_turn` (①
 | `SixHoursQuiet` / `Retire` | `session_idle_cleanup.rs::retire_idle_agy` (the channel transition lock and PG row CAS) and `agy_acp/relay/idle.rs::State::retire_idle` require no outstanding work and the matching quiet prefix. The existing selector, source, journal and queue stay durable. |
 
 TLC explored 1,809 distinct states without error. The existing dual-publish and retry-unknown mutations still violated `ExclusivePublisher` (6 distinct states) and `OneCardPost` (211). An isolated mutation that relabels a written prompt as unsent violated `UnsentNeverDispatched` (27). A reachability check with the permission requested before boot found the expected Boot → CustodyChecked → Reattach → ReplyPermission path (361 distinct states). A force request after the provider's closing answer, before the controller releases its seat, was reachable (64 distinct states). These checks model evidence and custody; they do not execute a provider or Rust test.
+
+## Recorded cutover S5
+
+The configurations `AgyAcpCutoverSession.cfg`, `AgyAcpCutoverRelay.cfg`, and
+`AgyAcpCutoverQueueCompletion.cfg` verify the recorded path, separately from the
+historical direct-child design above.
+
+| Configuration | Distinct states | Verified boundary |
+|---|---:|---|
+| `AgyAcpCutoverSession.cfg` | 11 | A's response does not close unresolved B; refused B is covered by the same terminal with a notice. |
+| `AgyAcpCutoverRelay.cfg` | 12 | Planned detach preserves the recorded row and relay; a new Barrier resolves the old attempt once even with new admission disabled. |
+| `AgyAcpCutoverQueueCompletion.cfg` | 16 | Waiting removal and joining B are mutually exclusive; replay keeps B's membership until the episode receipt. |
+
+TLC 1.7.4 checked these three configurations without errors. These checks are
+model evidence, not Rust or production runs.
+
+The Discord offer enters `src/services/discord/router/intake_gate/busy_inject/acp_steer.rs`
+before the native pane gate. `src/services/agy_acp/actor/recorded_steering.rs`
+serializes live closure with its offer. `src/services/agy_acp/steering.rs`
+persists B before any relay write under the same channel fence used by
+`src/services/queue/cancel_effects.rs` for waiting receipts. The bounded relay
+operation in `src/services/agy_acp/relay/steering.rs` checks the foreground
+episode and exact epoch; an ambiguous ACK freezes that epoch and inspects the
+verified prefix, never resending B. The delivery receipt names B only after
+the recorded terminal has confirmed its Discord output; it then releases
+the durable membership. `src/services/discord/recovery_engine/restart_notice.rs`
+leaves these recorded turns to boot custody instead of settling them as a
+pathless print interruption.
