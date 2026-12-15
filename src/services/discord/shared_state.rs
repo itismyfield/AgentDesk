@@ -696,11 +696,15 @@ impl SharedData {
         self: &Arc<Self>,
         channel: ChannelId,
     ) -> impl Drop + '_ {
-        FinishingRestart(self, channel, RestartWork::Inflight)
+        self.finishing_restart(channel, RestartWork::Inflight)
     }
 
-    pub fn finishing_history(self: &Arc<Self>, channel: ChannelId) -> impl Drop + '_ {
-        FinishingRestart(self, channel, RestartWork::History)
+    pub fn finishing_restart(
+        self: &Arc<Self>,
+        channel: ChannelId,
+        work: RestartWork,
+    ) -> impl Drop + '_ {
+        FinishingRestart(self, channel, work)
     }
 
     pub fn remaining_restart_work(&self, work: RestartWork) -> Vec<ChannelId> {

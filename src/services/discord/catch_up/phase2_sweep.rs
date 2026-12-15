@@ -45,7 +45,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
             .deps
             .boot
             .is_some()
-            .then(|| shared.finishing_history(channel_id));
+            .then(|| shared.finishing_restart(channel_id, RestartWork::History));
 
         if unowned_channels.contains(&channel_id)
             || incomplete_recent_channels.contains(&channel_id)

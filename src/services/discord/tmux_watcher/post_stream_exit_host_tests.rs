@@ -439,24 +439,9 @@ async fn claude_orphan_requires_same_turn_evidence() {
         let tool = json!({"type":"assistant","message":{"role":"assistant","content":
             [{"type":"tool_use","id":"tool-a","name":"Bash","input":{}}]}});
         h.append(format!("{prompt}\n{tool}\n").as_bytes());
-        let mut headers = axum::http::HeaderMap::new();
-        let envelope = binding::HookBindingEnvelope {
-            context: binding::CapturedContext::Captured(ctx.clone().into()),
-            observed: binding::ObservedHookProcess::default(),
-        };
-        headers.insert(
-            binding::BINDING_HEADER,
-            envelope.encode().unwrap().parse().unwrap(),
-        );
-        headers.insert(
-            "x-agentdesk-relay-published-at",
-            chrono::Utc::now().to_rfc3339().parse().unwrap(),
-        );
-        activity::note_hook(
-            true,
-            &headers,
-            "claude",
-            &HookEventKind::PreToolUse,
+        activity::deliver_hook_payload_for_tests(
+            &h.tmux,
+            HookEventKind::PreToolUse,
             &json!({"session_id":ctx.expected_native_session_id,"transcript_path":h.path,
                 "tool_use_id":"tool-a","prompt_id":"tool-turn"}),
             false,

@@ -1,0 +1,5 @@
+{"timestamp":"2026-12-13T01:01:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"ours"}}
+{"timestamp":"2026-12-13T01:01:01Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"foreign","error":{"message":"foreign quota error","code":"usage_limit_exceeded"}}}
+{"timestamp":"2026-12-13T01:01:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"ours","last_agent_message":"this completion body must not win","error":{"message":"Try again at Dec 13th, 2026 10:29 AM."},"codex_error_info":"usage_limit_exceeded"}}
+{"timestamp":"2026-12-13T01:02:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"next"}}
+{"timestamp":"2026-12-13T01:02:01Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"next","error":null}}

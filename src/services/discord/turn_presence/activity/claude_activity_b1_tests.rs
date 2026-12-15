@@ -106,6 +106,7 @@ async fn complete_parent(live: &PlaceholderLiveEvents, r: &Rig) -> bool {
     r.append(json!({"type":"system","subtype":"turn_duration"}));
     assert_eq!(collector::observe(&r.session).foreground, Foreground::Idle);
     let pending = crate::services::discord::tmux::sniff_background_agent_pending_for_completion(
+        &ProviderKind::Claude,
         Some(&r.session),
         true,
     )
@@ -136,12 +137,21 @@ async fn async_ack_is_not_footer_completion_and_child_terminal_repairs_lost_stop
         pending,
         "current transcript child must survive an empty/narrow/capture-failed screen"
     );
+    assert!(
+        !crate::services::discord::tmux::sniff_background_agent_pending_for_completion(
+            &ProviderKind::Codex,
+            Some("adk-cdx"),
+            false,
+        )
+        .await
+    );
     let original = fs::read(&r.path).unwrap();
     assert_eq!(keep(&r), "ChildPending");
     for screen in ["", "  1 background task", "❯\ncontext\nfooter"] {
         tmux.show(screen);
         assert!(
             crate::services::discord::tmux::sniff_background_agent_pending_for_completion(
+                &ProviderKind::Claude,
                 Some(&r.session),
                 true,
             )

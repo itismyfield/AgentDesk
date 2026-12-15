@@ -26,8 +26,19 @@ use tokio::time::Instant;
 pub const SEGMENT_MAX_BYTES: u64 = 64 << 20;
 /// Per-channel spool ceiling; reaching it pauses the source instead of dropping records.
 pub const SPOOL_CAP_BYTES: u64 = 1 << 30;
+const MIN_READABLE_IDENTITY_VERSION: u32 = 2;
+const READABLE_IDENTITY_VERSION_COUNT: usize =
+    (IDENTITY_VERSION - MIN_READABLE_IDENTITY_VERSION + 1) as usize;
 /// Replay keeps each segment's body-selection version; new appends roll forward to current rules.
-pub const READABLE_IDENTITY_VERSIONS: [u32; 10] = [2, 3, 4, 5, 6, 7, 8, 9, 10, IDENTITY_VERSION];
+pub const READABLE_IDENTITY_VERSIONS: [u32; READABLE_IDENTITY_VERSION_COUNT] = {
+    let mut versions = [0; READABLE_IDENTITY_VERSION_COUNT];
+    let mut index = 0;
+    while index < versions.len() {
+        versions[index] = MIN_READABLE_IDENTITY_VERSION + index as u32;
+        index += 1;
+    }
+    versions
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {
@@ -1036,6 +1047,13 @@ mod tests {
         let mut channel = fixture.open().unwrap();
         let mut capture = two_batches(&fixture, &mut channel);
         let old = fixture.segments()[0].clone();
+        for readable in 2..=IDENTITY_VERSION {
+            set_version(&old, readable);
+            let mut reopened = fixture
+                .open()
+                .unwrap_or_else(|error| panic!("v{readable}: {error:?}"));
+            assert_eq!(lines(&mut reopened, &fixture.source), ["L1", "L2"]);
+        }
         set_version(&old, 2);
         let old_bytes = fs::read(&old).unwrap();
         // An older binary that crashed between a segment header and its first frame.

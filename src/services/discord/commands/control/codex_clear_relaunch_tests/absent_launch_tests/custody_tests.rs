@@ -59,6 +59,7 @@ pub(in crate::services::discord) async fn admitted_terminal(
     inflight::save_inflight_state(&local).unwrap();
     let expected = InflightTurnIdentity::from_state(&local);
     let frame = StreamMessage::CodexTuiTerminalDone {
+        error: None,
         result: response.into(),
         session_id: Some(NATIVE_ID.into()),
         rollout_path: path.display().to_string(),

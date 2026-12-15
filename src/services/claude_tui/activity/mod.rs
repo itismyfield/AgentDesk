@@ -12,9 +12,12 @@ mod transcript;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
-pub use hooks::note_hook;
+pub(super) use hooks::observe_hook;
 #[cfg(any(test, feature = "test-support"))]
-pub use hooks::{bind_source_for_tests, deliver_hook_for_tests};
+pub use hooks::{
+    bind_source_for_tests, deliver_hook_for_tests, deliver_hook_payload_for_tests,
+    deliver_hook_with_context_for_tests,
+};
 use source::{Source, Stamp};
 use std::{
     collections::HashMap,
@@ -37,40 +40,57 @@ struct Entry {
     stamp: Option<Stamp>,
     tools: tools::Tools,
     continuation: u64,
-    prompted: Option<u64>,
+    prompted: Option<Turn>,
+    stopped_prompt: Option<(String, DateTime<Utc>)>,
     high_water: u64,
     tainted: bool,
     frame: Option<Frame>,
 }
+impl Entry {
+    fn stop_prompt(&mut self, id: Option<&str>, at: DateTime<Utc>) {
+        if let Some(id) = id
+            && self
+                .stopped_prompt
+                .as_ref()
+                .is_none_or(|(_, seen)| at >= *seen)
+        {
+            self.stopped_prompt = Some((id.to_owned(), at));
+        }
+    }
+}
 #[derive(Default)]
 struct Ledger {
     entries: HashMap<Source, Entry>,
+    pending_prompts: HashMap<String, hooks::Prompt>,
 }
 static LEDGER: LazyLock<Mutex<Ledger>> = LazyLock::new(Default::default);
 fn ledger() -> MutexGuard<'static, Ledger> {
     LEDGER.lock().unwrap_or_else(|e| e.into_inner())
 }
 const SOURCE_LIMIT: usize = 256;
-fn entry<'a>(state: &'a mut Ledger, source: &Source) -> Option<&'a mut Entry> {
-    state
-        .entries
-        .retain(|old, _| old.session != source.session || old == source);
-    if state.entries.len() >= SOURCE_LIMIT && !state.entries.contains_key(source) {
+fn entry<'a>(entries: &'a mut HashMap<Source, Entry>, source: &Source) -> Option<&'a mut Entry> {
+    entries.retain(|old, _| old.session != source.session || old == source);
+    if entries.len() >= SOURCE_LIMIT && !entries.contains_key(source) {
         // A fully replayed terminal can be rebuilt from the pinned file before accepting any Pre.
-        state.entries.retain(|key, entry| {
+        entries.retain(|key, entry| {
             entry.frame.as_ref().is_none_or(|frame| {
                 !frame.caught_up()
                     || frame.terminal == 0
                     || frame.children.state(key) != Background::Clear
             })
         });
-        if state.entries.len() >= SOURCE_LIMIT {
+        if entries.len() >= SOURCE_LIMIT {
             return None;
         }
     }
-    Some(state.entries.entry(source.clone()).or_default())
+    Some(entries.entry(source.clone()).or_default())
 }
-fn fold(entry: &mut Entry, frame: &Frame) {
+fn fold(
+    entry: &mut Entry,
+    pending: &mut HashMap<String, hooks::Prompt>,
+    source: &Source,
+    frame: &Frame,
+) {
     let mut frame = frame.clone();
     if let Some(previous) = &entry.frame {
         frame.children.merge(&previous.children);
@@ -87,6 +107,25 @@ fn fold(entry: &mut Entry, frame: &Frame) {
     entry.turn = frame.turn.clone();
     entry.stamp = Some(frame.stamp.clone());
     entry.tools.reconcile(&frame);
+    if frame.caught_up()
+        && let Some(turn) = &frame.turn
+        && pending
+            .get(&source.session)
+            .is_some_and(|hook| hook.matches(source, turn.at, turn.prompt.as_deref()))
+    {
+        if let Some(stop) = pending.remove(&source.session).filter(|hook| hook.stopped) {
+            entry.prompted = None;
+            entry.stop_prompt(turn.prompt.as_deref(), stop.at);
+        } else if !entry.tainted
+            && frame.terminal == 0
+            && !entry
+                .stopped_prompt
+                .as_ref()
+                .is_some_and(|(id, _)| turn.prompt.as_ref() == Some(id))
+        {
+            entry.prompted = Some(turn.clone());
+        }
+    }
     entry.frame = Some(frame);
 }
 fn read_source(source: &Source) -> Option<Frame> {
@@ -439,14 +478,18 @@ fn observe_at(session: &str, now: DateTime<Utc>, explicit_stop: bool) -> Snapsho
     if Source::current(session).as_ref() != Some(&source) {
         return Snapshot::unknown();
     }
-    let Some(entry) = entry(&mut state, &source) else {
+    let Ledger {
+        entries,
+        pending_prompts,
+    } = &mut *state;
+    let Some(entry) = entry(entries, &source) else {
         return Snapshot::unknown();
     };
     if !installable(entry, &source, &frame) {
         return Snapshot::unknown();
     }
     let before = entry.clone();
-    fold(entry, &frame);
+    fold(entry, pending_prompts, &source, &frame);
     if *entry != before {
         entry.revision += 1;
     }
@@ -470,12 +513,7 @@ fn make_snapshot(
     };
     let lease = entry.tools.lease_end(frame, now, entry.continuation);
     let open = explicit_stop && entry.tools.open_for_stop(frame, now, entry.continuation);
-    let prompted = explicit_stop
-        && frame
-            .turn
-            .as_ref()
-            .zip(entry.prompted)
-            .is_some_and(|(turn, at)| at >= turn.floor);
+    let prompted = explicit_stop && entry.prompted.is_some() && entry.prompted == frame.turn;
     let foreground = foreground(entry, frame, now, lease.is_some() || open, prompted);
     let expires = match foreground {
         Foreground::Tool if !open => lease,
@@ -538,6 +576,13 @@ pub fn cached_for_channel(channel: u64) -> Option<Snapshot> {
 #[cfg(any(test, feature = "test-support"))]
 pub fn poll_for_tests() {
     poll::tick();
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn forget_for_tests(session: &str) {
+    let mut state = ledger();
+    state.entries.retain(|source, _| source.session != session);
+    state.pending_prompts.remove(session);
 }
 
 #[cfg(any(test, feature = "test-support"))]

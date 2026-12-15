@@ -64,6 +64,15 @@ the gate, never producing a valid zero. Main uploads the observation. The count
 is compiler-emitted diagnostics, not source occurrences or a deduplicated
 cross-target debt estimate.
 
+The same observation also feeds a separate `--diff-base` guard: a Clippy
+warning fails if its primary location touches a new or edited production Rust
+line in the checked-out candidate. Unchanged lines, pure renames, and verified
+test-only scopes do not count. The total still counts all compiler warnings.
+PR lint uses the exact PR base SHA; main lint uses the first parent. The report
+records the diff verdict and count separately from the total-warning gate. A
+remote gate capturing the same JSON stream can pass its exact merged base to
+the same command without another compilation.
+
 The warning-total gate uses `scripts/clippy_warning_baseline.json`: **290**
 diagnostics, measured locally on WSL at
 `6330b17f93a7852c42580e65df8f0c90752a1765` after reducing the previous 342-warning
@@ -170,35 +179,28 @@ is advisory (`continue-on-error`) and not a required context;
 rust-cache inputs equal to the PR Windows jobs so both hash to the same keys,
 and rejects a second warm job in `ci-main.yml`.
 
-### Local Windows GNU compile check from macOS
+### Shared Windows GNU compile check
 
-Use the repository's pinned Rust toolchain and install the cross compiler:
+PR and main Script checks run the Windows GNU workspace compile from the
+existing Cargo shard. The merged-candidate `--gate` runner and crate-split
+equivalence check use the same `scripts/ci/windows_cross_check.py` entry point.
+It owns the GNU target and runs `cargo check --workspace --all-targets` for it.
+Checking only libraries and integration tests would omit other Windows targets.
 
-```bash
-rustup target add x86_64-pc-windows-gnu
-brew install mingw-w64
-cargo check --target x86_64-pc-windows-gnu --all-targets
-```
-
-`--all-targets` is load-bearing, not optional: the required lane
-(`Fast check + non-PG tests (windows-latest)`) runs
-`cargo check --workspace --all-targets`, and most of this repo's code lives in
-`#[cfg(test)]` targets that `--lib` never compiles -- including
-`src/services/discord/tmux_watcher_registry_restore_tests.rs`, which is
-declared `#[cfg(test)] mod` with no unix gate and so is a Windows target only
-under `--all-targets`. Pre-checking with `--lib` can pass while the required
-lane fails. `--workspace` is a no-op here (`Cargo.toml` declares no
-`[workspace]` section), so it is omitted above.
-
-If bindgen cannot locate the target headers, set the target-specific include
-path before retrying (adjust it to the installed MinGW sysroot):
+Linux GitHub Actions runners install the Rust target if missing. GitHub-hosted runners
+also install MinGW-w64, libclang and NASM. Self-hosted runners need these native tools preinstalled. With
+MinGW-w64, libclang and NASM installed on a non-CI host, use the repository toolchain:
 
 ```bash
-export BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu="-I$(brew --prefix mingw-w64)/toolchain-x86_64/x86_64-w64-mingw32/include"
+rustup target add "$(python3 scripts/ci/windows_cross_check.py --print-target)"
+python3 scripts/ci/windows_cross_check.py
 ```
 
-This checks `cfg(windows)` / `not(unix)` compilation, not native Windows
-execution. GNU is not MSVC; the PR's native Windows lane is still required.
+The script discovers the MinGW headers from the GCC installation and respects
+a supplied target-specific `BINDGEN_EXTRA_CLANG_ARGS` override. A missing
+toolchain or a compiler failure fails the check. This covers `cfg(windows)` and
+`not(unix)` compilation, not native MSVC execution. The existing native Windows
+CI and exact-target checks remain separate.
 
 ## Strict Clippy Debt
 
