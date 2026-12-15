@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::OnceLock;
 
+pub(crate) mod claude_record;
+
 /// Reference list of known Claude Code tools.
 ///
 /// No longer used for CLI gating — the Claude CLI is invoked without `--allowed-tools`
