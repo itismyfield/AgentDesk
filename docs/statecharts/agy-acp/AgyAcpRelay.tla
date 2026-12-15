@@ -85,4 +85,31 @@ NoOwnRowLost == ~lost
 NoOtherRowKept == swept /\ found # "failed" => row # "other"
 NoFailedReceiptOnOwn == ~(marked /\ journal = "same")
 NoBootRerun == runs = 1
+CutoverRelayInit ==
+    /\ agentUp = TRUE /\ endpoint = "planned" /\ row = "own"
+    /\ connection = "attached" /\ found = "yes" /\ journal = "need"
+    /\ swept = FALSE /\ lost = FALSE /\ marked = FALSE /\ runs = 0
+CutoverAccept ==
+    /\ agentUp /\ ~lost /\ connection = "attached" /\ journal = "need"
+    /\ journal' = "ackUnknown" /\ runs' = runs + 1
+    /\ UNCHANGED <<agentUp, endpoint, connection, row, found, swept, lost, marked>>
+CutoverDisconnect ==
+    /\ agentUp /\ ~swept /\ connection = "attached"
+    /\ agentUp' = FALSE /\ connection' = "detached" /\ swept' = TRUE
+    /\ UNCHANGED <<endpoint, row, found, journal, lost, marked, runs>>
+CutoverAttach ==
+    /\ ~agentUp /\ connection = "detached"
+    /\ agentUp' = TRUE /\ connection' = "barrier"
+    /\ journal' = IF journal = "ackUnknown" THEN "accepted" ELSE "notAccepted"
+    /\ UNCHANGED <<endpoint, row, found, swept, lost, marked, runs>>
+CutoverCloseAdmission ==
+    /\ ~lost /\ lost' = TRUE
+    /\ UNCHANGED <<agentUp, endpoint, connection, row, found, journal, swept, marked, runs>>
+CutoverRelaySpec ==
+    CutoverRelayInit /\ [][CutoverAccept \/ CutoverDisconnect \/ CutoverAttach \/ CutoverCloseAdmission]_vars
+CutoverDetachKeepsAndFences ==
+    /\ row = "own" /\ endpoint = "planned" /\ ~marked
+    /\ runs <= 1
+    /\ connection = "barrier" => (journal = "accepted") = (runs = 1)
+
 ==============================================================================

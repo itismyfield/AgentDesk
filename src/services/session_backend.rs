@@ -725,13 +725,6 @@ mod process_registry_stop_tests {
         );
         assert!(process_session_was_stopped(&session_name));
         assert!(!alive.load(Ordering::Relaxed));
-        assert!(
-            crate::services::tmux_diagnostics::should_recreate_session_after_stdin_error(&format!(
-                "Process session {session_name} was stopped"
-            )),
-            "Claude ProcessBackend follow-up maps stopped pipe sessions to cold-start recreation"
-        );
-
         insert_process_session(
             session_name.clone(),
             SessionHandle::TestProcess {

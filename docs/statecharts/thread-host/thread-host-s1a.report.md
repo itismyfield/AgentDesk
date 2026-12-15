@@ -69,12 +69,11 @@ TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`, 11 configs, none skipped.
 | The same readers with nothing judged | Read tmux | Read `Unknown`, never tmux |
 | Own boot Herdr channel, no execution, input after restart | Starts | Starts (Rev3 would watch forever) |
 
-## Known gap
+## Historical restart gap and exact boot publication
 
-`ThreadHostS1aAfterRestartGap` stays RED.
-After a restart a Bound Herdr thread reads `Unknown` until its next turn judgement, because boot restore does not seed the judged record.
-No Herdr thread can be created before the activation slice, so the gap has no production path yet.
-The activation slice must seed the record from the boot restore of Bound rows, and this config then turns GREEN.
+`ThreadHostS1aAfterRestartGap` remains the frozen RED control. Without boot seeding, a Bound thread reads Unknown until its next turn judgment. The #8280 configuration keeps that Unknown interval and adds two distinct events: verification of the inherited parent policy and publication of the same Bound execution. Mere parent agreement does not seed a different nonce, and an unknown parent does not seed anything.
+
+`ThreadHostS1aAfterExactBootReattach` holds `NoForeignThreadPublication`, `AttachedThreadReadable` and `ExactThreadEventuallyPublished`. A correctly observed thread can be read as Herdr after publication while there has been no turn judgment in that daemon. TLC 1.7.4 reproduced the historical failure and passed the new config; this does not claim a real gateway restart.
 
 ## Outside the model
 

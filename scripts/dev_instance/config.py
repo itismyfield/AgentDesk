@@ -239,6 +239,7 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
 
 def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                  instance_id: str) -> dict:
+    recorded_acp = profile["name"] == AGY_ACP_PROFILE
     features = profile["features"]
     channels = profile["channels"]
     ids = [int(channel) for channel in channels]
@@ -347,7 +348,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "mode": "user_default", "execution_node": instance_id,
             "socket_path": herdr["socket"], "herdr_home": herdr["home"],
             "herdr_session": herdr["session"],
-        }}, "channels": {}}},
-        **({"agy_acp": {"enabled": True}} if profile["name"] == AGY_ACP_PROFILE else {}),
+        }}, "channels": dict.fromkeys(channels, herdr["endpoint_key"]) if recorded_acp else {}}},
+        **({"agy_acp": {"enabled": True}} if recorded_acp else {}),
         "config_hot_reload": False,
     }
