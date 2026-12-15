@@ -70,7 +70,7 @@ jobs:
         if: steps.landed_map.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nextest-reused
           path: ${{ runner.temp }}/nextest-reused
@@ -209,7 +209,7 @@ jobs:
           python3 scripts/ci/nextest_ci.py cold-evidence --archives "$RUNNER_TEMP/nextest/archives.json"
           --output "$RUNNER_TEMP/runner-memory/cold-build.json"
       - name: Upload nextest plan
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
@@ -217,7 +217,7 @@ jobs:
           retention-days: 1
       # Pull requests compare their plan with this one; the plan alone carries IDs, scope and build identity.
       - name: Upload nextest baseline
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nextest-baseline
           path: ${{ runner.temp }}/nextest/plan/plan.json
@@ -236,7 +236,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -357,7 +357,7 @@ jobs:
       - name: Upload worker results
         if: always()
         timeout-minutes: 10
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nextest-result
@@ -418,7 +418,7 @@ jobs:
         if: steps.sweep_proof.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nextest-reuse-${{ steps.sweep_proof.outputs.tree }}
           path: |
@@ -493,7 +493,7 @@ jobs:
       - name: Upload runner memory checkpoint
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}-before-build
           path: ${{ runner.temp }}/runner-memory-checkpoint
@@ -523,7 +523,7 @@ jobs:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
       - name: Upload Clippy observation
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: clippy-observation-${{ github.sha }}
           path: target/clippy-observation/
@@ -544,7 +544,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -624,7 +624,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -712,7 +712,7 @@ jobs:
       - name: Upload giant-file progress evidence
         if: always()
         timeout-minutes: 10
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           path: target/giant-file-progress/evidence.json
 
@@ -728,7 +728,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -863,7 +863,7 @@ jobs:
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
 
       - name: Upload statechart index
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: statechart-index-main-${{ github.run_attempt }}
           path: target/generated-contracts/statechart-index/
@@ -871,7 +871,7 @@ jobs:
           retention-days: 14
 
       - name: Upload user feature map
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: user-feature-map-main-${{ github.run_attempt }}
           path: target/generated-contracts/user-feature-map/
@@ -915,7 +915,7 @@ jobs:
       - name: Upload maintainability audit artifact
         if: always()
         timeout-minutes: 10
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: maintainability-audit-main
           path: target/maintainability-audit.yaml
