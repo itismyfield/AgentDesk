@@ -6,7 +6,12 @@ use crate::services::session_host;
 
 #[test]
 fn synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(concat!(
+        module_path!(),
+        "::synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor"
+    )) {
+        return;
+    }
     let _telemetry = crate::services::observability::lock_env_then_runtime();
     crate::services::observability::reset_for_tests();
     let temp = tempfile::tempdir().unwrap();
