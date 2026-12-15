@@ -1,7 +1,7 @@
 use super::owner_input::OwnerTurn;
 use super::*;
 use crate::db::turns::TerminalOutcome;
-use crate::services::claude::herdr_turn::retry_probe::CauseRead;
+use crate::services::claude::herdr_turn::retry_probe::{CauseRead, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::inflight::row_removed;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
@@ -416,17 +416,11 @@ impl Failure {
         turn: &StreamingTurn<'_>,
         watch: Result<Option<row_removed::Watch>, String>,
         result: Attempt,
+        pending: Option<RetryObservation>,
     ) -> Attempt {
         let pre_key_hold =
             crate::services::claude_tui::owner_input::pre_key_hold_enabled(turn.channel_id);
-        let pending = crate::services::claude::herdr_turn::take_retry_probe();
         let Err(error) = result else { return Ok(()) };
-        let pending = pending.filter(|pending| pending.wire == error.as_str());
-        let error = if pending.is_some() && error.proof() == Refusal::Unknown {
-            EffectFailure::before_key(String::from(error))
-        } else {
-            error
-        };
         let bound = crate::services::claude::herdr_turn::take_owner_bound_failure();
         let cancelled = turn
             .cancel

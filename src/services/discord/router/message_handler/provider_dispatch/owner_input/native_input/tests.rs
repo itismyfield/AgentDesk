@@ -858,7 +858,7 @@ mod pre_key_row {
                 submission: None,
             };
             let failure = failure
-                .finish_attempt(&turn, watch, Err(Failure::before_key(HELD)))
+                .finish_attempt(&turn, watch, Err(Failure::before_key(HELD)), None)
                 .unwrap_err();
             assert!(failure.proof().surely_unsent());
             assert_eq!(failure.as_str(), HELD);

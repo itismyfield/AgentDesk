@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use super::StreamingTurn;
+use crate::services::claude::herdr_turn::{retry_probe::RetryObservation, take_retry_probe};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::BusyOperation;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
@@ -1562,14 +1563,24 @@ pub(super) struct Launch {
 }
 
 impl Launch {
-    pub(super) fn finish(self, driven: Result<(), String>) -> Attempt {
-        let driven = self.guard.finish(driven.map_err(Failure::from), || {
-            Failure::before_key("launch_not_owned")
-        });
-        self.attempted
-            .take()
-            .and_then(Result::err)
-            .map_or(driven, Err)
+    pub(super) fn finish(
+        self,
+        drive: impl FnOnce() -> Result<(), String>,
+    ) -> (Attempt, Option<RetryObservation>) {
+        drop(take_retry_probe());
+        let driven = drive();
+        let pending = take_retry_probe();
+        if let Some(Err(error)) = self.attempted.take() {
+            return (Err(error), None);
+        }
+        let not_owned = || Failure::before_key("launch_not_owned");
+        match (driven, pending) {
+            (Err(detail), Some(probe)) => (Err(Failure::before_key(detail)), Some(probe)),
+            (result, _) => (
+                self.guard.finish(result.map_err(Failure::from), not_owned),
+                None,
+            ),
+        }
     }
 }
 
@@ -1610,14 +1621,13 @@ pub(super) fn execute_front<'a>(
     let watch =
         crate::services::discord::inflight::row_removed::watch(turn.provider, turn.channel_id);
     let context = turn.clone();
-    drop(crate::services::claude::herdr_turn::take_retry_probe());
     let inside = failure.guard_reply(reply.clone(), turn.cancel.clone());
-    let result = match cold_retry::take(&turn, &sender, claim, owner, inside) {
-        Some(Taken::Done(result)) => result,
-        Some(Taken::Launch(launch)) => launch.finish(drive(turn, sender)),
-        None => Err(Failure::before_key("not_owned")),
+    let (result, pending) = match cold_retry::take(&turn, &sender, claim, owner, inside) {
+        Some(Taken::Done(result)) => (result, None),
+        Some(Taken::Launch(launch)) => launch.finish(|| drive(turn, sender)),
+        None => (Err(Failure::before_key("not_owned")), None),
     };
-    let result = failure.finish_attempt(&context, watch, result);
+    let result = failure.finish_attempt(&context, watch, result, pending);
     reply(&result);
     result
 }

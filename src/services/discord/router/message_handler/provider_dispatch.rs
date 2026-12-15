@@ -349,7 +349,10 @@ fn execute_inner(
     match owner_input::take(&turn) {
         Some(owner_input::Taken::Done(result)) => return result.map_err(String::from),
         Some(owner_input::Taken::Launch(launch)) => {
-            return launch.finish(drive(turn, sender)).map_err(String::from);
+            return launch
+                .finish(|| drive(turn, sender))
+                .0
+                .map_err(String::from);
         }
         None => {}
     }
