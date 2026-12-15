@@ -25,7 +25,7 @@ const DIRECT_RESERVATION: &[u8] = b"direct-attempt";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Intent {
-    pub(crate) channel: u64,
+    pub channel: u64,
     pub(crate) provider: ShadowProvider,
     turn_nonce: String,
     born_generation: u64,
