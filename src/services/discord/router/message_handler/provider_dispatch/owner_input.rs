@@ -230,7 +230,7 @@ pub(in crate::services::discord) fn owner_drive(
                 )
                 .await
             {
-                return settled.map_err(Failure::from);
+                return settled;
             }
             if crate::services::discord::router::intake_dispatch::writer_boot_held(
                 runtime.as_ref(),
@@ -680,13 +680,17 @@ impl OwnerTurn {
 
     /// The input finished locally with no provider turn: it leaves the queue and the drive goes on.
     pub(in crate::services::discord) async fn complete_locally(self) {
-        let claimed = (self.claim.front().clone(), self.claim.number());
-        let followers = self.claim.followers().len();
+        let claim = self.claim;
         let done = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            owner.complete_claimed_locally((&claimed.0, claimed.1), followers)
+            Ok(owner
+                .complete_claimed_locally((claim.front(), claim.number()), claim.followers().len()))
         });
-        let _ = self.settled.send(done.await.map_err(Failure::from));
+        let result = match done.await {
+            Ok(outcome) => outcome.map_err(Failure::from),
+            Err(error) => Err(error.into()),
+        };
+        let _ = self.settled.send(result);
     }
 
     /// A pane running a turn AgentDesk did not start takes the claimed front now, through the busy
@@ -1197,7 +1201,7 @@ async fn start_idle(
             .await?
             .is_some()
         {
-            return Err(Failure::before_key("owner_start_failed"));
+            return Err(Failure::start_failed());
         }
     }
     match (answer.await, started) {
@@ -1573,7 +1577,7 @@ impl Launch {
         let not_owned = || Failure::before_key("launch_not_owned");
         match (driven, pending) {
             (Err(detail), Some(probe)) => {
-                let cause = Cause::PendingRetry(std::mem::discriminant(&probe.0));
+                let cause = Cause::from(&probe.0);
                 (
                     Err(Failure::before_key(NoKey::new(cause, detail))),
                     Some(probe),

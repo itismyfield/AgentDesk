@@ -415,8 +415,8 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/tmux_watcher/terminal_send.rs`
 - `src/services/discord/tmux_watcher/tests.rs`
 - `src/services/discord/tmux_watcher/turn_identity_tests.rs`
-- `src/services/discord/tui_prompt_relay/bridge_gateway.rs`
-- `src/services/discord/tui_prompt_relay/claude_idle_bridge.rs`
+- `src/services/discord/tui_prompt_relay/bridge_gateway.rs` (removed)
+- `src/services/discord/tui_prompt_relay/claude_idle_bridge.rs` (removed)
 - `src/services/discord/tui_prompt_relay/tests.rs`
 
 **F-set (5파일, 시험 포함)**
