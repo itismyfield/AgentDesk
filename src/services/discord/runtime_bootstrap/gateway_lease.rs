@@ -831,6 +831,11 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
         let preference = gateway_preference().await;
         let mut interval = tokio::time::interval(DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL);
         interval.tick().await;
+        let diagnostics = &shared_for_lease.restart.gateway_lease_diagnostics;
+        let fence = |reason| {
+            gate.lost();
+            self_fence_gateway(&shared_for_lease, &provider_for_lease, &shard_manager, reason)
+        };
         let mut recovery_window: Option<expiry::ReacquireWindow> = None;
         loop {
             let mut operator_release = tokio::select! {
@@ -929,10 +934,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                             detail
                         );
                         gate.uncertain();
-                        shared_for_lease
-                            .restart
-                            .gateway_lease_diagnostics
-                            .lease_lost();
+                        diagnostics.lease_lost();
                         current_lease = None;
                         recovery_window = Some(expiry::ReacquireWindow::begin());
                     }
@@ -942,22 +944,9 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
             // We hold no lease — try to re-acquire on a fresh connection.
             let Some(pool) = shared_for_lease.pg_pool.as_ref() else {
                 self_fence_marker::missing_pool(&provider_for_lease);
-                gate.lost();
-                self_fence_gateway(
-                    &shared_for_lease,
-                    &provider_for_lease,
-                    &shard_manager,
-                    SelfFenceReason::LeaseUnverified,
-                )
-                .await;
-                return;
+                return fence(SelfFenceReason::LeaseUnverified).await;
             };
-            shared_for_lease.restart.gateway_lease_diagnostics.context(
-                pool,
-                "reacquire",
-                provider_for_lease.as_str(),
-                lock_id,
-            );
+            diagnostics.context(pool, "reacquire", provider_for_lease.as_str(), lock_id);
             let window = *recovery_window.get_or_insert_with(expiry::ReacquireWindow::begin);
             let proof = window
                 .proof(async {
@@ -966,7 +955,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                         &token_hash,
                         &provider_for_lease,
                         &mut handback_breaker,
-                        &shared_for_lease.restart.gateway_lease_diagnostics,
+                        diagnostics,
                     )
                     .await;
                     let holder = if matches!(&lease, Ok(None)) {
@@ -979,15 +968,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                 .await;
             let Some((lease, holder)) = proof else {
                 window.alarm(provider_for_lease.as_str(), lock_id);
-                gate.lost();
-                self_fence_gateway(
-                    &shared_for_lease,
-                    &provider_for_lease,
-                    &shard_manager,
-                    SelfFenceReason::LeaseUnverified,
-                )
-                .await;
-                return;
+                return fence(SelfFenceReason::LeaseUnverified).await;
             };
             match lease {
                 Ok(Some(new_lease)) => {
@@ -999,10 +980,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     );
                     tenure_gate::restart(&shared_for_lease);
                     gate.reacquired();
-                    shared_for_lease
-                        .restart
-                        .gateway_lease_diagnostics
-                        .adopted(Some(new_lease.session()));
+                    diagnostics.adopted(Some(new_lease.session()));
                     last_contact = tokio::time::Instant::now();
                     previous_session = new_lease.session().clone();
                     current_lease = Some(new_lease);
@@ -1048,16 +1026,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                         Some("lease_held_by_peer"),
                         serde_json::json!({"provider": provider_for_lease.as_str()}),
                     );
-                    let (shared, provider) = (&shared_for_lease, &provider_for_lease);
-                    gate.lost();
-                    self_fence_gateway(
-                        shared,
-                        provider,
-                        &shard_manager,
-                        SelfFenceReason::LeaseHeld,
-                    )
-                    .await;
-                    return;
+                    return fence(SelfFenceReason::LeaseHeld).await;
                 }
             }
         }
