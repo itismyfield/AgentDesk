@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
 use super::super::herdr_terminate::root_replaced::ChannelTransition;
-use super::super::{SharedData, herdr_terminate::root_replaced, inflight, turn_finalizer};
+use super::super::{ClosedEpisodeRelease, SharedData, herdr_terminate::root_replaced, inflight, turn_finalizer};
 use super::o_delivery_progress::{self, Proof};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedObservation, HostedRecord, HostedState,
@@ -23,7 +23,6 @@ use crate::services::provider::cancel_token_claude_interrupt::{
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::herdr_endpoints;
 use crate::services::tui_o::shadow::{ShadowProvider, capture::Fingerprint};
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, ReleaseCommit};
 use poise::serenity_prelude::ChannelId;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -240,16 +239,8 @@ async fn release(
 }
 
 pub struct ClosedEpisodeProof {
-    channel: ChannelId,
-    mailbox: ChannelMailboxHandle,
     observed: HostedObservation,
-    actor: Arc<CancelToken>,
-    nonce: String,
-    message: u64,
-    before: Instant,
-    input: String,
-    front: Option<(Option<String>, u64, u64)>,
-    apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
+    release: ClosedEpisodeRelease,
 }
 
 fn submitted(actor: &CancelToken, logical: &str, nonce: &str, start: &HerdrTurnStart) -> bool {
@@ -528,16 +519,18 @@ async fn collect(
         history.try_prove_closed_episode(&namespace, &ticket, &proof, revision)
     });
     Some(ClosedEpisodeProof {
-        channel,
-        mailbox,
         observed,
-        actor,
-        nonce,
-        message,
-        before,
-        input,
-        front,
-        apply,
+        release: ClosedEpisodeRelease {
+            channel,
+            mailbox,
+            actor,
+            nonce,
+            message,
+            before,
+            input,
+            front,
+            apply,
+        },
     })
 }
 
@@ -547,48 +540,15 @@ impl ClosedEpisodeProof {
         shared: &Arc<SharedData>,
         lease: &ChannelTransition<'_>,
     ) -> bool {
-        let ClosedEpisodeProof {
-            channel,
-            mailbox,
-            observed,
-            actor,
-            nonce,
-            message,
-            before,
-            input,
-            front,
-            apply,
-        } = self;
         let Some(pool) = shared.pg_pool.as_ref() else {
             return false;
         };
-        if !lease.matches(shared.as_ref(), channel)
-            || root_replaced::current(pool, &observed).await.is_err()
+        if !lease.matches(shared.as_ref(), self.release.channel)
+            || root_replaced::current(pool, &self.observed).await.is_err()
         {
             return false;
         }
-        let (persistence, released) = shared.closed_episode_release(channel, actor.clone());
-        let commit = ReleaseCommit::VerifiedClosedEpisode {
-            input,
-            front,
-            apply,
-            released,
-        };
-        let result = mailbox
-            .release_turn_lease_if_matches(
-                actor,
-                poise::serenity_prelude::MessageId::new(message),
-                nonce,
-                before,
-                persistence,
-                Some(commit),
-            )
-            .await;
-        if result.removed_token.is_none() {
-            return false;
-        }
-        mailbox.recovery_done().mark_done();
-        true
+        shared.closed_episode_release(self.release).await
     }
 }
 
@@ -604,7 +564,7 @@ impl SharedData {
             Err(_) => return Some(false),
             Ok(None) => return None,
         };
-        if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &proof.actor)) {
+        if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &proof.release.actor)) {
             return Some(false);
         }
         let Ok(lease) = ChannelTransition::try_acquire(self.as_ref(), channel) else {

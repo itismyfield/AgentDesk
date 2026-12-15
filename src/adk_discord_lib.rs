@@ -441,28 +441,46 @@ pub mod services {
         pub use queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry as mailbox_requeue_inflight_for_followup_retry;
         use queue_dispatch::kickoff::{kickoff_idle_queue_channel, kickoff_idle_queues_with_deps};
         #[cfg(unix)]
+        struct ClosedEpisodeRelease {
+            channel: ChannelId,
+            mailbox: ChannelMailboxHandle,
+            actor: Arc<CancelToken>,
+            nonce: String,
+            message: u64,
+            before: std::time::Instant,
+            input: String,
+            front: Option<(Option<String>, u64, u64)>,
+            apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
+        }
+
+        #[cfg(unix)]
         impl SharedData {
-            fn closed_episode_release(
-                self: &Arc<Self>,
-                channel: ChannelId,
-                actor: Arc<crate::services::provider::CancelToken>,
-            ) -> (
-                crate::services::turn_orchestrator::QueuePersistenceContext,
-                Box<dyn FnOnce() + Send>,
-            ) {
+            async fn closed_episode_release(self: &Arc<Self>, release: ClosedEpisodeRelease) -> bool {
                 let runtime = self.clone();
-                let persistence = queue_persistence_context(
-                    self,
-                    &crate::services::provider::ProviderKind::Claude,
-                    channel,
-                );
-                (
-                    persistence,
-                    Box::new(move || {
+                let actor = release.actor.clone();
+                let persistence = queue_persistence_context(self, &ProviderKind::Claude, release.channel);
+                let commit = crate::services::turn_orchestrator::ReleaseCommit::VerifiedClosedEpisode {
+                    input: release.input,
+                    front: release.front,
+                    apply: release.apply,
+                    released: Box::new(move || {
                         actor.mark_completion_cleanup();
                         saturating_decrement_global_active(&runtime);
                     }),
-                )
+                };
+                let result = release.mailbox.release_turn_lease_if_matches(
+                    release.actor,
+                    serenity::MessageId::new(release.message),
+                    release.nonce,
+                    release.before,
+                    persistence,
+                    Some(commit),
+                ).await;
+                if result.removed_token.is_none() {
+                    return false;
+                }
+                release.mailbox.recovery_done().mark_done();
+                true
             }
         }
 
