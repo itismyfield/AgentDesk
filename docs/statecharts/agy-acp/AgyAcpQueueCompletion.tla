@@ -84,4 +84,25 @@ CompleteNeedsQueueEvidence == journal = "Complete" =>
 NoMissingOrigin == origin => head \in {"waiting", "handedOff", "accepted"}
 NoSuccessorMutation == successor = IF head = "accepted" THEN "head" ELSE "idle"
 QueueWakeProgress == stable ~> (journal = "Complete" /\ head # "waiting")
+CutoverDropInit ==
+    /\ Init /\ origin
+CutoverEnroll ==
+    /\ agentUp /\ head = "waiting"
+    /\ head' = "member"
+    /\ UNCHANGED <<agentUp, stable, readable, journal, probe, wake, origin, reserved, successor, evidence>>
+CutoverWaitingDrop ==
+    /\ agentUp /\ head = "waiting"
+    /\ head' = "dropped" /\ evidence' = "dropReceipt"
+    /\ UNCHANGED <<agentUp, stable, readable, journal, probe, wake, origin, reserved, successor>>
+CutoverConsume ==
+    /\ agentUp /\ head = "member"
+    /\ head' = "covered" /\ evidence' = "episodeReceipt"
+    /\ UNCHANGED <<agentUp, stable, readable, journal, probe, wake, origin, reserved, successor>>
+CutoverDropSpec ==
+    CutoverDropInit /\ [][CutoverEnroll \/ CutoverWaitingDrop \/ CutoverConsume \/ Crash \/ Boot]_vars
+CutoverMemberCannotDrop ==
+    /\ head = "dropped" => evidence = "dropReceipt"
+    /\ head \in {"member", "covered"} => evidence # "dropReceipt"
+    /\ head = "covered" => evidence = "episodeReceipt"
+
 ==============================================================================

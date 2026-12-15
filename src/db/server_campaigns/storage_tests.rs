@@ -824,7 +824,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         assert_eq!(row.1.as_slice(), migration.checksum.as_ref());
     }
     let dm_drop = (
-        234,
+        235,
         &["!table:pending_dm_replies", "!index:idx_pdr_user_status"][..],
     );
     // Each later file creates, changes, or (with `!`) drops at least one schema object.
@@ -1137,6 +1137,21 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (233, &["constraint:campaigns_node_plans"]),
+        (
+            234,
+            &[
+                "table:agy_acp_steering",
+                "column:agy_acp_steering.channel_id",
+                "column:agy_acp_steering.message_id",
+                "column:agy_acp_steering.turn_id",
+                "column:agy_acp_steering.turn_nonce",
+                "column:agy_acp_steering.execution_nonce",
+                "column:agy_acp_steering.relay_log",
+                "column:agy_acp_steering.original",
+                "validated_constraint:public.agy_acp_steering:agy_acp_steering_pkey",
+                "index:agy_acp_steering_episode",
+            ],
+        ),
         dm_drop,
     ];
     for &(version, objects) in expected {
@@ -1153,7 +1168,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         "every later file needs its own schema check"
     );
     sqlx::raw_sql(include_str!(
-        "../../../migrations/postgres/0234_drop_pending_dm_replies.sql"
+        "../../../migrations/postgres/0235_drop_pending_dm_replies.sql"
     ))
     .execute(&pool)
     .await

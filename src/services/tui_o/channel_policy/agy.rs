@@ -96,6 +96,10 @@ impl BootChannels {
         }
         let parent =
             VerifiedSurface::checked_parent(channel).filter(|parent| self.agy_selected(*parent));
+        self.record_agy_parent(destination, parent)
+    }
+
+    fn record_agy_parent(&self, destination: u64, parent: Option<u64>) -> bool {
         let mut children = self
             .agy
             .children

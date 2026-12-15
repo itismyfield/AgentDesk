@@ -3,6 +3,7 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -11,8 +12,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 use super::cancel::{PromptStop, PromptStopProgress};
-use super::journal::{check_socket, invalid};
-use super::{Action, CancelExecution, Grant, Header, Prefix, Record, SOCKET, Shared, Span};
+use super::journal::{check_socket, invalid, socket_address};
+use super::steering::SteerRequest;
+use super::{Action, CancelExecution, Grant, Header, Prefix, Record, Shared, Span};
+
+use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 const MAX_FRAME: usize = 64 << 20;
 
@@ -20,10 +24,21 @@ const MAX_FRAME: usize = 64 << 20;
 #[serde(tag = "op", content = "data", rename_all = "snake_case")]
 enum Request {
     Attach(Header),
+    AttachWithoutSteering(Header),
     Recover(Header),
+    FenceSteering {
+        header: Header,
+        epoch: u64,
+        key: TurnKey,
+        message: u64,
+    },
     Cancel(CancelExecution),
     StopPrompt(PromptStop),
-    Retire { header: Header, end: u64 },
+    Steer(SteerRequest),
+    Retire {
+        header: Header,
+        end: u64,
+    },
     Intent(Value),
     Accept(Action),
     Frontier,
@@ -35,6 +50,7 @@ enum Request {
 enum Reply {
     Attached(Grant),
     Cancelled(bool),
+    Steered(bool),
     Retiring(bool),
     Recorded(Span),
     Frontier(u64),
@@ -76,6 +92,13 @@ fn same_user(socket: &UnixStream) -> io::Result<()> {
     Ok(())
 }
 
+async fn connect(dir: &Path) -> io::Result<UnixStream> {
+    check_socket(dir)?;
+    let socket = UnixStream::connect(socket_address(dir)?).await?;
+    same_user(&socket)?;
+    Ok(socket)
+}
+
 pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<()> {
     same_user(&socket)?;
     let first = tokio::time::timeout(Duration::from_secs(10), read(&mut socket)).await??;
@@ -87,15 +110,32 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
         let sent = stop_prompt(&shared, stop).await?;
         return write(&mut socket, &Reply::Cancelled(sent)).await;
     }
+    if let Request::Steer(request) = first {
+        let accepted = shared.with(move |state| state.steer(request)).await?;
+        return write(&mut socket, &Reply::Steered(accepted)).await;
+    }
     if let Request::Retire { header, end } = first {
         let admitted = shared
             .with(move |state| Ok(state.retire_idle(&header, end, std::time::Instant::now())))
             .await?;
         return write(&mut socket, &Reply::Retiring(admitted)).await;
     }
-    let (header, vacant) = match first {
-        Request::Attach(header) => (header, false),
-        Request::Recover(header) => (header, true),
+    if let Request::FenceSteering {
+        header,
+        epoch,
+        key,
+        message,
+    } = first
+    {
+        let end = shared
+            .with(move |state| state.fence_steering(&header, epoch, key, message))
+            .await?;
+        return write(&mut socket, &Reply::Frontier(end)).await;
+    }
+    let (header, vacant, steering) = match first {
+        Request::Attach(header) => (header, false, true),
+        Request::AttachWithoutSteering(header) => (header, false, false),
+        Request::Recover(header) => (header, true, true),
         _ => return Err(invalid("expected relay attach")),
     };
     let grant = shared
@@ -103,7 +143,7 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
             if vacant && state.seat.receiver_count() != 0 {
                 return Ok(None);
             }
-            state.attach(header).map(Some)
+            state.attach(header, steering).map(Some)
         })
         .await?;
     let Some((grant, mut seat)) = grant else {
@@ -140,9 +180,12 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
                         Request::Accept(action) => s.accept(epoch, action).map(Reply::Recorded),
                         Request::Frontier => Ok(Reply::Frontier(s.log.end())),
                         Request::Attach(_)
+                        | Request::AttachWithoutSteering(_)
                         | Request::Recover(_)
+                        | Request::FenceSteering { .. }
                         | Request::Cancel(_)
                         | Request::StopPrompt(_)
+                        | Request::Steer(_)
                         | Request::Retire { .. }
                         | Request::After(_) => Err(invalid("connection already attached")),
                     }
@@ -219,9 +262,7 @@ pub(super) struct PromptControl(PromptStop);
 impl PromptControl {
     pub(super) async fn stop(&self, dir: &Path, force: bool) -> io::Result<bool> {
         tokio::time::timeout(Duration::from_secs(2), async {
-            check_socket(dir)?;
-            let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
-            same_user(&socket)?;
+            let mut socket = connect(dir).await?;
             write(
                 &mut socket,
                 &Request::StopPrompt(PromptStop {
@@ -240,9 +281,7 @@ impl PromptControl {
 }
 
 pub(crate) async fn cancel_execution(dir: &Path, execution: CancelExecution) -> io::Result<bool> {
-    check_socket(dir)?;
-    let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
-    same_user(&socket)?;
+    let mut socket = connect(dir).await?;
     write(&mut socket, &Request::Cancel(execution)).await?;
     match read(&mut socket).await? {
         Reply::Cancelled(sent) => Ok(sent),
@@ -250,11 +289,53 @@ pub(crate) async fn cancel_execution(dir: &Path, execution: CancelExecution) -> 
     }
 }
 
+pub(crate) async fn submit_steering(
+    dir: &Path,
+    request: SteerRequest,
+    started: &AtomicBool,
+) -> io::Result<bool> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let mut socket = connect(dir).await?;
+        started.store(true, Ordering::Relaxed);
+        write(&mut socket, &Request::Steer(request)).await?;
+        match read(&mut socket).await? {
+            Reply::Steered(accepted) => Ok(accepted),
+            _ => Err(invalid("unexpected steering acknowledgement")),
+        }
+    })
+    .await?
+}
+
+pub(crate) async fn fence_steering(
+    dir: &Path,
+    header: Header,
+    epoch: u64,
+    key: TurnKey,
+    message: u64,
+) -> io::Result<u64> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let mut socket = connect(dir).await?;
+        write(
+            &mut socket,
+            &Request::FenceSteering {
+                header,
+                epoch,
+                key,
+                message,
+            },
+        )
+        .await?;
+        match read(&mut socket).await? {
+            Reply::Frontier(end) => Ok(end),
+            _ => Err(invalid("unexpected steering fence acknowledgement")),
+        }
+    })
+    .await?
+}
+
 pub(crate) async fn retire_idle(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
     tokio::time::timeout(Duration::from_secs(10), async {
-        check_socket(dir)?;
-        let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
-        same_user(&socket)?;
+        let mut socket = connect(dir).await?;
         write(&mut socket, &Request::Retire { header, end }).await?;
         match read(&mut socket).await? {
             Reply::Retiring(admitted) => Ok(admitted),
@@ -268,11 +349,25 @@ pub struct Controller {
     socket: Option<UnixStream>,
     barrier: Span,
     epoch: u64,
+    steering: bool,
 }
 
 impl Controller {
     pub async fn attach(dir: &Path, header: &Header) -> io::Result<Self> {
-        Self::attach_mode(dir, header, false)
+        Self::attach_for_turn(dir, header, true).await
+    }
+
+    pub(super) async fn attach_for_turn(
+        dir: &Path,
+        header: &Header,
+        steering: bool,
+    ) -> io::Result<Self> {
+        let request = if steering {
+            Request::Attach(header.clone())
+        } else {
+            Request::AttachWithoutSteering(header.clone())
+        };
+        Self::attach_mode(dir, header, request)
             .await?
             .ok_or_else(|| invalid("relay attach held"))
     }
@@ -281,26 +376,24 @@ impl Controller {
         dir: &Path,
         header: &Header,
     ) -> io::Result<Option<Self>> {
-        Self::attach_mode(dir, header, true).await
+        Self::attach_mode(dir, header, Request::Recover(header.clone())).await
     }
 
-    async fn attach_mode(dir: &Path, header: &Header, vacant: bool) -> io::Result<Option<Self>> {
-        check_socket(dir)?;
-        let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
-        same_user(&socket)?;
-        let request = if vacant {
-            Request::Recover(header.clone())
-        } else {
-            Request::Attach(header.clone())
-        };
+    async fn attach_mode(
+        dir: &Path,
+        header: &Header,
+        request: Request,
+    ) -> io::Result<Option<Self>> {
+        let mut socket = connect(dir).await?;
         write(&mut socket, &request).await?;
         let Grant {
             epoch,
             barrier,
             digest,
+            steering,
         } = match read(&mut socket).await? {
             Reply::Attached(grant) => grant,
-            Reply::Held if vacant => return Ok(None),
+            Reply::Held => return Ok(None),
             _ => return Err(invalid("relay attach held")),
         };
         if barrier.log_id != header.log_id {
@@ -326,6 +419,7 @@ impl Controller {
             socket: Some(socket),
             barrier,
             epoch,
+            steering,
         }))
     }
 
@@ -337,6 +431,10 @@ impl Controller {
             key,
             force: false,
         })
+    }
+
+    pub(super) fn steering_epoch(&self) -> Option<u64> {
+        self.steering.then_some(self.epoch)
     }
 
     pub fn barrier(&self) -> Span {
