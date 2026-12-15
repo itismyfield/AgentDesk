@@ -562,6 +562,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -571,6 +573,8 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
 
       - name: dashboard build/test
+        env:
+          TEST_LANE_BASELINE_REF: HEAD^1
         run: ./scripts/ci-script-checks.sh --check "dashboard build/test"
 
   # Type-check the root and split-crate test harnesses on macOS (#8632).

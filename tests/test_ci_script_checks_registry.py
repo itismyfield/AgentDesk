@@ -117,6 +117,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Dashboard response parser ratchet (#9108)'),
     ('contracts', 'Dashboard Rust response contracts (#9108)'),
     ('guards', 'dashboard build/test'),
+    ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 
 
