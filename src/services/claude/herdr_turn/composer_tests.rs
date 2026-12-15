@@ -786,6 +786,8 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
 
 const EFFORT_SELECTOR: &str = "  Effort   low ─ medium ─ [high] ─ xhigh ─ max\n\n  ←/→ to adjust · Enter to confirm · Esc to cancel";
 
+const WORKSPACE_TRUST: &str = "Quick safety check\nAccessing workspace:\n\n/tmp/untrusted\n\n❯ 1. Yes, I trust this folder\n  2. No, exit\n\nEnter to confirm";
+
 #[test]
 fn session_paused_screen_holds_the_first_key() {
     use crate::services::claude_tui::busy_inject::Screen;
@@ -808,6 +810,15 @@ Sonnet 5.5's safeguards flagged this session.
             "permission",
             permission.to_owned(),
             Some(DialogKind::Numbered),
+        ),
+        ("workspace trust", WORKSPACE_TRUST.to_owned(), None),
+        (
+            "dismissed workspace trust in scrollback",
+            pane(
+                &format!("{WORKSPACE_TRUST}\n{}", "later output\n".repeat(37)),
+                "",
+            ),
+            None,
         ),
         ("idle", pane("✻ Baked for 2s", ""), None),
         ("dismissed in scrollback", pane(paused, ""), None),
@@ -892,6 +903,16 @@ Sonnet 5.5's safeguards flagged this session.
                 relay_last_offset: None,
             },
         );
+        if name == "workspace trust" {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(&path).unwrap();
+            crate::services::claude::herdr_unanswered_stop::record_settled(
+                &path,
+                (meta.dev(), meta.ino()),
+                meta.len(),
+                None,
+            );
+        }
         let (_, target) = bound_target(&rig, &logical);
         assert!(
             readiness::observe_restored(&logical, Some(&path)).is_some_and(|proof| proof.restart()),
@@ -928,9 +949,8 @@ Sonnet 5.5's safeguards flagged this session.
                 })
                 .unwrap_or_default()
         };
-        let recheck = super::super::first_input::held_input_screen(
-            &logical, &target, false, NONCE, &path, &path,
-        );
+        let recheck =
+            super::super::first_input::held_input_screen(&logical, &target, false, NONCE, &path);
         let kept = if kind == Some(DialogKind::SessionPaused) {
             vec![screen.clone()]
         } else {
@@ -948,7 +968,7 @@ Sonnet 5.5's safeguards flagged this session.
             None,
         );
         let sends = rig.sends();
-        if kind.is_some() {
+        if kind.is_some() || name == "workspace trust" {
             let held = InputRun::Refused(InputRefusal::Waits(WaitCause::Modal));
             assert_eq!((result, recheck), (held, Screen::Unknown), "{name}");
             assert!(sends.is_empty(), "{name}");
@@ -988,7 +1008,7 @@ Sonnet 5.5's safeguards flagged this session.
             for (screen, count) in [("✻ Baked for 2s", 1), (paused, 2)] {
                 rig.answer("pane.read", read("recent_unwrapped", screen));
                 super::super::first_input::held_input_screen(
-                    &logical, &target, false, NONCE, &path, &path,
+                    &logical, &target, false, NONCE, &path,
                 );
                 assert_eq!(captures().len(), count, "{name}: re-entry after {screen:?}");
             }
@@ -1012,23 +1032,19 @@ fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
     .unwrap();
     let meta = std::fs::metadata(&path).unwrap();
     record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
-    assert!(unread_after_settled_stop(&path, None), "no screen passes");
     assert!(crate::services::claude_tui::busy_inject::composer_unreadable(EFFORT_SELECTOR));
-    assert!(!dialog_open(EFFORT_SELECTOR));
-    assert!(
-        !unread_after_settled_stop(&path, Some(EFFORT_SELECTOR)),
-        "the selector still holds"
-    );
+    assert!(crate::services::claude_tui::dialog::dialog_kind(EFFORT_SELECTOR).is_none());
     let active = root.path().join("active.jsonl");
     let held = Some(InputRefusal::Waits(
         crate::services::claude_tui::readiness::WaitCause::Modal,
     ));
-    let refusal = |clear: &std::path::Path, capture: &str| {
-        screen_refusal("held-stop", &active, clear, Some(capture))
-    };
+    let refusal =
+        |clear: &std::path::Path, capture: &str| screen_refusal("held-stop", clear, Some(capture));
+    assert_eq!(screen_refusal("held-stop", &path, None), None);
     assert_eq!(refusal(&path, "Press Enter to confirm"), None);
     assert_eq!(refusal(&active, "Press Enter to confirm"), held);
     assert_eq!(refusal(&path, EFFORT_SELECTOR), held);
+    assert_eq!(refusal(&path, WORKSPACE_TRUST), held);
     for draft in ["my unsent draft", "[User: x] pending"] {
         assert_eq!(
             refusal(&path, &pane("done", draft)),
