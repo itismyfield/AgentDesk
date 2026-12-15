@@ -387,9 +387,9 @@ async fn receive_hook(
         );
     };
 
-    let kind = HookEventKind::from_path(&event);
+    let hook_kind = HookEventKind::from_path(&event);
     if provider == "claude"
-        && matches!(kind, HookEventKind::Stop | HookEventKind::SubagentStop)
+        && matches!(hook_kind, HookEventKind::Stop | HookEventKind::SubagentStop)
         && !crate::services::claude_tui::memento_feedback::stop_hook_active(&payload)
     {
         match crate::services::claude_tui::hook_output_guard::inspect_claude_hook_output(
@@ -412,7 +412,7 @@ async fn receive_hook(
                     );
                     super::readiness::note_hook(
                         &provider,
-                        &kind,
+                        &hook_kind,
                         &session_id,
                         &payload,
                         hook_event::original_context(&headers).as_ref(),
@@ -420,7 +420,7 @@ async fn receive_hook(
                         true,
                     );
                     if activity_accepted {
-                        note_claude_activity(&headers, &kind, &payload, true);
+                        note_claude_activity(&headers, &hook_kind, &payload, true);
                     }
                     return finish_hook_receipt(
                         &state,
@@ -436,7 +436,7 @@ async fn receive_hook(
             },
             Err(error) => tracing::warn!(
                 provider,
-                event = kind.as_str(),
+                event = hook_kind.as_str(),
                 session_id,
                 reason = error.as_str(),
                 "Claude completion transcript guard unavailable; failing open at hook boundary"
@@ -447,7 +447,7 @@ async fn receive_hook(
     let event = HookEvent {
         provider: provider.clone(),
         session_id: session_id.clone(),
-        kind,
+        kind: hook_kind,
         received_at: Utc::now(),
         original_context: hook_event::original_context(&headers),
         payload,
