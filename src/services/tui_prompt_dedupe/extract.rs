@@ -1,5 +1,7 @@
 use super::observation::PromptObservationEffect;
 use super::*;
+pub use crate::services::agent_protocol::claude_record::is_claude_compact_summary;
+use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
 use crate::services::tui_input::human_frame;
 
 pub fn extract_prompt_from_hook_payload(payload: &Value) -> Option<String> {
@@ -97,19 +99,18 @@ pub fn extract_claude_transcript_user_prompt(json: &Value) -> Option<String> {
     extract_claude_transcript_user_prompt_with_entry_id(json).map(|(prompt, _)| prompt)
 }
 
-pub fn is_claude_compact_summary(json: &Value) -> bool {
-    json.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
-}
-
 /// A scheduled-task fire's own row marks, which the hook and the writer both read. `turnOrigin`
 /// belongs to the whole turn, so a typed input and a compact summary of that turn carry it too.
 pub fn carries_scheduled_fire_marks(json: &Value) -> bool {
-    !is_claude_compact_summary(json)
-        && (json.get("scheduledTaskId").is_some_and(Value::is_string)
-            || matches!(
-                json.get("wakeupSource").and_then(Value::as_str),
-                Some("schedule_wakeup" | "loop_wakeup")
-            ))
+    !is_claude_compact_summary(json) && has_scheduled_fire_marks(json)
+}
+
+fn has_scheduled_fire_marks(json: &Value) -> bool {
+    json.get("scheduledTaskId").is_some_and(Value::is_string)
+        || matches!(
+            json.get("wakeupSource").and_then(Value::as_str),
+            Some("schedule_wakeup" | "loop_wakeup")
+        )
 }
 
 /// #3540: same extraction as [`extract_claude_transcript_user_prompt`], but also
@@ -136,28 +137,22 @@ pub fn carries_scheduled_fire_marks(json: &Value) -> bool {
 pub fn extract_claude_transcript_user_prompt_with_entry_id(
     json: &Value,
 ) -> Option<(String, Option<String>)> {
-    if json.get("type").and_then(Value::as_str) != Some("user") {
+    let row = ClaudeRecord::new(json);
+    if row.kind != Kind::User || row.meta || row.compact_summary {
         return None;
     }
-    if json
-        .get("isMeta")
-        .and_then(Value::as_bool)
-        .is_some_and(|is_meta| is_meta)
-        || is_claude_compact_summary(json)
-    {
+    claude_prompt_text(row)
+}
+
+fn claude_prompt_text(row: ClaudeRecord<'_>) -> Option<(String, Option<String>)> {
+    if !row.compatible_user_role() {
         return None;
     }
-    let message = json.get("message")?;
-    if message
-        .get("role")
-        .and_then(Value::as_str)
-        .is_some_and(|role| role != "user")
-    {
-        return None;
-    }
-    let prompt = reject_synthetic_claude_user_prompt(extract_message_content_text(message)?)?;
-    let entry_id = extract_claude_transcript_entry_id(json, message);
-    Some((prompt, entry_id))
+    let prompt = reject_synthetic_claude_user_prompt(extract_content_text(row.content)?)?;
+    Some((
+        prompt,
+        extract_claude_transcript_entry_id(row.raw, row.message),
+    ))
 }
 
 pub(crate) struct ClaudeWriterInput {
@@ -174,39 +169,19 @@ pub(crate) fn may_be_claude_queued_command(raw: &[u8]) -> bool {
 
 /// A native input the writer can announce. Idle scanning still uses the user-only extractor.
 pub(crate) fn extract_claude_writer_input_with_entry_id(json: &Value) -> Option<ClaudeWriterInput> {
-    match json["type"].as_str() {
-        Some("attachment") => return claude_queued_command_input(json),
-        Some("queue-operation") => return claude_absorbed_input(json),
-        _ => {}
+    let row = ClaudeRecord::new(json);
+    match row.kind {
+        Kind::Attachment => return claude_queued_command_input(json),
+        Kind::QueueOperation => return claude_absorbed_input(json),
+        Kind::User if !row.compact_summary && (!row.meta || has_scheduled_fire_marks(json)) => {}
+        _ => return None,
     }
-    if let Some((prompt, uuid)) = extract_claude_transcript_user_prompt_with_entry_id(json) {
-        return Some(ClaudeWriterInput {
-            prompt,
-            uuid,
-            command_row_uuid: None,
-            scheduled: false,
-        });
-    }
-    // The shared extraction drops every `isMeta` row; the writer takes back only a fire's own.
-    let scheduled_fire = json.get("isMeta").and_then(Value::as_bool) == Some(true)
-        && carries_scheduled_fire_marks(json);
-    if json.get("type").and_then(Value::as_str) != Some("user") || !scheduled_fire {
-        return None;
-    }
-    let message = json.get("message")?;
-    if message
-        .get("role")
-        .and_then(Value::as_str)
-        .is_some_and(|role| role != "user")
-    {
-        return None;
-    }
-    let prompt = reject_synthetic_claude_user_prompt(extract_message_content_text(message)?)?;
+    let (prompt, uuid) = claude_prompt_text(row)?;
     Some(ClaudeWriterInput {
         prompt,
-        uuid: extract_claude_transcript_entry_id(json, message),
+        uuid,
         command_row_uuid: None,
-        scheduled: true,
+        scheduled: row.meta,
     })
 }
 
