@@ -259,8 +259,8 @@ class PromptRoutes(unittest.TestCase):
         deploy = deploy or Path(os.environ.get('AGENTDESK_TEST_DEPLOY_SH', REPO / 'scripts/deploy-release.sh')).read_text()
         parser = deploy.split('# Parse flags non-destructively', 1)[1].split('case "$DEPLOY_FAST"', 1)[0]
         parser = parser[parser.index('\n'):]
-        seam = deploy.split('# Stage agent prompt files atomically', 1)[1].split('# Stage managed skills', 1)[0]
-        seam = seam[seam.index('OBSIDIAN_DEFAULT_VAULT_ROOT='):]
+        staging = deploy.split('\n# Stage agent prompt files atomically', 1)[1]
+        seam = staging[staging.index('\n'):staging.index('\n# Stage managed skills')]
         release = self.root / 'release'
         staged = release / 'config/agents.new'
         for directory in (staged, release / 'runtime/self_hosted_deploy'):
@@ -274,7 +274,8 @@ class PromptRoutes(unittest.TestCase):
         variables = dict(ADK_REL=release, REPO=self.root, SCRIPT_DIR=scripts, DEPLOY_FAST='0',
                          DEPLOY_LOCK_FILE=release / 'deploy.lock', DEPLOY_LOCK_TIMEOUT_SECS='1',
                          REPORT_CHANNEL_ID='fixture', REPORT_PROVIDER='fixture', DEPLOY_DELAY_SECS='0',
-                         DEPLOY_TEST_MODE='1', POST_DEPLOY_SMOKE_SCOPE='api', BUNDLE_ID='fixture',
+                         AGENTDESK_RESTART_REPORT_ORIGIN='', DEPLOY_TEST_MODE='1',
+                         POST_DEPLOY_SMOKE_SCOPE='api', BUNDLE_ID='fixture',
                          PLIST_REL='fixture', DEPLOY_PEER_VERDICT_TIMEOUT_SECS='1',
                          DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS='1')
         script = '#!/bin/bash\nset -euo pipefail\n'
@@ -380,6 +381,7 @@ tmux() {
             with self.subTest(boundary=boundary):
                 result = self.run_staging(strict=True, boundary=boundary)
                 self.assertEqual(result.returncode, 1, result)
+                self.assertEqual(result.stderr, b'', result)
                 self.assertIn(b'unknown_path /api/send', result.stdout)
                 self.assertIn(b'--strict-prompts', result.stdout)
                 self.assertEqual(self.events, events)
@@ -394,21 +396,23 @@ tmux() {
                 with self.subTest(strict=strict, source=source):
                     result = self.run_staging(strict=strict, source=source)
                     explicit = source == 'missing'
-                    path = self.root / ('absent' if explicit else 'ObsidianVault/RemoteVault/adk-config/agents')
                     state = 'missing_path' if explicit else 'missing_config'
-                    prefix = '⚠ Optional connector obsidian_agent_prompts invalid' if explicit else 'ℹ Optional connector obsidian_agent_prompts skipped'
-                    expected = (f'{prefix}: {path}\n  state={state} reason={state}; core release deploy will continue.\n'
+                    heading = ('⚠ Optional connector obsidian_agent_prompts has an invalid configured source'
+                               if explicit else 'ℹ Optional connector obsidian_agent_prompts skipped')
+                    expected = (f'{heading}\n  state={state} reason={state}; core release deploy will continue.\n'
                                 f'  Existing {mirror.parent}/ will be retained.\nSENTINEL\n')
                     self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected.encode(), b''))
                     self.assertEqual(self.events, ['ACTIVATE', 'RESTART'])
                     self.assertEqual(mirror.read_bytes(), b'original mirror')
                     self.assertFalse((mirror.parent.parent / 'agents.new').exists())
 
-    def test_unset_prompt_override_checks_existing_fallback(self):
-        fallback = self.root / 'ObsidianVault/RemoteVault/adk-config/agents'
-        fallback.mkdir(parents=True)
-        (fallback / 'agent.prompt.md').write_text('http://localhost:1/api/send')
+    def test_unset_prompt_source_ignores_an_existing_legacy_home_vault(self):
+        legacy = self.root.joinpath('ObsidianVault', 'RemoteVault', 'adk-config', 'agents')
+        legacy.mkdir(parents=True)
+        (legacy / 'agent.prompt.md').write_text('http://localhost:1/api/send')
         result = self.run_staging(strict=True, source='unset')
-        self.assertEqual(result.returncode, 1, result)
-        self.assertIn(b'unknown_path /api/send', result.stdout)
-        self.assertEqual(self.events, ['STAGED'])
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn(b'state=missing_config', result.stdout)
+        self.assertNotIn(b'unknown_path', result.stdout)
+        self.assertEqual(self.events, ['ACTIVATE', 'RESTART'])
+        self.assertFalse((self.root / 'release/config/agents.new').exists())
