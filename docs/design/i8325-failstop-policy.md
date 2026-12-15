@@ -44,7 +44,7 @@
 
 | (a) | `src/services/discord/turn_finalizer/guarded_finish_residue.rs:137` · `src/services/discord/turn_finalizer/guarded_finish_residue.rs:150` · `src/services/discord/health/mailbox.rs:118` | 종료가 묶인 mailbox nonce/세대가 불명 → 그 턴의 해제만 보류, 잔여 소유권은 health에 표시. 원래 종료·취소 증거가 생기면 정확한 행만 해제. |
 | (a) | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:283` | 인증되지 않은 nonce·재사용·디스크 오류 → 그 전환의 marker 발행 거절, 호출자의 오류 및 기존 권한 유지. 현재 nonce에 속한 영수증만 채택. |
-| (c) | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:460` · `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:721` | standby가 전환에 들어간 뒤 확정/cancel 증거가 끝내 안 나타남 → 전체 전환, 기존 증거 폴링 100ms와 nonce 승계 유지, 전체 300초 예산. 확인된 성공·취소 결과는 마감 시에도 보존한다. 실제 시간 초과만 Unproved 경보, fence·마커 보존 및 두 공급자의 후보 광고 해제를 일으키며 운영 복구가 필요하다. 단순 임대 대기 중인 정상 standby에는 이 예산을 물리지 않는다. |
+| (c) | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs`의 `follow_promotion_handoff_chain` · `standby_until_fenced` | standby가 전환에 들어간 뒤 확정/cancel 증거가 끝내 안 나타남 → 전체 전환, 기존 증거 폴링 100ms와 nonce 승계 유지, 전체 300초 예산. 확인된 성공·취소 결과는 마감 시에도 보존한다. 실제 시간 초과만 Unproved 경보, fence·마커 보존 및 두 공급자의 후보 광고 해제를 일으키며 운영 복구가 필요하다. 단순 임대 대기 중인 정상 standby에는 이 예산을 물리지 않는다. |
 
 ## 부팅 및 세션 수명
 
