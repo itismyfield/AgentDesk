@@ -399,7 +399,7 @@ async fn channel_a_defers_until_prior_clears_while_channel_b_does_not_starve() {
     let a_view: ViewFn = Box::new(move |_shared, _record| {
         let undrained = a_undrained_for_view.clone();
         Box::pin(async move {
-            Some(obs(PriorTurnView {
+            PendingStartView::PriorTurn(obs(PriorTurnView {
                 // turn1 inflight present until drained.
                 inflight_present: undrained.load(Ordering::SeqCst),
                 inflight_is_own_anchor: false,
@@ -423,7 +423,7 @@ async fn channel_a_defers_until_prior_clears_while_channel_b_does_not_starve() {
                 250
             };
             eof.store(offset, Ordering::SeqCst);
-            true
+            ClaimOutcome::Claimed
         })
     });
 
@@ -447,7 +447,7 @@ async fn channel_a_defers_until_prior_clears_while_channel_b_does_not_starve() {
     let b_claimed = Arc::new(AtomicBool::new(false));
     let b_view: ViewFn = Box::new(move |_shared, _record| {
         Box::pin(async move {
-            Some(obs(PriorTurnView {
+            PendingStartView::PriorTurn(obs(PriorTurnView {
                 inflight_present: false,
                 inflight_is_own_anchor: false,
                 mailbox_blocking_turn_present: false,
@@ -461,7 +461,7 @@ async fn channel_a_defers_until_prior_clears_while_channel_b_does_not_starve() {
         let claimed = b_claimed_for_claim.clone();
         Box::pin(async move {
             claimed.store(true, Ordering::SeqCst);
-            true
+            ClaimOutcome::Claimed
         })
     });
     let rec_b = record("claude", 2, 22);
@@ -697,7 +697,7 @@ fn committed_leaked_foreign_row_clears_then_pending_start_claims() {
                     .as_ref()
                     .filter(|_| !inflight_is_own_anchor)
                     .map(|state| (state.user_msg_id, state.started_at.clone()));
-                Some(PriorTurnObservation {
+                PendingStartView::PriorTurn(PriorTurnObservation {
                     view: PriorTurnView {
                         inflight_present: inflight.is_some(),
                         inflight_is_own_anchor,
@@ -730,7 +730,7 @@ fn committed_leaked_foreign_row_clears_then_pending_start_claims() {
                 )
                 .await;
                 if !started {
-                    return false;
+                    return ClaimOutcome::Retry;
                 }
                 let fresh_output = root.join("fresh-claim.jsonl");
                 std::fs::write(&fresh_output, "").expect("write fresh output");
@@ -753,7 +753,7 @@ fn committed_leaked_foreign_row_clears_then_pending_start_claims() {
                 fresh.set_relay_owner_kind(super::super::inflight::RelayOwnerKind::Watcher);
                 write_inflight_fixture(&root, &provider, &fresh);
                 calls.fetch_add(1, Ordering::SeqCst);
-                true
+                ClaimOutcome::Claimed
             })
         });
         let reclaim: ReclaimOrphanFn = Box::new(|shared, record| {
@@ -1384,7 +1384,7 @@ fn backstop_foreign_inflight_live_aborts_without_claim() {
         // LAST-VIEW identity into the abort cleanup (codex r2).
         let view: ViewFn = Box::new(move |_shared, _record| {
             Box::pin(async move {
-                Some(PriorTurnObservation {
+                PendingStartView::PriorTurn(PriorTurnObservation {
                     view: PriorTurnView {
                         inflight_present: true,
                         inflight_is_own_anchor: false,
@@ -1403,7 +1403,7 @@ fn backstop_foreign_inflight_live_aborts_without_claim() {
             let calls = claim_calls_for_fn.clone();
             Box::pin(async move {
                 calls.fetch_add(1, Ordering::SeqCst);
-                true
+                ClaimOutcome::Claimed
             })
         });
 
@@ -1514,9 +1514,9 @@ async fn backstop_orphan_reclaim_downgrades_then_claims() {
                 // drop (it is immediate BECAUSE the timestamp was not reset; a
                 // bumped `updated_at` would keep the row ~0 s "fresh" → not
                 // stale → kept → the turn would abort again).
-                Some(obs(base_view()))
+                PendingStartView::PriorTurn(obs(base_view()))
             } else {
-                Some(PriorTurnObservation {
+                PendingStartView::PriorTurn(PriorTurnObservation {
                     view: PriorTurnView {
                         inflight_present: true,
                         inflight_is_own_anchor: false,
@@ -1536,7 +1536,7 @@ async fn backstop_orphan_reclaim_downgrades_then_claims() {
         let calls = claim_calls_for_fn.clone();
         Box::pin(async move {
             calls.fetch_add(1, Ordering::SeqCst);
-            true
+            ClaimOutcome::Claimed
         })
     });
 
@@ -1629,7 +1629,7 @@ async fn backstop_failed_reclaim_falls_back_to_bounded_abort() {
     // A genuinely live foreign inflight forever (never orphan-shaped).
     let view: ViewFn = Box::new(move |_shared, _record| {
         Box::pin(async move {
-            Some(PriorTurnObservation {
+            PendingStartView::PriorTurn(PriorTurnObservation {
                 view: PriorTurnView {
                     inflight_present: true,
                     inflight_is_own_anchor: false,
@@ -1648,7 +1648,7 @@ async fn backstop_failed_reclaim_falls_back_to_bounded_abort() {
         let calls = claim_calls_for_fn.clone();
         Box::pin(async move {
             calls.fetch_add(1, Ordering::SeqCst);
-            true
+            ClaimOutcome::Claimed
         })
     });
 
@@ -1750,7 +1750,7 @@ fn backstop_abort_promotes_queued_follow_up_without_evicting_inflight() {
         // NOT evict it).
         let view: ViewFn = Box::new(move |_shared, _record| {
             Box::pin(async move {
-                Some(PriorTurnObservation {
+                PendingStartView::PriorTurn(PriorTurnObservation {
                     view: PriorTurnView {
                         inflight_present: true,
                         inflight_is_own_anchor: false,
@@ -1775,7 +1775,7 @@ fn backstop_abort_promotes_queued_follow_up_without_evicting_inflight() {
             let calls = claim_calls_for_fn.clone();
             Box::pin(async move {
                 calls.fetch_add(1, Ordering::SeqCst);
-                true
+                ClaimOutcome::Claimed
             })
         });
 
@@ -1864,8 +1864,9 @@ async fn claim_false_retains_record_and_retries() {
     let shared = super::super::make_shared_data_for_tests();
 
     // Prior turn is finalized immediately — the wait window is not the point.
-    let view: ViewFn =
-        Box::new(move |_shared, _record| Box::pin(async move { Some(obs(base_view())) }));
+    let view: ViewFn = Box::new(move |_shared, _record| {
+        Box::pin(async move { PendingStartView::PriorTurn(obs(base_view())) })
+    });
 
     // First two claims fail (transient), the third succeeds.
     let attempts = Arc::new(AtomicU32::new(0));
@@ -1874,7 +1875,11 @@ async fn claim_false_retains_record_and_retries() {
         let attempts = attempts_for_fn.clone();
         Box::pin(async move {
             let n = attempts.fetch_add(1, Ordering::SeqCst);
-            n >= 2
+            if n >= 2 {
+                ClaimOutcome::Claimed
+            } else {
+                ClaimOutcome::Retry
+            }
         })
     });
 
@@ -1948,8 +1953,9 @@ async fn claim_false_exhausted_still_retains_record() {
 
     reset_present_for_tests();
     let shared = super::super::make_shared_data_for_tests();
-    let view: ViewFn =
-        Box::new(move |_shared, _record| Box::pin(async move { Some(obs(base_view())) }));
+    let view: ViewFn = Box::new(move |_shared, _record| {
+        Box::pin(async move { PendingStartView::PriorTurn(obs(base_view())) })
+    });
 
     let attempts = Arc::new(AtomicU32::new(0));
     let attempts_for_fn = attempts.clone();
@@ -1957,7 +1963,7 @@ async fn claim_false_exhausted_still_retains_record() {
         let attempts = attempts_for_fn.clone();
         Box::pin(async move {
             attempts.fetch_add(1, Ordering::SeqCst);
-            false // never succeeds
+            ClaimOutcome::Retry
         })
     });
 
@@ -2070,7 +2076,7 @@ fn paused_rt() -> tokio::runtime::Runtime {
 }
 
 fn claim_always_false() -> ClaimFn {
-    Box::new(|_shared, _record| Box::pin(async move { false }))
+    Box::new(|_shared, _record| Box::pin(async move { ClaimOutcome::Retry }))
 }
 
 /// Drive the whole bounded claim-retry budget to exhaustion.
@@ -2231,7 +2237,7 @@ fn backstop_abort_releases_the_abandoned_prompt_anchor_slot() {
     // A genuinely live FOREIGN prior inflight, forever.
     let view: ViewFn = Box::new(move |_shared, _record| {
         Box::pin(async move {
-            Some(PriorTurnObservation {
+            PendingStartView::PriorTurn(PriorTurnObservation {
                 view: PriorTurnView {
                     inflight_present: true,
                     inflight_is_own_anchor: false,
@@ -2394,11 +2400,13 @@ impl Drop for DeferredClaimMarkerRig {
 }
 
 fn finalized_view() -> ViewFn {
-    Box::new(|_shared, _record| Box::pin(async move { Some(obs(base_view())) }))
+    Box::new(|_shared, _record| {
+        Box::pin(async move { PendingStartView::PriorTurn(obs(base_view())) })
+    })
 }
 
 fn claim_succeeds() -> ClaimFn {
-    Box::new(|_shared, _record| Box::pin(async move { true }))
+    Box::new(|_shared, _record| Box::pin(async move { ClaimOutcome::Claimed }))
 }
 
 fn record_lease(
