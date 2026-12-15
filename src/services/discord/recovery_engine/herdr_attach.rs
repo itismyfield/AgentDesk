@@ -8,6 +8,7 @@ pub enum HerdrSourceAttach {
     NotHerdr,
     /// The reconcile did not admit this execution; nothing was registered.
     Refused(HostReconcile),
+    OutsideScope,
     /// The log names no source of this execution to restore.
     NoBaseline,
     /// The execution's own canonical clear waits on its new session: input is admitted and no
@@ -16,6 +17,7 @@ pub enum HerdrSourceAttach {
     /// The binding event was not persisted, the log refused it, or another source is live there;
     /// nothing was published.
     NotPublished,
+    SourceUnproven,
     /// `bound` once the pane's latest logged source is this execution's. `agent_agrees` compares
     /// Herdr's reported agent session with that source: a hint for a re-read, never a switch.
     Published {
