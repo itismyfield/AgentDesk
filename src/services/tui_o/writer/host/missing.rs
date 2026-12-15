@@ -264,8 +264,9 @@ impl ClaudeMissing {
             else {
                 return Ok(false);
             };
-            if store.binding_checkpoint()?.is_none_or(|seq| seq < through) {
-                store.set_binding_checkpoint(through)?;
+            let (rotation, checkpoint, _) = store.binding_snapshot()?;
+            if checkpoint.is_none_or(|seq| seq < through) {
+                store.commit_binding(&rotation, through, None, None)?;
             }
             store.set_retired(&self.source, true).map(|()| true)
         })

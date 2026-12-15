@@ -137,6 +137,7 @@ impl ReaderHost {
                 tmux_session: Some("readers-host".into()),
                 drain_to: Some(store.cursor(&old).unwrap().captured_through),
                 proof: None,
+                replaced_by: None,
             },
         );
         if pending {

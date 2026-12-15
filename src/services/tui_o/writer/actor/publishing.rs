@@ -208,6 +208,11 @@ where
                 Some(log) => actor.sources.resume(writer, deriver, log),
                 None => actor.sources.resume(writer, deriver, &mut actor.owed),
             };
+            if let Err(alarm @ WriterAlarm::BindingLogUnavailable { .. }) = restored {
+                actor.writer.alarm(alarm);
+                phase.finish_resume("waiting", actor.writer.store().ledger(), &actor.deriver);
+                continue;
+            }
             let restored = restored.and_then(|()| actor.sources.follow(&mut actor.writer));
             if let Err(alarm) = restored {
                 actor.writer.stop(alarm);
