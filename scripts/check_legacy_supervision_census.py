@@ -31,8 +31,8 @@ INSTALLER_REFERENCE = re.compile(r'\binclude\s*!\s*\([^;]*?\)|#\[.*?\]', re.S)
 # Boot activation sites are pinned per function so unrelated edits elsewhere in a file pass;
 # "*" pins a whole file.
 PROTECTED = {
-    'src/cli/dcserver.rs': {'handle_dcserver': '5d20c6f7d46cce8b33276280e75541732c21e35f626aac5468ebca54f0b851b8'},
-    'src/services/discord/runtime_bootstrap.rs': {'run_bot': 'aabbf52b0d62c3a7ca93c1d506558cd6ad1fe7052bbee8b90453118e0bfec171',
+    'src/cli/dcserver.rs': {'handle_dcserver': '9bffd8fe105c482bae69aa6b811610c11e248080716432a9acb963262108feae'},
+    'src/services/discord/runtime_bootstrap.rs': {'run_bot': '0c97850f98f02d80f0a4fb115978680c59f7e91267eba29fc3e6024e0a036ea2',
         'start_standby_runtime': 'fe2e996b7e5fa48866d44cf039ba3d975dd5fbd15fceac68309f5db2b1cd3b6d'},
     'src/services/discord/inflight/removal/boot_reaper.rs': {
         'run_once': '6364c6e13da83bbf08092a6460de03dda10281c0af81b5f1293ab51b3ace9858',

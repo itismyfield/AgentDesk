@@ -877,7 +877,7 @@ fn flush(base: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
-fn stage_projection(
+pub(super) fn stage_projection(
     base: &Path,
     expected: &InflightTurnState,
     effect: blake3::Hash,
