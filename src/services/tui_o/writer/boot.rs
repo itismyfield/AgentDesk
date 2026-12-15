@@ -73,6 +73,7 @@ pub(super) struct Backfill {
     pub scope: crate::services::tui_o::store::ledger::settlement::ReplayScope,
     pub holes: Vec<std::ops::Range<u64>>,
     pub captured_any: bool,
+    pub settled: bool,
 }
 
 impl ResumeReplay {

@@ -81,13 +81,15 @@ impl VerifiedEnd {
             self.captured = true;
             return Ok(());
         }
-        let missing_prefix = base != 0
-            && matches!(
-                Fingerprint::path(&source),
-                Err((SourceAnomalyKind::Missing, _))
-            );
+        let retained_prefix = base != 0
+            && (self.deferred_retired
+                || matches!(
+                    Fingerprint::path(&source),
+                    Err((SourceAnomalyKind::Missing, _))
+                ));
         let mut prefix = (base == 0).then(Sha256::new);
         let mut through = base;
+        let mut complete = true;
         store
             .for_each_frame(&source, |frame, _| {
                 if frame.start() >= self.cutoff || frame.start() != through || self.captured {
@@ -96,6 +98,7 @@ impl VerifiedEnd {
                 let end = frame.end();
                 let SpoolFrame::Record(record) = frame else {
                     prefix = None;
+                    complete = false;
                     through = end;
                     return;
                 };
@@ -109,7 +112,11 @@ impl VerifiedEnd {
                     through = self.cutoff;
                 }
                 if through == self.cutoff
-                    && (missing_prefix && record.end == self.cutoff
+                    && (retained_prefix
+                        && (!self.deferred_retired || complete)
+                        && (record.end == self.cutoff
+                            || (self.deferred_retired
+                                && self.cutoff.checked_add(1) == Some(record.end)))
                         || prefix.as_ref().is_some_and(|hash| {
                             hex::encode(hash.clone().finalize()) == self.prefix_hash
                         }))
@@ -507,13 +514,15 @@ impl Projection {
     }
 
     pub(super) fn ready(&mut self, source: &SourceId, capture: Option<&SourceCapture>) -> bool {
-        let ready = self
-            .ends
-            .iter()
-            .filter(|e| &e.source == source)
-            .all(|e| e.available(capture));
-        if !ready {
-            self.version = None;
+        let mut ready = true;
+        for end in self.ends.iter().filter(|end| &end.source == source) {
+            if !end.available(capture) {
+                if !end.deferred_retired {
+                    self.version = None;
+                    return false;
+                }
+                ready = false;
+            }
         }
         ready
     }

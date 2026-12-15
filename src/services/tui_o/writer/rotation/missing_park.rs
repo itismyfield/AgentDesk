@@ -16,6 +16,7 @@ struct ReplayOwe<'a, O> {
     ledger: &'a LedgerState,
     original: Range<u64>,
     holes: &'a mut Option<Vec<Range<u64>>>,
+    settled: &'a mut bool,
 }
 
 impl<O: Owe> Owe for ReplayOwe<'_, O> {
@@ -26,7 +27,13 @@ impl<O: Owe> Owe for ReplayOwe<'_, O> {
         derived: Vec<Derived>,
     ) {
         if let Some(holes) = self.holes.as_mut() {
-            let mut pending = derived.iter().filter(|item| !acked(self.ledger, item));
+            let ledger = self.ledger;
+            let settled = &mut *self.settled;
+            let mut pending = derived.iter().filter(|item| {
+                let done = acked(ledger, item);
+                *settled |= done;
+                !done
+            });
             if let Some(first) = pending.next() {
                 if !independent_hole(first)
                     || pending.any(|item| !independent_hole(item))
@@ -63,13 +70,8 @@ impl<B: BindingEvents> Sources<B> {
         let scope = self
             .replay_scope(source.0, deriver.replay_projection())
             .filter(|_| !deriver.requires_source_history(source.0));
-        let mut holes = scope
-            .filter(|_| {
-                store.cursor(source.0).is_some_and(|cursor| cursor.retired)
-                    || self.current.historical(source.0)
-            })
-            .map(|_| Vec::new());
-        let mut captured_any = false;
+        let mut holes = scope.map(|_| Vec::new());
+        let (mut captured_any, mut settled) = (false, false);
         let records = &mut replay.records;
         let derive = &mut replay.costs.derive;
         replay.costs.spool_calls += 1;
@@ -102,6 +104,7 @@ impl<B: BindingEvents> Sources<B> {
                     ledger,
                     original,
                     holes: &mut holes,
+                    settled: &mut settled,
                 };
                 self.owe_frame(
                     deriver,
@@ -152,6 +155,7 @@ impl<B: BindingEvents> Sources<B> {
                 scope,
                 holes,
                 captured_any,
+                settled,
             });
         }
         Ok(captured_any || skipped)
@@ -198,9 +202,11 @@ impl<B: BindingEvents> Sources<B> {
                 && deriver.ready_to_certify(source)
                 && store.cursor(source).is_some_and(|cursor| {
                     cursor.retired
-                        || (self.current.historical(source)
-                            && deriver
-                                .replay_closed_at(&source_key(source), cursor.captured_through))
+                        || if self.current.historical(source) {
+                            deriver.replay_closed_at(&source_key(source), cursor.captured_through)
+                        } else {
+                            candidate.settled
+                        }
                 })
             {
                 store

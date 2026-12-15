@@ -56,7 +56,7 @@ impl From<&InitSource> for Cursor {
 mod replay;
 mod retention;
 pub(super) use replay::rekey_segment_header;
-use replay::{BodyCopy, CursorDocument, StoredCursor};
+use replay::{BodyCopy, CursorDocument, SpoolTip, StoredCursor};
 pub use retention::{
     ExecutionEnd, RetentionBasisV1, RetentionClaimV1, RetentionEvidenceV1, TransitionCleanup,
     VerifiedEnd,
@@ -140,6 +140,7 @@ struct Segment {
 pub(super) struct SourceSpool {
     cursor: Cursor,
     settled_replay: Option<super::ledger::settlement::SettledReplayProof>,
+    spool_tip: Option<SpoolTip>,
     segments: Vec<Segment>,
     origin: u64,
 }
@@ -149,6 +150,7 @@ impl SourceSpool {
         CursorDocument {
             cursor,
             settled_replay: self.settled_replay.as_ref(),
+            spool_tip: self.spool_tip.as_ref(),
         }
     }
 
@@ -188,6 +190,7 @@ fn write_cursor(
     key: &str,
     cursor: &Cursor,
     settled_replay: Option<&super::ledger::settlement::SettledReplayProof>,
+    spool_tip: Option<&SpoolTip>,
 ) -> Result<(), StoreError> {
     let path = dir.join(CURSOR_DIR).join(format!("{key}.json"));
     Ok(durable::replace(
@@ -195,6 +198,7 @@ fn write_cursor(
         &serde_json::to_vec(&CursorDocument {
             cursor,
             settled_replay,
+            spool_tip,
         })?,
     )?)
 }
@@ -274,28 +278,37 @@ struct SegmentScan {
 }
 
 /// Streams a segment's frames; a last line without its newline is an unfinished append.
-fn scan_segment(path: &Path, mut visit: impl FnMut(SpoolFrame)) -> Result<SegmentScan, StoreError> {
-    let bad = |what: &str| damage(format!("{}: {what}", path.display()));
+fn scan_segment(path: &Path, visit: impl FnMut(SpoolFrame)) -> Result<SegmentScan, StoreError> {
     let mut reader = BufReader::new(File::open(path)?);
     let (header, body_offset) = read_header(path, &mut reader)?;
     let file_inode = file_identity(&reader.get_ref().metadata()?).1;
-    let (mut end, mut committed_len) = (header.start_offset, body_offset);
+    let (end, committed_len, torn) =
+        scan_frames(path, &mut reader, (header.start_offset, body_offset), visit)?;
+    Ok(SegmentScan {
+        header,
+        end,
+        committed_len,
+        body_offset,
+        file_inode,
+        torn,
+    })
+}
+
+fn scan_frames(
+    path: &Path,
+    reader: &mut impl BufRead,
+    (mut end, mut committed_len): (u64, u64),
+    mut visit: impl FnMut(SpoolFrame),
+) -> Result<(u64, u64, bool), StoreError> {
     let mut line = Vec::new();
     loop {
         line.clear();
         let read = reader.read_until(b'\n', &mut line)?;
         if read == 0 || line.pop() != Some(b'\n') {
-            let torn = read > 0;
-            return Ok(SegmentScan {
-                header,
-                end,
-                committed_len,
-                body_offset,
-                file_inode,
-                torn,
-            });
+            return Ok((end, committed_len, read > 0));
         }
-        let frame = SpoolFrame::decode(&line).ok_or_else(|| bad("frame"))?;
+        let frame = SpoolFrame::decode(&line)
+            .ok_or_else(|| damage(format!("{}: frame", path.display())))?;
         if frame.start() != end {
             return Err(gap(format!(
                 "{}: frame at {} after {end}",
@@ -361,6 +374,7 @@ fn recover_source(
     let StoredCursor {
         cursor,
         settled_replay,
+        spool_tip,
     } = stored;
     let (gc, violated) = (
         ledger.gc_segments(&cursor.source),
@@ -387,11 +401,26 @@ fn recover_source(
     let mut newest_version = 0;
     let (mut segments, mut tail, mut torn) = (Vec::new(), Vec::new(), None);
     let last = paths.len().saturating_sub(1);
+    let mut stable_tip = None;
     for (index, (start, path)) in paths.into_iter().enumerate() {
-        let certified = match proof {
+        let stamp = (index == last).then(|| fs::metadata(&path)).transpose()?;
+        let mut certified = match proof {
             Some(proof) => proof.probe_segment(&cursor.source, start, &path)?,
             None => None,
         };
+        let mut anchored_base = None;
+        if certified.is_none()
+            && index == last
+            && let Some(tip) = spool_tip.as_ref().filter(|tip| tip.manifest.end == through)
+            && proof
+                .and_then(|proof| proof.manifest(start))
+                .is_some_and(|old| tip.proves_extension(old))
+        {
+            certified = tip.manifest.probe_segment(&cursor.source, &path)?;
+            if certified.is_some() {
+                anchored_base = tip.base;
+            }
+        }
         if start < retained && !violated {
             // Only a segment matching a logged span exactly is deleted; its entry is durable.
             let end = match &certified {
@@ -454,7 +483,7 @@ fn recover_source(
         expected = scan.end;
         newest_version = header.identity_version;
         let (bytes, identity_version) = (scan.committed_len, newest_version);
-        segments.push(Segment {
+        let segment = Segment {
             path,
             start,
             end: expected,
@@ -463,7 +492,20 @@ fn recover_source(
             body_inode: header.body_inode(scan.file_inode),
             file_inode: scan.file_inode,
             identity_version,
-        });
+        };
+        if let Some(stamp) = stamp
+            && segment.start < segment.end
+            && stamp.len() == bytes
+            && file_identity(&stamp).1 == segment.file_inode
+            && let Ok(manifest) = segment.manifest()
+            && manifest.modified == stamp.modified()?
+        {
+            stable_tip = Some(SpoolTip {
+                manifest,
+                base: anchored_base,
+            });
+        }
+        segments.push(segment);
     }
     if through < retained || through > expected || !at_boundary {
         return Err(gap(format!(
@@ -491,11 +533,18 @@ fn recover_source(
         durable::truncate_synced(&path, len)?;
     }
     if cursor.captured_through != through {
-        write_cursor(dir, key, &cursor, settled_replay.as_ref())?;
+        write_cursor(
+            dir,
+            key,
+            &cursor,
+            settled_replay.as_ref(),
+            stable_tip.as_ref(),
+        )?;
     }
     Ok(SourceSpool {
         cursor,
         settled_replay,
+        spool_tip: stable_tip,
         segments,
         origin,
     })
@@ -515,6 +564,7 @@ pub(super) fn recover_sources(
                 StoredCursor {
                     cursor: Cursor::from(source),
                     settled_replay: None,
+                    spool_tip: None,
                 },
                 source.delivery_start,
             ),
@@ -626,11 +676,12 @@ impl ChannelStore {
                         retired,
                         transition_cleanup: None,
                     };
-                    write_cursor(&store.dir, slot.key(), &cursor, None)?;
+                    write_cursor(&store.dir, slot.key(), &cursor, None, None)?;
                     store.spool_generation += 1;
                     slot.insert(SourceSpool {
                         cursor,
                         settled_replay: None,
+                        spool_tip: None,
                         segments: Vec::new(),
                         origin: 0,
                     })
@@ -671,13 +722,8 @@ impl ChannelStore {
                 fsync_parent_dir(&last.path)?;
                 spool.segments.pop();
             }
-            let settled_through = spool
-                .replay_proof(&store.ledger)
-                .map(|proof| proof.captured_through);
             if spool.segments.last().is_none_or(|segment| {
-                segment.bytes >= store.segment_max
-                    || segment.identity_version != IDENTITY_VERSION
-                    || (segment.start < segment.end && settled_through == Some(segment.end))
+                segment.bytes >= store.segment_max || segment.identity_version != IDENTITY_VERSION
             }) {
                 let header = SegmentHeader {
                     source_id: batch.source.clone(),
@@ -704,6 +750,40 @@ impl ChannelStore {
                     identity_version: IDENTITY_VERSION,
                 });
             }
+            let old = spool
+                .segments
+                .last()
+                .and_then(|segment| spool.replay_proof(&store.ledger)?.manifest(segment.start));
+            let segment = spool
+                .segments
+                .last()
+                .ok_or_else(|| rejected("no open segment"))?;
+            let before = segment.manifest()?;
+            let prior = spool
+                .spool_tip
+                .as_ref()
+                .filter(|tip| tip.manifest.start == segment.start);
+            if let Some(tip) = prior {
+                if tip.manifest != before {
+                    return Err(damage("spool tip changed before append"));
+                }
+            } else {
+                let scan = scan_segment(&segment.path, |_| {})?;
+                if scan.torn
+                    || scan.end != segment.end
+                    || scan.committed_len != segment.bytes
+                    || scan.file_inode != segment.file_inode
+                    || scan.header.source_id != batch.source
+                    || scan.header.start_offset != segment.start
+                    || scan.header.identity_version != segment.identity_version
+                    || segment.manifest()? != before
+                {
+                    return Err(damage("spool tip changed before append"));
+                }
+            }
+            let base = old
+                .filter(|old| **old == before || prior.is_some_and(|tip| tip.proves_extension(old)))
+                .map(SpoolTip::anchor);
             let segment = spool
                 .segments
                 .last_mut()
@@ -711,6 +791,10 @@ impl ChannelStore {
             durable::append_synced(&segment.path, &bytes)?;
             (segment.end, segment.bytes) =
                 (batch.captured_through, segment.bytes + bytes.len() as u64);
+            let tip = SpoolTip {
+                manifest: segment.manifest()?,
+                base,
+            };
             let captured_through = batch.captured_through;
             let prefix_hash = prefix_hash.to_string();
             let cursor = Cursor {
@@ -718,7 +802,14 @@ impl ChannelStore {
                 prefix_hash,
                 ..spool.cursor.clone()
             };
-            write_cursor(&store.dir, &key, &cursor, spool.settled_replay.as_ref())?;
+            write_cursor(
+                &store.dir,
+                &key,
+                &cursor,
+                spool.settled_replay.as_ref(),
+                Some(&tip),
+            )?;
+            spool.spool_tip = Some(tip);
             spool.cursor = cursor;
             store.spool_generation += 1;
             Ok(())
@@ -736,7 +827,20 @@ impl ChannelStore {
                 retired,
                 ..spool.cursor.clone()
             };
-            write_cursor(&store.dir, &key, &cursor, spool.settled_replay.as_ref())?;
+            if retired
+                && spool.settled_replay.is_none()
+                && store.ledger.unresolved().is_none()
+                && store.ledger.violation().is_none()
+            {
+                spool.settled_replay = spool.replay_proof(&store.ledger).cloned();
+            }
+            write_cursor(
+                &store.dir,
+                &key,
+                &cursor,
+                spool.settled_replay.as_ref(),
+                spool.spool_tip.as_ref(),
+            )?;
             spool.cursor = cursor;
             store.spool_generation += 1;
             Ok(())
@@ -779,7 +883,7 @@ impl ChannelStore {
         self.sources.get(&source_key(source)).is_none_or(|spool| {
             spool.replay_proof(&self.ledger).is_none_or(|proof| {
                 spool.segments.first().is_none_or(|segment| {
-                    (!spool.cursor.retired || segment.end <= proof.captured_through)
+                    segment.end <= proof.captured_through
                         && !proof
                             .open_holes
                             .iter()
@@ -831,6 +935,9 @@ impl ChannelStore {
             fsync_parent_dir(&segment.path)?;
             if let Some(spool) = store.sources.get_mut(&key) {
                 spool.segments.remove(0);
+                if spool.segments.is_empty() {
+                    spool.spool_tip = None;
+                }
                 store.spool_generation += 1;
             }
             Ok(())
@@ -1150,6 +1257,103 @@ mod tests {
         assert_eq!(sparse, [3, 9]);
         assert_eq!(lines(&mut channel, &new), ["L2", "L3", "L4"]);
         drop(alias);
+    }
+
+    #[test]
+    fn active_segment_replay_seeks_past_proof_but_never_blesses_a_rewritten_prefix() {
+        use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
+        use crate::services::tui_o::store::ledger::SettledCoord;
+
+        for rewrite in [false, true] {
+            let fixture = Fixture::new(b"L1\n", None);
+            let mut channel = fixture.open().unwrap();
+            let mut capture = two_batches(&fixture, &mut channel);
+            let settle = |channel: &mut ChannelStore, range, holes: &[std::ops::Range<u64>]| {
+                let mut coord = SettledCoord::new(fixture.source.clone(), range);
+                channel
+                    .certify_settlement(&mut coord, (0, 0, 0), holes)
+                    .unwrap();
+                let proof = coord.replay.as_ref().unwrap();
+                let delta = (proof.previous_through, proof.segment_manifests.len());
+                channel
+                    .append_ledger(LedgerEntry::Excluded {
+                        unit_key: UnitKey {
+                            channel_id: 7,
+                            provider: ShadowProvider::Claude,
+                            native_key: format!("fixture-{}", coord.range.start),
+                            kind: UnitKind::Body,
+                        },
+                        reason: "fixture settled".into(),
+                        settled_coord: Some(coord),
+                    })
+                    .unwrap();
+                delta
+            };
+            assert_eq!(
+                settle(&mut channel, 0..3, std::slice::from_ref(&(3..6))),
+                (None, 1)
+            );
+            fixture.grow(b"L3\n");
+            let (batch, hash) = poll(&mut capture);
+            channel.append_spool(&batch, &hash).unwrap();
+            assert_eq!(channel.retained_segments(&fixture.source), 1);
+            let positions = |channel: &mut ChannelStore| {
+                let mut out = Vec::new();
+                let sparse = channel
+                    .for_each_replay_frame(
+                        &fixture.source,
+                        (0, 0, 0),
+                        |_, _, _| true,
+                        |frame, _, _| out.push(frame.start()),
+                    )
+                    .unwrap();
+                (sparse, out)
+            };
+            if rewrite {
+                let path = &fixture.segments()[0];
+                let frame = b"r 0 3 L1\n";
+                let at = fs::read(path)
+                    .unwrap()
+                    .windows(frame.len())
+                    .position(|row| row == frame)
+                    .unwrap();
+                let mut file = OpenOptions::new().write(true).open(path).unwrap();
+                file.seek(SeekFrom::Start((at + frame.len() - 2) as u64))
+                    .unwrap();
+                file.write_all(b"X").unwrap();
+                file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap();
+                let mut pending = SettledCoord::new(fixture.source.clone(), 6..9);
+                channel
+                    .certify_settlement(&mut pending, (0, 0, 0), &[])
+                    .unwrap();
+                assert!(pending.replay.is_none());
+                drop(channel);
+                let mut channel = fixture.open().unwrap();
+                assert_eq!(lines(&mut channel, &fixture.source)[0], "LX");
+                assert_eq!(positions(&mut channel), (false, vec![0, 3, 6]));
+                fixture.grow(b"L4\n");
+                let (batch, hash) = poll(&mut capture);
+                channel.append_spool(&batch, &hash).unwrap();
+                assert_eq!(
+                    positions(&mut fixture.open().unwrap()),
+                    (false, vec![0, 3, 6, 9])
+                );
+            } else {
+                drop(channel);
+                let mut channel = fixture.open().unwrap();
+                assert_eq!(channel.recovery_costs().spool_records, 0);
+                assert_eq!(positions(&mut channel), (true, vec![3, 6]));
+                assert_eq!(
+                    settle(&mut channel, 3..6, std::slice::from_ref(&(6..9))),
+                    (Some(6), 1)
+                );
+                assert_eq!(settle(&mut channel, 6..9, &[]), (Some(9), 0));
+                let mut channel = fixture.open().unwrap();
+                assert_eq!(channel.recovery_costs().spool_records, 0);
+                assert_eq!(positions(&mut channel), (true, vec![]));
+            }
+        }
     }
 
     #[test]

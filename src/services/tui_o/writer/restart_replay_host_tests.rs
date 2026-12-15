@@ -391,10 +391,21 @@ fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
 
 #[test]
 fn retired_legacy_backfill_replays_only_debt_without_reading_more_history() {
+    check_legacy_backfill(true);
+}
+
+#[test]
+fn active_legacy_backfill_replays_only_debt_without_reading_more_history() {
+    check_legacy_backfill(false);
+}
+
+fn check_legacy_backfill(retired: bool) {
     let mut warmed_records = Vec::new();
     for history in [20, 200] {
         let (harness, source, item) = fixture_with_debt(history, None, true);
-        harness.channel().set_retired(&source, true).unwrap();
+        if retired {
+            harness.channel().set_retired(&source, true).unwrap();
+        }
         let (cold, _, cold_event) = replay_linked(&harness);
         assert_eq!(cold_event.details.records, history as u64 + 1);
         assert_eq!(cold.len(), 2);
@@ -403,11 +414,56 @@ fn retired_legacy_backfill_replays_only_debt_without_reading_more_history() {
         let (warm, _, warm_event) = replay_linked(&harness);
         assert_eq!(warm, cold);
         let costs = warm_event.details.resume_replay.unwrap();
-        assert_eq!(costs.source_opens, 0);
+        assert_eq!(costs.source_opens, u64::from(!retired));
         assert_eq!(harness.recovered_spool_records(), 0);
         warmed_records.push(warm_event.details.records);
     }
     assert_eq!(warmed_records, [2, 2]);
+}
+
+#[tokio::test]
+async fn live_settlement_skips_first_restart_and_backfills_on_retirement() {
+    use crate::services::tui_o::writer::{actor::Actor, progress::Publisher};
+
+    let (harness, source, _) = fixture(0);
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let ledger = writer.store().ledger();
+    let provider = ShadowProvider::Claude;
+    let deriver = UnitDeriver::new(CHANNEL, provider).with_turn_summary(SummaryInputs {
+        turn_marks: ledger.summary_turn_marks(),
+        disposed: ledger.disposed_unit_hashes(),
+        context_window: None,
+    });
+    p5::set_test_root(Some(harness._runtime.path()));
+    let bindings = Arc::new(ChannelBindingLog::new(CHANNEL, provider));
+    let sources = Sources::new(CHANNEL, provider, bindings.clone());
+    let mut actor = Actor::new_for_test(writer, deriver, sources, bindings);
+    actor.resume_sources_for_test().unwrap();
+    actor.deliver_owed_for_test(&Publisher::new(CHANNEL)).await;
+    drop(actor);
+    p5::set_test_root(None);
+
+    let cursor = harness._runtime.path().join(format!(
+        "o_store/{CHANNEL}/cursor/{}.json",
+        source_key(&source)
+    ));
+    let saved =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&cursor).unwrap()).unwrap();
+    assert!(saved().get("settled_replay").is_none());
+    assert_eq!(harness.recovered_spool_records(), 0);
+    let (owed, _, active) = replay_linked(&harness);
+    assert!(owed.is_empty());
+    assert_eq!(active.details.records, 0);
+    assert_eq!(harness.port.posts(), ["new piece"]);
+
+    harness.channel().set_retired(&source, true).unwrap();
+    assert!(saved().get("settled_replay").is_some());
+    assert_eq!(harness.recovered_spool_records(), 0);
+    let (owed, _, retired) = replay_linked(&harness);
+    assert!(owed.is_empty());
+    assert_eq!(retired.details.records, 0);
+    assert_eq!(harness.port.posts(), ["new piece"]);
 }
 
 async fn check_linked_replay(sources: usize, count: usize, prefix: usize) -> Vec<String> {

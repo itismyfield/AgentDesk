@@ -372,10 +372,6 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
                 let mut coord = SettledCoord::new(work.source.clone(), work.range.clone());
                 if log.work.len()
                     <= crate::services::tui_o::store::ledger::settlement::MAX_HOLES + 1
-                    && writer
-                        .store()
-                        .cursor(&coord.source)
-                        .is_some_and(|cursor| cursor.retired)
                     && let Some(scope) = scope(&coord.source)
                 {
                     let holes: Option<Vec<_>> = log

@@ -216,7 +216,7 @@ impl<B: BindingEvents> Sources<B> {
                 Some(next) => next.drain_to.filter(|end| cursor.captured_through < *end),
                 None => None,
             };
-            let ended = if retired_path {
+            let mut ended = if retired_path {
                 false
             } else {
                 (reader.capture.as_ref()).is_none_or(|capture| {
@@ -236,15 +236,19 @@ impl<B: BindingEvents> Sources<B> {
                         capture.reopened_eof(cursor.captured_through, &cursor.prefix_hash)
                     })
                     .map_err(|e| halt(format!("restore EOF: {e}")))?;
-                    let checked_at = check_clock();
-                    self.observe_clock(checked_at)?;
-                    if fp.modified > checked_at {
-                        return Err(halt(format!(
-                            "source mtime is in the future: source={} modified={:?} sampled_at={wall_now:?} checked_at={checked_at:?} replay_elapsed_ms={}",
-                            cursor.source.path.display(),
-                            fp.modified,
-                            replay.elapsed().as_millis()
-                        )));
+                    if let Some(fp) = fp {
+                        let checked_at = check_clock();
+                        self.observe_clock(checked_at)?;
+                        if fp.modified > checked_at {
+                            return Err(halt(format!(
+                                "source mtime is in the future: source={} modified={:?} sampled_at={wall_now:?} checked_at={checked_at:?} replay_elapsed_ms={}",
+                                cursor.source.path.display(),
+                                fp.modified,
+                                replay.elapsed().as_millis()
+                            )));
+                        }
+                    } else {
+                        ended = false;
                     }
                 }
             }
@@ -302,10 +306,14 @@ impl<B: BindingEvents> Sources<B> {
                         })
                     })
                 {
-                    let fingerprint = add_elapsed(&mut replay.costs.source_open_verify, || {
-                        capture.reopened_eof(cursor.captured_through, &cursor.prefix_hash)
-                    })
-                    .map_err(|e| halt(format!("restore validation: {e}")))?;
+                    let Some(fingerprint) =
+                        add_elapsed(&mut replay.costs.source_open_verify, || {
+                            capture.reopened_eof(cursor.captured_through, &cursor.prefix_hash)
+                        })
+                        .map_err(|e| halt(format!("restore validation: {e}")))?
+                    else {
+                        continue;
+                    };
                     let witness = witness(&cursor, fingerprint, wall_now);
                     writer
                         .store()

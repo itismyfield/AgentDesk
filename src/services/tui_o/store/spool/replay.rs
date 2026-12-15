@@ -51,6 +51,8 @@ pub(super) struct StoredCursor {
     pub(super) cursor: Cursor,
     #[serde(default)]
     pub(super) settled_replay: Option<SettledReplayProof>,
+    #[serde(default)]
+    pub(super) spool_tip: Option<SpoolTip>,
 }
 
 #[derive(Serialize)]
@@ -59,6 +61,26 @@ pub(in crate::services::tui_o::store) struct CursorDocument<'a> {
     pub(super) cursor: &'a Cursor,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) settled_replay: Option<&'a SettledReplayProof>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) spool_tip: Option<&'a SpoolTip>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct SpoolTip {
+    #[serde(flatten)]
+    pub(super) manifest: SegmentManifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) base: Option<(u64, u64, std::time::SystemTime)>,
+}
+
+impl SpoolTip {
+    pub(super) fn anchor(old: &SegmentManifest) -> (u64, u64, std::time::SystemTime) {
+        (old.end, old.body_len, old.modified)
+    }
+
+    pub(super) fn proves_extension(&self, old: &SegmentManifest) -> bool {
+        self.base == Some(Self::anchor(old)) && self.manifest.extends(old)
+    }
 }
 
 pub(super) fn selected<'a>(
@@ -71,6 +93,7 @@ pub(super) fn selected<'a>(
             && proof.captured_through <= cursor.captured_through
             && (proof.captured_through != cursor.captured_through
                 || proof.prefix_hash == cursor.prefix_hash)
+            && proof.previous_through.is_none()
             && proof.open_holes.len() <= MAX_HOLES
             && proof.segment_manifests.last().map(|seg| seg.end) == Some(proof.captured_through)
             && proof
@@ -98,7 +121,7 @@ pub(super) fn selected<'a>(
 }
 
 impl SettledReplayProof {
-    fn manifest(&self, start: u64) -> Option<&SegmentManifest> {
+    pub(super) fn manifest(&self, start: u64) -> Option<&SegmentManifest> {
         let at = self
             .segment_manifests
             .binary_search_by_key(&start, |seg| seg.start)
@@ -115,19 +138,37 @@ impl SettledReplayProof {
         let Some(proof) = self.manifest(start) else {
             return Ok(None);
         };
+        proof.probe_segment(source, path)
+    }
+}
+
+impl SegmentManifest {
+    pub(super) fn extends(&self, older: &Self) -> bool {
+        self.start == older.start
+            && self.body_inode == older.body_inode
+            && self.identity_version == older.identity_version
+            && self.end > older.end
+            && self.body_len > older.body_len
+    }
+
+    pub(super) fn probe_segment(
+        &self,
+        source: &SourceId,
+        path: &Path,
+    ) -> Result<Option<SegmentScan>, StoreError> {
         let mut file = BufReader::new(File::open(path)?);
         let (header, body_offset) = read_header(path, &mut file)?;
         let metadata = file.get_ref().metadata()?;
         let file_inode = file_identity(&metadata).1;
         Ok((header.source_id == *source
-            && header.start_offset == start
-            && header.identity_version == proof.identity_version
-            && header.body_inode(file_inode) == proof.body_inode
-            && metadata.len().checked_sub(body_offset) == Some(proof.body_len)
-            && metadata.modified()? == proof.modified)
+            && header.start_offset == self.start
+            && header.identity_version == self.identity_version
+            && header.body_inode(file_inode) == self.body_inode
+            && metadata.len().checked_sub(body_offset) == Some(self.body_len)
+            && metadata.modified()? == self.modified)
             .then_some(SegmentScan {
                 header,
-                end: proof.end,
+                end: self.end,
                 committed_len: metadata.len(),
                 body_offset,
                 file_inode,
@@ -137,7 +178,7 @@ impl SettledReplayProof {
 }
 
 impl Segment {
-    fn manifest(&self) -> Result<SegmentManifest, StoreError> {
+    pub(super) fn manifest(&self) -> Result<SegmentManifest, StoreError> {
         let metadata = fs::metadata(&self.path)?;
         let body_len = self.bytes - self.body_offset;
         if self.bytes != metadata.len() || file_identity(&metadata).1 != self.file_inode {
@@ -189,6 +230,47 @@ impl Segment {
             }
         }
         Ok(None)
+    }
+
+    fn replay_tail(
+        &self,
+        proof: &SettledReplayProof,
+        visit: impl FnMut(SpoolFrame),
+    ) -> Result<(), StoreError> {
+        if self.end <= proof.captured_through {
+            return Ok(());
+        }
+        if self.start >= proof.captured_through {
+            return scan_segment(&self.path, visit).map(|_| ());
+        }
+        let prior = proof
+            .manifest(self.start)
+            .filter(|old| old.end == proof.captured_through)
+            .ok_or_else(|| damage("spool replay tail lacks a prefix boundary"))?;
+        let offset = self
+            .body_offset
+            .checked_add(prior.body_len)
+            .filter(|offset| *offset < self.bytes)
+            .ok_or_else(|| damage("spool replay tail starts outside segment"))?;
+        let mut reader = BufReader::new(File::open(&self.path)?);
+        reader.seek(SeekFrom::Start(offset - 1))?;
+        let mut last = [0];
+        reader.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            return Err(damage("spool replay tail starts inside a frame"));
+        }
+        let (end, bytes, torn) = scan_frames(
+            &self.path,
+            &mut reader.take(self.bytes - offset),
+            (prior.end, offset),
+            visit,
+        )?;
+        if torn || bytes != self.bytes || end != self.end {
+            return Err(damage(
+                "spool replay tail does not reach the cursor boundary",
+            ));
+        }
+        Ok(())
     }
 
     fn replay_hole(
@@ -257,6 +339,7 @@ impl SourceSpool {
         (bind_seq, owed_from, projection): ReplayScope,
         holes: &[Range<u64>],
         captured_any: bool,
+        previous: Option<&SettledReplayProof>,
     ) -> Result<Option<SettledReplayProof>, StoreError> {
         if self.segments.is_empty() {
             return Ok(None);
@@ -277,11 +360,31 @@ impl SourceSpool {
             };
             open_holes.push(hole);
         }
-        let segment_manifests = self
-            .segments
+        let previous = previous.filter(|p| {
+            p.scope() == (bind_seq, owed_from, projection)
+                && p.identity_version == IDENTITY_VERSION
+                && (p.captured_through < self.cursor.captured_through
+                    || (p.captured_through == self.cursor.captured_through
+                        && p.prefix_hash == self.cursor.prefix_hash))
+        });
+        let first = match previous {
+            Some(p) if p.captured_through == self.cursor.captured_through => self.segments.len(),
+            Some(p) => p.segment_manifests.last().map_or(0, |last| {
+                self.segments.partition_point(|seg| seg.start < last.start)
+            }),
+            None => 0,
+        };
+        let segment_manifests = self.segments[first..]
             .iter()
             .map(Segment::manifest)
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        if segment_manifests.last().is_some_and(|stamp| {
+            self.spool_tip
+                .as_ref()
+                .is_none_or(|tip| &tip.manifest != stamp)
+        }) {
+            return Ok(None);
+        }
         Ok(Some(SettledReplayProof {
             captured_through: self.cursor.captured_through,
             prefix_hash: self.cursor.prefix_hash.clone(),
@@ -290,13 +393,14 @@ impl SourceSpool {
             projection,
             identity_version: IDENTITY_VERSION,
             captured_any,
+            previous_through: previous.map(|p| p.captured_through),
             segment_manifests,
             open_holes,
         }))
     }
 
     fn usable(&self, proof: &SettledReplayProof, scope: ReplayScope) -> Result<bool, StoreError> {
-        if scope != (proof.bind_seq, proof.owed_from, proof.projection) {
+        if scope != proof.scope() {
             return Ok(false);
         }
         for segment in self
@@ -304,7 +408,17 @@ impl SourceSpool {
             .iter()
             .take_while(|seg| seg.start < proof.captured_through)
         {
-            if proof.manifest(segment.start) != Some(&segment.manifest()?) {
+            let stamp = segment.manifest()?;
+            let Some(older) = proof.manifest(segment.start) else {
+                return Ok(false);
+            };
+            if *older != stamp
+                && !self.spool_tip.as_ref().is_some_and(|tip| {
+                    tip.manifest == stamp
+                        && tip.manifest.end == self.cursor.captured_through
+                        && tip.proves_extension(older)
+                })
+            {
                 return Ok(false);
             }
         }
@@ -333,9 +447,15 @@ impl ChannelStore {
             };
             if spool.settled_replay.is_none()
                 && store.ledger.settled_replay(source).is_none()
-                && let Some(proof) = spool.certify(scope, holes, captured_any)?
+                && let Some(proof) = spool.certify(scope, holes, captured_any, None)?
             {
-                write_cursor(&store.dir, &key, &spool.cursor, Some(&proof))?;
+                write_cursor(
+                    &store.dir,
+                    &key,
+                    &spool.cursor,
+                    Some(&proof),
+                    spool.spool_tip.as_ref(),
+                )?;
                 spool.settled_replay = Some(proof);
             }
             Ok(())
@@ -351,11 +471,16 @@ impl ChannelStore {
         self.mutate(|store| {
             if store.ledger.violation().is_none()
                 && store.ledger.unresolved().is_none()
+                && store.ledger.input_notices().unresolved.is_empty()
                 && let Some(spool) = store.sources.get(&source_key(&coord.source))
                 && spool.segment_for(&coord.range).is_some()
                 && spool.replay_proof(&store.ledger).is_none_or(|proof| {
-                    proof.captured_through < spool.cursor.captured_through
-                        || !proof.open_holes.is_empty()
+                    proof.scope() != scope
+                        || proof.captured_through < spool.cursor.captured_through
+                        || proof
+                            .open_holes
+                            .iter()
+                            .any(|hole| hole.source_range == coord.range)
                 })
             {
                 let mut holes = holes.to_vec();
@@ -368,7 +493,8 @@ impl ChannelStore {
                             .map(|hole| hole.source_range.clone()),
                     );
                 }
-                coord.replay = spool.certify(scope, &holes, true)?.map(Box::new);
+                let logged = store.ledger.settled_replay(&coord.source);
+                coord.replay = spool.certify(scope, &holes, true, logged)?.map(Box::new);
             }
             Ok(())
         })
@@ -398,10 +524,10 @@ impl ChannelStore {
             for segment in spool
                 .segments
                 .iter()
-                .filter(|segment| segment.start >= proof.captured_through)
+                .filter(|segment| segment.end > proof.captured_through)
             {
                 let mut independent = true;
-                scan_segment(&segment.path, |frame| {
+                segment.replay_tail(proof, |frame| {
                     if independent && frame.end() <= spool.cursor.captured_through {
                         independent = allow_tail(&frame, segment.identity_version, &store.ledger);
                     }
@@ -424,13 +550,12 @@ impl ChannelStore {
                             visit(frame, segment.identity_version, &store.ledger);
                         }
                     }
-                } else {
-                    scan_segment(&segment.path, |frame| {
-                        if frame.end() <= spool.cursor.captured_through {
-                            visit(frame, segment.identity_version, &store.ledger);
-                        }
-                    })?;
                 }
+                segment.replay_tail(proof, |frame| {
+                    if frame.end() <= spool.cursor.captured_through {
+                        visit(frame, segment.identity_version, &store.ledger);
+                    }
+                })?;
             }
             Ok(Some(proof.captured_any))
         })?;

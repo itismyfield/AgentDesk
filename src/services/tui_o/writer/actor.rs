@@ -548,11 +548,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             if let Some(coord) = &mut settled
                 && self.owed.len()
                     <= crate::services::tui_o::store::ledger::settlement::MAX_HOLES + 1
-                && self
-                    .writer
-                    .store()
-                    .cursor(&coord.source)
-                    .is_some_and(|cursor| cursor.retired)
                 && self.deriver.ready_to_certify(&coord.source)
                 && let Some(scope) = self
                     .sources

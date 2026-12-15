@@ -280,7 +280,7 @@ impl LedgerState {
             && let Some(SettledCoord {
                 source,
                 range,
-                replay: Some(proof),
+                replay: Some(mut proof),
             }) = coord
             && range.start < range.end
             && range.end <= proof.captured_through
@@ -288,6 +288,15 @@ impl LedgerState {
                 .settled_replay(&source)
                 .is_none_or(|old| old.captured_through <= proof.captured_through)
         {
+            if proof.previous_through.is_some() {
+                let retained = self.gc_through(&source).unwrap_or(0);
+                let Some(old) = self.settled_replay.get_mut(&source) else {
+                    return;
+                };
+                if !proof.inherit_manifests(old, retained) {
+                    return;
+                }
+            }
             self.settled_replay.insert(source, proof);
         }
     }

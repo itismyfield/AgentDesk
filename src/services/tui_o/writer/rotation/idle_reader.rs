@@ -85,9 +85,8 @@ impl<B: BindingEvents> Sources<B> {
                 owe::reopen_native(&mut self.native, self.channel, self.provider, &cursor)
                     .map_err(|failed| failed.halt_at(source))?;
             let len = capture
-                .verified_reopen(cursor.captured_through, &cursor.prefix_hash)
-                .map_err(invalid)?
-                .len;
+                .reopened_len(cursor.captured_through)
+                .map_err(invalid)?;
             (Some(capture), len)
         };
         if growth && len == cursor.captured_through {

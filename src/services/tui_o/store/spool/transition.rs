@@ -57,7 +57,13 @@ impl ChannelStore {
                 transition_cleanup: Some(audit),
                 ..expected.clone()
             };
-            write_cursor(&store.dir, &key, &cursor, spool.settled_replay.as_ref())?;
+            write_cursor(
+                &store.dir,
+                &key,
+                &cursor,
+                spool.settled_replay.as_ref(),
+                spool.spool_tip.as_ref(),
+            )?;
             spool.cursor = cursor;
             store.spool_generation += 1;
             Ok(())
