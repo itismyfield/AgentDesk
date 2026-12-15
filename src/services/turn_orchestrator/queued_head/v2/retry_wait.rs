@@ -2,6 +2,7 @@
 //! its due or for a read of that cause; until then the drive grants it nothing.
 #[cfg(unix)]
 use super::super::v2_types::retry_wait::HostRetryBudget;
+use super::super::v2_types::retry_wait::Waits;
 use super::*;
 #[cfg(unix)]
 use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
@@ -155,10 +156,9 @@ impl Owner {
             .as_ref()
             .filter(|budget| matches_front(&budget.ticket, &budget.front))
             .map_or(0, |budget| budget.issued);
-        let cap = HOST_RETRY_CAP
-            + u32::from(
-                previous.is_some_and(|wait| wait.cause == cause && unproven_at_max_delay(wait)),
-            );
+        let same_at_max =
+            previous.is_some_and(|wait| wait.cause == cause && unproven_at_max_delay(wait));
+        let cap = HOST_RETRY_CAP + u32::from(same_at_max);
         let idle_observer = cause == RetryCause::IdleUnobserved;
         if !idle_observer
             && resolve(
@@ -271,13 +271,8 @@ impl Owner {
     /// Whether the claimed unproven wait has consumed a due at its maximum delay.
     #[cfg(unix)]
     pub fn pending_unproven_notice_due(&self, claim: (&Front, u64)) -> bool {
-        self.never_started_close_cause(claim).is_some()
-            && self
-                .snapshot
-                .retry
-                .wait
-                .as_ref()
-                .is_some_and(unproven_at_max_delay)
+        let wait = self.snapshot.retry.wait.as_ref();
+        self.never_started_close_cause(claim).is_some() && wait.is_some_and(unproven_at_max_delay)
     }
 
     #[cfg(unix)]
@@ -339,15 +334,16 @@ impl SnapshotV2 {
         let keeps = |stored_ticket: &Option<String>, member: &RefusedMember| {
             stored_ticket == &ticket && front.as_ref() == Some(member)
         };
-        self.retry.wait = self
-            .retry
-            .wait
+        let Waits {
+            wait,
+            host_retries: budget,
+            ..
+        } = &mut self.retry;
+        *wait = wait
             .take()
-            .filter(|wait| keeps(&wait.ticket, &wait.front));
-        self.retry.host_retries = self
-            .retry
-            .host_retries
+            .filter(|entry| keeps(&entry.ticket, &entry.front));
+        *budget = budget
             .take()
-            .filter(|budget| keeps(&budget.ticket, &budget.front));
+            .filter(|entry| keeps(&entry.ticket, &entry.front));
     }
 }
