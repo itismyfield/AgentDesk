@@ -131,13 +131,11 @@ fn confirmation_at_bottom(capture: &str) -> Option<&str> {
 }
 
 #[cfg(unix)]
-pub(crate) fn startup_dialog_at_bottom(capture: &str) -> bool {
-    use crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES;
-
+pub(crate) fn startup_dialog_at_bottom(capture: &str, scan_lines: usize) -> bool {
     let capture = capture.trim_end();
     let start = capture
         .rmatch_indices('\n')
-        .nth(CLAUDE_TUI_READINESS_SCAN_LINES - 1)
+        .nth(scan_lines - 1)
         .map_or(0, |(index, _)| index + 1);
     let tail = &capture[start..];
     confirmation_at_bottom(tail).is_some() && detect_claude_startup_dialog(tail).is_some()

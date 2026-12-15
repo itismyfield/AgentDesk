@@ -247,12 +247,13 @@ fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Inpu
     };
     use crate::services::codex_tui::input::strip_ansi_escape_sequences;
     use crate::services::tmux_common::{
+        CLAUDE_TUI_READINESS_SCAN_LINES as SCAN_LINES,
         tmux_capture_indicates_claude_tui_interactive_modal as interactive_modal,
         tmux_capture_indicates_claude_tui_selector_open as selector,
     };
     let pane = pane?;
     if session_dialog_kind(session, path, pane).is_some()
-        || startup_dialog_at_bottom(&strip_ansi_escape_sequences(pane))
+        || startup_dialog_at_bottom(&strip_ansi_escape_sequences(pane), SCAN_LINES)
         || interactive_modal(pane)
             && (!composer_unreadable(pane) || settled_end(path).is_none() || selector(pane))
     {
