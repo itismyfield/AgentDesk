@@ -77,7 +77,14 @@ print(json.dumps(dict(event='result', status='SUCCESS', conversation_id=conversa
                 }).await.unwrap().unwrap();
             }
             if replace {
-                crate::services::discord::adk_session::finish_provider_reset(&host.shared, &key, false).await.unwrap();
+                crate::services::discord::adk_session::finish_provider_reset(
+                    host.shared.pg_pool.as_ref(),
+                    host.shared.api_port,
+                    &key,
+                    false,
+                )
+                .await
+                .unwrap();
                 let mut core = host.shared.core.lock().await;
                 let session = core.sessions.get_mut(&channel).unwrap();
                 session.clear_provider_session();

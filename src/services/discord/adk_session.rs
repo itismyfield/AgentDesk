@@ -259,15 +259,7 @@ pub async fn delete_adk_session(session_key: &str, _api_port: u16) {
 
 #[path = "adk_session_selector.rs"]
 mod selector;
-pub use selector::{clear_provider_session_id, save_provider_session_id};
-
-pub async fn finish_provider_reset(
-    shared: &SharedData,
-    key: &str,
-    close_row: bool,
-) -> Result<(), String> {
-    selector::finish_provider_reset(shared.pg_pool.as_ref(), shared.api_port, key, close_row).await
-}
+pub use selector::{clear_provider_session_id, finish_provider_reset, save_provider_session_id};
 
 pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
     if context_window == 0 {

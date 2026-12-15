@@ -15,7 +15,7 @@ pub async fn clear_provider_session_id(session_key: &str, _api_port: u16) {
     }
 }
 
-pub(super) async fn finish_provider_reset(
+pub async fn finish_provider_reset(
     pool: Option<&sqlx::PgPool>,
     api_port: u16,
     key: &str,

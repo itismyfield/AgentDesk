@@ -156,7 +156,7 @@ pub(super) async fn end_session(
         let finish = super::super::super::adk_session::finish_provider_reset;
         report
             .attempt("session_selector", || async {
-                finish(shared, key, close_row)
+                finish(shared.pg_pool.as_ref(), shared.api_port, key, close_row)
                     .await
                     .map_err(anyhow::Error::msg)
             })

@@ -460,7 +460,9 @@ async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy
     let dispatch = "k06-next-dispatch";
     occupy_session(&pool, key, "different-turn", dispatch).await;
 
-    finish_provider_reset(&shared, key, false).await.unwrap();
+    finish_provider_reset(shared.pg_pool.as_ref(), shared.api_port, key, false)
+        .await
+        .unwrap();
     assert_eq!(stored_selectors(&pool, key).await, (None, None));
     assert_eq!(
         occupancy(&pool, key, dispatch).await,
@@ -470,9 +472,14 @@ async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy
             "dispatched".into()
         )
     );
-    finish_provider_reset(&shared, "missing-row", true)
-        .await
-        .unwrap();
+    finish_provider_reset(
+        shared.pg_pool.as_ref(),
+        shared.api_port,
+        "missing-row",
+        true,
+    )
+    .await
+    .unwrap();
     pool.close().await;
     db.drop().await;
 }
