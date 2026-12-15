@@ -2,6 +2,7 @@ pub(crate) use super::test_support::Fixture;
 use super::*;
 use filetime::{FileTime, set_file_mtime};
 use std::io::{Cursor, Write};
+use std::sync::Mutex;
 
 /// Run `body` with this thread's log events captured as plain text.
 fn logged<T>(body: impl FnOnce() -> T) -> (T, String) {

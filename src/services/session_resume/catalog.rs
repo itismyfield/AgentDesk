@@ -14,7 +14,6 @@ use super::{PreviousSessionCandidate, ResumeRebindError};
 use crate::services::claude_tui::transcript_tail::{
     claude_project_dir_candidates_for_cwd, claude_transcript_path, default_claude_home,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::session_selector_validity::Probe;
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence::{self, MAX_IDLE};
 
