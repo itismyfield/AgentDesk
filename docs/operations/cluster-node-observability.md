@@ -51,6 +51,79 @@ probe and refuse new remote work until the required evidence is available.
 Existing session ownership is retained when a probe fails: failure does not
 authorize creating the same session on another node or killing an active turn.
 
+## Recheck CLI and credentials
+
+In **Execution devices**, choose **Recheck CLI & credentials** on one card.
+The dashboard uses its existing authenticated session for
+`POST /api/cluster/nodes/{id}/probe`. Send no body or query parameters. The
+optional `x-agentdesk-probe-boot` header fences the card to its displayed boot.
+The hub looks up the exact registered online ID; a caller cannot supply an
+origin, command, or provider credential. It checks the registration again
+before returning the result.
+
+Local requests join the periodic collector. Remote requests use the same
+pinned origin and authentication as reachability, but only
+`POST /api/internal/node-probe/readiness` requests collection. Loopback or the
+configured Bearer proof is required; with no server token, a direct tailnet
+peer can use this exact POST without manual token entry. The owner header,
+current boot and protocol 2 must match. The caller verifies the response's
+instance ID, boot, one-use request ID, protocol, 4 KiB limit and timestamps.
+A successful protocol 1 GET never starts or substitutes for a recheck.
+
+The no-store result contains `observed_at_ms`, `expires_at_ms` and a
+`providers` map. Each entry has `cli_installed`, `cli_usable`, numeric
+`version` or null, `credential_present` (null if there is no credential
+detector) and `failure`. Check installation for `cli_missing`, CLI health
+for `cli_unavailable` or `cli_timeout`, and sign in on the target for
+`credentials_missing`. Local profile metadata is not an account login test.
+No CLI output, local paths, profile names or credentials are returned.
+
+Concurrent requests share one collection per process even if a waiter goes
+away. The collector has ten seconds, the internal exchange eleven, the
+dashboard API twelve and the browser thirteen. Failure never refreshes
+old timestamps. The next heartbeat carries a successful snapshot; until
+then an older listing cannot replace the card's newer result. A recheck
+does not grant admission, change capacity, or enable session controls.
+
+| Error code | Action |
+| --- | --- |
+| `invalid_request`, `node_unregistered`, `identity_mismatch` | Refresh the node list and check the registered boot. |
+| `node_offline`, `timeout`, `unavailable` | Check heartbeat and connectivity, then retry. |
+| `untrusted_target`, `auth_failed` | Check the configured trusted origin and node authentication. |
+| `unsupported`, `invalid_response` | Check that both nodes run compatible server versions. |
+| `evidence_stale` | Check clocks and wait for a new sample. |
+
+## Adding a device
+
+In **Execution devices**, select **+ Add device**. The guide fetches the online
+hub's ID, validated Tailnet origin, and the shared PostgreSQL TCP host, port and
+database name. It returns no credentials. The registered hub advertisement must
+match the hub API origin (`cluster.api_base_url`, or
+`AGENTDESK_CLUSTER_API_BASE_URL` if unset), or the operator's trusted origin when
+the guide is opened on another node.
+
+1. Connect the new device to the same tailnet and install its native AgentDesk
+   release. Set up its own HTTPS address using private Tailscale Serve, not
+   Funnel. Enter the unused runner ID and that address in the guide.
+2. On the new device only, provision `DATABASE_URL` for the shared PG target
+   and `AGENTDESK_TOKEN` for Discord REST from your local credential store, such
+   as `agent-op`. Provision provider credentials there too. Do not paste any
+   credential into the dashboard or command line.
+3. Run the generated `agentdesk cluster join` command on that device. It checks
+   the local PG target, online hub and unused ID, refuses to overwrite existing
+   configuration, and starts a runner. Normal startup and heartbeat register
+   it in `GET /api/cluster/nodes`; the guide makes no registration call.
+4. Review the forwarding draft and apply the runner's exact trusted origin on
+   the hub if approved. Joining sets the hub's draft origin on the runner only;
+   the runner's advertisement is not authorization to forward to it. Use
+   **Recheck CLI & credentials** to inspect the new device.
+
+The guide and recheck use the standard socket, browser and dashboard auth
+boundary. Tokenless remote use requires strict peer and browser filtering.
+Private same-host Tailscale Serve must preserve the known `.ts.net` Host.
+Forwarded header values do not establish trust. Public exposure requires
+authentication and must not share the tokenless trusted listener.
+
 ## Backend-neutral output and cancellation
 
 The Ops page polls node and shared session-owner data every five seconds. It
