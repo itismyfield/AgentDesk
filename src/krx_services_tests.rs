@@ -13,7 +13,6 @@ mod cluster_intake_worker_replay_hold;
 mod cluster_owner_record_event;
 #[path = "services/discord/session_canonical_identity/krx_services_dl_tests/intake_worker_executor_tests.rs"]
 pub(crate) mod intake_worker_executor_tests;
-mod legacy_body_census_entry_tests;
 #[path = "services/session_forwarding/probe/tests.rs"]
 mod session_forwarding_probe;
 
