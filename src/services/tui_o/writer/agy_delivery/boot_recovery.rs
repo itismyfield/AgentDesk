@@ -327,7 +327,11 @@ pub async fn retire_unadmitted_pending(
     host: std::sync::Arc<dyn crate::services::herdr_launch::HerdrLaunchHost>,
 ) -> Result<bool, String> {
     use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
-    let channel = record.owner.channel_id.parse().map_err(|_| "agy Pending destination is invalid")?;
+    let channel = record
+        .owner
+        .channel_id
+        .parse()
+        .map_err(|_| "agy Pending destination is invalid")?;
     let target = crate::services::tui_o::cutover::boot_snapshot()
         .and_then(|boot| boot.agy_target(channel))
         .ok_or("agy Pending destination is not authorized")?;
@@ -335,8 +339,14 @@ pub async fn retire_unadmitted_pending(
         .ok_or("agy Pending endpoint is not local")?;
     let gate = crate::services::tui_o::ownership::gate(&record.owner.provider);
     let resolved = super::producer::available_for(
-        pool, &record.owner, &endpoint, host, (&transition, (&gate, epoch), port), Some(&record),
-    ).await?;
+        pool,
+        &record.owner,
+        &endpoint,
+        host,
+        (&transition, (&gate, epoch), port),
+        Some(&record),
+    )
+    .await?;
     Ok(matches!(resolved.record, HostedRecord::Known(next)
         if next.state == HostedState::Retired
             && next.execution_nonce == record.execution_nonce
@@ -503,8 +513,14 @@ pub async fn recover_pending<P, O, R>(
             .into_iter()
             .filter_map(|value| value.parse::<u64>().ok())
         {
-            if let Err(error) =
-                finish_unbound(&scope, (&gate, epoch), (channel, node), (&observe, &retire), projection).await
+            if let Err(error) = finish_unbound(
+                &scope,
+                (&gate, epoch),
+                (channel, node),
+                (&observe, &retire),
+                projection,
+            )
+            .await
             {
                 tracing::warn!(channel, %error, "agy pre-prompt custody could not be settled");
             }
@@ -582,7 +598,10 @@ async fn finish_unbound<O, R>(
     scope: &RecoveryScope<'_>,
     (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
     (channel, node): (u64, &str),
-    (observe, retire): (&(impl Fn(u64) -> O + Sync), &(impl Fn(HostedExecution, u64) -> R + Sync)),
+    (observe, retire): (
+        &(impl Fn(u64) -> O + Sync),
+        &(impl Fn(HostedExecution, u64) -> R + Sync),
+    ),
     projection: &(impl super::Projection + Sync),
 ) -> Result<(), String>
 where
@@ -640,11 +659,16 @@ where
             return Ok(());
         }
         let unbound = match HostedRecord::decode(raw.as_ref()) {
-            HostedRecord::Legacy => resolved_source.is_none()
-                && no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string())?,
+            HostedRecord::Legacy => {
+                resolved_source.is_none()
+                    && no_local_launch(scope.root, turn.execution)
+                        .map_err(|error| error.to_string())?
+            }
             HostedRecord::Known(record)
-                if resolved_source.is_none() && record.state == HostedState::Pending
-                    && exact_owner(&record) && record.execution_nonce == nonce
+                if resolved_source.is_none()
+                    && record.state == HostedState::Pending
+                    && exact_owner(&record)
+                    && record.execution_nonce == nonce
                     && record.source_ref.initial_source.is_some() =>
             {
                 tx.rollback().await.map_err(|error| error.to_string())?;
@@ -658,13 +682,18 @@ where
                 resolved_source = Some(source);
                 continue;
             }
-            HostedRecord::Known(record) if record.state == HostedState::Retired && exact_owner(&record) => {
+            HostedRecord::Known(record)
+                if record.state == HostedState::Retired && exact_owner(&record) =>
+            {
                 if record.execution_nonce == nonce {
-                    resolved_source.as_ref().is_none_or(|source| source == &record.source_ref)
+                    resolved_source
+                        .as_ref()
+                        .is_none_or(|source| source == &record.source_ref)
                         && unadmitted(scope.root, &turn, &record).await?
                 } else {
-                    resolved_source.is_none() && no_local_launch(scope.root, turn.execution)
-                        .map_err(|error| error.to_string())?
+                    resolved_source.is_none()
+                        && no_local_launch(scope.root, turn.execution)
+                            .map_err(|error| error.to_string())?
                 }
             }
             HostedRecord::Known(_) => false,
@@ -698,7 +727,11 @@ async fn unadmitted(
     let (record, key) = (record.clone(), turn.lease.key);
     tokio::task::spawn_blocking(move || {
         crate::services::agy_acp::relay::launch::RelayLaunch::unadmitted_for_recovery(
-            (&record.owner.runtime_root, &record.execution_nonce, &record.owner.owner_node),
+            (
+                &record.owner.runtime_root,
+                &record.execution_nonce,
+                &record.owner.owner_node,
+            ),
             record.source_ref.initial_source.as_deref(),
             key,
         )

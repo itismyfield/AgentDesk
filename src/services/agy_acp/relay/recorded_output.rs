@@ -282,7 +282,8 @@ fn read_recorded_prompt(
                     outcome,
                 }) = rpc::parse(raw)
                     && (response_id == id || members.contains_key(&response_id))
-                    && serde_json::from_slice(raw).is_ok_and(|frame| rpc::exact_prompt_terminal(&frame))
+                    && serde_json::from_slice(raw)
+                        .is_ok_and(|frame| rpc::exact_prompt_terminal(&frame))
                 {
                     if response_id == id {
                         let stop = match outcome {
@@ -352,9 +353,9 @@ fn read_recorded_prompt(
             },
             session,
             steered,
-            context_lost: context_loss.zip(intent).is_some_and(|((marker, written), (prompt, owner))| {
-                marker < prompt && written == owner
-            }),
+            context_lost: context_loss.zip(intent).is_some_and(
+                |((marker, written), (prompt, owner))| marker < prompt && written == owner,
+            ),
             key,
             execution_nonce: header.execution_nonce,
         }),

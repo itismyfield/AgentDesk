@@ -178,7 +178,9 @@ impl<'a> LiveReplay<'a> {
         });
         let with_notice = |mut footer: String| {
             if prompt.context_lost {
-                footer.push_str("\n-# 이전 Antigravity 세션을 이어갈 수 없어 새 세션을 시작했습니다.");
+                footer.push_str(
+                    "\n-# 이전 Antigravity 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
+                );
             }
             if refused {
                 footer.push_str("\n-# ");

@@ -271,7 +271,9 @@ pub(crate) async fn resolve_leased(
 }
 
 async fn resolve(
-    target: &Unplaced<'_>, admission: Option<Arc<WriteAdmission>>, expected: Option<&HostedExecution>,
+    target: &Unplaced<'_>,
+    admission: Option<Arc<WriteAdmission>>,
+    expected: Option<&HostedExecution>,
 ) -> Resolution {
     let (owner, nonce) = (target.owner, target.nonce);
     // Callers read only this node's rows and endpoints; the row must name both and this runtime.
@@ -288,19 +290,24 @@ async fn resolve(
             Ok(false) => return Resolution::Retired,
             Err(why) => return Resolution::Held(why),
         }
-        let context_absent = || context_path(&owner.provider, nonce).is_ok_and(|path| {
-            std::fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
-        });
+        let context_absent = || {
+            context_path(&owner.provider, nonce).is_ok_and(|path| {
+                std::fs::symlink_metadata(path)
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+            })
+        };
         let created: SystemTime = match execution_context(&owner.provider, nonce) {
             Ok(ctx) => ctx.created_at.into(),
-            Err(_) if owner.provider == "antigravity" && admission.is_some() && context_absent() =>
+            Err(_)
+                if owner.provider == "antigravity" && admission.is_some() && context_absent() =>
             {
                 let (endpoint, key) = (target.endpoint.clone(), owner.logical_key.clone());
                 let absent = on_blocking_thread(&target.host, move |host| {
                     let witness = host.current_witness(&endpoint)?;
                     let empty = host.channel_panes(&endpoint, &key, &witness)?.is_empty();
                     Ok::<_, String>(empty && host.current_witness(&endpoint)? == witness)
-                }).await;
+                })
+                .await;
                 return if absent == Some(Ok(true))
                     && !launch_in_flight(target.nonce)
                     && context_absent()
@@ -361,8 +368,9 @@ async fn resolve(
                     return Resolution::Held(why);
                 }
             }
-            Plan::Adopt { .. } if expected.is_some() =>
-                return Resolution::Held("agy boot Pending still has a provider".into()),
+            Plan::Adopt { .. } if expected.is_some() => {
+                return Resolution::Held("agy boot Pending still has a provider".into());
+            }
             Plan::Adopt { pane_id } => return adopt(target, witness, pane_id, created).await,
             Plan::Retire => return retire(target, expected).await,
         }
@@ -405,7 +413,10 @@ thread_local! {
 }
 
 /// `Ok(true)` while the row is still `nonce`'s Pending with no pane; `Ok(false)` once it is retired.
-async fn unplaced(target: &Unplaced<'_>, expected: Option<&HostedExecution>) -> Result<bool, String> {
+async fn unplaced(
+    target: &Unplaced<'_>,
+    expected: Option<&HostedExecution>,
+) -> Result<bool, String> {
     let current = load_row(target.pool, target.owner, super::CHANNEL_OWNER)
         .await
         .map_err(|error| format!("{error:?}"))?;
@@ -413,8 +424,11 @@ async fn unplaced(target: &Unplaced<'_>, expected: Option<&HostedExecution>) -> 
         HostedRecord::Known(record) if record.execution_nonce == target.nonce => {
             match record.state {
                 HostedState::Retired => Ok(false),
-                HostedState::Pending if record.location.is_none() && record.expected.is_none()
-                    && expected.is_none_or(|expected| expected == record) => {
+                HostedState::Pending
+                    if record.location.is_none()
+                        && record.expected.is_none()
+                        && expected.is_none_or(|expected| expected == record) =>
+                {
                     Ok(true)
                 }
                 _ => Err("the row changed".into()),
@@ -517,7 +531,8 @@ async fn adopt(
 
 async fn retire(target: &Unplaced<'_>, expected: Option<&HostedExecution>) -> Resolution {
     let owner = (target.owner, super::CHANNEL_OWNER);
-    let retired = retire_own_pending_as(target.pool, owner, target.nonce, None, true, expected).await;
+    let retired =
+        retire_own_pending_as(target.pool, owner, target.nonce, None, true, expected).await;
     if retired == Ok(HostedCasOutcome::Written) {
         return Resolution::Retired;
     }

@@ -630,8 +630,12 @@ fn launch_lifecycle_fixture(
     let relay = Relay::create(dir, header.clone()).unwrap();
     let mut command = Command::new("/bin/sh");
     crate::services::process::configure_child_process_group(&mut command);
-    let child = command.args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::piped())
-        .spawn_reaping().unwrap();
+    let child = command
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn_reaping()
+        .unwrap();
     tokio::spawn(relay.run_reaping(child))
 }
 
@@ -646,7 +650,10 @@ async fn leader_exit_and_stdout_eof_each_close_the_owned_relay() {
         let header = Header::new(41, Uuid::new_v4(), "test".into());
         let server = launch_lifecycle_fixture(&dir, &header, script);
         tokio::time::timeout(std::time::Duration::from_secs(3), server)
-            .await.unwrap().unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         let mut prefix = Prefix::open(&dir, &header).unwrap();
         let end = prefix.durable_end().unwrap();
         let mut output = Vec::new();
@@ -667,13 +674,16 @@ async fn leader_exit_and_stdout_eof_each_close_the_owned_relay() {
 
 #[tokio::test]
 async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
-    use std::time::Duration;
     use super::Controller;
+    use std::time::Duration;
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let dir = tmp.path().join("relay");
     let header = Header::new(41, Uuid::new_v4(), "test".into());
-    let server = launch_lifecycle_fixture(&dir, &header,
-        "read first; printf 'prompt-read\\n'; exec sleep 10");
+    let server = launch_lifecycle_fixture(
+        &dir,
+        &header,
+        "read first; printf 'prompt-read\\n'; exec sleep 10",
+    );
     let mut first = Controller::attach(&dir, &header).await.unwrap();
     let key = "foreground-prompt:test";
     let intent = first.intent(json!("foreground")).await.unwrap();
@@ -687,36 +697,67 @@ async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
         loop {
             let end = watch.durable_end().unwrap();
             if let Some(entry) = watch.next_until(end).unwrap() {
-                if matches!(entry.record, Record::Inbound { raw } if raw == b"prompt-read\n") { break; }
+                if matches!(entry.record, Record::Inbound { raw } if raw == b"prompt-read\n") {
+                    break;
+                }
             } else {
                 first.after(end).await.unwrap();
             }
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     let blocked = first.intent(json!("blocked pipe")).await.unwrap();
-    let mut raw = serde_json::to_vec(&rpc::request(2, "session/set_config_option",
-        json!({"sessionId":"s","value":"x".repeat(256 * 1024)}))).unwrap();
+    let mut raw = serde_json::to_vec(&rpc::request(
+        2,
+        "session/set_config_option",
+        json!({"sessionId":"s","value":"x".repeat(256 * 1024)}),
+    ))
+    .unwrap();
     raw.push(b'\n');
-    first.accept(Action {
-        key: "blocked-write".into(), cause: blocked.start, members: Vec::new(),
-        direction: Direction::Request, rpc_id: Some(json!(2)), raw,
-    }).await.unwrap();
+    first
+        .accept(Action {
+            key: "blocked-write".into(),
+            cause: blocked.start,
+            members: Vec::new(),
+            direction: Direction::Request,
+            rpc_id: Some(json!(2)),
+            raw,
+        })
+        .await
+        .unwrap();
     tokio::time::pause();
     let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
     let clock = tokio::task::spawn_blocking(move || {
         hold_clock.recv_timeout(crate::test_support::wait::WAIT_CAP)
     });
-    assert!(first.prompt_control(&header, 1, key.into()).stop(&dir, false).await.unwrap());
+    assert!(
+        first
+            .prompt_control(&header, 1, key.into())
+            .stop(&dir, false)
+            .await
+            .unwrap()
+    );
     tokio::time::advance(Duration::from_secs(8)).await;
     let second = Controller::attach(&dir, &header).await.unwrap();
-    assert!(second.prompt_control(&header, 1, key.into()).stop(&dir, false).await.unwrap());
+    assert!(
+        second
+            .prompt_control(&header, 1, key.into())
+            .stop(&dir, false)
+            .await
+            .unwrap()
+    );
     tokio::time::advance(Duration::from_secs(6)).await;
     assert!(!server.is_finished());
     tokio::time::advance(Duration::from_secs(1)).await;
     tokio::time::resume();
     release_clock.send(()).unwrap();
     clock.await.unwrap().unwrap();
-    tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     let end = watch.durable_end().unwrap();
     let mut cancels = 0;
     let mut sealed = false;

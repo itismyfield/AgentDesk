@@ -21,10 +21,11 @@ impl UnreapedChild {
     pub(crate) fn new(pid: u32, spawned_in_own_group: bool) -> Self {
         Self {
             pid,
-            owned_group: pid > 1 && unsafe {
-                libc::getpgrp() != pid as i32
-                    && (spawned_in_own_group || libc::getpgid(pid as i32) == pid as i32)
-            },
+            owned_group: pid > 1
+                && unsafe {
+                    libc::getpgrp() != pid as i32
+                        && (spawned_in_own_group || libc::getpgid(pid as i32) == pid as i32)
+                },
         }
     }
 
@@ -38,7 +39,8 @@ impl UnreapedChild {
                     &mut info,
                     libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
                 )
-            } == 0 {
+            } == 0
+            {
                 return Ok(unsafe { info.si_pid() } != 0);
             }
             let error = io::Error::last_os_error();

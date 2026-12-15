@@ -59,7 +59,8 @@ impl Activity {
                     self.setup = None;
                 }
                 self.rpc(
-                    &action.raw, true,
+                    &action.raw,
+                    true,
                     (!self.prompt_admitted && action.key.starts_with("setup:"))
                         .then_some((*epoch, action)),
                 );
@@ -109,7 +110,8 @@ impl Activity {
                 return;
             }
             if let Some((epoch, action)) = setup_action
-                && action.direction == super::Direction::Request && action.rpc_id.as_ref() == Some(id)
+                && action.direction == super::Direction::Request
+                && action.rpc_id.as_ref() == Some(id)
             {
                 self.start_setup(&frame, epoch);
             } else if !outgoing && !request {
@@ -177,7 +179,10 @@ impl Activity {
         };
         if let (Some(id), None) = (frame["id"].as_u64(), self.setup) {
             self.setup = Some(SetupDeadline {
-                epoch, id, method, at: tokio::time::Instant::now() + STARTUP_GRACE,
+                epoch,
+                id,
+                method,
+                at: tokio::time::Instant::now() + STARTUP_GRACE,
             });
         }
     }
@@ -187,13 +192,20 @@ impl Activity {
             return;
         };
         let invalid = match setup.method {
-            StartupMethod::Initialize =>
-                crate::services::agy_acp::wire::parse_initialize(&frame["result"]).is_err(),
-            StartupMethod::New => frame.get("result").is_some()
-                && !crate::services::agy_acp::wire::parse_session_id(&frame["result"])
-                    .is_ok_and(|id| crate::services::agy_acp::session_files::is_native_session_id(&id)),
-            StartupMethod::Resume => frame.get("result").is_some()
-                && crate::services::agy_acp::protocol::parse_resume(&frame["result"]).is_err(),
+            StartupMethod::Initialize => {
+                crate::services::agy_acp::wire::parse_initialize(&frame["result"]).is_err()
+            }
+            StartupMethod::New => {
+                frame.get("result").is_some()
+                    && !crate::services::agy_acp::wire::parse_session_id(&frame["result"])
+                        .is_ok_and(|id| {
+                            crate::services::agy_acp::session_files::is_native_session_id(&id)
+                        })
+            }
+            StartupMethod::Resume => {
+                frame.get("result").is_some()
+                    && crate::services::agy_acp::protocol::parse_resume(&frame["result"]).is_err()
+            }
         };
         self.setup = if invalid {
             setup.at = setup.at.min(tokio::time::Instant::now());
@@ -238,7 +250,10 @@ impl State {
     }
 }
 
-pub(in crate::services::agy_acp) fn sealed_quiet(prefix: Prefix, end: u64) -> std::io::Result<bool> {
+pub(in crate::services::agy_acp) fn sealed_quiet(
+    prefix: Prefix,
+    end: u64,
+) -> std::io::Result<bool> {
     sealed_inactive(prefix, end, false)
 }
 
@@ -260,8 +275,9 @@ fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std
                     && prefix.durable_end()? == end);
             }
             _ if never_started => return Ok(false),
-            Record::Intent { epoch: 0, body } if entry.span.start == first
-                && *body == serde_json::json!({"kind": super::SPAWN_FAILED}) =>
+            Record::Intent { epoch: 0, body }
+                if entry.span.start == first
+                    && *body == serde_json::json!({"kind": super::SPAWN_FAILED}) =>
             {
                 never_started = true;
             }

@@ -178,7 +178,7 @@ impl RelayLaunch {
             && spec.header.execution_nonce == nonce
             && spec.header.owner_node.as_deref() == Some(owner_node)
             && source == Some(format!("{}:{}", spec.header.log_id, spec.dir.display()).as_str()))
-            .then_some(spec))
+        .then_some(spec))
     }
 
     pub fn reopen(
@@ -328,7 +328,9 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
     }
     command.env_remove(RELAY_ENV);
     command.envs(spec.env);
-    if let Err(error) = crate::config::test_instance::environment::configure_child_command(&mut command) {
+    if let Err(error) =
+        crate::config::test_instance::environment::configure_child_command(&mut command)
+    {
         return relay.fail_before_spawn(io::Error::other(error)).await;
     }
     command

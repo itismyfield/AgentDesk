@@ -140,17 +140,27 @@ async fn drive(
             if !session_files::is_native_session_id(selector) || !advertises_resume(&init) {
                 return Err("agy cannot resume the recorded selector".into());
             }
-            match driver.call_reply(
-                "session/resume", protocol::resume_session_params(selector, cwd, append),
-            ).await? {
+            match driver
+                .call_reply(
+                    "session/resume",
+                    protocol::resume_session_params(selector, cwd, append),
+                )
+                .await?
+            {
                 Ok(result) => {
                     protocol::parse_resume(&result)?;
                     Some((selector.to_owned(), result))
                 }
-                Err(error) if error.exact && matches!(
-                    protocol::classify_error("session/resume", error.code),
-                    protocol::ErrorClass::SessionNotFound | protocol::ErrorClass::MethodNotFound
-                ) => None,
+                Err(error)
+                    if error.exact
+                        && matches!(
+                            protocol::classify_error("session/resume", error.code),
+                            protocol::ErrorClass::SessionNotFound
+                                | protocol::ErrorClass::MethodNotFound
+                        ) =>
+                {
+                    None
+                }
                 Err(error) => return Err(rpc::rpc_message(&error, "session/resume")),
             }
         } else {
@@ -195,7 +205,11 @@ async fn drive(
         _ => request.prompt.to_owned(),
     };
     if context_lost {
-        driver.controller.intent(output::context_loss_intent(request.key)).await.map_err(error)?;
+        driver
+            .controller
+            .intent(output::context_loss_intent(request.key))
+            .await
+            .map_err(error)?;
     }
     let prompt_id = driver.next_id + 1;
     let message = rpc::request(prompt_id, "session/prompt", wire::prompt_params(&id, &text));
@@ -682,10 +696,16 @@ impl Driver<'_> {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        self.call_reply(method, params).await?.map_err(|error| rpc::rpc_message(&error, method))
+        self.call_reply(method, params)
+            .await?
+            .map_err(|error| rpc::rpc_message(&error, method))
     }
 
-    async fn call_reply(&mut self, method: &str, params: Value) -> Result<Result<Value, rpc::RpcError>, String> {
+    async fn call_reply(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Result<Value, rpc::RpcError>, String> {
         if cancel_requested(self.cancel) {
             return Err("agy cancelled during setup".into());
         }
@@ -983,28 +1003,44 @@ mod tests {
                 unset_env: Vec::new(),
             };
             let launch = RelayLaunch::prepare(
-                &root.path().join("ar"), plan, &provider, "fixture".into(), &path,
-            ).unwrap();
+                &root.path().join("ar"),
+                plan,
+                &provider,
+                "fixture".into(),
+                &path,
+            )
+            .unwrap();
             if failed {
                 let spec = launch.dir().parent().unwrap().join("spec.json");
-                let failure = await_within(super::super::serve(&spec), WAIT_CAP).await.unwrap_err();
+                let failure = await_within(super::super::serve(&spec), WAIT_CAP)
+                    .await
+                    .unwrap_err();
                 assert_eq!(failure.kind(), std::io::ErrorKind::NotFound);
             } else {
                 drop(Relay::create(launch.dir(), launch.header().clone()).unwrap());
             }
             let owner = &launch.plan().owner;
             let source = launch.cancel_source().unwrap();
-            let inactive = |node: &str| RelayLaunch::inactive(
-                root.path().to_str().unwrap(), &launch.plan().nonce(), &owner.channel_id,
-                node, Some(&source),
-            ).unwrap();
+            let inactive = |node: &str| {
+                RelayLaunch::inactive(
+                    root.path().to_str().unwrap(),
+                    &launch.plan().nonce(),
+                    &owner.channel_id,
+                    node,
+                    Some(&source),
+                )
+                .unwrap()
+            };
             assert_eq!(inactive(&owner.owner_node), failed);
             assert!(!inactive("different-owner"));
             if failed {
                 let mut prefix = Prefix::open(launch.dir(), launch.header()).unwrap();
                 let end = prefix.durable_end().unwrap();
                 while let Some(entry) = prefix.next_until(end).unwrap() {
-                    assert!(!matches!(entry.record, Record::Exit { .. } | Record::Accepted { .. }));
+                    assert!(!matches!(
+                        entry.record,
+                        Record::Exit { .. } | Record::Accepted { .. }
+                    ));
                 }
             }
         }
@@ -1014,7 +1050,9 @@ mod tests {
     async fn failed_recorded_startup_retires_before_any_prompt() {
         for mode in ["initialize", "session/new", "refuse", "invalid"] {
             let root = tempfile::tempdir_in("/tmp").unwrap();
-            let mut relay = TestRelay::scripted(root.path(), r#"
+            let mut relay = TestRelay::scripted(
+                root.path(),
+                r#"
                 while IFS= read -r frame; do
                   case "$frame" in
                     *'"method":"initialize"'*)
@@ -1031,14 +1069,20 @@ mod tests {
                       fi ;;
                   esac
                 done
-            "#, [mode.to_owned()]);
+            "#,
+                [mode.to_owned()],
+            );
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
             let mut observation = Observation::default();
             let mut started = Box::pin(prompt_recorded(
                 &relay.launch,
-                RecordedRequest { budget: Duration::from_secs(300), ..relay.request(None) },
-                (&gate, epoch), &mut observation,
+                RecordedRequest {
+                    budget: Duration::from_secs(300),
+                    ..relay.request(None)
+                },
+                (&gate, epoch),
+                &mut observation,
             ));
             if matches!(mode, "initialize" | "session/new") {
                 let accepted = async {
@@ -1062,20 +1106,36 @@ mod tests {
                 tokio::time::resume();
             }
             let result = await_within(started, WAIT_CAP).await;
-            assert!(matches!(result, Err(PromptFailure::Unsent(_))), "{result:?}");
+            assert!(
+                matches!(result, Err(PromptFailure::Unsent(_))),
+                "{result:?}"
+            );
             assert_eq!(relay.accepted("session/prompt"), 0);
             assert!(observation.bound.is_none());
-            await_within(&mut relay.running, WAIT_CAP).await.unwrap().unwrap();
-            assert!(Controller::attach(relay.launch.dir(), relay.launch.header()).await.is_err());
+            await_within(&mut relay.running, WAIT_CAP)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                Controller::attach(relay.launch.dir(), relay.launch.header())
+                    .await
+                    .is_err()
+            );
         }
     }
 
     #[tokio::test]
     async fn exact_resume_refusal_starts_one_new_session_before_prompt_admission() {
         let root = tempfile::tempdir_in("/tmp").unwrap();
-        for (code, version, fresh) in [("-32002", "2.0", true), ("-32000", "2.0", false), ("-32002", "1.0", false)] {
+        for (code, version, fresh) in [
+            ("-32002", "2.0", true),
+            ("-32000", "2.0", false),
+            ("-32002", "1.0", false),
+        ] {
             let directory = tempfile::tempdir_in(root.path()).unwrap();
-            let relay = TestRelay::scripted(directory.path(), r#"
+            let relay = TestRelay::scripted(
+                directory.path(),
+                r#"
                 while IFS= read -r frame; do
                   case "$frame" in
                     *'"method":"initialize"'*)
@@ -1088,29 +1148,43 @@ mod tests {
                       printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}' ;;
                   esac
                 done
-            "#, [code.to_owned(), version.to_owned()]);
+            "#,
+                [code.to_owned(), version.to_owned()],
+            );
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
             let mut observation = Observation::default();
-            let result = await_within(prompt_recorded(
-                &relay.launch,
-                RecordedRequest {
-                    resume: Some("01234567-1234-4123-8123-0123456789ab"),
-                    ..relay.request(None)
-                },
-                (&gate, epoch), &mut observation,
-            ), WAIT_CAP).await;
+            let result = await_within(
+                prompt_recorded(
+                    &relay.launch,
+                    RecordedRequest {
+                        resume: Some("01234567-1234-4123-8123-0123456789ab"),
+                        ..relay.request(None)
+                    },
+                    (&gate, epoch),
+                    &mut observation,
+                ),
+                WAIT_CAP,
+            )
+            .await;
             assert_eq!(relay.accepted("session/resume"), 1);
             assert_eq!(relay.accepted("session/new"), usize::from(fresh));
             assert_eq!(relay.accepted("session/prompt"), usize::from(fresh));
-            let recovered = output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
-                .unwrap();
+            let recovered =
+                output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
+                    .unwrap();
             if fresh {
                 result.unwrap();
-                assert_eq!(observation.bound.as_deref(), Some("7c9e6679-7425-40de-944b-e07fc1f90ae7"));
+                assert_eq!(
+                    observation.bound.as_deref(),
+                    Some("7c9e6679-7425-40de-944b-e07fc1f90ae7")
+                );
                 assert!(recovered.unwrap().context_lost);
             } else {
-                assert!(matches!(result, Err(PromptFailure::Unsent(_))), "{result:?}");
+                assert!(
+                    matches!(result, Err(PromptFailure::Unsent(_))),
+                    "{result:?}"
+                );
                 assert!(observation.bound.is_none());
                 assert!(recovered.is_none());
             }

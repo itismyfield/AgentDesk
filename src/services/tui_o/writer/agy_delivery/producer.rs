@@ -153,7 +153,15 @@ pub(super) async fn available(
     host: Arc<dyn HerdrLaunchHost>,
     (transition, (gate, epoch), owner_port): PendingAdmission<'_>,
 ) -> Result<HostedObservation, String> {
-    available_for(pool, owner, endpoint, host, (transition, (gate, epoch), owner_port), None).await
+    available_for(
+        pool,
+        owner,
+        endpoint,
+        host,
+        (transition, (gate, epoch), owner_port),
+        None,
+    )
+    .await
 }
 
 pub(super) async fn available_for(
@@ -200,7 +208,8 @@ pub(super) async fn available_for(
                 quiet: unplaced::quiet(),
                 close_unrecorded: owner_port.close_unrecorded,
             };
-            return match unplaced::resolve_leased(transition, &target, Some(close), expected).await {
+            return match unplaced::resolve_leased(transition, &target, Some(close), expected).await
+            {
                 Resolution::Retired => retired_row(pool, record).await,
                 Resolution::Adopted => Err("agy adopted execution still holds its channel".into()),
                 Resolution::Held(reason) => Err(reason),

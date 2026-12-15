@@ -456,41 +456,54 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     struct AbsentHost(Arc<std::sync::atomic::AtomicBool>);
 
     impl crate::services::herdr_launch::HerdrLaunchHost for AbsentHost {
-        fn mode(&self, _: &crate::services::herdr_launch::HerdrLaunchEndpoint)
-            -> crate::config::session_hosts::EndpointMode
-        {
+        fn mode(
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+        ) -> crate::config::session_hosts::EndpointMode {
             crate::config::session_hosts::EndpointMode::UserDefault
         }
 
-        fn restore_resume(&self, _: &crate::services::herdr_launch::HerdrLaunchEndpoint)
-            -> crate::services::session_host::RestoreResume
-        {
+        fn restore_resume(
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+        ) -> crate::services::session_host::RestoreResume {
             panic!("boot never changes the endpoint")
         }
 
-        fn create(&self, _: &crate::services::herdr_launch::HerdrCreateRequest)
-            -> crate::services::herdr_launch::HerdrCreateOutcome
-        {
+        fn create(
+            &self,
+            _: &crate::services::herdr_launch::HerdrCreateRequest,
+        ) -> crate::services::herdr_launch::HerdrCreateOutcome {
             panic!("boot never creates a pane")
         }
 
-        fn launch_evidence(&self, _: &crate::services::herdr_launch::EvidenceProbe)
-            -> Result<crate::db::dispatched_sessions::hosted_execution::ExpectedExecution, crate::services::session_host::EvidenceGap>
-        {
+        fn launch_evidence(
+            &self,
+            _: &crate::services::herdr_launch::EvidenceProbe,
+        ) -> Result<
+            crate::db::dispatched_sessions::hosted_execution::ExpectedExecution,
+            crate::services::session_host::EvidenceGap,
+        > {
             panic!("boot never adopts an absent pane")
         }
 
-        fn current_witness(&self, _: &crate::services::herdr_launch::HerdrLaunchEndpoint)
-            -> Result<crate::services::session_host::ServerWitness, String>
-        {
+        fn current_witness(
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+        ) -> Result<crate::services::session_host::ServerWitness, String> {
             Ok(crate::services::session_host::ServerWitness::for_test(1))
         }
 
         fn channel_panes(
-            &self, _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
-            _: &str, witness: &crate::services::session_host::ServerWitness,
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+            _: &str,
+            witness: &crate::services::session_host::ServerWitness,
         ) -> Result<Vec<crate::services::herdr_launch::unplaced::ChannelPane>, String> {
-            assert_eq!(*witness, crate::services::session_host::ServerWitness::for_test(1));
+            assert_eq!(
+                *witness,
+                crate::services::session_host::ServerWitness::for_test(1)
+            );
             if self.0.load(Ordering::Relaxed) {
                 Ok(Vec::new())
             } else {
@@ -649,11 +662,20 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
             &projection,
             |channel| inflight::removal::observe_recorded_recovery_turn(&shared, channel),
             |record, epoch| {
-                let transition = crate::services::discord::session_transition::UnplacedLease::try_acquire(
-                    shared.as_ref(), channel,
-                ).unwrap();
+                let transition =
+                    crate::services::discord::session_transition::UnplacedLease::try_acquire(
+                        shared.as_ref(),
+                        channel,
+                    )
+                    .unwrap();
                 boot_recovery::retire_unadmitted_pending(
-                    &pool, record, (transition, epoch, crate::services::discord::HERDR_OWNER_PORT),
+                    &pool,
+                    record,
+                    (
+                        transition,
+                        epoch,
+                        crate::services::discord::HERDR_OWNER_PORT,
+                    ),
                     Arc::new(AbsentHost(Arc::clone(&absent))),
                 )
             },
@@ -803,7 +825,11 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         assert!(!launch.dir().exists());
         if spawn_failed {
             let spec = launch.dir().parent().unwrap().join("spec.json");
-            assert!(crate::services::agy_acp::relay::launch::serve(&spec).await.is_err());
+            assert!(
+                crate::services::agy_acp::relay::launch::serve(&spec)
+                    .await
+                    .is_err()
+            );
             assert!(launch.dir().exists());
         }
         let mut pending = test_support::record(&owner, &nonce, expected);
@@ -816,7 +842,11 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         absent.store(false, Ordering::Relaxed);
         sqlx::query(
             "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
-        ).bind(sqlx::types::Json(&pending)).execute(&pool).await.unwrap();
+        )
+        .bind(sqlx::types::Json(&pending))
+        .execute(&pool)
+        .await
+        .unwrap();
 
         row.user_msg_id = incoming.id.get();
         row.turn_nonce = Some(incoming.nonce.to_string());
@@ -829,19 +859,32 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
         let before = sink.0.lock().unwrap().len();
         recover().await;
-        assert!(inflight::load_inflight_state_read_only_result(&provider, channel.get()).unwrap().is_some());
+        assert!(
+            inflight::load_inflight_state_read_only_result(&provider, channel.get())
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(sink.0.lock().unwrap().len(), before);
         if expected == HostedState::Retired {
             pending.source_ref.initial_source = launch.cancel_source();
             sqlx::query(
                 "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
-            ).bind(sqlx::types::Json(&pending)).execute(&pool).await.unwrap();
+            )
+            .bind(sqlx::types::Json(&pending))
+            .execute(&pool)
+            .await
+            .unwrap();
         }
         absent.store(true, Ordering::Relaxed);
         recover().await;
         recover().await;
-        assert!(inflight::load_inflight_state_read_only_result(&provider, channel.get()).unwrap().is_none());
-        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(
+            inflight::load_inflight_state_read_only_result(&provider, channel.get())
+                .unwrap()
+                .is_none()
+        );
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(state["last_seq"], 0);
         assert_eq!(state["ended"], "Complete");
         assert_eq!(sink.0.lock().unwrap().len(), before + 1);

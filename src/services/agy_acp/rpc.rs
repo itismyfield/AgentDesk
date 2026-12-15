@@ -35,7 +35,9 @@ pub(super) fn exact_prompt_terminal(reply: &Value) -> bool {
     } else {
         reply["jsonrpc"] == "2.0"
             && reply.get("method").is_none()
-            && reply["result"]["stopReason"].as_str().is_some_and(|reason| !reason.is_empty())
+            && reply["result"]["stopReason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty())
     }
 }
 

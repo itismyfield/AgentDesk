@@ -105,7 +105,10 @@ impl Prompts {
     pub(super) fn owns_cancel(&self, id: u64) -> bool {
         self.stopping.is_some()
             && !self.active.is_empty()
-            && self.foreground.as_ref().is_some_and(|prompt| prompt.id == id)
+            && self
+                .foreground
+                .as_ref()
+                .is_some_and(|prompt| prompt.id == id)
     }
 
     pub(super) fn steering(&self, key: &str) -> Option<(u64, String)> {
