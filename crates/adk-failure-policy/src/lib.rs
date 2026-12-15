@@ -1,3 +1,8 @@
+#![deny(clippy::drop_non_drop)]
+#![deny(clippy::await_holding_lock)]
+#![deny(clippy::mistyped_literal_suffixes)]
+#![deny(clippy::correctness)]
+
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
