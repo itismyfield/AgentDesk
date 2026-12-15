@@ -9,9 +9,11 @@
 use super::unadopted_answer::UnadoptedAnswer;
 use super::*;
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
+use crate::services::tui_input::input_key::is_discord_key;
 use crate::services::tui_o::cutover::{
     BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
 };
+use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
 use futures::future::BoxFuture;
 
 #[path = "completion_delivery/commit.rs"]
@@ -264,7 +266,7 @@ pub(super) fn o_owns_recovery_body(
 }
 
 pub(in crate::services::discord) fn carries_body(text: &str) -> bool {
-    !text.trim().is_empty() && text != crate::domain::lifecycle::INCOMPLETE_RESPONSE_NOTICE
+    !text.trim().is_empty() && text != INCOMPLETE_RESPONSE_NOTICE
 }
 
 async fn relay_process_thread_body(
@@ -330,9 +332,7 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
         let owner = state.provider_kind();
         let captured = restart_notice::capture(state, owner.as_ref()).await;
         if matches!(payload, state_extractors::RecoveryPayload::Text(_)) {
-            let has_original = state.user_msg_id != 0
-                && !state.silent_turn
-                && !super::super::is_synthetic_headless_message_id_raw(state.user_msg_id);
+            let has_original = !state.silent_turn && is_discord_key(state.user_msg_id);
             if !captured && has_original && !state.terminal_delivery_completed() {
                 return RecoveryRelayOutcome::SettlementPending;
             }

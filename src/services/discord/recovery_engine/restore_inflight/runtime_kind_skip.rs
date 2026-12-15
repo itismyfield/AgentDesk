@@ -9,6 +9,7 @@ use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
 use crate::services::provider::ProviderKind;
+use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
 
 pub(super) enum SkipReason {
     Unknown,
@@ -47,7 +48,7 @@ pub(super) async fn settle(
             pool,
             OutboxMessage {
                 target: &format!("channel:{}", channel.get()),
-                content: crate::domain::lifecycle::INCOMPLETE_RESPONSE_NOTICE,
+                content: INCOMPLETE_RESPONSE_NOTICE,
                 bot: provider.as_str(),
                 source: "lifecycle_notifier",
                 reason_code: Some("lifecycle.recovery_runtime_kind_skipped"),

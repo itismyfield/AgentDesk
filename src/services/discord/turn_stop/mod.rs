@@ -1,3 +1,4 @@
+pub use super::formatting::tool_markdown::stale_inflight_message;
 use super::*;
 use crate::services::provider::cancel_token_cleanup::executor::{
     CleanupOutcome, CleanupRequest, TmuxCleanupIntent,
@@ -688,22 +689,6 @@ pub fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
             .display()
             .to_string(),
     )
-}
-
-pub fn stale_inflight_message(saved_response: &str) -> String {
-    use crate::domain::lifecycle::INCOMPLETE_RESPONSE_NOTICE;
-
-    let cleaned =
-        crate::services::discord::response_sanitizer::sanitize_hidden_context_and_strip_chrome(
-            saved_response.trim(),
-        );
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() {
-        INCOMPLETE_RESPONSE_NOTICE.to_owned()
-    } else {
-        let formatted = format_for_discord(cleaned);
-        format!("{formatted}\n\n{INCOMPLETE_RESPONSE_NOTICE}")
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

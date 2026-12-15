@@ -176,9 +176,10 @@ pub mod chunk_transport_test_hook {
 }
 
 #[path = "formatting/tool_markdown.rs"]
-mod tool_markdown;
+pub(super) mod tool_markdown;
 
 use self::tool_markdown::convert_markdown_tables;
+pub(super) use self::tool_markdown::stale_inflight_message;
 // These facade exports preserve the pre-split module paths even when a given
 // build target has no in-crate consumer.
 pub(crate) use crate::domain::tool_text::{

@@ -996,7 +996,6 @@ async fn restore_without_send_permission(
 #[cfg(unix)]
 #[tokio::test]
 async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_once_pg() {
-    use crate::domain::lifecycle::INCOMPLETE_RESPONSE_NOTICE;
     use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
     use crate::services::discord::outbound::completed_turn_ledger::settled_user_msg_ids;
@@ -1010,6 +1009,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         pump,
     };
     use crate::services::discord::{runtime_bootstrap, runtime_store};
+    use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use crate::test_support::wait::{WAIT_CAP, poll_within};
     use poise::serenity_prelude::ChannelId;

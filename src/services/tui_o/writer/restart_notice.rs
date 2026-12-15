@@ -6,9 +6,7 @@ use super::pieces::PieceWork;
 use super::{AlarmSink, DeliveryLease, DiscordPort};
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome};
-use crate::services::tui_o::store::restart_notice::{self, Intent};
-
-use crate::domain::lifecycle::INCOMPLETE_RESPONSE_NOTICE;
+use crate::services::tui_o::store::restart_notice::{self, INCOMPLETE_RESPONSE_NOTICE, Intent};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Notice {

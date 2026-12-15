@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-pub const INCOMPLETE_RESPONSE_NOTICE: &str =
-    "⚠️ 응답을 끝까지 전달하지 못했습니다. 답을 받지 못했다면 요청을 다시 보내 주세요.";
-
 /// Heartbeat grace shared by stale-turn reconciliation and campaign live status.
 pub const STALE_TURN_GRACE: Duration = Duration::from_secs(5 * 60);
 

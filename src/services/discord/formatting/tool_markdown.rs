@@ -552,6 +552,21 @@ fn rewrite_codex_tool_logs(s: &str, marker: impl Fn(&str) -> Option<String>) -> 
     result.join("\n")
 }
 
+pub fn stale_inflight_message(saved_response: &str) -> String {
+    use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
+
+    let cleaned = super::super::response_sanitizer::sanitize_hidden_context_and_strip_chrome(
+        saved_response.trim(),
+    );
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        INCOMPLETE_RESPONSE_NOTICE.to_owned()
+    } else {
+        let formatted = format_for_discord(cleaned);
+        format!("{formatted}\n\n{INCOMPLETE_RESPONSE_NOTICE}")
+    }
+}
+
 /// Apply Codex tool-log filter (if provider is Codex) then format for Discord.
 pub fn format_for_discord_with_provider(
     s: &str,

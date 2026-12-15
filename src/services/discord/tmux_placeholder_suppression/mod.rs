@@ -1,9 +1,9 @@
 use poise::serenity_prelude as serenity;
 use serenity::MessageId;
 
-use crate::domain::lifecycle::INCOMPLETE_RESPONSE_NOTICE;
 use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::provider::ProviderKind;
+use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
 
 use super::super::formatting::{
     build_streaming_placeholder_text, byte_index_at_discord_message_units, discord_message_units,

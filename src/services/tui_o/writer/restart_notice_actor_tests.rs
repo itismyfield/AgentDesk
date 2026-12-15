@@ -1,7 +1,6 @@
 //! A recorded restart notice through the running actor: posted once, not again after a restart.
 use super::*;
-use crate::domain::lifecycle::INCOMPLETE_RESPONSE_NOTICE;
-use crate::services::tui_o::store::restart_notice::{self, Intent};
+use crate::services::tui_o::store::restart_notice::{self, INCOMPLETE_RESPONSE_NOTICE, Intent};
 
 #[tokio::test(start_paused = true)]
 async fn the_actor_posts_a_recorded_restart_notice_once_across_a_restart() {
