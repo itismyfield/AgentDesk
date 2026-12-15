@@ -506,25 +506,19 @@ pub(super) fn rehydrated_channel_id_for_segment(
     segment: &str,
     parent_channel_id: u64,
 ) -> Option<u64> {
-    let base_session_name = provider.build_tmux_session_name(segment);
-    if base_session_name == tmux_session_name {
+    let base = provider.build_tmux_session_name(segment);
+    let parsed =
+        crate::services::provider::parse_provider_and_channel_from_tmux_name(tmux_session_name);
+    let name = match &parsed {
+        Some((kind, _)) if kind != provider => return None,
+        Some((_, name)) => name.as_str(),
+        None => tmux_session_name,
+    };
+    if base == tmux_session_name || base == name {
         return Some(parent_channel_id);
     }
-
-    let (session_provider, session_segment) =
-        crate::services::provider::parse_provider_and_channel_from_tmux_name(tmux_session_name)?;
-    if &session_provider != provider {
-        return None;
-    }
-    let (_base_provider, base_segment) =
-        crate::services::provider::parse_provider_and_channel_from_tmux_name(&base_session_name)?;
-    let thread_suffix = session_segment
-        .strip_prefix(&base_segment)?
-        .strip_prefix("-t")?;
-    if thread_suffix.is_empty() || !thread_suffix.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    thread_suffix.parse::<u64>().ok()
+    let (parent, id) = crate::domain::provider::naming::split_thread_name(name)?;
+    (parent == base).then(|| id.parse().ok())?
 }
 
 #[cfg(unix)]

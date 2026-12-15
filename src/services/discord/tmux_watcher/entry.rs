@@ -37,6 +37,7 @@ pub async fn tmux_output_watcher(
 /// Restore the original source position and keep the existing regression repairs.
 pub(super) fn restore_delivery_position(
     shared: &Arc<SharedData>,
+    provider: &ProviderKind,
     channel_id: ChannelId,
     tmux_session_name: &str,
     output_path: &str,
@@ -66,9 +67,7 @@ pub(super) fn restore_delivery_position(
     // treats it as a first observation and resets to 0, which is the
     // safer choice for not silently dropping a fresh response.
     let restored_inflight =
-        parse_provider_and_channel_from_tmux_name(tmux_session_name).and_then(|(pk, _)| {
-            crate::services::discord::inflight::load_inflight_state(&pk, channel_id.get())
-        });
+        crate::services::discord::inflight::load_inflight_state(provider, channel_id.get());
     let watcher_turn_identity =
         matching_watcher_turn_identity(restored_inflight.as_ref(), tmux_session_name);
     let watcher_turn_nonce =

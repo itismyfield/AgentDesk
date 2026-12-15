@@ -128,8 +128,11 @@ fn provider_native_output_offset_for_stop(
     channel_id: ChannelId,
     tmux_session_name: &str,
 ) -> Option<u64> {
-    let (provider, _) = parse_provider_and_channel_from_tmux_name(tmux_session_name)?;
-    if provider != ProviderKind::Codex {
+    let parsed = parse_provider_and_channel_from_tmux_name(tmux_session_name);
+    if parsed
+        .as_ref()
+        .is_some_and(|(provider, _)| *provider != ProviderKind::Codex)
+    {
         return None;
     }
 
@@ -138,6 +141,9 @@ fn provider_native_output_offset_for_stop(
         &ProviderKind::Codex,
         channel_id.get(),
     )?;
+    if parsed.is_none() && state.tmux_session_name.as_deref() != Some(tmux_session_name) {
+        return None;
+    }
     if !matches!(
         state.runtime_kind,
         Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui)

@@ -33,12 +33,8 @@ pub fn parse_dispatch_id(text: &str) -> Option<String> {
 }
 
 pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
-    let pos = channel_name.rfind("-t")?;
-    let suffix = &channel_name[pos + 2..];
-    if suffix.len() < 15 || !suffix.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    suffix.parse::<u64>().ok()
+    let (_, id) = crate::db::session_agent_resolution::parse_thread_channel_name(channel_name)?;
+    id.parse().ok()
 }
 
 pub async fn build_adk_session_key(

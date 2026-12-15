@@ -26,7 +26,14 @@ pub(in crate::services::discord::tmux::tmux_watcher) async fn tmux_alive(
     channel_id: ChannelId,
     host: &HostSnapshot,
 ) -> bool {
-    host_alive(shared, name, channel_id, host, row_probe(name, channel_id)).await
+    host_alive(
+        shared,
+        name,
+        channel_id,
+        host,
+        row_probe(shared, name, channel_id),
+    )
+    .await
 }
 
 /// [`tmux_alive`] for the watcher's poll and idle-read death probes.
@@ -38,15 +45,15 @@ pub(in crate::services::discord::tmux::tmux_watcher) async fn tmux_alive_for_wat
 ) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     crate::services::discord::inflight::o_seed_observation::record_event(
-        &watcher_provider(name),
+        &watcher_provider(shared, name).await,
         channel_id.get(),
         "host_probe",
     );
     tmux_alive(shared, name, channel_id, host).await
 }
 
-async fn row_probe(name: &str, channel_id: ChannelId) -> bool {
-    match channel_row(&watcher_provider(name), channel_id, name) {
+async fn row_probe(shared: &SharedData, name: &str, channel_id: ChannelId) -> bool {
+    match channel_row(&watcher_provider(shared, name).await, channel_id, name) {
         Ok(row) => probe_tmux_session_liveness_with_row(name, row).await,
         Err(error) => {
             tracing::info!(
@@ -94,7 +101,7 @@ pub async fn host_alive(
         tracing::debug!(name, "watcher kept the session: host is Herdr");
         return true;
     }
-    let provider = watcher_provider(name);
+    let provider = watcher_provider(shared, name).await;
     let replacement =
         (provider == ProviderKind::Codex).then(|| ReplacementProbe::new(channel_id.get(), name));
     if replacement
@@ -120,8 +127,11 @@ pub async fn host_alive(
 }
 
 /// The provider the watcher keys its own inflight reads by.
-fn watcher_provider(name: &str) -> ProviderKind {
-    parse_provider_and_channel_from_tmux_name(name).map_or(ProviderKind::Claude, |(p, _)| p)
+pub(super) async fn watcher_provider(shared: &SharedData, name: &str) -> ProviderKind {
+    match parse_provider_and_channel_from_tmux_name(name) {
+        Some((provider, _)) => provider,
+        None => shared.settings.read().await.provider.clone(),
+    }
 }
 
 /// The keyed host verdict before the watcher kills or clears `name`; `false` keeps it. A missing
