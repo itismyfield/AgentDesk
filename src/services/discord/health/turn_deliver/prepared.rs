@@ -19,7 +19,23 @@ impl HealthRegistry {
         impl std::future::Future<Output = Result<HumanInputDelivery, HumanInputError>> + Send + 'static,
         HumanInputError,
     > {
-        let ports = self.live_ports(request, reply, thread).await?;
+        let ports = self.live_ports(request, reply, thread, None).await?;
+        Ok(Self::deliver_prepared(ports))
+    }
+
+    pub(crate) async fn prepare_recorded_imessage_on(
+        &self,
+        request: HumanInputRequest,
+        reply: Option<crate::services::imsg_reply::ReplyObligation>,
+        thread: Option<&ThreadTurnRuntime>,
+        writer: &crate::services::imsg_reply::agy_input::WriterSelection,
+    ) -> Result<
+        impl std::future::Future<Output = Result<HumanInputDelivery, HumanInputError>> + Send + 'static,
+        HumanInputError,
+    > {
+        let ports = self
+            .live_ports(request, reply, thread, Some(writer))
+            .await?;
         Ok(Self::deliver_prepared(ports))
     }
 
@@ -29,6 +45,7 @@ impl HealthRegistry {
         mut request: HumanInputRequest,
         reply: Option<crate::services::imsg_reply::ReplyObligation>,
         thread: Option<&ThreadTurnRuntime>,
+        writer: Option<&crate::services::imsg_reply::agy_input::WriterSelection>,
     ) -> Result<LivePorts, HumanInputError> {
         let shared = match thread {
             Some(thread) => thread.shared.clone(),
@@ -37,16 +54,60 @@ impl HealthRegistry {
                 .map_err(HumanInputError::RuntimeUnavailable)?,
         };
         authorize_on_shared(&shared, request.author_id).await?;
-        let prepared_herdr = match thread {
-            Some(thread) => {
-                thread
-                    .check_live()
-                    .await
-                    .map_err(|detail| HumanInputError::RuntimeUnavailable(detail.to_owned()))?
-                    == crate::services::session_host::HostKind::Herdr
+        let verified_recorded = if let Some(writer) = writer {
+            let channel = request.channel_id.get();
+            let actual = crate::services::imsg_reply::agy_input::ready(&request.provider, channel);
+            if request.source != "imessage"
+                || actual.as_ref() != Some(writer)
+                || thread.is_some_and(|thread| {
+                    !thread.parent_consistent() || thread.parent_id() != writer.logical_channel
+                })
+            {
+                return Err(HumanInputError::RuntimeUnavailable(
+                    "agy writer changed".into(),
+                ));
             }
-            None => super::preflight::host(&shared, &request.provider, request.channel_id).await?,
+            true
+        } else {
+            false
         };
+        #[cfg(unix)]
+        let recorded_busy = request.provider == super::ProviderKind::Antigravity
+            && super::agy_turn_recorded(request.channel_id.get());
+        #[cfg(not(unix))]
+        let recorded_busy = false;
+        let prepared_herdr = if verified_recorded || recorded_busy {
+            use std::sync::atomic::Ordering;
+            let unavailable = |reason: &str| HumanInputError::RuntimeUnavailable(reason.to_owned());
+            if !shared.restart.reconcile_done.load(Ordering::Acquire)
+                || shared.restart.shutting_down.load(Ordering::Acquire)
+                || shared.restart.restart_pending.load(Ordering::Acquire)
+            {
+                return Err(unavailable("agy gateway not ready"));
+            }
+            if let Some(thread) = thread {
+                let pool = shared
+                    .pg_pool
+                    .as_ref()
+                    .ok_or_else(|| unavailable("agy owner unavailable"))?;
+                thread.check_owner(pool).await.map_err(unavailable)?;
+            }
+            false
+        } else {
+            match thread {
+                Some(thread) => {
+                    thread
+                        .check_live()
+                        .await
+                        .map_err(|detail| HumanInputError::RuntimeUnavailable(detail.to_owned()))?
+                        == crate::services::session_host::HostKind::Herdr
+                }
+                None => {
+                    super::preflight::host(&shared, &request.provider, request.channel_id).await?
+                }
+            }
+        };
+
         if let Some(thread) = thread {
             request.metadata = Some(thread.scope_metadata(request.metadata.take()));
         }
