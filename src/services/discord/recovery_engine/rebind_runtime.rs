@@ -641,7 +641,8 @@ fn codex_rebind_message_after_relayed_prefix(
 pub(super) fn codex_rebind_stream_message_json(
     message: crate::services::agent_protocol::StreamMessage,
 ) -> Option<serde_json::Value> {
-    use crate::services::agent_protocol::{StreamMessage, codex_error_result};
+    use crate::services::agent_protocol::StreamMessage;
+    use crate::services::discord::formatting::codex_error_result;
     match message {
         crate::services::agent_protocol::StreamMessage::Init { session_id, .. } => {
             Some(serde_json::json!({

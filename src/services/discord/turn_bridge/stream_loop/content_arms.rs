@@ -15,6 +15,32 @@ pub(super) use types::{
     StreamContentArmState,
 };
 
+fn admitted_rollout_reset(
+    row: &crate::services::discord::inflight::InflightTurnState,
+    generation: i64,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    use crate::services::discord::provider_quota_source::verified_codex_execution_reset;
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        SpawnNonceMarker, observe_spawn_nonce_marker,
+    };
+
+    let logical = row.tmux_session_name.as_deref()?;
+    let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(logical) else {
+        return None;
+    };
+    if generation != crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(logical) {
+        return None;
+    }
+    let started = crate::services::discord::inflight::parse_started_at_unix(&row.started_at)?;
+    verified_codex_execution_reset(
+        row.channel_id,
+        std::path::Path::new(row.output_path.as_deref()?),
+        (logical, &nonce),
+        chrono::DateTime::from_timestamp(started, 0)?,
+        chrono::Utc::now(),
+    )
+}
+
 fn active_usage_snapshot_is_eligible_for_compact(
     provider: &ProviderKind,
     turn_source: crate::services::discord::inflight::TurnSource,
@@ -439,7 +465,7 @@ pub(super) async fn handle_stream_content_message(
                             let error_resolution = resolve_tui_error(&provider, &message, &stderr, || {
                                 inflight_state.tui_terminal_error.as_ref()?;
                                 if let Some(generation) = inflight_state.tui_terminal_generation_mtime_ns {
-                                    return crate::services::discord::provider_quota_source::admitted_rollout_reset(inflight_state, generation);
+                                    return admitted_rollout_reset(inflight_state, generation);
                                 }
                                 let owner = ctx.cancel_token.herdr_interrupt_state()?;
                                 let start = owner.turn_start.get()?;

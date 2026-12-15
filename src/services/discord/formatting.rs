@@ -195,6 +195,17 @@ pub use {
     crate::domain::tool_text::{ALL_TOOLS, canonical_tool_name},
 };
 
+pub(super) fn codex_error_result(mut message: String, stderr: &str) -> serde_json::Value {
+    if !stderr.trim().is_empty() {
+        message.push('\n');
+        message.push_str(stderr.trim());
+    }
+    serde_json::json!({
+        "type": "result", "subtype": "error", "is_error": true,
+        "result": message, "errors": [message],
+    })
+}
+
 pub(super) fn provider_error_detail(message: &str, stderr: &str) -> String {
     if stderr.trim().is_empty() {
         format!("Error: {message}")
