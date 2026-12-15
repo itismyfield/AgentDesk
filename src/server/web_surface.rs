@@ -8,7 +8,8 @@ use axum::{Router, http::header, response::Html, routing::get};
 use super::{dashboard_auth::DashboardAccess, dashboard_provision, routes, ws};
 
 pub(super) mod browser_guard;
-mod host_allowlist;
+pub(super) mod cluster_setup;
+pub(super) mod host_allowlist;
 mod peer_filter;
 
 pub(super) fn router(

@@ -43,8 +43,8 @@ pub(in crate::services::discord) use self::relay_decisions::sniff_background_age
 use self::relay_decisions::{
     advance_buffer_start_offset, is_terminal_finalize_stop_candidate, record_watcher_invariant,
     should_suppress_relay_before_emit, stream_line_state_token_usage, terminal_relay_decision,
-    tmux_death_is_normal_completion, watcher_ready_for_input_turn_completed,
-    watcher_should_yield_to_active_bridge_turn, watcher_stop_decision_after_terminal_finalize,
+    watcher_ready_for_input_turn_completed, watcher_should_yield_to_active_bridge_turn,
+    watcher_stop_decision_after_terminal_finalize,
 };
 pub use self::turn_lifecycle::build_monitor_triggered_inflight_state;
 use self::turn_lifecycle::{
@@ -65,8 +65,6 @@ mod monitor_auto_turn_inflight;
 mod n1a_monitor_tests;
 #[path = "tmux_placeholder_suppression/mod.rs"]
 mod placeholder_suppression;
-#[path = "tmux_reattach_offsets.rs"]
-mod tmux_reattach_offsets;
 #[path = "tmux_session_files.rs"]
 pub(super) mod tmux_session_files;
 #[path = "watchers/lifecycle.rs"]
@@ -81,7 +79,6 @@ pub use watcher_lifecycle::watcher_install_fixture;
 
 use self::monitor_auto_turn_inflight::ensure_monitor_auto_turn_inflight;
 use self::placeholder_suppression::*;
-use self::tmux_reattach_offsets::matching_recent_watcher_reattach_offset;
 pub use self::tmux_session_files::committed_frontier_for_current_generation;
 pub use self::tmux_session_files::reset_relay_watermark_on_generation_change;
 pub use self::tmux_session_files::reset_stale_relay_watermark_if_output_regressed;
@@ -573,7 +570,6 @@ async fn emit_context_compacted_lifecycle_from_watcher(
 struct TerminalRelayDecision {
     should_direct_send: bool,
     should_tag_monitor_origin: bool,
-    should_enqueue_notify_outbox: bool,
     suppressed: bool,
 }
 
@@ -1103,7 +1099,7 @@ mod tui_completion_gate_tests {
     #[test]
     fn process_backend_skips_the_gate() {
         assert!(!should_gate_completion_for_tui_quiescence(
-            Some(RuntimeHandoffKind::from_str("process_backend").unwrap()),
+            Some(RuntimeHandoffKind::from_label("process_backend").unwrap()),
             false,
             None,
         ));
@@ -1417,7 +1413,6 @@ async fn reconcile_orphan_suppressed_placeholder_for_restored_watcher(
         has_active_turn,
         tmux_session_name,
         task_notification_kind: None,
-        reattach_offset_match: false,
     };
     let decision = decide_placeholder_suppression(&ctx);
     let is_edit = matches!(decision, PlaceholderSuppressDecision::Edit(_));

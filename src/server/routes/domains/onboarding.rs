@@ -12,6 +12,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         Router::new()
             .route("/onboarding/status", get(onboarding::status))
             .route(
+                "/cluster/join-instructions",
+                get(onboarding::join_instructions),
+            )
+            .route(
                 "/onboarding/draft",
                 get(onboarding::draft_get)
                     .put(onboarding::draft_put)

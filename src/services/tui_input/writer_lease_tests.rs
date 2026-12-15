@@ -1,9 +1,8 @@
 //! Every legacy tmux content writer against an owner-held target: a thread without the owner's
 //! scope and a write to another target fail before any byte; unheld targets write as main.
-use crate::services::claude_tui::host_input::InputTransport;
 use crate::services::claude_tui::owner_input;
 use crate::services::session_host::{self, HostSessionRef, InteractiveSessionHost, TmuxHost};
-use crate::services::tui_input::submission_tmux::SubmissionTmux;
+use crate::services::session_host::{AuthorizedHostTarget, SubmitPayload};
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
 use std::sync::{
     Arc,
@@ -14,18 +13,34 @@ type Write = fn(&str) -> Result<(), String>;
 
 const WRITERS: [(&str, Write); 5] = [
     ("submission literal", |s| {
-        InputTransport::send_literal(&mut SubmissionTmux, s, "lit").map(drop)
+        AuthorizedHostTarget::submission(s)
+            .submit_plan(SubmitPayload::Literal("lit"))
+            .map(drop)
     }),
     ("submission paste", |s| {
-        InputTransport::load_buffer(&mut SubmissionTmux, "a4b-sub", "sub")?;
-        InputTransport::paste_buffer(&mut SubmissionTmux, s, "a4b-sub", true).map(drop)
+        let target = AuthorizedHostTarget::submission(s);
+        target.submit_plan(SubmitPayload::LoadText {
+            buffer: "a4b-sub",
+            text: "sub",
+        })?;
+        target
+            .submit_plan(SubmitPayload::Paste {
+                buffer: "a4b-sub",
+                delete: true,
+            })
+            .map(drop)
     }),
     ("legacy literal", |s| {
         TmuxHost.send_literal(s, "leg").map(drop)
     }),
     ("legacy paste", |s| {
         crate::services::platform::tmux::load_buffer("a4b-leg", "pas")?;
-        TmuxHost.paste_buffer(s, "a4b-leg", true).map(drop)
+        AuthorizedHostTarget::platform(s)
+            .submit_plan(SubmitPayload::Paste {
+                buffer: "a4b-leg",
+                delete: true,
+            })
+            .map(drop)
     }),
     ("session host text", |s| {
         let sent = TmuxHost.send_text(HostSessionRef::tmux(s), "host");

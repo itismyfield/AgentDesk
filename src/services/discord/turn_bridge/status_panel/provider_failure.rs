@@ -3,9 +3,7 @@
 use super::super::*;
 use super::{StatusPanelSurface, purge, singleton, status_panel_message_missing_error};
 
-/// First line of the bridge's provider failure notice; the notice itself carries the detail.
-pub(in crate::services::discord::turn_bridge) const PROVIDER_FAILURE_SUMMARY: &str =
-    "provider가 응답을 완료하지 못했어요.";
+pub(in crate::services::discord::turn_bridge) use crate::services::turn_summary_line::PROVIDER_FAILURE_SUMMARY;
 
 /// Whether the turn ends on the bridge's own provider failure notice, not on an answer or on a
 /// stale-resume retry, requeue or silent turn that keep their own handling.

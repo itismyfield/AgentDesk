@@ -48,13 +48,22 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
                     "{}:{}:{}",
                     resolved_target_id, intake_worker_provider, intake_worker_shared.token_hash
                 );
+                let wakeups = crate::services::discord::pg_wakeup::subscribe_intake(
+                    &pool_for_intake_worker,
+                    &resolved_target_id,
+                    &intake_worker_provider,
+                )
+                .into_stream();
                 crate::services::cluster::intake_worker::run_intake_worker_loop(
                     pool_for_intake_worker,
                     intake_worker_shared,
                     resolved_target_id,
                     intake_worker_provider,
                     resolved_claim_owner,
-                    crate::services::cluster::intake_worker::IntakeWorkerConfig::default(),
+                    (
+                        crate::services::cluster::intake_worker::IntakeWorkerConfig::default(),
+                        wakeups,
+                    ),
                     INTAKE_TURN_PORT,
                 )
                 .await;
@@ -78,7 +87,7 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
 /// The router's admission check and executor, handed to the worker this runtime starts.
 const INTAKE_TURN_PORT: crate::services::cluster::intake_worker::IntakeTurnPort<SharedData> =
     crate::services::cluster::intake_worker::IntakeTurnPort {
-        checkpoint_waits: crate::services::discord::router::checkpoint_waits_for_admission,
+        checkpoint_waits: |_| false,
         execute: execute_intake_turn,
         resolve_runtime: resolve_intake_runtime,
     };

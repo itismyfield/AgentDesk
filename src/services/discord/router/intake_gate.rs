@@ -953,13 +953,7 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Reconcile gate (#122): until startup recovery is complete, queue messages.
-            if !data
-                .shared
-                .restart
-                .reconcile_done
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
+            if data.shared.channel_restart_recovery_pending(channel_id) {
                 let mut queue_effects = IntakeGateQueueEffects { ctx, data };
                 let commit = commit_soft_intervention_transaction(
                     &mut queue_effects,
@@ -1160,7 +1154,8 @@ pub(in crate::services::discord) async fn handle_event(
                     || super::live_checkpoint_waits(&data.provider, channel_id));
             let actor = Span::start(message, "owner_actor");
             let adoption =
-                queue_io::input_ingress::adopt(&data.shared, &data.provider, channel_id).await;
+                queue_io::input_owner::ingress::adopt(&data.shared, &data.provider, channel_id)
+                    .await;
             actor.finish(match adoption {
                 Ok(true) => "owned",
                 Ok(false) => "not_owned",

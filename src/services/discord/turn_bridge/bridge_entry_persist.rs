@@ -27,8 +27,6 @@ pub async fn capture_bridge_clear_fence(
     rx: mpsc::Receiver<StreamMessage>,
     fence: &tokio::sync::OnceCell<ChannelClearFence>,
 ) -> StreamMessageReceiverAdapter {
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    let channel = resume_pin_tests::capture_channel(channel);
     crate::db::session_transcripts::observe_channel_clear_fence_once(
         fence,
         shared.pg_pool.as_ref(),
@@ -136,17 +134,6 @@ pub(super) fn signal_bridge_entry_abort_completion(
 /// and its rationale cannot diverge between them, while the distinct `site`
 /// keeps the readout able to say WHICH fence carried the durable bytes in.
 /// #5938 r3 P0-2: record the BIRTH of the bridge-local body.
-///
-/// `turn_bridge/mod.rs` seeds its `full_response` local from
-/// `TurnBridgeContext.full_response`, and two of the five production
-/// constructions of that context fill it from a durable inflight row —
-/// `recovery_engine/restore_inflight.rs` on restart recovery and
-/// `tui_prompt_relay/claude_idle_bridge.rs` on TUI-direct idle continuation.
-/// Those are durable-row adoptions that happen BEFORE the bridge task exists, so
-/// nothing downstream can report them: [`adopt_full_response_from_inflight_row`]
-/// skips `local == durable`, which means the first reconcile after such a seed
-/// is structurally guaranteed to be silent, and the watcher bytes already in the
-/// row would never appear in the readout at all.
 ///
 /// Called from `turn_bridge/mod.rs` as a ONE-LINE replacement for the former
 /// `bridge.full_response.clone()`, because that file sits at its 968-line
@@ -640,13 +627,6 @@ mod tests {
         row
     }
 
-    /// #5938 r3 P0-2. `recovery_engine/restore_inflight.rs` and
-    /// `tui_prompt_relay/claude_idle_bridge.rs` build a `TurnBridgeContext` whose
-    /// `full_response` IS a durable inflight row, so the bridge-local body is born
-    /// already holding bytes it did not produce. Nothing downstream can report it:
-    /// `adopt_full_response_from_inflight_row` skips `local == durable`, so the
-    /// first reconcile after such a seed is structurally silent. Driven through
-    /// the REAL adapter `turn_bridge/mod.rs` calls.
     #[test]
     fn seeding_the_bridge_local_body_from_a_durable_row_is_recorded() {
         use crate::services::discord::turn_bridge::chunk_compose::body_mutation_telemetry::body_mutation_telemetry_tests::captured_logs;

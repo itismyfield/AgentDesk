@@ -153,6 +153,15 @@ class IncreaseAndDecrease(GateFixture):
         self.assertEqual(head, result["draft"]["base"])
         self.assertEqual(len(calls), 1)
 
+    def test_existing_gate_compares_public_glob_against_git_base(self):
+        exported = "pub use hidden::nested::*; mod hidden { pub mod nested { pub struct First; } }"
+        repo = self.repo(extra=exported)
+        repo.put("src/lib.rs", source("crate::upper::hit();", exported.replace("First;", "First; pub struct Second;")))
+        result = self.run_gate(repo)
+        self.assertEqual(self.codes(result), ["public-surface-growth"], result["errors"])
+        self.assertEqual(result["extra"]["base_structure"]["public"]["src/lib.rs::crate"]["count"], 1)
+        self.assertEqual(result["extra"]["measurement"]["structure"]["public"]["src/lib.rs::crate"]["count"], 2)
+
     def test_base_is_main_not_an_earlier_branch_commit(self):
         repo = self.repo()
         repo.put("src/lib.rs", source("crate::upper::hit(); crate::spare::hit();"))
@@ -524,7 +533,7 @@ class BaseResolution(GateFixture):
         self.add_workspace_member(repo)
         repo.commit("add workspace member")
         result = self.run_gate(repo, self.push_env(repo, base))
-        self.assertEqual(self.codes(result), [], result["errors"])
+        self.assertEqual(self.codes(result), ["public-surface-growth"] * 2, result["errors"])
         self.assertEqual(len(result["draft"]["base"]["reverse_dependencies"]), 1)
 
     def test_diagnostic_snapshot_refuses_tracked_member_manifest_drift(self):
@@ -730,6 +739,7 @@ class RequiredPath(unittest.TestCase):
         self.assertIn('run_check contracts2 "Maintainability audit"', text)
         self.assertIn('"$PYTHON" scripts/audit_maintainability.py --check', text)
         self.assertIn("tests.test_module_layer_gate", text)
+        self.assertIn("tests.test_structure_ratchet tests.test_structure_public", text)
 
     def test_module_layers_check_stays_a_hard_gate_that_uses_this_gate(self):
         from audit_maintainability.checks import module_layers

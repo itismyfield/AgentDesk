@@ -63,13 +63,6 @@ impl RoutineDiscordLogger {
         if !run_attention_in_routine_thread(mode.as_deref()) {
             return RoutineDiscordLogStatus::skipped();
         }
-        if routine
-            .script_ref
-            .as_deref()
-            .is_some_and(super::super::legacy_body_census::applies)
-        {
-            return self.log_census_outcome(store, routine, outcome).await;
-        }
         let summary = match status.as_str() {
             "failed" if routine.status == "paused" => "실행 실패 · 일시정지됨",
             "failed" => "실행 실패 · 점검이 필요합니다",

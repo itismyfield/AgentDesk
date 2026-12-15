@@ -38,7 +38,7 @@ impl Fixture {
         let mut lease = ExternalInputRelayLease::unassigned(Some(id));
         lease.turn_id = Some(format!("original-external-turn-{id}"));
         lease.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-        lease.relay_owner = ExternalInputRelayOwner::BridgeAdapter;
+        lease.relay_owner = ExternalInputRelayOwner::TmuxWatcher;
         let lease = dedupe::record_external_input_turn_lease("claude", &logical, lease);
         Self {
             shared,
@@ -70,8 +70,8 @@ impl Fixture {
             },
             output_path: Some(self.output.clone()),
             start_offset: 0,
-            relay_owner: ExternalInputRelayOwner::BridgeAdapter,
-            relay_owner_kind: RelayOwnerKind::None,
+            relay_owner: ExternalInputRelayOwner::TmuxWatcher,
+            relay_owner_kind: RelayOwnerKind::Watcher,
         }
     }
 }

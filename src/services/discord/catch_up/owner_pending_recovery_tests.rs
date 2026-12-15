@@ -3,7 +3,7 @@
 use super::*;
 use crate::services::cluster::intake_turn::IntakeRequest;
 use crate::services::discord::TurnKind;
-use crate::services::discord::queue_io::input_ingress::{self, Intake};
+use crate::services::discord::queue_io::input_owner::ingress::{self, Intake};
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 #[path = "queue_notice_reuse_tests.rs"]
 mod queue_notice_reuse_tests;
@@ -73,13 +73,12 @@ async fn recover(channel_seed: u64, reply: Option<&str>, uploads: Vec<&str>) {
             ..Default::default()
         },
     );
-    let intake = input_ingress::intake(
+    let intake = ingress::intake(
         &fx.shared,
         &fx.provider,
         &request,
         uploads,
-        input_ingress::IntakeSource::Live,
-        false,
+        ingress::IntakeSource::Live,
     );
     assert!(
         matches!(intake.await, Some(Intake::Pending(_))),
@@ -176,13 +175,12 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
             ..Default::default()
         },
     );
-    let intake = input_ingress::intake(
+    let intake = ingress::intake(
         &fx.shared,
         &fx.provider,
         &request,
         vec!["original local upload".into()],
-        input_ingress::IntakeSource::Live,
-        false,
+        ingress::IntakeSource::Live,
     )
     .await;
     let Some(Intake::Pending(pending)) = intake else {
@@ -599,7 +597,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             };
             assert_restored(&before);
             let live = live_request(channel, id(boot * 10, 500), None);
-            assert_eq!(input_ingress::intake(&fx.shared, &fx.provider, &live, vec![], input_ingress::IntakeSource::Live, false).await,
+            assert_eq!(ingress::intake(&fx.shared, &fx.provider, &live, vec![], ingress::IntakeSource::Live,).await,
                 Some(Intake::Accepted));
             let q = id(boot * 10 + 1, 150);
             let checkpoint = id(boot * 10, 300);
@@ -743,7 +741,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
             b.v2_adopt(path.clone(), fx.shared.token_hash.clone())
                 .await
                 .unwrap();
-            let original = input_ingress::original(
+            let original = ingress::original(
                 &fx.provider,
                 channel,
                 None,
@@ -764,13 +762,12 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
         let actual = std::fs::read(&path).unwrap();
         assert_ne!(actual, expected);
         let request = live_request(channel, id(3, 150), None);
-        let refused = input_ingress::intake(
+        let refused = ingress::intake(
             &fx.shared,
             &fx.provider,
             &request,
             vec![],
-            input_ingress::IntakeSource::Live,
-            false,
+            ingress::IntakeSource::Live,
         )
         .await;
         assert!(

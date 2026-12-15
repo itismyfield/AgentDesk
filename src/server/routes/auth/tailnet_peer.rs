@@ -1,6 +1,7 @@
+use crate::cluster_join::is_tailnet_ip;
 use axum::extract::{OriginalUri, Request};
 use axum::http::Method;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
 // These ranges assume direct tailnet transport; request headers cannot establish membership.
 pub(in crate::server::routes) fn is_tailnet_peer(peer: Option<SocketAddr>) -> bool {
@@ -10,13 +11,7 @@ pub(in crate::server::routes) fn is_tailnet_peer(peer: Option<SocketAddr>) -> bo
     if matches!(peer, SocketAddr::V6(address) if address.scope_id() != 0) {
         return false;
     }
-    match peer.ip().to_canonical() {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            a == 100 && (64..=127).contains(&b)
-        }
-        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
-    }
+    is_tailnet_ip(peer.ip())
 }
 
 pub(super) fn allows(req: &Request, peer: Option<SocketAddr>) -> bool {
@@ -28,6 +23,9 @@ pub(super) fn allows(req: &Request, peer: Option<SocketAddr>) -> bool {
     };
     match (req.uri().path(), original.0.path()) {
         ("/internal/node-probe", "/api/internal/node-probe") => req.method() == Method::GET,
+        ("/internal/node-probe/readiness", "/api/internal/node-probe/readiness") => {
+            req.method() == Method::POST
+        }
         ("/internal/home-stop/v1", "/api/internal/home-stop/v1") => req.method() == Method::POST,
         _ => false,
     }

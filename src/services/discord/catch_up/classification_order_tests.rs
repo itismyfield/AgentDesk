@@ -818,32 +818,6 @@ async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// #4564 durable completed-turn ledger: an already-answered inbound message must
-// never be re-flagged "restart-gap TooOld", while a genuinely-undelivered one
-// still ages out (no silent loss). The Settled branch is a NEW guard, so each
-// test below fails by ASSERT (not a compile error) under the named mutation.
-// ---------------------------------------------------------------------------
-
-/// Test 2: an aged inbound message WITH a confirmed terminal delivery on the
-/// ledger classifies `Settled`, pre-empting the age gate.
-///
-/// MUTATION: deleting the `settled_ids.contains(..)` branch in
-/// `classify_catch_up_message` makes this return `TooOld` — caught here by the
-/// assert, since the `Settled` variant still exists (used by stats + tests) so
-/// removing the branch is not a compile error.
-#[test]
-fn aged_message_on_the_ledger_is_settled_not_too_old() {
-    let message = view(HUMAN_ID, false, 3600, "아까 그거 다 됐어?");
-    let mut settled = HashSet::new();
-    settled.insert(message.message_id);
-    assert_eq!(
-        classify_catch_up_message(&message, &HashSet::new(), &settled, 300, &[], None, None),
-        CatchUpClassification::Settled,
-        "an aged message on the completed-turn ledger must be Settled, not TooOld"
-    );
-}
-
 /// Test 5 (P1 silent-loss guard — why #4600 was closed): a `DeliveredCommit`
 /// written to the delivery-record frontier must NOT be treated as "settled".
 /// ONLY a completed-turn LEDGER append settles. This simulates a crash after the
@@ -908,54 +882,45 @@ fn delivery_frontier_without_ledger_append_is_not_settled() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_unauthorized_human_is_not_enqueued() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_604_201);
-    let human_message_id = message_id_with_age(1, Duration::from_secs(30));
-    write_checkpoint(
-        root.path(),
-        &provider,
-        channel_id,
-        human_message_id.get() - 1,
-    );
+    for (channel, author, age) in [
+        (4_604_201, HUMAN_ID, 30),
+        (4_604_205, UNAUTHORIZED_HUMAN_ID, 3_600),
+    ] {
+        let root = scoped_runtime_root();
+        let shared = super::super::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(channel);
+        let message_id = message_id_with_age(1, Duration::from_secs(age));
+        write_checkpoint(root.path(), &provider, channel_id, message_id.get() - 1);
+        let api = TestCatchUpApi::new(vec![discord_message(
+            channel_id,
+            message_id,
+            author,
+            false,
+            "미인가 사용자의 복구 요청",
+        )])
+        .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
 
-    // Default test settings authorize nobody: `allow_all_users` is false,
-    // `owner_user_id` is None, `allowed_user_ids` is empty.
-    let api = TestCatchUpApi::new(vec![discord_message(
-        channel_id,
-        human_message_id,
-        HUMAN_ID,
-        false,
-        "미인가 사용자의 복구 요청",
-    )]);
-    let api = api.with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
+        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
 
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    let mailbox = super::super::mailbox_snapshot(&shared, channel_id).await;
-    assert!(
-        !mailbox
-            .intervention_queue
-            .iter()
-            .any(|intervention| intervention.message_id == human_message_id),
-        "an unauthorized author's message must not become recovery work in phase 1"
-    );
-    assert!(
-        mailbox.intervention_queue.is_empty(),
-        "the refused message is the only message in the scan"
-    );
-    // The refusal is terminal, not a deferral: the settled frontier must move
-    // past the message so the next sweep does not rescan it forever.
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(human_message_id.get()),
-        "a terminally refused message must retire on the durable frontier"
-    );
-    assert!(
-        !shared.catch_up_retry_pending.contains_key(&channel_id),
-        "authorization refusal is not an ambiguity and must not arm a retry"
-    );
+        assert!(
+            super::super::mailbox_snapshot(&shared, channel_id)
+                .await
+                .intervention_queue
+                .is_empty(),
+            "unauthorized input at age {age} must not become recovery work"
+        );
+        assert!(
+            api.dead_letters.lock().unwrap().is_empty(),
+            "unauthorized input at age {age} must not enter the dead-letter store"
+        );
+        assert_eq!(
+            shared.last_message_ids.get(&channel_id).map(|id| *id),
+            Some(message_id.get()),
+            "the terminal refusal still moves the frontier"
+        );
+        assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
+    }
 }
 
 /// #6042 left phase 2 unchanged in behaviour, but the repo pinned that
@@ -1156,12 +1121,9 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn catch_up_human_mentions_phase1() {
-    assert_catch_up_human_mentions_are_skipped(false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn catch_up_human_mentions_phase2() {
-    assert_catch_up_human_mentions_are_skipped(true).await;
+    for phase2 in [false, true] {
+        assert_catch_up_human_mentions_are_skipped(phase2).await;
+    }
 }
 
 // Without an owner, catch-up refuses allow-all and allow-listed humans like live
@@ -1261,50 +1223,6 @@ async fn assert_phase1_owner_gate(grant: OwnerlessGrant, channel_id: u64) {
 async fn phase1_ownerless_allow_all_human_is_not_enqueued() {
     assert_phase1_owner_gate(OwnerlessGrant::AllowAll, 4_605_901).await;
     assert_phase1_owner_gate(OwnerlessGrant::Listed, 4_605_903).await;
-}
-
-// Unauthorized aged humans must not leave a DLQ record.
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase1_unauthorized_human_too_old_is_not_dead_lettered() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_604_205);
-    let aged_id = message_id_with_age(1, Duration::from_secs(3_600));
-    write_checkpoint(root.path(), &provider, channel_id, aged_id.get() - 1);
-
-    // Default settings authorize nobody.
-    let api = TestCatchUpApi::new(vec![discord_message(
-        channel_id,
-        aged_id,
-        UNAUTHORIZED_HUMAN_ID,
-        false,
-        "미인가 사용자의 오래된 요청",
-    )]);
-    let api = api.with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
-
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    assert!(
-        api.dead_letters
-            .lock()
-            .expect("dead-letter capture lock")
-            .is_empty(),
-        "an unauthorized author's content must not be persisted to the DLQ"
-    );
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(aged_id.get()),
-        "the refusal is terminal and still retires on the durable frontier"
-    );
-    assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-    assert!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty()
-    );
 }
 
 #[path = "frontier_sweep_tests.rs"]

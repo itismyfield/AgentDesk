@@ -12,7 +12,8 @@ use sha2::{Digest, Sha256};
 
 use super::ledger::{LedgerEntry, LedgerState};
 use super::{
-    CURSOR_DIR, ChannelStore, HaltReason, Initialized, SPOOL_DIR, StoreError, damage, durable,
+    CURSOR_DIR, ChannelStore, HaltReason, InitSource, Initialized, SPOOL_DIR, StoreError, damage,
+    durable,
 };
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match};
@@ -25,8 +26,19 @@ use tokio::time::Instant;
 pub const SEGMENT_MAX_BYTES: u64 = 64 << 20;
 /// Per-channel spool ceiling; reaching it pauses the source instead of dropping records.
 pub const SPOOL_CAP_BYTES: u64 = 1 << 30;
+const MIN_READABLE_IDENTITY_VERSION: u32 = 2;
+const READABLE_IDENTITY_VERSION_COUNT: usize =
+    (IDENTITY_VERSION - MIN_READABLE_IDENTITY_VERSION + 1) as usize;
 /// Replay keeps each segment's body-selection version; new appends roll forward to current rules.
-pub const READABLE_IDENTITY_VERSIONS: [u32; 10] = [2, 3, 4, 5, 6, 7, 8, 9, 10, IDENTITY_VERSION];
+pub const READABLE_IDENTITY_VERSIONS: [u32; READABLE_IDENTITY_VERSION_COUNT] = {
+    let mut versions = [0; READABLE_IDENTITY_VERSION_COUNT];
+    let mut index = 0;
+    while index < versions.len() {
+        versions[index] = MIN_READABLE_IDENTITY_VERSION + index as u32;
+        index += 1;
+    }
+    versions
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {
@@ -38,6 +50,18 @@ pub struct Cursor {
     /// Absent unless an operator's transition cleanup retired the source; never written as null.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_cleanup: Option<TransitionCleanup>,
+}
+
+impl From<&InitSource> for Cursor {
+    fn from(source: &InitSource) -> Self {
+        Self {
+            source: source.source_id.clone(),
+            captured_through: source.delivery_start,
+            prefix_hash: source.prefix_hash.clone(),
+            retired: false,
+            transition_cleanup: None,
+        }
+    }
 }
 
 mod retention;
@@ -154,9 +178,21 @@ fn rejected(detail: &str) -> StoreError {
     StoreError::Rejected(detail.to_string())
 }
 
-fn write_cursor(dir: &Path, key: &str, cursor: &Cursor) -> Result<(), StoreError> {
+impl Cursor {
+    pub(crate) fn initial(source: SourceId) -> Self {
+        Self {
+            source,
+            captured_through: 0,
+            prefix_hash: hex::encode(Sha256::digest(b"")),
+            retired: false,
+            transition_cleanup: None,
+        }
+    }
+}
+
+pub(super) fn write_cursor(dir: &Path, key: &str, cursor: &Cursor) -> Result<(), StoreError> {
     let path = dir.join(CURSOR_DIR).join(format!("{key}.json"));
-    Ok(durable::replace(&path, &serde_json::to_vec(cursor)?)?)
+    durable::replace_json(&path, cursor)
 }
 
 fn listed(dir: &Path, suffix: &str) -> io::Result<Vec<(String, PathBuf)>> {
@@ -410,16 +446,9 @@ pub(super) fn recover_sources(
 ) -> Result<BTreeMap<String, SourceSpool>, StoreError> {
     let mut cursors = BTreeMap::new();
     for source in &init.sources {
-        let cursor = Cursor {
-            source: source.source_id.clone(),
-            captured_through: source.delivery_start,
-            prefix_hash: source.prefix_hash.clone(),
-            retired: false,
-            transition_cleanup: None,
-        };
         cursors.insert(
             source_key(&source.source_id),
-            (cursor, source.delivery_start),
+            (Cursor::from(source), source.delivery_start),
         );
     }
     for (key, path) in listed(&dir.join(CURSOR_DIR), ".json")? {
@@ -517,32 +546,18 @@ impl ChannelStore {
         segments.map(|segment| segment.bytes).sum()
     }
 
-    /// Starts a source first seen after the switch at offset 0; an attached source is returned as is.
-    pub fn attach_source(&mut self, source: &SourceId) -> Result<Cursor, StoreError> {
-        self.mutate(|store| {
-            let spool = match store.sources.entry(source_key(source)) {
-                Entry::Occupied(slot) => slot.into_mut(),
-                Entry::Vacant(slot) => {
-                    let prefix_hash = hex::encode(Sha256::digest(b""));
-                    let (source, retired) = (source.clone(), false);
-                    let cursor = Cursor {
-                        source,
-                        captured_through: 0,
-                        prefix_hash,
-                        retired,
-                        transition_cleanup: None,
-                    };
-                    write_cursor(&store.dir, slot.key(), &cursor)?;
-                    store.spool_generation += 1;
-                    slot.insert(SourceSpool {
-                        cursor,
-                        segments: Vec::new(),
-                        origin: 0,
-                    })
-                }
-            };
-            Ok(spool.cursor.clone())
-        })
+    pub(super) fn install_binding_cursor(&mut self, cursor: Cursor) {
+        match self.sources.entry(source_key(&cursor.source)) {
+            Entry::Occupied(mut entry) => entry.get_mut().cursor = cursor,
+            Entry::Vacant(entry) => {
+                entry.insert(SourceSpool {
+                    cursor,
+                    segments: Vec::new(),
+                    origin: 0,
+                });
+            }
+        }
+        self.spool_generation += 1;
     }
 
     /// Spools a capture batch and fsyncs it, then moves the cursor; `prefix_hash` covers `0..captured_through`.
@@ -731,7 +746,7 @@ mod tests {
     use chrono::Utc;
 
     use super::super::tests::{enabled, initialized};
-    use super::super::{Halt, InitSource, OEra, OStore, STORE_DIR_NAME};
+    use super::super::{Halt, OEra, OStore, STORE_DIR_NAME, delivery_evidence};
     use super::*;
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::shadow::capture::SourceCapture;
@@ -833,6 +848,46 @@ mod tests {
         let (batch, hash) = poll(&mut capture);
         channel.append_spool(&batch, &hash).unwrap();
         capture
+    }
+
+    #[test]
+    fn live_end_reads_the_initial_cursor_only_before_the_first_spool_batch() {
+        let start = 3;
+        let fixture = Fixture::new(b"L1\n", Some(start));
+        let mut channel = fixture.open().unwrap();
+        let expected = channel.cursor(&fixture.source).unwrap().clone();
+        let file = (fixture.source.dev, fixture.source.ino);
+        let cursor_path = fixture.cursor_path();
+        let read_end = |from| {
+            delivery_evidence::source_for_live_end(
+                fixture.runtime.path(),
+                7,
+                &fixture.path,
+                file,
+                (from, std::fs::metadata(&fixture.path).unwrap().len()),
+                Instant::now() + std::time::Duration::from_secs(1),
+            )
+        };
+        fixture.grow(b"{}");
+        assert!(!cursor_path.exists());
+        assert_eq!(read_end(start), Some((expected, IDENTITY_VERSION)));
+        assert!(!cursor_path.exists());
+        assert!(read_end(start - 1).is_none());
+
+        std::fs::write(&cursor_path, b"invalid cursor").unwrap();
+        assert!(read_end(start).is_none());
+        std::fs::remove_file(&cursor_path).unwrap();
+
+        let mut capture = SourceCapture::open(fixture.source.clone(), start).unwrap();
+        fixture.grow(b"\n");
+        let (batch, hash) = poll(&mut capture);
+        channel.append_spool(&batch, &hash).unwrap();
+        let spooled = channel.cursor(&fixture.source).unwrap().clone();
+        assert!(spooled.captured_through > start);
+        assert_eq!(read_end(start), Some((spooled, IDENTITY_VERSION)));
+        std::fs::remove_file(&cursor_path).unwrap();
+        assert!(read_end(start).is_none());
+        assert!(!cursor_path.exists());
     }
 
     #[test]
@@ -990,6 +1045,13 @@ mod tests {
         let mut channel = fixture.open().unwrap();
         let mut capture = two_batches(&fixture, &mut channel);
         let old = fixture.segments()[0].clone();
+        for readable in 2..=IDENTITY_VERSION {
+            set_version(&old, readable);
+            let mut reopened = fixture
+                .open()
+                .unwrap_or_else(|error| panic!("v{readable}: {error:?}"));
+            assert_eq!(lines(&mut reopened, &fixture.source), ["L1", "L2"]);
+        }
         set_version(&old, 2);
         let old_bytes = fs::read(&old).unwrap();
         // An older binary that crashed between a segment header and its first frame.
