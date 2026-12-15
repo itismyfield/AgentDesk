@@ -213,24 +213,9 @@ async fn a_herdr_claude_footer_waits_for_the_child_subagent_stop() {
         crate::test_support::wait::join_within(worker, crate::test_support::wait::WAIT_CAP)
     };
     let parent_done = pending();
-    let mut headers = axum::http::HeaderMap::new();
-    let envelope = binding::HookBindingEnvelope {
-        context: binding::CapturedContext::Captured(ctx.clone().into()),
-        observed: binding::ObservedHookProcess::default(),
-    };
-    headers.insert(
-        binding::BINDING_HEADER,
-        envelope.encode().unwrap().parse().unwrap(),
-    );
-    headers.insert(
-        "x-agentdesk-relay-published-at",
-        chrono::Utc::now().to_rfc3339().parse().unwrap(),
-    );
-    activity::note_hook(
-        true,
-        &headers,
-        "claude",
-        &HookEventKind::SubagentStop,
+    activity::deliver_hook_payload_for_tests(
+        &h.tmux,
+        HookEventKind::SubagentStop,
         &json!({"session_id":ctx.expected_native_session_id,"transcript_path":h.path,
             "hook_event_name":"SubagentStop","agent_id":"child-a","agent_transcript_path":child}),
         false,
