@@ -47,6 +47,99 @@ impl<'de> Deserialize<'de> for Digested<Passive> {
 }
 
 impl Registry {
+    pub fn project(&self, snapshot: &Value) -> Result<(), String> {
+        let namespace = snapshot["namespace"]
+            .as_str()
+            .ok_or("missing queue namespace")?;
+        self.transaction(|state| {
+            let disposition = |r: &Registration| -> Option<&'static str> {
+                if r.namespace != namespace {
+                    return None;
+                }
+                let same = |input: &Value| {
+                    input["identity"] == r.key["identity"] && input["attempt"] == r.key["attempt"]
+                };
+                if same(&snapshot["head_injection"]) {
+                    return None;
+                }
+                if let Some(retained) = snapshot["retained_inputs"]
+                    .as_array()
+                    .and_then(|xs| xs.iter().find(|x| same(&x["input"])))
+                {
+                    let abandoned = retained["disposition"] == "known_not_sent"
+                        && retained["input"]["phase"] == "reserved";
+                    return Some(if abandoned {
+                        collision::ABANDONED
+                    } else {
+                        "retained"
+                    });
+                }
+                if snapshot["refused_inputs"]
+                    .as_array()
+                    .is_some_and(|xs| xs.iter().any(|x| same(&x["input"])))
+                {
+                    return Some(collision::ABANDONED);
+                }
+                if snapshot["terminal_identities"]
+                    .as_array()
+                    .is_some_and(|xs| xs.iter().any(|x| x["identity"] == r.key["identity"]))
+                {
+                    return Some("settled");
+                }
+                Some("retained")
+            };
+            let mut live = Vec::new();
+            for bound in state.live.drain(..) {
+                if let Some(status) = disposition(&bound.registration) {
+                    let mut passive = Passive {
+                        registration: Some(bound.registration),
+                        entry: Some(bound.entry),
+                        state: status.into(),
+                        retired_at: None,
+                    };
+                    passive.compact();
+                    state.passive.push(passive.into());
+                } else {
+                    live.push(bound);
+                }
+            }
+            state.live = live.into();
+            let mut planned = Vec::new();
+            for registration in state.planned.drain(..) {
+                if let Some(status) = disposition(&registration) {
+                    let mut passive = Passive {
+                        registration: Some(registration),
+                        entry: None,
+                        state: status.into(),
+                        retired_at: None,
+                    };
+                    passive.compact();
+                    state.passive.push(passive.into());
+                } else {
+                    planned.push(registration);
+                }
+            }
+            state.planned = planned.into();
+            let rank = |state: &str| {
+                ["retained", collision::ABANDONED, "settled"]
+                    .iter()
+                    .position(|s| *s == state)
+            };
+            let advanced: Vec<_> = (state.passive.iter().enumerate())
+                .filter_map(|(at, passive)| {
+                    let next = disposition(passive.registration.as_ref()?)?;
+                    (rank(next) > rank(&passive.state)).then_some((at, next))
+                })
+                .collect();
+            for (at, next) in advanced {
+                let mut passive = state.passive.item_mut(at);
+                passive.state = next.into();
+                passive.compact();
+            }
+            Ok(())
+        })
+    }
+
     /// Gives an idle V2 ledger a pruning opportunity without migrating V1 or creating a ledger.
     pub fn prune_idle() -> Result<(), String> {
         let path = path()?;

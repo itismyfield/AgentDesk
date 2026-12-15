@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::phase::SourceId;
-use super::{Attempt, AttemptId, AttemptPhase, MigrationDrain, State};
+use super::{Attempt, AttemptId, AttemptPhase, Command, MigrationDrain, SettlementEvent, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
@@ -122,6 +122,69 @@ pub(super) fn obligation(floor: &Floor, attempt: &Attempt) -> Obligation {
 }
 
 impl MigrationDrain {
+    pub(super) fn freeze(state: &State, normalized_bytes: usize) -> Result<Self, String> {
+        let mut frozen = Self {
+            inputs: state.inputs.keys().copied().collect(),
+            attempts: state.attempts.keys().cloned().collect(),
+            sources: state.floor.sources.clone(),
+            normalized_bytes: normalized_bytes as u64,
+            quota: u64::MAX,
+        };
+        let metadata = serde_json::to_vec(&frozen).map_err(|error| error.to_string())?;
+        let envelope_and_counters = 128 + 21 * frozen.sources.len() as u128;
+        let total = normalized_bytes as u128
+            + metadata.len() as u128
+            + envelope_and_counters
+            + frozen.completion_reserve(state)?;
+        frozen.quota = u64::try_from(total).map_err(|error| error.to_string())?;
+        Ok(frozen)
+    }
+
+    pub(super) fn permits(&self, state: &State, event: &SettlementEvent) -> bool {
+        match event {
+            SettlementEvent::Plan {
+                attempt, ticket, ..
+            } => {
+                self.inputs.contains(&ticket.input)
+                    && self.attempts.contains(attempt)
+                    && state.attempts.contains_key(attempt)
+            }
+            SettlementEvent::Attempt { attempt, command } => {
+                state.attempts.get(attempt).is_some_and(|held| {
+                    self.attempts.contains(attempt)
+                        && self.inputs.contains(&held.ticket.input)
+                        && match command {
+                            Command::BindSource(handle) => {
+                                matches!(held.phase, AttemptPhase::Keyed { source: None, .. })
+                                    && self.sources.get(&handle.source) == Some(&handle.ordinal)
+                            }
+                            Command::MarkKeyed => held.phase.may_have_sent(),
+                            Command::RecordReceipt(row) => self.sources.contains_key(&row.source),
+                            _ => true,
+                        }
+                })
+            }
+            SettlementEvent::CloseSource { ordinal } => self.sources.values().any(|n| n == ordinal),
+            SettlementEvent::Effect(event) => self.attempts.contains(event.attempt()),
+            SettlementEvent::Clear(_) | SettlementEvent::NativeControl(_) => true,
+            #[cfg(unix)]
+            SettlementEvent::RecordObservedBarrier { attempt, .. } => {
+                self.attempts.contains(attempt)
+            }
+            SettlementEvent::CompactDrain => true,
+            #[cfg(unix)]
+            SettlementEvent::StageSourceGrant { .. }
+            | SettlementEvent::BindExactSource { .. }
+            | SettlementEvent::SealSource { .. }
+            | SettlementEvent::ReleaseSource { .. }
+            | SettlementEvent::RecordExactMembership { .. }
+            | SettlementEvent::AdvanceExactSource { .. }
+            | SettlementEvent::ConfirmNativeRefusal(_)
+            | SettlementEvent::AckNativeRefusal(_)
+            | SettlementEvent::AbandonNativeUnkeyed(_) => false,
+        }
+    }
+
     pub(super) fn completion_reserve(&self, state: &State) -> Result<u128, String> {
         const PHASE_AND_ROW_FIELDS: u128 = 1024;
         fn width(value: &impl Serialize) -> Result<u128, String> {
