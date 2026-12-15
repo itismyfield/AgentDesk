@@ -185,135 +185,74 @@ mod confirmed_fresh_delivery {
     }
 }
 
-/// #3151: the deterministic decision seam for the in-flight sink-delivery
-/// marker gate (`watcher_terminal_resend_action_gated`). Table-drives the gate
-/// over every lease-snapshot variant and asserts the reclaim side-effect flag.
-/// The decision fn is PURE (no cell mutation) so the side effect is testable in
-/// isolation; the integration tests below exercise the actual `reclaim_if_expired`.
 mod inflight_sink_marker_gate {
     use super::super::{WatcherTerminalResendAction, watcher_terminal_resend_action_gated};
     use crate::services::discord::turn_finalizer::TurnKey;
     use crate::services::discord::{
-        DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot, lease_now_ms,
+        DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot,
     };
     use serenity::model::id::ChannelId;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
 
     const START: u64 = 100;
     const END: u64 = 200;
-    // `committed < end` so the underlying reconciliation would choose SendFull.
     const COMMITTED_BELOW_END: u64 = 100;
-    const NOW: u64 = 50_000;
 
-    fn turn() -> DeliveryLeaseKey {
-        DeliveryLeaseKey::from(TurnKey::new(ChannelId::new(7201), 9, 0))
+    fn fixture(channel: u64) -> (DeliveryLeaseCell, DeliveryLeaseKey, Arc<AtomicU64>) {
+        let ch = ChannelId::new(channel);
+        let now = Arc::new(AtomicU64::new(0));
+        let turn = DeliveryLeaseKey::from(TurnKey::new(ch, 9, 0));
+        (
+            DeliveryLeaseCell::with_clock_for_test(ch, Arc::clone(&now)),
+            turn,
+            now,
+        )
     }
 
-    /// #3159 BUG 1 belt-and-suspenders: even a Delivered-labelled commit with
-    /// committed < end (which the fixed producer no longer emits, since Delivered
-    /// is committed only after a real advance) re-sends — the committed offset is
-    /// the SOLE delivered-test, not the outcome label. No black-hole regardless.
+    fn action(snap: &LeaseSnapshot) -> WatcherTerminalResendAction {
+        watcher_terminal_resend_action_gated(snap, COMMITTED_BELOW_END, START, END)
+    }
+
     #[test]
     fn committed_sink_below_end_sends_full_regardless_of_label() {
+        let (_, key, _) = fixture(7201);
         let snap = LeaseSnapshot::Committed {
             holder: LeaseHolder::Sink,
-            key: turn(),
+            key,
             start: START,
             end: END,
             outcome: LeaseOutcome::Delivered,
         };
-        let (action, reclaim) =
-            watcher_terminal_resend_action_gated(&snap, COMMITTED_BELOW_END, START, END, NOW);
-        assert_eq!(action, WatcherTerminalResendAction::SendFull);
-        assert!(!reclaim);
+        assert_eq!(action(&snap), WatcherTerminalResendAction::SendFull);
     }
 
-    /// (b) Integration: a DEAD/STALE sink marker on a real cell is reclaimed by
-    /// the gate's `reclaim_if_expired` side effect, then the watcher re-acquires
-    /// and SendFulls — NO black-hole. Drives the actual cell, not just the flag.
     #[test]
     fn dead_sink_marker_reclaimed_then_resent_no_blackhole() {
-        let ch = ChannelId::new(7202);
-        let cell = DeliveryLeaseCell::new(ch);
-        let sink_turn = DeliveryLeaseKey::from(TurnKey::new(ch, 9, 0));
-        let now = lease_now_ms();
-        let deadline = now.saturating_add(10);
-        // Sink set the marker then "died" (no heartbeat renews it).
-        assert!(cell.try_acquire(sink_turn.clone(), LeaseHolder::Sink, START, END, deadline));
-
-        // The gate, observed at a time PAST the deadline, decides reclaim+SendFull.
-        let past = deadline.saturating_add(1);
-        let snap = cell.read();
-        let (action, reclaim) =
-            watcher_terminal_resend_action_gated(&snap, COMMITTED_BELOW_END, START, END, past);
-        assert_eq!(action, WatcherTerminalResendAction::SendFull);
-        assert!(reclaim);
-
-        // The caller performs the reclaim → the dead marker clears → a
-        // replacement watcher re-acquires and re-delivers (no black-hole).
-        assert!(cell.reclaim_if_expired(past));
-        assert!(matches!(cell.read(), LeaseSnapshot::Unleased));
-        let watcher_turn = DeliveryLeaseKey::from(TurnKey::new(ch, 9, 0));
-        assert!(
-            cell.try_acquire(
-                watcher_turn,
-                LeaseHolder::Watcher { instance_id: 1 },
-                START,
-                END,
-                past.saturating_add(10_000),
-            ),
-            "the reclaimed cell is re-acquirable by the watcher (no black-hole)"
+        let (cell, turn, now) = fixture(7202);
+        let take = |holder, deadline| cell.acquire(turn.clone(), holder, START, END, deadline);
+        assert!(take(LeaseHolder::Sink, 10).is_some());
+        assert_eq!(
+            action(&cell.read()),
+            WatcherTerminalResendAction::WaitInFlight
         );
+        now.store(10, Ordering::Release);
+        assert_eq!(action(&cell.read()), WatcherTerminalResendAction::SendFull);
+        assert!(take(LeaseHolder::Watcher { instance_id: 1 }, 20).is_some());
     }
 
-    /// (c) reclaim-races-with-late-sink-success cannot corrupt the lease: after a
-    /// dead sink's marker is reclaimed and the watcher re-acquires, the zombie
-    /// sink's late `commit`/`release` (full-identity-gated) NO-OP against the
-    /// watcher's lease — no wrong-holder advance, no stolen release.
     #[test]
     fn reclaim_then_late_sink_commit_cannot_corrupt_lease() {
-        let ch = ChannelId::new(7203);
-        let cell = DeliveryLeaseCell::new(ch);
-        let sink_turn = DeliveryLeaseKey::from(TurnKey::new(ch, 9, 0));
-        let now = lease_now_ms();
-        let deadline = now.saturating_add(10);
-        assert!(cell.try_acquire(sink_turn.clone(), LeaseHolder::Sink, START, END, deadline));
-
-        // Watcher reclaims the expired sink marker and re-acquires the SAME range.
-        let past = deadline.saturating_add(1);
-        assert!(cell.reclaim_if_expired(past));
-        let watcher_holder = LeaseHolder::Watcher { instance_id: 1 };
-        assert!(cell.try_acquire(
-            sink_turn.clone(),
-            watcher_holder,
-            START,
-            END,
-            past.saturating_add(10_000),
-        ));
-
-        // The zombie sink's LATE commit/release target Sink+sink_turn; the cell
-        // is now held by the Watcher → both no-op (false). No corruption.
-        assert!(
-            !cell.commit(
-                LeaseHolder::Sink,
-                sink_turn.clone(),
-                START,
-                END,
-                LeaseOutcome::Delivered
-            ),
-            "a late sink commit must NOT act on the watcher's lease"
-        );
-        assert!(
-            !cell.release(LeaseHolder::Sink, sink_turn.clone(), START, END),
-            "a late sink release must NOT free the watcher's lease"
-        );
-        // The watcher's lease is intact and committable by its true holder.
-        assert!(cell.commit(
-            watcher_holder,
-            sink_turn,
-            START,
-            END,
-            LeaseOutcome::Delivered
-        ));
+        let (cell, turn, now) = fixture(7203);
+        let take = |holder, deadline| cell.acquire(turn.clone(), holder, START, END, deadline);
+        let sink = take(LeaseHolder::Sink, 10).unwrap();
+        now.store(10, Ordering::Release);
+        let watcher = take(LeaseHolder::Watcher { instance_id: 1 }, 20).unwrap();
+        assert!(!cell.commit(sink, LeaseOutcome::Delivered));
+        assert!(!cell.release(sink));
+        assert!(cell.commit(watcher, LeaseOutcome::Delivered));
     }
 }
 

@@ -72,7 +72,7 @@ impl MaintenanceEpoch<'_> {
             return false;
         }
         if let Some(runtime) = self.cluster_runtime
-            && !runtime.is_leader()
+            && runtime.leader_epoch().is_none()
         {
             tracing::warn!(target: LOG_TARGET, instance_id = runtime.instance_id(),
                 "[policy-tick] self-fenced{stage} after cluster leadership was lost");
