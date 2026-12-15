@@ -87,7 +87,7 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
 /// The router's admission check and executor, handed to the worker this runtime starts.
 const INTAKE_TURN_PORT: crate::services::cluster::intake_worker::IntakeTurnPort<SharedData> =
     crate::services::cluster::intake_worker::IntakeTurnPort {
-        checkpoint_waits: crate::services::discord::router::checkpoint_waits_for_admission,
+        checkpoint_waits: |_| false,
         execute: execute_intake_turn,
         resolve_runtime: resolve_intake_runtime,
     };
