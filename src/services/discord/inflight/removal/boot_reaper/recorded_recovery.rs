@@ -70,7 +70,7 @@ pub async fn recover_pending(
     http: &std::sync::Arc<crate::services::discord::serenity::Http>,
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
 ) {
-    use crate::services::discord::outbound::o_writer_io::{ChannelLeases, agy::AgyProjection};
+    use crate::services::discord::outbound::o_writer_io::{ChannelLeases, GatewayPort, agy::AgyProjection};
     use boot_recovery::RecoveryScope;
 
     let provider = &shared.provider;
@@ -98,18 +98,14 @@ pub async fn recover_pending(
     };
     let lease = ChannelLeases::from_shared(shared.clone());
     let projection = AgyProjection(shared.clone());
-    let connect = crate::services::discord::herdr_owner_port::agy_boot_gateway(http, shared, pool);
+    let connect = GatewayPort::for_agy_boot(http, pool, provider.as_str());
     boot_recovery::recover_pending(
         scope,
         connect,
         &lease,
         &projection,
         |channel| observe_turn(shared, channel),
-        |record, epoch| {
-            crate::services::discord::herdr_owner_port::retire_agy_boot_pending(
-                shared, pool, record, epoch,
-            )
-        },
+        |channel| shared.try_agy_boot_host(crate::services::discord::serenity::ChannelId::new(channel)).map(Some),
     )
     .await;
 }

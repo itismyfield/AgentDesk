@@ -63,6 +63,23 @@ impl GatewayPort {
         self
     }
 
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn for_agy_boot(
+        http: &Arc<serenity::Http>, pool: &sqlx::PgPool, provider: &str,
+    ) -> Option<Self> {
+        let Ok(Ok(bot)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), http.get_current_user()).await
+        else {
+            return None;
+        };
+        Some(Self::new(http.clone(), bot.id.get()).with_owner_scope(
+            crate::services::cluster::intake_router_hook::owner_record::output::Scope {
+                pool: pool.clone(),
+                provider: provider.to_owned(),
+            },
+        ))
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_repost_base(mut self, base: String) -> Self {
         self.repost_base = Some(base);

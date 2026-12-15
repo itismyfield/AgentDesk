@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::future::Future;
+#[cfg(unix)]
+use super::producer::BootHost;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -316,55 +318,16 @@ pub struct RecoveryTurn {
 }
 
 #[cfg(unix)]
-pub async fn retire_unadmitted_pending(
-    pool: &sqlx::PgPool,
-    record: HostedExecution,
-    (transition, epoch, port): (
-        crate::services::discord::session_transition::UnplacedLease,
-        u64,
-        crate::services::herdr_launch::OwnerPort,
-    ),
-    host: std::sync::Arc<dyn crate::services::herdr_launch::HerdrLaunchHost>,
-) -> Result<bool, String> {
-    use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
-    let channel = record
-        .owner
-        .channel_id
-        .parse()
-        .map_err(|_| "agy Pending destination is invalid")?;
-    let target = crate::services::tui_o::cutover::boot_snapshot()
-        .and_then(|boot| boot.agy_target(channel))
-        .ok_or("agy Pending destination is not authorized")?;
-    let endpoint = crate::services::turn_host::recorded_endpoint(channel, target.logical_channel())
-        .ok_or("agy Pending endpoint is not local")?;
-    let gate = crate::services::tui_o::ownership::gate(&record.owner.provider);
-    let resolved = super::producer::available_for(
-        pool,
-        &record.owner,
-        &endpoint,
-        host,
-        (&transition, (&gate, epoch), port),
-        Some(&record),
-    )
-    .await?;
-    Ok(matches!(resolved.record, HostedRecord::Known(next)
-        if next.state == HostedState::Retired
-            && next.execution_nonce == record.execution_nonce
-            && next.owner == record.owner))
-}
-
-#[cfg(unix)]
-pub async fn recover_pending<P, O, R>(
+pub async fn recover_pending<P, O>(
     scope: RecoveryScope<'_>,
     connect: impl Future<Output = Option<P>> + Send,
     lease: &impl crate::services::tui_o::writer::DeliveryLease,
     projection: &(impl super::Projection + Sync),
     observe: impl Fn(u64) -> O + Send + Sync,
-    retire: impl Fn(HostedExecution, u64) -> R + Send + Sync,
+    permit: impl Fn(u64) -> Result<Option<BootHost>, String> + Send + Sync,
 ) where
     P: super::LiveTransport + Send,
     O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
-    R: Future<Output = Result<bool, String>> + Send,
 {
     use super::{finish_recorded, recover_custody, recovery::sealed_plans};
     use crate::services::tui_o::store::agy_delivery::journal_channels;
@@ -517,7 +480,7 @@ pub async fn recover_pending<P, O, R>(
                 &scope,
                 (&gate, epoch),
                 (channel, node),
-                (&observe, &retire),
+                (&observe, &permit),
                 projection,
             )
             .await
@@ -594,19 +557,18 @@ pub async fn recover_pending<P, O, R>(
 }
 
 #[cfg(unix)]
-async fn finish_unbound<O, R>(
+async fn finish_unbound<O>(
     scope: &RecoveryScope<'_>,
-    (gate, epoch): (&crate::services::tui_o::ownership::OwnershipGate, u64),
+    (gate, epoch): (&Arc<crate::services::tui_o::ownership::OwnershipGate>, u64),
     (channel, node): (u64, &str),
-    (observe, retire): (
+    (observe, permit): (
         &(impl Fn(u64) -> O + Sync),
-        &(impl Fn(HostedExecution, u64) -> R + Sync),
+        &(impl Fn(u64) -> Result<Option<BootHost>, String> + Sync),
     ),
     projection: &(impl super::Projection + Sync),
 ) -> Result<(), String>
 where
     O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
-    R: Future<Output = Result<bool, String>> + Send,
 {
     use super::recovery::{UnboundRecovery, seal_unbound};
     use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
@@ -675,8 +637,13 @@ where
                 let source = record.source_ref.clone();
                 if !unadmitted(scope.root, &turn, &record).await?
                     || !observe(channel).await?.is_some_and(same_turn)
-                    || !retire(record, epoch).await?
                 {
+                    return Ok(());
+                }
+                let Some(host) = permit(channel)? else {
+                    return Ok(());
+                };
+                if !super::producer::retire_unadmitted_pending(scope.pool, record, (gate, epoch), host).await? {
                     return Ok(());
                 }
                 resolved_source = Some(source);
@@ -733,7 +700,7 @@ async fn unadmitted(
                 &record.owner.owner_node,
             ),
             record.source_ref.initial_source.as_deref(),
-            key,
+            (key.destination, key.nonce),
         )
     })
     .await

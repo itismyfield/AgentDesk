@@ -69,51 +69,11 @@ fn close_unrecorded<'a>(
 }
 
 #[cfg(unix)]
-pub(super) async fn agy_boot_gateway(
-    http: &std::sync::Arc<super::serenity::Http>,
-    shared: &super::SharedData,
-    pool: &sqlx::PgPool,
-) -> Option<super::outbound::o_writer_io::GatewayPort> {
-    let Ok(Ok(bot)) =
-        tokio::time::timeout(std::time::Duration::from_secs(5), http.get_current_user()).await
-    else {
-        return None;
-    };
-    Some(
-        super::outbound::o_writer_io::GatewayPort::new(http.clone(), bot.id.get())
-            .with_owner_scope(
-                crate::services::cluster::intake_router_hook::owner_record::output::Scope {
-                    pool: pool.clone(),
-                    provider: shared.provider.as_str().to_owned(),
-                },
-            ),
-    )
-}
+pub(super) type BootOwner = (OwnerPort, std::sync::Arc<dyn crate::services::herdr_launch::HerdrLaunchHost>);
 
 #[cfg(unix)]
-pub(super) async fn retire_agy_boot_pending(
-    shared: &super::SharedData,
-    pool: &sqlx::PgPool,
-    record: HostedExecution,
-    epoch: u64,
-) -> Result<bool, String> {
-    let channel = record
-        .owner
-        .channel_id
-        .parse::<u64>()
-        .map_err(|_| "agy Pending destination is invalid")?;
-    let transition = super::session_transition::UnplacedLease::try_acquire(
-        shared,
-        super::serenity::ChannelId::new(channel),
-    )
-    .map_err(|_| "agy Pending channel transition busy")?;
-    let host = adk_runtime::services::claude::herdr_turn::boot_launch_host()
-        .ok_or("agy Pending host unavailable")?;
-    crate::services::tui_o::writer::agy_delivery::boot_recovery::retire_unadmitted_pending(
-        pool,
-        record,
-        (transition, epoch, HERDR_OWNER_PORT),
-        host,
-    )
-    .await
+pub(super) fn agy_boot_host() -> Result<BootOwner, String> {
+    crate::services::claude::herdr_turn::boot_launch_host()
+        .map(|host| (HERDR_OWNER_PORT, host))
+        .ok_or_else(|| "agy Pending host unavailable".into())
 }

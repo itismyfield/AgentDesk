@@ -154,12 +154,12 @@ impl RelayLaunch {
     pub(crate) fn unadmitted_for_recovery(
         owner: (&str, &str, &str),
         source: Option<&str>,
-        key: crate::services::tui_o::store::agy_delivery::TurnKey,
+        (destination, turn_nonce): (std::num::NonZeroU64, uuid::Uuid),
     ) -> io::Result<bool> {
         let Some(spec) = Self::owned_spec(owner, source)? else {
             return Ok(false);
         };
-        if spec.header.destination != key.destination.get() || key.nonce.is_nil() {
+        if spec.header.destination != destination.get() || turn_nonce.is_nil() {
             return Ok(false);
         }
         Relay::inactive(&spec.dir, &spec.header, true)

@@ -661,23 +661,20 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
             &leases,
             &projection,
             |channel| inflight::removal::observe_recorded_recovery_turn(&shared, channel),
-            |record, epoch| {
+            |destination| {
                 let transition =
                     crate::services::discord::session_transition::UnplacedLease::try_acquire(
                         shared.as_ref(),
-                        channel,
+                        serenity::ChannelId::new(destination),
                     )
                     .unwrap();
-                boot_recovery::retire_unadmitted_pending(
-                    &pool,
-                    record,
+                Ok(Some((
+                    transition,
                     (
-                        transition,
-                        epoch,
                         crate::services::discord::HERDR_OWNER_PORT,
+                        Arc::new(AbsentHost(Arc::clone(&absent))),
                     ),
-                    Arc::new(AbsentHost(Arc::clone(&absent))),
-                )
+                )))
             },
         )
     };
