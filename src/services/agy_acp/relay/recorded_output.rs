@@ -17,6 +17,10 @@ pub fn prompt_intent(key: TurnKey) -> Value {
     json!({"kind": "foreground_prompt", "destination": key.destination, "id": key.id, "nonce": key.nonce})
 }
 
+pub(in crate::services::agy_acp::relay) fn context_loss_intent(key: TurnKey) -> Value {
+    json!({"kind": "resume_context_lost", "destination": key.destination, "id": key.id, "nonce": key.nonce})
+}
+
 pub fn prompt_action(key: TurnKey) -> String {
     format!("foreground-prompt:{}", key.nonce)
 }
@@ -35,6 +39,7 @@ pub struct RecordedPrompt {
     pub terminal: Option<(u64, RecordedTerminal)>,
     pub output: TurnOutput,
     pub(crate) steered: BTreeSet<u64>,
+    pub(crate) context_lost: bool,
     key: TurnKey,
     execution_nonce: Uuid,
 }
@@ -108,6 +113,8 @@ fn read_recorded_prompt(
     let mut cursor = Prefix::open(dir, header)?;
     let end = cursor.durable_end()?;
     let intent_body = prompt_intent(key);
+    let context_loss_body = context_loss_intent(key);
+    let mut context_loss = None;
     let action_key = prompt_action(key);
     let mut intent = None;
     let mut admitted = None;
@@ -115,6 +122,11 @@ fn read_recorded_prompt(
     let mut relay_seal = false;
     while let Some(entry) = cursor.next_until(end)? {
         match entry.record {
+            Record::Intent { epoch, body } if body == context_loss_body => {
+                if context_loss.replace((entry.span.start, epoch)).is_some() {
+                    return Err(invalid("duplicate agy resume context notice"));
+                }
+            }
             Record::Intent { epoch, body } if body == intent_body => {
                 if intent.replace((entry.span.start, epoch)).is_some() {
                     return Err(invalid("duplicate agy prompt intent"));
@@ -269,6 +281,9 @@ fn read_recorded_prompt(
                     id: response_id,
                     outcome,
                 }) = rpc::parse(raw)
+                    && (response_id == id || members.contains_key(&response_id))
+                    && serde_json::from_slice(raw)
+                        .is_ok_and(|frame| rpc::exact_prompt_terminal(&frame))
                 {
                     if response_id == id {
                         let stop = match outcome {
@@ -338,6 +353,9 @@ fn read_recorded_prompt(
             },
             session,
             steered,
+            context_lost: context_loss.zip(intent).is_some_and(
+                |((marker, written), (prompt, owner))| marker < prompt && written == owner,
+            ),
             key,
             execution_nonce: header.execution_nonce,
         }),

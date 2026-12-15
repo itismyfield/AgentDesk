@@ -5,15 +5,16 @@ use std::process::{Child, ExitStatus};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+pub use super::child_group::EXIT_DRAIN;
+#[cfg(unix)]
+use super::child_group::UnreapedChild;
 use crate::services::provider::{CancelToken, CancelWatchdog, cancel_requested};
 
 pub const EXIT_POLL: Duration = Duration::from_millis(100);
-pub const EXIT_DRAIN: Duration = Duration::from_secs(1);
-
 pub struct StreamChild {
     pid: u32,
     #[cfg(unix)]
-    owned_group: bool,
+    group: UnreapedChild,
     status: Option<ExitStatus>,
     exited_at: Option<Instant>,
     token: Option<Arc<CancelToken>>,
@@ -33,7 +34,7 @@ impl StreamChild {
             pid,
             #[cfg(unix)]
             // The unreaped group leader reserves this PID until cleanup completes.
-            owned_group: pid > 1 && unsafe { libc::getpgid(pid as i32) == pid as i32 && libc::getpgrp() != pid as i32 },
+            group: UnreapedChild::new(pid, false),
             status: None,
             exited_at: None,
             token,
@@ -54,35 +55,14 @@ impl StreamChild {
         }
         #[cfg(unix)]
         {
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            // WNOWAIT keeps the dead leader's identity reserved while its group is cleaned.
-            let rc = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    self.pid as libc::id_t,
-                    &mut info,
-                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                )
-            };
-            if rc != 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::Interrupted {
-                    return Ok(());
-                }
-                return Err(error);
-            }
-            if unsafe { info.si_pid() } == 0 {
+            if !self.group.exited()? {
                 return Ok(());
             }
             self.detach();
-            if self.owned_group {
-                unsafe {
-                    libc::kill(-(self.pid as i32), libc::SIGTERM);
-                }
+            if self.group.owned_group {
+                let _ = self.group.signal_group(false);
                 std::thread::sleep(Duration::from_millis(200));
-                unsafe {
-                    libc::kill(-(self.pid as i32), libc::SIGKILL);
-                }
+                let _ = self.group.signal_group(true);
             }
             self.status = Some(child.wait()?);
         }
@@ -130,14 +110,10 @@ impl StreamChild {
     pub fn stop_group(&mut self, child: &mut Child) -> io::Result<ExitStatus> {
         self.observe_exit(child)?;
         #[cfg(unix)]
-        if self.status.is_none() && self.owned_group {
-            unsafe {
-                libc::kill(-(self.pid as i32), libc::SIGTERM);
-            }
+        if self.status.is_none() && self.group.owned_group {
+            let _ = self.group.signal_group(false);
             std::thread::sleep(Duration::from_millis(200));
-            unsafe {
-                libc::kill(-(self.pid as i32), libc::SIGKILL);
-            }
+            let _ = self.group.signal_group(true);
             self.detach();
             self.status = Some(child.wait()?);
             self.exited_at = Some(Instant::now());
