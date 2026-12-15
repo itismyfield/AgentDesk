@@ -132,7 +132,9 @@ fn a_change_during_the_read_is_not_kept_under_the_new_stamp() {
     ];
     let (_runtime, dir) = scratch();
     for (at, (case, change)) in cases.into_iter().enumerate() {
-        let (path, _, raw) = kept(dir.path(), 83850030 + at as u64);
+        let (path, _, _) = kept(dir.path(), 83850030 + at as u64);
+        let raw = Registry::at(path.clone()).json().unwrap().to_string();
+        swapped(&path, &raw);
         let new = raw.replace(NS, "native-fixturX");
         let (mut cache, mut stamps) = (Cache::default(), 0);
         let changing = |file: &std::fs::File| {
@@ -309,7 +311,7 @@ fn a_renumbered_barrier_leaves_another_channels_classification_readable() {
     );
     check(true);
 
-    let raw = std::fs::read_to_string(&path).unwrap();
+    let raw = history.json().unwrap().to_string();
     let [dev, ino] = barred.ticket.source.as_ref().unwrap().file;
     let [stored, renumbered] = [json!([dev, ino]), json!([dev + 1, ino])].map(|f| f.to_string());
     std::fs::write(&path, raw.replace(&stored, &renumbered)).unwrap();
@@ -402,6 +404,8 @@ fn rejected_native_receipt_keeps_a_twelve_megabyte_history_warm() {
     std::fs::write(&path, &raw).unwrap();
 
     let history = Registry::at(path.clone());
+    assert_eq!(history.json().unwrap()["version"], synthetic["version"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     history
         .cached
         .lock()
@@ -442,6 +446,22 @@ fn rejected_native_receipt_keeps_a_twelve_megabyte_history_warm() {
         raw.len(),
         cache_stamp().0 - before.0
     );
+
+    assert_eq!(
+        history
+            .try_control_transaction_checked::<(), ()>(
+                &f.ticket,
+                |_| Ok(()),
+                |state, ()| {
+                    state.version = 2;
+                    Err("fixture control refused".into())
+                },
+            )
+            .unwrap_err(),
+        "fixture control refused"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    assert_eq!(history.json().unwrap()["version"], synthetic["version"]);
 
     let expected = native::registrations_fingerprint(&view).unwrap();
     history
