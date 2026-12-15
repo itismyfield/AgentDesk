@@ -446,6 +446,16 @@ type SupplyWriter = crate::services::tui_o::writer::deliver::ChannelWriter<
     crate::services::tui_o::writer::host::test_io::AnyLease,
     crate::services::tui_o::writer::host::test_io::Alarms,
 >;
+fn supply_trace() -> tracing::subscriber::DefaultGuard {
+    tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_ansi(false)
+            .with_env_filter("adk_discord=debug,adk_runtime=debug,adk_engine=debug")
+            .finish(),
+    )
+}
+
 struct SupplyCapture {
     writer: SupplyWriter,
     sources: crate::services::tui_o::writer::rotation::Sources<SupplyBindings>,
@@ -1283,6 +1293,7 @@ mod native_redesign_red {
         use sha2::{Digest, Sha256};
         use std::io::Write;
 
+        let _trace = supply_trace();
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -1608,13 +1619,17 @@ mod native_redesign_red {
                 AttemptPhase::NotSent { .. }
             ));
             let result = state.attempt(&right).unwrap();
-            assert!(matches!(
-                result.phase,
-                AttemptPhase::Retired {
-                    disposition: Disposition::Executed,
-                    ..
-                }
-            ));
+            assert!(
+                matches!(
+                    result.phase,
+                    AttemptPhase::Retired {
+                        disposition: Disposition::Executed,
+                        ..
+                    }
+                ),
+                "unexpected phase: {:?}",
+                result.phase
+            );
             assert!(state.pending_effects().next().is_none());
             assert_eq!(
                 state.provenance(&physical, ReceiptKind::User, 0),
