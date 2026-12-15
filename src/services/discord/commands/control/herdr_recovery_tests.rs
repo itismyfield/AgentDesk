@@ -58,7 +58,6 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                     &request,
                     vec![],
                     input_ingress::IntakeSource::Live,
-                    false
                 )
                 .await,
                 Some(input_ingress::Intake::Accepted),

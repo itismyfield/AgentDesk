@@ -7,9 +7,9 @@ use crate::services::cluster::intake_router_hook::TransientIntake;
 
 mod input;
 pub use input::{
-    classify_input_placement, classify_text_input_placement, for_claimed_input,
-    for_input_placement, fresh_input_refused, held_input_channels, observe_input_placement,
-    selected_codex_input, text_for_input_placement, transient_placement,
+    accepts_queued_input, classify_input_placement, classify_text_input_placement,
+    for_claimed_input, for_input_placement, fresh_input_refused, held_input_channels,
+    observe_input_placement, selected_codex_input, text_for_input_placement, transient_placement,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -238,6 +238,12 @@ fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
         "codex" => Some(RuntimeHandoffKind::CodexTui),
         _ => None,
     }
+}
+
+pub fn local_writer_starting(provider: &str, channel: u64) -> bool {
+    crate::services::tui_o::writer::host::channel_starting(channel)
+        && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))
+        && writer_wait(provider, channel) == Some(TransientIntake::WriterStarting)
 }
 
 fn writer_route(channel: u64) -> IntakeRoute {

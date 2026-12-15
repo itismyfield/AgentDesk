@@ -186,6 +186,8 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                     &ProviderKind::Claude,
                 )
                 .await;
+                assert!(!restored.channel_restart_recovery_pending(channel(f)));
+                assert_eq!(done.started_requests(), 0);
                 let snapshot = mailbox_snapshot(&restored, channel(f)).await;
                 assert_eq!(snapshot.intervention_queue.len(), 1);
                 let actual = &snapshot.intervention_queue[0];
@@ -202,6 +204,60 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                 one_effect(f, &done, 1).await;
                 assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
                 drop((release_guard, restored_registry));
+            })
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
+    use crate::services::discord::shared_state::RestartWork;
+
+    scenario(
+        "race_tests::writer_boot_ready_before_last_recovery_part_releases_original_pg",
+        73_369_538,
+        "mac-a",
+        |f| {
+            Box::pin(async move {
+                let id = channel(f);
+                let done = KickoffCompletion::install(id);
+                f.live(ProviderKind::Claude).await.unwrap();
+                one_original(f);
+                f.shared.register_restart_recovery([
+                    (id, RestartWork::Queue),
+                    (id, RestartWork::History),
+                ]);
+                let http = f
+                    .shared
+                    .http
+                    .cached_serenity_ctx
+                    .get()
+                    .unwrap()
+                    .http
+                    .clone();
+                crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
+                    &http,
+                    &f.shared,
+                    &ProviderKind::Claude,
+                )
+                .await;
+                assert!(!f.shared.restart_work_in_scope(id, RestartWork::Queue));
+                assert!(f.shared.channel_restart_recovery_pending(id));
+
+                f.release.add_permits(1);
+                done.post_enqueue_snapshots(1, 1, CAP).await;
+                assert!(host::process_readiness().accepts(f.channel));
+                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+                one_original(f);
+
+                f.shared.finish_restart_work(id, RestartWork::History);
+                assert!(!f.shared.channel_restart_recovery_pending(id));
+                assert!(done.started_requests() >= 1);
+                done.processed(0, CAP).await;
+                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
+                assert!(f.disk().is_empty());
+                assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
             })
         },
     )
