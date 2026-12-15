@@ -6,10 +6,10 @@ use crate::services::tui_o::shadow::capture::Fingerprint;
 #[cfg(unix)]
 #[path = "native_barrier.rs"]
 pub(crate) mod barrier;
-#[path = "native_closed_episode.rs"]
-mod closed_episode;
 #[cfg(unix)]
 mod boot_merge;
+#[path = "native_closed_episode.rs"]
+mod closed_episode;
 #[cfg(unix)]
 use boot_merge::{merge_entry, merge_source, same_entry};
 
