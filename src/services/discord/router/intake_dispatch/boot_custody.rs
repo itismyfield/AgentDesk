@@ -607,7 +607,7 @@ pub(in crate::services::discord) fn watch_notice_sources(
     }
 }
 
-pub(in crate::services::discord) use queue_io::input_ingress::WRITER_HELD;
+pub(in crate::services::discord) use queue_io::input_owner::ingress::WRITER_HELD;
 
 /// Gateway custody and channel execution use independent gates on managed hosts.
 pub(super) fn can_hold(provider: &str, channel: u64) -> bool {

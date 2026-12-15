@@ -303,7 +303,7 @@ async fn writer_boot_ready_normal_local_keeps_pre_effect_checkpoint_and_no_queue
                     shared: &f.shared,
                     token: "test-token",
                 };
-                queue_io::input_ingress::ADOPTS
+                queue_io::input_owner::ingress::ADOPTS
                     .scope(
                         false,
                         boot_probe::dispatch_boot_gate_for_tests(&deps, f.request(), move || {
@@ -348,13 +348,16 @@ async fn writer_boot_v2_active_front_is_held_before_busy_branch_and_resumes_once
                         old_message,
                     )
                     .await;
-                queue_io::input_ingress::ADOPTS
+                queue_io::input_owner::ingress::ADOPTS
                     .scope(true, f.live(ProviderKind::Claude))
                     .await
                     .unwrap();
-                assert_eq!(queue_io::input_ingress::installed(&mailbox).await, Ok(true));
+                assert_eq!(
+                    queue_io::input_owner::ingress::installed(&mailbox).await,
+                    Ok(true)
+                );
                 done.owner_boot_holds(f.message, 1, CAP).await;
-                queue_io::input_ingress::ADOPTS
+                queue_io::input_owner::ingress::ADOPTS
                     .scope(true, f.live(ProviderKind::Claude))
                     .await
                     .unwrap();

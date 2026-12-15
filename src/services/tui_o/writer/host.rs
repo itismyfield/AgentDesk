@@ -159,7 +159,7 @@ struct HostSlot {
 }
 
 /// Keeps a channel reserved until every child settled; an abnormal exit closes readiness.
-pub struct ReadinessClaim {
+struct ReadinessClaim {
     readiness: Arc<Readiness>,
     channel: u64,
     generation: u64,
@@ -174,36 +174,6 @@ impl ReadinessClaim {
 
     fn record_startup_failure(&self, detail: &str) {
         locked(&self.readiness.startup_failures).insert(self.channel, detail.to_owned());
-    }
-
-    fn stop_prioritizing(&self) {
-        if let Some(slot) = locked(&self.readiness.hosted)
-            .get_mut(&self.channel)
-            .filter(|slot| slot.generation == self.generation)
-        {
-            slot.boot = None;
-        }
-    }
-
-    fn clear(&self, release: bool) {
-        let readiness = &self.readiness;
-        let mut hosted = locked(&readiness.hosted);
-        let Some(slot) = hosted
-            .get_mut(&self.channel)
-            .filter(|slot| slot.generation == self.generation)
-        else {
-            return;
-        };
-        locked(&readiness.ready).remove(&self.channel);
-        locked(&readiness.live).remove(&self.channel);
-        if release {
-            hosted.remove(&self.channel);
-        } else {
-            slot.boot = None;
-            if !self.settled.load(Ordering::SeqCst) {
-                self.record_startup_failure("writer actor ended abnormally");
-            }
-        }
     }
 }
 
@@ -340,7 +310,7 @@ impl Readiness {
 
     /// Rotated-away sources the channel's running actor has not retired, as its last poll read
     /// them; `None` when no actor runs, its store could not be read or Herdr is not configured.
-    pub fn rotation_unsettled(&self, channel: u64) -> Option<usize> {
+    fn rotation_unsettled(&self, channel: u64) -> Option<usize> {
         let live = locked(&self.live);
         let unsettled = &live.get(&channel)?.unsettled;
         unsettled.has_changed().ok()?;

@@ -699,6 +699,20 @@ impl SharedData {
         }
     }
 
+    pub(in crate::services::discord) fn inflight_restart_in_scope(
+        &self,
+        channel: ChannelId,
+    ) -> bool {
+        self.restart_work_in_scope(channel, RestartWork::Inflight)
+    }
+
+    pub(in crate::services::discord) fn finishing_inflight(
+        self: &Arc<Self>,
+        channel: ChannelId,
+    ) -> impl Drop + '_ {
+        FinishingRestart(self, channel, RestartWork::Inflight)
+    }
+
     pub fn remaining_restart_work(&self, work: RestartWork) -> Vec<ChannelId> {
         self.restart
             .channel_recovery
@@ -720,7 +734,7 @@ impl Drop for FinishingRestart<'_> {
 
 impl RestartLifecycle {
     pub fn gateway_handback_reason(&self) -> Option<String> {
-        if !crate::config::snapshot()
+        if !adk_runtime::config::snapshot()
             .unwrap_or_default()
             .cluster
             .gateway_handback_breaker

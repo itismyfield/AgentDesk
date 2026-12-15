@@ -41,7 +41,7 @@ pub(super) fn noticed_messages(
     scanned: &[poise::serenity_prelude::Message],
     bot_user_id: Option<u64>,
 ) -> std::collections::HashSet<u64> {
-    use crate::services::discord::queue_io::input_ingress::Hold;
+    use crate::services::discord::queue_io::input_owner::ingress::Hold;
     let own = |message: &&poise::serenity_prelude::Message| {
         Some(message.author.id.get()) == bot_user_id && Hold::is_notice(&message.content)
     };

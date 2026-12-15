@@ -57,7 +57,7 @@ pub(super) async fn handoff(
                 return Err(WRITER_HELD.into());
             }
             if runtime.is_some_and(|shared| {
-                crate::services::discord::queue_io::input_ingress::restart_held(shared, id)
+                crate::services::discord::queue_io::input_owner::ingress::restart_held(shared, id)
             }) {
                 return Err(effect::unsent("restart_recovery".into()));
             }

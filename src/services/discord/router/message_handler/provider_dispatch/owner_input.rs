@@ -194,7 +194,7 @@ pub(in crate::services::discord) fn owner_drive(
         #[cfg(unix)]
         let settle = (runtime.clone(), front.1.message_id);
         let handoff = async move {
-            use crate::services::discord::queue_io::input_ingress as ingress;
+            use crate::services::discord::queue_io::input_owner::ingress;
             let original = front.clone();
             #[cfg(unix)]
             if runtime.as_ref().is_some_and(|shared| {
@@ -744,8 +744,8 @@ pub(in crate::services::discord) async fn admit_start(
     channel: ChannelId,
     (turn_id, text): (&str, &str),
     mut provenance: serde_json::Value,
-) -> Option<crate::services::discord::queue_io::input_ingress::Intake> {
-    use crate::services::discord::queue_io::input_ingress::{self as ingress, Intake};
+) -> Option<crate::services::discord::queue_io::input_owner::ingress::Intake> {
+    use crate::services::discord::queue_io::input_owner::ingress::{self as ingress, Intake};
     use crate::services::discord::queue_io::input_owner::start;
     let execution = ingress::execution(&shared.provider, channel.get());
     if !execution.owner_takes(InputOrigin::HttpStart) {

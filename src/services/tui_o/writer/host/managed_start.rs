@@ -40,6 +40,36 @@ impl BootRetry {
 }
 
 impl ReadinessClaim {
+    pub(super) fn stop_prioritizing(&self) {
+        if let Some(slot) = locked(&self.readiness.hosted)
+            .get_mut(&self.channel)
+            .filter(|slot| slot.generation == self.generation)
+        {
+            slot.boot = None;
+        }
+    }
+
+    pub(super) fn clear(&self, release: bool) {
+        let readiness = &self.readiness;
+        let mut hosted = locked(&readiness.hosted);
+        let Some(slot) = hosted
+            .get_mut(&self.channel)
+            .filter(|slot| slot.generation == self.generation)
+        else {
+            return;
+        };
+        locked(&readiness.ready).remove(&self.channel);
+        locked(&readiness.live).remove(&self.channel);
+        if release {
+            hosted.remove(&self.channel);
+        } else {
+            slot.boot = None;
+            if !self.settled.load(Ordering::SeqCst) {
+                self.record_startup_failure("writer actor ended abnormally");
+            }
+        }
+    }
+
     fn prioritize_boot(
         &self,
         provider: ShadowProvider,

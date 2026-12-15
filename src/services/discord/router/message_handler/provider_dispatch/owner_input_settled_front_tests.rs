@@ -3,7 +3,7 @@
 use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
-use crate::services::discord::queue_io::input_ingress;
+use crate::services::discord::queue_io::input_owner::ingress as input_ingress;
 use crate::services::discord::shared_state::test_rest;
 use crate::services::discord::{Intervention, SharedData};
 use crate::services::provider::ProviderKind;

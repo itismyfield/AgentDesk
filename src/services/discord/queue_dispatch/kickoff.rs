@@ -59,7 +59,7 @@ async fn kickoff_queue_channel_inner(
     }
     // An owner's queue is driven by its owner after a completion, never dequeued here.
     #[cfg(unix)]
-    if queue_io::input_ingress::installed(&shared.mailbox(channel_id)).await == Ok(true) {
+    if queue_io::input_owner::ingress::installed(&shared.mailbox(channel_id)).await == Ok(true) {
         (shared.router_ports.owner_wake)(shared, channel_id);
         return IdleQueueKickoffChannelOutcome::default();
     }

@@ -168,7 +168,7 @@ mod route_claim_tests {
         use super::*;
         use crate::services::discord::{
             self,
-            queue_io::{input_admission::Admission, input_ingress},
+            queue_io::{input_admission::Admission, input_owner::ingress as input_ingress},
         };
 
         #[tokio::test]

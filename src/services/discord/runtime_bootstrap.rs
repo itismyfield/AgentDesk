@@ -1,4 +1,4 @@
-use super::catch_up::tenure_gate::{boot_catch_up, register_candidates};
+use super::catch_up::tenure_gate::boot_catch_up;
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
@@ -39,7 +39,9 @@ pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
     queued_recovery::restore_queued_and_inflight_work(http, shared, provider).await
 }
 
-pub(in crate::services::discord) use queued_recovery::complete_active_reconcile;
+pub(in crate::services::discord) use queued_recovery::{
+    complete_active_reconcile, register_candidates,
+};
 
 mod recovery_flush;
 mod restored_state;

@@ -87,10 +87,7 @@ pub async fn restore_inflight_turns(
     let mut states = inflight::load_inflight_states(provider);
     states.retain(|state| {
         state.born_generation != shared.restart.current_generation
-            || shared.restart_work_in_scope(
-                ChannelId::new(state.channel_id),
-                crate::services::discord::shared_state::RestartWork::Inflight,
-            )
+            || shared.inflight_restart_in_scope(ChannelId::new(state.channel_id))
     });
     let (states, mut boot) = super::receipt_settle::settle_boot(shared, states).await;
     observe_restore_inflight_snapshot(
@@ -123,12 +120,7 @@ pub async fn restore_inflight_states(
     #[cfg(unix)]
     let channels: Vec<u64> = states.iter().map(|state| state.channel_id).collect();
     for mut state in states {
-        use crate::services::discord::shared_state::{FinishingRestart, RestartWork};
-        let _finishing = FinishingRestart(
-            shared,
-            ChannelId::new(state.channel_id),
-            RestartWork::Inflight,
-        );
+        let _finishing = shared.finishing_inflight(ChannelId::new(state.channel_id));
         if state.agy_recorded_output || replay_hold::hold_agy_imessage(&state) {
             continue;
         }

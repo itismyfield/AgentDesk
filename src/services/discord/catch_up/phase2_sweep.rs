@@ -41,7 +41,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
     let mut paced_scan_phase2 = false;
     for candidate in candidates.values() {
         let channel_id = candidate.channel_id;
-        let _finished = if context.deps.boot {
+        let _finished = if context.deps.boot.is_some() {
             Some(shared_state::FinishingRestart(
                 shared,
                 channel_id,

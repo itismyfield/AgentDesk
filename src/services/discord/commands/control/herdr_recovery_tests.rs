@@ -6,7 +6,8 @@ use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
 async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
     use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
     use crate::services::discord::{
-        host_teardown_gate::test_support::ResumeOwnerWakeProbe, queue_io::input_ingress,
+        host_teardown_gate::test_support::ResumeOwnerWakeProbe,
+        queue_io::input_owner::ingress as input_ingress,
         runtime_store::allocate_and_publish_process_generation_for_tests,
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};

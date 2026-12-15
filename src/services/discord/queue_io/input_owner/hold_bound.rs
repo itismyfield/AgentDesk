@@ -8,7 +8,7 @@ use super::queue_io::input_owner::{
     drive::{self, Drive, Front},
     origin::InputOrigin,
 };
-use crate::services::discord::queue_io::{input_ingress as ingress, retained_notice};
+use crate::services::discord::queue_io::{input_owner::ingress, retained_notice};
 use crate::services::discord::turn_lease;
 use crate::services::discord::{ChannelId, SharedData, session_transition::SessionTransitionLease};
 use crate::services::provider::ProviderKind;

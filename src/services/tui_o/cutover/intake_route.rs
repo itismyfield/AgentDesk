@@ -84,12 +84,6 @@ pub(crate) fn route_text(provider: &str, channel: &str) -> IntakeRoute {
     route_parsed(provider, || channel.parse().ok())
 }
 
-/// For a new placement rather than a claim: a selected channel is held off the O home, and on it a
-/// pending adoption is released before routing as `route` does.
-pub fn route_for_placement(provider: &str, channel: u64) -> IntakeRoute {
-    placed(provider, Some(channel))
-}
-
 pub(crate) fn route_text_for_placement(provider: &str, channel: &str) -> IntakeRoute {
     placed(provider, channel.parse().ok())
 }
@@ -327,6 +321,10 @@ pub(super) fn accepts(channel: u64) -> bool {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_probe {
     use std::cell::RefCell;
+
+    pub fn route_for_placement(provider: &str, channel: u64) -> super::IntakeRoute {
+        super::placed(provider, Some(channel))
+    }
 
     type Probe = Box<dyn FnMut(u64) -> bool>;
 

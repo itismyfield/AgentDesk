@@ -2,7 +2,9 @@
 //! node on the same bot account may have posted, gets no second notice; any other recovery does.
 use super::*;
 use crate::services::discord::queue_io::input_admission::AdmissionTicket;
-use crate::services::discord::queue_io::input_ingress::{self, Hold, Original};
+use crate::services::discord::queue_io::input_owner::ingress::{
+    self as input_ingress, Hold, Original,
+};
 
 fn notice(channel_id: ChannelId, message_id: MessageId, to: MessageId) -> serenity::Message {
     let text = Hold::RestartRecovery.notice();
@@ -55,7 +57,7 @@ async fn sweep(
         })
         .await
         .unwrap();
-    assert_eq!(item.queue_notice_claimed, Some(claimed));
+    assert_eq!(item.notice_claimed_for_test(), Some(claimed));
     let original = Original::with_ticket(item, AdmissionTicket::stored(&ticket.unwrap()));
     let held = || {
         input_ingress::held(
@@ -158,7 +160,7 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
         queue(&shared, &ProviderKind::Claude, legacy, new).await;
     }));
     let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider);
-    deps.boot = true;
+    deps.boot = Some(super::super::runtime_bootstrap::register_candidates);
     run_catch_up_sweep(deps).await;
     let state = snapshot(&fx, channel).await;
     set_owner_wake_for_tests(channel, previous);

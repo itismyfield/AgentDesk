@@ -59,10 +59,14 @@ async fn placement_case(late: bool) {
                 .reconcile_done
                 .store(true, Ordering::SeqCst);
             assert_eq!(
-                queue_io::input_ingress::ADOPTS
+                queue_io::input_owner::ingress::ADOPTS
                     .scope(
                         true,
-                        queue_io::input_ingress::adopt(&f.shared, &ProviderKind::Claude, channel),
+                        queue_io::input_owner::ingress::adopt(
+                            &f.shared,
+                            &ProviderKind::Claude,
+                            channel
+                        ),
                     )
                     .await,
                 Ok(true)
@@ -142,19 +146,19 @@ async fn placement_case(late: bool) {
                 Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
             });
             assert_eq!(
-                queue_io::input_ingress::ADOPTS
+                queue_io::input_owner::ingress::ADOPTS
                     .scope(
                         true,
-                        queue_io::input_ingress::intake(
+                        queue_io::input_owner::ingress::intake(
                             &f.shared,
                             &ProviderKind::Claude,
                             &f.request(),
                             Vec::new(),
-                            queue_io::input_ingress::IntakeSource::Live,
+                            queue_io::input_owner::ingress::IntakeSource::Live,
                         ),
                     )
                     .await,
-                Some(queue_io::input_ingress::Intake::Accepted)
+                Some(queue_io::input_owner::ingress::Intake::Accepted)
             );
             assert_eq!(
                 tokio::time::timeout(CAP, settled.recv())
