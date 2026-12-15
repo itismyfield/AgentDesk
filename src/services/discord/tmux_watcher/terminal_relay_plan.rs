@@ -296,10 +296,6 @@ pub(super) async fn run_terminal_relay_plan_with_evidence_budget<'a>(
             task_notification_kind,
             assistant_text_seen,
         );
-        debug_assert!(
-            !relay_decision.should_enqueue_notify_outbox,
-            "monitor/task-notification watcher relays must not use notify-bot outbox"
-        );
         let session_bound_discord_delivery_enabled =
             crate::services::discord::relay_coord::session_bound_discord_delivery_enabled();
         let relay_producer_session_name = cached_relay_producer

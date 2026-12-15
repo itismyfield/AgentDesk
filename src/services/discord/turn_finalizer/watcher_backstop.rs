@@ -352,65 +352,72 @@ fn watcher_backstop_signal_check(
 mod tests {
     use super::*;
 
-    /// #3277 verify-3 (MINOR) truth table: the fast-path probe
-    /// (`allow_pane_probe == false`) must NEVER report `Unknown` (non-JSONL
-    /// runtime) as terminal — and must not even RUN the pane capture — while
-    /// the at-deadline re-check keeps the pane-ready fallback. `Done` /
-    /// `PausedLive` verdicts are identical in both modes.
     #[tokio::test(flavor = "current_thread")]
     async fn done_without_inflight_or_lease_defers_strict_finalize() {
-        super::super::tests::with_isolated_runtime_root(|| async move {
-            let shared = Arc::new(crate::services::discord::make_shared_data_for_tests());
-            let entropy = chrono::Utc::now()
-                .timestamp_nanos_opt()
-                .unwrap_or_default()
-                .unsigned_abs();
-            let channel = ChannelId::new(50_220_023u64.saturating_add(entropy % 1_000_000));
-            crate::services::discord::inflight::clear_inflight_state(
-                &ProviderKind::Claude,
-                channel.get(),
-            );
-            shared.tmux_watchers.remove(&channel);
-            shared.tmux_relay_coords.remove(&channel);
-            shared.tmux_relay_coord(channel); /* create a fresh coordinate */
-            shared.dispatch.thread_parents.remove(&channel);
-            shared.restart.recovering_channels.remove(&channel);
-            shared.turn_start_times.remove(&channel); /* isolate stale process state */
-            shared.ui.placeholder_live_events.clear_channel(channel); /* isolate stale process state */
-            let channel = ChannelId::new(channel.get()); /* retain isolated identity */
+        for has_zero_offset_row in [false, true] {
+            super::super::tests::with_isolated_runtime_root(|| async move {
+                let shared = Arc::new(crate::services::discord::make_shared_data_for_tests());
+                let entropy = chrono::Utc::now()
+                    .timestamp_nanos_opt()
+                    .unwrap_or_default()
+                    .unsigned_abs();
+                let channel = ChannelId::new(50_220_023 + u64::from(has_zero_offset_row) + entropy % 1_000_000);
+                crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, channel.get());
+                shared.tmux_watchers.remove(&channel);
+                shared.tmux_relay_coords.remove(&channel);
+                let relay = shared.tmux_relay_coord(channel);
+                shared.dispatch.thread_parents.remove(&channel);
+                shared.restart.recovering_channels.remove(&channel);
+                shared.turn_start_times.remove(&channel);
+                shared.ui.placeholder_live_events.clear_channel(channel);
 
-            let session = format!("backstop-no-inflight-{}", std::process::id());
-            let transcript = std::env::temp_dir().join(format!("{session}.jsonl"));
-            std::fs::write(
-                &transcript,
-                "{\"type\":\"result\",\"result\":\"done\",\"session_id\":\"s\"}\n",
-            )
-            .unwrap();
-            shared.tmux_watchers.insert(
-                channel,
-                crate::services::discord::TmuxWatcherHandle {
-                    tmux_session_name: session.clone(),
-                    output_path: transcript.to_str().unwrap().to_string(),
-                    paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    resume_offset: Arc::new(std::sync::Mutex::new(None)),
-                    cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    pause_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                    turn_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
-                        crate::services::discord::tmux_watcher_now_ms(),
-                    )),
-                },
-            );
+                let session = format!("backstop-proof-{}-{has_zero_offset_row}", std::process::id());
+                let temporary = tempfile::tempdir().unwrap();
+                let transcript = temporary.path().join(format!("{session}.jsonl"));
+                std::fs::write(
+                    &transcript,
+                    concat!(r#"{"type":"result","result":"done","session_id":"s"}"#, "\n"),
+                )
+                .unwrap();
+                let transcript = transcript.to_str().unwrap().to_owned();
+                shared.tmux_watchers.insert(
+                    channel,
+                    crate::services::discord::TmuxWatcherHandle {
+                        tmux_session_name: session.clone(),
+                        output_path: transcript.clone(),
+                        paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        resume_offset: Arc::new(std::sync::Mutex::new(None)),
+                        cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        pause_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                        turn_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
+                            crate::services::discord::tmux_watcher_now_ms(),
+                        )),
+                    },
+                );
+                if has_zero_offset_row {
+                    let mut state = crate::services::discord::inflight::InflightTurnState::new(
+                        ProviderKind::Claude, channel.get(), None, 7, 210, 211,
+                        "done with zero sentinel offset".to_string(), None, Some(session),
+                        Some(transcript), None, 0,
+                    );
+                    state.turn_start_offset = Some(0);
+                    crate::services::discord::inflight::save_inflight_state(&state).unwrap();
+                    relay.confirmed_end_offset.store(0, std::sync::atomic::Ordering::Release);
+                }
 
-            assert!(!watcher_backstop_turn_is_terminal(
-                &shared,
-                channel,
-                &ProviderKind::Claude,
-                false,
-            ));
-            let _ = std::fs::remove_file(transcript);
-        })
-        .await;
+                assert!(
+                    !watcher_backstop_turn_is_terminal(&shared, channel, &ProviderKind::Claude, false),
+                    "strict finalize must defer without delivery proof: zero row={has_zero_offset_row}"
+                );
+                if has_zero_offset_row {
+                    assert!(
+                        watcher_backstop_turn_is_terminal(&shared, channel, &ProviderKind::Claude, true),
+                        "the natural far-backstop remains the bounded escape"
+                    );
+                }
+            }).await;
+        }
     }
 
     /// With no live watcher this process's Herdr turn is terminal only on its transcript's terminal,
@@ -744,72 +751,6 @@ mod tests {
                     .cancelled
                     .load(std::sync::atomic::Ordering::Relaxed)
             );
-        })
-        .await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn done_with_zero_inflight_offset_defers_strict_finalize() {
-        super::super::tests::with_isolated_runtime_root(|| async move {
-            let shared = Arc::new(crate::services::discord::make_shared_data_for_tests());
-            let entropy = chrono::Utc::now()
-                .timestamp_nanos_opt()
-                .unwrap_or_default()
-                .unsigned_abs();
-            let channel = ChannelId::new(50_220_024u64.saturating_add(entropy % 1_000_000));
-            let session = format!("backstop-zero-offset-{}", std::process::id());
-            let transcript = std::env::temp_dir().join(format!("{session}.jsonl"));
-            std::fs::write(
-                &transcript,
-                "{\"type\":\"result\",\"result\":\"done\",\"session_id\":\"s\"}\n",
-            )
-            .unwrap();
-            let transcript_str = transcript.to_str().unwrap().to_string();
-            shared.tmux_watchers.insert(
-                channel,
-                crate::services::discord::TmuxWatcherHandle {
-                    tmux_session_name: session.clone(),
-                    output_path: transcript_str.clone(),
-                    paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    resume_offset: Arc::new(std::sync::Mutex::new(None)),
-                    cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    pause_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                    turn_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
-                        crate::services::discord::tmux_watcher_now_ms(),
-                    )),
-                },
-            );
-            let mut state = crate::services::discord::inflight::InflightTurnState::new(
-                ProviderKind::Claude,
-                channel.get(),
-                None,
-                7,
-                210,
-                211,
-                "done with zero sentinel offset".to_string(),
-                None,
-                Some(session),
-                Some(transcript_str),
-                None,
-                0,
-            );
-            state.turn_start_offset = Some(0);
-            crate::services::discord::inflight::save_inflight_state(&state).unwrap();
-            shared
-                .tmux_relay_coord(channel)
-                .confirmed_end_offset
-                .store(0, std::sync::atomic::Ordering::Release);
-
-            assert!(
-                !watcher_backstop_turn_is_terminal(&shared, channel, &ProviderKind::Claude, false,),
-                "zero is an unknown produced frontier sentinel, not delivery proof"
-            );
-            assert!(
-                watcher_backstop_turn_is_terminal(&shared, channel, &ProviderKind::Claude, true,),
-                "the natural far-backstop remains the bounded escape"
-            );
-            let _ = std::fs::remove_file(transcript);
         })
         .await;
     }

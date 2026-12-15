@@ -366,11 +366,9 @@ mod recap_cleanup_tests {
 
 #[cfg(unix)]
 pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
-    use crate::services::agy_acp;
     use crate::services::provider::ProviderKind;
     use std::sync::atomic::Ordering;
     if shared.provider != ProviderKind::Antigravity
-        || !agy_acp::ENABLED.load(Ordering::Relaxed)
         || !shared.restart.reconcile_done.load(Ordering::Acquire)
     {
         return;
@@ -389,7 +387,7 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
         "SELECT channel_id, hosted_execution->>'execution_nonce' FROM sessions
          WHERE provider='antigravity' AND identity_kind='discord_channel'
            AND channel_id IS NOT NULL AND discord_token_hash=$1 AND instance_id=$2
-           AND status IN ('idle','disconnected') AND active_dispatch_id IS NULL
+           AND status IN ('idle','disconnected') AND active_dispatch_id IS NULL AND active_turn_nonce IS NULL
            AND hosted_execution->>'state'='bound'
            AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL
            AND COALESCE(last_heartbeat,created_at) <= NOW() - INTERVAL '6 hours'",
@@ -528,19 +526,34 @@ async fn retire_idle_agy(
     if !has_custody {
         return Ok(());
     }
-    if agy_acp::poll_idle_relay(root, source, channel.get(), node, nonce)
-        .await
-        .map_err(|error| error.to_string())?
-        != IdleRelay::Sealed
-    {
+    let poll_relay = || agy_acp::poll_idle_relay(root, source, channel.get(), node, nonce);
+    let initial = poll_relay().await.map_err(|error| error.to_string())?;
+    if initial == IdleRelay::Pending {
         return Ok(());
     }
-    let observed = record.clone();
-    let ended = tokio::task::spawn_blocking(move || {
-        crate::services::session_host::agy_process_ended(&observed)
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+        let mut sealed = initial == IdleRelay::Sealed;
+        loop {
+            if sealed {
+                let observed = record.clone();
+                if tokio::task::spawn_blocking(move || {
+                    crate::services::session_host::agy_process_ended(&observed)
+                })
+                .await
+                .unwrap_or(false)
+                {
+                    return Ok::<_, std::io::Error>(true);
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            if !sealed {
+                sealed = poll_relay().await? == IdleRelay::Sealed;
+            }
+        }
     })
     .await
-    .unwrap_or(false);
+    .unwrap_or(Ok(false))
+    .map_err(|error| error.to_string())?;
     if !ended || !idle_agy_local(shared, channel).await {
         return Ok(());
     }
@@ -569,7 +582,7 @@ async fn idle_agy_selector(
          WHERE id=$1 AND hosted_execution=$2 AND provider='antigravity'
            AND identity_kind='discord_channel' AND discord_token_hash=$3 AND channel_id=$4
            AND instance_id=$5 AND status IN ('idle','disconnected')
-           AND active_dispatch_id IS NULL AND raw_provider_session_id IS NOT NULL
+           AND active_dispatch_id IS NULL AND active_turn_nonce IS NULL AND raw_provider_session_id IS NOT NULL
            AND COALESCE(last_heartbeat,created_at) <= NOW() - INTERVAL '6 hours'
          FOR UPDATE NOWAIT",
     )
@@ -602,6 +615,12 @@ async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         None => true,
     };
     mailbox_idle
+        && crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
+        && !matches!(
+            shared.delivery_lease(channel).read(),
+            super::delivery_lease_cell::LeaseSnapshot::Leased { deadline_ms, .. }
+                if deadline_ms > super::delivery_lease_cell::lease_now_ms()
+        )
         && !shared.relay_emission_in_flight(channel)
         && shared
             .core
@@ -681,6 +700,19 @@ mod agy_idle_tests {
         tx.rollback().await.unwrap();
         sqlx::query("UPDATE sessions SET last_heartbeat=NOW()-INTERVAL '6 hours 1 minute', hosted_execution=$2 WHERE id=$1")
             .bind(id).bind(sqlx::types::Json(&next)).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE sessions SET active_turn_nonce='still-active' WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(idle_agy_selector(&mut tx, id, &next).await.unwrap(), None);
+        tx.rollback().await.unwrap();
+        sqlx::query("UPDATE sessions SET active_turn_nonce=NULL WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
         let HostedLookup::Found(seen_next) = lookup().await else {
             panic!("successor must be visible");
         };

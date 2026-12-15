@@ -211,7 +211,7 @@ pub(crate) async fn allows_on_tx(
 }
 
 /// Any healthy runtime may advance an already stored control request; physical end stays local.
-pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<(), sqlx::Error> {
+pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<bool, sqlx::Error> {
     // Every transition below needs a held row. Later commits are visible to the next pass.
     let has_held: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND routing_state='held')",
@@ -220,7 +220,7 @@ pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<(), sqlx::
     .fetch_one(pool)
     .await?;
     if !has_held {
-        return Ok(());
+        return Ok(false);
     }
 
     sqlx::query("UPDATE intake_outbox d SET routing_state='superseded' WHERE d.provider=$1 AND d.routing_state='held' AND EXISTS(SELECT 1 FROM intake_outbox r WHERE r.id=d.routing_receipt_id AND r.replay_disposition IN ('withheld','classified_normal'))").bind(provider).execute(pool).await?;
@@ -276,7 +276,7 @@ pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<(), sqlx::
         )
         .await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The planned head either asks the active other owner to close or is admitted to its target.

@@ -101,26 +101,6 @@ mod tests {
         file
     }
 
-    // (b) Claude transcript whose latest line is a partial selector fragment
-    // after a terminator (a just-restarted turn) → PausedLive (the strict scan
-    // refuses to fall through a partial new envelope).
-    #[test]
-    fn completion_signal_claude_partial_after_terminator_is_paused_live() {
-        let fin = TurnFinalizer::spawn();
-        let file = write_transcript(&[
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"ty"#,
-        ]);
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-            ),
-            CompletionSignal::PausedLive,
-        );
-    }
-
     // #3016 S3 (Concern 1): a COMPLETED Codex `agent_message` written right
     // before a tool call is MID-TURN — the turn has not ended. The lenient drain
     // probe would call this Idle, but the finalize `Done` decision uses the
@@ -129,38 +109,24 @@ mod tests {
     #[test]
     fn completion_signal_codex_completed_agent_message_is_paused_live_not_done() {
         let fin = TurnFinalizer::spawn();
-        let file = write_transcript(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
+        for signal in [
             r#"{"type":"item.completed","item":{"type":"agent_message","text":"on it, running a tool next"}}"#,
-        ]);
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Codex,
-                Some(RuntimeHandoffKind::CodexTui),
-                file.path(),
-            ),
-            CompletionSignal::PausedLive,
-            "a completed agent_message with no turn.completed is mid-turn → not Done",
-        );
-    }
-
-    // #3016 S3 (Concern 1): a Codex `event_msg{task_complete}` (a task signal,
-    // not the turn record) is likewise NOT the turn terminator → PausedLive.
-    #[test]
-    fn completion_signal_codex_task_complete_is_paused_live_not_done() {
-        let fin = TurnFinalizer::spawn();
-        let file = write_transcript(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
             r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#,
-        ]);
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Codex,
-                Some(RuntimeHandoffKind::CodexTui),
-                file.path(),
-            ),
-            CompletionSignal::PausedLive,
-        );
+        ] {
+            let file = write_transcript(&[
+                r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
+                signal,
+            ]);
+            assert_eq!(
+                fin.completion_signal_state(
+                    &ProviderKind::Codex,
+                    Some(RuntimeHandoffKind::CodexTui),
+                    file.path(),
+                ),
+                CompletionSignal::PausedLive,
+                "Codex mid-turn signal: {signal}",
+            );
+        }
     }
 
     // #3016 S3 (Concern 1): a Claude mid-turn assistant message (no terminator)
@@ -169,30 +135,28 @@ mod tests {
     #[test]
     fn completion_signal_claude_init_and_mid_turn_are_paused_live_not_done() {
         let fin = TurnFinalizer::spawn();
-        let mid_turn = write_transcript(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"thinking"}]}}"#,
-        ]);
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                mid_turn.path(),
-            ),
-            CompletionSignal::PausedLive,
-        );
-
-        let init_only =
-            write_transcript(&[r#"{"type":"system","subtype":"init","session_id":"s"}"#]);
-        assert_eq!(
-            fin.completion_signal_state(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                init_only.path(),
-            ),
-            CompletionSignal::PausedLive,
-            "system{{init}} is a session-start marker, not a turn-end terminator → not Done",
-        );
+        for lines in [
+            &[
+                r#"{"type":"user","message":{"content":"hi"}}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"thinking"}]}}"#,
+            ][..],
+            &[r#"{"type":"system","subtype":"init","session_id":"s"}"#][..],
+            &[
+                r#"{"type":"result","result":"done","session_id":"s"}"#,
+                r#"{"ty"#,
+            ][..],
+        ] {
+            let file = write_transcript(lines);
+            assert_eq!(
+                fin.completion_signal_state(
+                    &ProviderKind::Claude,
+                    Some(RuntimeHandoffKind::ClaudeTui),
+                    file.path(),
+                ),
+                CompletionSignal::PausedLive,
+                "Claude mid-turn evidence: {lines:?}",
+            );
+        }
     }
 
     // #3016 S3 (Concern 1): a Claude `system{turn_duration}` IS a real turn-end

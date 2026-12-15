@@ -1457,6 +1457,10 @@ mod tests {
             delivery_channel: ChannelId,
             owner_channel: ChannelId,
         ) -> toc::DeliveryOutcome {
+            let owner_turn = TurnKey {
+                channel_id: owner_channel,
+                ..turn()
+            };
             deliver_short_replace_via_controller(
                 gw,
                 shared.as_ref(),
@@ -1469,8 +1473,8 @@ mod tests {
                 MessageId::new(MSG),
                 "answer body",
                 "answer body",
-                turn(),
-                Some(lease_key()),
+                owner_turn,
+                Some(DeliveryLeaseKey::from(owner_turn)),
                 START,
                 END,
                 None,
@@ -2091,15 +2095,30 @@ mod tests {
         async fn bridge_short_replace_routes_edit_to_delivery_channel() {
             let shared = make_shared_data_for_tests();
             // The lease cell is keyed by the OWNER channel (delivery_lease(owner)).
-            let cell = Arc::new(DeliveryLeaseCell::new(owner_ch()));
+            let cell = shared.delivery_lease(owner_ch());
             assert_ne!(CH, OWNER_CH, "delivery and owner channels must differ");
             assert_eq!(shared.committed_relay_offset(ch()), 0);
             assert_eq!(shared.committed_relay_offset(owner_ch()), 0);
 
-            let gw = gateway(ReplaceLongMessageOutcome::EditedOriginal, true);
+            let mut gw = gateway(ReplaceLongMessageOutcome::EditedOriginal, true);
+            let owner_cell = cell.clone();
+            gw.hook = Some(Arc::new(move || {
+                assert!(matches!(
+                    owner_cell.read(),
+                    LeaseSnapshot::Leased { holder: LeaseHolder::Bridge, key, start: START, end: END, .. }
+                    if key.channel_id() == owner_ch()
+                ));
+            }));
             let outcome = run_split(&gw, &shared, &cell, ch(), owner_ch()).await;
             assert!(
-                matches!(outcome, toc::DeliveryOutcome::Delivered { .. }),
+                matches!(
+                    outcome,
+                    toc::DeliveryOutcome::Delivered {
+                        committed_to: END,
+                        replace_kind: Some(toc::ReplaceDeliveryKind::EditedOriginal),
+                        ..
+                    }
+                ),
                 "EditedOriginal → Delivered"
             );
 

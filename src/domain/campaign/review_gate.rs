@@ -50,13 +50,6 @@ pub struct InheritedEvidence {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WebGptResult {
-    pub result_ref: String,
-    pub target_sha: String,
-}
-
 // Reviewer identity is not in the body; the gate takes it from the server's session records.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,7 +59,6 @@ pub struct ReviewEvidence {
     pub findings: Vec<Finding>,
     pub unverified: Vec<String>,
     pub inherited: Vec<InheritedEvidence>,
-    pub webgpt: Vec<WebGptResult>,
 }
 
 impl ReviewEvidence {
@@ -182,13 +174,6 @@ pub fn evaluate_review(
                 .filter(|i| !accepted.contains(&i.evidence_id) || i.reason.trim().is_empty())
                 .map(|i| GateReason::InvalidInheritance(i.evidence_id.clone())),
         );
-        reasons.extend(
-            review
-                .webgpt
-                .iter()
-                .filter(|w| w.target_sha != review.range.head_sha || w.result_ref.trim().is_empty())
-                .map(|w| GateReason::WebGptMismatch(w.result_ref.clone())),
-        );
     }
     for finding in findings.values().filter(|finding| finding.blocks()) {
         if finding.open {
@@ -230,27 +215,10 @@ pub struct ReviewRequest {
     pub required_scopes: BTreeSet<String>,
 }
 
-impl ReviewRequest {
-    pub fn prompt(&self) -> String {
-        let shape = serde_json::json!({
-            "range": self.range,
-            "verdict": "clean",
-            "findings": [],
-            "unverified": [],
-            "inherited": [],
-            "webgpt": [],
-        });
-        format!(
-            "Review the pinned Git range in the JSON below. Return one JSON object using this shape and a final line VERDICT: CLEAN or VERDICT: ISSUES. No Markdown fences. Each finding has id, severity (p0, p1 or p2), open (boolean), and resolution (string or null). Preserve finding IDs on follow-up. Put unverified scope names in unverified. Leave webgpt empty. P0/P1 block; P2-only findings are CLEAN.\n{shape}"
-        )
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ReviewStatus {
     Planned,
-    WaitingForSlot,
     Sent {
         receipt: String,
         deadline: DateTime<Utc>,
@@ -294,7 +262,6 @@ pub enum ScopeOutcome {
 #[serde(tag = "fact", rename_all = "snake_case")]
 pub enum ReviewFact {
     Prepare(Box<ReviewRequest>),
-    WaitingForSlot,
     Sent {
         receipt: String,
         deadline: DateTime<Utc>,
