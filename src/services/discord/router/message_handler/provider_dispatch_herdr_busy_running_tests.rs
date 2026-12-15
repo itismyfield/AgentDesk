@@ -78,8 +78,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
             intake.mailbox.clone(),
             intake.runtime.handle().clone(),
         );
-        let (transcript, session) = (path.clone(), native.clone());
-        let mut pasted = None;
+        let mut receipt = busy_submit_receipt(path.clone(), native.clone());
         fx.rig.on_send(move |params| {
             let snapshot = runtime
                 .block_on(mailbox.v2_request(|slot| slot.as_ref().unwrap().json()))
@@ -87,25 +86,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
             seen.lock()
                 .unwrap()
                 .push(snapshot["head_injection"].clone());
-            if let Some(text) = params["text"].as_str() {
-                pasted = Some(
-                    text.strip_prefix("\u{1b}[200~")
-                        .and_then(|text| text.strip_suffix("\u{1b}[201~"))
-                        .expect("the busy input uses a bracketed paste")
-                        .to_owned(),
-                );
-            } else if params["keys"] == json!(["enter"]) {
-                append(
-                    &transcript,
-                    &[json!({
-                        "type": "queue-operation",
-                        "operation": "enqueue",
-                        "content": pasted.take().expect("Enter follows the observed paste"),
-                        "sessionId": session,
-                        "timestamp": chrono::Utc::now().to_rfc3339(),
-                    })],
-                );
-            }
+            receipt(params);
         });
         intake.runtime.block_on(async {
             intake.install_holder(&fx, &started).await;
