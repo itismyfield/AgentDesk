@@ -1271,6 +1271,42 @@ mod tests {
     }
 
     #[test]
+    fn settled_replay_gc_after_uncertified_exclusion() {
+        use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
+        use crate::services::tui_o::store::ledger::SettledCoord;
+
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        two_batches(&fixture, &mut channel);
+        let source = &fixture.source;
+        channel
+            .backfill_replay(source, (0, 0, 0), &[0..3, 3..6], true)
+            .unwrap();
+        let exclude = |coord: SettledCoord| LedgerEntry::Excluded {
+            unit_key: UnitKey {
+                channel_id: 7,
+                provider: ShadowProvider::Claude,
+                native_key: format!("fixture-{}", coord.range.start),
+                kind: UnitKind::Body,
+            },
+            reason: "fixture settled".into(),
+            settled_coord: Some(coord),
+        };
+        channel
+            .append_ledger(exclude(SettledCoord::new(source.clone(), 0..3)))
+            .unwrap();
+        assert!(!channel.settled_replay_allows_gc(source));
+        let mut last = SettledCoord::new(source.clone(), 3..6);
+        channel
+            .certify_settlement(&mut last, (0, 0, 0), &[])
+            .unwrap();
+        channel.append_ledger(exclude(last)).unwrap();
+        let mut reopened = fixture.open().unwrap();
+        reopened.gc_oldest_segment(source).unwrap();
+        assert_eq!(reopened.retained_segments(source), 0);
+    }
+
+    #[test]
     fn active_segment_replay_seeks_past_proof_but_never_blesses_a_rewritten_prefix() {
         use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
         use crate::services::tui_o::store::ledger::SettledCoord;
