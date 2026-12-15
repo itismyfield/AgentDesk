@@ -1,50 +1,50 @@
-use crate::services::cluster::session_routing::SessionOwnerResponse;
+use adk_runtime::services::dashboard_response::SessionOwnerResponse;
 use serde::Serialize;
 
 #[derive(Serialize)]
-pub struct DispatchedSessionListResponse {
-    pub(crate) sessions: Vec<DashboardDispatchedSession>,
+pub(super) struct DispatchedSessionListResponse {
+    pub(super) sessions: Vec<DashboardDispatchedSession>,
 }
 
 #[derive(Serialize)]
-pub(crate) struct DashboardDispatchedSession {
-    pub(crate) active_dispatch_id: Option<String>,
-    pub(crate) agent_id: Option<String>,
-    pub(crate) avatar_emoji: String,
-    pub(crate) connected_at: Option<i64>,
-    pub(crate) cwd: Option<String>,
-    pub(crate) delivery_state: String,
-    pub(crate) dispatch_created_at: Option<String>,
-    pub(crate) dispatch_row_status: Option<String>,
-    pub(crate) dispatch_sent_at: Option<String>,
-    pub(crate) dispatch_thread_id: Option<String>,
-    pub(crate) dispatch_type: Option<String>,
-    pub(crate) id: String,
-    pub(crate) instance_id: Option<String>,
-    pub(crate) last_heartbeat: Option<String>,
-    pub(crate) last_seen_at: Option<String>,
-    pub(crate) linked_agent_id: Option<String>,
-    pub(crate) model: Option<String>,
-    pub(crate) name: Option<String>,
+pub(super) struct DashboardDispatchedSession {
+    pub(super) active_dispatch_id: Option<String>,
+    pub(super) agent_id: Option<String>,
+    pub(super) avatar_emoji: String,
+    pub(super) connected_at: Option<i64>,
+    pub(super) cwd: Option<String>,
+    pub(super) delivery_state: String,
+    pub(super) dispatch_created_at: Option<String>,
+    pub(super) dispatch_row_status: Option<String>,
+    pub(super) dispatch_sent_at: Option<String>,
+    pub(super) dispatch_thread_id: Option<String>,
+    pub(super) dispatch_type: Option<String>,
+    pub(super) id: String,
+    pub(super) instance_id: Option<String>,
+    pub(super) last_heartbeat: Option<String>,
+    pub(super) last_seen_at: Option<String>,
+    pub(super) linked_agent_id: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) owner: Option<SessionOwnerResponse>,
-    pub(crate) provider: Option<String>,
-    pub(crate) recovery_identifiers: DashboardRecoveryIdentifiers,
-    pub(crate) resolved_thread_channel_id: Option<String>,
-    pub(crate) session_info: Option<String>,
-    pub(crate) session_info_raw: Option<String>,
-    pub(crate) session_key: Option<String>,
-    pub(crate) sprite_number: Option<i64>,
-    pub(crate) status: String,
-    pub(crate) thread_channel_id: Option<String>,
-    pub(crate) tmux_session: Option<String>,
-    pub(crate) tokens: i64,
+    pub(super) owner: Option<SessionOwnerResponse>,
+    pub(super) provider: Option<String>,
+    pub(super) recovery_identifiers: DashboardRecoveryIdentifiers,
+    pub(super) resolved_thread_channel_id: Option<String>,
+    pub(super) session_info: Option<String>,
+    pub(super) session_info_raw: Option<String>,
+    pub(super) session_key: Option<String>,
+    pub(super) sprite_number: Option<i64>,
+    pub(super) status: String,
+    pub(super) thread_channel_id: Option<String>,
+    pub(super) tmux_session: Option<String>,
+    pub(super) tokens: i64,
 }
 
 #[derive(Serialize)]
-pub(crate) struct DashboardRecoveryIdentifiers {
-    pub(crate) active_dispatch_id: Option<String>,
-    pub(crate) session_key: Option<String>,
-    pub(crate) thread_channel_id: Option<String>,
-    pub(crate) tmux_session: Option<String>,
+pub(super) struct DashboardRecoveryIdentifiers {
+    pub(super) active_dispatch_id: Option<String>,
+    pub(super) session_key: Option<String>,
+    pub(super) thread_channel_id: Option<String>,
+    pub(super) tmux_session: Option<String>,
 }

@@ -473,7 +473,7 @@ pub fn api_agent_identity(
     agent_id: &str,
     db_provider: Option<&str>,
     db_name: Option<&str>,
-) -> agent_identity::AgentIdentityResponse {
+) -> crate::services::dashboard_response::AgentIdentityResponse {
     let schema = load_org_schema();
     let def = schema
         .as_ref()

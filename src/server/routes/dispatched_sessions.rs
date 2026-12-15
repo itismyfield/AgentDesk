@@ -9,16 +9,15 @@ use super::respond::{POOL_UNAVAILABLE, error, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 
 pub use crate::services::dispatched_sessions::{
-    DeleteSessionQuery, DispatchedSessionListResponse, ForceKillOptions, HookSessionBody,
-    HookSessionQuery, KillTmuxOptions, ListDispatchedSessionsQuery, TmuxOutputQuery,
-    UpdateDispatchedSessionBody,
+    DeleteSessionQuery, ForceKillOptions, HookSessionBody, HookSessionQuery, KillTmuxOptions,
+    ListDispatchedSessionsQuery, TmuxOutputQuery, UpdateDispatchedSessionBody,
 };
 
 /// GET /api/dispatched-sessions
 pub async fn list_dispatched_sessions(
     State(state): State<AppState>,
     Query(params): Query<ListDispatchedSessionsQuery>,
-) -> AppResult<(StatusCode, Json<DispatchedSessionListResponse>)> {
+) -> AppResult<(StatusCode, Json<impl serde::Serialize>)> {
     crate::services::dispatched_sessions::list_dispatched_sessions(State(state), Query(params))
         .await
 }

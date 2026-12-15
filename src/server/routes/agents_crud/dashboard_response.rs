@@ -1,5 +1,4 @@
-use crate::services::cluster::session_routing::SessionOwnerResponse;
-use adk_runtime::services::agent_identity::AgentIdentityResponse;
+use adk_runtime::services::dashboard_response::{AgentIdentityResponse, SessionOwnerResponse};
 use serde::Serialize;
 
 #[derive(Serialize)]

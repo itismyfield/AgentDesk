@@ -1,6 +1,7 @@
 use serde_json::Value;
 
 use crate::config::ClusterConfig;
+use crate::services::dashboard_response::SessionOwnerResponse;
 
 fn normalize_api_base_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -58,17 +59,6 @@ pub(crate) fn worker_api_base_url_from_capabilities(capabilities: &Value) -> Opt
                 .and_then(|value| value.as_str())
         })
         .and_then(normalize_api_base_url)
-}
-
-#[derive(serde::Serialize)]
-pub struct SessionOwnerResponse {
-    instance_id: Option<String>,
-    scope: String,
-    pub is_local: bool,
-    node_status: Option<String>,
-    api_base_url: Option<String>,
-    routable: bool,
-    reason: Option<String>,
 }
 
 pub fn session_owner_routing_status(

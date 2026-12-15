@@ -3,6 +3,7 @@
 //! Pure functions only: no I/O, no env reads. This is the single source of
 //! `model_short`, `identity_short`, and `identity_label`.
 
+use crate::services::dashboard_response::AgentIdentityResponse;
 use crate::services::provider::ProviderKind;
 
 const FAMILY_TOKENS: &[&str] = &["luna", "terra", "opus", "sonnet", "haiku"];
@@ -12,15 +13,15 @@ const MODEL_SHORT_MAX: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentRuntimeIdentity {
-    pub agent_id: String,
-    pub display_name: String,
-    pub provider: ProviderKind,
-    pub model: Option<String>,
-    pub model_short: String,
-    pub auth_profile: String,
+    agent_id: String,
+    display_name: String,
+    provider: ProviderKind,
+    model: Option<String>,
+    model_short: String,
+    auth_profile: String,
 }
 
-pub fn normalize_auth_profile(profile: Option<&str>) -> String {
+fn normalize_auth_profile(profile: Option<&str>) -> String {
     match profile.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => value.to_string(),
         None => DEFAULT_PROFILE.to_string(),
@@ -60,7 +61,7 @@ fn model_short(model: Option<&str>) -> String {
     truncate_chars(base, MODEL_SHORT_MAX)
 }
 
-pub fn identity_short(id: &AgentRuntimeIdentity) -> String {
+fn identity_short(id: &AgentRuntimeIdentity) -> String {
     format!("{} {}", id.provider.as_str(), id.model_short)
 }
 
@@ -74,18 +75,7 @@ pub fn identity_label(id: &AgentRuntimeIdentity) -> String {
     )
 }
 
-#[derive(serde::Serialize)]
-pub struct AgentIdentityResponse {
-    agent_id: String,
-    provider: String,
-    model: Option<String>,
-    model_short: String,
-    auth_profile: String,
-    label: String,
-    short: String,
-}
-
-pub fn identity_response(id: &AgentRuntimeIdentity) -> AgentIdentityResponse {
+pub(super) fn identity_response(id: &AgentRuntimeIdentity) -> AgentIdentityResponse {
     AgentIdentityResponse {
         agent_id: id.agent_id.clone(),
         provider: id.provider.as_str().to_string(),
@@ -97,7 +87,8 @@ pub fn identity_response(id: &AgentRuntimeIdentity) -> AgentIdentityResponse {
     }
 }
 
-pub fn identity_json(id: &AgentRuntimeIdentity) -> serde_json::Value {
+#[cfg(test)]
+pub(super) fn identity_json(id: &AgentRuntimeIdentity) -> serde_json::Value {
     serde_json::to_value(identity_response(id)).expect("agent identity is serializable")
 }
 

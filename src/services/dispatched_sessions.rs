@@ -30,9 +30,7 @@ mod canonical_identity;
 pub mod hosted_cleanup;
 mod listing;
 pub use listing::list_dispatched_sessions_pg;
-pub use listing::{
-    DispatchedSessionListResponse, ListDispatchedSessionsQuery, list_dispatched_sessions,
-};
+pub use listing::{ListDispatchedSessionsQuery, list_dispatched_sessions};
 mod output;
 #[cfg(all(test, unix))]
 mod resume_fence_api_tests;

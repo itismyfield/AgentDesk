@@ -11,8 +11,9 @@ use crate::services::session_activity::SessionActivityResolver;
 use serde::Deserialize;
 
 mod dashboard_response;
-pub use dashboard_response::DispatchedSessionListResponse;
-use dashboard_response::{DashboardDispatchedSession, DashboardRecoveryIdentifiers};
+use dashboard_response::{
+    DashboardDispatchedSession, DashboardRecoveryIdentifiers, DispatchedSessionListResponse,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct ListDispatchedSessionsQuery {
@@ -25,7 +26,7 @@ pub struct ListDispatchedSessionsQuery {
 pub async fn list_dispatched_sessions<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<ListDispatchedSessionsQuery>,
-) -> AppResult<(StatusCode, Json<DispatchedSessionListResponse>)> {
+) -> AppResult<(StatusCode, Json<impl serde::Serialize>)> {
     let mode = match (params.view.as_deref(), params.include_merged.as_deref()) {
         (Some("live"), _) => SessionListingMode::Live,
         (_, Some("1")) => SessionListingMode::IncludeMerged,
