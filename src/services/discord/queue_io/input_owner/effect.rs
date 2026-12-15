@@ -55,7 +55,7 @@ fn refused(reason: NoKey, wait: Wait, pre_key_hold: bool) -> Completion {
 }
 
 impl Completion {
-    pub(in crate::services::discord) fn for_handoff(self) -> Attempt {
+    pub fn for_handoff(self) -> Attempt {
         match self {
             Self::Submitted => Ok(()),
             Self::NotSent(reason) => Err(Failure::veto(reason)),

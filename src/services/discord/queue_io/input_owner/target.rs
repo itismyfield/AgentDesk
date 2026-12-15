@@ -90,7 +90,7 @@ pub fn route(
     })
 }
 
-pub(in crate::services::discord) fn held(cause: Cause) -> NoKey {
+pub fn held(cause: Cause) -> NoKey {
     NoKey::new(
         cause,
         match cause {
