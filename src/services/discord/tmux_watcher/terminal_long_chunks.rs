@@ -10,11 +10,9 @@ use crate::services::discord::outbound::turn_output_controller as toc;
 use crate::services::discord::placeholder_controller::PlaceholderKey;
 use crate::services::discord::tmux::WatcherDeliveryTarget;
 use crate::services::discord::turn_finalizer::TurnKey;
-use crate::services::discord::{DeliveryLeaseCell, LeaseHolder, SharedData, lease_now_ms};
+use crate::services::discord::{DeliveryLeaseCell, LeaseHolder, SharedData};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send_at};
-
-use super::controller_heartbeat::WatcherPostHeartbeat;
 
 /// Lease-captured immutable identity for a watcher terminal delivery commit.
 /// Exact receipts still require a matching fresh inflight row; the pinned user
@@ -273,8 +271,6 @@ pub(in crate::services::discord::tmux::tmux_watcher) async fn deliver_long_chunk
     let delivery_mutation = std::sync::Mutex::new(None);
     let landed_stale = std::sync::atomic::AtomicBool::new(false);
     let holder = LeaseHolder::Watcher { instance_id };
-    cell.reclaim_if_expired(lease_now_ms());
-    let heartbeat = WatcherPostHeartbeat { cell: cell.clone() };
     let advance = |range: (u64, u64)| -> bool {
         debug_assert_eq!(range, (start, end));
         let Some(mutation) = begin_watcher_delivery_mutation(
@@ -334,7 +330,7 @@ pub(in crate::services::discord::tmux::tmux_watcher) async fn deliver_long_chunk
                     fallback_commit_policy: toc::FallbackCommitPolicy::CommitOnFallback,
                     acquire_failure_mode: toc::AcquireFailureMode::Transient,
                     advance: Some(&advance),
-                    heartbeat: Some(&heartbeat),
+                    heartbeat: Some(cell),
                     body_claim,
                 },
             ),

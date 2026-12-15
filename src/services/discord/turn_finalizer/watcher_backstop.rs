@@ -303,17 +303,10 @@ fn watcher_backstop_produced_terminal_end(
             shared.restart.current_generation,
             "watcher_backstop_produced_terminal_end",
         );
-        // #5071 relay-tail S4: the `Leased | Committed` + `key == expected_key`
-        // discrimination this used to spell inline is now
-        // `LeaseSnapshot::identity_matched`, shared verbatim with the
-        // `TerminalDeliveryFence` conjunct in `tmux_watcher_registry`. This
-        // caller wants the produced END from EITHER state and ignores the
-        // deadline; the fence wants the deadline and only from `Leased`.
         let lease_end = shared
             .delivery_lease(channel_id)
             .read()
-            .identity_matched(&expected_key)
-            .map(|matched| matched.end);
+            .end_for(&expected_key);
         if let Some(lease_end) = lease_end {
             end = Some(end.unwrap_or(0).max(lease_end));
         }

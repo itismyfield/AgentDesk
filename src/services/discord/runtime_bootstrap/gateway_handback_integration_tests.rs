@@ -216,14 +216,17 @@ impl Running {
         let manager = client.shard_manager.clone();
         let (lease_task, held) = match breaker {
             Some(breaker) => (
-                Some(run_bot_spawn_gateway_lease_keepalive(
-                    acquired.lease,
-                    &shared,
-                    &ProviderKind::Claude,
-                    TOKEN.into(),
-                    manager.clone(),
-                    breaker,
-                )),
+                Some(
+                    run_bot_spawn_gateway_lease_keepalive(
+                        acquired.lease,
+                        &shared,
+                        &ProviderKind::Claude,
+                        TOKEN.into(),
+                        manager.clone(),
+                        breaker,
+                    )
+                    .expect("live gateway"),
+                ),
                 None,
             ),
             None => (None, Some(acquired.lease)),

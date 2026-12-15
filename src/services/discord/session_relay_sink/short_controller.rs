@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use serenity::model::id::{ChannelId, MessageId};
 
 use super::{
-    SessionRelayDelivery, SessionRelayDeliveryOutcome, SessionRelayTraceContext, SinkPostHeartbeat,
-    delivery_frontier, delivery_outcome_classify,
+    SessionRelayDelivery, SessionRelayDeliveryOutcome, SessionRelayTraceContext, delivery_frontier,
+    delivery_outcome_classify,
 };
 use crate::services::cluster::stream_relay::RelaySinkError;
 use crate::services::discord::inflight::RelayOwnerKind;
@@ -60,8 +60,6 @@ pub(super) async fn deliver_short_replace_via_controller<
         body_claim,
     } = ctx;
     let cell = shared.delivery_lease(channel);
-    cell.reclaim_if_expired(crate::services::discord::lease_now_ms());
-    let heartbeat = SinkPostHeartbeat { cell: cell.clone() };
     let sink_delivery_ctx = delivery_frontier::SinkDeliveryCtx {
         shared,
         provider,
@@ -120,7 +118,7 @@ pub(super) async fn deliver_short_replace_via_controller<
                     fallback_commit_policy: toc::FallbackCommitPolicy::CommitOnFallback,
                     acquire_failure_mode: toc::AcquireFailureMode::Transient,
                     advance: Some(&advance),
-                    heartbeat: Some(&heartbeat),
+                    heartbeat: Some(&cell),
                     body_claim,
                 },
             )),

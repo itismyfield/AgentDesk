@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::services::tui_o::{
-    ownership::GatewayOwnership,
+    ownership::GatewayObservation,
     shadow::capture::Fingerprint,
     store::{ChannelStore, wake::Listener},
 };
@@ -52,7 +52,7 @@ pub(super) struct Tick {
     stamp: Option<Stamp>,
     listener: Listener,
     binding: Option<watch::Receiver<u64>>,
-    ownership: Option<watch::Receiver<GatewayOwnership>>,
+    ownership: Option<watch::Receiver<GatewayObservation>>,
     observations: Observations,
 }
 

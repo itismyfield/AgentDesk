@@ -116,38 +116,6 @@ pub(super) fn next_watcher_instance_id() -> u64 {
     WATCHER_INSTANCE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// #3041 P1-1 (B3, codex R2 Issue-1): delivery-lease acquire deadline for the
-/// watcher terminal send. The deadline is a HOLDER-LIVENESS signal, NOT a hard
-/// cap on delivery duration — while the send future is in flight the watcher
-/// keeps the lease alive with a background HEARTBEAT that `renew()`s the
-/// deadline every heartbeat interval. Because a LIVE holder always re-extends
-/// within one interval, a long multi-chunk send (which can exceed any FIXED
-/// deadline — an unbounded response splits into 2000-char chunks paced ~500ms
-/// apart plus a 1s rate limiter, so 60+ chunks can run past 90s) is NEVER
-/// reclaimed mid-flight. Conversely, a genuinely DEAD holder (its watcher
-/// task/process gone) stops renewing, so the lease expires and a replacement
-/// reclaims it within ~one deadline.
-///
-/// #3041 P1-2: this is now an ALIAS for the shared
-/// [`crate::services::discord::DELIVERY_LEASE_DEADLINE_MS`] so the watcher and
-/// the bridge use the SAME deadline against the SAME per-channel cell. Kept as a
-/// named alias to minimize churn at the watcher call/test sites.
-pub(super) const WATCHER_DELIVERY_LEASE_DEADLINE_MS: u64 =
-    crate::services::discord::DELIVERY_LEASE_DEADLINE_MS;
-
-/// #3041 P1-1 (§3, codex R2 Issue-1): how often the in-flight watcher send
-/// renews its delivery lease. Alias for the shared
-/// [`crate::services::discord::DELIVERY_LEASE_HEARTBEAT_MS`] (P1-2).
-#[allow(dead_code)] // #3034: test-only alias; live path reads the shared const.
-pub(super) const WATCHER_DELIVERY_LEASE_HEARTBEAT_MS: u64 =
-    crate::services::discord::DELIVERY_LEASE_HEARTBEAT_MS;
-
-/// #3041 P1-2: the heartbeat RAII handle now lives in the shared `discord` module
-/// (`super::DeliveryLeaseHeartbeat`) so the watcher and the bridge reuse one
-/// implementation. Re-exported here under the watcher-local name to keep the
-/// existing watcher call sites and tests unchanged.
-pub(super) use crate::services::discord::DeliveryLeaseHeartbeat;
-
 /// #2441 (H1) — race a fixed sleep against a `notify`-backed wake-up
 /// from `JsonlWatcher`. Returns as soon as EITHER the sleep elapses or
 /// the watcher fires its `Notify`. This is the primitive used to replace

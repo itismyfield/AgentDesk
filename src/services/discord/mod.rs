@@ -233,7 +233,7 @@ pub(crate) use adk_discord::services::discord::zombie_foreground_release;
 pub(in crate::services::discord) use delivery_lease_cell::LeaseSnapshot;
 pub(in crate::services::discord) use delivery_lease_cell::{
     DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder,
-    LeaseOutcome, lease_now_ms,
+    LeaseOutcome, LeaseToken, lease_now_ms,
 };
 #[cfg(unix)]
 pub(crate) use recovery_engine::herdr_reader::local_reconnect_health as herdr_reconnect_health;
