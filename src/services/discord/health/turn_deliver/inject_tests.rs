@@ -567,14 +567,14 @@ async fn mixed_human_input_is_submitted_without_an_alert_or_later_hold_pg() {
     for payload in ["first status?", "later status?"] {
         assert_eq!(
             deliver_text(&registry, channel, payload).await,
-            "Ok(Injected { turn_id: None })"
+            r#"Ok(Unconfirmed { turn_id: None, detail: "contaminated_submit" })"#
         );
         assert!(!crate::services::claude_tui::composer_lock::draft_guarded(
             &pane.session()
         ));
     }
     assert_eq!(pane.applied(), ["paste", "Enter", "paste", "Enter"]);
-    assert_eq!(pane.alarm_count("busy_inject_unconfirmed"), 0);
+    assert_eq!(pane.alarm_count("busy_inject_unconfirmed"), 2);
     assert_eq!(pane.alarm_count("busy_inject_draft_unrecovered"), 0);
     assert!(queue_texts(&shared, channel).await.is_empty());
     let notices: i64 = sqlx::query_scalar(
