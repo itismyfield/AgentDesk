@@ -393,7 +393,7 @@ fn closed_episode_keeps_a_single_merged_run_and_rejects_new_or_pending_work() {
         None,
         "stop-hook metadata cannot close this episode"
     );
-    f.append(&[duration.clone()]);
+    f.append(std::slice::from_ref(&duration));
     let closed = std::fs::metadata(path).unwrap().len();
     assert_eq!(range(start), Some(start));
     assert_eq!(range(start - 1), None, "start cannot split a line");
