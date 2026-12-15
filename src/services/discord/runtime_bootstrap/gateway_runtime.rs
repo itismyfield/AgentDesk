@@ -94,7 +94,7 @@ pub(super) async fn run_bot_start_gateway_runtime(
             client.shard_manager.clone(),
             handback_breaker,
         ) else {
-            super::boot_sigterm::release_failed_lease_slot(&shared);
+            GatewayLeaseOutcome::Failed.release_boot_slot(&shared);
             return;
         };
         Some(task)

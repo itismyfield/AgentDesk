@@ -122,15 +122,19 @@ async fn expired_gateway_reacquire_keeps_the_keepalive_running_pg() {
     assert_eq!(task.gate.admit(|epoch| epoch), None);
     assert_eq!(tenure_gate::tenure_sequence(&shared), Some(0));
 
-    let mut changes = task.gate.subscribe();
+    let change = task.gate.gateway_change_for_test();
     tokio::time::pause();
     tokio::time::advance(DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL).await;
     tokio::time::resume();
-    await_within(changes.changed(), WAIT_CAP).await.unwrap();
+    await_within(change, WAIT_CAP).await.unwrap();
     let resumed = task.gate.admit(|epoch| epoch).unwrap();
     assert!(resumed > task.run);
     assert_eq!(tenure_gate::tenure_sequence(&shared), Some(1));
-    assert!(task.gate.close_gateway(task.run));
+    assert!(
+        task.gate
+            .apply_gateway(GatewayTransition::Close(task.run))
+            .is_ok()
+    );
     task.join.abort();
     let _ = await_within(task.join, WAIT_CAP).await;
     pool.close().await;

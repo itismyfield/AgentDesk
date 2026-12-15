@@ -382,7 +382,7 @@ async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_p
                 f.live(ProviderKind::Codex).await.unwrap();
                 f.assert_refused();
                 assert!(f.disk().is_empty());
-                f.global.uncertain();
+                f.global.uncertain_for_test();
                 let event = gateway_message(f);
                 for _ in 0..2 {
                     deliver_gateway(f, &event).await;

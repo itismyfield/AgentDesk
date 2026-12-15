@@ -826,7 +826,7 @@ async fn gateway_lease_keeps_live_session_despite_stale_worker_record_pg() {
             .await
             .unwrap()
             .expect("initial gateway");
-    let expired = holder.epoch();
+    let (expired, ..) = holder.fence();
     let backend_pid = holder.session().pid;
     let stored_name: String =
         sqlx::query_scalar("SELECT application_name FROM pg_stat_activity WHERE pid = $1")
@@ -835,7 +835,7 @@ async fn gateway_lease_keeps_live_session_despite_stale_worker_record_pg() {
             .await
             .unwrap();
     assert_eq!(stored_name, holder_name);
-    holder.keepalive().await.unwrap();
+    holder.ping().await.unwrap();
     assert!(
         super::gateway_lease::try_acquire_discord_gateway_lease(&pool, token, &provider)
             .await
@@ -859,10 +859,10 @@ async fn gateway_lease_keeps_live_session_despite_stale_worker_record_pg() {
     })
     .await
     .expect("expired heartbeat frees the original PostgreSQL lock");
-    assert!(successor.epoch() > expired);
-    assert!(holder.keepalive().await.is_err());
+    assert!(successor.fence().0 > expired);
+    assert!(holder.ping().await.is_err());
     assert!(holder.unlock().await.is_err());
-    successor.keepalive().await.unwrap();
+    successor.ping().await.unwrap();
     assert!(
         super::gateway_lease::try_acquire_discord_gateway_lease(&pool, token, &provider)
             .await

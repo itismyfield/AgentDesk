@@ -1,5 +1,9 @@
 use poise::serenity_prelude::ChannelId;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::num::NonZeroU64;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct DeliveryLeaseKey {
@@ -328,10 +332,15 @@ impl DeliveryLeaseCell {
     }
 
     pub fn read(&self) -> LeaseSnapshot {
-        self.with_state_locked(|snapshot| snapshot)
+        self.with_live_state_locked(|snapshot| snapshot)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_state_locked<T>(&self, act: impl FnOnce(LeaseSnapshot) -> T) -> T {
+        self.with_live_state_locked(act)
+    }
+
+    pub(super) fn with_live_state_locked<T>(&self, act: impl FnOnce(LeaseSnapshot) -> T) -> T {
         self.with_payload(|payload| {
             let snapshot = payload
                 .lease
@@ -398,7 +407,7 @@ impl DeliveryLeaseCell {
             {
                 return None;
             }
-            let epoch = LeaseToken::next();
+            let epoch = LeaseToken::allocate();
             payload.lease = Some(LeaseState {
                 epoch,
                 holder,
@@ -548,9 +557,25 @@ thread_local! {
     static PAYLOAD_LOCK_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub use crate::utils::lease_epoch::LeaseEpoch as LeaseToken;
-#[cfg(any(test, feature = "test-support"))]
-use std::num::NonZeroU64;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeaseToken(NonZeroU64);
+
+impl LeaseToken {
+    fn allocate() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let epoch = NEXT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |epoch| {
+                epoch.checked_add(1)
+            })
+            .expect("lease epoch exhausted");
+        Self(NonZeroU64::new(epoch).expect("lease epochs start at one"))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn next() -> Self {
+        Self::allocate()
+    }
+}
 
 #[cfg(any(test, feature = "test-support"))]
 use std::marker::PhantomData;

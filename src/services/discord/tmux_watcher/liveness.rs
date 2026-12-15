@@ -1,7 +1,10 @@
 //! #3038 S1 tmux watcher liveness and stream decision helpers.
 
 use super::*;
-use crate::services::discord::mailbox_blocks_session_idle_commit;
+use crate::services::discord::{
+    DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, DeliveryLeaseKey,
+    LeaseHolder, LeaseToken, lease_now_ms, mailbox_blocks_session_idle_commit,
+};
 
 #[path = "liveness/claude_reacquire.rs"]
 mod claude_reacquire;
@@ -114,6 +117,17 @@ static WATCHER_INSTANCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 
 pub(super) fn next_watcher_instance_id() -> u64 {
     WATCHER_INSTANCE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn try_acquire_watcher_delivery_lease(
+    cell: &std::sync::Arc<DeliveryLeaseCell>,
+    key: &DeliveryLeaseKey,
+    holder: LeaseHolder,
+    (start, end): (u64, u64),
+) -> Option<(LeaseToken, DeliveryLeaseHeartbeat)> {
+    let deadline = lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS);
+    let epoch = cell.acquire(key.clone(), holder, start, end, deadline)?;
+    Some((epoch, DeliveryLeaseHeartbeat::spawn(cell.clone(), epoch)))
 }
 
 /// #2441 (H1) — race a fixed sleep against a `notify`-backed wake-up

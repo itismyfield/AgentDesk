@@ -83,6 +83,7 @@ use adk_discord::services::discord::reaction_lifecycle;
 use adk_discord::services::discord::readopted_mailbox_ledger;
 use adk_discord::services::discord::relay_coord;
 use adk_discord::services::discord::relay_health;
+use adk_engine::services::discord::health::relay_state::lease::LeaseToken;
 use adk_engine::services::discord::recovery_known_ids;
 pub(crate) mod relay_recovery;
 use adk_discord::services::discord::replace_outcome_policy;
@@ -233,7 +234,7 @@ pub(crate) use adk_discord::services::discord::zombie_foreground_release;
 pub(in crate::services::discord) use delivery_lease_cell::LeaseSnapshot;
 pub(in crate::services::discord) use delivery_lease_cell::{
     DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder,
-    LeaseOutcome, LeaseToken, lease_now_ms,
+    LeaseOutcome, lease_now_ms,
 };
 #[cfg(unix)]
 pub(crate) use recovery_engine::herdr_reader::local_reconnect_health as herdr_reconnect_health;

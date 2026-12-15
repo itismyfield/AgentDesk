@@ -51,10 +51,6 @@ impl ClusterRuntime {
         }
     }
 
-    pub fn is_leader(&self) -> bool {
-        self.leader_epoch().is_some()
-    }
-
     pub fn leader_epoch(&self) -> Option<u64> {
         if self.enabled {
             self.leadership.epoch()
@@ -99,7 +95,7 @@ impl ClusterRuntime {
             return;
         }
         loop {
-            if self.is_leader() {
+            if self.leader_epoch().is_some() {
                 return;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -112,7 +108,7 @@ impl ClusterRuntime {
             "instance_id": self.instance_id,
             "configured_role": self.configured_role.as_str(),
             "effective_role": self.effective_role.as_str(),
-            "is_leader": self.is_leader(),
+            "is_leader": self.leader_epoch().is_some(),
         })
     }
 }
@@ -835,7 +831,7 @@ mod tests {
         let id = format!("leader-{}", uuid::Uuid::new_v4().simple());
         let lease = try_leader_lock(&pool).await.unwrap();
         let pid = lease.session().pid;
-        let original_epoch = lease.epoch();
+        let (original_epoch, ..) = lease.fence();
         let leader_lease = LeaderLease::new(Some(lease), true, Duration::from_secs(30));
         let leader_active = leader_lease.authority();
         let heartbeat = super::spawn_heartbeat_loop(

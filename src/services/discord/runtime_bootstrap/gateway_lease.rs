@@ -12,7 +12,7 @@ use super::gateway_lease_recovery::{
     gateway_lease_application_name, preferred_gateway_holds_lease, restart_file_nonce,
 };
 use crate::services::discord::catch_up::tenure_gate;
-use crate::services::tui_o::ownership::{GatewayResumeError, OwnershipGate};
+use crate::services::tui_o::ownership::{GatewayTransition, GatewayTransitionError, OwnershipGate};
 use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
 
 mod admission;
@@ -748,12 +748,6 @@ pub(crate) async fn request_gateway_release(
     answer.await.map_err(|_| not_serving())?
 }
 
-pub(super) struct GatewayLeaseTask {
-    pub(super) join: tokio::task::JoinHandle<()>,
-    pub(super) gate: Arc<OwnershipGate>,
-    pub(super) run: u64,
-}
-
 struct GatewayLeaseEnd {
     gate: Arc<OwnershipGate>,
     run: u64,
@@ -780,15 +774,17 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
 ) -> Option<GatewayLeaseTask> {
     let shared_for_lease = shared.clone();
     let provider_for_lease = provider.clone();
-    let mut epoch = lease.epoch();
+    let (mut epoch, lease_deadline, _) = lease.fence();
     let run = epoch;
     let mut previous_session = lease.session().clone();
-    let lease_deadline = lease.deadline();
     let mut current_lease = Some(lease);
     let lock_id = discord_gateway_lock_id(&token_hash);
     // O admission follows this gate; each transition below lands before its lease effect.
     let gate = crate::services::tui_o::ownership::gate(provider.as_str());
-    if !gate.begin_gateway(epoch, lease_deadline) {
+    if gate
+        .apply_gateway(GatewayTransition::Grant(None, epoch, lease_deadline))
+        .is_err()
+    {
         return None;
     }
     tenure_gate::armed(shared);
@@ -854,7 +850,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                             );
                             // Release first: the preferred node is an unbounded
                             // waiter and can only win once the lock is free.
-                            if !gate.close_gateway(run) {
+                            if gate.apply_gateway(GatewayTransition::Close(run)).is_err() {
                                 return;
                             }
                             let unlocked = match current_lease.take() {
@@ -886,9 +882,15 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
 
             // Losing the socket does not prove that PostgreSQL saw the disconnect.
             if let Some(lease) = current_lease.as_mut() {
-                let age = lease.heartbeat_age();
+                let age = lease.fence().2.elapsed();
                 match lease.ping().await {
-                    Ok(()) if gate.refresh_gateway(epoch, lease.deadline()) => continue,
+                    Ok(())
+                        if gate
+                            .apply_gateway(GatewayTransition::Refresh(epoch, lease.fence().1))
+                            .is_ok() =>
+                    {
+                        continue;
+                    }
                     Ok(()) => {}
                     Err(error) => {
                         let ts = chrono::Local::now().format("%H:%M:%S");
@@ -904,7 +906,10 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                         );
                     }
                 }
-                if !gate.suspend_gateway(epoch) {
+                if gate
+                    .apply_gateway(GatewayTransition::Suspend(epoch))
+                    .is_err()
+                {
                     return;
                 }
                 shared_for_lease
@@ -935,16 +940,20 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
             .await
             {
                 Ok(Some(new_lease)) => {
-                    let successor = new_lease.epoch();
+                    let (successor, deadline, _) = new_lease.fence();
                     match tenure_gate::restart(&shared_for_lease, || {
-                        gate.resume_gateway(epoch, successor, new_lease.deadline())
+                        gate.apply_gateway(GatewayTransition::Grant(
+                            Some(epoch),
+                            successor,
+                            deadline,
+                        ))
                     }) {
                         Ok(()) => {}
-                        Err(GatewayResumeError::Expired) => {
+                        Err(GatewayTransitionError::Expired) => {
                             previous_session = new_lease.session().clone();
                             continue;
                         }
-                        Err(GatewayResumeError::Retired) => return,
+                        Err(GatewayTransitionError::Retired) => return,
                     }
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(
@@ -991,7 +1000,7 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                         }
                         Ok(Some(_)) => {}
                     }
-                    if !gate.close_gateway(run) {
+                    if gate.apply_gateway(GatewayTransition::Close(run)).is_err() {
                         return;
                     }
                     let ts = chrono::Local::now().format("%H:%M:%S");

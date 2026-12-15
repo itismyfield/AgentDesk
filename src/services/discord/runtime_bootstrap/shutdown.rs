@@ -1,5 +1,5 @@
-use super::gateway_lease::GatewayLeaseTask;
 use super::*;
+use crate::services::tui_o::ownership::GatewayTransition;
 
 /// On SIGTERM, persist queue/inflight/last_message state before consuming the shutdown slot.
 /// Spawned once per slot-holding runtime; tmux/TUI sessions survive.
@@ -268,7 +268,7 @@ async fn finish_gateway_backend<E, F>(
     // The backend is gone: close O admission, even against a late re-acquisition, before the
     // lease task is aborted and drops the lease.
     if let Some(task) = &gateway_lease_task {
-        task.gate.close_gateway(task.run);
+        let _ = task.gate.apply_gateway(GatewayTransition::Close(task.run));
     }
     drop(gateway_waiter);
     diagnostic.await;
@@ -382,8 +382,11 @@ mod gateway_waiter_tests {
         gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
         join: tokio::task::JoinHandle<()>,
     ) -> GatewayLeaseTask {
-        let run = crate::utils::lease_epoch::LeaseEpoch::next().get();
-        assert!(gate.begin_gateway(run, None));
+        let run = 1;
+        assert!(
+            gate.apply_gateway(GatewayTransition::Grant(None, run, None))
+                .is_ok()
+        );
         GatewayLeaseTask { gate, join, run }
     }
 
@@ -437,13 +440,12 @@ mod gateway_waiter_tests {
         let gate = crate::services::tui_o::ownership::gate(provider.as_str());
         let lease = gateway_task(gate.clone(), tokio::spawn(std::future::pending::<()>()));
         let run = lease.run;
-        assert!(gate.suspend_gateway(run));
+        assert!(gate.apply_gateway(GatewayTransition::Suspend(run)).is_ok());
         let backend = tokio::spawn(async { Ok::<(), &str>(()) });
         finish_gateway_backend(backend, &provider, None, Some(lease), async {
-            let next = crate::utils::lease_epoch::LeaseEpoch::next().get();
             assert_eq!(
-                gate.resume_gateway(run, next, None),
-                Err(crate::services::tui_o::ownership::GatewayResumeError::Retired)
+                gate.apply_gateway(GatewayTransition::Grant(Some(run), run + 1, None)),
+                Err(crate::services::tui_o::ownership::GatewayTransitionError::Retired)
             );
         })
         .await;

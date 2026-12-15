@@ -968,34 +968,22 @@ pub async fn tmux_output_watcher_with_restore(
             );
         // Pure no-double-acquire gate: `None` when cut over (the controller owns the
         // lease), so the watcher's own acquire below is skipped.
-        let watcher_terminal_lease_range = terminal_send::watcher_terminal_lease_range(
+        let watcher_lease_range = terminal_send::watcher_terminal_lease_range(
             (watcher_will_direct_send && watcher_lease_end > watcher_lease_start)
                 .then_some((watcher_lease_start, watcher_lease_end)),
             cutover_short_replace,
         );
-        let watcher_lease_epoch = watcher_terminal_lease_range.and_then(|(start, end)| {
-            watcher_lease_cell.acquire(
-                watcher_lease_key.clone(),
+        let watcher_lease = watcher_lease_range.and_then(|range| {
+            try_acquire_watcher_delivery_lease(
+                &watcher_lease_cell,
+                &watcher_lease_key,
                 watcher_lease_holder,
-                start,
-                end,
-                crate::services::discord::lease_now_ms()
-                    .saturating_add(crate::services::discord::DELIVERY_LEASE_DEADLINE_MS),
+                range,
             )
         });
         // B2: another holder means no duplicate send. Controller cutover handles its
         // own acquire failure; same-holder retries remain bounded by monotonic advance.
-        let watcher_lease_b2_skip = watcher_will_direct_send
-            && watcher_lease_end > watcher_lease_start
-            && watcher_lease_epoch.is_none()
-            && !cutover_short_replace;
-
-        let watcher_lease_heartbeat = watcher_lease_epoch.map(|epoch| {
-            crate::services::discord::DeliveryLeaseHeartbeat::spawn(
-                watcher_lease_cell.clone(),
-                epoch,
-            )
-        });
+        let watcher_lease_b2_skip = watcher_lease_range.is_some() && watcher_lease.is_none();
 
         let mut retry_terminal_delivery_from_offset = false;
         // #4194: bound every await in the slot-held terminal relay expression.
@@ -1331,8 +1319,8 @@ pub async fn tmux_output_watcher_with_restore(
                     &watcher_streaming_rollover_frozen_msg_ids,
                     inflight_before_relay.as_ref(),
                 );
-                if let Some(epoch) = watcher_lease_epoch {
-                    watcher_lease_cell.release(epoch);
+                if let Some((epoch, _)) = &watcher_lease {
+                    watcher_lease_cell.release(*epoch);
                 }
                 current_offset = turn_data_start_offset;
                 all_data.clear();
@@ -1806,11 +1794,9 @@ pub async fn tmux_output_watcher_with_restore(
         // `Leased` lease (no-op extension), which the commit flips to `Committed`; after
         // `stop()` no renews occur. `None` on the non-acquired arms (incl. #3089 A4
         // cutover — the controller ran its own heartbeat), so this is a no-op there.
-        if let Some(hb) = watcher_lease_heartbeat {
-            hb.stop();
-        }
         let mut watcher_response_frontier_committed = false;
-        if let Some(epoch) = watcher_lease_epoch {
+        if let Some((epoch, heartbeat)) = watcher_lease {
+            heartbeat.stop();
             let commit_outcome = if lifecycle_stage_paused {
                 crate::services::discord::LeaseOutcome::Unknown
             } else if relay_ok {

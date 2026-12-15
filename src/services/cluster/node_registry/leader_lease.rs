@@ -15,10 +15,8 @@ struct Grant {
 
 impl From<&AdvisoryLockLease> for Grant {
     fn from(lease: &AdvisoryLockLease) -> Self {
-        Self {
-            epoch: lease.epoch(),
-            deadline: lease.deadline(),
-        }
+        let (epoch, deadline, _) = lease.fence();
+        Self { epoch, deadline }
     }
 }
 
@@ -107,7 +105,7 @@ impl LeaderLease {
 
     pub(super) async fn on_heartbeat(&mut self, pool: &PgPool, instance_id: &str) {
         if let Some(lease) = self.lease.as_mut() {
-            let epoch = lease.epoch();
+            let (epoch, ..) = lease.fence();
             let result = if self.authority.epoch() == Some(epoch) {
                 lease.keepalive().await
             } else {
@@ -134,7 +132,7 @@ impl LeaderLease {
                     self.authority.publish(&lease);
                     tracing::info!(
                         instance_id,
-                        epoch = lease.epoch(),
+                        epoch = lease.fence().0,
                         "[cluster] acquired leader advisory lock via failover"
                     );
                     self.lease = Some(lease);
@@ -149,7 +147,7 @@ impl LeaderLease {
 impl Drop for LeaderLease {
     fn drop(&mut self) {
         if let Some(lease) = &self.lease {
-            self.authority.clear(lease.epoch());
+            self.authority.clear(lease.fence().0);
         }
     }
 }

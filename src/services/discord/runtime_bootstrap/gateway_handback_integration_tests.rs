@@ -957,7 +957,7 @@ async fn idle_expired_holder_loses_the_lease_to_a_peer_and_self_fences_pg() {
     mock::advance_lease_keepalive().await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while !running.backend.is_finished() {
-            peer.keepalive().await.unwrap();
+            peer.ping().await.unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })

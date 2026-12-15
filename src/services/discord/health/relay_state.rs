@@ -695,7 +695,7 @@ pub mod registry {
             }
 
             fn commit_if_permitted<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
-                self.lease.with_state_locked(|snapshot| {
+                self.lease.with_live_state_locked(|snapshot| {
 
             if let LeaseSnapshot::Leased { key, deadline_ms, .. } = snapshot
                 && key == self.expected_key

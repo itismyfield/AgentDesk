@@ -33,13 +33,20 @@ impl GatewayOwnership {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GatewayResumeError {
+pub enum GatewayTransitionError {
     Retired,
     Expired,
 }
 
+pub enum GatewayTransition {
+    Grant(Option<u64>, u64, Option<Instant>),
+    Refresh(u64, Option<Instant>),
+    Suspend(u64),
+    Close(u64),
+}
+
 #[derive(Clone, Copy, Debug)]
-pub struct GatewayObservation {
+pub(crate) struct GatewayObservation {
     ownership: GatewayOwnership,
     deadline: Option<Instant>,
 }
@@ -65,7 +72,7 @@ impl GatewayObservation {
         }
     }
 
-    pub fn epoch(self) -> Option<u64> {
+    pub(crate) fn epoch(self) -> Option<u64> {
         self.current().epoch()
     }
 }
@@ -120,77 +127,67 @@ impl OwnershipGate {
         self.tx.send_replace(state.observed);
     }
 
-    pub fn begin_gateway(&self, epoch: u64, deadline: Option<Instant>) -> bool {
-        let mut state = self.locked();
-        if epoch <= state.last_epoch || deadline.is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            return false;
-        }
-        state.closed = false;
-        state.gateway_run = Some(epoch);
-        state.last_epoch = epoch;
-        self.set(&mut state, GatewayOwnership::Owned { epoch }, deadline);
-        true
-    }
-
-    pub fn refresh_gateway(&self, epoch: u64, deadline: Option<Instant>) -> bool {
-        let mut state = self.locked();
-        if state.gateway_run.is_none() || state.closed || state.observed.epoch() != Some(epoch) {
-            return false;
-        }
-        let deadline = match (state.observed.deadline, deadline) {
-            (Some(current), Some(renewed)) => Some(current.max(renewed)),
-            (None, None) => None,
-            _ => return false,
-        };
-        state.observed.deadline = deadline;
-        self.tx.send_if_modified(|current| {
-            current.deadline = deadline;
-            false
-        });
-        true
-    }
-
-    pub fn suspend_gateway(&self, epoch: u64) -> bool {
-        let mut state = self.locked();
-        if state.gateway_run.is_none() || state.closed || state.last_epoch != epoch {
-            return false;
-        }
-        self.set(&mut state, GatewayOwnership::Unknown, None);
-        true
-    }
-
-    pub fn resume_gateway(
+    pub fn apply_gateway(
         &self,
-        previous: u64,
-        epoch: u64,
-        deadline: Option<Instant>,
-    ) -> Result<(), GatewayResumeError> {
+        transition: GatewayTransition,
+    ) -> Result<(), GatewayTransitionError> {
+        use GatewayTransitionError::{Expired, Retired};
         let mut state = self.locked();
-        if state.closed
-            || state.gateway_run.is_none()
-            || state.last_epoch != previous
-            || epoch <= previous
-            || state.observed.ownership != GatewayOwnership::Unknown
-        {
-            return Err(GatewayResumeError::Retired);
+        match transition {
+            GatewayTransition::Grant(previous, epoch, deadline) => {
+                if epoch <= state.last_epoch
+                    || previous.is_some_and(|expected| {
+                        state.closed
+                            || state.gateway_run.is_none()
+                            || state.last_epoch != expected
+                            || state.observed.ownership != GatewayOwnership::Unknown
+                    })
+                {
+                    return Err(Retired);
+                }
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    return Err(Expired);
+                }
+                if previous.is_none() {
+                    state.closed = false;
+                    state.gateway_run = Some(epoch);
+                }
+                state.last_epoch = epoch;
+                self.set(&mut state, GatewayOwnership::Owned { epoch }, deadline);
+            }
+            GatewayTransition::Refresh(epoch, deadline) => {
+                if state.gateway_run.is_none()
+                    || state.closed
+                    || state.observed.epoch() != Some(epoch)
+                {
+                    return Err(Retired);
+                }
+                let deadline = match (state.observed.deadline, deadline) {
+                    (Some(current), Some(renewed)) => Some(current.max(renewed)),
+                    (None, None) => None,
+                    _ => return Err(Retired),
+                };
+                state.observed.deadline = deadline;
+                self.tx.send_if_modified(|current| {
+                    current.deadline = deadline;
+                    false
+                });
+            }
+            GatewayTransition::Suspend(epoch) => {
+                if state.gateway_run.is_none() || state.closed || state.last_epoch != epoch {
+                    return Err(Retired);
+                }
+                self.set(&mut state, GatewayOwnership::Unknown, None);
+            }
+            GatewayTransition::Close(run) => {
+                if state.closed || state.gateway_run != Some(run) {
+                    return Err(Retired);
+                }
+                state.closed = true;
+                self.set(&mut state, GatewayOwnership::Lost, None);
+            }
         }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(GatewayResumeError::Expired);
-        }
-        state.last_epoch = epoch;
-        self.set(&mut state, GatewayOwnership::Owned { epoch }, deadline);
         Ok(())
-    }
-
-    pub fn close_gateway(&self, run: u64) -> bool {
-        let mut state = self.locked();
-        if state.closed || state.gateway_run != Some(run) {
-            return false;
-        }
-        state.closed = true;
-        self.set(&mut state, GatewayOwnership::Lost, None);
-        true
     }
 
     pub fn finish_gateway(&self, run: u64, finish: impl FnOnce()) {
@@ -227,8 +224,16 @@ impl OwnershipGate {
         )
     }
 
-    pub fn subscribe(&self) -> watch::Receiver<GatewayObservation> {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<GatewayObservation> {
         self.tx.subscribe()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn gateway_change_for_test(
+        &self,
+    ) -> impl Future<Output = Result<(), watch::error::RecvError>> {
+        let mut updates = self.subscribe();
+        async move { updates.changed().await }
     }
 
     /// A new lease task was granted the lease; returns the new epoch.
@@ -260,11 +265,16 @@ impl OwnershipGate {
     }
 
     /// The lease connection failed; admission closes before any re-acquisition attempt.
-    pub fn uncertain(&self) {
+    pub(crate) fn uncertain(&self) {
         let mut state = self.locked();
         if state.gateway_run.is_none() && state.observed.ownership != GatewayOwnership::Lost {
             self.set(&mut state, GatewayOwnership::Unknown, None);
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn uncertain_for_test(&self) {
+        self.uncertain();
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -337,22 +347,43 @@ mod tests {
         let gate = OwnershipGate::default();
         let first = 1;
         let deadline = Instant::now() + Duration::from_secs(10);
-        assert!(gate.begin_gateway(first, Some(deadline)));
-        assert!(gate.refresh_gateway(first, Some(deadline)));
+        assert!(
+            gate.apply_gateway(GatewayTransition::Grant(None, first, Some(deadline)))
+                .is_ok()
+        );
+        assert!(
+            gate.apply_gateway(GatewayTransition::Refresh(first, Some(deadline)))
+                .is_ok()
+        );
         assert_eq!(gate.admit(|epoch| epoch), Some(first));
-        assert!(gate.suspend_gateway(first));
-        assert_eq!(gate.resume_gateway(first, 2, Some(deadline)), Ok(()));
-        assert!(!gate.refresh_gateway(first, Some(deadline)));
-        assert!(!gate.suspend_gateway(first));
-        assert_eq!(gate.admit(|epoch| epoch), Some(2));
-        assert!(gate.begin_gateway(3, Some(deadline)));
-        assert!(!gate.close_gateway(first));
+        assert!(
+            gate.apply_gateway(GatewayTransition::Suspend(first))
+                .is_ok()
+        );
         assert_eq!(
-            gate.resume_gateway(first, 4, Some(deadline)),
-            Err(GatewayResumeError::Retired)
+            gate.apply_gateway(GatewayTransition::Grant(Some(first), 2, Some(deadline))),
+            Ok(())
+        );
+        assert!(
+            gate.apply_gateway(GatewayTransition::Refresh(first, Some(deadline)))
+                .is_err()
+        );
+        assert!(
+            gate.apply_gateway(GatewayTransition::Suspend(first))
+                .is_err()
+        );
+        assert_eq!(gate.admit(|epoch| epoch), Some(2));
+        assert!(
+            gate.apply_gateway(GatewayTransition::Grant(None, 3, Some(deadline)))
+                .is_ok()
+        );
+        assert!(gate.apply_gateway(GatewayTransition::Close(first)).is_err());
+        assert_eq!(
+            gate.apply_gateway(GatewayTransition::Grant(Some(first), 4, Some(deadline))),
+            Err(GatewayTransitionError::Retired)
         );
         assert_eq!(gate.subscribe().borrow().epoch(), Some(3));
-        assert!(gate.close_gateway(3));
+        assert!(gate.apply_gateway(GatewayTransition::Close(3)).is_ok());
         assert_eq!(gate.current(), GatewayOwnership::Lost);
     }
 
@@ -360,7 +391,14 @@ mod tests {
     fn gateway_heartbeat_deadline_is_checked_on_the_admission_and_watch_paths() {
         use std::time::Duration;
         let gate = OwnershipGate::default();
-        assert!(gate.begin_gateway(1, Some(Instant::now() + Duration::from_secs(10))));
+        assert!(
+            gate.apply_gateway(GatewayTransition::Grant(
+                None,
+                1,
+                Some(Instant::now() + Duration::from_secs(10))
+            ))
+            .is_ok()
+        );
         gate.set(
             &mut gate.locked(),
             GatewayOwnership::Owned { epoch: 1 },
@@ -368,15 +406,21 @@ mod tests {
         );
         assert_eq!(gate.admit(|epoch| epoch), None);
         assert_eq!(gate.subscribe().borrow().epoch(), None);
-        assert!(!gate.refresh_gateway(1, None));
-        assert!(gate.suspend_gateway(1));
+        assert!(
+            gate.apply_gateway(GatewayTransition::Refresh(1, None))
+                .is_err()
+        );
+        assert!(gate.apply_gateway(GatewayTransition::Suspend(1)).is_ok());
         assert_eq!(
-            gate.resume_gateway(1, 2, Some(Instant::now())),
-            Err(GatewayResumeError::Expired)
+            gate.apply_gateway(GatewayTransition::Grant(Some(1), 2, Some(Instant::now()))),
+            Err(GatewayTransitionError::Expired)
         );
         assert_eq!(gate.current(), GatewayOwnership::Unknown);
         assert_eq!(gate.subscribe().borrow().epoch(), None);
-        assert_eq!(gate.resume_gateway(1, 3, None), Ok(()));
+        assert_eq!(
+            gate.apply_gateway(GatewayTransition::Grant(Some(1), 3, None)),
+            Ok(())
+        );
         assert_eq!(gate.admit(|epoch| epoch), Some(3));
     }
 }

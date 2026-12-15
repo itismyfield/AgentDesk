@@ -1,8 +1,9 @@
+use super::LeaseToken;
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::services::discord::health::relay_state::lease::payload_lock_entries_for_test;
 pub use crate::services::discord::health::relay_state::lease::{
-    DeliveryLeaseCell, LeaseHolder, LeaseOutcome, LeaseSnapshot, LeaseToken,
-    assert_payload_not_held, lease_now_ms,
+    DeliveryLeaseCell, LeaseHolder, LeaseOutcome, LeaseSnapshot, assert_payload_not_held,
+    lease_now_ms,
 };
 
 use super::{ChannelId, DeliveryLeaseKey};
@@ -103,7 +104,7 @@ pub const DELIVERY_LEASE_DEADLINE_MS: u64 = 15_000;
 /// Must be strictly less than (and a small fraction of)
 /// [`DELIVERY_LEASE_DEADLINE_MS`] so a live holder always re-extends before
 /// expiry even if one tick is delayed (the deadline is 3× this).
-pub const DELIVERY_LEASE_HEARTBEAT_MS: u64 = 5_000;
+pub(in crate::services::discord) const DELIVERY_LEASE_HEARTBEAT_MS: u64 = 5_000;
 
 pub struct DeliveryLeaseHeartbeat {
     handle: tokio::task::JoinHandle<()>,

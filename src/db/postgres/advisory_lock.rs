@@ -1,6 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-
-use crate::utils::lease_epoch::LeaseEpoch;
 
 use sqlx::Connection;
 use sqlx::{PgConnection, PgPool};
@@ -80,7 +79,7 @@ impl AdvisoryLockLease {
         Self::try_acquire_with_application_name(pool, lock_id, label, None, None, |_| {}).await
     }
 
-    pub async fn try_acquire_expiring(
+    pub(crate) async fn try_acquire_expiring(
         pool: &PgPool,
         lock_id: i64,
         label: impl Into<String>,
@@ -189,7 +188,13 @@ impl AdvisoryLockLease {
                 Some(epoch) => epoch
                     .parse::<u64>()
                     .map_err(|error| format!("{label} lease epoch: {error}"))?,
-                None => LeaseEpoch::next().get(),
+                None => {
+                    static NEXT: AtomicU64 = AtomicU64::new(1);
+                    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |epoch| {
+                        epoch.checked_add(1)
+                    })
+                    .expect("lease epoch exhausted")
+                }
             };
             #[cfg(test)]
             test_seam::stall_after_lock(lock_id).await;
@@ -219,19 +224,15 @@ impl AdvisoryLockLease {
         &self.session
     }
 
-    pub fn epoch(&self) -> u64 {
-        self.epoch
+    pub fn fence(&self) -> (u64, Option<Instant>, Instant) {
+        (self.epoch, self.deadline(), self.heartbeat)
     }
 
-    pub fn deadline(&self) -> Option<Instant> {
+    fn deadline(&self) -> Option<Instant> {
         self.idle_expiry.map(|ttl| self.heartbeat + ttl)
     }
 
-    pub fn heartbeat_age(&self) -> Duration {
-        self.heartbeat.elapsed()
-    }
-
-    pub async fn keepalive(&mut self) -> Result<(), String> {
+    pub(crate) async fn keepalive(&mut self) -> Result<(), String> {
         self.ping()
             .await
             .map_err(|error| format!("{} advisory lock keepalive: {error}", self.label))
