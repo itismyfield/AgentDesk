@@ -560,6 +560,23 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     #[cfg(unix)]
+    fn native_idle(&self, source: &SourceId) -> bool {
+        // The typed port rechecks the latest binding; Current is a resume-time history hint.
+        self.native
+            .as_ref()
+            .and_then(|native| native.seeds.get(source))
+            .is_some_and(|seed| {
+                seed.projection().is_ok_and(|seed| {
+                    seed.idle()
+                        && self
+                            .complete_native_capture(source, seed.through())
+                            .is_some()
+                })
+            })
+    }
+
+    /// An unread or partial tail can become terminal evidence without advancing the seed.
+    #[cfg(unix)]
     fn complete_native_capture(&self, source: &SourceId, through: u64) -> Option<Fingerprint> {
         let reader = self.readers.iter().find(|r| &r.source == source)?;
         if reader.pending.is_some() {
@@ -581,22 +598,6 @@ impl<B: BindingEvents> Sources<B> {
             _ => return None,
         };
         (through == fingerprint.len).then_some(fingerprint)
-    }
-
-    #[cfg(unix)]
-    fn native_idle(&self, source: &SourceId) -> bool {
-        // The typed port rechecks the latest binding; Current is a resume-time history hint.
-        self.native
-            .as_ref()
-            .and_then(|native| native.seeds.get(source))
-            .is_some_and(|seed| {
-                seed.projection().is_ok_and(|seed| {
-                    seed.idle()
-                        && self
-                            .complete_native_capture(source, seed.through())
-                            .is_some()
-                })
-            })
     }
 
     #[cfg(unix)]
