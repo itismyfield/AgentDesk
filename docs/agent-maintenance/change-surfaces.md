@@ -2478,7 +2478,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_bridge/completion_postlude.rs`
 - `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
-- `src/services/discord/turn_finalizer/native_supply.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_presence/supervisor.rs`
 - `src/services/herdr_launch.rs`
@@ -2487,8 +2486,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/routines/agent_executor.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
-- `src/services/tui_input/human_frame/history/v2/native.rs`
-- `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`
