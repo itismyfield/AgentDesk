@@ -97,7 +97,7 @@ impl Adapter {
             && !observation.admits(request)
         {
             history::withdraw(request.nonce, request.transcript);
-            owner_input::first_key_held(super::TARGET_CHANGED);
+            owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
             return Err(observation.target_changed());
         }
         Ok(Prepared {
@@ -141,7 +141,7 @@ impl Adapter {
                 return BusyReport::outcome(BusyOutcome::Uncertain("source_changed"));
             }
             history::withdraw(request.nonce, request.transcript);
-            owner_input::first_key_held(super::TARGET_CHANGED);
+            owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
             return observation.target_changed();
         }
         owner_input::keyed();
