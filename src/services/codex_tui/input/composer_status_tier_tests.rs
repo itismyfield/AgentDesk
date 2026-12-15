@@ -85,4 +85,15 @@ fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
     let wrapped = format!("\n› \x1b[2mfirst line\n  last line\x1b[22m{footer}");
     assert!(submission_readiness_from_ansi_pane(&wrapped).1);
     assert!(!screen::draft_may_be_present(&wrapped));
+
+    let hint = "› \x1b[2mAsk Codex to do anything\x1b[0m";
+    let state = composer_content::submission(hint, &strip_ansi_escape_sequences(hint));
+    assert!(state.ready && !state.draft && !state.modal && state.body.is_none());
+    for (rows, visible) in [(40, true), (41, false)] {
+        let pane = format!("\n› draft{}{footer}", "\n  line".repeat(rows));
+        assert_eq!(
+            matches!(screen::read(&pane).composer, screen::Composer::Text(_)),
+            visible
+        );
+    }
 }

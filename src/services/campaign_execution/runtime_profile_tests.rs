@@ -10,17 +10,11 @@ fn host(boot: &str) -> HostGate {
 }
 
 pub(in crate::services::campaign_execution) fn witness(role: Role, host: &HostGate) -> RoleWitness {
-    let (marker, provider, model, effort) = match role {
-        Role::Implementation => (RuntimeMarker::Codex, "codex", "gpt-99.4-sol", "xhigh"),
-        Role::Review => (
-            RuntimeMarker::WebGpt,
-            "webgpt",
-            "observed-review-model",
-            "pro",
-        ),
+    let (provider, model, effort) = match role {
+        Role::Implementation => ("codex", "gpt-99.4-sol", "xhigh"),
+        Role::Review => ("claude", "observed-review-model", "high"),
     };
     RoleWitness {
-        marker,
         setting: RoleSettingObservation {
             role,
             agent_id: format!("{provider}-observer"),

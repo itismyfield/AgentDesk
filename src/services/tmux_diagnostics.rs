@@ -9,10 +9,6 @@ fn tmux_exit_reason_path(tmux_session_name: &str) -> String {
     session_host::session_temp_path(tmux_session_name, "exit_reason")
 }
 
-pub fn tmux_session_exists(tmux_session_name: &str) -> bool {
-    TmuxHost.legacy_has_session(tmux_session_name)
-}
-
 pub fn tmux_session_has_live_pane(tmux_session_name: &str) -> bool {
     TmuxHost.legacy_has_live_pane(tmux_session_name)
 }
@@ -252,31 +248,6 @@ fn read_recent_output_hint(output_path: &str) -> Option<String> {
     ))
 }
 
-pub fn should_recreate_session_after_stdin_error(err: &str) -> bool {
-    if err.is_empty() {
-        return false;
-    }
-    // Broken pipe — child process exited
-    if err.contains("Broken pipe") {
-        return true;
-    }
-    // Child stdin was already closed/taken
-    if err.contains("stdin already closed") {
-        return true;
-    }
-    // ProcessBackend stopped markers intentionally force a cold start on the
-    // next message instead of trying to reuse a cancelled wrapper pipe.
-    if err.contains("Process session ") && err.contains(" was stopped") {
-        return true;
-    }
-    // Write/flush failures that indicate dead process
-    if err.contains("Failed to write to child stdin") || err.contains("Failed to flush child stdin")
-    {
-        return true;
-    }
-    false
-}
-
 pub fn build_tmux_death_diagnostic(
     tmux_session_name: &str,
     output_path: Option<&str>,
@@ -299,18 +270,11 @@ pub fn build_tmux_death_diagnostic(
 
 #[cfg(test)]
 mod tests {
-    use super::should_recreate_session_after_stdin_error;
-
-    #[test]
-    fn process_backend_stopped_error_forces_recreate() {
-        assert!(should_recreate_session_after_stdin_error(
-            "Process session AgentDesk-claude-123 was stopped"
-        ));
-    }
-
     #[test]
     fn probe_tmux_session_exists_truth_table() {
-        use crate::services::session_host::legacy_collapse::probe_failed_to_missing;
+        use crate::services::session_host::legacy_collapse::{
+            probe_failed_to_missing, tmux_present_bool,
+        };
         use crate::services::{session_host::HostPresence, session_host::SessionPresence};
         for (presence, exists) in [
             (SessionPresence::Present, true),
@@ -323,7 +287,7 @@ mod tests {
             );
         }
         for blank in ["", "  "] {
-            assert!(!super::tmux_session_exists(blank));
+            assert!(!tmux_present_bool(blank));
         }
     }
 }

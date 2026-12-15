@@ -674,7 +674,7 @@ mod tests {
         let sends = rig.sends().len();
         rig.answer("pane.read", pane);
         let recheck = crate::services::claude::herdr_turn::first_input::held_input_screen(
-            logical, &target, false, NONCE, &path, &path,
+            logical, &target, false, NONCE, &path,
         );
         let run = run_ready(logical, &path, &target, &plan, None);
         wait.with(|budget| budget.set(None));

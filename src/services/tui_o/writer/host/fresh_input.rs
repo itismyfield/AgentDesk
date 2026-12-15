@@ -6,8 +6,8 @@ use std::time::Duration;
 
 pub fn initial_fresh_refusal(channel: u64) -> Option<&'static str> {
     let readiness = process_readiness();
-    let live = locked(&readiness.live);
-    let Some(live) = live.get(&channel) else {
+    let actors = locked(&readiness.live);
+    let Some(live) = actors.get(&channel) else {
         return Some("host_missing");
     };
     let owned = owned_now(&live.gate);
