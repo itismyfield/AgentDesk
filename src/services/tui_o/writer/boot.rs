@@ -27,7 +27,6 @@ struct Run {
 // Writer-private; test builds also name it, as the field type of the captured `Event` below.
 mod details {
     use super::{Duration, LedgerBytes, ReplaySummary};
-    use crate::services::tui_o::store::RecoveryCosts;
 
     #[derive(Clone, Debug, Default)]
     pub struct ResumeReplayCosts {
@@ -51,7 +50,7 @@ mod details {
         pub epoch: u64,
         pub replay: ReplaySummary,
         pub resume_replay: Option<ResumeReplayCosts>,
-        pub(in crate::services::tui_o) recovery: Option<RecoveryCosts>,
+        pub(in crate::services::tui_o) recovery: Option<(Duration, Duration, u64)>,
         pub(in crate::services::tui_o) ledger_bytes: Option<LedgerBytes>,
         pub(in crate::services::tui_o) sealed_bytes: Option<usize>,
     }
@@ -261,9 +260,9 @@ impl Trace {
             source_open_verify_ms = costs.map(|costs| costs.source_open_verify.as_millis() as u64),
             source_opens = costs.map(|costs| costs.source_opens),
             source_prefix_bytes = costs.map(|costs| costs.source_prefix_bytes),
-            ledger_recover_ms = recovery.map(|recovery| recovery.ledger.as_millis() as u64),
-            spool_recover_ms = recovery.map(|recovery| recovery.spool.as_millis() as u64),
-            spool_recover_records = recovery.map(|recovery| recovery.spool_records),
+            ledger_recover_ms = recovery.map(|recovery| recovery.0.as_millis() as u64),
+            spool_recover_ms = recovery.map(|recovery| recovery.1.as_millis() as u64),
+            spool_recover_records = recovery.map(|recovery| recovery.2),
             postprocess_ms = costs.map(|costs| costs.postprocess.as_millis() as u64),
             drain_steps = details.done,
             new_prepared = details.prepared,
@@ -309,6 +308,20 @@ pub(super) struct Phase {
 impl Phase {
     pub(super) fn finish(self, status: &'static str) {
         self.finish_with(status, Details::default());
+    }
+
+    pub(super) fn finish_recover(
+        self,
+        status: &'static str,
+        recovery: Option<(Duration, Duration, u64)>,
+    ) {
+        self.finish_with(
+            status,
+            Details {
+                recovery,
+                ..Details::default()
+            },
+        );
     }
 
     pub(super) fn finish_resume(

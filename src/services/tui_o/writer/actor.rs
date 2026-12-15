@@ -608,7 +608,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             if step != Step::Done && !(input && step == Step::Withheld) {
                 return;
             }
-            let acked = !input || super::replay::acked(self.writer.store().ledger(), item);
+            let acked = !input || super::owed::acked(self.writer.store().ledger(), item);
             if acked {
                 self.writer.boot.drained();
             }

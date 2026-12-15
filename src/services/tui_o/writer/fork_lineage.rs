@@ -12,8 +12,7 @@ use crate::services::tui_o::shadow::capture::{
     FileMatch, PrefixConsumer, SourceCapture, file_identity, file_match,
 };
 use crate::services::tui_o::shadow::identity::row_key;
-use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKind};
-use crate::services::tui_o::store::{ChannelStore, spool::SpoolFrame};
+use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, UnitKind};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Id {
@@ -211,58 +210,43 @@ pub(super) fn verified(
 }
 
 pub(super) fn verified_spool(
-    store: &mut ChannelStore,
     provider: ShadowProvider,
-    parent: &SourceId,
     through: u64,
     hash: &str,
     cuts: &[u64],
+    read: impl FnOnce(&mut dyn FnMut(CapturedRecord)) -> bool,
 ) -> Option<Lineage> {
     if through > LINEAGE_SCAN_CAP_BYTES
         || cuts.iter().any(|cut| *cut == 0 || *cut > through)
         || !cuts.windows(2).all(|pair| pair[0] < pair[1])
-        || store
-            .ledger()
-            .gc_through(parent)
-            .is_some_and(|from| from != 0)
-        || store
-            .init()
-            .sources
-            .iter()
-            .any(|init| init.source_id == *parent && init.delivery_start > 0)
     {
         return None;
     }
     let mut prefix = Prefix(provider, Lineage::default(), cuts);
     let mut digest = Sha256::new();
     let mut valid = true;
-    store
-        .for_each_frame(parent, |frame, _| {
-            if frame.start() >= through || !valid {
-                return;
-            }
-            let SpoolFrame::Record(record) = frame else {
-                valid = false;
-                return;
-            };
-            let physical = record.physical();
-            if record.start != prefix.1.through
-                || record.end > through
-                || record.end.checked_sub(record.start)
-                    != Some(record.line.len() as u64 + u64::from(!physical))
-            {
-                valid = false;
-                return;
-            }
-            digest.update(&record.line);
-            prefix.prefix_bytes(&record.line);
-            if !physical {
-                digest.update(b"\n");
-                prefix.prefix_bytes(b"\n");
-            }
-        })
-        .ok()?;
-    if !valid || prefix.1.through != through || hex::encode(digest.finalize()) != hash {
+    let complete = read(&mut |record| {
+        if record.start >= through || !valid {
+            return;
+        }
+        let physical = record.physical();
+        if record.start != prefix.1.through
+            || record.end > through
+            || record.end.checked_sub(record.start)
+                != Some(record.line.len() as u64 + u64::from(!physical))
+        {
+            valid = false;
+            return;
+        }
+        digest.update(&record.line);
+        prefix.prefix_bytes(&record.line);
+        if !physical {
+            digest.update(b"\n");
+            prefix.prefix_bytes(b"\n");
+        }
+    });
+    if !complete || !valid || prefix.1.through != through || hex::encode(digest.finalize()) != hash
+    {
         return None;
     }
     prefix.1.spool_proof = Some((hash.into(), cuts.to_vec()));

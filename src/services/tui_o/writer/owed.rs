@@ -13,7 +13,9 @@ use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, UnitKey, UnitKind};
 use crate::services::tui_o::store::codex_provenance::Sidecar;
 use crate::services::tui_o::store::ledger::tool_cards::{Row, card_key as closing_key};
-use crate::services::tui_o::store::ledger::{LedgerState, SettledCoord, settlement::ReplayScope};
+use crate::services::tui_o::store::ledger::{
+    LedgerState, PieceOutcome, SettledCoord, settlement::ReplayScope,
+};
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::store::{ChannelStore, StoreError};
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
@@ -255,11 +257,11 @@ fn reevaluate_at(
                             return Err(error);
                         }
                     };
-                    #[cfg(test)]
-                    if record.is_some() {
+                    entry.insert(record.and_then(|record| {
+                        #[cfg(test)]
                         PROBES.with(|probes| probes.set(probes.get() + 1));
-                    }
-                    entry.insert(record.and_then(|record| origin(&snapshot, source, &record)))
+                        origin(&snapshot, source, &record)
+                    }))
                 }
             };
             current.push(value.clone());
@@ -290,6 +292,24 @@ fn unit_key(derived: &Derived) -> Option<&UnitKey> {
         Derived::Piece(piece) | Derived::Image(piece, _) => Some(&piece.unit_key),
         Derived::Excluded { unit_key, .. } => Some(unit_key),
         Derived::Blocked { .. } => None,
+    }
+}
+
+pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
+    match derived {
+        Derived::Piece(piece)
+            if piece.unit_key.kind == UnitKind::InputNotice && piece.index == 0 =>
+        {
+            ledger.input_notice_settled(&piece.unit_key)
+        }
+        Derived::Piece(piece) | Derived::Image(piece, _) => {
+            let latest = ledger.latest_piece(&piece.unit_key, piece.index);
+            let posted =
+                latest.is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_))));
+            posted || ledger.excluded(&piece.unit_key).is_some()
+        }
+        Derived::Excluded { unit_key, .. } => ledger.excluded(unit_key).is_some(),
+        Derived::Blocked { .. } => false,
     }
 }
 
@@ -404,8 +424,7 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
         }
         match step {
             Step::Done
-                if already_uploaded
-                    || super::replay::acked(writer.store().ledger(), &log.work[at].derived) =>
+                if already_uploaded || acked(writer.store().ledger(), &log.work[at].derived) =>
             {
                 if let Some(key) = card_key(&log.work[at].derived) {
                     log.card_members.remove(key);

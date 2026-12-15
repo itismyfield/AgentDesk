@@ -189,9 +189,8 @@ impl<B: BindingEvents> Sources<B> {
             return Ok(None);
         }
         if if child.retired && self.native.is_none() {
-            fork_lineage::verified_spool(
+            self.verified_spooled_prefix(
                 writer.store(),
-                self.provider,
                 &child.source,
                 child.captured_through,
                 &child.prefix_hash,
@@ -205,9 +204,8 @@ impl<B: BindingEvents> Sources<B> {
         }
         let cuts = projection.cuts(&candidate.parent, parent_through);
         let lineage = if parent.retired && self.native.is_none() {
-            fork_lineage::verified_spool(
+            self.verified_spooled_prefix(
                 writer.store(),
-                self.provider,
                 &candidate.parent,
                 parent_through,
                 &parent_hash,
@@ -259,9 +257,9 @@ impl<B: BindingEvents> Sources<B> {
                             };
                             units.entry(key).or_default().push(work);
                         }
-                        anchor |= units.values().any(|work| {
-                            work.iter().all(|d| super::super::replay::acked(ledger, d))
-                        });
+                        anchor |= units
+                            .values()
+                            .any(|work| work.iter().all(|d| super::super::owed::acked(ledger, d)));
                     }
                     Class::New => {
                         let value = serde_json::from_slice(&record.line).unwrap_or_default();

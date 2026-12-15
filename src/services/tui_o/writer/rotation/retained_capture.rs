@@ -9,6 +9,36 @@ fn parent_ready(deriver: &mut UnitDeriver, link: Option<&SourceLink>) -> bool {
 }
 
 impl<B: BindingEvents> Sources<B> {
+    pub(super) fn verified_spooled_prefix(
+        &self,
+        store: &mut ChannelStore,
+        parent: &SourceId,
+        through: u64,
+        hash: &str,
+        cuts: &[u64],
+    ) -> Option<Lineage> {
+        if store
+            .ledger()
+            .gc_through(parent)
+            .is_some_and(|from| from != 0)
+            || store
+                .init()
+                .sources
+                .iter()
+                .any(|init| init.source_id == *parent && init.delivery_start > 0)
+        {
+            return None;
+        }
+        fork_lineage::verified_spool(self.provider, through, hash, cuts, |observe| {
+            let mut skipped = false;
+            let read = store.for_each_frame(parent, |frame, _| match frame {
+                SpoolFrame::Record(record) => observe(record),
+                SpoolFrame::Skipped { start, .. } => skipped |= start < through,
+            });
+            read.is_ok() && !skipped
+        })
+    }
+
     pub(super) fn capture_one<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -306,9 +336,7 @@ impl<B: BindingEvents> Sources<B> {
             if retired {
                 cached
                     .filter(|cached| cached.matches_spool(t, &hash, &cuts))
-                    .or_else(|| {
-                        fork_lineage::verified_spool(store, self.provider, &parent, t, &hash, &cuts)
-                    })
+                    .or_else(|| self.verified_spooled_prefix(store, &parent, t, &hash, &cuts))
             } else if automatic || !cuts.is_empty() {
                 fork_lineage::verified(self.provider, &parent, t, &hash, &cuts)
             } else {

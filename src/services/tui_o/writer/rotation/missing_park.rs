@@ -8,41 +8,8 @@ use crate::services::tui_o::store::ledger::{
     settlement::{MAX_HOLES, ReplayScope},
 };
 use crate::services::tui_o::writer::{
-    ReplaySummary,
-    boot::Backfill,
-    input_notices::needs_origin,
-    replay::{acked, independent_hole},
+    ReplaySummary, boot::Backfill, owed::acked, replay::independent_hole,
 };
-
-fn independent_tail(
-    (channel_id, provider): (u64, ShadowProvider),
-) -> impl FnMut(&SpoolFrame, u32, &LedgerState) -> bool {
-    move |frame, version, ledger| {
-        use crate::services::tui_o::shadow::{UnitKey, identity::classify_with_version};
-        let SpoolFrame::Record(record) = frame else {
-            return true;
-        };
-        let Ok(value) = serde_json::from_slice(&record.line) else {
-            return false;
-        };
-        classify_with_version(provider, &value, version)
-            .into_iter()
-            .all(|fact| {
-                let (RecordFact::Unit(native_key, kind, _)
-                | RecordFact::Announced(native_key, kind)) = fact
-                else {
-                    return true;
-                };
-                let key = UnitKey {
-                    channel_id,
-                    provider,
-                    native_key,
-                    kind,
-                };
-                ledger.excluded(&key).is_none() && ledger.latest_piece(&key, 0).is_none()
-            })
-    }
-}
 
 struct ReplayOwe<'a, O> {
     owed: &'a mut O,
@@ -106,7 +73,7 @@ impl<B: BindingEvents> Sources<B> {
         let records = &mut replay.records;
         let derive = &mut replay.costs.derive;
         replay.costs.spool_calls += 1;
-        let (channel, provider) = (self.channel, self.provider);
+        let route = (self.channel, self.provider);
         let mut visit = |frame, identity_version, ledger: &LedgerState| {
             let SpoolFrame::Record(record) = frame else {
                 return;
@@ -116,8 +83,7 @@ impl<B: BindingEvents> Sources<B> {
             captured_any = true;
             add_elapsed(derive, || {
                 if let Some(kept) = holes.as_mut()
-                    && deriver.input_notices_enabled()
-                    && needs_origin(&record)
+                    && deriver.notice_can_owe(&record)
                     && !ledger.input_notices().settled.contains_key(&(
                         source.0.clone(),
                         record.start,
@@ -159,7 +125,12 @@ impl<B: BindingEvents> Sources<B> {
             Some(scope) => store.for_each_replay_frame(
                 source.0,
                 scope,
-                independent_tail((channel, provider)),
+                |frame, version, ledger| match frame {
+                    SpoolFrame::Record(record) => {
+                        UnitDeriver::independent_replay_tail(route, record, version, ledger)
+                    }
+                    SpoolFrame::Skipped { .. } => true,
+                },
                 &mut visit,
             ),
             None => store

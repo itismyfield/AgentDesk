@@ -657,6 +657,37 @@ impl UnitDeriver {
                 .is_some_and(|run| run.has_pending_projection_probe())
     }
 
+    pub(super) fn notice_can_owe(&self, record: &CapturedRecord) -> bool {
+        self.notices.enabled() && needs_origin(record)
+    }
+
+    pub(super) fn independent_replay_tail(
+        (channel_id, provider): (u64, ShadowProvider),
+        record: &CapturedRecord,
+        version: u32,
+        ledger: &crate::services::tui_o::store::ledger::LedgerState,
+    ) -> bool {
+        let Ok(value) = serde_json::from_slice(&record.line) else {
+            return false;
+        };
+        classify_with_version(provider, &value, version)
+            .into_iter()
+            .all(|fact| {
+                let (RecordFact::Unit(native_key, kind, _)
+                | RecordFact::Announced(native_key, kind)) = fact
+                else {
+                    return true;
+                };
+                let key = UnitKey {
+                    channel_id,
+                    provider,
+                    native_key,
+                    kind,
+                };
+                ledger.excluded(&key).is_none() && ledger.latest_piece(&key, 0).is_none()
+            })
+    }
+
     pub(super) fn replay_projection(&self) -> u8 {
         u8::from(self.notices.enabled())
             | (u8::from(self.cards.is_some()) << 1)

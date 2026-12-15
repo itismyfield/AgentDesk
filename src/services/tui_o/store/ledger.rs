@@ -27,7 +27,7 @@ pub use piece::PieceRecord;
 mod replay;
 mod reply_to;
 pub(in crate::services::tui_o) mod settlement;
-pub use settlement::SettledCoord;
+pub(in crate::services::tui_o) use settlement::SettledCoord;
 // Test seams for the ledger notice tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
@@ -268,6 +268,30 @@ pub struct LedgerState {
 }
 
 impl LedgerState {
+    pub(in crate::services::tui_o::store) fn settled_replay(
+        &self,
+        source: &SourceId,
+    ) -> Option<&settlement::SettledReplayProof> {
+        self.settled_replay.get(source).map(Box::as_ref)
+    }
+
+    fn remember_replay(&mut self, coord: Option<SettledCoord>) {
+        if self.violation.is_none()
+            && let Some(SettledCoord {
+                source,
+                range,
+                replay: Some(proof),
+            }) = coord
+            && range.start < range.end
+            && range.end <= proof.captured_through
+            && self
+                .settled_replay(&source)
+                .is_none_or(|old| old.captured_through <= proof.captured_through)
+        {
+            self.settled_replay.insert(source, proof);
+        }
+    }
+
     fn starting_at(initial_anchor: u64) -> Self {
         Self {
             anchor: initial_anchor,

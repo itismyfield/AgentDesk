@@ -703,17 +703,14 @@ async fn host_channel<I: HostIo>(
     let phase = boot.phase("recover");
     let recovered = recover_boot(&runtime_root, channel, &stopping).await;
     let (status, costs) = match recovered.as_ref() {
-        Some(Ok(Recovered::Store(store))) => ("ok", Some(store.recovery_costs())),
+        Some(Ok(Recovered::Store(store))) => {
+            let costs = store.recovery_costs();
+            ("ok", Some((costs.ledger, costs.spool, costs.spool_records)))
+        }
         Some(Ok(Recovered::Fresh(_))) => ("ok", None),
         _ => ("held", None),
     };
-    phase.finish_with(
-        status,
-        super::boot::Details {
-            recovery: costs,
-            ..Default::default()
-        },
-    );
+    phase.finish_recover(status, costs);
     let Some(recovered) = recovered else {
         return;
     };

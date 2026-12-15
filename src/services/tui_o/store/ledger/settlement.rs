@@ -62,29 +62,3 @@ pub(in crate::services::tui_o) struct ReplayHole {
     pub byte_len: u64,
     pub source_range: Range<u64>,
 }
-
-impl super::LedgerState {
-    pub(in crate::services::tui_o::store) fn settled_replay(
-        &self,
-        source: &SourceId,
-    ) -> Option<&SettledReplayProof> {
-        self.settled_replay.get(source).map(Box::as_ref)
-    }
-
-    pub(super) fn remember_replay(&mut self, coord: Option<SettledCoord>) {
-        if self.violation.is_none()
-            && let Some(SettledCoord {
-                source,
-                range,
-                replay: Some(proof),
-            }) = coord
-            && range.start < range.end
-            && range.end <= proof.captured_through
-            && self
-                .settled_replay(&source)
-                .is_none_or(|old| old.captured_through <= proof.captured_through)
-        {
-            self.settled_replay.insert(source, proof);
-        }
-    }
-}
