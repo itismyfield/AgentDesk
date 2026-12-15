@@ -425,7 +425,9 @@ impl Failure {
             RetryWaitCause::from_refusal(error.as_str()).as_ref() == Some(cause)
         });
         let error = match (&pending, error.proof()) {
-            (Some((cause, _)), Refusal::Unknown | Refusal::BeforeKey(Cause::Other)) => error.retry_wait(cause),
+            (Some((cause, _)), Refusal::Unknown | Refusal::BeforeKey(Cause::Other)) => {
+                error.retry_wait(cause)
+            }
             _ => error,
         };
         let bound = crate::services::claude::herdr_turn::take_owner_bound_failure();

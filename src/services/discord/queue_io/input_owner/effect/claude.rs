@@ -140,7 +140,10 @@ impl BusyClaude {
                 ),
                 BusyOutcome::Refused(detail) => no_key(Cause::Other, detail, BusyWait::Never, None),
                 BusyOutcome::TargetChanged(probe) => no_key(
-                    Cause::TargetChanged, TARGET_CHANGED.into(), BusyWait::Unproven, Some(probe),
+                    Cause::TargetChanged,
+                    TARGET_CHANGED.into(),
+                    BusyWait::Unproven,
+                    Some(probe),
                 ),
                 BusyOutcome::Submitted => Completion::Submitted,
                 BusyOutcome::Failed(detail) => Completion::Failed(alert(detail)),

@@ -42,5 +42,8 @@ pub(super) async fn before_claim(
             tracing::warn!(channel_id = channel.get(), %wait, "retry wait not recorded");
         }
     }
-    Err(Failure::veto(NoKey::new(Cause::RootRecoveryHeld, "herdr_root_recovery_held")))
+    Err(Failure::veto(NoKey::new(
+        Cause::RootRecoveryHeld,
+        "herdr_root_recovery_held",
+    )))
 }

@@ -5,8 +5,8 @@ use super::{
     finish_admitted_local,
 };
 use crate::services::discord::Intervention;
-use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
 use crate::services::discord::decision_drain::queued as decision_queue;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
 use crate::services::imsg_reply::agy_input::{self, ClaimedInput};
 use crate::services::provider::ProviderKind;
 
@@ -394,10 +394,7 @@ pub(crate) async fn start_owner_front(
     intervention: &Intervention,
     request_owner_name: String,
     owner: super::super::message_handler::OwnerTurn,
-) -> Result<
-    super::super::IntakeExecution,
-    Failure,
-> {
+) -> Result<super::super::IntakeExecution, Failure> {
     let held = |cause, detail| Failure::veto(NoKey::new(cause, detail));
     super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
     // start_idle joins each claimed follower's text into this input, so equal text means none.

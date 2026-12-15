@@ -507,8 +507,7 @@ pub(in crate::services::discord) async fn hand_busy(
         return Err(unobserved());
     }
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
-    let claim =
-        claim.ok_or(crate::domain::retry_wait::BeforeEffect::FrontChanged)?;
+    let claim = claim.ok_or(crate::domain::retry_wait::BeforeEffect::FrontChanged)?;
     // The running turn's token learns the attempt before its paste can land a row.
     let active = mailbox.cancel_token().await.ok().flatten();
     if let (Some(active), Some(attempt)) = (active, owner.attempt["nonce"].as_str())
@@ -687,7 +686,8 @@ impl OwnerTurn {
         let claim = self.claim;
         let done = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            Ok(owner.complete_claimed_locally((claim.front(), claim.number()), claim.followers().len()))
+            Ok(owner
+                .complete_claimed_locally((claim.front(), claim.number()), claim.followers().len()))
         });
         let result = match done.await {
             Ok(outcome) => outcome.map_err(Failure::from),
@@ -1113,8 +1113,7 @@ async fn start_idle(
     }
     let (held, holder) = (front.clone(), mailbox.clone());
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
-    let claim =
-        claim.ok_or(crate::domain::retry_wait::BeforeEffect::FrontChanged)?;
+    let claim = claim.ok_or(crate::domain::retry_wait::BeforeEffect::FrontChanged)?;
     if let Wait::Reject(reason) = wait {
         return start_wait::reject(&shared, channel, (&mailbox, &claim), reason).await;
     }
