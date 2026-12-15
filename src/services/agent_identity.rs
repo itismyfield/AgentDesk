@@ -75,21 +75,18 @@ pub fn identity_label(id: &AgentRuntimeIdentity) -> String {
     )
 }
 
-pub(super) fn identity_response(id: &AgentRuntimeIdentity) -> AgentIdentityResponse {
-    AgentIdentityResponse {
-        agent_id: id.agent_id.clone(),
-        provider: id.provider.as_str().to_string(),
-        model: id.model.clone(),
-        model_short: id.model_short.clone(),
-        auth_profile: id.auth_profile.clone(),
-        label: identity_label(id),
-        short: identity_short(id),
+impl From<AgentRuntimeIdentity> for AgentIdentityResponse {
+    fn from(id: AgentRuntimeIdentity) -> Self {
+        Self {
+            label: identity_label(&id),
+            short: identity_short(&id),
+            agent_id: id.agent_id,
+            provider: id.provider.as_str().to_string(),
+            model: id.model,
+            model_short: id.model_short,
+            auth_profile: id.auth_profile,
+        }
     }
-}
-
-#[cfg(test)]
-pub(super) fn identity_json(id: &AgentRuntimeIdentity) -> serde_json::Value {
-    serde_json::to_value(identity_response(id)).expect("agent identity is serializable")
 }
 
 fn truncate_chars(value: &str, max: usize) -> String {
@@ -99,6 +96,10 @@ fn truncate_chars(value: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn identity_json(id: AgentRuntimeIdentity) -> serde_json::Value {
+        serde_json::to_value(AgentIdentityResponse::from(id)).unwrap()
+    }
 
     fn identity(
         agent_id: &str,
@@ -147,7 +148,7 @@ mod tests {
             Some("gpt-5.6-terra"),
             Some("work"),
         );
-        let value = identity_json(&id);
+        let value = identity_json(id);
         let encoded = value.to_string();
         assert!(!encoded.contains("token"));
         assert!(!encoded.contains("sk-"));

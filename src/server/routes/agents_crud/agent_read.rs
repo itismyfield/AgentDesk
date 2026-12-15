@@ -43,7 +43,7 @@ fn agent_row(row: &PgRow, request_id: Option<&str>) -> AgentListItem {
         id: id.to_owned(),
         name: name.to_owned(),
         name_ko: text("name_ko"),
-        identity: api_agent_identity(identity_id, provider.as_deref(), identity_name),
+        identity: api_agent_identity(identity_id, provider.as_deref(), identity_name).into(),
         cli_provider: provider.clone(),
         provider,
         avatar_emoji: text("avatar_emoji"),
