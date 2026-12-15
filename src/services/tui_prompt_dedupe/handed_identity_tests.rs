@@ -186,7 +186,7 @@ fn cold_handed_pending_does_not_claim_external_completion_or_republish() {
 #[cfg(unix)]
 #[test]
 fn a_migrated_undecided_append_in_a_new_turn_hands_off_exactly_once() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let runtime = crate::config::TestRuntimeRootGuard::new();
     let _serial = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let tmux = format!("migrated-handoff-{}", uuid::Uuid::new_v4());
     let directory = tempfile::tempdir().unwrap();
@@ -197,7 +197,7 @@ fn a_migrated_undecided_append_in_a_new_turn_hands_off_exactly_once() {
     bind(&path, &tmux, &prompt, "row-h", "t1", false);
     let snapshot = history::v2::Registry::runtime().unwrap().json().unwrap();
     let entry = &snapshot["passive"][0]["entry"];
-    let ledger = directory.path().join("legacy.json");
+    let ledger = runtime.path().join("runtime/legacy.json");
     let legacy = serde_json::json!({"entries":[entry]}).to_string();
     std::fs::write(&ledger, &legacy).unwrap();
     let _ledger = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
