@@ -349,7 +349,7 @@ fn execute_inner(
     match owner_input::take(&turn) {
         Some(owner_input::Taken::Done(result)) => return result,
         Some(owner_input::Taken::Launch(launch)) => {
-            return launch.finish(drive(turn, sender));
+            return launch.finish(|| drive(turn, sender)).0;
         }
         None => {}
     }

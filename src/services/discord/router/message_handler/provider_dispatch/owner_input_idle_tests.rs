@@ -611,11 +611,7 @@ pub(crate) fn claimed_root_recovery_launch(
         registration,
         text.into(),
         (scope::Lineage::Created, None),
-        (
-            Some(claim),
-            reply_once(Some(settled)),
-            LaunchAttempt::default(),
-        ),
+        (Some(claim), reply_once(Some(settled)), Default::default()),
     )
 }
 

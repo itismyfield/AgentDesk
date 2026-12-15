@@ -175,15 +175,16 @@ impl Hold {
             | Cause::ProviderUnsupported
             | Cause::InvalidPrompt
             | Cause::OutputNotReady
-            | Cause::DeadBoundRecovery
+            | Cause::DeadBoundReobserve
+            | Cause::DeadBoundRetry
             | Cause::PendingUnplaced
             | Cause::PendingUnstarted
             | Cause::PendingUnproven
             | Cause::OwnLaunchTimeout
-            | Cause::RootRecoveryHeld
-            | Cause::ClaudeHandoff
-            | Cause::TargetChanged
             | Cause::StartFailed
+            | Cause::TargetChanged
+            | Cause::RootRecoveryHeld
+            | Cause::ClaudeHandoffHeld
             | Cause::Other => None,
         }
     }
@@ -537,7 +538,7 @@ async fn admit_raw(
 
 /// The ticket a Discord original derives from its provider, channel and sources, so every
 /// re-entry of the same message, after Pending or a restart, names the same admission.
-fn discord_ticket(
+pub fn discord_ticket(
     provider: &ProviderKind,
     channel: ChannelId,
     message: u64,

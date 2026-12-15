@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::discord::queue_io::input_ingress as ingress;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::runtime_store;
 
 const FIRST: &str = "핸드오프 첫 메시지";

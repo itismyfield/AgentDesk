@@ -135,10 +135,7 @@ pub fn hold_bound_notice_dir(provider: &str, token_hash: &str) -> Option<std::pa
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) fn confirm_native_hold_bound(
-    token_hash: &str,
-    id: uuid::Uuid,
-) -> Result<(), String> {
+pub fn confirm_native_hold_bound(token_hash: &str, id: uuid::Uuid) -> Result<(), String> {
     use crate::services::discord::runtime_store::{self, durable_publish::sync_moved};
 
     let dir =
@@ -209,7 +206,7 @@ pub async fn hold_bound(
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn pending_unproven(
+pub async fn pending_unproven(
     pool: &sqlx::PgPool,
     channel: u64,
     nonce: &str,

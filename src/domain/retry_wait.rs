@@ -3,35 +3,6 @@
 #[cfg(unix)]
 const REFUSED: &str = "NotSent(\"pending_unattached:";
 
-#[derive(Debug)]
-pub enum BeforeEffect {
-    FrontChanged,
-    WriterBusy,
-    Other(String),
-}
-
-impl From<String> for BeforeEffect {
-    fn from(detail: String) -> Self {
-        Self::Other(detail)
-    }
-}
-
-impl From<&str> for BeforeEffect {
-    fn from(detail: &str) -> Self {
-        Self::Other(detail.into())
-    }
-}
-
-impl From<BeforeEffect> for String {
-    fn from(refusal: BeforeEffect) -> Self {
-        match refusal {
-            BeforeEffect::FrontChanged => "NotSent(\"front_not_granted\")".into(),
-            BeforeEffect::WriterBusy => "physical writer busy".into(),
-            BeforeEffect::Other(detail) => detail,
-        }
-    }
-}
-
 /// Why a front waits: a Claude Pending execution's typed refusal, or a held root recovery.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

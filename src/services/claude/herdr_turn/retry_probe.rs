@@ -14,8 +14,10 @@ use crate::services::claude_tui::busy_inject::Screen;
 /// One read of the cause a retry wait holds on.
 pub type CauseRead = Box<dyn FnMut() -> Screen + Send>;
 
+pub type RetryObservation = (Cause, CauseRead);
+
 thread_local! {
-    static LEFT: RefCell<Option<(Cause, CauseRead)>> = const { RefCell::new(None) };
+    static LEFT: RefCell<Option<RetryObservation>> = const { RefCell::new(None) };
 }
 
 /// The typed refusal of `cause` with `detail`, leaving the read of that cause on this thread.
@@ -37,7 +39,7 @@ pub(super) fn refused(
     wire
 }
 
-pub fn take() -> Option<(Cause, CauseRead)> {
+pub fn take() -> Option<RetryObservation> {
     LEFT.with(|left| left.borrow_mut().take())
 }
 

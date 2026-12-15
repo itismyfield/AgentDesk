@@ -5,7 +5,6 @@ pub mod human_input;
 pub mod input_owner;
 #[cfg(any(test, feature = "test-support"))]
 pub use input_owner::admission as input_admission;
-pub use input_owner::ingress as input_ingress;
 pub mod retained_notice;
 pub(in crate::services) use backstop::BackstopSlot;
 pub use backstop::spawn_turn_completion_idle_queue_listener;
@@ -26,7 +25,7 @@ pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fire
 #[path = "queue_io/cancel_reclaim_support_test.rs"]
 pub mod cancel_backstop_test_support;
 
-pub(in crate::services::discord) mod auto_queue_eligibility;
+pub mod auto_queue_eligibility;
 pub mod decision_drain;
 pub mod queued_head_inject;
 pub mod transport;
@@ -412,7 +411,7 @@ pub fn schedule_writer_ready_queue_kick(
 ) {
     super::task_supervisor::spawn_observed("writer_ready_queue_kick", async move {
         #[cfg(unix)]
-        match input_ingress::installed(&shared.mailbox(channel_id)).await {
+        match input_owner::ingress::installed(&shared.mailbox(channel_id)).await {
             Ok(true) => {
                 (shared.router_ports.owner_wake)(&shared, channel_id);
                 return;

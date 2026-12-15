@@ -13,7 +13,7 @@ impl AdmissionTicket {
     }
 
     /// The ticket a caller stored earlier; the owner refuses one it cannot use.
-    pub(super) fn stored(raw: &str) -> Self {
+    pub fn stored(raw: &str) -> Self {
         Self(raw.to_string())
     }
 

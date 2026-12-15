@@ -1,7 +1,7 @@
 use super::owner_input::OwnerTurn;
 use super::*;
 use crate::db::turns::TerminalOutcome;
-use crate::services::claude::herdr_turn::retry_probe::CauseRead;
+use crate::services::claude::herdr_turn::retry_probe::{CauseRead, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::inflight::row_removed;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
@@ -416,20 +416,11 @@ impl Failure {
         turn: &StreamingTurn<'_>,
         watch: Result<Option<row_removed::Watch>, String>,
         result: Attempt,
+        pending: Option<RetryObservation>,
     ) -> Attempt {
         let pre_key_hold =
             crate::services::claude_tui::owner_input::pre_key_hold_enabled(turn.channel_id);
-        let pending = crate::services::claude::herdr_turn::take_retry_probe();
         let Err(error) = result else { return Ok(()) };
-        let pending = pending.filter(|(cause, _)| {
-            RetryWaitCause::from_refusal(error.as_str()).as_ref() == Some(cause)
-        });
-        let error = match (&pending, error.proof()) {
-            (Some((cause, _)), Refusal::Unknown | Refusal::BeforeKey(Cause::Other)) => {
-                error.retry_wait(cause)
-            }
-            _ => error,
-        };
         let bound = crate::services::claude::herdr_turn::take_owner_bound_failure();
         let cancelled = turn
             .cancel
@@ -564,9 +555,10 @@ pub(super) fn run(
     sender: Sender<StreamMessage>,
     owner: Option<OwnerTurn>,
 ) -> Result<(), String> {
-    let Some(failure) = owner.as_ref().map(Failure::owner) else {
+    let failure = owner.as_ref().map(Failure::owner);
+    if failure.is_none() {
         return super::execute_inner(turn, start, sender, owner).map_err(String::from);
-    };
+    }
     crate::services::claude::herdr_turn::take_owner_bound_failure();
     let watch = row_removed::watch(turn.provider, turn.channel_id);
     let context = turn.clone();
@@ -601,7 +593,8 @@ pub(super) fn run(
         }
     }
     failure
-        .finish_attempt(&context, watch, result)
+        .expect("owner failure context")
+        .finish_attempt(&context, watch, result, None)
         .map_err(String::from)
 }
 

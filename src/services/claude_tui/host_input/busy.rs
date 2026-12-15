@@ -15,7 +15,6 @@ use crate::services::provider::CancelToken;
 use crate::services::session_host::HerdrTarget;
 
 pub type BusyProbe = Box<dyn FnMut() -> Screen + Send>;
-pub const TARGET_CHANGED: &str = "busy_target_identity_changed";
 
 #[derive(Clone, Copy)]
 pub enum BusyWait {
@@ -26,18 +25,34 @@ pub enum BusyWait {
 
 pub enum BusyOutcome {
     NotSent {
-        veto: Veto,
+        refusal: BusyRefusal,
         wait: BusyWait,
         probe: Option<BusyProbe>,
     },
-    TargetRefused(InputRefusal),
-    OwnerRefused,
-    Refused(String),
-    TargetChanged(BusyProbe),
     Submitted,
     Failed(&'static str),
     Uncertain(&'static str),
     Stopped,
+}
+
+pub enum BusyRefusal {
+    Veto(Veto),
+    Target(InputRefusal),
+    TargetChanged,
+    Owner,
+    Other(String),
+}
+
+impl BusyRefusal {
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Veto(veto) => format!("{veto:?}"),
+            Self::Target(refusal) => format!("input_target_refused: {refusal:?}"),
+            Self::TargetChanged => "busy_target_identity_changed".into(),
+            Self::Owner => "owner_refused".into(),
+            Self::Other(reason) => reason.clone(),
+        }
+    }
 }
 
 pub struct BusyReport {
@@ -55,7 +70,7 @@ impl BusyReport {
 
     fn not_sent(veto: Veto, probe: Option<BusyProbe>) -> Self {
         Self::outcome(BusyOutcome::NotSent {
-            veto,
+            refusal: BusyRefusal::Veto(veto),
             wait: match veto {
                 Veto::Modal | Veto::CopyMode => BusyWait::Turn,
                 Veto::InvalidInput => BusyWait::Never,
@@ -69,8 +84,12 @@ impl BusyReport {
         })
     }
 
-    fn refused(detail: String) -> Self {
-        Self::outcome(BusyOutcome::Refused(detail))
+    fn refused(refusal: BusyRefusal) -> Self {
+        Self::outcome(BusyOutcome::NotSent {
+            refusal,
+            wait: BusyWait::Never,
+            probe: None,
+        })
     }
 }
 
@@ -216,9 +235,12 @@ impl BusyObservation {
     }
 
     /// A stable diagnostic from the captured observation, for the intake disposition log.
-    pub fn held_reason(&self) -> Option<(bool, &'static str)> {
-        self.held_reason
-            .map(|reason| (reason == HeldReason::OutputNotReady, reason.as_str()))
+    pub fn held_reason(&self) -> Option<&'static str> {
+        self.held_reason.map(HeldReason::as_str)
+    }
+
+    pub fn output_not_ready(&self) -> bool {
+        self.held_reason == Some(HeldReason::OutputNotReady)
     }
 
     pub fn transcript(&self) -> Option<&Path> {
@@ -311,7 +333,11 @@ impl BusyObservation {
     }
 
     fn target_changed(&self) -> BusyReport {
-        BusyReport::outcome(BusyOutcome::TargetChanged(self.probe()))
+        BusyReport::outcome(BusyOutcome::NotSent {
+            refusal: BusyRefusal::TargetChanged,
+            wait: BusyWait::Unproven,
+            probe: Some(self.probe()),
+        })
     }
 }
 
@@ -319,7 +345,7 @@ struct Refused(InputRefusal);
 
 impl Refused {
     fn submit(&self, _request: &Request<'_>) -> BusyReport {
-        BusyReport::outcome(BusyOutcome::TargetRefused(self.0))
+        BusyReport::refused(BusyRefusal::Target(self.0))
     }
 }
 

@@ -3,7 +3,7 @@ use super::{
     ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
     Value, claude_handoff, owned_busy::dead_bound, start_target,
 };
-use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Failure};
+use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
 use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
 pub(super) async fn checked_context(
@@ -24,7 +24,7 @@ pub(super) async fn checked_context(
     {
         let claim = super::claim_turn(mailbox, front.1.message_id, front)
             .await?
-            .ok_or(crate::domain::retry_wait::BeforeEffect::FrontChanged)?;
+            .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
         mailbox
             .reject_queued_routine(
                 (claim.front().clone(), claim.number()),
@@ -259,11 +259,7 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
             BusyState::Busy => Screen::ActiveTurn,
             BusyState::Held | BusyState::Legacy => Screen::Unknown,
         };
-        (
-            screen,
-            logical,
-            observation.held_reason().map(|(_, reason)| reason),
-        )
+        (screen, logical, observation.held_reason())
     };
     // Ready or Busy is a live execution's read here (Claude's reader checks it first); anything
     // else on a Bound row may be a dead one.

@@ -305,7 +305,7 @@ fn unavailable_herdr_output_keeps_owned_input_in_custody_pg() {
         let _unselected = test_override::force_channels(&[]);
         let observed = read();
         assert_eq!(observed.state(), BusyState::Held);
-        assert_eq!(observed.held_reason(), Some((true, "output_not_ready")));
+        assert_eq!(observed.held_reason(), Some("output_not_ready"));
         assert!(observed.transcript().is_none());
         assert!(
             !ready.admits_for_test(&intended),

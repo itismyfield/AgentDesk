@@ -164,7 +164,7 @@ mod unwind {
         tokio::task::spawn_blocking(move || inside(&Err(EffectFailure::before_key(HELD))))
             .await
             .unwrap();
-        let exit = failure.finish_attempt(&turn, watch, Err(EffectFailure::before_key(HELD)));
+        let exit = failure.finish_attempt(&turn, watch, Err(EffectFailure::before_key(HELD)), None);
         let refusal = exit.as_ref().unwrap_err();
         assert!(refusal.proof().surely_unsent());
         assert_eq!(refusal.as_str(), HELD, "the owner keeps its front");

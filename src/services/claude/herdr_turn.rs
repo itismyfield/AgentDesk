@@ -559,7 +559,7 @@ pub fn release_hold(nonce: &str) -> HoldRelease {
 }
 
 /// Unlinks the same validated nonce path for ordinary and durable hold release.
-pub fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
+pub(crate) fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
     let path = hold_path(nonce)?;
     unlink_path(&path).map(|removed| (path, removed))
 }
@@ -1007,7 +1007,6 @@ mod pending;
 use pending::pending_source;
 pub mod retry_probe;
 use live_reader::read_to_provider_terminal;
-pub use retry_probe::take as take_retry_probe;
 pub mod start_offset;
 mod terminal_replay;
 pub use terminal_replay::closed_own_turn;

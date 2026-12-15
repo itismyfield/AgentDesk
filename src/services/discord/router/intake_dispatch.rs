@@ -203,7 +203,7 @@ pub(crate) fn dispatch_live_text_intake<'a, 'b: 'a>(
         let waits = admission_waits_for_custody(&admission);
         // An owner admission moves the checkpoint only once it is Accepted.
         let waits = waits
-            || super::super::queue_io::input_ingress::adopt(
+            || super::super::queue_io::input_owner::ingress::adopt(
                 deps.shared,
                 &submission.provider,
                 submission.request.channel_id,
@@ -383,7 +383,7 @@ pub(crate) async fn finish_admitted_local(
     permit: LocalAdmissionPermit,
     submission: IntakeSubmission,
 ) -> Result<super::IntakeExecution, super::super::Error> {
-    use super::super::queue_io::input_ingress::{self, IntakeSource};
+    use super::super::queue_io::input_owner::ingress::{self, IntakeSource};
 
     if !permit.permits_submission(&submission) {
         tracing::error!(
@@ -401,7 +401,7 @@ pub(crate) async fn finish_admitted_local(
         _ => IntakeSource::Live,
     };
     if submission.owner.is_none()
-        && let Some(intake) = input_ingress::intake(
+        && let Some(intake) = ingress::intake(
             deps.shared,
             &submission.provider,
             &submission.request,

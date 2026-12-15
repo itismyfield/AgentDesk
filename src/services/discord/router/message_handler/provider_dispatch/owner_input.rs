@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use super::StreamingTurn;
+use crate::services::claude::herdr_turn::retry_probe::{self, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::BusyOperation;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
@@ -23,7 +24,7 @@ use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure, NoKey, Refusal,
 };
 use crate::services::discord::queue_io::input_owner::{
-    delay_notice, held_watch, pump, restart_seed, target,
+    delay_notice, held_watch, ingress, pump, restart_seed, start, target,
 };
 use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -203,7 +204,6 @@ pub(in crate::services::discord) fn owner_drive(
         #[cfg(unix)]
         let settle = (runtime.clone(), front.1.message_id);
         let handoff = async move {
-            use crate::services::discord::queue_io::input_ingress as ingress;
             let original = front.clone();
             #[cfg(unix)]
             if runtime.as_ref().is_some_and(|shared| {
@@ -507,7 +507,8 @@ pub(in crate::services::discord) async fn hand_busy(
         return Err(unobserved());
     }
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
-    let claim = claim.ok_or(crate::domain::retry_wait::BeforeEffect::FrontChanged)?;
+    let claim =
+        claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
     // The running turn's token learns the attempt before its paste can land a row.
     let active = mailbox.cancel_token().await.ok().flatten();
     if let (Some(active), Some(attempt)) = (active, owner.attempt["nonce"].as_str())
@@ -579,10 +580,8 @@ async fn paste_busy(
         match super::super::input_payload::busy_body(channel, item, pool.as_ref()).await {
             Ok(body) => bodies.push(body),
             Err(_) => {
-                let _ = settled.send(Err(Failure::veto(NoKey::new(
-                    Cause::Uploads,
-                    "upload_materialization_failed",
-                ))));
+                let refusal = NoKey::new(Cause::Uploads, "upload_materialization_failed");
+                let _ = settled.send(Err(Failure::veto(refusal)));
                 return None;
             }
         }
@@ -791,9 +790,8 @@ pub(in crate::services::discord) async fn admit_start(
     channel: ChannelId,
     (turn_id, text): (&str, &str),
     mut provenance: serde_json::Value,
-) -> Option<crate::services::discord::queue_io::input_ingress::Intake> {
-    use crate::services::discord::queue_io::input_ingress::{self as ingress, Intake};
-    use crate::services::discord::queue_io::input_owner::start;
+) -> Option<ingress::Intake> {
+    use ingress::Intake;
     let execution = ingress::execution(&shared.provider, channel.get());
     if !execution.owner_takes(InputOrigin::HttpStart) {
         return None;
@@ -1113,7 +1111,8 @@ async fn start_idle(
     }
     let (held, holder) = (front.clone(), mailbox.clone());
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
-    let claim = claim.ok_or(crate::domain::retry_wait::BeforeEffect::FrontChanged)?;
+    let claim =
+        claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
     if let Wait::Reject(reason) = wait {
         return start_wait::reject(&shared, channel, (&mailbox, &claim), reason).await;
     }
@@ -1567,14 +1566,30 @@ pub(super) struct Launch {
 }
 
 impl Launch {
-    pub(super) fn finish(self, driven: Result<(), String>) -> Attempt {
-        let driven = self.guard.finish(driven.map_err(Failure::from), || {
-            Failure::before_key("launch_not_owned")
-        });
-        self.attempted
-            .take()
-            .and_then(Result::err)
-            .map_or(driven, Err)
+    pub(super) fn finish(
+        self,
+        drive: impl FnOnce() -> Result<(), String>,
+    ) -> (Attempt, Option<RetryObservation>) {
+        drop(retry_probe::take());
+        let driven = drive();
+        let pending = retry_probe::take();
+        if let Some(Err(error)) = self.attempted.take() {
+            return (Err(error), None);
+        }
+        let not_owned = || Failure::before_key("launch_not_owned");
+        match (driven, pending) {
+            (Err(detail), Some(probe)) => {
+                let cause = Cause::from(&probe.0);
+                (
+                    Err(Failure::before_key(NoKey::new(cause, detail))),
+                    Some(probe),
+                )
+            }
+            (result, _) => (
+                self.guard.finish(result.map_err(Failure::from), not_owned),
+                None,
+            ),
+        }
     }
 }
 
@@ -1615,14 +1630,13 @@ pub(super) fn execute_front<'a>(
     let watch =
         crate::services::discord::inflight::row_removed::watch(turn.provider, turn.channel_id);
     let context = turn.clone();
-    drop(crate::services::claude::herdr_turn::take_retry_probe());
     let inside = failure.guard_reply(reply.clone(), turn.cancel.clone());
-    let result = match cold_retry::take(&turn, &sender, claim, owner, inside) {
-        Some(Taken::Done(result)) => result,
-        Some(Taken::Launch(launch)) => launch.finish(drive(turn, sender)),
-        None => Err(Failure::before_key("not_owned")),
+    let (result, pending) = match cold_retry::take(&turn, &sender, claim, owner, inside) {
+        Some(Taken::Done(result)) => (result, None),
+        Some(Taken::Launch(launch)) => launch.finish(|| drive(turn, sender)),
+        None => (Err(Failure::before_key("not_owned")), None),
     };
-    let result = failure.finish_attempt(&context, watch, result);
+    let result = failure.finish_attempt(&context, watch, result, pending);
     reply(&result);
     result
 }

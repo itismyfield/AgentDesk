@@ -8,8 +8,8 @@ use super::drive::FrontClaim;
 use super::effect::{self, Clock, Completion, Leaf, PreparedPayload, parse};
 use super::refusal::Failure;
 use super::target::TargetKey;
-use crate::domain::retry_wait::BeforeEffect;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
+use crate::services::turn_orchestrator::queued_head::v2::BeforeEffect;
 
 type Lane = tokio::sync::Mutex<()>;
 

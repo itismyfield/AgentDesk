@@ -1,6 +1,5 @@
-#[cfg(unix)]
-use crate::domain::retry_wait::BeforeEffect;
 use crate::domain::retry_wait::RetryCause;
+use crate::services::turn_orchestrator::queued_head::v2::BeforeEffect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -35,15 +34,16 @@ pub enum Cause {
     BootstrapWaiting,
     InvalidPrompt,
     OutputNotReady,
-    DeadBoundRecovery,
+    DeadBoundReobserve,
+    DeadBoundRetry,
     PendingUnplaced,
     PendingUnstarted,
     PendingUnproven,
     OwnLaunchTimeout,
-    RootRecoveryHeld,
-    ClaudeHandoff,
-    TargetChanged,
     StartFailed,
+    TargetChanged,
+    RootRecoveryHeld,
+    ClaudeHandoffHeld,
     Other,
 }
 
@@ -83,6 +83,18 @@ impl NoKey {
     }
 }
 
+impl From<String> for NoKey {
+    fn from(detail: String) -> Self {
+        Self::new(Cause::Other, detail)
+    }
+}
+
+impl From<&str> for NoKey {
+    fn from(detail: &str) -> Self {
+        Self::new(Cause::Other, detail)
+    }
+}
+
 impl std::fmt::Display for NoKey {
     fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Display::fmt(&self.detail, fmt)
@@ -101,43 +113,43 @@ pub struct Failure {
     wire: String,
 }
 
+impl From<&RetryCause> for Cause {
+    fn from(wait: &RetryCause) -> Self {
+        match wait {
+            RetryCause::PendingUnplaced { .. } => Self::PendingUnplaced,
+            RetryCause::PendingUnstarted { .. } => Self::PendingUnstarted,
+            RetryCause::PendingUnproven { .. } => Self::PendingUnproven,
+            RetryCause::OwnLaunchTimeout { .. } => Self::OwnLaunchTimeout,
+            RetryCause::RootRecoveryHeld => Self::RootRecoveryHeld,
+            RetryCause::IdleUnobserved => Self::IdleUnobserved,
+        }
+    }
+}
+
 impl Failure {
-    pub fn output_not_ready(reason: &str) -> Self {
-        Self::veto(NoKey::new(Cause::OutputNotReady, reason))
-    }
-
-    pub fn dead_bound_recovery(reason: String) -> Self {
-        Self::veto(NoKey::new(Cause::DeadBoundRecovery, reason))
-    }
-
     pub fn start_failed() -> Self {
         Self::veto(NoKey::new(Cause::StartFailed, "owner_start_failed"))
     }
 
-    pub fn retry_wait(mut self, wait: &RetryCause) -> Self {
-        self.proof = Refusal::BeforeKey(match wait {
-            RetryCause::PendingUnplaced { .. } => Cause::PendingUnplaced,
-            RetryCause::PendingUnstarted { .. } => Cause::PendingUnstarted,
-            RetryCause::PendingUnproven { .. } => Cause::PendingUnproven,
-            RetryCause::OwnLaunchTimeout { .. } => Cause::OwnLaunchTimeout,
-            RetryCause::RootRecoveryHeld => Cause::RootRecoveryHeld,
-            RetryCause::IdleUnobserved => Cause::IdleUnobserved,
-        });
-        self
+    pub fn output_not_ready() -> Self {
+        Self::veto(NoKey::new(Cause::OutputNotReady, "output_not_ready"))
     }
 
-    pub fn before_key(detail: impl Into<String>) -> Self {
+    pub fn dead_bound_recovery(reason: &str) -> Self {
+        Self::veto(NoKey::new(Cause::DeadBoundReobserve, reason))
+    }
+
+    pub fn before_key(detail: impl Into<NoKey>) -> Self {
         let detail = detail.into();
-        if detail.strip_prefix("NotSent(\"").is_some() {
+        if detail.as_str().strip_prefix("NotSent(\"").is_some() {
             return Self {
-                proof: Refusal::BeforeKey(Cause::Other),
-                wire: detail,
+                proof: Refusal::BeforeKey(detail.cause),
+                wire: detail.detail,
             };
         }
-        Self::veto(NoKey::new(Cause::Other, detail))
+        Self::veto(detail)
     }
 
-    #[cfg(unix)]
     pub(in crate::services::discord) fn before_effect(refusal: BeforeEffect) -> Self {
         match refusal {
             BeforeEffect::FrontChanged => {
@@ -157,8 +169,7 @@ impl Failure {
         }
     }
 
-    #[cfg(unix)]
-    pub(super) fn failed(detail: String) -> Self {
+    pub fn failed(detail: String) -> Self {
         Self {
             proof: Refusal::BeforeContent,
             wire: format!("Failed({detail:?})"),
@@ -174,7 +185,6 @@ impl Failure {
     }
 }
 
-#[cfg(unix)]
 impl From<BeforeEffect> for Failure {
     fn from(refusal: BeforeEffect) -> Self {
         Self::before_effect(refusal)

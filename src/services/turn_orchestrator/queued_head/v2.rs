@@ -1,7 +1,6 @@
 //! The V2 input owner the mailbox actor holds for a channel's queue file.
 use super::v2_types::*;
 use super::{HeadPhase, PendingQueueItem, QueueIdentity};
-use crate::domain::retry_wait::BeforeEffect;
 #[cfg(any(test, feature = "test-support"))]
 use sha2::Digest;
 use std::path::PathBuf;
@@ -51,7 +50,7 @@ pub struct Owner {
     pub snapshot: SnapshotV2,
     pub path: PathBuf,
     pub bytes: Option<String>,
-    pub pending: Option<(String, SnapshotV2)>,
+    pub(crate) pending: Option<(String, SnapshotV2)>,
     pub fault: Fault,
     native_reservation: Option<uuid::Uuid>,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
@@ -897,3 +896,32 @@ pub(crate) mod retry_wait_tests;
 #[cfg(all(test, unix))]
 #[path = "v2/unit_tests.rs"]
 mod unit_tests;
+
+#[derive(Debug)]
+pub enum BeforeEffect {
+    FrontChanged,
+    WriterBusy,
+    Other(String),
+}
+
+impl From<String> for BeforeEffect {
+    fn from(detail: String) -> Self {
+        Self::Other(detail)
+    }
+}
+
+impl From<&str> for BeforeEffect {
+    fn from(detail: &str) -> Self {
+        Self::Other(detail.into())
+    }
+}
+
+impl From<BeforeEffect> for String {
+    fn from(refusal: BeforeEffect) -> Self {
+        match refusal {
+            BeforeEffect::FrontChanged => "NotSent(\"front_not_granted\")".into(),
+            BeforeEffect::WriterBusy => "physical writer busy".into(),
+            BeforeEffect::Other(detail) => detail,
+        }
+    }
+}

@@ -8,7 +8,6 @@ use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::{
     drive::{Front, Handoff},
-    effect::Completion,
     refusal::{Attempt, Cause, Failure, NoKey},
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
@@ -308,9 +307,7 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     let front = rig.front().await;
     for refusal in [
         Failure::veto(NoKey::new(Cause::Modal, "Modal")),
-        Completion::Failed("stash_failed".into())
-            .for_handoff()
-            .unwrap_err(),
+        Failure::failed("stash_failed".into()),
     ] {
         let error = refusal.as_str().to_owned();
         let held = Err(error.clone());

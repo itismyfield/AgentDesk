@@ -51,7 +51,7 @@ pub struct AttemptRow {
     pub trigger: &'static str,
     pub head_message_id: u64,
     pub queued_generation: u64,
-    skipped_parked: usize,
+    pub skipped_parked: usize,
     pub outcome: &'static str,
     pub reason: &'static str,
     pub head_state: &'static str,

@@ -354,7 +354,7 @@ pub(in crate::services::discord) async fn fail_writer_front(
                 mailbox, input, front,
             )
             .await?
-            .ok_or(crate::domain::retry_wait::BeforeEffect::FrontChanged)?;
+            .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
             super::boot_custody::watch_notice_sources(
                 (shared, &http),
                 provider,

@@ -26,11 +26,13 @@ fn source_hold(observation: &BusyObservation) -> HoldKind {
 }
 
 fn held_source(observation: &BusyObservation) -> Failure {
-    let detail = match observation.held_reason() {
-        Some((true, reason)) => return Failure::output_not_ready(reason),
-        Some((false, reason)) => format!("{SOURCE_HELD}: {reason}"),
-        None => SOURCE_HELD.to_owned(),
-    };
+    if observation.output_not_ready() {
+        return Failure::output_not_ready();
+    }
+    let detail = observation.held_reason().map_or_else(
+        || SOURCE_HELD.to_owned(),
+        |reason| format!("{SOURCE_HELD}: {reason}"),
+    );
     Failure::veto(NoKey::new(Cause::PaneUnavailable, detail))
 }
 
@@ -174,7 +176,7 @@ impl OwnerTurn {
         let registered = match registered {
             Ok(registered) => registered,
             Err(error) => {
-                if !matches!(observation.held_reason(), Some((true, _)))
+                if !observation.output_not_ready()
                     && owner.mailbox.has_active_turn().await == Ok(false)
                 {
                     return owner
@@ -241,7 +243,7 @@ impl OwnerTurn {
             move || marked.mark(),
         )
         .await;
-        let (reason, probe) = match recovery {
+        let (refusal, reason, probe) = match recovery {
             Ok(()) => return Ok((Some(self.finish_reobservation().await?), false)),
             Err(Refused(reason)) => {
                 decided(channel, "discard", &reason, observation);
@@ -255,6 +257,7 @@ impl OwnerTurn {
                 return Err(());
             }
             Err(Reobserve(reason)) => (
+                Failure::dead_bound_recovery(&reason),
                 reason,
                 recovery_probe(
                     host,
@@ -264,12 +267,15 @@ impl OwnerTurn {
                     self.front(),
                 ),
             ),
-            Err(Retry(reason)) => (reason, None),
+            Err(Retry(reason)) => (
+                Failure::veto(NoKey::new(Cause::DeadBoundRetry, &reason)),
+                reason,
+                None,
+            ),
         };
         decided(channel, "hold", &reason, observation);
         // When the exact read cannot be built, re-resolve on the next look.
         let probe = probe.unwrap_or_else(|| Box::new(|| Screen::Ready));
-        let refusal = Failure::dead_bound_recovery(reason);
         hold(
             (shared, HoldKind::Identity, &refusal),
             &self.mailbox,
@@ -430,8 +436,8 @@ fn prepare(
     observation: BusyObservation,
 ) -> Result<Registration, Failure> {
     let unavailable = || Failure::veto(NoKey::new(Cause::PaneUnavailable, SOURCE_HELD));
-    if let Some((true, reason)) = observation.held_reason() {
-        return Err(Failure::output_not_ready(reason));
+    if observation.output_not_ready() {
+        return Err(held_source(&observation));
     }
     let transcript = observation
         .transcript()
@@ -548,7 +554,7 @@ fn decided(channel: ChannelId, decision: &str, reason: &str, observation: &BusyO
         decision,
         reason,
         screen = ?observation.state(),
-        held_reason = observation.held_reason().map(|(_, reason)| reason),
+        held_reason = observation.held_reason(),
         "herdr busy entry decision"
     );
 }
