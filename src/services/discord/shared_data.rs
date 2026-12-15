@@ -443,7 +443,6 @@ pub fn make_shared_data_for_tests_with_ports(
             model_overrides: dashmap::DashMap::new(),
             fast_mode_channels: dashmap::DashSet::new(),
             fast_mode_session_reset_pending: dashmap::DashSet::new(),
-            codex_goals_channels: dashmap::DashSet::new(),
             codex_goals_session_reset_pending: dashmap::DashSet::new(),
             node_overrides: dashmap::DashMap::new(),
             model_session_reset_pending: dashmap::DashSet::new(),

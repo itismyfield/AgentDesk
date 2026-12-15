@@ -79,12 +79,16 @@ impl LaunchOptionsSnapshot {
         names
             .into_iter()
             .filter_map(|name| {
-                let before = stored.fields.get(name).cloned().unwrap_or_default();
-                let after = self.fields.get(name).cloned().unwrap_or_default();
+                let before = stored
+                    .fields
+                    .get(name)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let after = self.fields.get(name).map(Vec::as_slice).unwrap_or_default();
                 (before != after).then(|| LaunchOptionChange {
                     name: name.to_string(),
-                    before,
-                    after,
+                    before: diagnostic_value(name, before).to_owned(),
+                    after: diagnostic_value(name, after).to_owned(),
                 })
             })
             .collect()
@@ -135,11 +139,51 @@ pub(crate) fn write_snapshot(
     Ok(())
 }
 
+fn diagnostic_value<'a>(field: &str, values: &'a [String]) -> &'a str {
+    let value = match values {
+        [] => return "<none>",
+        [value] => value.as_str(),
+        _ => return "<redacted>",
+    };
+    let allowed = value == "<none>"
+        || match field {
+            "model" => matches!(
+                value,
+                "default"
+                    | "gpt-5"
+                    | "gpt-5-codex"
+                    | "gpt-5.1-codex-max"
+                    | "gpt-5.1-codex-mini"
+                    | "gpt-5.2"
+                    | "gpt-5.2-codex"
+                    | "gpt-5.3-codex"
+                    | "gpt-5.3-codex-spark"
+                    | "gpt-5.4"
+                    | "gpt-5.4-mini"
+                    | "gpt-5.5"
+                    | "gpt-6-astra"
+                    | "gpt-6-luna"
+                    | "gpt-6-sol"
+                    | "o3"
+                    | "o4-mini"
+            ),
+            "reasoning_effort" => {
+                matches!(value, "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
+            }
+            "compact_token_limit" => value.len() <= 20 && value.parse::<u64>().is_ok(),
+            "readonly_mode" | "fast_mode_enabled" | "goals_enabled" | "direct_tui_hooks" => {
+                matches!(value, "true" | "false")
+            }
+            _ => false,
+        };
+    if allowed { value } else { "<redacted>" }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LaunchOptionChange {
     name: String,
-    before: Vec<String>,
-    after: Vec<String>,
+    before: String,
+    after: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,14 +241,7 @@ impl LaunchOptionsMismatch {
             Self::Changed(Err(why)) => why.clone(),
             Self::Changed(Ok(changes)) => changes
                 .iter()
-                .map(|change| {
-                    format!(
-                        "{}: {} -> {}",
-                        change.name,
-                        change.before.join("|").escape_debug(),
-                        change.after.join("|").escape_debug()
-                    )
-                })
+                .map(|change| format!("{}: {} -> {}", change.name, change.before, change.after))
                 .collect::<Vec<_>>()
                 .join("; "),
         }

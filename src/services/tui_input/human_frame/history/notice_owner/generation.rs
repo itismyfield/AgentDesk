@@ -60,18 +60,14 @@ impl WorkCache {
                 .flatten();
         }
         let state = store.ledger().input_notices();
-        self.records.retain(|id, _| {
+        let open = |id: &RecordId| {
             state
                 .evidence
                 .get(id)
-                .is_some_and(|e| !state.terminal(store.ledger(), id, e))
-        });
-        self.delivery.retain(|id, _| {
-            state
-                .evidence
-                .get(id)
-                .is_some_and(|e| !state.terminal(store.ledger(), id, e))
-        });
+                .is_some_and(|e| e.raw_record().is_some() && !state.terminal(store.ledger(), id, e))
+        };
+        self.records.retain(|id, _| open(id));
+        self.delivery.retain(|id, _| open(id));
         let mut selected = HashSet::new();
         for (id, deps, revision) in self.survey(store, owners) {
             let kept = self.records.get(id);
@@ -101,17 +97,15 @@ impl WorkCache {
     /// Whether [`Self::select`] would pick nothing now: each unsettled record waits on its retry or
     /// on a dependency that has not changed. Reads stamps only and keeps no state.
     pub(crate) fn waiting(&self, store: &ChannelStore, owners: &Batch) -> bool {
-        if self.binding.is_none() && !store.ledger().input_notices().evidence.is_empty() {
-            return false;
-        }
         self.survey(store, owners)
             .into_iter()
             .all(|(id, deps, revision)| {
-                self.records.get(id).is_some_and(|kept| {
-                    kept.dependencies == deps
-                        && kept.revision == revision
-                        && kept.retry.is_none_or(|at| Instant::now() < at)
-                })
+                self.binding.is_some()
+                    && self.records.get(id).is_some_and(|kept| {
+                        kept.dependencies == deps
+                            && kept.revision == revision
+                            && kept.retry.is_none_or(|at| Instant::now() < at)
+                    })
             })
     }
 
@@ -125,7 +119,19 @@ impl WorkCache {
         let mut open = state
             .evidence
             .iter()
-            .filter(|(id, evidence)| !state.terminal(store.ledger(), id, evidence))
+            .filter_map(|(id, evidence)| {
+                evidence.raw_record()?;
+                if state.terminal(store.ledger(), id, evidence) {
+                    return None;
+                }
+                let revision = state.revision(id);
+                let unchanged_debt = state.unresolved.contains_key(id)
+                    && self
+                        .records
+                        .get(id)
+                        .is_some_and(|kept| kept.revision == revision);
+                (!unchanged_debt).then_some((id, revision))
+            })
             .peekable();
         if open.peek().is_none() {
             return Vec::new();
@@ -134,7 +140,7 @@ impl WorkCache {
         let binding = self.binding.as_deref().and_then(fingerprint);
         let mut fingerprints = super::context_observation::Observations::default();
         let mut sources = HashMap::new();
-        open.map(|(id, _)| {
+        open.map(|(id, revision)| {
             let deps = sources.entry(&id.0).or_insert_with(|| {
                 let cursor = store.cursor(&id.0);
                 let contexts = context_dependencies(
@@ -154,7 +160,7 @@ impl WorkCache {
                     contexts,
                 }
             });
-            (id, deps.clone(), state.revision(id))
+            (id, deps.clone(), revision)
         })
         .collect()
     }
