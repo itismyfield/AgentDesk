@@ -90,9 +90,14 @@ impl ChannelStore {
                 (source_key(source), witness)
             })
             .collect();
+        let (rotation, checkpoint) =
+            match latched.and_then(|()| self.binding_snapshot().map_err(read)) {
+                Ok((rotation, checkpoint, _)) => (Ok(rotation), Ok(checkpoint)),
+                Err(error) => (Err(error.clone()), Err(error)),
+            };
         TransitionFacts {
-            rotation: latched.clone().and_then(|()| self.rotation().map_err(read)),
-            checkpoint: latched.and_then(|()| self.binding_checkpoint().map_err(read)),
+            rotation,
+            checkpoint,
             witnesses,
         }
     }

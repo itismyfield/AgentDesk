@@ -138,7 +138,7 @@ fn new_tui_turn_behind_row(
                     .as_ref()
                     .filter(|_| !own)
                     .map(|state| (state.user_msg_id, state.started_at.clone()));
-                Some(PriorTurnObservation {
+                PendingStartView::PriorTurn(PriorTurnObservation {
                     view: PriorTurnView {
                         inflight_present: inflight.is_some(),
                         inflight_is_own_anchor: own,
@@ -167,7 +167,7 @@ fn new_tui_turn_behind_row(
                 )
                 .await;
                 if !started {
-                    return false;
+                    return ClaimOutcome::Retry;
                 }
                 let provider = crate::services::provider::ProviderKind::Claude;
                 let tui = root.join("tui.jsonl");
@@ -190,7 +190,7 @@ fn new_tui_turn_behind_row(
                 fresh.injected_prompt_message_id = Some(record.anchor_message_id);
                 write_inflight_fixture(&root, &provider, &fresh);
                 claims.fetch_add(1, Ordering::SeqCst);
-                true
+                ClaimOutcome::Claimed
             })
         });
         let reclaim: ReclaimOrphanFn = Box::new(|shared, record| {

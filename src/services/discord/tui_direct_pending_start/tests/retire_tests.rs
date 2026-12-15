@@ -99,7 +99,7 @@ fn post_abort_promote_arguments() {
     assert_eq!(calls, 0);
 }
 
-fn recording_claim(claimed: bool) -> (ClaimFn, Arc<Mutex<Vec<u64>>>) {
+fn recording_claim() -> (ClaimFn, Arc<Mutex<Vec<u64>>>) {
     let claims = Arc::new(Mutex::new(Vec::new()));
     let claims_for_fn = claims.clone();
     let claim: ClaimFn = Box::new(move |_shared, record| {
@@ -107,21 +107,23 @@ fn recording_claim(claimed: bool) -> (ClaimFn, Arc<Mutex<Vec<u64>>>) {
         let anchor = record.anchor_message_id;
         Box::pin(async move {
             claims.lock().unwrap().push(anchor);
-            claimed
+            ClaimOutcome::Claimed
         })
     });
     (claim, claims)
 }
 
 fn finalized_view() -> ViewFn {
-    Box::new(|_shared, _record| Box::pin(async move { Some(obs(base_view())) }))
+    Box::new(|_shared, _record| {
+        Box::pin(async move { PendingStartView::PriorTurn(obs(base_view())) })
+    })
 }
 
 /// Mailbox held by another turn with no inflight row: the live 20:53 shape.
 fn mailbox_blocked_view() -> ViewFn {
     Box::new(|_shared, _record| {
         Box::pin(async move {
-            Some(obs(PriorTurnView {
+            PendingStartView::PriorTurn(obs(PriorTurnView {
                 mailbox_blocking_turn_present: true,
                 ..base_view()
             }))
@@ -155,7 +157,7 @@ async fn restored_finished_records_retire_without_claim_or_abort() {
         3,
         "all finished records are stored under the synthetic channel"
     );
-    let (claim, claims) = recording_claim(true);
+    let (claim, claims) = recording_claim();
     let claim = Arc::new(claim);
     let (abort_cleanup, abort_calls, _) = recording_abort_cleanup();
     let abort_cleanup = Arc::new(abort_cleanup);
@@ -219,7 +221,7 @@ async fn retire_during_final_orphan_reclaim_skips_the_abort() {
     persist(&finished).unwrap();
     let view: ViewFn = Box::new(|_shared, _record| {
         Box::pin(async move {
-            Some(PriorTurnObservation {
+            PendingStartView::PriorTurn(PriorTurnObservation {
                 view: PriorTurnView {
                     inflight_present: true,
                     mailbox_blocking_turn_present: true,
@@ -240,7 +242,7 @@ async fn retire_during_final_orphan_reclaim_skips_the_abort() {
             Box::pin(async move { ReclaimStaleForeignOutcome::None })
         })
     };
-    let (claim, claims) = recording_claim(true);
+    let (claim, claims) = recording_claim();
     let (abort_cleanup, abort_calls, _) = recording_abort_cleanup();
     let worker = tokio::spawn(run_worker(
         shared,
@@ -283,7 +285,7 @@ async fn visibly_completed_anchor_retires_record_and_stops_its_worker() {
     };
     persist(&finished).unwrap();
     persist(&captured).unwrap();
-    let (claim, claims) = recording_claim(true);
+    let (claim, claims) = recording_claim();
     let (abort_cleanup, abort_calls, _) = recording_abort_cleanup();
     let worker = tokio::spawn(run_worker(
         shared,
@@ -307,9 +309,5 @@ async fn visibly_completed_anchor_retires_record_and_stops_its_worker() {
 
     assert!(claims.lock().unwrap().is_empty());
     assert_eq!(abort_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        durable_anchors(),
-        vec![captured.anchor_message_id],
-        "a captured-source restart obligation is not retired"
-    );
+    assert!(durable_anchors().is_empty());
 }

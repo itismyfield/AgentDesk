@@ -84,11 +84,7 @@ pub enum QueuedRun {
     NotAdmitted,
     /// Admission could not restore the dequeued head.
     RejectedRestore,
-    /// The value the caller's post-admission step returned, then the finished intake's result.
-    Finished {
-        after_admission: bool,
-        result: Result<IntakeExecution, Error>,
-    },
+    Finished(Result<IntakeExecution, Error>),
 }
 
 #[derive(Clone, Copy)]
@@ -96,8 +92,6 @@ pub struct RouterPorts {
     /// Wakes the channel's owner drive.
     #[cfg(unix)]
     pub owner_wake: fn(&Arc<SharedData>, ChannelId),
-    /// Whether a late admission settles the channel's queued markers after dispatch.
-    pub checkpoint_waits: fn(ChannelId) -> bool,
     /// Whether the hosted TUI must defer a queued turn's promotion.
     pub promote_readiness_blocked:
         for<'a> fn(&'a Arc<SharedData>, &'a ProviderKind, ChannelId) -> PromoteBlockedFuture<'a>,
@@ -105,7 +99,7 @@ pub struct RouterPorts {
     pub admit_and_finish_queued: for<'a> fn(
         &'a IntakeDeps<'a>,
         QueuedAdmission<'a>,
-        PortFuture<'a, bool>,
+        PortFuture<'a, ()>,
     ) -> PortFuture<'a, QueuedRun>,
     /// Starts an exact retry once the channel's mailbox is free.
     pub start_exact_retry: for<'a> fn(

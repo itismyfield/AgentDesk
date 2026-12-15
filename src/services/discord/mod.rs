@@ -83,6 +83,7 @@ use adk_discord::services::discord::reaction_lifecycle;
 use adk_discord::services::discord::readopted_mailbox_ledger;
 use adk_discord::services::discord::relay_coord;
 use adk_discord::services::discord::relay_health;
+use adk_engine::services::discord::health::relay_state::lease::LeaseToken;
 use adk_engine::services::discord::recovery_known_ids;
 pub(crate) mod relay_recovery;
 use adk_discord::services::discord::replace_outcome_policy;
@@ -288,7 +289,7 @@ pub(crate) use queue_io::input_owner::{
 #[cfg(all(test, unix))]
 pub(crate) use router::TurnKind;
 #[cfg(test)]
-pub(crate) use router::{checkpoint_waits_for_admission, execute_intake_turn_core};
+pub(crate) use router::execute_intake_turn_core;
 #[cfg(unix)]
 pub(crate) use session_relay_sink::run_session_bound_discord_relay_supervisor;
 pub(in crate::services::discord) use shared_state::{

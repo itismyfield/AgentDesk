@@ -19,7 +19,7 @@ use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, Wr
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::channel_policy::{Adoption, Candidate, Site};
 use crate::services::tui_o::cutover;
-use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
+use crate::services::tui_o::ownership::{GatewayObservation, OwnershipGate};
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::ChannelStore;
 
@@ -401,7 +401,7 @@ impl Readiness {
 }
 
 type Published = (
-    watch::Receiver<GatewayOwnership>,
+    watch::Receiver<GatewayObservation>,
     watch::Receiver<bool>,
     watch::Receiver<bool>,
 );
@@ -963,7 +963,7 @@ pub async fn after_actor_abort_for_test<T, U>(
         .expect("fixture channel already hosted");
     assert!(channel_starting(channel));
     let starting = before_start.await;
-    let (gate, gate_rx) = watch::channel(GatewayOwnership::Lost);
+    let (gate, gate_rx) = watch::channel(GatewayObservation::default());
     let (resumed, resumed_rx) = watch::channel(false);
     let (stop, stop_rx) = watch::channel(false);
     let actor = tokio::spawn(std::future::pending());
