@@ -26,14 +26,8 @@ pub(in crate::services::discord::tmux::tmux_watcher) async fn tmux_alive(
     channel_id: ChannelId,
     host: &HostSnapshot,
 ) -> bool {
-    host_alive(
-        shared,
-        name,
-        channel_id,
-        host,
-        row_probe(shared, name, channel_id),
-    )
-    .await
+    let probe = row_probe(shared, name, channel_id);
+    host_alive(shared, name, channel_id, host, probe).await
 }
 
 /// [`tmux_alive`] for the watcher's poll and idle-read death probes.

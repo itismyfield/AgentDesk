@@ -66,18 +66,13 @@ pub(super) fn restore_delivery_position(
     // fall back to "no baseline known" semantics — the regression check
     // treats it as a first observation and resets to 0, which is the
     // safer choice for not silently dropping a fresh response.
-    let restored_inflight =
-        crate::services::discord::inflight::load_inflight_state(provider, channel_id.get());
-    let watcher_turn_identity =
-        matching_watcher_turn_identity(restored_inflight.as_ref(), tmux_session_name);
-    let watcher_turn_nonce =
-        matching_watcher_turn_nonce(restored_inflight.as_ref(), tmux_session_name);
-    let mut last_relayed_offset: Option<u64> = restored_inflight
-        .as_ref()
-        .and_then(|s| s.last_watcher_relayed_offset);
-    let mut last_observed_generation_mtime_ns: Option<i64> = restored_inflight
-        .as_ref()
-        .and_then(|s| s.last_watcher_relayed_generation_mtime_ns);
+    let state = crate::services::discord::inflight::load_inflight_state(provider, channel_id.get());
+    let row = state.as_ref();
+    let watcher_turn_identity = matching_watcher_turn_identity(row, tmux_session_name);
+    let watcher_turn_nonce = matching_watcher_turn_nonce(row, tmux_session_name);
+    let mut last_relayed_offset = row.and_then(|s| s.last_watcher_relayed_offset);
+    let mut last_observed_generation_mtime_ns =
+        row.and_then(|s| s.last_watcher_relayed_generation_mtime_ns);
     if let Ok(meta) = std::fs::metadata(output_path) {
         let observed_output_end = meta.len();
         reset_stale_relay_watermark_if_output_regressed(
