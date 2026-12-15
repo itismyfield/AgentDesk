@@ -16,8 +16,7 @@ impl circuit_breaker::CircuitAlertEnqueue for OpenAlertRecorder {
     ) -> Result<i64, String> {
         assert!(pool.is_none(), "offline fixture must not use PostgreSQL");
         assert_eq!(request.channel_id, self.channel_id);
-        assert_eq!(request.target, format!("channel:{}", self.channel_id));
-        assert_eq!(request.provider, "codex");
+        assert_eq!(request.target(), format!("channel:{}", self.channel_id));
         assert!(
             request
                 .reason_code

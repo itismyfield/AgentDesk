@@ -832,9 +832,27 @@ Sonnet 5.5's safeguards flagged this session.
         ),
     ];
 
+    let spinner = pane("✳ Architecting… (12s · esc to interrupt)", "");
+    let hint = pane("✻ Baked for 2s", "\x1b[2mType anything\x1b[22m");
+    let history = pane(&format!("{permission}\n✻ Baked for 2s"), "");
+    let measured = [
+        ("no capture", String::new(), None),
+        ("old spinner", spinner, None),
+        ("unmeasured hint", hint, None),
+        ("permission in scrollback", history, None),
+        (
+            "live permission",
+            permission.to_owned(),
+            Some(DialogKind::Numbered),
+        ),
+    ];
+    let cases = cases
+        .into_iter()
+        .map(|case| (false, case))
+        .chain(measured.into_iter().map(|case| (true, case)));
     readiness::initialize();
     let old = chrono::Utc::now() - chrono::Duration::hours(6);
-    for (name, screen, kind) in cases {
+    for (measured, (name, screen, kind)) in cases {
         let root = crate::config::TestRuntimeRootGuard::new();
         let _admission = crate::services::herdr_admission::force_for_test(
             crate::services::herdr_admission::Admission::new(
@@ -849,10 +867,18 @@ Sonnet 5.5's safeguards flagged this session.
         let projects = root.path().join("projects");
         let path = projects.join("workspace").join(format!("{native}.jsonl"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, format!("{}\n{}\n{}\n",
+        let mut end = json!({"type":"system", "subtype":"turn_duration", "sessionId":native, "timestamp":old});
+        let close = if measured {
+            end["durationMs"] = json!(2000);
+            let marker =
+                json!({"type":"permission-mode", "permissionMode":"default", "sessionId":native});
+            format!("{end}\n{marker}")
+        } else {
+            end.to_string()
+        };
+        std::fs::write(&path, format!("{}\n{}\n{close}\n",
             json!({"type":"user", "sessionId":native, "timestamp":old, "message":{"role":"user", "content":"Earlier input"}}),
             json!({"type":"assistant", "sessionId":native, "timestamp":old, "message":{"role":"assistant", "content":[{"type":"text", "text":"Earlier answer"}]}}),
-            json!({"type":"system", "subtype":"turn_duration", "sessionId":native, "timestamp":old}),
         )).unwrap();
         let context: binding_context::BindingContext = serde_json::from_value(json!({
             "schema":1,"provider":"claude","created_at":old,"execution_nonce":NONCE,
@@ -865,6 +891,8 @@ Sonnet 5.5's safeguards flagged this session.
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
             std::fs::write(session_host::session_temp_path(&logical, marker), value).unwrap();
         }
+        let _events =
+            measured.then(|| tui_prompt_dedupe::hosted_source::tests::BindingRoot::at(root.path()));
         tui_prompt_dedupe::register_tmux_runtime_binding(
             &logical,
             TuiRuntimeBinding {
@@ -877,7 +905,8 @@ Sonnet 5.5's safeguards flagged this session.
                 relay_last_offset: None,
             },
         );
-        if name == "workspace trust" {
+        let settled = name == "workspace trust";
+        if settled {
             use std::os::unix::fs::MetadataExt;
             let meta = std::fs::metadata(&path).unwrap();
             crate::services::claude::herdr_unanswered_stop::record_settled(
@@ -888,17 +917,34 @@ Sonnet 5.5's safeguards flagged this session.
             );
         }
         let (_, target) = bound_target(&rig, &logical);
-        assert!(
-            readiness::observe_restored(&logical, Some(&path)).is_some(),
+        assert_eq!(
+            readiness::observe_restored(&logical, Some(&path)).map(|proof| proof.restart()),
+            Some(!settled),
             "{name}"
         );
+        if measured {
+            use crate::services::claude_tui::host_input::busy::{BusyState, observe_herdr};
+            crate::services::claude_tui::activity::bind_source_for_tests(&logical);
+            rig.show_panes(&[PANE]);
+            let observed = observe_herdr(
+                (1, &logical, NONCE),
+                (target.clone(), "fixture".into(), json!({})),
+                |_| false,
+            );
+            assert_eq!(observed.state(), BusyState::Idle, "{name}");
+            assert!(rig.sends().is_empty());
+        }
         let read = |source, text: &str| {
             json!({"type":"pane_read", "read":{
                 "pane_id":PANE, "source":source, "text":text, "revision":1, "truncated":false
             }})
         };
-        let reply = |source| read(source, &screen);
-        rig.answer("pane.read", reply("recent_unwrapped"));
+        let capture = if screen.is_empty() {
+            json!({"type":"ok"})
+        } else {
+            read("recent_unwrapped", &screen)
+        };
+        rig.answer("pane.read", capture);
         let captures = || {
             std::fs::read_dir(root.path().join("captures").join("session-paused"))
                 .map(|dir| {
@@ -925,25 +971,29 @@ Sonnet 5.5's safeguards flagged this session.
             ],
             None,
         );
-        let (expected_keys, expected_result, expected_recheck) =
-            if kind.is_some() || name == "workspace trust" {
-                (
-                    0,
-                    InputRun::Refused(InputRefusal::Waits(WaitCause::Modal)),
-                    Screen::Unknown,
-                )
-            } else {
-                (2, InputRun::Applied, Screen::Ready)
-            };
-        assert_eq!(
-            rig.sends().len(),
-            expected_keys,
-            "{name}: first keys ({result:?})"
-        );
-        assert_eq!(result, expected_result, "{name}");
-        assert_eq!(recheck, expected_recheck, "{name}: held input recheck");
+        let sends = rig.sends();
+        if kind.is_some() || settled {
+            let held = InputRun::Refused(InputRefusal::Waits(WaitCause::Modal));
+            assert_eq!((result, recheck), (held, Screen::Unknown), "{name}");
+            assert!(sends.is_empty(), "{name}");
+        } else {
+            assert_eq!(
+                (result, recheck),
+                (InputRun::Applied, Screen::Ready),
+                "{name}"
+            );
+            assert_eq!(sends.len(), 2, "{name}");
+            assert_eq!(
+                sends[0]["text"], "\u{1b}[200~queued input\u{1b}[201~",
+                "{name}"
+            );
+            assert_eq!(sends[1]["keys"], json!(["enter"]), "{name}");
+        }
+        let requests = rig.requests();
+        let reads = requests.iter().filter(|req| req["method"] == "pane.read");
+        assert_eq!(reads.count(), 2, "{name}");
         assert_eq!(captures(), kept, "{name}: kept once while paused");
-        rig.answer("pane.read", reply("visible"));
+        rig.answer("pane.read", read("visible", &screen));
         let registry = herdr_endpoints();
         let host = registry.sole_host_for_test().unwrap();
         assert_eq!(
