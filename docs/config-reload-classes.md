@@ -45,13 +45,13 @@ seconds with content comparison, independently of native filesystem notification
 | `shared_prompt` | live | `src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
 | `review_mcp_allowlist` | live | `src/services/mcp_config.rs` review_mcp_allowlist via claude_mcp_config_arg (validated snapshot per Claude spawn) |
-| `agents.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML) |
 | `agents.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
+| `agents.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML) |
 | `agents.*.memory_group` | live | `src/services/discord/settings/memory.rs` resolve_agent_memory_settings (AgentDef from the validated snapshot in agentdesk_config role binding) |
 | `agents.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name) |
 | `agents.*.name_ko` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name_ko) |
 | `agents.*.provider` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider) |
-| `agents.*.claude.code_mode` | live | `src/services/claude/tui_session_launch.rs` launch_code_mode (validated snapshot per TUI launch). Set `claude: {code_mode: true}` on an agent entry to request Code Mode; omitted or `false` stays off for fresh TUI sessions. The launch sends `1` or `0` through `--settings` without exporting it in the shell. A user or managed `0` still wins. Reload affects new launches, not open panes. Resumes request the recorded mode when known. |
+| `agents.*.claude.code_mode` | live | `src/services/claude/tui_session_launch.rs` launch_code_mode (validated snapshot per TUI launch). Set `claude: {code_mode: true}` on an agent entry to request Code Mode; omitted or `false` does not set or unset the mode on fresh TUI launches. Enabled launches request `1` through per-session `--settings` without exporting it in the shell. A user or managed `0` still wins. Reload affects new launches, not open panes. Resumes keep the verified transcript mode when known and otherwise do not override it. |
 | `agents.*.channels.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
 | `agents.*.channels.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id/alt/cc/cdx) |
 | `agents.*.channels.*.owner_id` | live | `src/services/discord/delegation_card.rs` component |

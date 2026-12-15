@@ -412,44 +412,6 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     Ok(true)
 }
 
-pub(in crate::services::discord) async fn update_channel_codex_goals(
-    shared: &Arc<SharedData>,
-    token: &str,
-    channel_id: serenity::ChannelId,
-    enabled: bool,
-) -> io::Result<bool> {
-    shared
-        .check_settings_owner(&ProviderKind::Codex, channel_id)
-        .await?;
-    let mut settings = shared.settings.write().await;
-    if channel_codex_goals_enabled(shared, channel_id) == enabled
-        && settings
-            .channel_codex_goals
-            .get(&channel_id.get().to_string())
-            .copied()
-            == Some(enabled)
-    {
-        return Ok(false);
-    }
-    let mut candidate = settings.clone();
-    let key = channel_id.get().to_string();
-    candidate.channel_codex_goals.insert(key.clone(), enabled);
-    candidate.channel_codex_goals_reset_pending.insert(key);
-    candidate.try_save_bot_settings(token)?;
-    *settings = candidate;
-    if enabled {
-        shared.overrides.codex_goals_channels.insert(channel_id);
-    } else {
-        shared.overrides.codex_goals_channels.remove(&channel_id);
-    }
-    shared
-        .overrides
-        .codex_goals_session_reset_pending
-        .insert(channel_id);
-    sync_session_reset_pending(shared, channel_id);
-    Ok(true)
-}
-
 #[cfg(test)]
 mod truthful_tests {
     use super::super::session_override_cluster_characterization_tests::{
@@ -459,7 +421,7 @@ mod truthful_tests {
     use crate::services::discord::make_shared_data_for_tests;
 
     #[test]
-    fn truthful_failed_fast_and_goals_save_never_publish_or_reset() {
+    fn truthful_failed_fast_save_never_publishes_or_resets() {
         let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
         let root = tempfile::tempdir().unwrap();
         let _env = isolate_persistence(root.path());
@@ -478,28 +440,13 @@ mod truthful_tests {
             ))
             .is_err()
         );
-        assert!(
-            rt.block_on(update_channel_codex_goals(
-                &shared,
-                "test-token",
-                channel,
-                true
-            ))
-            .is_err()
-        );
         assert!(!channel_fast_mode_enabled(&shared, channel));
-        assert!(!channel_codex_goals_enabled(&shared, channel));
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
         rt.block_on(async {
             let settings = shared.settings.read().await;
             assert!(
                 !settings
                     .channel_fast_modes
-                    .contains_key(&channel.get().to_string())
-            );
-            assert!(
-                !settings
-                    .channel_codex_goals
                     .contains_key(&channel.get().to_string())
             );
         });

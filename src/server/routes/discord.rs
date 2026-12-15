@@ -728,64 +728,33 @@ Retry-After: 2\r\nConnection: close\r\n\r\n<html>error 1015</html>",
     fn channel_messages_response_normalizes_http_date_retry_after() {
         // The harness waits on a number, so an HTTP-date header has to reach
         // `context.retry_after` as seconds rather than as a date string (#5787).
+        let retry_after = |header: Option<&str>, body| {
+            let error =
+                interpret_channel_messages_response(StatusCode::TOO_MANY_REQUESTS, header, body)
+                    .expect_err("429 must not be wrapped as a 200 message list");
+            assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(error.context().get("upstream_status"), Some(&json!(429)));
+            error
+                .context()
+                .get("retry_after")
+                .and_then(Value::as_f64)
+                .expect("numeric retry_after")
+        };
         let at = chrono::Utc::now() + chrono::Duration::seconds(30);
         let header = at.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
-        let dated = interpret_channel_messages_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            Some(&header),
-            Some(json!({"retry_after": 1.5})),
-        )
-        .expect_err("429 must not be wrapped as a 200 message list");
-        let seconds = dated
-            .context()
-            .get("retry_after")
-            .and_then(Value::as_f64)
-            .expect("an HTTP-date Retry-After must arrive as seconds");
+        let seconds = retry_after(Some(&header), Some(json!({"retry_after": 1.5})));
         assert!(
             (28.0..=30.0).contains(&seconds),
             "unexpected delay {seconds}"
         );
-
-        // A date already in the past is a zero wait, never a negative one.
-        let past = interpret_channel_messages_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            Some("Sun, 09 Sep 2001 01:46:40 GMT"),
-            None,
-        )
-        .expect_err("429 must not be wrapped as a 200 message list");
-        assert_eq!(past.context().get("retry_after"), Some(&json!(0.0)));
-
-        // An unparsable header is dropped so the body hint still applies, and a
-        // string body hint is normalized the same way.
-        let unparsable = interpret_channel_messages_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            Some("soon"),
-            Some(json!({"retry_after": "1.5"})),
-        )
-        .expect_err("429 must not be wrapped as a 200 message list");
-        assert_eq!(unparsable.context().get("retry_after"), Some(&json!(1.5)));
-    }
-
-    #[test]
-    fn channel_messages_response_propagates_upstream_rate_limit() {
-        let body = json!({"message": "You are being rate limited.", "retry_after": 1.5});
-        let error = interpret_channel_messages_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            Some("3"),
-            Some(body.clone()),
-        )
-        .expect_err("429 must not be wrapped as a 200 message list");
-
-        assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(error.context().get("upstream_status"), Some(&json!(429)));
-        // The header wins over the body hint when both are present.
-        assert_eq!(error.context().get("retry_after"), Some(&json!(3.0)));
-
-        // Retry hint falls back to the body when Discord omits the header.
-        let from_body =
-            interpret_channel_messages_response(StatusCode::TOO_MANY_REQUESTS, None, Some(body))
-                .expect_err("429 must not be wrapped as a 200 message list");
-        assert_eq!(from_body.context().get("retry_after"), Some(&json!(1.5)));
+        for (header, body, expected) in [
+            (Some("Sun, 09 Sep 2001 01:46:40 GMT"), None, 0.0),
+            (Some("soon"), Some(json!({"retry_after": "1.5"})), 1.5),
+            (Some("3"), Some(json!({"retry_after": 1.5})), 3.0),
+            (None, Some(json!({"retry_after": 1.5})), 1.5),
+        ] {
+            assert_eq!(retry_after(header, body), expected, "{header:?}");
+        }
     }
 
     #[test]
