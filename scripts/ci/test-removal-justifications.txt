@@ -4025,11 +4025,14 @@ agentdesk server::routes::audit_explicit_auth_routes_tests::live_mutation_routes
 agentdesk server::routes::auto_queue_admission_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::auto_queue_lifecycle_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::auto_queue_preflight_harness_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::campaigns::tests::patch_tests::campaign_node_patch_is_advertised_by_api_docs | removed | #8463 #8588: The same flat HTTP inventory assertion runs in root_docs_and_help_routes_keep_top_level_contract; postgres_campaign_node_patch_preserves_full_document_and_history_pg exercises the actual route.
 agentdesk server::routes::campaigns::tests::patch_tests::postgres_campaign_node_patch_hands_off_active_auto_queue_pg | removed | #8466 #8705 큐 handoff 삭제, 저장 문서 auto_queue 보존 검증 유지
+agentdesk server::routes::discord::tests::channel_messages_response_propagates_upstream_rate_limit | removed | #8463 #8588: Numeric header precedence and absent-header JSON fallback run in the same Retry-After matrix as HTTP dates; the live response decoder regression still checks a non-JSON upstream 429.
 agentdesk server::routes::dispatched_sessions::tests::backlog_revert_refuses_a_card_whose_kill_the_runtime_keeps_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::dispatched_sessions::tests::backlog_revert_refuses_a_card_whose_runtime_runs_another_session_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::dispatched_sessions::tests::backlog_revert_refuses_the_card_when_any_session_host_is_unconfirmed_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::dispatches::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::docs::group_response::tests::colliding_group_paths_advertise_resolvable_category_details | removed | #8463 #8588: Duplicate group router setup removed; the mounted group/category contract test still asserts all three collision redirects resolve and non-colliding groups omit collision metadata.
 agentdesk server::routes::docs::tests::auto_queue_docs_surface_slot_recovery_identifiers | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::docs::tests::dispatch_docs_include_patch_lifecycle_and_cancel_contract | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::docs::tests::kanban_assign_docs_expose_assignment_and_partial_transition_results | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
@@ -4050,16 +4053,21 @@ agentdesk server::routes::health_api::unread_tail_attribution_tests::manual_reat
 agentdesk server::routes::health_api::unread_tail_attribution_tests::manual_reattach_records_only_when_no_unrelayed_answer_refuses | removed | #7651 Removed the watcher reattachment request and its apply path.
 agentdesk server::routes::kakao_calendar::* | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 agentdesk server::routes::kanban::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::memory_api::request_body_tests::remember_body_deserializes_channel_scope_fields | removed | #8463 #8588: Its JSON scope assertions run in the retained Memento workspace routing fixture, including the full-width numeric channel ID.
 agentdesk server::routes::message_outbox::tests::monitor_alert_action_id_is_durable_and_idempotent_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::message_outbox::tests::monitor_alert_routing_separates_actionable_and_informational_kinds | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::pipeline::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::pr_summary::tests::gh_fetch_failure_maps_to_502_with_source_context | removed | #8463 #8588: The micro test constructed its own AppError with the asserted literals and never called the PR summary route or fetch. Actual upstream-error-handler coverage remains in the GitHub issue route and the PR repo validation remains.
 agentdesk server::routes::provider_auth_profiles::tests::unsupported_provider_account_is_not_reported_as_empty_usage | removed | #8466 C: The Qwen-only account usage fallback is retired
+agentdesk server::routes::queue_api::cancel_force_tests::query_force_remains_fallback_when_body_omits_force | removed | #8463 #8588: Both missing-force query and no-force cases use the same body parser fixture as body_force_true_is_honored_even_when_query_false. All three assertions remain together.
 agentdesk server::routes::queue_api::cancel_queue_preserve_pg_tests::queue_truth_dispatch_cancel_serializes_unknown_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::review_verdict::verdict_route::commit_validation_tests::stamp_marker_refuses_non_sha_commit | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::reviews::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::routines::execution_mode_http_tests::explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg | removed | #8216 F2: Script and Headless now run, so unavailable_modes_are_refused_and_headless_and_script_are_created_and_claimed_pg covers the 422 refusals and the enabled modes
+agentdesk server::routes::routines::tests::resume_body_explicit_null_clears_next_due_at | removed | #8463 #8588: Standalone serde variant merged into resume_body_omitted_next_due_at_is_preserved; explicit null still clears while an omission preserves the schedule (#2395).
 agentdesk server::routes::scheduled_messages::* | removed | #8710: removed the scheduled message API and execution worker.
 agentdesk server::routes::server_campaigns::http_tests::dashboard_wait_tests::queue_status_reports_required_and_satisfied_phase_gate_inputs_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::session_evidence::tests::session_evidence_fixture_resolves_synthetic_channel_pg | removed | #8463 #8588: Identical seeded synthetic channel and agent ID assertions remain in session_evidence_stale_working_pending_is_observation_only_pg, which also validates read-only PG behavior.
 agentdesk server::routes::stats::memento_feedback_stats_pg_tests::kanban_blocked_counts_only_open_cards_pg | removed | renamed to stats_kanban_counts_use_one_statement_pg (#8400): open-only blocked 단언을 같은 픽스처(done-today·cancelled의 needs:human)로 흡수
 agentdesk server::routes::stats::memento_feedback_stats_pg_tests::stats_kanban_counts_use_one_statement_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::worker_registry::registry::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
