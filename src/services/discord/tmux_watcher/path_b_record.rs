@@ -32,7 +32,9 @@ pub(super) struct PathBTranscript<'a> {
 
 /// Whether native custody holds `row`, so the watcher records nothing of it.
 pub(super) async fn native_held(shared: &SharedData, row: Option<&InflightTurnState>) -> bool {
-    let Some(row) = row else { return false; };
+    let Some(row) = row else {
+        return false;
+    };
     shared
         .holds_native_projection(
             &row.provider,
