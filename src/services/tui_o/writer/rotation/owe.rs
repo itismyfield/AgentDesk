@@ -881,7 +881,7 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
             if self.native_idle(&source) {
-                let Some(binding) = bindings.latest() else {
+                let Some(binding) = bindings.latest_bound() else {
                     continue;
                 };
                 let target = serde_json::json!({"owner":binding.tmux_session,"execution_nonce":binding.execution_nonce});

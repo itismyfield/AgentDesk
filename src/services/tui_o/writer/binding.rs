@@ -134,7 +134,8 @@ pub trait BindingEvents: Send + Sync + 'static {
     }
     #[cfg(unix)]
     fn latest_native_binding_seq(&self, channel: u64) -> Result<Option<u64>, String> {
-        Ok(self.native_bindings(channel)?.latest_seq)
+        let index = self.native_bindings(channel)?;
+        Ok(index.latest_bound().map(|event| event.seq))
     }
     /// The channel's latest committed seq, updated after each append.
     fn subscribe(&self, channel: u64) -> watch::Receiver<u64>;
@@ -414,7 +415,7 @@ pub struct NativeBindings {
     resolved: HashMap<u64, usize>,
     sources: HashMap<SourceId, SourceOrigins>,
     refreshes: HashMap<String, HashMap<FileKey, Refreshes>>,
-    latest_seq: Option<u64>,
+    latest_bound: Option<usize>,
     version: Option<u64>,
     foreign: Option<(u64, u64, ShadowProvider)>,
 }
@@ -430,7 +431,7 @@ impl NativeBindings {
             HashMap::new(),
             HashMap::<u64, Vec<&SourceId>>::new(),
         );
-        let (mut refreshes, mut latest_seq) =
+        let (mut refreshes, mut latest_bound) =
             (HashMap::<String, HashMap<FileKey, Refreshes>>::new(), None);
         for (index, event) in events.iter().enumerate() {
             at.entry(event.seq).or_insert(index);
@@ -445,7 +446,7 @@ impl NativeBindings {
                 }
             }
             if own(event) && matches!(event.record, BindingRecord::Bound { .. }) {
-                latest_seq = Some(event.seq);
+                latest_bound = Some(index);
             }
             if let Some((_, source)) = event.source_refresh() {
                 let entries = refreshes
@@ -498,7 +499,7 @@ impl NativeBindings {
             resolved,
             sources,
             refreshes,
-            latest_seq,
+            latest_bound,
             version,
             foreign: None,
         }
@@ -514,6 +515,10 @@ impl NativeBindings {
             BindingRecord::Resolved { source, .. } => Some(source),
             _ => None,
         }
+    }
+
+    pub(super) fn latest_bound(&self) -> Option<&BindingEvent> {
+        self.latest_bound.map(|index| &self.events[index])
     }
 
     pub(super) fn version(&self) -> Option<u64> {
