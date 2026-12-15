@@ -704,27 +704,18 @@ pub(crate) fn held_input_screen(
         },
     );
     use crate::services::claude_tui::readiness;
-    let verify_composer = if clearing {
-        if !readiness::clear_wakeable(session, epoch, clear_path) {
-            return Screen::Unknown;
-        }
-        false
+    let ready = if clearing {
+        readiness::clear_wakeable(session, epoch, clear_path)
     } else {
-        let Some(proof) = readiness::observe_herdr_input(session, watched_path) else {
-            return Screen::Unknown;
-        };
-        proof.needs_verified_composer()
+        readiness::observe_restored(session, Some(watched_path)).is_some()
     };
     // The screen is read only once the transcript proves the session ready.
-    let capture = super::composer::read_input_screen(pane);
-    if super::composer::screen_refusal(
-        session,
-        watched_path,
-        clear_path,
-        capture.as_deref(),
-        verify_composer,
-    )
-    .is_none()
+    if !ready {
+        return Screen::Unknown;
+    }
+    let capture = pane.capture_ansi(-80);
+    if super::composer::screen_refusal(session, watched_path, clear_path, capture.as_deref())
+        .is_none()
     {
         Screen::Ready
     } else {

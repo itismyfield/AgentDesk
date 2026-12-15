@@ -15,7 +15,7 @@ pub(crate) use claude_meta::{
     CompactionStep, IdleCompaction, claude_idle_without_marker,
     closed_compactions as claude_closed_compactions, completed_reply as claude_completed_reply,
     confirmed_terminal as claude_confirmed_terminal, idle_metadata as claude_idle_metadata,
-    quiet_stop_summary as claude_quiet_stop_summary,
+    quiet_stop_summary as claude_quiet_stop_summary, record_session as claude_record_session,
 };
 #[path = "tui_turn_state/completion_scan.rs"]
 mod completion_scan;

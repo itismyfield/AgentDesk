@@ -4,7 +4,7 @@
 mod paste_footer;
 
 use crate::services::tmux_common::claude_footer::{self, BYPASS_FOOTER as FOOTER};
-use crate::services::tui_input::actor::gate::{self, PaneVerdict, judge_pane};
+use crate::services::tui_input::actor::gate;
 
 /// Draft chips whose payload is not measured to survive a stash round trip.
 const UNMEASURED_CHIPS: [&str; 3] = [
@@ -236,26 +236,24 @@ pub(crate) fn interrupt_footer(capture: &str) -> bool {
 }
 
 pub(super) fn modal(capture: &str) -> bool {
-    use crate::services::codex_tui::input::strip_ansi_escape_sequences;
-    use crate::services::tui_o::shadow::ShadowProvider;
-    judge_pane(ShadowProvider::Claude, capture) == PaneVerdict::Modal
-        || measured_modal(capture, &strip_ansi_escape_sequences(capture))
-}
-
-pub(in crate::services::claude_tui) fn measured_modal(capture: &str, plain: &str) -> bool {
-    let rows = plain.lines().collect::<Vec<_>>();
-    let outside = if input_box(capture) == Composer::Unknown {
-        None
-    } else {
-        rows.iter()
-            .rposition(|row| row.starts_with('❯'))
-            .and_then(|prompt| {
-                let bottom =
-                    (prompt + 1..rows.len()).find(|&index| border_width(rows[index]).is_some())?;
-                Some([&rows[..prompt], &rows[bottom..]])
-            })
+    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(capture);
+    let normalized =
+        super::super::prompt_readiness::normalize_prompt_readiness_panel_in_capture(&plain);
+    if gate::claude_submission_modal(&normalized) {
+        return true;
+    }
+    let rows = capture.lines().map(row).collect::<Vec<_>>();
+    let Some((prompt, bottom)) = box_bounds(&rows) else {
+        return gate::claude_chrome_modal(&plain, None);
     };
-    gate::claude_chrome_modal(plain, outside)
+    let draft = typed(capture) != Some(false);
+    if draft && composer(&rows[prompt..bottom]) == Composer::Unknown {
+        return gate::claude_chrome_modal(&plain, None);
+    }
+    matches!(&rows[..prompt - 1], [above @ .., footer, gap]
+        if gap.plain.trim().is_empty()
+            && (draft || above.last().is_some_and(|choice| choice.plain.trim_start().starts_with('❯')))
+            && gate::claude_chrome_modal(&footer.plain, None))
 }
 
 /// A status-line or task-list row, drawn two columns in like the footer; never a box edge, a

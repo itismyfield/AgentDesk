@@ -175,19 +175,13 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
             continue;
         }
         let confirmed = confirmed_terminal(&record);
-        if let Some(id) = record["sessionId"]
-            .as_str()
-            .or_else(|| record["session_id"].as_str())
-        {
-            if native.as_deref().is_some_and(|seen| seen != id) {
-                return Some(false);
-            }
-            if permission_marker && !closed && confirmed {
-                return Some(true);
-            }
-            permission_marker |= record["type"] == "permission-mode" && !id.is_empty();
-            native.get_or_insert_with(|| id.to_owned());
+        let Some(identified) = record_session(&mut native, &record) else {
+            return Some(false);
+        };
+        if permission_marker && !closed && confirmed && identified {
+            return Some(true);
         }
+        permission_marker |= record["type"] == "permission-mode" && identified;
         if completed_reply(&record) {
             return Some(metadata && (close_confirmed || (!require_close && !closed)));
         }
@@ -203,6 +197,16 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
         close_confirmed |= confirmed;
     }
     window.window_covers_file.then_some(false)
+}
+
+pub(crate) fn record_session(native: &mut Option<String>, record: &Value) -> Option<bool> {
+    let Some(id) = record["sessionId"]
+        .as_str()
+        .or_else(|| record["session_id"].as_str())
+    else {
+        return Some(false);
+    };
+    (native.get_or_insert_with(|| id.to_owned()).as_str() == id).then_some(!id.is_empty())
 }
 
 pub(crate) fn confirmed_terminal(record: &Value) -> bool {

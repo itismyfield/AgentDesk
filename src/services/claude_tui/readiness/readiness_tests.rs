@@ -554,17 +554,27 @@ fn standalone_permission_metadata_preserves_only_a_proven_turn_end() {
     let duration = json!({"type":"system","subtype":"turn_duration","durationMs":2000});
     let tool = json!({"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use",
         "content":[{"type":"tool_use","id":"pending-read","name":"Read","input":{}}]}});
+    let marker = Some("permission-mode/-");
+    let unmeasured = json!({"type":"system","subtype":"turn_duration"});
+    let mut unidentified = duration.clone();
+    unidentified["sessionId"] = json!(false);
     let cases = [
-        ("measured close", vec![duration.clone()], true),
-        ("unsettled tool", vec![duration.clone(), tool], false),
+        ("measured close", vec![duration.clone()], None),
+        (
+            "unsettled tool",
+            vec![duration.clone(), tool],
+            Some("assistant/-"),
+        ),
         (
             "unproven suffix",
             vec![duration, json!({"type":"unknown-record"})],
-            false,
+            marker,
         ),
-        ("old result", vec![json!({"type":"result"})], false),
+        ("old result", vec![json!({"type":"result"})], marker),
+        ("unmeasured close", vec![unmeasured], marker),
+        ("missing identity", vec![unidentified], marker),
     ];
-    for (case, records, ready) in cases {
+    for (case, records, cleared) in cases {
         let r = Rig::new();
         typed(&r);
         r.assistant("the prior turn's response");
@@ -572,19 +582,19 @@ fn standalone_permission_metadata_preserves_only_a_proven_turn_end() {
             r.append(record);
         }
         r.append(json!({"type":"permission-mode","permissionMode":"default"}));
-        assert!(
-            !r.ready(),
-            "{case}: no permission-tail proof for shared readiness"
-        );
-        let proof = observe_herdr_input(&r.session, &r.path);
+        let tail = evidence::read(&r.path).unwrap();
+        assert_eq!(tail.cleared_by.as_deref(), cleared, "{case}");
+        let ready = cleared.is_none();
+        assert_eq!(r.ready(), ready, "{case}");
+        let proof = observe_restored(&r.session, Some(&r.path));
         assert_eq!(proof.is_some(), ready, "{case}");
         if let Some(proof) = proof {
-            assert!(proof.needs_verified_composer());
+            assert_eq!(tail.end, End::Hard);
             let reservation = reserve(proof).unwrap();
             assert!(reservation.current());
-            assert!(observe_herdr_input(&r.session, &r.path).is_none());
+            assert!(!r.ready());
             reservation.sent();
-            assert!(observe_herdr_input(&r.session, &r.path).is_none());
+            assert!(!r.ready());
         }
     }
     drop(root);

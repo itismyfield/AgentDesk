@@ -150,7 +150,7 @@ pub(crate) fn claude_chrome_modal(plain: &str, outside: Option<[&[&str]; 2]>) ->
     tmux_capture_indicates_claude_tui_interactive_modal(chrome.as_deref().unwrap_or(plain))
 }
 
-fn claude_submission_modal(plain: &str) -> bool {
+pub(crate) fn claude_submission_modal(plain: &str) -> bool {
     if detect_claude_startup_dialog(plain).is_some() {
         return true;
     }

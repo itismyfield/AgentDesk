@@ -1,7 +1,7 @@
 //! Bounded transcript evidence, including the terminal and activity before a completed compact.
 use crate::services::tui_turn_state::{
     CompactionStep, IdleCompaction, claude_completed_reply, claude_confirmed_terminal,
-    claude_idle_metadata, claude_sidechain_record,
+    claude_idle_metadata, claude_record_session, claude_sidechain_record,
 };
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -40,21 +40,15 @@ impl Stamp {
 pub(super) enum End {
     None,
     Hard,
-    Measured,
-    PermissionTail,
     Summary,
     Reply,
-}
-impl End {
-    pub(super) fn hard(self) -> bool {
-        matches!(self, Self::Hard | Self::Measured)
-    }
 }
 #[derive(Clone)]
 pub(super) struct Tail {
     pub stamp: Stamp,
     pub end: End,
     completed_reply: bool,
+    confirmed: bool,
     pub terminal: u64,
     pub activity: u64,
     pub activity_start: u64,
@@ -113,6 +107,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         stamp,
         end: End::None,
         completed_reply: false,
+        confirmed: false,
         terminal: 0,
         activity: 0,
         activity_start: 0,
@@ -138,15 +133,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             line.clear();
             continue;
         }
-        if let Some(native) = record["sessionId"]
-            .as_str()
-            .or_else(|| record["session_id"].as_str())
-        {
-            if tail.native.as_deref().is_some_and(|seen| seen != native) {
-                return None;
-            }
-            tail.native = Some(native.into());
-        }
+        let identified = claude_record_session(&mut tail.native, &record)?;
         let step = compaction.step(&record);
         if start > 0
             && bytes == 256 * 1024
@@ -178,40 +165,47 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         let ended = tail.end != End::None;
         let completed_reply = claude_completed_reply(&record);
         let confirmed = claude_confirmed_terminal(&record);
-        tail.completed_reply = completed_reply
-            || (tail.completed_reply && (claude_idle_metadata(&record) || confirmed));
-        match record["type"].as_str()? {
-            "result" => {
+        let metadata = claude_idle_metadata(&record);
+        if !metadata {
+            tail.confirmed = confirmed && identified;
+            tail.completed_reply = completed_reply || (tail.completed_reply && confirmed);
+        }
+        let kind = record["type"].as_str()?;
+        if matches!(kind, "user" | "assistant" | "progress") {
+            tail.empty = false;
+            tail.activity = offset;
+            tail.activity_start = record_start;
+            tail.activity_at = timestamp(&record);
+        }
+        match (kind, record["subtype"].as_str()) {
+            ("result", _) | ("system", Some("turn_duration")) => {
                 tail.end = End::Hard;
                 tail.terminal = offset;
                 tail.empty = false;
             }
-            "system" => match record["subtype"].as_str() {
-                Some("turn_duration") => {
-                    tail.end = if confirmed { End::Measured } else { End::Hard };
-                    tail.terminal = offset;
-                    tail.empty = false;
-                }
-                Some("stop_hook_summary") => {
-                    tail.continues = record["preventedContinuation"] == false
-                        && (record["hookAdditionalContext"].as_array())
-                            .is_some_and(|context| !context.is_empty());
-                    tail.end = End::Summary;
-                    tail.terminal = offset;
-                    tail.empty = false;
-                }
-                Some("init") => {
-                    tail.end = End::None;
-                }
-                _ if claude_idle_metadata(&record) => {}
-                _ => tail.unlisted(&record),
-            },
-            kind if kind != "permission-mode" && claude_idle_metadata(&record) => {}
-            "user" | "assistant" => {
+            ("system", Some("stop_hook_summary")) => {
+                tail.continues = record["preventedContinuation"] == false
+                    && record["hookAdditionalContext"]
+                        .as_array()
+                        .is_some_and(|context| !context.is_empty());
+                tail.end = End::Summary;
+                tail.terminal = offset;
                 tail.empty = false;
-                tail.activity = offset;
-                tail.activity_start = record_start;
-                tail.activity_at = timestamp(&record);
+            }
+            ("system", Some("init")) | ("progress", _) => tail.end = End::None,
+            ("permission-mode", _) => {
+                let completed = tail.end == End::Reply
+                    || (tail.end == End::Hard && tail.completed_reply)
+                    || (tail.confirmed && identified);
+                if !after_mode && !completed {
+                    tail.end = End::None;
+                    tail.terminal = 0;
+                }
+                tail.empty = false;
+                tail.barrier = offset;
+            }
+            _ if metadata => {}
+            ("user" | "assistant", _) => {
                 let content = &record["message"]["content"];
                 let text = content.as_str().map(str::to_owned).or_else(|| {
                     let blocks = content.as_array()?;
@@ -227,7 +221,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 tail.end = if completed_reply {
                     tail.terminal = offset;
                     End::Reply
-                } else if record["type"] == "user"
+                } else if kind == "user"
                     && text.as_deref().is_some_and(|text| {
                         matches!(
                             text,
@@ -241,37 +235,17 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 } else {
                     End::None
                 };
-                if record["type"] == "assistant" {
+                if kind == "assistant" {
                     tail.assistant = text;
                 }
-            }
-            "permission-mode" => {
-                let completed = tail.end == End::Reply || (tail.end.hard() && tail.completed_reply);
-                if !after_mode && !completed {
-                    if matches!(tail.end, End::Measured | End::PermissionTail) {
-                        tail.end = End::PermissionTail;
-                    } else {
-                        tail.end = End::None;
-                        tail.terminal = 0;
-                    }
-                }
-                tail.empty = false;
-                tail.barrier = offset;
-            }
-            "progress" => {
-                tail.empty = false;
-                tail.activity = offset;
-                tail.activity_start = record_start;
-                tail.activity_at = timestamp(&record);
-                tail.end = End::None;
             }
             _ => tail.unlisted(&record),
         }
         if ended && tail.end == End::None {
-            let kind = |key: &str| record[key].as_str().unwrap_or("-").to_owned();
-            tail.cleared_by = Some(format!("{}/{}", kind("type"), kind("subtype")));
+            let subtype = record["subtype"].as_str().unwrap_or("-");
+            tail.cleared_by = Some(format!("{kind}/{subtype}"));
         }
-        after_mode = record["type"] == "mode";
+        after_mode = kind == "mode";
         line.clear();
     }
     if Stamp::read(path).as_ref() != Some(&tail.stamp) {

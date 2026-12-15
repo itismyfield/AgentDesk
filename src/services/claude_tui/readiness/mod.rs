@@ -150,14 +150,8 @@ pub struct Proof {
     /// Rests on a resume start alone: the transcript's terminal belongs to an earlier run.
     resumed: bool,
     origin: ProofOrigin,
-    permission_tail: bool,
 }
 impl Proof {
-    #[cfg(unix)]
-    pub(crate) fn needs_verified_composer(&self) -> bool {
-        self.permission_tail
-    }
-
     pub(crate) fn restart(&self) -> bool {
         matches!(
             self.origin,
@@ -166,62 +160,24 @@ impl Proof {
     }
 }
 pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
-    evidence(session, path, None, false, false)
+    evidence(session, path, None, false)
 }
 
 /// A turn of the current source ended, including a hard terminal followed by session metadata.
 #[cfg(unix)]
 pub fn observe_terminal_completion(session: &str, path: &Path) -> bool {
-    evidence(session, Some(path), None, true, false).is_some()
+    evidence(session, Some(path), None, true).is_some()
 }
 /// Herdr only: current evidence, else a pane that outlived the daemon restart idling on its
 /// last hard terminal.
 pub fn observe_restored(session: &str, path: Option<&Path>) -> Option<Proof> {
-    restored_evidence(session, path, false, |_| true)
-}
-
-#[cfg(unix)]
-pub(crate) fn observe_herdr_input(session: &str, path: &Path) -> Option<Proof> {
-    restored_evidence(session, Some(path), true, |_| true)
-}
-
-#[cfg(unix)]
-pub(super) fn observe_herdr_admission(
-    session: &str,
-    path: &Path,
-    bound_composer_ready: impl FnOnce() -> bool,
-) -> Option<Proof> {
-    restored_evidence(session, Some(path), true, |proof| {
-        !(proof.needs_verified_composer() || proof.restart()) || bound_composer_ready()
-    })
-}
-
-fn restored_evidence(
-    session: &str,
-    path: Option<&Path>,
-    allow_permission_tail: bool,
-    check: impl FnOnce(&Proof) -> bool,
-) -> Option<Proof> {
-    evidence(
-        session,
-        path,
-        Some(ProofOrigin::RestoredHard),
-        false,
-        allow_permission_tail,
-    )
-    .filter(check)
-    .or_else(|| observe_restored_reply(session, path))
+    evidence(session, path, Some(ProofOrigin::RestoredHard), false)
+        .or_else(|| observe_restored_reply(session, path))
 }
 /// Only a pinned reply of this launch; never the composer's historical hard-terminal proof.
 pub fn observe_restored_reply(session: &str, path: Option<&Path>) -> Option<Proof> {
-    evidence(
-        session,
-        path,
-        Some(ProofOrigin::RestoredReply),
-        false,
-        false,
-    )
-    .filter(|proof| proof.origin == ProofOrigin::RestoredReply)
+    evidence(session, path, Some(ProofOrigin::RestoredReply), false)
+        .filter(|proof| proof.origin == ProofOrigin::RestoredReply)
 }
 /// The shared observer stops at a `permission-mode`; a session-state block after a hard
 /// terminal, with nothing else after it, is still that turn's end.
@@ -229,7 +185,7 @@ fn idle_reading(path: &Path, tail: &evidence::Tail) -> bool {
     use crate::services::tui_turn_state::TuiTurnState;
     match crate::services::claude_tui::transcript_tail::observe_transcript_turn_state(path) {
         TuiTurnState::Idle => true,
-        TuiTurnState::Unknown => tail.end.hard() && tail.barrier > tail.terminal,
+        TuiTurnState::Unknown => tail.end == End::Hard && tail.barrier > tail.terminal,
         _ => false,
     }
 }
@@ -246,7 +202,6 @@ fn evidence(
     path: Option<&Path>,
     origin: Option<ProofOrigin>,
     terminal_only: bool,
-    allow_permission_tail: bool,
 ) -> Option<Proof> {
     let restart_ok = origin == Some(ProofOrigin::RestoredHard);
     let source = Source::current(session, path)?;
@@ -258,17 +213,6 @@ fn evidence(
             .is_some_and(|native| native != source.native)
     }) {
         return None;
-    }
-    let permission_tail = allow_permission_tail
-        && tail
-            .as_ref()
-            .is_some_and(|tail| tail.end == End::PermissionTail);
-    if !permission_tail
-        && let Some(tail) = &mut tail
-        && tail.end == End::PermissionTail
-    {
-        tail.end = End::None;
-        tail.terminal = 0;
     }
     let native_idle = tail
         .as_ref()
@@ -433,7 +377,7 @@ fn evidence(
                     let after_continuation = blocked.is_none_or(|(floor, at)| {
                         ends_after(floor) && tail.activity_at.is_some_and(|seen| seen > at)
                     });
-                    let terminal = tail.end.hard() || permission_tail || tail.end == End::Reply
+                    let terminal = matches!(tail.end, End::Hard | End::Reply)
                         || (tail.end == End::Summary
                             && final_stop.is_some_and(|floor| tail.activity <= floor));
                     (terminal && after_clear && recovered && after_pending && after_continuation)
@@ -471,7 +415,7 @@ fn evidence(
         && tail.as_ref().is_some_and(|tail| {
             entry.recovery.is_some_and(|(floor, at)| {
                 at == *STARTED
-                    && (tail.end.hard() || permission_tail)
+                    && tail.end == End::Hard
                     && tail.activity <= tail.terminal
                     && tail.terminal <= floor
                     && tail.barrier <= floor
@@ -491,7 +435,6 @@ fn evidence(
         revision: entry.revision,
         clear,
         resumed,
-        permission_tail: permission_tail && !stopped && !compact_ready && !resumed && !reply,
         origin: if settled {
             ProofOrigin::Current
         } else if resumed {
@@ -513,12 +456,10 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
         Some(&proof.source.path),
         Some(proof.origin),
         false,
-        proof.permission_tail,
     )?;
     if current.source != proof.source
         || current.origin != proof.origin
         || current.stamp != proof.stamp
-        || current.permission_tail != proof.permission_tail
         || current.revision != proof.revision
         || current.clear != proof.clear
     {

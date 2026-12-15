@@ -1,25 +1,7 @@
 //! Idle submission keeps focus and stash protection without a screen readiness verdict.
-use super::super::busy_inject::screen;
-
-pub fn focus_modal(capture: &str) -> bool {
-    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(capture);
-    let normalized =
-        super::super::prompt_readiness::normalize_prompt_readiness_panel_in_capture(&plain);
-    super::super::startup_dialog::detect_claude_startup_dialog(&normalized).is_some()
-        || screen::measured_modal(capture, &plain)
-}
-
+pub use super::super::busy_inject::modal as focus_modal;
 #[cfg(unix)]
-pub(crate) fn verified_composer(capture: &str) -> bool {
-    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
-    use crate::services::tui_o::shadow::ShadowProvider;
-
-    super::empty_draft(capture)
-        && super::super::busy_inject::empty_without_stash(capture)
-        && super::super::dialog::dialog_kind(capture).is_none()
-        && !focus_modal(capture)
-        && judge_pane(ShadowProvider::Claude, capture) == PaneVerdict::Ready
-}
+use super::super::busy_inject::screen;
 
 #[cfg(unix)]
 pub(crate) fn before_paste(

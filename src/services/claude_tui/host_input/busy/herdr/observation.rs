@@ -80,50 +80,34 @@ impl Context {
             SpawnNonceMarker, observe_spawn_nonce_marker,
         };
         let current = || {
-            self.target.execution_alive()
-                && matches!(observe_spawn_nonce_marker(&self.logical),
+            if !self.target.execution_alive()
+                || !matches!(observe_spawn_nonce_marker(&self.logical),
                     SpawnNonceMarker::Known(nonce) if nonce == self.nonce)
+            {
+                return None;
+            }
+            let binding = tui_prompt_dedupe::runtime_binding_for_tmux_session(&self.logical)?;
+            (binding.runtime_kind == RuntimeHandoffKind::ClaudeTui).then_some(binding.output_path)
         };
-        if !current() {
-            return false;
-        }
-        let Some(binding) = tui_prompt_dedupe::runtime_binding_for_tmux_session(&self.logical)
-            .filter(|binding| binding.runtime_kind == RuntimeHandoffKind::ClaudeTui)
-        else {
-            return false;
-        };
-        let path = std::path::Path::new(&binding.output_path);
-        let Some(proof) = readiness::observe_herdr_admission(&self.logical, path, || {
-            self.restored_composer_ready(path)
-        }) else {
+        let Some(output) = current() else {
             return false;
         };
+        let path = std::path::Path::new(&output);
+        let Some(proof) = readiness::observe_restored(&self.logical, Some(path)) else {
+            return false;
+        };
+        let restart = proof.restart();
         let Some(reservation) = readiness::reserve(proof) else {
             return false;
         };
-        let valid = reservation.current()
-            && current()
-            && tui_prompt_dedupe::runtime_binding_for_tmux_session(&self.logical).is_some_and(
-                |present| {
-                    present.runtime_kind == binding.runtime_kind
-                        && present.output_path == binding.output_path
-                },
-            );
+        let valid = (!restart
+            || self
+                .bound_source()
+                .is_some_and(|source| source.id.path == path))
+            && reservation.current()
+            && current().as_ref() == Some(&output);
         reservation.not_sent();
         valid
-    }
-
-    fn restored_composer_ready(&self, path: &std::path::Path) -> bool {
-        let Some(source) = self.bound_source().filter(|source| source.id.path == path) else {
-            return false;
-        };
-        self.target
-            .capture_ansi(0)
-            .as_deref()
-            .is_some_and(crate::services::claude_tui::readiness::idle::verified_composer)
-            && self
-                .bound_source()
-                .is_some_and(|current| current.id == source.id && current.offset == source.offset)
     }
 
     pub(in crate::services::claude_tui::host_input::busy) fn cleared(&self) -> bool {
