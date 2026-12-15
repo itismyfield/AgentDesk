@@ -1361,7 +1361,7 @@ mod tests {
             };
             let earlier = take();
             assert!(cell.release(earlier));
-            assert!(take() > earlier);
+            assert!(take().issued_after_for_test(earlier));
         }
 
         #[tokio::test(start_paused = true)]
@@ -1387,7 +1387,7 @@ mod tests {
                     _ => panic!("successor production acquire must hold the reclaimed range"),
                 };
             let successor_epoch = successor.epoch;
-            assert!(successor_epoch > stale_epoch);
+            assert!(successor_epoch.issued_after_for_test(stale_epoch));
             // The reclaimed guard can drop late; its stale compare-and-release
             // must be a deterministic no-op against the live successor.
             drop(stale);

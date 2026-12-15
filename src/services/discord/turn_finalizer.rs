@@ -2431,7 +2431,7 @@ pub(super) mod tests {
                 assert!(take(watcher(2)).is_none());
                 clock.store(100, Ordering::Release);
                 let replacement = take(watcher(3)).expect("acquire replaces an expired holder");
-                assert!(replacement > dead);
+                assert!(replacement.issued_after_for_test(dead));
                 assert!(!lease.release(dead));
             })
             .await;

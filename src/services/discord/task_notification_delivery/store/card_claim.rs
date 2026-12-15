@@ -34,7 +34,7 @@ async fn pause_new_terminal_claim_for_race(scope: &TaskCardScope) {
     let Some(barrier) = barrier else {
         return;
     };
-    if barrier.wait().await.leader_epoch().is_some() {
+    if barrier.wait().await.is_leader() {
         NEW_TERMINAL_CLAIM_RACE_HOOK
             .lock()
             .expect("new terminal claim race hook")

@@ -1321,7 +1321,7 @@ async fn a_prelaunch_blocker_read_across_a_gateway_epoch_change_releases_nothing
             });
             let gate = gate.clone();
             *io.on_facts.lock().unwrap() = Some(Box::new(move || {
-                gate.uncertain();
+                gate.uncertain_for_test();
                 gate.reacquired();
             }));
         },

@@ -377,7 +377,7 @@ async fn cold_claude_boot(channel: u64, binding: ColdBinding) {
         let gate = Arc::clone(&harness.gate);
         let seen = Arc::clone(&changed);
         test_hook::set(channel, Step::BeforeAdmit, move || {
-            gate.uncertain();
+            gate.uncertain_for_test();
             assert!(gate.reacquired().is_some());
             seen.store(true, Ordering::SeqCst);
             Ok(())

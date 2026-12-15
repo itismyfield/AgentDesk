@@ -375,7 +375,7 @@ fn same_key_range_stale_bridge_attempt_cannot_touch_successor() {
         "an expired epoch cannot resurrect itself"
     );
     let successor = take(100).expect("acquire reclaims the expired lease without a sweep");
-    assert!(successor > stale);
+    assert!(successor.issued_after_for_test(stale));
     assert!(!c.renew(stale, 2_000));
     assert!(!c.commit(stale, LeaseOutcome::Delivered));
     assert_eq!(
@@ -416,7 +416,7 @@ fn settlement_remains_exclusive_during_synchronous_side_effect() {
     let second = cell
         .acquire(lease_key, LeaseHolder::Bridge, 1, 2, 20)
         .unwrap();
-    assert!(second > first);
+    assert!(second.issued_after_for_test(first));
     assert!(
         cell.commit_after(first, &mut || panic!("stale epoch wrote"))
             .is_none()

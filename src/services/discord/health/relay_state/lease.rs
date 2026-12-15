@@ -575,6 +575,11 @@ impl LeaseToken {
     pub fn next() -> Self {
         Self::allocate()
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn issued_after_for_test(self, earlier: Self) -> bool {
+        self.0 > earlier.0
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
