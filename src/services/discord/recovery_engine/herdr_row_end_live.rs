@@ -237,15 +237,22 @@ async fn execution_gone(
     row: &InflightTurnState,
     nonce: &str,
 ) -> Option<(HostedObservation, HostedExecution, bool, &'static str)> {
-    let (found, record) = hosted_record(pool, token_hash, provider, row).await.ok()?;
+    let (found, record) = hosted_record(pool, token_hash, provider, row)
+        .await
+        .map_err(|reason| diagnostics::held(provider, row, reason))
+        .ok()?;
     if record.execution_nonce != nonce {
+        diagnostics::held(provider, row, "execution_unpinned");
         return None;
     }
     if record.state == HostedState::Retired {
         // A retire this pass or an earlier one made; the notice and settlement still follow.
         return Some((found, record, false, "execution_retired"));
     }
-    let target = herdr_endpoints().target(&record)?;
+    let target = herdr_endpoints().target(&record).or_else(|| {
+        diagnostics::held(provider, row, "endpoint_unavailable");
+        None
+    })?;
     let event = crate::services::discord::herdr_terminate::read_end(target, record.clone())
         .await
         .ok()?;
@@ -307,13 +314,16 @@ fn source_unread<T>(state: &HerdrInterruptState, token: &CancelToken) -> Option<
             Some(_) => "execution_ended_source_unread",
         };
         let (logical, nonce) = (&state.owner.logical_key, token.turn_nonce());
-        tracing::info!(
-            event = "herdr_turn_held",
-            logical,
-            turn_nonce = nonce,
-            hold_reason = reason,
-            "Herdr turn remains held"
-        );
+        resolve(Failure::IntegrityUnproved, |alarm| {
+            tracing::warn!(
+                event = "herdr_turn_held",
+                logical,
+                turn_nonce = nonce,
+                hold_reason = reason,
+                ?alarm,
+                "Herdr turn remains held"
+            )
+        });
     }
     None
 }

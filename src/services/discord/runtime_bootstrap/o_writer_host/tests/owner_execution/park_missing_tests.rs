@@ -483,7 +483,7 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
             .expect("the selected channel must host a writer");
         let readiness = host::process_readiness();
         let generation = handle.generation();
-        until(|| log.count("writer stopped and stays stopped") == 1).await;
+        until(|| log.count("writer actor stopped") == 1).await;
         assert!(!host::channel_accepts(channel));
         let first_actor = readiness.submission(channel).unwrap();
         let assert_waiting_for_binding = || {
@@ -583,7 +583,7 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
             }
             let path = launch::publish_named_source(&fixture, &fresh, NEW_NATIVE_ID);
             if rehalt {
-                until(|| log.count("writer stopped and stays stopped") == 2).await;
+                until(|| log.count("writer actor stopped") == 2).await;
                 std::fs::rename(&held_fresh, &fresh_path).unwrap();
             }
             b1b_fresh_launch_tests::terminal(&path, "new-clear-turn", reply);

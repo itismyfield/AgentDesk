@@ -39,7 +39,7 @@ python3 -m scripts.e2e.tui_relay.source_compare --interrupted-tool-result-witnes
 ## 판정
 
 - `/api/health/detail`의 `tui_o_writer_readiness`가 대상 채널에서 `accepts: true`, `hold_reason: null`로 돌아온다.
-- dcserver 로그에 대상 채널의 `SchemaBlocked`·"writer stopped and stays stopped"가 0건이다.
+- dcserver 로그에 대상 채널의 `SchemaBlocked`·"writer actor stopped"가 0건이다.
 - `[E2E:E8322:{run_id}:AFTER]`가 provider 본문으로 정확히 한 번 게시된다.
 - 게시된 단위(도구 카드·본문)의 내용 변경은 여전히 막힌다는 점은 이 라이브 시나리오가 아니라 #8322의 단위 시험이 지킨다.
 
