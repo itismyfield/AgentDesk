@@ -580,6 +580,21 @@ or server restart. The CLI never resends automatically. For outage alerts use
 and preserves Herdr executions. All three commands exit with status 1 when
 the server cannot be reached.
 
+Use the same HTTP API for agent records from the CLI:
+
+```sh
+agentdesk api POST /api/agents '{"id":"planner","name":"Planner","provider":"claude"}'
+agentdesk api GET /api/agents/planner
+agentdesk api PATCH /api/agents/planner '{"name":"Project Planner"}'
+```
+
+Registration returns HTTP 201. Repeating the same ID returns HTTP 409 with
+`already_exists` without overwriting the agent, even if the new body differs.
+Use GET to check a previous registration and PATCH to make an explicit edit.
+These CLI calls require a running API; they never fall back to editing files
+or PostgreSQL. For managed workspace and channel setup, use
+[`POST /api/agents/setup`](docs/agents/project-agentfactory-rewrite.md).
+
 ## API Overview
 
 AgentDesk exposes 213 HTTP routes; the generated list is [docs/generated/route-inventory.md](docs/generated/route-inventory.md). Key groups:
