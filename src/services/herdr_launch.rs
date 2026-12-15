@@ -76,11 +76,12 @@ fn relay_plan(relay: &RecordedRelay) -> Option<&RecordedStdio> {
 }
 const HOST_KIND_TEMP_EXT: &str = "host_kind";
 /// What Herdr gives every pane process, with identity keys first.
-pub const HERDR_PANE_ENV: [&str; 7] = [
+pub const HERDR_PANE_ENV: [&str; 8] = [
     "HERDR_ENV",
     "HERDR_PANE_ID",
     "HERDR_BIN_PATH",
     "HERDR_SOCKET_PATH",
+    "HERDR_SESSION",
     "HERDR_TAB_ID",
     "HERDR_WORKSPACE_ID",
     "HERDR_CONFIG_PATH",
