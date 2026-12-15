@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -18,6 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import package_release as packaging
+import release_source
 import verify_release_artifacts as verification
 import install_runtime_assets as runtime_assets
 
@@ -30,6 +32,7 @@ class ReleasePackagingTests(unittest.TestCase):
         cls.seed = Path(seed.name)
         for name, text in {
             "Cargo.toml": '[package]\nname="agentdesk"\nversion="1.2.3"\n',
+            "Cargo.lock": "version = 4\n",
             "routines/lib/shared.js": "module.exports = { enabled: true };\n",
             "routines/timeouts/default.js": "module.exports = 30;\n",
             "routines/queue.js": "module.exports = {};\n",
@@ -138,6 +141,56 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertEqual(verification.verify_archive(
                     archive, manifest["repo_head"], "1.2.3", allow_dirty=True), target)
         self.assertEqual(len((self.output / "checksums.txt").read_text().splitlines()), 3)
+
+    def test_packaged_source_provenance_requires_matching_ci_and_binary(self):
+        (self.root / ".git/info/exclude").write_text(
+            "/agentdesk.yaml\n/routines/operator-local.yaml\n/dashboard/dist/\n")
+        head = packaging.git(self.root, "rev-parse", "HEAD").strip()
+        lock = hashlib.sha256(subprocess.check_output(
+            ["git", "--no-replace-objects", "-C", str(self.root), "show", f"{head}:Cargo.lock"],
+            timeout=5)).hexdigest()
+        target = "x86_64-pc-windows-msvc"
+        binary = self.binary("windows")
+        identity = Path(self.temp.name) / "source-record.json"
+        ci = dict(head_sha=head, head_branch="main", status="completed",
+                  conclusion="success", id=81011, run_attempt=3)
+        for label, run, source, expected in (
+            ("verified", ci, head, (81011, 3, lock)),
+            ("wrong commit", {**ci, "head_sha": "0" * 40}, head, (None, None, lock)),
+            ("failed run", {**ci, "conclusion": "failure"}, head, (None, None, lock)),
+            ("wrong branch", {**ci, "head_branch": "elsewhere"}, head, (None, None, lock)),
+            ("invalid attempt", {**ci, "run_attempt": True}, head, (None, None, lock)),
+            ("missing run", None, head, (None, None, lock)),
+            ("wrong binary source", ci, "0" * 40, (None, None, None)),
+        ):
+            with self.subTest(label=label), mock.patch.dict(os.environ, {"AGENTDESK_RELEASE_CI_RUN": json.dumps(run)}):
+                identity.write_text(json.dumps(release_source.record(binary, source, target)))
+                archive = packaging.package(self.root, binary, target, self.output, source_record=identity)
+                files = self.read_archive(archive)
+                prefix = archive.stem + "/"
+                for name in ("release-manifest.json", "runtime/release-source.json"):
+                    manifest = json.loads(files[prefix + name])
+                    self.assertEqual(manifest["repo_head"], head)
+                    self.assertEqual(tuple(manifest[key] for key in
+                                           ("ci_run_id", "ci_run_attempt", "cargo_lock_sha256")), expected)
+                self.assertNotIn(prefix + "Cargo.lock", files)
+                self.assertEqual(verification.verify_archive(archive, head, "1.2.3"), target)
+
+    def test_ci_lookup_requires_the_exact_successful_main_run(self):
+        head = packaging.git(self.root, "rev-parse", "HEAD").strip()
+        ci = dict(head_sha=head, head_branch="main", status="completed",
+                  conclusion="success", id=81011, run_attempt=3)
+        rows = [{**ci, "head_sha": "0" * 40}, {**ci, "status": "in_progress"}, ci]
+        with mock.patch.object(packaging.subprocess, "check_output",
+                               return_value=json.dumps({"workflow_runs": rows}).encode()) as api:
+            self.assertEqual(packaging.ci_main_run(self.root, head), ci)
+        args = api.call_args.args[0]
+        self.assertIn("repos/{owner}/{repo}/actions/workflows/ci-main.yml/runs", args)
+        self.assertIn(f"head_sha={head}", args)
+        self.assertIn("branch=main", args)
+        self.assertIn("status=success", args)
+        with mock.patch.object(packaging.subprocess, "check_output", side_effect=subprocess.TimeoutExpired("gh", 10)):
+            self.assertIsNone(packaging.ci_main_run(self.root, head))
 
     def test_publishing_rejects_a_different_build_profile(self):
         target = "x86_64-pc-windows-msvc"

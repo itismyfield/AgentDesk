@@ -369,7 +369,7 @@ M1 accepted에 없으므로 accepted count는 기본값 0이며, 기존 zero-rul
 같은 source의 이전 매핑에서는 판정 불가 1회이고 새 매핑에서 역방향 1회가 된다.
 이전 source에 있던 참조의 도입은 #7783 commit
 `bfa5c7171c223e7ad3c09f299ee72f749c17f582`의
-`src/services/routines/legacy_body_census.rs:61`이다. accepted에 없던 ID의 exact 편입도
+[`routines::legacy_body_census` L61](https://github.com/itismyfield/AgentDesk/blob/bfa5c7171c223e7ad3c09f299ee72f749c17f582/src/services/routines/legacy_body_census.rs#L61)이다. accepted에 없던 ID의 exact 편입도
 TSV에 드러내며 기존 역방향 양수·zero 한도와 나머지 경고 증가를 흡수하지 않는다.
 
 ### 나머지 서비스 가족

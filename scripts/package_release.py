@@ -21,7 +21,7 @@ import tempfile
 import zipfile
 
 from install_runtime_assets import runtime_assets
-from release_source import sidecar, verified
+from release_source import SOURCE, sidecar, verified
 
 TARGETS = {
     "aarch64-apple-darwin": ("darwin", "aarch64"),
@@ -43,6 +43,43 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def matching_ci_run(run: object, source: str) -> bool:
+    return (isinstance(run, dict) and run.get("head_sha") == source and run.get("head_branch") == "main"
+            and run.get("status") == "completed" and run.get("conclusion") == "success"
+            and all(type(run.get(key)) is int and run[key] > 0 for key in ("id", "run_attempt")))
+
+
+def ci_main_run(root: Path, source: str) -> dict | None:
+    if not SOURCE.fullmatch(source):
+        return None
+    try:
+        data = json.loads(subprocess.check_output(
+            ["gh", "api", "--method", "GET", "repos/{owner}/{repo}/actions/workflows/ci-main.yml/runs",
+             "-f", f"head_sha={source}", "-f", "branch=main", "-f", "status=success", "-f", "per_page=10"],
+            cwd=root, stderr=subprocess.DEVNULL, timeout=10))
+        for run in data["workflow_runs"]:
+            if matching_ci_run(run, source):
+                return {key: run[key] for key in ("head_sha", "head_branch", "status", "conclusion", "id", "run_attempt")}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def source_provenance(root: Path, source: str, run: object) -> dict:
+    evidence = dict(ci_run_id=None, ci_run_attempt=None, cargo_lock_sha256=None)
+    if SOURCE.fullmatch(source):
+        if matching_ci_run(run, source):
+            evidence.update(ci_run_id=run["id"], ci_run_attempt=run["run_attempt"])
+        try:
+            lock = subprocess.check_output(
+                ["git", "--no-replace-objects", "-C", str(root), "show", f"{source}:Cargo.lock"],
+                stderr=subprocess.DEVNULL, timeout=5)
+            evidence["cargo_lock_sha256"] = hashlib.sha256(lock).hexdigest()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return evidence
 
 
 def verify_binary(path: Path, target: str) -> None:
@@ -79,84 +116,6 @@ def write_json(path: Path, data: object) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
 
 
-def download_census_evidence(root: Path, directory: Path) -> tuple[str, str]:
-    reason = "could not query CI Main for the deploy SHA"
-    try:
-        head = git(root, "rev-parse", "HEAD").strip()
-        run = subprocess.check_output([
-            "gh", "api", "--method", "GET", "repos/{owner}/{repo}/actions/workflows/ci-main.yml/runs",
-            "-f", f"head_sha={head}", "-f", "branch=main", "-f", "status=success", "-f", "per_page=1",
-            "--jq", r'.workflow_runs[0] | select(. != null) | "\(.id) \(.run_attempt)"',
-        ], cwd=root, text=True, stderr=subprocess.DEVNULL, timeout=10).split()
-        if not run:
-            raise ValueError("no successful CI Main run for the deploy SHA")
-        run_id, attempt = run
-        if attempt != "1":
-            raise ValueError("CI Main run attempt is not 1")
-        reason = "could not download the CI Main evidence artifact"
-        subprocess.run(["gh", "run", "download", run_id, "--name", f"legacy-body-census-test-evidence-{attempt}",
-                        "--dir", str(directory)], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=15, check=True)
-        return run_id, attempt
-    except (OSError, subprocess.SubprocessError):
-        raise ValueError(reason) from None
-
-
-def preserve_census_rollback(manifest: Path, files: dict[str, Path]) -> None:
-    attestation = json.loads(manifest.read_bytes()).get("legacy_body_census", {})
-    if attestation.get("available") is not True:
-        return
-    for kind, path in files.items():
-        backup = path.with_suffix(".json.prev")
-        if backup.is_file():
-            continue
-        raw = path.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != attestation.get(f"{kind}_sha256"):
-            raise ValueError("could not preserve previous census evidence")
-        with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
-            temporary = Path(scratch) / path.name
-            temporary.write_bytes(raw)
-            temporary.replace(backup)
-
-
-def census_bundle(root: Path, staging: Path, head: str, dirty: bool, binary: Path, *,
-                  log_unavailable: bool = False, rollback_manifest: Path | None = None) -> dict:
-    # Optional observation must never change whether the native release can be packaged.
-    try:
-        if dirty:
-            raise ValueError("source checkout is dirty or its status is unknown")
-        attempt = os.environ["AGENTDESK_CENSUS_CI_RUN_ATTEMPT"]
-        if attempt != "1":
-            raise ValueError("CI Main run attempt is not 1")
-        directory = Path(os.environ["AGENTDESK_CENSUS_EVIDENCE_DIR"])
-        files = {kind:(directory / f"legacy_body_census-test-{kind}.json").read_bytes()
-                 for kind in ("evidence", "identity")}
-        proof, identity = (json.loads(files[k]) for k in ("evidence", "identity"))
-        expected = {"build_sha":head, "dependency_hash":sha256(root / "Cargo.lock"),
-                    "census_hash":sha256(root / "scripts/tui_o_body_probes.json"),
-                    "ci_run_id":os.environ["AGENTDESK_CENSUS_CI_RUN_ID"],
-                    "ci_run_attempt":attempt}
-        if (not expected["ci_run_id"]
-            or any(proof.get(k) != v or identity.get(k) != v for k, v in expected.items())
-            or any(proof.get(k) != identity.get(k) or not identity.get(k)
-                   for k in ("binary_sha256", "required_test_ids", "archive_sha256", "plan_digest"))):
-            raise ValueError("CI evidence does not match the deploy SHA or CI run identity")
-        runtime_hash = sha256(binary)
-        destinations = {kind: staging / f"runtime/legacy_body_census-test-{kind}.json" for kind in files}
-        if rollback_manifest is not None and rollback_manifest.is_file():
-            preserve_census_rollback(rollback_manifest, destinations)
-        for kind, path in destinations.items():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(files[kind])
-        return {"available":True, **{f"{k}_sha256":hashlib.sha256(v).hexdigest() for k, v in files.items()},
-                "runtime_binary_sha256":runtime_hash, "ci_run_id":expected["ci_run_id"],
-                "ci_run_attempt":expected["ci_run_attempt"]}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        if log_unavailable:
-            print(f"▸ Census attestation skipped: {error}", file=sys.stderr)
-        return {"available":False}
-
-
 def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool = True,
             profile: str = "release", *, source_record: Path | None = None) -> Path:
     import tomllib
@@ -184,10 +143,16 @@ def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool
         staged_binary = staging / binary_name
         copy_file(binary, staged_binary, binary.parent)
         staged_binary.chmod(0o755)
+        verified_head = ""
         if source_record is not None and not dirty:
             witness = verified(source_record, staged_binary)
             if witness is not None and (witness["source_sha"], witness["target"]) == (head, target):
+                verified_head = head
                 write_json(sidecar(staged_binary), witness)
+        try:
+            ci_run = json.loads(os.environ.get("AGENTDESK_RELEASE_CI_RUN", "null"))
+        except (ValueError, RecursionError):
+            ci_run = None
         assets = git(root, "ls-files", "-z", "--", *runtime_assets(root)).split("\0")
         for relative in filter(None, assets):
             copy_file(root / relative, staging / relative, root)
@@ -202,9 +167,8 @@ def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool
         source_manifest = {
             "generated_at": generated, "repo_head": head, "repo_dirty": str(dirty).lower(),
             "latest_postgres_migration": migrations[-1].name if migrations else None,
-            "build_profile": profile,
+            "build_profile": profile, **source_provenance(root, verified_head, ci_run),
         }
-        source_manifest["legacy_body_census"] = census_bundle(root, staging, head, dirty, binary)
         write_json(staging / "runtime/release-source.json", source_manifest)
         manifest = {
             "schema_version": 1, "version": version, "target": target,
@@ -232,13 +196,6 @@ def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool
 
 
 def main() -> None:
-    if sys.argv[1:2] == ["download-census"]:
-        try:
-            root, directory = sys.argv[2:]
-            print(*download_census_evidence(Path(root), Path(directory)))
-        except ValueError as error:
-            sys.exit(f"▸ Census attestation skipped: {error}")
-        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--binary", required=True, type=Path)

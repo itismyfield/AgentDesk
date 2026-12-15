@@ -186,7 +186,5 @@ On macOS upgrades, configure the existing `AGENTDESK_BUNDLE_ID` and
 installation uses a neutral identifier; neither path migrates launchd labels,
 keychains, or permissions. Sidecar requires an explicit
 `AGENTDESK_SIDECAR_HOSTS` mapping such as `worker-a=office,worker-b=studio`.
-The legacy body census reads exactly two configured trusted IDs from
-`AGENTDESK_LEGACY_BODY_CENSUS_HOSTS`. These are separate independent choices.
 
 This is source path lint, not runtime/method validation; doctor, binary route export, extraction contract alignment and mirror refresh verification remain separate.
