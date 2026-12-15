@@ -14,6 +14,7 @@ use crate::db::turns::TerminalOutcome;
 use crate::services::tui_o::cutover::{
     BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
 };
+use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
 use futures::future::BoxFuture;
 
 #[path = "completion_delivery/commit.rs"]
@@ -114,7 +115,7 @@ async fn relay_captured(
         return delivery;
     }
     let pinned = state.requires_pinned_terminal_recovery();
-    let claim = carries_body(state, text).then(|| state.tui_body_claim(state.channel_id));
+    let claim = carries_body(text).then(|| state.tui_body_claim(state.channel_id));
     if !pinned {
         let relay = relay_recovery_terminal_notice_with_capture(
             http, shared, provider, state, text, true, claim,
@@ -258,9 +259,6 @@ async fn relay_recovery_terminal_notice_with_capture(
     }))
 }
 
-/// The recovery notice for a turn that left no answer text.
-pub(super) const RECOVERED_WITHOUT_TEXT: &str = "(복구됨 — 응답 텍스트 없음)";
-
 pub(super) fn o_owns_recovery_body(
     state: &super::inflight::InflightTurnState,
     destination: u64,
@@ -277,15 +275,8 @@ pub(super) fn captured_o_body(state: &inflight::InflightTurnState) -> Result<boo
     o_owns_recovery_body(state, state.channel_id)
 }
 
-/// Whether `text` carries the turn's answer: blank text and the empty-response notice (the O
-/// marker) do not.
-pub(in crate::services::discord) fn carries_body(
-    state: &super::inflight::InflightTurnState,
-    text: &str,
-) -> bool {
-    !text.trim().is_empty()
-        && text != RECOVERED_WITHOUT_TEXT
-        && text != interrupted_recovery_message(state, "")
+pub(in crate::services::discord) fn carries_body(text: &str) -> bool {
+    !text.trim().is_empty() && text != INCOMPLETE_RESPONSE_NOTICE
 }
 
 async fn relay_process_thread_body(
@@ -306,7 +297,7 @@ fn relay_pinned_process_thread_body<'a>(
     text: &'a str,
 ) -> BoxFuture<'a, Option<RecoveryRelayOutcome>> {
     Box::pin(async move {
-        if !carries_body(state, text) {
+        if !carries_body(text) {
             return state
                 .restore_process_thread_scope(channel)
                 .await
@@ -330,8 +321,6 @@ fn relay_pinned_process_thread_body<'a>(
     })
 }
 
-/// Recovered-body relay: unchanged for Legacy; on an O-owned channel only the marker, and
-/// without a recovery context so no delivery evidence is recorded for O's body.
 pub(super) async fn relay_recovery_body_to_placeholder<'a>(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -349,13 +338,22 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
     let Ok(owned) = o_owns_recovery_body(state, channel_id.get()) else {
         return RecoveryRelayOutcome::TransientFailure;
     };
-    let notice_only = owned && matches!(payload, state_extractors::RecoveryPayload::Text(_));
-    if notice_only && !capture_or_record(shared, state, TerminalOutcome::Failed).await {
+    if owned && matches!(payload, state_extractors::RecoveryPayload::Text(_)) {
+        let handoff = delegate_captured_recovery_body(shared, state).await;
+        return if handoff.outcome.delivered() {
+            RecoveryRelayOutcome::NoticeOnly
+        } else {
+            handoff.outcome
+        };
+    }
+    let interrupted_notice =
+        owned && matches!(payload, state_extractors::RecoveryPayload::Interrupted(_));
+    if interrupted_notice && !capture_or_record(shared, state, TerminalOutcome::Failed).await {
         return RecoveryRelayOutcome::SettlementPending;
     }
     let marker = payload.marker(state, owned);
-    let claim = (marker.is_none() && carries_body(state, text))
-        .then(|| state.tui_body_claim(channel_id.get()));
+    let claim =
+        (marker.is_none() && carries_body(text)).then(|| state.tui_body_claim(channel_id.get()));
     let (text, recovery_context) = match marker.as_deref() {
         Some(marker) => (marker, None),
         None => (text, recovery_context),
@@ -370,11 +368,10 @@ pub(super) async fn relay_recovery_body_to_placeholder<'a>(
         claim,
     ));
     match relay.await {
-        Ok(BodySend::Sent(RecoveryRelayOutcome::Delivered)) if notice_only => {
+        Ok(BodySend::Sent(RecoveryRelayOutcome::Delivered)) if interrupted_notice => {
             RecoveryRelayOutcome::NoticeOnly
         }
         Ok(BodySend::Sent(outcome)) => outcome,
-        // O took the channel since the peek; the retry shows its marker instead.
         Ok(BodySend::OwnedByO) | Err(_) => RecoveryRelayOutcome::TransientFailure,
     }
 }
@@ -387,6 +384,9 @@ pub(super) async fn relay_recovery_body_notice(
     state: &super::inflight::InflightTurnState,
     text: &str,
 ) -> RecoveryRelayOutcome {
+    if state.terminal_delivery_completed() {
+        return RecoveryRelayOutcome::NoticeOnly;
+    }
     if let Some(outcome) = relay_process_thread_body(shared, state, state.channel_id, text).await {
         return outcome;
     }
@@ -404,7 +404,7 @@ pub(super) async fn relay_recovery_body_notice(
         (Err(_), _) => return RecoveryRelayOutcome::TransientFailure,
         (_, channel) => {
             let claim = channel
-                .filter(|_| carries_body(state, text))
+                .filter(|_| carries_body(text))
                 .map(|channel| state.tui_body_claim(channel.get()));
             let notice = relay_recovery_terminal_notice_with_capture(
                 http, shared, provider, state, text, false, claim,
@@ -416,7 +416,8 @@ pub(super) async fn relay_recovery_body_notice(
         }
     };
     let placeholder = super::inflight::opt_message_id(state.current_msg_id);
-    relay_recovery_body_to_placeholder(http, shared, state, channel_id, placeholder, text, None)
+    let failure = state_extractors::RecoveryPayload::Interrupted(text);
+    relay_recovery_body_to_placeholder(http, shared, state, channel_id, placeholder, failure, None)
         .await
 }
 
@@ -463,6 +464,13 @@ pub(in crate::services::discord) async fn relay_recovered_body_to_placeholder(
     recovery_context: Option<&RecoveryDeliveryContext>,
     claim: Option<BodyClaim<'_>>,
 ) -> Result<BodySend<RecoveryRelayOutcome>, IdentityError> {
+    if text.trim().is_empty() {
+        tracing::info!(
+            channel_id = channel_id.get(),
+            "recovery completed without response text"
+        );
+        return Ok(BodySend::Sent(RecoveryRelayOutcome::Delivered));
+    }
     let mut reused_recorded_anchor = false;
     let placeholder = match placeholder {
         Some(placeholder) => Some(placeholder),

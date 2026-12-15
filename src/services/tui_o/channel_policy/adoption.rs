@@ -592,6 +592,7 @@ impl Drop for LateReservationGuard {
 /// Where this node stands for the selected channels: only the O home hosts or adopts them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Site {
+    Unassigned,
     #[default]
     Home,
     Foreign {

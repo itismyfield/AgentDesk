@@ -1022,8 +1022,8 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         effect::{Completion, PreparedPayload},
         pump,
     };
-    use crate::services::discord::recovery_engine::interrupted_recovery_message_for_test;
     use crate::services::discord::{runtime_bootstrap, runtime_store};
+    use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use crate::test_support::wait::{WAIT_CAP, poll_within};
     use poise::serenity_prelude::ChannelId;
@@ -1042,6 +1042,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         (ProviderKind::Claude, ClaudeTui, "old wrapper answer", false),
         (ProviderKind::Codex, CodexTui, "", false),
         (ProviderKind::Claude, ClaudeTui, "already delivered", true),
+        (ProviderKind::Codex, CodexTui, "", false),
     ]
     .into_iter()
     .enumerate()
@@ -1052,6 +1053,8 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
             root_dir.path(),
         );
         let cancelled = case == 0;
+        let no_answer = case == 4;
+        let expects_notice = !published && !no_answer;
         let _birth = next_boot(true);
         let mut shared = shared_on(&pool).await;
         shared.settings.write().await.provider = provider.clone();
@@ -1117,7 +1120,12 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 .unwrap()
             );
         }
-        row.full_response = "old captured answer".into();
+        if published {
+            row.terminal_delivery_committed = true;
+            row.full_response = result.to_owned();
+        } else if !no_answer {
+            row.full_response = "old captured answer".into();
+        }
         row.input_origin_ids = vec![format!("origin-{id}")];
         inflight::save_inflight_state_create_new(&row).unwrap();
         let context = RestartReportContext::from_bridge(provider.clone(), id, None, None);
@@ -1280,7 +1288,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 continue;
             }
         }
-        if provider == ProviderKind::Codex {
+        if provider == ProviderKind::Codex && expects_notice {
             let blocked = crate::config::runtime_root()
                 .unwrap()
                 .join("o_restart_notices")
@@ -1297,7 +1305,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 .bind(&turn_id).fetch_one(&pool).await.unwrap());
             std::fs::remove_file(blocked).unwrap();
         }
-        if provider == ProviderKind::Claude {
+        if provider == ProviderKind::Claude && expects_notice {
             sqlx::query("ALTER TABLE turns ADD CONSTRAINT reject_interrupted_receipt CHECK (terminal_outcome <> 'failed') NOT VALID")
                 .execute(&pool)
                 .await
@@ -1313,20 +1321,18 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 .unwrap());
             assert_eq!(owner_wakes(channel), 0);
             assert!(drive.mailbox.v2_holds_source(next).await.unwrap());
-            if !published {
-                let gateway = o_cut_recorder::start(id).await;
-                restart_report::flush_restart_reports(&gateway.http, &shared, &provider).await;
-                assert_eq!(gateway.contents().len(), 1);
-                assert!(!report_path.exists());
-                let proof = std::fs::read(&ack).unwrap();
-                commit(&shared, &context, uuid::Uuid::new_v4().to_string())
-                    .await
-                    .unwrap();
-                let carried = inflight::load_inflight_state_read_only(&provider, id).unwrap();
-                assert_eq!(carried.restart_generation, retained.restart_generation);
-                assert_eq!(carried.restart_attempt, retained.restart_attempt);
-                assert_eq!(std::fs::read(&ack).unwrap(), proof);
-            }
+            let gateway = o_cut_recorder::start(id).await;
+            restart_report::flush_restart_reports(&gateway.http, &shared, &provider).await;
+            assert!(gateway.contents().is_empty());
+            assert!(!report_path.exists());
+            let proof = std::fs::read(&ack).unwrap();
+            commit(&shared, &context, uuid::Uuid::new_v4().to_string())
+                .await
+                .unwrap();
+            let carried = inflight::load_inflight_state_read_only(&provider, id).unwrap();
+            assert_eq!(carried.restart_generation, retained.restart_generation);
+            assert_eq!(carried.restart_attempt, retained.restart_attempt);
+            assert_eq!(std::fs::read(&ack).unwrap(), proof);
             assert!(submissions.is_empty());
             sqlx::query("ALTER TABLE turns DROP CONSTRAINT reject_interrupted_receipt")
                 .execute(&pool)
@@ -1342,7 +1348,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
             Some(InflightRestartMode::DrainRestart)
         );
         assert_eq!(resumed.restart_attempt.as_deref(), Some(attempt.as_str()));
-        let marker = interrupted_recovery_message_for_test(&resumed, "");
+        let expected_posts = usize::from(expects_notice);
         restore_inflight_turns(&discord.http, &shared, &provider).await;
         let observed = poll_within(
             async || {
@@ -1355,9 +1361,9 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                     .collect();
                 let unexpected = writes
                     .iter()
-                    .any(|call| call.content.as_ref() != Some(&marker));
+                    .any(|call| call.content.as_deref() != Some(INCOMPLETE_RESPONSE_NOTICE));
                 let handed_off = !submissions.is_empty() && !drive::running_for_test(id);
-                (unexpected || (!writes.is_empty() && handed_off))
+                (unexpected || (writes.len() >= expected_posts && handed_off))
                     .then_some(writes)
                     .ok_or_else(|| format!("waiting for notice and handoff on {id}"))
             },
@@ -1368,14 +1374,26 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         set_owner_wake_for_tests(channel, previous);
         assert_eq!(owner_wakes(channel), 1);
         let writes = observed.unwrap();
-        assert_eq!(writes.len(), 1, "{writes:?}");
-        let notice = &writes[0];
-        assert_eq!(notice.content.as_ref(), Some(&marker), "legacy body POST");
-        assert!(
-            notice.route.starts_with("POST ")
-                && notice.route.ends_with(&format!("/channels/{id}/messages")),
-            "{notice:?}"
+        assert_eq!(writes.len(), expected_posts, "{writes:?}");
+        let reserved = crate::config::runtime_root()
+            .unwrap()
+            .join("o_restart_notices")
+            .join(id.to_string())
+            .exists();
+        assert_eq!(
+            reserved, expects_notice,
+            "only a failed delivery reserves a notice"
         );
+        if let Some(notice) = writes.first() {
+            assert_eq!(notice.content.as_deref(), Some(INCOMPLETE_RESPONSE_NOTICE));
+            assert!(
+                notice.route.starts_with("POST ")
+                    && notice.route.ends_with(&format!("/channels/{id}/messages")),
+                "{notice:?}"
+            );
+        }
+        restore_inflight_turns(&discord.http, &shared, &provider).await;
+        assert_eq!(discord.contents().len(), expected_posts);
         assert_eq!(
             submissions.try_recv().unwrap(),
             (next, "waiting original".to_owned())
@@ -1398,7 +1416,14 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(receipt, (row.input_origin_ids, "failed".into()));
+        let terminal = if published {
+            "completed"
+        } else if no_answer {
+            "empty"
+        } else {
+            "failed"
+        };
+        assert_eq!(receipt, (row.input_origin_ids, terminal.into()));
         let published_body: Option<(String, bool, i64)> = sqlx::query_as(
             "SELECT assistant_message, channel_context, duration_ms::bigint FROM session_transcripts WHERE turn_id = $1",
         )

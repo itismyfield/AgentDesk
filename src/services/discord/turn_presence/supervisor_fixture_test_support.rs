@@ -574,3 +574,35 @@ impl NoticeProbe {
         self.fake.notices().len()
     }
 }
+
+#[test]
+fn restart_only_holds_do_not_notify_or_stop_owner_wakes() {
+    let now = Instant::now();
+    for (reason, expected_notices) in [
+        ("restarted_herdr_row", 0),
+        ("restarted_herdr_row_unread", 0),
+        ("legacy_tui_gate", 1),
+    ] {
+        let mut presence = Presence::new();
+        presence.queue_held = Some((reason, Utc::now(), now - HELD_NOTICE_AFTER));
+        let mut actions = Vec::new();
+        wake(
+            &mut presence,
+            (now, true),
+            (false, Some(7), true),
+            &mut actions,
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::WakeOwner))
+        );
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| matches!(action, Action::Notice(_)))
+                .count(),
+            expected_notices
+        );
+    }
+}
