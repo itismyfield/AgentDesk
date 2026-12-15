@@ -882,7 +882,7 @@ mod resume_pin_hook_test_support;
 pub mod resume_pin_tests {
     pub mod probes {
         pub use super::super::resume_pin_hook_test_support::{
-            BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE, WRONG_CAPTURE_CHANNEL,
+            BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE,
         };
     }
 
@@ -891,7 +891,7 @@ pub mod resume_pin_tests {
     #[cfg(any(test, feature = "test-support"))]
     pub use super::resume_pin_hook_test_support::resume_incident_watcher;
     pub(super) use super::resume_pin_hook_test_support::{
-        after_bridge_capture, capture_channel, observe_bridge_completion,
+        after_bridge_capture, observe_bridge_completion,
     };
 }
 pub(in crate::services::discord) use terminal_outcome_delivery::resume_foreign_terminal_custody;
