@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::BodySite;
 #[path = "tmux_watcher/cancel_handoff.rs"]
 pub mod cancel_handoff;
@@ -1960,20 +1959,14 @@ pub async fn tmux_output_watcher_with_restore(
                 &watcher_provider,
             )
         {
-            match watcher_completion_chrome_with_timeout(
-                watcher_body_source(inflight_before_relay.as_ref(), source_authority)
-                    .reason(crate::services::tui_o::channel_policy::ClaimReason::NoClaim)
-                    .observe(
-                        BodySite::WatcherTerminal,
-                        BodyOffer::body(!finalized.trim().is_empty()),
-                        crate::services::discord::http::edit_channel_message(
-                            &http,
-                            channel_id,
-                            placeholder,
-                            &finalized,
-                        ),
-                    ),
-            )
+            match watcher_completion_chrome_with_timeout(Box::pin(
+                crate::services::discord::http::edit_channel_message(
+                    &http,
+                    channel_id,
+                    placeholder,
+                    &finalized,
+                ),
+            ))
             .await
             {
                 Ok(Ok(_)) => {
@@ -2439,28 +2432,6 @@ pub use crate::services::discord::task_supervisor::watcher_spawn_observation::ca
 #[cfg(test)]
 #[path = "tmux_watcher/o_evidence_tests.rs"]
 pub(in crate::services::discord) mod o_evidence_tests;
-
-// Attribute only the saved owner of this frame; read identity is copied from its existing proof.
-fn watcher_body_source(
-    state: Option<&InflightTurnState>,
-    authority: WatcherSourceAuthority,
-) -> BodySource {
-    let file = match authority.source_file {
-        #[cfg(unix)]
-        crate::services::cluster::stream_relay::SourceFileIdentity::Unix { dev, ino } => {
-            Some((dev, ino))
-        }
-        _ => None,
-    };
-    state
-        .map(BodySource::from_state)
-        .unwrap_or_else(BodySource::inherited)
-        .read_source(
-            file,
-            authority.generation_mtime_ns,
-            authority.reset_incarnation,
-        )
-}
 
 #[cfg(any(test, feature = "test-support"))]
 pub use terminal_relay_plan::first_terminal_plan;
