@@ -1,5 +1,21 @@
 use super::*;
-use crate::services::discord::tui_direct_pending_start::{ClaimOutcome, PendingStartView};
+use crate::services::discord::tui_direct_pending_start::{self, ClaimOutcome, PendingStartView};
+
+pub(in crate::services::discord::tui_prompt_relay) fn prepare_pending_start_restore(
+    shared: &SharedData,
+    provider: &str,
+) {
+    tui_direct_pending_start::mark_present_on_restore(shared, provider, |shared, record| {
+        tracing::info!(
+            provider = %record.provider,
+            channel_id = record.channel_id,
+            tmux_session_name = %record.tmux_session_name,
+            anchor_message_id = record.anchor_message_id,
+            "restored durable TUI-direct pending-start record on relay startup; respawning detached worker (prompt NOT resubmitted)"
+        );
+        spawn_pending_worker(shared, record);
+    });
+}
 
 /// Persist a durable pending-start record and spawn the detached per-channel
 /// worker. Returns immediately (non-blocking for the observer loop).

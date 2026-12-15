@@ -228,26 +228,17 @@ pub fn pending_synthetic_start_blocks_idle_kickoff(provider: &str, channel_id: u
     true
 }
 
-#[derive(Default)]
-pub struct PendingRestore(Mutex<Vec<(TuiDirectPendingStart, ActiveWorkerGuard)>>);
-
-impl PendingRestore {
-    pub fn drain(&self, mut spawn: impl FnMut(TuiDirectPendingStart)) {
-        let records = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
-        for (record, _guard) in records {
-            spawn(record);
-        }
-    }
-}
-
-pub fn mark_present_on_restore(shared: &SharedData, provider: &str) {
+pub fn mark_present_on_restore(
+    shared: &SharedData,
+    provider: &str,
+    resume: fn(&Arc<SharedData>, TuiDirectPendingStart),
+) {
     let _guard = PRESENCE_RECONCILE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let mut pending = shared
         .restart
         .pending_starts
-        .0
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     for record in load_all()
@@ -256,7 +247,10 @@ pub fn mark_present_on_restore(shared: &SharedData, provider: &str) {
     {
         let worker = ActiveWorkerGuard::new(&record.provider, record.channel_id);
         mark_present(record.key());
-        pending.push((record, worker));
+        pending.push(Box::new(move |shared| {
+            resume(shared, record);
+            drop(worker);
+        }));
     }
 }
 
@@ -530,7 +524,7 @@ pub fn prior_turn_finalized(view: PriorTurnView) -> bool {
 /// prior inflight is gone / was only ever our own). Returns `false` when a
 /// foreign prior inflight is STILL live — claiming now would resurrect the
 /// original #3154 overwrite bug, so the worker must keep deferring (bounded).
-pub fn backstop_claim_is_safe(view: PriorTurnView) -> bool {
+pub(super) fn backstop_claim_is_safe(view: PriorTurnView) -> bool {
     // The ONLY thing the backstop relaxes is the mailbox-blocking and
     // runtime-binding waits (a wedged-but-present prior turn / a transiently
     // missing binding). It must NEVER relax the live-foreign-inflight guard:

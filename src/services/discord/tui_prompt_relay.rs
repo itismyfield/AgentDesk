@@ -105,7 +105,6 @@ pub(in crate::services::discord) use synthetic_start::bridge_handoff::capture_do
 mod synthetic_start_wiring; // #4002 shared Path-X wiring with #4082 neutral-note gate
 #[cfg(test)]
 use self::synthetic_start::build_tui_direct_synthetic_inflight_state;
-pub(super) use self::synthetic_start::restore_pending_starts;
 #[cfg(test)]
 pub(in crate::services::discord) use self::synthetic_start::synthetic_start_offset_carry_forward;
 #[cfg(all(test, unix))]
@@ -176,7 +175,7 @@ static SLASH_COMMAND_CONTROL_LAST_POSTED: LazyLock<
 > = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: ProviderKind) {
-    super::tui_direct_pending_start::mark_present_on_restore(&shared, provider.as_str());
+    synthetic_start::prepare_pending_start_restore(&shared, provider.as_str());
     #[cfg(unix)]
     if matches!(provider, ProviderKind::Codex) {
         spawn_codex_idle_rollout_relay(shared.clone());
@@ -195,6 +194,10 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
         subscribe_hook_events(),
         relay,
     );
+}
+
+pub(super) fn restore_pending_starts(shared: &Arc<SharedData>) {
+    synthetic_start::restore_pending_starts(shared);
 }
 
 pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: ObservedTuiPrompt) {

@@ -57,8 +57,8 @@ pub use state::{
     PENDING_START_CLAIM_RETRY_BACKOFF, PENDING_START_MAX_BACKSTOP_CYCLES,
     PENDING_START_MAX_CLAIM_ATTEMPTS, PENDING_START_POLL, PendingStartState, PendingStartView,
     PriorTurnObservation, PriorTurnView, ReclaimOrphanFn, ReclaimStaleForeignOutcome,
-    STALE_FOREIGN_INFLIGHT_MIN_AGE_SECS, TuiDirectPendingStart, ViewFn, backstop_claim_is_safe,
-    delete, discard_legacy_waiting, load_all, mark_present_on_restore,
+    STALE_FOREIGN_INFLIGHT_MIN_AGE_SECS, TuiDirectPendingStart, ViewFn, delete,
+    discard_legacy_waiting, load_all, mark_present_on_restore,
     pending_synthetic_start_blocks_idle_kickoff, pending_synthetic_start_present, persist,
     prior_turn_finalized, record_claim_marker_if_watcher_owned, retire_completed,
     save_row_unless_retired, should_defer_synthetic_turn_start,
@@ -70,7 +70,6 @@ pub(super) use state::{
 #[cfg(any(test, feature = "test-support"))]
 pub use state::{pending_synthetic_start_abandoned, reset_present_for_tests};
 
-pub use state::PendingRestore;
 pub use state::inflight_generation_precedes_current;
 #[cfg(unix)]
 pub(in crate::services::discord) use state::no_pending_channel_start;
@@ -80,8 +79,8 @@ pub use state::{
     records_for_channel, restart_orphan_independent_pane_ready, root,
 };
 use state::{
-    foreign_finalize_context, foreign_inflight_matches_session, output_capture_offset,
-    restart_orphan_evidence_at, restart_orphan_pane_ready_for_input,
+    backstop_claim_is_safe, foreign_finalize_context, foreign_inflight_matches_session,
+    output_capture_offset, restart_orphan_evidence_at, restart_orphan_pane_ready_for_input,
     stale_foreign_inflight_is_reclaimable_at, stale_foreign_probe, take_retired,
     update_claim_attempt_count,
 };

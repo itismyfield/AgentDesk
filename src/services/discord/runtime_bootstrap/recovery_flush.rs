@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::discord::tui_prompt_relay::restore_pending_starts;
+use crate::services::discord::tui_prompt_relay::synthetic_start::restore_pending_starts;
 
 pub(super) async fn restore_watchers_and_pending_starts(
     _http: &Arc<serenity::Http>,

@@ -4,7 +4,7 @@ pub(super) mod bridge_handoff;
 pub(in crate::services::discord) mod claim;
 mod ownership;
 mod pending_claim;
-pub(super) use pending_claim::defer_synthetic_turn_start;
+pub(super) use pending_claim::{defer_synthetic_turn_start, prepare_pending_start_restore};
 #[cfg(test)]
 pub(super) use pending_claim::{pending_start_claim_fn, pending_start_view_fn};
 mod stale_reclaim;
@@ -1314,14 +1314,14 @@ pub(super) fn pending_start_abort_cleanup_fn()
 }
 
 pub(in crate::services::discord) fn restore_pending_starts(shared: &Arc<SharedData>) {
-    shared.restart.pending_starts.drain(|record| {
-        tracing::info!(
-            provider = %record.provider,
-            channel_id = record.channel_id,
-            tmux_session_name = %record.tmux_session_name,
-            anchor_message_id = record.anchor_message_id,
-            "restored durable TUI-direct pending-start record on relay startup; respawning detached worker (prompt NOT resubmitted)"
-        );
-        pending_claim::spawn_pending_worker(shared, record);
-    });
+    let resumes = std::mem::take(
+        &mut *shared
+            .restart
+            .pending_starts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()),
+    );
+    for resume in resumes {
+        resume(shared);
+    }
 }

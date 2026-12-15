@@ -147,8 +147,8 @@ async fn pending_start_without_consumer_releases_records_and_anchors_before_retr
         dedupe::record_prompt_anchor("claude", &tmux, channel.get(), id);
         pending::persist(&record).unwrap();
     }
-    pending::mark_present_on_restore(&shared, "claude");
-    synthetic_start::restore_pending_starts(&shared);
+    synthetic_start::prepare_pending_start_restore(&shared, "claude");
+    restore_pending_starts(&shared);
     await_within(
         async {
             while pending::pending_synthetic_start_present("claude", channel.get())
