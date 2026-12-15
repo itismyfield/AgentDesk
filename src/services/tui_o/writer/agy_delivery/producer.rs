@@ -12,7 +12,7 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
-    HostedOwner, HostedRecord, HostedState, load_hosted_execution_pg, retire_pg,
+    HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg, retire_pg,
 };
 use crate::services::agy_acp::{
     self,
@@ -408,16 +408,41 @@ async fn launch_bound(
         },
         host,
     );
-    let result = super::guarded(gate, epoch, create, || Ok(()))
+    let bind = async {
+        let HerdrLaunchOutcome::Launched {
+            execution_nonce,
+            location,
+            evidence: Ok(()),
+        } = create.await.map_err(problem)?
+        else {
+            return Err("agy launch is not bound to its approved execution".to_owned());
+        };
+        let HostedLookup::Found(row) =
+            load_hosted_execution_pg(pool, lookup(owner, plan.identity)).await
+        else {
+            return Err("agy recorded execution binding disappeared".into());
+        };
+        if execution_nonce != plan.nonce()
+            || !matches!(&row.record, HostedRecord::Known(record)
+                if record.location.as_ref() == Some(&location)
+                    && record.source_ref.initial_source == relay.cancel_source())
+            || bind_pg(pool, &row, owner, &execution_nonce)
+                .await
+                .map_err(problem)?
+                != HostedCasOutcome::Written
+        {
+            return Err("agy recorded execution binding changed".into());
+        }
+        Ok(())
+    };
+    let error = match super::guarded(gate, epoch, bind, || Ok(()))
         .await
         .map_err(problem)
-        .and_then(|outcome| outcome.map_err(problem));
-    if matches!(&result, Ok(HerdrLaunchOutcome::Launched { execution_nonce, evidence: Ok(()), .. })
-            if *execution_nonce == plan.nonce())
+        .and_then(|result| result)
     {
-        return Ok(());
-    }
-
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
     if let Err(why) = available(
         pool,
         owner,
@@ -429,9 +454,7 @@ async fn launch_bound(
     {
         tracing::warn!(channel, %why, "agy launch remains held");
     }
-    Err(result
-        .err()
-        .unwrap_or_else(|| "agy launch is not bound to its approved execution".into()))
+    Err(error)
 }
 
 async fn launch_and_prompt(
