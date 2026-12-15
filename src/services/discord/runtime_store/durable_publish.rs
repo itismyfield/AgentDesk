@@ -89,7 +89,7 @@ fn publish_durable_with(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> Result<Published, PrePublishError> {
-    write_and_rename(path, write)?;
+    write_and_rename(path, write, |from, to| fs::rename(from, to))?;
     Ok(Published {
         flush_status: flush_published(root, path),
     })
@@ -98,6 +98,7 @@ fn publish_durable_with(
 fn write_and_rename(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    replace: fn(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), PrePublishError> {
     let failed = |stage, prefix| {
         move |error| PrePublishError {
@@ -128,10 +129,59 @@ fn write_and_rename(
     super::log_discord_inflight_atomic_replace(path);
     #[cfg(any(test, feature = "test-support"))]
     super::rename_fault::before(path, &tmp);
-    let renamed = fs::rename(&tmp, path);
+    let renamed = replace(&tmp, path);
     #[cfg(any(test, feature = "test-support"))]
     super::rename_fault::after(path, &renamed);
     renamed.map_err(failed(PrePublishStage::Rename, "rename"))
+}
+
+#[cfg(windows)]
+pub(crate) fn rename_write_through(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+
+    fn wide(path: &Path) -> io::Result<Vec<u16>> {
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other("missing publication name"))?;
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let absolute = fs::canonicalize(parent)?.join(name);
+        let mut units: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+        if units.contains(&0) {
+            return Err(io::Error::other("publication path contains a NUL"));
+        }
+        units.push(0);
+        Ok(units)
+    }
+
+    let (from, to) = (wide(from)?, wide(to)?);
+    if unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn publish_keyless_history(path: &Path, data: &str) -> Result<FlushStatus, String> {
+    write_and_rename(
+        path,
+        |file| file.write_all(data.as_bytes()),
+        rename_write_through,
+    )
+    .map_err(|error| error.message)?;
+    Ok(FlushStatus::UnflushedPlatform)
 }
 
 fn flush_published(root: &Path, path: &Path) -> FlushStatus {

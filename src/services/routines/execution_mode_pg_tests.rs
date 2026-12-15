@@ -223,7 +223,7 @@ async fn explicit_mode_refuses_dynamic_dm_while_legacy_null_mode_keeps_it_pg() {
     );
     let dirs = [temp.path().to_path_buf()];
 
-    let outcomes = run_due_tick(&store, &loader, &dirs, Some(&executor), None, 10, false)
+    let (_, outcomes) = run_due_tick(&store, &loader, &dirs, Some(&executor), None, 10, false)
         .await
         .unwrap();
     let status_of = |routine_id: &str| {
@@ -579,7 +579,7 @@ mod command_runner {
         loader.load_script(dir.path(), &path).unwrap();
         let long = attach_command(&store, "long", "sleep 600", true).await;
 
-        let first = await_within(
+        let (_, first) = await_within(
             run_due_tick(&store, &loader, &[], None, None, 5, false),
             WAIT_CAP,
         )
@@ -591,7 +591,7 @@ mod command_runner {
             .await
             .unwrap()
             .id;
-        let second = await_within(
+        let (_, second) = await_within(
             run_due_tick(&store, &loader, &[], None, None, 5, false),
             WAIT_CAP,
         )
@@ -624,7 +624,7 @@ mod command_runner {
         );
         let exit_two = attach_command(&store, "exit-two", "exit 2", true).await;
 
-        let outcomes = run_due_tick(&store, &loader, &[], None, Some(&logger), 1, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, &[], None, Some(&logger), 1, false)
             .await
             .unwrap();
         assert!(outcomes.is_empty(), "{outcomes:?}");
@@ -678,7 +678,7 @@ mod command_runner {
             posted, 0,
             "script failures and recoveries stay on the dashboard"
         );
-        let outcomes = run_due_tick(&store, &loader, &[], None, None, 5, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, &[], None, None, 5, false)
             .await
             .unwrap();
         assert!(
@@ -733,7 +733,7 @@ mod command_runner {
             .await
             .unwrap();
 
-        let outcomes = run_due_tick(&store, &loader, &[], None, None, 1, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, &[], None, None, 1, false)
             .await
             .unwrap();
         assert_eq!(outcomes.len(), 1);
