@@ -197,7 +197,7 @@ pub async fn cleanup_routing_orphaned_inflight(
     // not re-enter the restart path for a channel this bot no longer routes.
     // Idempotent when none exists.
     (shared.runtime_ports.clear_restart_report_for_orphan)(provider, state.channel_id);
-    let text = super::stale_inflight_message(&state.full_response);
+    let text = super::state_extractors::interrupted_notice(state);
     let outcome = super::relay_recovery_body_notice(http, shared, provider, state, &text).await;
     dispose_recovery_relay_outcome(
         shared,

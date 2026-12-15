@@ -13,6 +13,10 @@
 
 use super::*;
 
+pub(super) fn interrupted_notice(state: &inflight::InflightTurnState) -> String {
+    stale_inflight_message(&state.full_response)
+}
+
 pub(super) enum RecoveryPayload<'a> {
     Text(&'a str),
     Interrupted(&'a str),

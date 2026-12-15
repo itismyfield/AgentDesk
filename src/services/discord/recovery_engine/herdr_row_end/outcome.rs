@@ -62,9 +62,8 @@ pub(super) fn settle(
         (true, Outcome::Mixed { after_prompt: true }) if idle => Settle::Silent,
         (true, Outcome::NoTerminal) => match restart_intent(provider, row) {
             Some(intent) => Settle::Restart(intent),
-            None => Settle::Notice(stale_inflight_message(&row.full_response)),
+            None => Settle::Notice(state_extractors::interrupted_notice(row)),
         },
-        (false, Outcome::NoTerminal) => Settle::Notice(stale_inflight_message(&row.full_response)),
         (true, _) => Settle::Neutral(NEUTRAL_NOTICE.to_string()),
         (false, Outcome::Terminal(terminal)) if terminal.kind == Completed => {
             Settle::Notice(match turn_body(Some(terminal.clone())) {
@@ -74,7 +73,9 @@ pub(super) fn settle(
                 None => String::new(),
             })
         }
-        (false, Outcome::Terminal(_)) => Settle::Notice(stale_inflight_message(&row.full_response)),
+        (false, Outcome::Terminal(_) | Outcome::NoTerminal) => {
+            Settle::Notice(state_extractors::interrupted_notice(row))
+        }
         (false, Outcome::Mixed { .. } | Outcome::Unknown) => {
             if restart_notice::confirmed_provider(provider, row).is_some() {
                 Settle::Notice(NEUTRAL_NOTICE.to_owned())
