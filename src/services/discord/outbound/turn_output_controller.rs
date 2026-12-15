@@ -1049,24 +1049,33 @@ mod tests {
                     prime_active(&controller, &gateway, placeholder_key(channel, msg)).await;
                     gateway.fail_edits_from_now();
                 }
-                let advance = |_: (u64, u64)| {
-                    let key=crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity::new("claude",&channel.get().to_string()).advisory_key();
-                    let free = crate::utils::async_bridge::block_on_pg_result(
-                        &pool,
-                        move |pool| async move {
-                            let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-                            let free: bool =
-                                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-                                    .bind(key)
-                                    .fetch_one(&mut *tx)
-                                    .await
-                                    .map_err(|e| e.to_string())?;
-                            tx.rollback().await.map_err(|e| e.to_string())?;
-                            Ok(free)
-                        },
-                        |error| error,
+                let key =
+                    crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity::new(
+                        "claude",
+                        &channel.get().to_string(),
                     )
-                    .unwrap();
+                    .advisory_key();
+                let (request, probe) = tokio::sync::oneshot::channel();
+                let (result, response) = std::sync::mpsc::sync_channel(1);
+                let request = std::sync::Mutex::new(Some(request));
+                let response = std::sync::Mutex::new(response);
+                let pool = pool.clone();
+                let probe = tokio::spawn(async move {
+                    if probe.await.is_ok() {
+                        let mut tx = pool.begin().await.unwrap();
+                        let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+                            .bind(key)
+                            .fetch_one(&mut *tx)
+                            .await
+                            .unwrap();
+                        tx.rollback().await.unwrap();
+                        result.send(free).unwrap();
+                    }
+                });
+                let advance = |_: (u64, u64)| {
+                    use crate::test_support::wait::{WAIT_CAP, recv_within};
+                    request.lock().unwrap().take().unwrap().send(()).unwrap();
+                    let free = recv_within(&response.lock().unwrap(), WAIT_CAP);
                     assert!(
                         free,
                         "state callback must run outside the raw request owner guard"
@@ -1108,6 +1117,8 @@ mod tests {
                     },
                 )
                 .await;
+                drop(request.lock().unwrap().take());
+                probe.await.unwrap();
                 let deletes = gateway.delete_calls.load(Ordering::SeqCst);
                 let calls = gateway.send_step.load(Ordering::SeqCst)
                     + gateway.post_count.load(Ordering::SeqCst)

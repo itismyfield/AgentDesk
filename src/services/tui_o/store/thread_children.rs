@@ -12,6 +12,59 @@ pub(crate) use lifecycle::ChildLifecycle;
 const FLOOR: &str = "thread_children.floor";
 
 impl OStore {
+    pub fn pristine_child_prelaunch(&self, channel: u64, parent: u64) -> Option<Initialized> {
+        use super::{
+            CURSOR_DIR, ERA_FILE, INIT_FILE, LEDGER_FILE, SPOOL_DIR, rotation::CHECKPOINT_FILE,
+            source_refresh,
+        };
+        use std::fs::{read_dir, symlink_metadata};
+
+        let dir = self.channel_dir(channel);
+        if !symlink_metadata(&self.root).ok()?.is_dir()
+            || !symlink_metadata(&dir).ok()?.is_dir()
+            || !symlink_metadata(self.root.join(ERA_FILE)).ok()?.is_file()
+        {
+            return None;
+        }
+        let _snapshot = source_refresh::snapshot(&dir).ok()??;
+        self.read_era().ok()??;
+        let mut entries = 0;
+        for entry in read_dir(&dir).ok()? {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            let metadata = symlink_metadata(&path).ok()?;
+            let empty = match entry.file_name().to_str()? {
+                INIT_FILE => metadata.is_file(),
+                LEDGER_FILE => metadata.is_file() && metadata.len() == 0,
+                CURSOR_DIR | SPOOL_DIR => {
+                    metadata.is_dir() && read_dir(&path).ok()?.next().is_none()
+                }
+                CHECKPOINT_FILE => {
+                    if !metadata.is_file() || self.peek_binding_checkpoint(channel).ok()? != Some(0)
+                    {
+                        return None;
+                    }
+                    continue;
+                }
+                _ => false,
+            };
+            if !empty {
+                return None;
+            }
+            entries += 1;
+        }
+        if entries != 4 {
+            return None;
+        }
+        let init = self.read_init(channel).ok()??;
+        (init.policy_parent == Some(parent)
+            && init.sources.is_empty()
+            && init.initial_anchor == 0
+            && init.initial_binding_seq == Some(0)
+            && self.read_init_origin(channel).ok()? == InitOrigin::Fresh)
+            .then_some(init)
+    }
+
     pub(super) fn init_channel_checked(
         &self,
         init: &Initialized,

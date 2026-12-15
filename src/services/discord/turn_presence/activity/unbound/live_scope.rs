@@ -1,6 +1,43 @@
 //! Scope of read-only Unbound observations.
 use super::*;
 
+pub(super) fn checked_claude_child_parent(
+    provider: &ProviderKind,
+    channel: ChannelId,
+    registration: u64,
+) -> Option<u64> {
+    use crate::services::session_host::surface_policy::{self, Relation};
+    if *provider != ProviderKind::Claude || registration == channel.get() {
+        return None;
+    }
+    let Relation::Child { parent } = surface_policy::relation(channel.get()) else {
+        return None;
+    };
+    (parent == registration
+        && crate::services::discord::session_runtime::known_thread_parent(channel) == Some(parent))
+    .then_some(parent)
+}
+
+pub(super) fn pristine_child_init(
+    channel: u64,
+    parent: u64,
+) -> Option<crate::services::tui_o::store::Initialized> {
+    use crate::services::discord::{
+        outbound::completed_turn_ledger::o_pending, terminal_delivery_custody,
+        tui_direct_pending_start,
+    };
+    use crate::services::tui_o::store::OStore;
+    use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
+
+    let root = crate::config::runtime_root()?;
+    let init = OStore::existing(&root)?.pristine_child_prelaunch(channel, parent)?;
+    (claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty())
+        && tui_direct_pending_start::no_pending_channel_start("claude", channel)
+        && terminal_delivery_custody::retains_channel(channel) == Ok(false)
+        && o_pending::no_pending(&ProviderKind::Claude, channel))
+    .then_some(init)
+}
+
 impl Files {
     pub(super) fn historical_binding_name(&self) -> Option<&str> {
         if !self.binding_only() {
@@ -129,19 +166,32 @@ impl Snapshot {
                 self.files.fallback.iter().any(|r| {
                     r.channel_id == self.channel.get() && r.owner_provider == self.provider
                 });
-            return if registered
-                && candidates.is_some_and(|c| c.names.is_empty() && !c.inflight)
-                && matches!(self.files.row, Ok(None))
-                && self.exact == HostedLookup::Missing
-                && self.canonical == HostedLookup::Missing
+            let child = self.child_session_free
+                && self.files.pristine_child.is_some()
+                && registered_tui(&self.config, self.registration, &self.provider)
+                && self
+                    .ownership
+                    .as_ref()
+                    .is_some_and(|owners| owners.recovery_reads_valid(std::iter::empty()));
+            let local = registered
                 && local_registration(
                     &self.config,
                     self.channel.get(),
                     self.registration,
                     &self.provider,
-                ) {
+                );
+            return if (local || child)
+                && candidates.is_some_and(|c| c.names.is_empty() && !c.inflight)
+                && matches!(self.files.row, Ok(None))
+                && self.exact == HostedLookup::Missing
+                && self.canonical == HostedLookup::Missing
+            {
                 HostScope {
-                    result: Scope::LocalNameless,
+                    result: if child {
+                        Scope::LocalNamelessChild
+                    } else {
+                        Scope::LocalNameless
+                    },
                     ..hold("unused")
                 }
             } else {
