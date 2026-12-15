@@ -383,22 +383,14 @@ mod tests {
     }
 
     #[test]
-    fn parses_channel_name_from_namespaced_session_key() {
+    fn parses_thread_channel_id_from_namespaced_session_key() {
+        let key = "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t100000000000000081";
         assert_eq!(
-            parse_channel_name_from_session_key(
-                "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t100000000000000081"
-            )
-            .as_deref(),
+            parse_channel_name_from_session_key(key).as_deref(),
             Some("adk-cdx-t100000000000000081")
         );
-    }
-
-    #[test]
-    fn parses_thread_channel_id_from_namespaced_session_key() {
-        let parsed = parse_thread_channel_id_from_session_key(
-            "codex/hash123/mac-mini:AgentDesk-codex-adk-cdx-t100000000000000081",
-        );
-        assert!(parsed.as_deref() == Some("100000000000000081"));
+        let parsed = parse_thread_channel_id_from_session_key(key);
+        assert_eq!(parsed.as_deref(), Some("100000000000000081"));
         let key = "codex/hash123/mac-mini:점박이-t100000000000000081";
         assert_eq!(parse_thread_channel_id_from_session_key(key), parsed);
         assert_eq!(
