@@ -5,6 +5,7 @@ use crate::domain::campaign::definition::PROFILE_VERSION;
 use crate::domain::campaign::model::{Repository, Role};
 use crate::domain::campaign::profile::{EnvironmentComponent, ProfileLimits, RepositoryProfile};
 use crate::domain::campaign::verification_run::{Digest, VerificationSpec, digest_of};
+use crate::domain::provider::ProviderKind;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -113,6 +114,12 @@ pub fn resolve_adk_profile(
         let Some(setting) = settings.roles.iter().find(|s| s.role == role) else {
             return unsupported(Some(role), "no role setting observed");
         };
+        if role == Role::Review
+            && ProviderKind::from_str(&setting.provider)
+                .is_none_or(|provider| provider.as_str() != setting.provider)
+        {
+            return unsupported(Some(role), "review provider is not registered");
+        }
         let model = match &setting.model {
             ObservedModel::Concrete { model } if !model.trim().is_empty() => model.clone(),
             ObservedModel::Concrete { .. } | ObservedModel::Missing => {
