@@ -234,10 +234,9 @@ async fn provisional_boot_catch_up_does_not_hold_checkpoint_only_channels_pg() {
         .reconcile_done
         .store(false, Ordering::Release);
     tenure_gate::begin(&shared, Some("tenure-preferred"));
-    assert!(matches!(
-        tenure_gate::history_allowed(&shared, &provider, tenure_gate::system_sample()).await,
-        Err(Some(_))
-    ));
+    let history_allowed =
+        || tenure_gate::history_allowed(&shared, &provider, tenure_gate::system_sample());
+    assert!(matches!(history_allowed().await, Err(Some(_))));
     let http = Arc::new(
         serenity::HttpBuilder::new("test-token")
             .proxy("http://127.0.0.1:1")
@@ -248,7 +247,7 @@ async fn provisional_boot_catch_up_does_not_hold_checkpoint_only_channels_pg() {
     tenure_gate::boot_catch_up(&http, &shared, &provider, register_candidates).await;
     complete_active_reconcile(&shared).await;
     let reconciled = shared.restart.reconcile_done.load(Ordering::Acquire);
-    let history_still_deferred = !tenure_gate::retry_may_take(&shared, &provider);
+    let history_still_deferred = matches!(history_allowed().await, Err(Some(_)));
     let checkpoint_pending = shared.channel_restart_recovery_pending(checkpoint_only);
     let queued_pending = shared.channel_restart_recovery_pending(queued);
     let history_work = shared.remaining_restart_work(RestartWork::History);
