@@ -101,12 +101,8 @@ async fn silent_writer_downtime_clears_only_the_committed_exact_drain() {
     const ATTEMPT: &str = "quiet-writer-downtime";
     static REPORT_CLEARS: AtomicUsize = AtomicUsize::new(0);
     let root = crate::config::TestRuntimeRootGuard::new();
-    let _boot = runtime_store::publish_process_generation_allocation_for_tests(
-        runtime_store::process_generation_allocation_for_tests(
-            2,
-            runtime_store::ADVANCED_ROUTE_FOR_TESTS,
-        ),
-    );
+    let _birth = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let generation = runtime_store::process_generation();
     let _owned =
         crate::services::tui_o::cutover::test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
     let mut shared = make_shared_data_for_tests();
@@ -121,12 +117,13 @@ async fn silent_writer_downtime_clears_only_the_committed_exact_drain() {
     fixture.state.silent_turn = true;
     fixture.state.user_msg_id = 0;
     fixture.state.runtime_kind = Some(ClaudeTui);
-    fixture.state.born_generation = 1;
+    fixture.state.born_generation = generation;
     fixture.state.restart_mode = Some(InflightRestartMode::DrainRestart);
-    fixture.state.restart_generation = Some(1);
+    fixture.state.restart_generation = Some(generation);
     fixture.state.restart_attempt = Some(ATTEMPT.into());
     fixture.state.turn_nonce = Some("quiet-writer-turn".into());
     fixture.claim().await;
+    let _boot = runtime_store::allocate_and_publish_process_generation_for_tests(true);
 
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(CHANNEL);
@@ -153,7 +150,7 @@ async fn silent_writer_downtime_clears_only_the_committed_exact_drain() {
         "state": {"state": "succeeded"},
         "created_at": state.started_at,
         "turn_id": state.effective_finalizer_turn_id(),
-        "generation": 1,
+        "generation": generation,
     }))
     .unwrap();
     let recorder = super::super::o_cut_recorder::start(CHANNEL).await;
