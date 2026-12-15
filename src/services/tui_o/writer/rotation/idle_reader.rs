@@ -109,9 +109,6 @@ impl<B: BindingEvents> Sources<B> {
         }) {
             return true;
         }
-        if self.replaced.is_none() {
-            return true;
-        }
         let quiet = reader.quiet.is_none_or(|(_, at)| now - at >= RETIRE_QUIET);
         quiet
             && (next.proof.is_some() || self.aged_replacement_due(reader, now, wall))

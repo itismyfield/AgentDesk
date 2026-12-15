@@ -200,7 +200,7 @@ async fn pending_retry_replaces_the_output_not_ready_probe_for_the_same_front() 
                 let pending = RetryWaitCause::PendingUnproven {
                     nonce: "pending".into(),
                 };
-                let cause = Cause::PendingRetry(std::mem::discriminant(&pending));
+                let cause = Cause::from(&pending);
                 let wire = pending.refusal("new execution still needs evidence");
                 let now = wall_ms(channel);
                 let seq = actor
@@ -720,4 +720,53 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     assert!(calls.lock().unwrap().is_empty(), "no retry before 5 s");
     at(channel, start, 35_100).await;
     assert_eq!(posts(&calls), [format!("{start}:1")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn i9101_dead_bound_recovery_replaces_the_output_readiness_probe() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_291_101;
+    let mailbox = owner(&registry, channel, 1).await;
+    let front = mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.hold_front(&front)?;
+            Ok(front)
+        })
+        .await
+        .unwrap();
+    let drive = Arc::new(Drive {
+        mailbox,
+        channel,
+        handoff: Arc::new(|_| unreachable!()),
+        settled: None,
+        notice: None,
+    });
+    let arm = |failure, screen| {
+        let episode = hold_once::Episode::of(&drive.mailbox, channel, &front, &failure);
+        let change = hold_once::record(channel, Some(episode));
+        held_watch::arm(channel, Box::new(move || screen));
+        held_watch::rewatch(
+            drive.clone(),
+            (front.1.message_id, front.1.queued_generation),
+            change == Change::Repeated,
+        );
+        change
+    };
+    let first = arm(Failure::output_not_ready(), Screen::Blocked);
+    let next = arm(
+        Failure::dead_bound_recovery("session transition busy"),
+        Screen::Unknown,
+    );
+    tokio::task::yield_now().await;
+    let look = held_watch::advance_to_next_look(channel).await;
+    held_watch::discard_for_test(&drive);
+    hold_once::record(channel, None);
+    assert_eq!(
+        (first, next, look.read),
+        (Change::First, Change::Changed, Some(Screen::Unknown))
+    );
 }

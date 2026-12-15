@@ -661,7 +661,7 @@ mod windows_tests {
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(any(test, feature = "test-support"))]
 mod test_support;
 
 #[cfg(test)]

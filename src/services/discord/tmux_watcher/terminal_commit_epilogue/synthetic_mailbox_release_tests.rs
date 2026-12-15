@@ -56,6 +56,13 @@ async fn claim(
     anchor: serenity::MessageId,
 ) -> bool {
     register_binding(tmux, output);
+    shared.tmux_watchers.insert(
+        channel,
+        crate::services::discord::session_relay_sink::tests::idle_relay_harness::live_watcher(
+            tmux,
+            output.to_str().unwrap(),
+        ),
+    );
     let mut lease = ExternalInputRelayLease::unassigned(Some(channel.get()));
     lease.turn_id = Some(format!("external-5704-{}", anchor.get()));
     lease.relay_owner = ExternalInputRelayOwner::BridgeAdapter;
@@ -499,10 +506,6 @@ mod continuation_marker {
         let shared =
             crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
         let channel = serenity::ChannelId::new(1_479_671_301_387_183_000);
-        let _active =
-            crate::services::discord::replay_policy::activation::test_activation::activate(
-                channel.get(),
-            );
         let h = handle("p3-watcher-only-fixture", "p3-output-unused");
         let mut state = InflightTurnState::new(
             ProviderKind::Claude,

@@ -1,7 +1,5 @@
 //! Durable, bounded machine samples for timeline rendering and later agent use.
 //! Recording follows a successful node heartbeat but never gates liveness.
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -27,11 +25,11 @@ const ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
 pub(crate) fn spawn_recorder(
     pool: PgPool,
     instance_id: String,
-    hub_active: Arc<AtomicBool>,
+    leader_epoch: impl Fn() -> Option<u64> + Send + Sync + 'static,
 ) -> mpsc::Sender<Value> {
     let (sender, mut receiver) = mpsc::channel(PENDING_SAMPLES);
     tokio::spawn(async move {
-        let cleanup = tokio::spawn(maintain_history(pool.clone(), hub_active));
+        let cleanup = tokio::spawn(maintain_history(pool.clone(), leader_epoch));
         let mut last_error: Option<Instant> = None;
         while let Some(sample) = receiver.recv().await {
             if crate::db::postgres::background_should_yield(&pool) {
@@ -63,28 +61,33 @@ fn sample_retention_days() -> i64 {
     env_positive_retention_days("ADK_MACHINE_RESOURCE_RETENTION_DAYS", 7)
 }
 
-async fn maintain_history(pool: PgPool, hub_active: Arc<AtomicBool>) {
+async fn maintain_history(pool: PgPool, leader_epoch: impl Fn() -> Option<u64> + Send + Sync) {
     let days = sample_retention_days();
     let mut tick = tokio::time::interval(HISTORY_CLEANUP_POLL_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_drained: Option<Instant> = None;
     loop {
         tick.tick().await;
-        if !hub_active.load(Ordering::Acquire)
-            || last_drained.is_some_and(|last| last.elapsed() < HISTORY_CLEANUP_INTERVAL)
-        {
+        let Some(epoch) = leader_epoch() else {
+            continue;
+        };
+        if last_drained.is_some_and(|last| last.elapsed() < HISTORY_CLEANUP_INTERVAL) {
             continue;
         }
-        if drain_expired(&pool, days, &hub_active).await {
+        if drain_expired(&pool, days, || leader_epoch() == Some(epoch)).await {
             last_drained = Some(Instant::now());
         }
         tick.reset();
     }
 }
 
-async fn drain_expired(pool: &PgPool, retention_days: i64, hub_active: &AtomicBool) -> bool {
+async fn drain_expired(
+    pool: &PgPool,
+    retention_days: i64,
+    still_leader: impl Fn() -> bool,
+) -> bool {
     let mut deleted = 0;
-    while retention_days > 0 && hub_active.load(Ordering::Acquire) {
+    while retention_days > 0 && still_leader() {
         if crate::db::postgres::background_should_yield(pool) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
@@ -104,7 +107,7 @@ async fn drain_expired(pool: &PgPool, retention_days: i64, hub_active: &AtomicBo
         };
         deleted += batch;
         if batch < HISTORY_CLEANUP_BATCH as u64 {
-            if !hub_active.load(Ordering::Acquire) {
+            if !still_leader() {
                 return false;
             }
             tracing::info!(
@@ -248,12 +251,9 @@ mod tests {
         .unwrap();
         record(&pool, "runner-a", &sample(retained)).await.unwrap();
         assert!(
-            tokio::time::timeout(
-                Duration::from_secs(30),
-                drain_expired(&pool, days, &AtomicBool::new(true)),
-            )
-            .await
-            .expect("sample retention should finish in the test database")
+            tokio::time::timeout(Duration::from_secs(30), drain_expired(&pool, days, || true),)
+                .await
+                .expect("sample retention should finish in the test database")
         );
 
         let remaining_old: i64 = sqlx::query_scalar(

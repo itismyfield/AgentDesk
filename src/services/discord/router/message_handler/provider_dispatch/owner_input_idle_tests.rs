@@ -251,12 +251,13 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
                 let claim = claim_turn(&queue, message, &front).await?.unwrap();
                 queue
                     .v2_request(move |slot| {
-                        slot.as_mut().unwrap().complete_claimed_locally(
+                        let owner = slot.as_mut().unwrap();
+                        Ok(owner.complete_claimed_locally(
                             (claim.front(), claim.number()),
                             claim.followers().len(),
-                        )
+                        ))
                     })
-                    .await
+                    .await?
                     .map_err(Failure::from)
             }
         })

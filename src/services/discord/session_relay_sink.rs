@@ -22,7 +22,6 @@ use super::formatting::{self, ReplaceLongMessageOutcome};
 use super::health::HealthRegistry;
 use super::inflight::{self, InflightTurnState, RelayOwnerKind, TurnSource};
 use super::outbound::delivery_record as dr;
-use super::outbound::turn_output_controller as toc;
 use super::replace_outcome_policy::edit_fail_fallback_disposition;
 use super::{DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder, task_supervisor};
 use crate::services::cluster::stream_relay::{
@@ -42,7 +41,7 @@ use routing::session_bound_terminal_delivery_route;
 use routing::{
     SessionBoundExternalInputLeaseGuard, SessionBoundTerminalDeliveryRoute,
     SessionBoundTerminalDeliveryRouteDecision, SessionRelayTraceContext, SinkDeliveryLeaseGuard,
-    SinkPostHeartbeat, session_bound_should_send_new_chunks_for_placeholder,
+    session_bound_should_send_new_chunks_for_placeholder,
     session_bound_terminal_delivery_route_decision_with_lease, session_relay_trace_context,
     sink_delivery_lease_coordinate,
 };

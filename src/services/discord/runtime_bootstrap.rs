@@ -84,6 +84,12 @@ use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler}
 #[allow(unused_imports)]
 use self::{orphan_recovery::*, restored_state::*, session_gc::*, startup_doctor::*};
 
+struct GatewayLeaseTask {
+    join: tokio::task::JoinHandle<()>,
+    gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
+    run: u64,
+}
+
 pub(crate) struct RunBotContext {
     pub(crate) replay_restart:
         Option<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
@@ -385,6 +391,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         // REST workers persist the same mailbox state as Gateway runtimes.
         // Restore it before polling new intake; never replay Discord history.
         queued_recovery::restore_worker_queues(&shared, &provider).await;
+        super::tui_prompt_relay::restore_pending_starts(&shared);
         run_bot_maybe_spawn_intake_worker(&shared, &provider);
         run_startup_diagnostic_after_reconcile_barrier_for_provider(
             &provider,
@@ -428,6 +435,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         GatewayLeaseOutcome::Proceed(Some(acquired)) => (Some(acquired.lease), acquired.waiter),
         GatewayLeaseOutcome::Proceed(None) => (None, None),
         GatewayLeaseOutcome::Standby => {
+            super::tui_prompt_relay::restore_pending_starts(&shared);
             start_standby_runtime(
                 &health_registry,
                 &provider,
@@ -524,6 +532,74 @@ pub(in crate::services::discord) async fn register_standby_and_settle_reconcile(
 mod bootstrap_tests {
     use super::*;
     use std::collections::{HashMap, HashSet, VecDeque};
+
+    #[cfg(unix)]
+    #[test]
+    fn boot_pending_start_claims_after_watcher_restore() {
+        use crate::services::discord::dl_tmux_watcher_test_host::watcher_install_fixture::fixture;
+        use crate::services::discord::task_supervisor::watcher_spawn_observation::Scope;
+        use crate::services::discord::tmux::watcher_install_fixture::isolated;
+        use crate::services::discord::tui_direct_pending_start as pending;
+        use crate::test_support::wait::{WAIT_CAP, poll_within};
+
+        if !isolated(
+            module_path!(),
+            "boot_pending_start_claims_after_watcher_restore",
+        ) {
+            return;
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (fixture, _discord) = fixture(ProviderKind::Claude, 632_520_107).await;
+                let shared = &fixture.shared;
+                let submitted = Scope::new(shared);
+                let channel = fixture.channel.get();
+                let record = pending::TuiDirectPendingStart {
+                    provider: "claude".into(),
+                    channel_id: channel,
+                    tmux_session_name: fixture.session.clone(),
+                    prompt_text: "continue".into(),
+                    anchor_message_id: 632_520_108,
+                    lease_relay_owner: "bridge_adapter".into(),
+                    lease_runtime_kind: Some("claude_tui".into()),
+                    lease_turn_id: Some("deferred-boot".into()),
+                    attempt_count: pending::PENDING_START_MAX_CLAIM_ATTEMPTS,
+                    ..Default::default()
+                };
+                pending::persist(&record).unwrap();
+                tui_prompt_relay::spawn_tui_prompt_relay(shared.clone(), fixture.provider.clone());
+                tokio::task::yield_now().await;
+                assert!(shared.tmux_watchers.is_empty());
+                assert!(pending::pending_synthetic_start_blocks_idle_kickoff(
+                    "claude", channel
+                ));
+                recovery_flush::restore_watchers_and_pending_starts(&fixture.http, shared).await;
+                assert_eq!(submitted.submissions(), 1);
+                let row = poll_within(
+                    async || {
+                        if pending::pending_synthetic_start_present("claude", channel) {
+                            return Err("pending start still held".into());
+                        }
+                        inflight::load_inflight_state_read_only(&fixture.provider, channel)
+                            .ok_or_else(|| "missing deferred turn".to_owned())
+                    },
+                    WAIT_CAP,
+                    "restored watcher claims the deferred turn",
+                )
+                .await
+                .unwrap();
+                assert_eq!(row.user_msg_id, record.anchor_message_id);
+                assert_eq!(
+                    row.effective_relay_owner_kind(),
+                    inflight::RelayOwnerKind::Watcher
+                );
+                assert!(pending::records_for_channel("claude", channel).is_empty());
+                assert_eq!(submitted.cancel_and_join_all().await.len(), 1);
+            });
+    }
 
     fn sorted_channel_ids(channels: Vec<ChannelId>) -> Vec<u64> {
         channels
