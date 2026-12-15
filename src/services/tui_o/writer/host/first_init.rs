@@ -8,7 +8,8 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use super::{
-    Custody, HostIo, ReadinessClaim, hold, owned_now, release, stop, unless_stopped, until_owned,
+    Custody, HostIo, ReadinessClaim, hold, owned_now, release, stop, stopped, unless_stopped,
+    until_owned,
 };
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -23,10 +24,40 @@ use crate::services::tui_o::writer::binding::{
 use crate::services::tui_o::writer::codex_adoption::scan::{Scanned, scan};
 use crate::services::tui_o::writer::codex_adoption::{Parse, Suffix};
 use crate::services::tui_o::writer::rotation::bound_source;
-use crate::services::tui_o::writer::{ProducerPresence, deferred, late_adopt, renumbered};
+use crate::services::tui_o::writer::{
+    AlarmSink, ProducerPresence, deferred, late_adopt, renumbered,
+};
 use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
 
-use super::recover::{Recovered, recover_boot};
+use super::super::actor::native_input::hold_after_policy;
+use super::recover::{self, Recovered, Unrecovered};
+
+impl ReadinessClaim {
+    pub(super) async fn recover_boot(
+        &self,
+        root: &Path,
+        stopping: &watch::Receiver<bool>,
+        alarms: &impl AlarmSink,
+    ) -> Option<Result<Recovered, Unrecovered>> {
+        recover::recover_boot(root, self.channel, stopping, |detail, alarm| {
+            hold_after_policy(alarms, self.channel, detail, alarm)
+        })
+        .await
+    }
+
+    pub(super) async fn quarantine_boot(
+        &self,
+        io: &impl HostIo,
+        stopping: &watch::Receiver<bool>,
+        detail: &str,
+    ) {
+        self.record_startup_failure(detail);
+        if !*stopping.borrow() {
+            io.writer_unavailable(self.channel);
+        }
+        stopped(stopping.clone()).await;
+    }
+}
 
 /// Bytes a channel's metadata prefixes may hold; the read runs under the adoption lock.
 const METADATA_BUDGET: u64 = 1 << 20;
@@ -136,7 +167,7 @@ pub(super) async fn start<I: HostIo>(
             return None;
         }
     }
-    match recover_boot(runtime_root, channel, stopping, &alarms).await? {
+    match claim.recover_boot(runtime_root, stopping, &alarms).await? {
         Ok(Recovered::Store(store)) => {
             io.adopted(channel, provider);
             let bindings = log;

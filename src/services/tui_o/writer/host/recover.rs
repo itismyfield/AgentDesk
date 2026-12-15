@@ -3,26 +3,12 @@
 use std::path::Path;
 use tokio::sync::watch;
 
-use super::{AlarmSink, HostIo, ReadinessClaim, hold, stopped, unless_stopped};
+use super::unless_stopped;
 use crate::services::tui_o::channel_policy;
 use crate::services::tui_o::store::ledger::Unsent;
 use crate::services::tui_o::store::{ChannelStore, OStore, StoreConfig, StoreError, transient_io};
-use crate::services::tui_o::writer::{actor::native_input::hold_after_policy, resume::Backoff};
-
-impl ReadinessClaim {
-    pub(super) async fn quarantine_boot(
-        &self,
-        io: &impl HostIo,
-        stopping: &watch::Receiver<bool>,
-        detail: &str,
-    ) {
-        self.record_startup_failure(detail);
-        if !*stopping.borrow() {
-            io.writer_unavailable(self.channel);
-        }
-        stopped(stopping.clone()).await;
-    }
-}
+use crate::services::tui_o::writer::resume::Backoff;
+use adk_failure_policy::{Alarm, Failure, resolve};
 
 pub(super) enum Recovered {
     Store(Box<ChannelStore>),
@@ -99,16 +85,14 @@ pub(super) async fn recover_boot(
     runtime_root: &Path,
     channel: u64,
     stopping: &watch::Receiver<bool>,
-    alarms: &impl AlarmSink,
+    report: impl Fn(&str, Alarm),
 ) -> Option<Result<Recovered, Unrecovered>> {
     let mut backoff = Backoff::default();
     loop {
         match recover(runtime_root, channel, None) {
             Err(error) if error.transient => {
                 let detail = "boot store retry cap reached";
-                let Some(wait) =
-                    backoff.next_wait(|alarm| hold_after_policy(alarms, channel, detail, alarm))
-                else {
+                let Some(wait) = backoff.next_wait(|alarm| report(detail, alarm)) else {
                     return Some(Err(Unrecovered::from(detail)));
                 };
                 tracing::warn!(
@@ -120,7 +104,9 @@ pub(super) async fn recover_boot(
                 unless_stopped(stopping, tokio::time::sleep(wait)).await?;
             }
             Err(error) => {
-                hold(alarms, channel, &error.detail);
+                resolve(Failure::IntegrityUnproved, |alarm| {
+                    report(&error.detail, alarm)
+                });
                 return Some(Err(error));
             }
             Ok(recovered) => return Some(Ok(recovered)),

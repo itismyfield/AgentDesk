@@ -38,7 +38,7 @@ use super::actor::native_input::{hold, stopped, unless_stopped};
 pub use activation_io::{Custody, FencedFacts};
 pub use child_retirement::{ChildStores, keep_stoppable};
 pub use fresh_input::initial_fresh_refusal;
-use recover::{Recovered, recover_boot};
+use recover::Recovered;
 /// Only pane writers enter the native turn retirement callback.
 pub enum PaneAdoptionProvider {
     Claude,
@@ -701,7 +701,7 @@ async fn host_channel<I: HostIo>(
     let boot = super::boot::Trace::new(channel, Some(provider), claim.generation, 0);
     let mut bindings = None;
     let phase = boot.phase("recover");
-    let recovered = recover_boot(&runtime_root, channel, &stopping, &alarms).await;
+    let recovered = claim.recover_boot(&runtime_root, &stopping, &alarms).await;
     phase.finish(if recovered.as_ref().is_some_and(Result::is_ok) {
         "ok"
     } else {

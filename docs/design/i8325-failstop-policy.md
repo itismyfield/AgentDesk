@@ -8,7 +8,7 @@
 - **(b) SkipAndWarn:** 비본문, 정확히 입력되지 않은 항목, 또는 다른 권위에 대체된 복사본임을 입증할 수 있다. 해당 항목만 제외하고 경보를 남긴다. 이미 정해진 채널의 레코드 검증 오류는 그 채널 custody만 격리한다.
 - **(c) RetryWithCap:** 일시 오류를 동일 대상으로 재시도할 수 있다. 횟수·경과 시간 비교를 공통 정책에 맡긴다. 상한에 닿으면 경보와 함께 자동 재시도를 중단한다. 시간만으로 완료·권한·죽음을 추정하지 않는다.
 
-판정의 공통 함수는 `crates/adk-failure-policy/src/lib.rs:39`다. Halt·Skip·상한 도달 시 경보 콜백을 동기 호출한다. 호출부가 원자성, 접근 권위, 증거와 전달 범위를 책임진다. 게시 불가·PG 알림 큐 장애에도 구조화 로그가 남는다. writer 중단은 health에도 남고, 입증된 비본문 제외는 경보를 남기되 정상 채널을 degraded로 바꾸지 않는다. 운영에서 무경보 정지 채널 0건이라는 실측 결과가 아니다.
+판정의 공통 함수는 `crates/adk-failure-policy/src/lib.rs:30`다. Halt·Skip·상한 도달 시 경보 콜백을 동기 호출한다. 호출부가 원자성, 접근 권위, 증거와 전달 범위를 책임진다. 게시 불가·PG 알림 큐 장애에도 구조화 로그가 남는다. writer 중단은 health에도 남고, 입증된 비본문 제외는 경보를 남기되 정상 채널을 degraded로 바꾸지 않는다. 운영에서 무경보 정지 채널 0건이라는 실측 결과가 아니다.
 
 ## 출력 및 알람
 
@@ -21,7 +21,7 @@
 | (a) | `src/services/tui_o/writer/deliver.rs:405` · `src/services/tui_o/writer/host.rs:871` | 영구 전송 거부·원장 위반·actor 비정상 종료 → 채널. 복구 전 새 actor/POST 금지, typed 경보와 claim 보존. 정상 lease 대기와 retry 가능 REST 응답은 별개. |
 | (a) | `src/services/tui_o/writer/actor/publishing.rs:189` · `src/services/tui_o/writer/actor/notice_work.rs:128` · `src/services/tui_o/writer/input_facts.rs:476` | 재시작 증거, 입력 안내 계보, 현재 입력 원본/경계 불명 → 게시·인수만 보류하며 판정 책임자에서 경보. 현 실행·바인딩을 확인했을 때 재개. |
 | (a) | `src/services/tui_o/writer/rotation/readers.rs:51` · `src/services/tui_o/writer/rotation/retained_capture.rs:281` · `src/services/tui_o/writer/rotation/readers.rs:538` | 미확인 소스 계보, 연속 LF·캡처/정산 증거 부재 → 해당 reader·스풀 또는 의존하는 채널 게시. 다른 소스가 미전달을 대신 증명하지 않는다. |
-| (c) | `src/services/tui_o/writer/host/recover.rs:98` · `src/services/tui_o/writer/host/restart.rs:171` · `src/services/tui_o/writer/resume.rs:38` | 분류된 일시 저장 실패만 기존 30/60/120/240/300초 간격으로 5회. 시작의 첫 읽기는 별도. 성공·원장이 읽히고 미결 POST가 없으면 같은 claim 아래 actor 한 번 재개, 상한에서는 기존 claim을 호스트 정지까지 유지해 refresh 재인수를 막고, 상한 경보 한 번과 writer 불가 상태를 남긴다. |
+| (c) | `src/services/tui_o/writer/host/recover.rs:84` · `src/services/tui_o/writer/host/restart.rs:171` · `src/services/tui_o/writer/resume.rs:38` | 분류된 일시 저장 실패만 기존 30/60/120/240/300초 간격으로 5회. 시작의 첫 읽기는 별도. 성공·원장이 읽히고 미결 POST가 없으면 같은 claim 아래 actor 한 번 재개, 상한에서는 기존 claim을 호스트 정지까지 유지해 refresh 재인수를 막고, 상한 경보 한 번과 writer 불가 상태를 남긴다. |
 | (c) | `src/services/tui_o/writer/host/restart.rs:9` · `src/services/tui_o/writer/host/missing.rs:74` · `src/services/tui_o/writer/host/missing.rs:31` · `src/services/tui_o/writer/resume.rs:53` | 누락 원본 변경 증거 및 이후 메타데이터 읽기 각각 900초. 기존 신호·폴링 반응은 유지. 상한에서는 원 claim을 보존하고 경보; 운영 복구 전에는 권한을 만들어 내지 않는다. |
 | (a) | `src/services/tui_o/writer/host/fresh_input.rs:32` · `src/services/tui_o/writer/host/fresh_input.rs:85` | 검증된 Codex 신규 실행의 writer·권위 준비 증거 부재 → 해당 입력만 보류. 기존 증거 wake와 진단 이벤트 유지. 입력이 비었거나 실행이 종료된 것으로 간주하지 않는다. |
 | (c) | `src/services/tui_o/alarm.rs:281` · `src/services/tui_o/alarm.rs:399` | 경보 outbox 오류·10초 timeout. 기존 1/2/4/8/16/30초 backoff와 최초 포함 12회. 수락 확인/기존 활성 중복만 완료, 상한은 Exhausted 및 오류 로그. health와 사건 키는 보존, 새 장애 또는 실제 재시작 때 재통지 가능. |

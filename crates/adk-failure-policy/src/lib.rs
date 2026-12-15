@@ -13,15 +13,6 @@ pub enum RetryBudget {
     Time { elapsed: Duration, cap: Duration },
 }
 
-impl RetryBudget {
-    fn permits_attempt(self) -> bool {
-        match self {
-            Self::Attempts { used, cap } => used < cap,
-            Self::Time { elapsed, cap } => elapsed < cap,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Disposition {
     Halt,
@@ -40,7 +31,10 @@ pub fn resolve(failure: Failure, alarm: impl FnOnce(Alarm)) -> Disposition {
     let (disposition, reason) = match failure {
         Failure::IntegrityUnproved => (Disposition::Halt, Alarm::IntegrityUnproved),
         Failure::IsolatedItem => (Disposition::SkipAndWarn, Alarm::IsolatedItemSkipped),
-        Failure::Transient(budget) if budget.permits_attempt() => {
+        Failure::Transient(RetryBudget::Attempts { used, cap }) if used < cap => {
+            return Disposition::RetryWithCap;
+        }
+        Failure::Transient(RetryBudget::Time { elapsed, cap }) if elapsed < cap => {
             return Disposition::RetryWithCap;
         }
         Failure::Transient(_) => (Disposition::Halt, Alarm::RetryCapReached),
