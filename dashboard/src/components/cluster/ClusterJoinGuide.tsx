@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { clusterJoinId, clusterJoinOrigin, getClusterJoinInstructions } from "../../api/clusterNodes";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { type ClusterJoinInstructions, clusterJoinId, clusterJoinOrigin, getClusterJoinInstructions } from "../../api/clusterNodes";
 
 export function ClusterJoinGuide({ isKo }: { isKo: boolean }) {
   const tr = (ko: string, en: string) => isKo ? ko : en;
@@ -8,7 +8,7 @@ export function ClusterJoinGuide({ isKo }: { isKo: boolean }) {
   const [open, setOpen] = useState(false);
   const [runnerId, setRunnerId] = useState("");
   const [runnerOrigin, setRunnerOrigin] = useState("");
-  const guide = useQuery({
+  const guide: UseQueryResult<ClusterJoinInstructions> = useQuery({
     queryKey: ["cluster-join-instructions"],
     queryFn: ({ signal }) => getClusterJoinInstructions(signal),
     enabled: open,
@@ -18,8 +18,7 @@ export function ClusterJoinGuide({ isKo }: { isKo: boolean }) {
   const ready = guide.data?.status === "ready" ? guide.data : null;
   const node = clusterJoinId.safeParse(runnerId.trim());
   const origin = clusterJoinOrigin.safeParse(runnerOrigin.trim());
-  const command = ready && node.success && origin.success
-    && node.data !== ready.hub_instance_id && origin.data.startsWith("https://")
+  const command = ready && node.success && origin.success && node.data !== ready.hub_instance_id && origin.data.startsWith("https://")
     && origin.data !== ready.hub_tailnet_origin
     ? ["agentdesk cluster join", ...Object.entries({
       "hub-id": ready.hub_instance_id,

@@ -91,6 +91,7 @@ const outputSchema = z.object({
   recent_output: z.string(), backend: z.string(), available: z.boolean(),
   unavailable_reason: z.string().nullish(), output_format: z.string(), captured_at_ms: z.number(),
 });
+export type ClusterJoinInstructions = z.infer<typeof joinInstructions>;
 export type ClusterNode = z.infer<typeof nodeSchema>;
 export type ClusterNodesResponse = z.infer<typeof nodesSchema>;
 export type NodeSession = z.infer<typeof sessionSchema>;
