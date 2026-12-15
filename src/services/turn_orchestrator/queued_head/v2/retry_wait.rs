@@ -1,8 +1,8 @@
 //! The owner's retry wait: a front refused for a cause a later look may clear waits unclaimed for
 //! its due or for a read of that cause; until then the drive grants it nothing.
-use super::*;
 #[cfg(unix)]
 use super::super::v2_types::retry_wait::HostRetryBudget;
+use super::*;
 #[cfg(unix)]
 use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
@@ -146,20 +146,23 @@ impl Owner {
             ticket == &front.0 && stored == &member
         };
         let retry = &self.snapshot.retry;
-        let previous = retry.wait.as_ref().filter(|wait| matches_front(&wait.ticket, &wait.front));
-        let used = retry.host_retries.as_ref()
+        let previous = retry
+            .wait
+            .as_ref()
+            .filter(|wait| matches_front(&wait.ticket, &wait.front));
+        let used = retry
+            .host_retries
+            .as_ref()
             .filter(|budget| matches_front(&budget.ticket, &budget.front))
             .map_or(0, |budget| budget.issued);
-        let cap = HOST_RETRY_CAP + u32::from(previous.is_some_and(|wait| {
-            wait.cause == cause && unproven_at_max_delay(wait)
-        }));
+        let cap = HOST_RETRY_CAP
+            + u32::from(
+                previous.is_some_and(|wait| wait.cause == cause && unproven_at_max_delay(wait)),
+            );
         let idle_observer = cause == RetryCause::IdleUnobserved;
         if !idle_observer
             && resolve(
-                Failure::Transient(RetryBudget::Attempts {
-                    used,
-                    cap,
-                }),
+                Failure::Transient(RetryBudget::Attempts { used, cap }),
                 |alarm| {
                     tracing::warn!(
                         channel_id = ?front.1.channel_id, message_id = front.1.message_id,
@@ -269,7 +272,12 @@ impl Owner {
     #[cfg(unix)]
     pub fn pending_unproven_notice_due(&self, claim: (&Front, u64)) -> bool {
         self.never_started_close_cause(claim).is_some()
-            && self.snapshot.retry.wait.as_ref().is_some_and(unproven_at_max_delay)
+            && self
+                .snapshot
+                .retry
+                .wait
+                .as_ref()
+                .is_some_and(unproven_at_max_delay)
     }
 
     #[cfg(unix)]
@@ -322,13 +330,24 @@ impl SnapshotV2 {
         if self.retry.wait.is_none() && self.retry.host_retries.is_none() {
             return;
         }
-        let front = self.items.first().filter(|_| self.head_injection.is_none()).map(refused::refused_member);
+        let front = self
+            .items
+            .first()
+            .filter(|_| self.head_injection.is_none())
+            .map(refused::refused_member);
         let ticket = self.front_ticket();
         let keeps = |stored_ticket: &Option<String>, member: &RefusedMember| {
             stored_ticket == &ticket && front.as_ref() == Some(member)
         };
-        self.retry.wait = self.retry.wait.take().filter(|wait| keeps(&wait.ticket, &wait.front));
-        self.retry.host_retries = self.retry.host_retries.take()
+        self.retry.wait = self
+            .retry
+            .wait
+            .take()
+            .filter(|wait| keeps(&wait.ticket, &wait.front));
+        self.retry.host_retries = self
+            .retry
+            .host_retries
+            .take()
             .filter(|budget| keeps(&budget.ticket, &budget.front));
     }
 }

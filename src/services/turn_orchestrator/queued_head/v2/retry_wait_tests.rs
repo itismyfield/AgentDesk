@@ -175,7 +175,12 @@ fn a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_i
             drop(owner);
             owner = adopt(&dir);
             assert_eq!(
-                owner.snapshot.retry.host_retries.as_ref().map(|budget| u64::from(budget.issued)),
+                owner
+                    .snapshot
+                    .retry
+                    .host_retries
+                    .as_ref()
+                    .map(|budget| u64::from(budget.issued)),
                 Some(i + 1)
             );
         }
@@ -213,7 +218,9 @@ fn a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_i
 #[test]
 fn a_pending_unproven_front_gets_one_follow_up_after_a_same_execution_max_delay() {
     let _root = TestRuntimeRootGuard::new();
-    let unproven = |nonce: &str| RetryCause::PendingUnproven { nonce: nonce.into() };
+    let unproven = |nonce: &str| RetryCause::PendingUnproven {
+        nonce: nonce.into(),
+    };
     for (cause, consume_max, next, follow_up) in [
         (unproven("same"), true, unproven("same"), true),
         (unproven("same"), false, unproven("same"), false),
@@ -236,7 +243,9 @@ fn a_pending_unproven_front_gets_one_follow_up_after_a_same_execution_max_delay(
             }
         }
         let (front, number) = claim(&mut owner);
-        let entered = owner.enter_retry_wait_claimed((&front, number), next.clone(), now).unwrap();
+        let entered = owner
+            .enter_retry_wait_claimed((&front, number), next.clone(), now)
+            .unwrap();
         assert_eq!(entered.is_some(), follow_up);
         if follow_up {
             assert_eq!(wait(&owner).due_at_ms, now + 300_000);
@@ -244,9 +253,15 @@ fn a_pending_unproven_front_gets_one_follow_up_after_a_same_execution_max_delay(
             owner.tick(now).unwrap();
             let (front, number) = claim(&mut owner);
             assert!(owner.pending_unproven_notice_due((&front, number)));
-            assert_eq!(owner.enter_retry_wait_claimed((&front, number), next, now), Ok(None));
+            assert_eq!(
+                owner.enter_retry_wait_claimed((&front, number), next, now),
+                Ok(None)
+            );
         }
-        assert_eq!(owner.snapshot.retained_inputs[0].input.original.message_id, 41);
+        assert_eq!(
+            owner.snapshot.retained_inputs[0].input.original.message_id,
+            41
+        );
         assert_eq!(owner.front().unwrap().1.message_id, 42);
         assert!(owner.snapshot.retry.host_retries.is_none());
     }
