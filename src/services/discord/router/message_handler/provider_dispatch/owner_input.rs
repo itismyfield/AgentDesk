@@ -1334,7 +1334,7 @@ pub(super) fn execute_owned(
     turn: StreamingTurn<'_>,
     sender: std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
     owner: OwnerTurn,
-) -> Result<(), String> {
+) -> Attempt {
     use crate::services::platform::tmux::pane_liveness;
     let OwnerTurn {
         mailbox,
@@ -1378,7 +1378,7 @@ pub(super) fn execute_owned(
             start_clock(&mailbox, turn.channel_id, claim.front(), screen);
             let failure = start_waiting();
             let _ = settled.send(Err(failure.clone()));
-            return Err(failure.into());
+            return Err(failure);
         }
     }
     if late.clear_binding
@@ -1428,11 +1428,11 @@ pub(super) fn execute_owned(
         Ok(mut owner) => as_restart(restart, || {
             owner.native = native_input::for_front(&turn, &claim, true);
             owner.recovery = recovery;
-            execute_front(turn, sender, claim, owner, settled, super::drive).map_err(String::from)
+            execute_front(turn, sender, claim, owner, settled, super::drive)
         }),
         Err(error) => {
             let _ = settled.send(Err(error.clone()));
-            Err(error.into())
+            Err(error)
         }
     }
 }

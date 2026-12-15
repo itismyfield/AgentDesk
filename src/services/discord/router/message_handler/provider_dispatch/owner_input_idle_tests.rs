@@ -248,7 +248,7 @@ fn start_tmux_turn(
         *CLAUDE_LEGACY_PROBE.lock().unwrap() = Some((rig.channel, driver));
     }
     let _entered = rig.runtime.enter();
-    let result = execute_owned(turn, sender, owner);
+    let result = execute_owned(turn, sender, owner).map_err(String::from);
     (result, receiver.try_iter().collect())
 }
 
@@ -611,7 +611,11 @@ pub(crate) fn claimed_root_recovery_launch(
         registration,
         text.into(),
         (scope::Lineage::Created, None),
-        (Some(claim), reply_once(Some(settled))),
+        (
+            Some(claim),
+            reply_once(Some(settled)),
+            LaunchAttempt::default(),
+        ),
     )
 }
 
