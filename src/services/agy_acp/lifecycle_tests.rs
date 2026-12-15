@@ -249,6 +249,7 @@ fn an_earlier_childs_model_reply_never_answers_the_next_childs_write() {
             outcome: Err(RpcError {
                 code: -32000,
                 message: "stale".into(),
+                exact: true,
             }),
         },
     };
