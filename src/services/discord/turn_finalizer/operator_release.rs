@@ -508,27 +508,37 @@ impl SharedData {
         nonce: Option<&str>,
     ) -> inflight::GuardedClearOutcome {
         let expected = inflight::InflightTurnIdentity::from_state(row);
+        let channel = channel.get();
+        #[cfg(not(unix))]
+        return inflight::clear_inflight_state_for_captured_episode(
+            provider, channel, &expected, nonce,
+        );
         #[cfg(unix)]
-        if provider == &ProviderKind::Claude
-            && row
-                .hosted_execution_nonce
-                .as_deref()
-                .is_some_and(|nonce| !nonce.is_empty())
         {
-            if row.channel_id != channel.get()
-                || row.turn_nonce.as_deref() != nonce
-                || expected.is_unnameable()
+            use inflight::clear_store::identity::clear_inflight_state_for_captured_episode_with;
+            let mut anchor = None;
+            let stage = |current: &inflight::InflightTurnState| {
+                if provider != &ProviderKind::Claude
+                    || current
+                        .hosted_execution_nonce
+                        .as_deref()
+                        .is_none_or(str::is_empty)
+                {
+                    return true;
+                }
+                current.channel_id == channel
+                    && self.stage_native_placeholder(provider, current, &mut anchor)
+            };
+            let cleared = clear_inflight_state_for_captured_episode_with(
+                provider, channel, &expected, nonce, stage,
+            );
+            if cleared == inflight::GuardedClearOutcome::Cleared
+                && let Some(id) = anchor
             {
-                return inflight::GuardedClearOutcome::UserMsgMismatch;
+                self.retry_native_placeholder(channel, id);
             }
-            return self.retire_native_row(provider, row, false).0;
+            cleared
         }
-        inflight::clear_inflight_state_for_captured_episode(
-            provider,
-            channel.get(),
-            &expected,
-            nonce,
-        )
     }
 }
 
