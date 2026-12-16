@@ -174,15 +174,23 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
     let _tmux = missing_tmux_fixture(&root);
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_201_000);
-    let (token, row) = anchor_fixture(&shared, channel, true, true).await;
+    let (token, _) = anchor_fixture(&shared, channel, true, true).await;
     let snapshot = shared.mailbox(channel).snapshot().await;
     assert!(!release_cancelled(&shared, channel, &snapshot).await);
     let queue_before = format!("{:?}", snapshot.intervention_queue);
     assert_owner_kept(&shared, channel, &token, &queue_before).await;
-    std::fs::remove_file(row.unwrap()).unwrap();
-    assert!(release_cancelled(&shared, channel, &snapshot).await);
+    use crate::services::discord::inflight::{
+        GuardedClearOutcome, clear_inflight_state_if_matches,
+    };
+    assert_eq!(
+        clear_inflight_state_if_matches(&ProviderKind::Claude, channel.get(), channel.get() + 1),
+        GuardedClearOutcome::Cleared
+    );
     wait_idle(&shared, channel).await;
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+    wait_observation("the cancelled owner was released", || {
+        shared.restart.global_active.load(Ordering::Relaxed) == 0
+    })
+    .await;
     assert_eq!(
         format!(
             "{:?}",

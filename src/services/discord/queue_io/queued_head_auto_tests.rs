@@ -85,6 +85,22 @@ impl Fixture {
         until(what, || self.rows().len() >= count).await;
     }
 
+    async fn assert_injected(&self, expected: &[u64]) {
+        let injected = || {
+            self.rows()
+                .into_iter()
+                .filter(|row| row.outcome == "injected")
+                .map(|row| (row.head_message_id, row.head_state))
+                .collect::<Vec<_>>()
+        };
+        until("all injections are reported", || {
+            injected().len() >= expected.len()
+        })
+        .await;
+        let expected: Vec<_> = expected.iter().map(|id| (*id, "terminal")).collect();
+        assert_eq!(injected(), expected);
+    }
+
     fn terminal(&self) -> Vec<u64> {
         let disk = self.disk();
         let Some(terminal) = disk.get("terminal_identities").and_then(Value::as_array) else {
@@ -144,20 +160,7 @@ async fn s3_an_enqueue_alone_types_the_busy_channel_backlog_in_order_pg() {
         fixture.terminal() == [h.get(), b.get(), c.get()]
     })
     .await;
-    let typed: Vec<(u64, &str, &str)> = fixture
-        .rows()
-        .iter()
-        .filter(|row| row.outcome == "injected")
-        .map(|row| (row.head_message_id, row.outcome, row.head_state))
-        .collect();
-    assert_eq!(
-        typed,
-        [
-            (h.get(), "injected", "terminal"),
-            (b.get(), "injected", "terminal"),
-            (c.get(), "injected", "terminal"),
-        ]
-    );
+    fixture.assert_injected(&[h.get(), b.get(), c.get()]).await;
     fixture.assert_still_busy().await;
 }
 
@@ -537,12 +540,7 @@ async fn s3_an_unreadable_thread_parent_keeps_the_backlog_watched_until_it_reads
         fixture.receipts(),
         ["H in a gated thread", "B in a gated thread"]
     );
-    let injected = fixture
-        .rows()
-        .into_iter()
-        .filter(|row| row.outcome == "injected");
-    let injected: Vec<u64> = injected.map(|row| row.head_message_id).collect();
-    assert_eq!(injected, [h.get(), b.get()]);
+    fixture.assert_injected(&[h.get(), b.get()]).await;
     fixture.assert_still_busy().await;
 }
 

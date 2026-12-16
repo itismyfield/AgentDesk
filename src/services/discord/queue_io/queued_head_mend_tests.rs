@@ -306,20 +306,27 @@ async fn s3_an_overlapping_kick_or_a_failed_write_never_consumes_twice_or_types_
     .await;
     assert_eq!(fixture.disk()["head_injection"]["phase"], "unknown");
     crate::services::turn_orchestrator::test_support::fail_queue_saves(fixture.channel, 1);
+    let channel = fixture.channel.get();
+    let (retry, commit) = inject_hook::park_queued(channel, "mend_commit");
     resume.notify_one();
     first.await.unwrap();
+    reached(&retry).await;
     assert_eq!(fixture.disk()["head_injection"]["phase"], "unknown");
     assert_eq!(fixture.queue().await.len(), 2);
     assert!(fixture.terminal().is_empty());
-    fixture.kick().await;
+    let (tail_ready, release_tail) = inject_hook::park_before_reserve(channel);
+    commit.notify_one();
+    reached(&tail_ready).await;
     assert_eq!(fixture.terminal(), [h.get()]);
     assert_eq!(fixture.queue().await[0].message_id, b);
-    until("the reconciliation attempt is reported", || {
-        fixture.reconciled_rows() == 1
-    })
-    .await;
     assert_eq!(fixture.reconciled_rows(), 1);
     assert!(fixture.pane.keys().is_empty());
+    release_tail.notify_one();
+    until("only B follows", || {
+        fixture.terminal() == [h.get(), b.get()]
+    })
+    .await;
+    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
 }
 
 /// Proof counts only in the Claude session the bound transcript file is named for: records of
