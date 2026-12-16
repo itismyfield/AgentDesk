@@ -69,6 +69,9 @@ fn read_native_custody(
     let mut records = Vec::new();
     for episode in fs::read_dir(custody).map_err(|e| e.to_string())? {
         let episode = episode.map_err(|e| e.to_string())?;
+        if episode.file_name() == ".DS_Store" && episode.file_type().map_err(|e| e.to_string())?.is_file() {
+            continue;
+        }
         if !episode.file_type().map_err(|e| e.to_string())?.is_dir() {
             return Err("native custody episode is not a directory".into());
         }

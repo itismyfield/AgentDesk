@@ -73,11 +73,11 @@ impl Floor {
     }
 
     pub(super) fn covers(&self, ordinal: u64) -> bool {
-        ordinal <= self.through
+        ordinal <= self.through || self.closed.contains(&ordinal)
     }
 
     pub(super) fn admits(&self, ordinal: u64) -> bool {
-        !self.covers(ordinal) && !self.closed.contains(&ordinal)
+        !self.covers(ordinal)
     }
 
     pub(super) fn admits_source(&self, source: &SourceId) -> bool {
@@ -256,7 +256,7 @@ impl Budget {
         let held: Vec<usize> = state
             .attempts
             .iter()
-            .filter(|(_, attempt)| obligation(&state.floor, attempt) != Obligation::Compressible)
+            .filter(|(_, attempt)| obligation(&state.floor, attempt) == Obligation::Debt)
             .map(size)
             .collect();
         let effect_bytes: usize = state

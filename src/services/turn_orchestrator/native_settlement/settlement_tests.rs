@@ -283,7 +283,7 @@ fn control_and_result_race_fixes_one_outcome() {
 }
 
 #[test]
-fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
+fn retired_sources_do_not_consume_active_debt_and_sparse_closure_preserves_open_proof() {
     let mut settlement = limited(0, 3);
     for ordinal in 1..=3 {
         plan(&mut settlement, &format!("s{ordinal}"), ordinal, ordinal).unwrap();
@@ -293,7 +293,7 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
         let key = format!("s{ordinal}");
         settle_to_retired(&mut settlement, &key, ordinal, 20);
     }
-    assert_eq!(plan(&mut settlement, "s4", 4, 4), Err(AdmissionHeld));
+    plan(&mut settlement, "s4", 4, 4).unwrap();
     durable(&mut settlement, close(1)).unwrap();
     durable(&mut settlement, close(3)).unwrap();
 
@@ -302,13 +302,12 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
     };
     assert_eq!(seen(&settlement, 1), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 2), Provenance::Attempt(id("s2")));
-    assert_eq!(seen(&settlement, 3), Provenance::Attempt(id("s3")));
+    assert_eq!(seen(&settlement, 3), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 9), Provenance::Unknown);
 
     durable(&mut settlement, close(2)).unwrap();
     assert_eq!(seen(&settlement, 2), Provenance::BelowFloor);
     assert_eq!(seen(&settlement, 3), Provenance::BelowFloor);
-    plan(&mut settlement, "s4", 4, 4).unwrap();
 }
 
 #[test]

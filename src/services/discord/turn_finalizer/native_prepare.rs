@@ -323,12 +323,7 @@ pub fn legacy_quiescent(
             return Err(outstanding(channel));
         }
     }
-    let settled = exact
-        .into_iter()
-        .filter(|((scope, _, _), _)| scope == namespace)
-        .map(|(_, saved)| (saved.ticket.channel_id, saved.ticket.key.clone()))
-        .collect::<Vec<_>>();
-    legacy_queue_quiescent(owned, &base, namespace, &settled, |channel| {
+    legacy_queue_quiescent(owned, &base, namespace, |channel| {
         writer.is_hosted(channel)
     })
 }

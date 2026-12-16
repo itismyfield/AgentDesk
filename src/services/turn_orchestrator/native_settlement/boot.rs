@@ -63,11 +63,22 @@ fn find_address(
     device: u64,
     session: &str,
 ) -> Result<Option<usize>, StoreError> {
+    use std::os::unix::fs::MetadataExt;
+    let file = [device, source.ino];
+    for address in addresses {
+        if address.session != session && address.file == file {
+            match std::fs::metadata(&address.path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(metadata) if [metadata.dev(), metadata.ino()] != file => {}
+                _ => return Err(StoreError::Corrupt("native source is owned by another session".into())),
+            }
+        }
+    }
     let mut matching = addresses.iter().enumerate().filter(|(_, address)| {
-        address.path == source.path || address.file[0] == device || address.session == session
+        address.session == session && (address.path == source.path || address.file == file)
     });
     let found = matching.next();
-    if matching.next().is_some() || found.is_some_and(|(_, address)| address.file[1] != source.ino)
+    if matching.next().is_some() || found.is_some_and(|(_, address)| address.file != file)
     {
         return Err(StoreError::Corrupt(
             "native source address ambiguous".into(),
@@ -163,7 +174,7 @@ impl ActivationRoot {
         let (path, mut addresses) = self.source_addresses(source)?;
         if binding.namespace != self.namespace()
             || binding.channel == 0
-            || binding.file[1] != source.ino
+            || binding.file != [device, source.ino]
         {
             return Err(StoreError::InvalidNamespace);
         }
@@ -485,14 +496,13 @@ pub fn legacy_queue_quiescent(
     root: &OwnedRuntimeRoot,
     runtime: &Path,
     namespace: &str,
-    complete: &[(u64, serde_json::Value)],
     writer_live: impl Fn(u64) -> bool,
 ) -> Result<(), String> {
     use crate::services::turn_orchestrator::queued_head::{
         HeadPhase,
         compat::{self, SnapshotRead},
         v2::sources::identity,
-        v2_types::{AttemptRef, BindAt, RetainedDisposition},
+        v2_types::BindAt,
     };
 
     let (runtime, _) =
@@ -571,24 +581,7 @@ pub fn legacy_queue_quiescent(
                     {
                         return true;
                     }
-                    if matches!(
-                        record.disposition,
-                        Some(RetainedDisposition::KnownNotSent | RetainedDisposition::OpaqueUnsent),
-                    ) {
-                        return false;
-                    }
-                    let Some(attempt) = &record.input.attempt else {
-                        return true;
-                    };
-                    let key = serde_json::to_value(AttemptRef {
-                        identity: record.input.identity.clone(),
-                        attempt: attempt.clone(),
-                    });
-                    !key.is_ok_and(|key| {
-                        complete
-                            .iter()
-                            .any(|(saved, found)| *saved == channel && *found == key)
-                    })
+                    false
                 });
                 queue
                     .namespace
@@ -607,8 +600,8 @@ pub fn legacy_queue_quiescent(
                         .any(|terminal| terminal.native_attempt.is_some())
                     || !queue.owed_drop_receipts.is_empty()
                     || queue.unfinished_handoff.is_some()
-                    || queue.effort_restart.is_some()
-                    || queue.rotation.is_some()
+                    || queue.effort_restart.as_ref().is_some_and(|intent| intent.pending().is_some())
+                    || queue.rotation.as_ref().is_some_and(|intent| intent.barrier.as_ref().is_none_or(|barrier| barrier.fenced || barrier.due))
                     || queue
                         .hold_notices
                         .iter()
@@ -628,7 +621,7 @@ pub fn legacy_queue_quiescent(
                     || queue.admission_binds.iter().any(|bind| match &bind.at {
                         BindAt::Queued { index, .. } => *index >= queue.items.len(),
                         BindAt::Settled { .. } => false,
-                        BindAt::Opaque => true,
+                        BindAt::Opaque => !queue.closes_opaque_bind(&bind.receipt),
                         BindAt::Attempt { identity, attempt } => {
                             !queue
                                 .retained_inputs

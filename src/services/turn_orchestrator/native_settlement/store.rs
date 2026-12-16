@@ -452,9 +452,8 @@ pub(super) fn source_route(
         .into_iter()
         .filter(|(key, route)| {
             key.ino == source.ino
-                && (key.path == source.path
-                    || route.binding.file[0] == device
-                    || route.binding.session == session)
+                && route.binding.session == session
+                && route.binding.file == [device, source.ino]
         });
     let found = routes.next();
     if routes.next().is_some() {
