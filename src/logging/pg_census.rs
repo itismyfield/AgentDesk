@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id};
-use tracing::{Event, Span, Subscriber};
+use tracing::{Event, Subscriber};
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::Context;
@@ -23,7 +23,6 @@ use tracing_subscriber::registry::LookupSpan;
 
 const QUERY_TARGET: &str = "sqlx::query";
 const ACQUIRE_TARGET: &str = "sqlx::pool::acquire";
-const PATH_TARGET: &str = "agentdesk::pg_census";
 const MAX_FINGERPRINTS: usize = 4_096;
 const MAX_SUMMARY_BYTES: usize = 128;
 // Four minutes of history at the one-second sampling period.
@@ -32,9 +31,17 @@ const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
 
 static PRODUCTION: OnceLock<Census> = OnceLock::new();
 
-pub fn path(path: &'static str) -> Span {
-    tracing::debug_span!(target: PATH_TARGET, "pg_path", path)
+mod path_context {
+    pub(super) const PATH_TARGET: &str = "agentdesk::pg_census";
+
+    tokio::task_local!(pub static PRESENCE_READER: &'static str);
+
+    pub fn path(path: &'static str) -> tracing::Span {
+        tracing::debug_span!(target: PATH_TARGET, "pg_path", path)
+    }
 }
+
+pub use path_context::{PRESENCE_READER, path};
 
 pub fn record_outcome(path: &'static str, outcome: &'static str) {
     production().counts().record_outcome(path, outcome);
@@ -221,7 +228,7 @@ impl Census {
     {
         self.clone().with_filter(filter_fn(|meta| {
             if meta.is_span() {
-                meta.target() == PATH_TARGET && meta.name() == "pg_path"
+                meta.target() == path_context::PATH_TARGET && meta.name() == "pg_path"
             } else {
                 // SQLx probes its query target with enabled! before emitting the event.
                 matches!(meta.target(), QUERY_TARGET | ACQUIRE_TARGET)
@@ -464,14 +471,21 @@ pub mod test_access {
 
     /// Pool acquires by census path, for futures run under the returned dispatch.
     pub fn acquire_census() -> (tracing::Dispatch, impl Fn(&str) -> u64) {
+        path_census(|row| row.acquires)
+    }
+
+    pub fn statement_census() -> (tracing::Dispatch, impl Fn(&str) -> u64) {
+        path_census(|row| row.statements)
+    }
+
+    fn path_census(
+        count: fn(&super::PathCounts) -> u64,
+    ) -> (tracing::Dispatch, impl Fn(&str) -> u64) {
         let census = Census::new(4_096);
         crate::logging::test_capture::pin_callsite_interest();
         let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(census.layer()));
-        let acquires = move |path: &str| {
-            let counts = census.snapshot();
-            counts.paths.get(path).map_or(0, |row| row.acquires)
-        };
-        (dispatch, acquires)
+        let counts = move |path: &str| census.snapshot().paths.get(path).map_or(0, count);
+        (dispatch, counts)
     }
 
     /// A pool whose acquires reach the census, as the service pool's do.
