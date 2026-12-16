@@ -203,9 +203,9 @@ async fn onboarding_completion_skips_department_writes_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn onboarding_moves_secondary_provider_metadata_pg() {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     sqlx::query("INSERT INTO kv_meta (key, value, expires_at) VALUES ('onboarding_command_provider_2', 'codex', NULL), ('onboarding_command_token_2', 'legacy-fixture', now() + interval '1 day')")
         .execute(&pool)
         .await
@@ -222,7 +222,6 @@ async fn onboarding_moves_secondary_provider_metadata_pg() {
            AND NOT EXISTS(SELECT FROM kv_meta WHERE key = 'onboarding_command_token_2')",
     ).fetch_one(&pool).await.unwrap();
     assert!(preserved);
-    drop(root);
     assert_eq!(status["bot_providers"]["provider2"], "codex");
     assert!(status["bot_providers"].get("command2").is_none());
     let stored: Vec<(String, String)> = sqlx::query_as(
@@ -240,6 +239,7 @@ async fn onboarding_moves_secondary_provider_metadata_pg() {
     );
     pool.close().await;
     fixture.drop().await;
+    drop(root);
 }
 
 #[test]
