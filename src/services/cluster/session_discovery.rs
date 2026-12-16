@@ -695,19 +695,25 @@ async fn run_single_tick(
             return TickReport::default();
         }
     };
-    let live_session_names: HashSet<String> = enumeration
+    reconcile_tick(instance_id, enumeration, registry, async |names| {
+        build_channel_directory_from_pg_for_live_sessions(pool, &names, instance_id).await
+    })
+    .await
+}
+
+async fn reconcile_tick(
+    instance_id: Option<&str>,
+    enumeration: Vec<EnumeratedSession>,
+    registry: &SessionRegistry,
+    load_directory: impl AsyncFnOnce(HashSet<String>) -> Result<ChannelDirectory, sqlx::Error>,
+) -> TickReport {
+    let live_session_names = enumeration
         .iter()
         .map(|session| session.session_name.clone())
         .collect();
     // PG load failure → ABORT THE TICK. Returning a default report leaves the
     // registry untouched, so a transient PG hiccup never wipes live entries.
-    let directory = match build_channel_directory_from_pg_for_live_sessions(
-        pool,
-        &live_session_names,
-        instance_id,
-    )
-    .await
-    {
+    let directory = match load_directory(live_session_names).await {
         Ok(dir) => dir,
         Err(error) => {
             tracing::warn!(
@@ -780,6 +786,41 @@ mod tests {
 
     const NODE_A: &str = "mac-mini";
     const NODE_B: &str = "mac-book";
+
+    #[tokio::test]
+    async fn idle_tick_skips_directory_and_removes_only_local_sessions() {
+        let registry = SessionRegistry::new();
+        let name = |channel: &str| expected_session_name_for(None, &ProviderKind::Claude, channel);
+        for (node, channel) in [(NODE_A, "local"), (NODE_B, "peer")] {
+            let sessions = vec![enumerated(&name(channel), "claude")];
+            let report = reconcile_tick(Some(node), sessions, &registry, async |names| {
+                assert_eq!(names, HashSet::from([name(channel)]));
+                Ok(ChannelDirectory::from_bindings([binding(channel, "agent", ProviderKind::Claude)]))
+            }).await;
+            assert_eq!(report.matched, 1);
+        }
+
+        let before = registry.list_matched();
+        let mut requested = None;
+        let live = vec![enumerated(&name("local"), "claude")];
+        let failed = reconcile_tick(Some(NODE_A), live, &registry, async |names| {
+            requested = Some(names);
+            Err(sqlx::Error::PoolClosed)
+        }).await;
+        assert_eq!(requested, Some(HashSet::from([name("local")])));
+        assert_eq!(failed, TickReport::default());
+        assert_eq!(registry.list_matched(), before);
+
+        let mut loads = 0;
+        let idle = reconcile_tick(Some(NODE_A), vec![], &registry, async |_| {
+            loads += 1;
+            Err(sqlx::Error::PoolClosed)
+        }).await;
+        assert_eq!(loads, 0);
+        assert_eq!(idle.changes, [RegistryChange::Removed { session_name: name("local") }]);
+        assert!(registry.lookup(&name("local")).is_none());
+        assert!(registry.lookup(&name("peer")).is_some());
+    }
 
     #[test]
     fn reconcile_adds_matched_sessions_and_skips_garbage() {
