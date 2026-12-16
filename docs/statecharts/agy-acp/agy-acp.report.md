@@ -165,41 +165,15 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 
 ## Boot keeps the recorded execution (S3a)
 
-[`AgyAcpRelay.cfg`](AgyAcpRelay.cfg) also checks `NoOwnRowLost`, `NoOtherRowKept`, `NoFailedReceiptOnOwn` and `NoBootRerun` (376 distinct states).
+[`AgyAcpRelay.cfg`](AgyAcpRelay.cfg) still checks `NoOwnRowLost`, `NoOtherRowKept`, `NoFailedReceiptOnOwn` and `NoBootRerun` (376 distinct states), and the three mutants below still break them.
 
-Boot discovery runs for Antigravity only, before any boot retirement. It reads each Bound record that this node and runtime root own, then the relay journal header named by the record's `initial_source`. A row is kept only when its channel and execution nonce name a record whose header has the same log ID, nonce, destination and owner node.
-
-A row is held, neither marked nor removed, in two cases:
-- the journal cannot be read for a transient reason;
-- discovery failed or has not run, in which case every Antigravity row with a hosted nonce is held.
-
-These keep the existing verdict: a journal that belongs to another execution, a row of another execution on the same channel, and a row with no recorded nonce (the older `--print` rows).
-
-The kept check runs before the owed-origin failed receipt at both removal boundaries. The general restore's `settle_boot` is never handed a kept row, so it neither settles it nor runs it again. Reattach and replay come in a later slice.
+Since #8339 (ACP inflight decouple) a recorded ACP turn writes no inflight row, so boot has no recorded row to keep, mark or hand to the general restore. The discovery, kept verdict and restore filter that these rules described were removed. Boot now only validates the delivery records before the reaper (`scan_before_reap` in `src/services/tui_o/writer/agy_delivery/boot_recovery.rs`), and the settlement of a restarted turn is modelled in [Settlement from the delivery record](#settlement-from-the-delivery-record-8339).
 
 | Mutant | Change | Breaks |
 |---|---|---|
 | [`AgyAcpBootReapFirst.cfg`](AgyAcpBootReapFirst.cfg) | the reaper runs before discovery | `NoOwnRowLost` |
 | [`AgyAcpReceiptBeforeKeep.cfg`](AgyAcpReceiptBeforeKeep.cfg) | the owed-origin failed receipt is written before the kept check | `NoFailedReceiptOnOwn` |
 | [`AgyAcpRestoreKept.cfg`](AgyAcpRestoreKept.cfg) | the general restore is handed the kept row | `NoBootRerun` |
-
-| Transition | Code |
-|---|---|
-| `Find` | `src/services/discord/inflight/removal/boot_reaper.rs:90` → `src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs:58` → `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:107` `discover_before_reap`; a failed scan publishes a held verdict. The owner's `classify` validates `Prefix::header` (`src/services/agy_acp/relay/journal.rs:309`) and calls `InteractiveSessionHost::recover` before preserving a matching execution; unreadable evidence is held. |
-| `Reap` (loader verdict) | `src/services/discord/inflight/removal.rs:632` → `src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs:33` `mark_owed`: kept check before `keep_owed_row_marked` |
-| `Reap` (boot reaper) | `src/services/discord/inflight/removal/boot_reaper.rs:278` checks `recorded_recovery::verdict` under the row lock, before unlink at `:313` |
-| `Reap` (generation invalidation) | `removal.rs:351` `recorded_recovery::keeps` under the row lock, before the failed receipt `:352` and unlink `:363` |
-| `Restore` | `src/services/discord/receipt_settle.rs:361` → `src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs:45` `without_recorded` |
-| `Boot` | `src/services/discord/runtime_bootstrap/native_input.rs:51,75` → `reap_inflight_rows_at_boot_blocking` |
-| `Crash` | Process exit (no code) |
-
-Every boot entry point that removes or restores a row:
-
-| Entry point | Caller | S3a |
-|---|---|---|
-| Boot reaper | `runtime_bootstrap/native_input.rs:51` (native boot), `:75` (other boots) | discovery first, then the kept verdict under the lock |
-| Generation invalidation | `runtime_bootstrap/queued_recovery.rs:214` → `inflight/removal.rs:257` | the kept verdict under the lock, before the failed receipt |
-| General restore | `runtime_bootstrap/queued_recovery.rs:227` → `recovery_engine/restore_inflight.rs:94` → `receipt_settle.rs:362` | kept rows filtered out |
 
 ## Model selection (S3)
 
@@ -487,3 +461,24 @@ Stabilize → Boot → Backstop and then stalled on the waiting head (TLC exit 1
 `QueueWakeProgress`, 152 generated / 72 distinct). The scoped checker matched
 all six committed-model configurations. These are model checks, not a live
 ACP run.
+
+## Settlement from the delivery record (#8339)
+
+[`AgyAcpJournalSettle.tla`](AgyAcpJournalSettle.tla) follows one recorded turn K from its reservation to `Complete` across at most one crash. The delivery record (`o_store/<channel>/agy-delivery/<id>.json`) is the only durable custody: its key is K, `live.execution_nonce` names the relay, `live.inputs` keeps the consumed input origins, `attempt` keeps the POST in flight, and `ended` walks `Footer → Settle → Release → Queue → Complete`. `Settle` (formerly `Inflight`) writes the turn receipt and idles the session row; it no longer reads or clears an inflight row.
+
+The restart marker is `Restarted == ~mailbox /\ ~sealed`: the record is unsealed and no mailbox of the running process holds K. Mailboxes live in memory, so after a restart every unsealed record qualifies; while the process runs, the live turn's mailbox holds K until `Release`, which follows the seal. `observe_turn` in `src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs` computes it from `unfinished` (`src/services/tui_o/writer/agy_delivery/recovery.rs`) and the mailbox snapshot.
+
+| Config | TLC 2.19 result | Evidence |
+|---|---|---|
+| [Before: recovery keyed on the inflight row](AgyAcpJournalSettleBefore.cfg) | RED, exit 13, 23 distinct states | `EventuallySettled` fails: after a crash before the seal, recovery waits for a row the turn never wrote. |
+| [Without a durable attempt](AgyAcpJournalSettleNoAttempt.cfg) | RED, exit 12, 21 distinct states before stop | `NoDuplicatePost` fails: a crash between the POST and its receipt loses the hand-off and recovery posts again. |
+| [Delivery record only](AgyAcpJournalSettle.cfg) | GREEN, exit 0, 23 distinct states | `TypeOK`, `NoDuplicatePost`, `CompleteIsSettled` and `EventuallySettled` hold. |
+
+| Transition | Code |
+|---|---|
+| `LiveSeal`, `HandOffAndPost`, `ConfirmFromHistory` | `src/services/tui_o/writer/agy_delivery/producer.rs` `produce_recorded`, `mod.rs` `Replay::deliver` and `confirm` |
+| `RecoverUnsealed` | `boot_recovery.rs` `finish_unbound` → `recovery.rs` `seal_unbound`, with K from `observe_turn` |
+| `SettleSession` | `mod.rs` `Stage::Settle` → `src/services/discord/outbound/o_writer_io/agy.rs` `confirm_delivery` and `Effect::SettleSession` |
+| `ReleaseLease`, `WakeQueue` | `Effect::ReleaseLease` and `wake_queue` in the same projection |
+| `Crash`, `Boot` | process exit, then `recover_pending` (boot and periodic) |
+

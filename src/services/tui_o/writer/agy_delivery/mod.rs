@@ -17,8 +17,8 @@ pub use producer::{ApprovedTurn, Placement, ProduceFailure, prepare_recorded, pr
 mod recovery;
 #[cfg(unix)]
 pub use recovery::{
-    finish_recorded, finish_unreserved, idle_clear, idle_scan_complete, record_custody_scan,
-    recover_custody,
+    Unfinished, custody_open, finish_recorded, finish_unreserved, idle_clear, idle_scan_complete,
+    record_custody_scan, recover_custody, unfinished,
 };
 
 use std::future::{Future, poll_fn};
@@ -83,7 +83,7 @@ pub trait Transport {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    ClearInflight,
+    SettleSession(Option<uuid::Uuid>),
     ReleaseLease,
 }
 
@@ -99,7 +99,7 @@ pub trait Projection {
     fn confirm_delivery(
         &self,
         _: TurnLease,
-        _: uuid::Uuid,
+        _: (uuid::Uuid, &[String]),
         _: crate::db::turns::TerminalOutcome,
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
@@ -242,17 +242,23 @@ impl<'a> Replay<'a> {
                 self.deliver(port, gate_lease, &self.plan.footer, serial, true, bot)
                     .await
             }
-            Some(Stage::Inflight) => {
+            Some(Stage::Settle) => {
                 let outcome = self.plan.outcome();
-                let execution = state.live.as_ref().map(|live| live.execution_nonce);
+                let live = state
+                    .live
+                    .as_ref()
+                    .map(|live| (live.execution_nonce, live.inputs.clone()));
+                let execution = live.as_ref().map(|(execution, _)| *execution);
                 self.project(
                     async {
-                        if let Some(execution) = execution {
+                        if let Some((execution, inputs)) = &live {
                             projection
-                                .confirm_delivery(lease, execution, outcome)
+                                .confirm_delivery(lease, (*execution, inputs), outcome)
                                 .await?;
                         }
-                        projection.apply(lease, Effect::ClearInflight).await
+                        projection
+                            .apply(lease, Effect::SettleSession(execution))
+                            .await
                     },
                     Stage::Release,
                 )
@@ -351,7 +357,7 @@ impl<'a> Replay<'a> {
             state.attempt = None;
             if footer {
                 state.footer = Some(receipt);
-                state.ended = Some(Stage::Inflight);
+                state.ended = Some(Stage::Settle);
             } else {
                 state.receipts.push(receipt);
             }

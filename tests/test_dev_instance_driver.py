@@ -609,18 +609,13 @@ class AgyRecordedObservationTests(unittest.TestCase):
         self.assertEqual(list(map(json.loads, output.getvalue().splitlines())),
                          [restart, {"status":"OBSERVED", "transmissions":0}])
 
-    def test_after_reap_custody_needs_the_exact_drain_restart_marker(self):
+    def test_after_stop_custody_needs_the_journal_execution_relay(self):
         from scripts.dev_instance.agy_acp_evidence import pending
         self.assertTrue(pending(self.manifest, self.proof))
         self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
-        relative = f"runtime/discord_inflight/antigravity/{self.channel}.json"
-        (self.root / relative).parent.mkdir(parents=True)
-        marker = {"agy_recorded_output": True, "version": 9, "restart_mode": "drain_restart",
-                  "provider": "antigravity", "channel_id": self.channel, "user_msg_id": self.original,
-                  "turn_nonce": self.proof["nonce"], "hosted_execution_nonce": self.execution.hex}
-        fixture_json(self.root, relative, marker)
+        self.prefix()
         self.assertTrue(pending(self.manifest, self.proof, after_stop=True))
-        fixture_json(self.root, relative, {**marker, "hosted_execution_nonce": uuid.uuid4().hex})
+        fixture_json(self.root, self.state.relative_to(self.root), {**self.row, "ended": "Settle"})
         self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
 
     def test_private_test_relay_socket_is_not_a_wildcard_cleanup_authorization(self):

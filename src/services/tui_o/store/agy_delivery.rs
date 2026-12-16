@@ -71,7 +71,7 @@ pub(crate) struct PlanStamp<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Stage {
     Footer,
-    Inflight,
+    Settle,
     Release,
     Queue,
     Complete,
@@ -105,6 +105,8 @@ pub(crate) struct Live {
     pub execution_nonce: Uuid,
     pub origin: Option<Origin>,
     pub cards: Vec<Card>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -356,7 +358,7 @@ impl<'a> Journal<'a> {
     pub(crate) fn live_recorded(
         root: &Path,
         lease: TurnLease,
-        execution_nonce: Uuid,
+        (execution_nonce, inputs): (Uuid, &[String]),
         origin: Option<&Origin>,
         only_new: bool,
     ) -> Result<Self, StoreError> {
@@ -369,7 +371,7 @@ impl<'a> Journal<'a> {
             Backing::Recorded { failed: false },
             &dir,
             lease,
-            execution_nonce,
+            (execution_nonce, inputs),
             origin,
             only_new,
         )
@@ -380,7 +382,7 @@ impl<'a> Journal<'a> {
         backing: Backing<'a>,
         dir: &Path,
         lease: TurnLease,
-        execution_nonce: Uuid,
+        (execution_nonce, inputs): (Uuid, &[String]),
         origin: Option<&Origin>,
         only_new: bool,
     ) -> Result<Self, StoreError> {
@@ -409,6 +411,7 @@ impl<'a> Journal<'a> {
                 execution_nonce,
                 origin: origin.cloned(),
                 cards: Vec::new(),
+                inputs: inputs.to_vec(),
             }),
         });
         if state.lease() != lease
