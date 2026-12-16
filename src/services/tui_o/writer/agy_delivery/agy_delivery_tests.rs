@@ -207,7 +207,7 @@ impl LiveTransport for Wire {
                 id: item.id,
                 channel: item.channel,
                 bot: item.bot,
-                content: item.content.clone(),
+                content: item.content.trim_end().to_owned(),
                 correlation: item.correlation.clone(),
             }))
     }
@@ -405,7 +405,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     );
     assert_eq!(prepared["recorded"]["output_origin"], json!(origin));
     assert_eq!(prepared["version"], 3);
-    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::Held(_)
@@ -563,12 +563,15 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     assert!(!root.join("o_store/o_era").exists());
     assert!(!root.join("o_store/7/init").exists());
     assert_eq!(live.queue(revision("thinking")).unwrap(), Progress::More);
-    *port.next.lock().unwrap() = Some(Post::Unknown);
+    *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
     ));
-    assert_eq!(live.queue(revision("final card")).unwrap(), Progress::More);
+    assert_eq!(
+        live.queue(revision("final card\n")).unwrap(),
+        Progress::More
+    );
     drop(live);
     assert!(LiveReplay::reserve_recorded(root, &gate, epoch, lease, execution, None).is_err());
     assert!(LiveReplay::open_recorded(root, &gate, epoch, lease, Uuid::new_v4(), None).is_err());
@@ -577,7 +580,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::More
     );
-    *port.next.lock().unwrap() = Some(Post::Unknown);
+    *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
@@ -1415,6 +1418,54 @@ async fn restart_confirms_first_synthetic_turn_piece_in_busy_discord_history() {
 }
 
 #[tokio::test]
+async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(&format!("{}\n{}", "a".repeat(1939), "b".repeat(975)));
+    let piece = &plan.body[0];
+    assert!(piece.payload.ends_with('\n'));
+    assert_eq!(piece.payload_hash, hash(&piece.payload));
+    let wire = Wire::default();
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason.ends_with("missing ACK")
+    ));
+    assert!(matches!(
+        replay.journal.state().attempt,
+        Some(Attempt::HandedOffWithHistory { .. })
+    ));
+    assert_eq!(replay.journal.state().restore_plan().unwrap(), plan);
+    wire.messages.lock().unwrap()[0].content.insert(0, ' ');
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason == "agy receipt correlation conflict"
+    ));
+    assert!(replay.journal.state().receipts.is_empty());
+    wire.messages.lock().unwrap()[0].content = piece.payload.trim_end().to_owned();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert_eq!(replay.journal.state().receipts[0].message, id(1000));
+    assert_eq!(replay.confirmed_bytes(), 1940);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn exact_receipt_survives_more_than_1000_later_messages() {
     let mut fixture = Fixture::new();
     fixture.key.id = id(1 << 63);
@@ -1436,7 +1487,7 @@ async fn exact_receipt_survives_more_than_1000_later_messages() {
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
     );
-    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::Held(_)
@@ -1578,7 +1629,7 @@ async fn restart_confirms_later_piece_minted_below_prior_receipt_in_same_millise
     assert_eq!(replay.journal.state().receipts.len(), 1);
     let posted = id(millisecond | 3);
     *wire.minted.lock().unwrap() = Some(posted);
-    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::Held(_)
