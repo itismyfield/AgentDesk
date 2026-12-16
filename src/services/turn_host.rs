@@ -354,8 +354,8 @@ async fn resolve(
         Some(launch @ ThreadLaunch::Herdr { .. }) => (launch, None),
         initial => {
             let row = read_row(pool, session_key).await;
-            let launch =
-                initial.unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
+            let launch = initial
+                .unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
             (launch, Some(row))
         }
     };
