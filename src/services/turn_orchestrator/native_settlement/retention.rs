@@ -344,7 +344,11 @@ pub(super) fn bind_route(
 ) -> Result<bool, Refusal> {
     let saved = state.floor.routes.get(&handle.source);
     let route = if let Some(old) = saved.filter(|route| route.release.is_none()) {
-        if from.is_some() || !old.allows(handle) {
+        if from.is_some()
+            || !old.allows(handle)
+            || old.binding.session != binding.session
+            || old.binding.file != binding.file
+        {
             return Err(Refusal::ForeignSource);
         }
         if binding.ordinal < old.binding.ordinal {
@@ -353,8 +357,6 @@ pub(super) fn bind_route(
         if binding.ordinal == old.binding.ordinal {
             if binding.logical != old.binding.logical
                 || binding.nonce != old.binding.nonce
-                || binding.session != old.binding.session
-                || binding.file[1] != old.binding.file[1]
             {
                 return Err(Refusal::ForeignSource);
             }
