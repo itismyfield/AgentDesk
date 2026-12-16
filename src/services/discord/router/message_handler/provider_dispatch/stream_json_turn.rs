@@ -105,7 +105,12 @@ impl AgyForeground {
             .unwrap_or_default();
         let session_key = state.session_key.clone().unwrap_or_default();
         let exact = inflight_saved
-            && agy_input::ready(&ProviderKind::Antigravity, state.channel_id).as_ref()
+            && agy_input::ready(
+                &ProviderKind::Antigravity,
+                state.channel_id,
+                ready.logical_channel,
+            )
+            .as_ref()
                 == Some(&ready)
             && state.provider_kind() == Some(ProviderKind::Antigravity)
             && state.channel_id == ready.destination

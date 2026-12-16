@@ -1,8 +1,8 @@
 //! Effect-free human delivery preparation with execution deferred until admission.
 
 use super::{
-    DeliveryPorts, HealthRegistry, HumanInputRequest, InjectMode, LivePorts, authorize_on_shared,
-    deliver_with_ports, inject, resolve_direct_channel_shared,
+    DeliveryPorts, HealthRegistry, HumanInputRequest, InjectMode, LivePorts, agy_input,
+    authorize_on_shared, deliver_with_ports, inject, resolve_direct_channel_shared,
 };
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
@@ -54,9 +54,10 @@ impl HealthRegistry {
                 .map_err(HumanInputError::RuntimeUnavailable)?,
         };
         authorize_on_shared(&shared, request.author_id).await?;
+        let channel = request.channel_id.get();
+        let logical_channel = thread.map_or(channel, ThreadTurnRuntime::parent_id);
         let verified_recorded = if let Some(writer) = writer {
-            let channel = request.channel_id.get();
-            let actual = crate::services::imsg_reply::agy_input::ready(&request.provider, channel);
+            let actual = agy_input::ready(&request.provider, channel, logical_channel);
             if request.source != "imessage"
                 || actual.as_ref() != Some(writer)
                 || thread.is_some_and(|thread| {
@@ -133,11 +134,8 @@ impl HealthRegistry {
             prepared_herdr,
         };
         if let Err(error) = &ports.runtime {
-            let can_inject = crate::services::imsg_reply::agy_input::selected(
-                &ports.request.provider,
-                ports.request.channel_id.get(),
-            )
-            .is_none()
+            let can_inject = agy_input::selected(&ports.request.provider, channel, logical_channel)
+                .is_none()
                 && ports.inject_mode() != InjectMode::Off
                 && inject::external_ready(&ports.shared, &ports.request).await;
             if !can_inject && ports.external_hold().await.is_none() {
