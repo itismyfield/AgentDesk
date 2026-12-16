@@ -5,8 +5,6 @@ use crate::services::discord::prompt_builder::runtime_guide::{Bindings, Rendered
 use crate::services::discord::response_sanitizer::PromptSection;
 pub(in crate::services::discord) use profile::read_profile_prompt;
 use profile::{LoadedPrompt, TRUNCATION_MARKER};
-#[cfg(test)]
-use profile::{compact_blank_lines, join_complete_sections_with_limit, matching_profile_sections};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
@@ -247,20 +245,16 @@ fn read_shared_prompt_for_profile(path: &Path, profile: &str) -> Option<String> 
     read_profile_prompt(path, profile, 12_000, std::convert::identity).map(|prompt| prompt.text)
 }
 
-/// Strip `<!-- profile: X -->` ... `<!-- /profile -->` blocks whose `X` does not
-/// match `profile` (case-insensitive). Blocks tagged `all`, untagged content, and
-/// matching blocks are preserved. Marker lines for balanced sections are removed
-/// for clean output. Unbalanced sections keep their marker lines so malformed input
-/// is not silently discarded.
-#[cfg(test)]
-fn strip_non_matching_profile_sections(raw: &str, profile: &str) -> String {
-    let sections = matching_profile_sections(raw, profile);
-    compact_blank_lines(&sections.concat())
-}
-
 #[cfg(test)]
 mod shared_prompt_profile_tests {
-    use super::*;
+    use super::profile::{
+        compact_blank_lines, join_complete_sections_with_limit, matching_profile_sections,
+    };
+
+    fn strip_non_matching_profile_sections(raw: &str, profile: &str) -> String {
+        let sections = matching_profile_sections(raw, profile);
+        compact_blank_lines(&sections.concat())
+    }
 
     const SAMPLE: &str = "head\n\
         <!-- profile: all -->\n\
