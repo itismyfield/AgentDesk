@@ -867,11 +867,21 @@ fn ordered(row: &InflightTurnState) -> Option<(u64, i64, u64, u64)> {
     ))
 }
 
-fn same_row(expected: &InflightTurnState, current: &InflightTurnState) -> bool {
+fn same_projection(expected: &InflightTurnState, current: &InflightTurnState) -> bool {
     !current.runtime_kind_unknown_on_disk
-        && serde_json::to_value(expected).is_ok_and(|expected| {
-            serde_json::to_value(current).is_ok_and(|current| current == expected)
-        })
+        && current.provider == expected.provider
+        && current.channel_id == expected.channel_id
+        && current.user_msg_id == expected.user_msg_id
+        && current.effective_finalizer_turn_id() == expected.effective_finalizer_turn_id()
+        && current.born_generation == expected.born_generation
+        && current.turn_nonce == expected.turn_nonce
+        && current.hosted_execution_nonce == expected.hosted_execution_nonce
+        && current.session_key == expected.session_key
+        && current.hosted_record_id == expected.hosted_record_id
+        && current.host_locator == expected.host_locator
+        && current.started_at == expected.started_at
+        && current.turn_start_offset == expected.turn_start_offset
+        && current.pending_circuit_evidence.is_empty()
 }
 
 fn flush(base: &Path, path: &Path) -> Result<(), String> {
@@ -922,16 +932,8 @@ fn stage_projection(
         {
             return Err("planned_restart".into());
         }
-        if row.hosted_execution_nonce != expected.hosted_execution_nonce
-            || row.session_key != expected.session_key
-            || row.hosted_record_id != expected.hosted_record_id
-            || row.host_locator != expected.host_locator
-            || !row.pending_circuit_evidence.is_empty()
-        {
+        if !same_projection(expected, &row) {
             return Err("native_runtime_changed".into());
-        }
-        if !same_row(expected, &row) {
-            return Err("retired_projection_changed".into());
         }
         file.sync_all().map_err(|error| error.to_string())?;
         if !staged {
@@ -961,7 +963,7 @@ fn discard_projection(
 ) -> Result<(), String> {
     with_paths(base, expected, effect, |_, path, retired| {
         match read(retired) {
-            Ok((row, _)) if same_row(expected, &row) => {
+            Ok((row, _)) if same_projection(expected, &row) => {
                 inflight::unlink_locked_row(retired).map_err(|error| error.to_string())?;
             }
             Ok(_) => return Err("retired projection does not match its committed effect".into()),

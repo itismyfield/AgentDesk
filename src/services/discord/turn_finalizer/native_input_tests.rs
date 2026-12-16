@@ -159,6 +159,32 @@ fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
 
+#[test]
+fn native_projection_retires_after_heartbeat_and_replays_its_retirement() {
+    use crate::services::discord::{inflight, turn_finalizer::native_effects};
+    use crate::services::turn_orchestrator::native_settlement::EffectConfirmation;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let f = Fixture::at(runtime.path().join("runtime/frames.json"), 8148978, true);
+    let captured = b2b_row(&f);
+    let path = inflight::inflight_state_path(
+        &inflight::inflight_runtime_root().unwrap(),
+        &ProviderKind::Claude,
+        captured.channel_id,
+    );
+    let mut heartbeat = captured.clone();
+    heartbeat.save_generation += 1;
+    heartbeat.updated_at = "2026-01-01T00:00:01Z".into();
+    std::fs::write(&path, serde_json::to_vec(&heartbeat).unwrap()).unwrap();
+    let root = runtime.path().canonicalize().unwrap();
+    let effect = blake3::hash(b"heartbeat projection effect");
+    for _ in 0..2 {
+        let result = native_effects::stage_projection_for_tests(&root, &captured, effect);
+        assert!(matches!(result, Ok(EffectConfirmation::ProjectionRetired)));
+        assert!(!path.exists());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_b2b2_registered_scope_rejects_legacy_completion_and_body() {
     use crate::services::discord::{inflight, turn_bridge::native_input};
