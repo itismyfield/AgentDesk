@@ -7,22 +7,52 @@ from .files import InstanceError
 from .profile import AGY_ACP_PROFILE
 
 
-def turn_state(manifest, original, proof=None):
-    profile = manifest["profile"]
-    root = Path(manifest["root"])
-    if profile["name"] != AGY_ACP_PROFILE or not number(original):
+def delivery_state(root, channel, original):
+    if not number(channel) or not number(original):
         raise InstanceError("recorded ACP fixture identity differs")
-    channel = int(profile["channels"][0])
-    path = root / "o_store" / str(channel) / "agy-delivery" / f"{original}.json"
+    path = Path(root) / "o_store" / str(channel) / "agy-delivery" / f"{original}.json"
     try:
         state = document(path)
     except FileNotFoundError:
         return None
     key = state["key"]
-    actual = {"id": original, "nonce": str(nonce(key["nonce"])),
+    if (state["version"] != 4 or not isinstance(key, dict) or not isinstance(key["nonce"], str)
+            or not number(key["destination"]) or key["destination"] != channel
+            or not number(key["id"]) or key["id"] != original):
+        raise InstanceError("recorded ACP O turn custody differs")
+    nonce(key["nonce"])
+    return state
+
+
+def delivery_terminal(state):
+    recorded = state.get("recorded", {})
+    if not isinstance(recorded, dict):
+        raise InstanceError("recorded ACP terminal evidence is invalid")
+    terminal = recorded.get("terminal")
+    if terminal == "Failed":
+        return terminal
+    if state["ended"] != "Complete":
+        return None
+    if not isinstance(terminal, dict) or set(terminal) != {"Done"}:
+        raise InstanceError("recorded ACP completion lacks terminal evidence")
+    done = terminal["Done"]
+    if (not isinstance(done, dict) or not isinstance(done.get("conversation"), str)
+            or not isinstance(done.get("body"), str) or not done["body"].strip()):
+        raise InstanceError("recorded ACP completion lacks body evidence")
+    nonce(done["conversation"])
+    return done
+
+
+def turn_state(manifest, original, proof=None):
+    profile = manifest["profile"]
+    if profile["name"] != AGY_ACP_PROFILE:
+        raise InstanceError("recorded ACP fixture identity differs")
+    state = delivery_state(manifest["root"], int(profile["channels"][0]), original)
+    if state is None:
+        return None
+    actual = {"id": original, "nonce": str(nonce(state["key"]["nonce"])),
               "execution": str(nonce(state["live"]["execution_nonce"]))}
-    if (state["version"] != 4 or key["destination"] != channel or key["id"] != original
-            or (proof is not None and proof != actual)):
+    if proof is not None and proof != actual:
         raise InstanceError("recorded ACP O turn custody differs")
     return state, actual
 

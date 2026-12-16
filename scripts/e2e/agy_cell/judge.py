@@ -5,6 +5,7 @@ observation is a reason, never a silent success.
 """
 from dataclasses import dataclass, field
 import re
+from typing import Optional, Union
 
 LATE_WINDOW_S = 5.0
 # The relay's one-shot fresh-session line (session_panel.rs `SessionPanelKind::Fresh`) on a turn's first body.
@@ -40,7 +41,7 @@ class Turn:
     observed_until: float = None
     timed_out: bool = False
     guid: str = None
-    acp: list = None
+    acp: Optional[Union[dict, str]] = None
     after: str = None
 
     def observe(self, row, now):
@@ -57,7 +58,8 @@ class Turn:
             current.update(content=body, changed=now)
 
     def terminal(self):
-        return self.done_at is not None and self.lease_turn is not None and self.idle_at is not None
+        return (self.done_at is not None and self.lease_turn is not None and self.idle_at is not None
+                and (self.guid is None or isinstance(self.acp, dict)))
 
     def ordered(self):
         """Bodies by message ID; only the first may carry the fresh-session banner, which is not answer text."""
@@ -67,14 +69,6 @@ class Turn:
             if not bodies[0]["content"].strip():
                 bodies.pop(0)
         return bodies
-
-
-def acp_complete(records):
-    """The ACP child opened this human HTTP input, initialised a conversation and finished it."""
-    kinds = [row.get("kind") for row in records]
-    opened = next((row for row in records if row.get("kind") == "open"), {})
-    return (isinstance(opened.get("data"), dict) and opened["data"].get("ingress") == "imessage_http"
-            and "init" in kinds and "done" in kinds and "failed" not in kinds)
 
 
 def judge_turn(turn, last):
@@ -87,8 +81,16 @@ def judge_turn(turn, last):
         reasons.append("turn_identity_unobserved")
     if turn.idle_at is None:
         reasons.append("lease_not_released")
-    if turn.guid is not None and not acp_complete(turn.acp or []):
-        reasons.append("acp_evidence_missing")
+    if turn.guid is not None:
+        if turn.acp == "Failed":
+            reasons.append("acp_terminal_failed")
+        elif turn.acp is None:
+            reasons.append("acp_evidence_missing")
+        else:
+            body = turn.acp["body"]
+            observed = body.strip() if turn.kind == "short" else [line for line in body.splitlines() if line.strip()]
+            if observed != turn.expected:
+                reasons.append("acp_body_mismatch")
     bodies = turn.ordered()
     contents = [body["content"] for body in bodies]
     if len(set(contents)) != len(contents):
