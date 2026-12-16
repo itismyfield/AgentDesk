@@ -343,7 +343,7 @@ pub(super) struct ObservabilityRuntime {
     pub(super) sweep_running: AtomicBool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct CounterValues {
     pub(super) turn_attempts: u64,
     pub(super) guard_fires: u64,
@@ -353,7 +353,7 @@ pub(super) struct CounterValues {
     pub(super) turn_failures: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SnapshotRow {
     pub(super) provider: String,
     pub(super) channel_id: String,
