@@ -213,6 +213,20 @@ impl Serving {
             let Some((method, path, headers, body)) = read_request(&mut socket).await else {
                 continue;
             };
+            if method == "GET"
+                && path == "/"
+                && !headers.contains_key("authorization")
+                && headers
+                    .get("user-agent")
+                    .is_some_and(|v| v == "Go-http-client/1.1")
+            {
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                continue;
+            }
             if let Some(edit) = self.wire.before {
                 let done = sqlx::query(edit).bind(&self.key).execute(&self.pool).await;
                 assert_eq!(done.unwrap().rows_affected(), 1);

@@ -195,11 +195,14 @@ impl Intake {
 
     pub(super) fn with_parked_writer(fx: &Fixture, started: &Started) -> Self {
         // Drive O to readiness, then leave its runtime parked during the input assertions.
-        let writer_runtime = tokio::runtime::Builder::new_current_thread()
+        Self::verified(fx, started, (Some(Self::parked_writer()), Arc::default()))
+    }
+
+    pub(super) fn parked_writer() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .unwrap();
-        Self::verified(fx, started, (Some(writer_runtime), Arc::default()))
+            .unwrap()
     }
 
     fn verified(

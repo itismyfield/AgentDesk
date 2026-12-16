@@ -263,13 +263,14 @@ impl Intake {
     }
 
     fn with_expected_pin(fx: &Fixture, started: &Started, expected: ExpectedPin) -> Self {
+        let writer = matches!(expected, ExpectedPin::Registered).then(Self::parked_writer);
         Self::with_launch(
             fx,
             started,
             expected,
             Arc::default(),
             (false, None),
-            Default::default(),
+            (writer, Arc::default()),
         )
     }
 
@@ -1206,7 +1207,8 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             claude_handoff::observe_busy(CHANNEL, fx.logical(), &hosted, &intake.shared.token_hash)
                 .state(),
             BusyState::Busy,
-            "pin promotion admits the still-busy native source"
+            "pin promotion admits the still-busy native source: {}",
+            intake.writer_state()
         );
         crate::test_support::wait::await_within(
             async {
