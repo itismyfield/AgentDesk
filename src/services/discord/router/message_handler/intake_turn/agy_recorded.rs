@@ -458,11 +458,11 @@ async fn recorded_sealed_exit(restart: bool) {
 
     impl LiveTransport for Sink {
         async fn activity(&self, _: u64, _: NonZeroU64) -> Result<Option<Evidence>, String> {
-            panic!("a failed prompt has no activity receipt")
+            panic!("a text-only fixture has no activity receipt")
         }
 
         async fn edit_activity(&self, _: u64, _: NonZeroU64, _: &Piece, _: &Piece) -> Post {
-            panic!("a failed prompt has no activity to edit")
+            panic!("a text-only fixture has no activity to edit")
         }
     }
 
@@ -638,8 +638,16 @@ async fn recorded_sealed_exit(restart: bool) {
     )
     .unwrap();
     await_within(async {
+        let reply = if restart {
+            let update = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}});
+            let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":execution,"update":update}});
+            let done = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}});
+            format!("{chunk}\n{done}\n")
+        } else {
+            String::new()
+        };
         let child = tokio::process::Command::new("/bin/sh")
-            .args(["-c", "IFS= read -r prompt && IFS= read -r seal"])
+            .args(["-c", r#"IFS= read -r prompt && IFS= read -r seal && printf '%s' "$1""#, "fixture", &reply])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
@@ -722,12 +730,14 @@ async fn recorded_sealed_exit(restart: bool) {
     .await
     .unwrap();
     assert_eq!(saved, ("idle".into(), None));
-    assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
-    assert!(
-        inflight::load_inflight_state_read_only_result(&provider, channel.get())
-            .unwrap()
-            .is_none()
-    );
+    if restart {
+        assert_eq!(*sink.0.lock().unwrap(), ["recovered answer", "-# ✅ 완료"]);
+    } else {
+        assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
+    }
+    let inflight_row =
+        || inflight::load_inflight_state_read_only_result(&provider, channel.get()).unwrap();
+    assert!(inflight_row().is_none());
     let settled = shared.mailbox(channel).snapshot().await;
     assert!(settled.cancel_token.is_none());
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
@@ -775,9 +785,7 @@ async fn recorded_sealed_exit(restart: bool) {
         .await
         .unwrap();
         recover().await;
-        let kept = inflight::load_inflight_state_read_only_result(&provider, channel.get())
-            .unwrap()
-            .unwrap();
+        let kept = inflight_row().unwrap();
         assert_eq!(kept.hosted_execution_nonce.as_deref(), Some(nonce.as_str()));
         assert_eq!(sink.0.lock().unwrap().len(), 1);
 
@@ -796,20 +804,14 @@ async fn recorded_sealed_exit(restart: bool) {
             .unwrap();
         assert_eq!(relay.path(), prepared.join("relay"));
         recover().await;
-        let kept = inflight::load_inflight_state_read_only_result(&provider, channel.get())
-            .unwrap()
-            .unwrap();
+        let kept = inflight_row().unwrap();
         assert_eq!(kept.hosted_execution_nonce.as_deref(), Some(nonce.as_str()));
         assert_eq!(sink.0.lock().unwrap().len(), 1);
         drop(relay);
         for _ in 0..2 {
             recover().await;
         }
-        assert!(
-            inflight::load_inflight_state_read_only_result(&provider, channel.get())
-                .unwrap()
-                .is_none()
-        );
+        assert!(inflight_row().is_none());
         let status: String = sqlx::query_scalar(
             "SELECT status FROM sessions WHERE session_key='agy-recorded-fixture'",
         )
@@ -942,11 +944,7 @@ async fn recorded_sealed_exit(restart: bool) {
         std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
         let before = sink.0.lock().unwrap().len();
         recover().await;
-        assert!(
-            inflight::load_inflight_state_read_only_result(&provider, channel.get())
-                .unwrap()
-                .is_some()
-        );
+        assert!(inflight_row().is_some());
         assert_eq!(sink.0.lock().unwrap().len(), before);
         if expected == HostedState::Retired {
             pending.source_ref.initial_source = launch.cancel_source();
@@ -966,11 +964,7 @@ async fn recorded_sealed_exit(restart: bool) {
         recover().await;
         QUIET.set(prior);
         recover().await;
-        assert!(
-            inflight::load_inflight_state_read_only_result(&provider, channel.get())
-                .unwrap()
-                .is_none()
-        );
+        assert!(inflight_row().is_none());
         let state: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(state["last_seq"], 0);
