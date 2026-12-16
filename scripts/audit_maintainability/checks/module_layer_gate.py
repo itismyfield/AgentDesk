@@ -1,10 +1,10 @@
-"""Measure main and the candidate in one run; only new module-layer debt blocks.
+"""Compare layers with main. Hub growth, public API growth and new giants warn; new cycles and unresolved public globs block.
 
 The base is always a commit on main's history, chosen from the CI event payload (pull request: the
 merge commit's first parent; main push: the event's ``before``) or, locally, ``MODULE_LAYER_BASE_REF``
 or ``git merge-base HEAD origin/main``. Both sides are measured by the candidate's own code in the
-same interpreter and compared per (section, id) with ``module_layer_ratchet.compare``. Increases are
-admitted only by approval files that this candidate adds under ``layer_approvals/``; files already on
+same interpreter and compared per (section, id) with ``module_layer_ratchet.compare``. Reverse debt
+increases require approval files added by the candidate under ``layer_approvals/``; files already on
 the base are immutable and have no effect. Contract: docs/module-layer-base-compare.design.md.
 """
 from __future__ import annotations
@@ -637,8 +637,10 @@ def _evaluate(repo, env):
     errors.extend(apply_errors)
     comparison = compare(accepted, head, moves, sources)
     errors.extend(comparison["errors"])
-    errors.extend(structure_ratchet.compare(base_side["structure"], graph["structure"]))
+    structure = structure_ratchet.compare(base_side["structure"], graph["structure"])
+    errors.extend(structure["errors"])
     errors.extend(moved_hidden_reverse(accepted, head, moves, sources, comparison))
+    comparison["warnings"].extend(structure["warnings"])
     errors.extend(layer_rules(base, head, base_side["layers_of"], head_layers, ranks, _edges(graph, occurrences),
                               sources, accepted, moves, [e["prefix"] for e in entries["reclassify"]]))
     delta = analyzer_delta(old_side["payload"], base) if old_side else {"digest": None, "reverse_removed": 0, "reverse_added": 0}

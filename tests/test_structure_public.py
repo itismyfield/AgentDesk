@@ -21,6 +21,12 @@ class PublicSurface(unittest.TestCase):
             lib.write_text(code)
             return analyze(root, measure_structure=True)["structure"]
 
+    def assertPublicGrowth(self, base, head):
+        result = compare(base, head)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual([row["code"] for row in result["warnings"]], ["public-surface-growth"])
+        return result["warnings"][0]
+
     def test_boundary_counts_direct_public_child_without_double_counting_a_boundary(self):
         code = "pub mod services { pub mod provider { pub mod child { CONTENT } } }"
         base = self.measure(code.replace("CONTENT", "fn internal() {}"))
@@ -28,9 +34,8 @@ class PublicSurface(unittest.TestCase):
         boundary = "src/lib.rs::crate::services::provider"
         self.assertEqual(base["public"][boundary]["count"], 1)
         self.assertEqual(head["public"][boundary]["count"], 2)
-        findings = compare(base, head)
-        self.assertEqual([finding["code"] for finding in findings], ["public-surface-growth"])
-        self.assertIn(boundary + " public symbols grew from 1 to 2", findings[0]["message"])
+        finding = self.assertPublicGrowth(base, head)
+        self.assertIn(boundary + " public symbols grew from 1 to 2", finding["message"])
 
     def test_inherent_impl_from_private_modules_belongs_to_the_declared_type(self):
         for code in (
@@ -43,7 +48,7 @@ class PublicSurface(unittest.TestCase):
                 head = self.measure(code.replace("MEMBER", "pub fn leaked(&self) {}"))
                 self.assertEqual(base["public"]["src/lib.rs::crate"]["count"], 1)
                 self.assertEqual(head["public"]["src/lib.rs::crate"]["count"], 2)
-                self.assertEqual([row["code"] for row in compare(base, head)], ["public-surface-growth"])
+                self.assertPublicGrowth(base, head)
 
     def test_inherent_impl_through_parent_and_transitive_globs(self):
         for declaration in ("pub struct Api;", "mod child { pub struct Api; } pub use child::*;"):
@@ -55,7 +60,7 @@ class PublicSurface(unittest.TestCase):
                 boundary = "src/lib.rs::crate::api"
                 self.assertEqual(base["public"][boundary]["count"], 1)
                 self.assertEqual(head["public"][boundary]["count"], 2)
-                self.assertEqual([row["code"] for row in compare(base, head)], ["public-surface-growth"])
+                self.assertPublicGrowth(base, head)
 
     def test_tuple_struct_counts_fields_after_function_arrow(self):
         for output, final_field in (("IdleFuture", "pub extra: u32"),
@@ -72,7 +77,7 @@ class PublicSurface(unittest.TestCase):
                 head = self.measure(f"pub struct Api<F>(F); {header} {{ pub fn leaked(&self) {{}} }}")
                 self.assertEqual(base["public"]["src/lib.rs::crate"]["count"], 1)
                 self.assertEqual(head["public"]["src/lib.rs::crate"]["count"], 2)
-                self.assertEqual([row["code"] for row in compare(base, head)], ["public-surface-growth"])
+                self.assertPublicGrowth(base, head)
 
     def test_grouped_reexports_aliases_and_restricted_visibility(self):
         code = '''

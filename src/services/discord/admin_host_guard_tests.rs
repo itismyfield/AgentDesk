@@ -186,7 +186,7 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
             .session_id = Some("sid".into());
         tmux.take_calls();
         let reset = reset_channel_provider_state(
-            &http, &shared, &provider, channel, "/restart", true, false, true,
+            &http, &shared, &provider, channel, "/restart", true, false, true, None,
         );
         let reset = reset.await;
         let refused = matches!(&reset, ManagedReset::Refused(reason) if reason.contains(&name));
@@ -194,8 +194,15 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
         let pending = &shared.overrides.model_session_reset_pending;
         pending.insert(channel);
         let discord = Recorder::start().await;
-        reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
-            .await;
+        reset_provider_session_if_pending(
+            &discord.http,
+            &shared,
+            &provider,
+            channel,
+            channel,
+            None,
+        )
+        .await;
         let notices = discord.take();
         assert_eq!(notices.len(), 1, "{case:?}: {notices:?}");
         assert!(
