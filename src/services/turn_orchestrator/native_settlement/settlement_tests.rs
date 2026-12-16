@@ -310,6 +310,31 @@ fn retired_sources_do_not_consume_active_debt_and_sparse_closure_preserves_open_
     assert_eq!(seen(&settlement, 3), Provenance::BelowFloor);
 }
 
+#[test]
+fn a_single_open_source_admits_turn_257_after_256_terminal_turns() {
+    let mut settlement = fresh();
+    for input in 1..=256 {
+        let key = input.to_string();
+        let row = input * 2;
+        plan(&mut settlement, &key, input, input).unwrap();
+        settle_to_retired(&mut settlement, &key, 1, row);
+    }
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 2),
+        Provenance::Attempt(id("1"))
+    );
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 512),
+        Provenance::Attempt(id("256"))
+    );
+    plan(&mut settlement, "257", 257, 257).unwrap();
+    settle_to_retired(&mut settlement, "257", 1, 514);
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 514),
+        Provenance::Attempt(id("257"))
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn durable_execution_seal_waits_for_retirement_before_reclaiming_provenance() {
