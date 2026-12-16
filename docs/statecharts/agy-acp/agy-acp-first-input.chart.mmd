@@ -1,0 +1,16 @@
+---
+title: "ACP first input on an owned test Herdr daemon"
+---
+stateDiagram-v2
+  [*] --> queued
+  queued --> custodyHold: prior turn ended with outstanding custody
+  custodyHold --> queued: owner settles and backstop retries
+  queued --> FirstInputHold: Complete or Failed and custody settled
+  FirstInputHold --> unverifiedPeer: owner witness unavailable or mismatched
+  unverifiedPeer --> queued: backstop retries
+  FirstInputHold --> ProbeFailed: old transport denies owned snapshot
+  ProbeFailed --> queued: backstop retries
+  FirstInputHold --> snapshot: matching witness permits session.snapshot
+  snapshot --> ready: same server confirms resident pane and process
+  ready --> KICKOFF: queue dispatch
+  KICKOFF --> started: resident start with exact proof
