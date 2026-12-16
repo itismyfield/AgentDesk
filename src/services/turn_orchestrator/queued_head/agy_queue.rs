@@ -65,10 +65,15 @@ fn judge_head(
         (None, None, [Some(live), Some(saved)])
             if !injecting
                 && !holds_front(state)
-                && state.remint_fence.trusts_queue(&remint_fence::namespace(persistence))
+                && state
+                    .remint_fence
+                    .trusts_queue(&remint_fence::namespace(persistence))
                 && !clear_fence::refuses(state, saved)
                 && QueueIdentity::of(live) == QueueIdentity::of(saved)
-                && same_queue_payload(canonical_item(live, channel), canonical_item(saved, channel)) =>
+                && same_queue_payload(
+                    canonical_item(live, channel),
+                    canonical_item(saved, channel),
+                ) =>
         {
             Ok(QueueEvidence::DurableHandoff)
         }

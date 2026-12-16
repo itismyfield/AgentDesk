@@ -250,63 +250,61 @@ fn agy_queue_settles_before_the_unreserved_next_turn_starts_once_across_restart(
     let _root = root();
     block_on(async {
         for restart in [false, true] {
-        let channel = ChannelId::new(if restart { 8_339_304 } else { 8_339_303 });
-        let context = QueuePersistenceContext::new(&ProviderKind::Antigravity, TOKEN, None);
-        let live = ChannelMailboxRegistry::default().handle(channel);
-        let start = async |handle: &ChannelMailboxHandle, id| {
-            handle.try_start_turn_kinded_with_persistence(
-                Arc::new(CancelToken::new()),
-                UserId::new(7),
-                MessageId::new(id),
-                ActiveTurnKind::UserOrAgent,
-                TurnAdmissionOrder::BehindQueue,
-                context.clone(),
-            ).await.started
-        };
-        assert!(start(&live, 303).await);
-        assert!(live.enqueue(human(304, 7, "t4"), context.clone()).await.enqueued);
-        assert!(live.finish_turn(context.clone()).await.has_pending);
-        assert!(live.snapshot().await.pending_user_dispatch.is_none());
-        assert!(matches!(
-            live.agy_queue_evidence(context.clone()).await,
-            Ok(QueueEvidence::DurableHandoff)
-        ));
-        assert_eq!(ids(queued(&live).await), [304]);
-        let restored = if restart {
-            drop(live);
-            let fresh = ChannelMailboxRegistry::default().handle(channel);
-            assert!(fresh.agy_queue_evidence(context.clone()).await.is_err());
-            let hydrated = fresh.hydrate_pending_queue_from_disk(context.clone()).await;
-            assert!(hydrated.persistence_error.is_none());
-            assert_eq!(hydrated.absorbed, 1);
-            fresh
-        } else {
-            live
-        };
-        assert!(matches!(
-            restored.agy_queue_evidence(context.clone()).await,
-            Ok(QueueEvidence::DurableHandoff)
-        ));
-        let take = restored.take_next_soft(context.clone()).await;
-        let head = take.intervention.unwrap();
-        assert_eq!(head.message_id.get(), 304);
-        assert_eq!(head.text, "t4");
-        assert!(take.dispatch_lease.is_some());
-        assert!(matches!(
-            restored.agy_queue_evidence(context.clone()).await,
-            Ok(QueueEvidence::DurableHandoff)
-        ));
-        assert!(start(&restored, head.message_id.get()).await);
-        assert!(!start(&restored, head.message_id.get()).await);
-        assert!(matches!(
-            restored.agy_queue_evidence(context.clone()).await,
-            Ok(QueueEvidence::CheckedEmpty)
-        ));
-        assert!(!restored.finish_turn(context.clone()).await.has_pending);
-        let again = ChannelMailboxRegistry::default().handle(channel);
-        let empty = again.take_next_soft(context).await;
-        assert!(empty.persistence_error.is_none());
-        assert!(empty.intervention.is_none());
+            let channel = ChannelId::new(if restart { 8_339_304 } else { 8_339_303 });
+            let context = QueuePersistenceContext::new(&ProviderKind::Antigravity, TOKEN, None);
+            let live = ChannelMailboxRegistry::default().handle(channel);
+            let start = async |handle: &ChannelMailboxHandle, id| {
+                handle
+                    .try_start_turn_kinded_with_persistence(
+                        Arc::new(CancelToken::new()),
+                        UserId::new(7),
+                        MessageId::new(id),
+                        ActiveTurnKind::UserOrAgent,
+                        TurnAdmissionOrder::BehindQueue,
+                        context.clone(),
+                    )
+                    .await
+                    .started
+            };
+            let handed_off = async |handle: &ChannelMailboxHandle| {
+                matches!(handle.agy_queue_evidence(context.clone()).await, Ok(QueueEvidence::DurableHandoff))
+            };
+            assert!(start(&live, 303).await);
+            let t4 = human(304, 7, "t4");
+            assert!(live.enqueue(t4, context.clone()).await.enqueued);
+            assert!(live.finish_turn(context.clone()).await.has_pending);
+            assert!(live.snapshot().await.pending_user_dispatch.is_none());
+            assert!(handed_off(&live).await);
+            assert_eq!(ids(queued(&live).await), [304]);
+            let restored = if restart {
+                drop(live);
+                let fresh = ChannelMailboxRegistry::default().handle(channel);
+                assert!(fresh.agy_queue_evidence(context.clone()).await.is_err());
+                let hydrated = fresh.hydrate_pending_queue_from_disk(context.clone()).await;
+                assert!(hydrated.persistence_error.is_none());
+                assert_eq!(hydrated.absorbed, 1);
+                fresh
+            } else {
+                live
+            };
+            assert!(handed_off(&restored).await);
+            let take = restored.take_next_soft(context.clone()).await;
+            let head = take.intervention.unwrap();
+            assert_eq!(head.message_id.get(), 304);
+            assert_eq!(head.text, "t4");
+            assert!(take.dispatch_lease.is_some());
+            assert!(handed_off(&restored).await);
+            assert!(start(&restored, head.message_id.get()).await);
+            assert!(!start(&restored, head.message_id.get()).await);
+            assert!(matches!(
+                restored.agy_queue_evidence(context.clone()).await,
+                Ok(QueueEvidence::CheckedEmpty)
+            ));
+            assert!(!restored.finish_turn(context.clone()).await.has_pending);
+            let again = ChannelMailboxRegistry::default().handle(channel);
+            let empty = again.take_next_soft(context).await;
+            assert!(empty.persistence_error.is_none());
+            assert!(empty.intervention.is_none());
         }
     });
 }
@@ -319,10 +317,16 @@ fn agy_queue_never_confirms_a_memory_only_or_different_persisted_head() {
         let provider = ProviderKind::Antigravity;
         let context = QueuePersistenceContext::new(&provider, TOKEN, None);
         let handle = ChannelMailboxRegistry::default().handle(channel);
-        assert!(handle.enqueue(human(305, 7, "original"), context.clone()).await.enqueued);
         let mut regenerated = human(305, 7, "original");
+        let admission = handle.enqueue(regenerated.clone(), context.clone()).await;
+        assert!(admission.enqueued);
         regenerated.source_message_queued_generations[0].queued_generation += 1;
-        for disk in [vec![], vec![human(305, 7, "different")], vec![human(306, 7, "original")], vec![regenerated]] {
+        for disk in [
+            vec![],
+            vec![human(305, 7, "different")],
+            vec![human(306, 7, "original")],
+            vec![regenerated],
+        ] {
             save_channel_queue(&provider, TOKEN, channel, &disk, None).unwrap();
             assert!(handle.agy_queue_evidence(context.clone()).await.is_err());
         }
