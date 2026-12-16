@@ -282,6 +282,7 @@ impl ClaimDefinitionRow {
             "execution_backend": Value::Null,
             "retry_after_start": false,
             "primary_fallback": false,
+            "channel_targets_only": true,
         })
     }
 }
@@ -418,6 +419,8 @@ mod tests {
         );
         for runner in [
             json!({"kind": "quickjs", "script_ref": "other.js"}),
+            json!({"kind": "quickjs", "dmUserId": "4242"}),
+            json!({"kind": "quickjs", "dm_user_id": "4242"}),
             json!({"kind": "command", "program": "/bin/sh", "args": [], "cwd": "/tmp"}),
             json!({}),
         ] {

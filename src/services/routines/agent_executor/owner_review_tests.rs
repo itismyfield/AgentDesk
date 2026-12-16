@@ -51,7 +51,6 @@ async fn accepted_fixture() -> (
                         None,
                         None,
                         None,
-                        None,
                         false,
                     )
                     .await
