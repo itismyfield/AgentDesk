@@ -674,37 +674,18 @@ pub struct EnumeratedSession {
 /// nonetheless `splitn(2, '|')` to avoid surprises from operator-created
 /// sessions.
 pub fn list_sessions_with_pane_command() -> Result<Vec<EnumeratedSession>, String> {
-    let out = tmux_output([
-        "list-sessions",
-        "-F",
-        "#{session_name}|#{pane_current_command}|#{pane_pid}",
-    ])
-    .map_err(|e| format!("tmux list-sessions failed: {e}"))?;
-    if !out.status.success() {
-        return Err("tmux list-sessions returned non-zero".to_string());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let stdout = session_list::pane_output()?;
     let mut sessions = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
+    for line in String::from_utf8_lossy(&stdout).lines() {
+        let mut parts = line.splitn(3, '|').map(str::trim);
+        let name = parts.next().unwrap_or_default();
+        if name.is_empty() || validate_target(name).is_err() {
             continue;
         }
-        let mut parts = line.splitn(3, '|');
-        let session_name = parts.next().unwrap_or("").trim().to_string();
-        if session_name.is_empty() || validate_target(&session_name).is_err() {
-            continue;
-        }
-        let pane_current_command = parts.next().unwrap_or("").trim().to_string();
-        let pane_pid = parts
-            .next()
-            .unwrap_or("")
-            .trim()
-            .parse::<u32>()
-            .unwrap_or(0);
         sessions.push(EnumeratedSession {
-            session_name,
-            pane_current_command,
-            pane_pid,
+            session_name: name.to_owned(),
+            pane_current_command: parts.next().unwrap_or_default().to_owned(),
+            pane_pid: parts.next().and_then(|pid| pid.parse().ok()).unwrap_or(0),
         });
     }
     Ok(sessions)
