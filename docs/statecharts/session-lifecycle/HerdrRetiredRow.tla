@@ -2,7 +2,6 @@
 \* A Herdr execution retired under a running turn (HTTP force cancel or live row end) and the
 \* channel's sessions row status after it. Code base: 8caf0e5d8c80b7ebc29a62111b36b4fac7decf03;
 \* Fence/Cleanup TRUE is the r4 fix (retired_status_fence.rs, herdr_row_end_live.rs disconnect_ended).
-\* exec: hosted_execution state; row: sessions.status; nonce: active_turn_nonce (1 retired turn, 2 new).
 \* bridge: the retired turn's reader. A force cancel settles it mutely (finalize.rs:203 keeps the
 \* token uncancelled), so it keeps posting "working" every 30 s (stream_tick.rs:663).
 \* lost: the inflight row the reader owned is gone or a successor's; ReaderStops TRUE is the r5 fix
@@ -22,7 +21,8 @@ readerVars == <<lost, seen, lostWrite, oldOverNew>>
 Ended == {"disconnected", "idle"}
 
 Init ==
-    /\ exec = "bound" /\ row = "turn_active" /\ nonce = 1 /\ fresh = TRUE /\ bridge = "alive"
+    /\ exec = "bound" /\ row = "turn_active" /\ fresh = TRUE /\ bridge = "alive"
+    /\ nonce \in (IF Path = "live_end" THEN {0, 1} ELSE {1})
     /\ ended = FALSE /\ refused = FALSE /\ turns = 0 /\ restarts = 0 /\ pres = "busy"
     /\ phase = "run" /\ lost = FALSE /\ seen = FALSE /\ lostWrite = FALSE /\ oldOverNew = FALSE
 
@@ -47,16 +47,15 @@ ReaderWrite(s) ==
          /\ lostWrite' = (lostWrite \/ (seen /\ ~Blocked(s, 0)))
          /\ oldOverNew' = (oldOverNew \/ (nonce = 2 /\ ~Blocked(s, 0)))
 
-\* herdr_terminate.rs:606 retire_confirmed; queue.rs:464 force or herdr_row_end_live.rs:67. A force
-\* cancel removes the reader's inflight row; the reader's first guarded save to read that is either
-\* its tick preflight (stream_tick/runtime.rs) or its dirty flush (stream_tick.rs dirty_flush).
 Retire ==
     /\ phase = "run" /\ exec' = "retired"
     /\ phase' = IF Path = "force" THEN "postlude" ELSE "liveend"
     /\ seen' = (Path = "force")
     /\ \/ lost' = (Path = "force")
        \/ Path = "force" /\ lost' = FlushObserves
-    /\ UNCHANGED <<row, nonce, fresh, bridge, ended, refused, turns, restarts, pres, lostWrite, oldOverNew>>
+    /\ \/ Path = "live_end" /\ Cleanup /\ row' = "disconnected" /\ ended' = TRUE
+       \/ UNCHANGED <<row, ended>>
+    /\ UNCHANGED <<nonce, fresh, bridge, refused, turns, restarts, pres, lostWrite, oldOverNew>>
 
 \* The next tick's preflight reads the row as gone and releases the writer.
 NextPreflight ==
@@ -83,8 +82,6 @@ ForcePostlude ==
     /\ phase = "postlude" /\ phase' = "done" /\ row' = "disconnected" /\ ended' = TRUE
     /\ UNCHANGED <<exec, nonce, fresh, bridge, refused, turns, restarts, pres, readerVars>>
 
-\* herdr_row_end_live.rs:83-93: (fix) disconnect_ended, then settle_captured, then cancel the reader.
-\* One atomic step: the model does not check the order inside it; a PG test pins disconnect first.
 LiveEnd ==
     /\ phase = "liveend" /\ phase' = "done"
     /\ row' = IF Cleanup THEN "disconnected" ELSE row
@@ -107,7 +104,7 @@ BridgeExit ==
 \* channel-effect/status-panel conditions fail.
 BridgeFinal ==
     /\ bridge = "final" /\ bridge' = "gone"
-    /\ \/ nonce = 1 /\ Write("idle", 0)
+    /\ \/ nonce # 2 /\ Write("idle", 0)
        \/ UNCHANGED <<row, nonce, fresh, ended>>
     /\ UNCHANGED <<exec, refused, turns, restarts, pres, phase, readerVars>>
 
@@ -151,7 +148,7 @@ Restart ==
 
 \* turn_presence/activity.rs:733-735: an open transcript quiet for STALE_OPEN_AFTER leaves busy.
 PresenceStale ==
-    /\ pres = "busy" /\ exec # "bound" /\ nonce = 1 /\ pres' = "unknown"
+    /\ pres = "busy" /\ exec # "bound" /\ nonce # 2 /\ pres' = "unknown"
     /\ UNCHANGED <<exec, row, nonce, fresh, bridge, ended, refused, turns, restarts, phase, readerVars>>
 
 Next ==
@@ -167,10 +164,10 @@ Fair ==
 Spec == Init /\ [][Next]_vars /\ Fair
 
 \* The retired turn's row, once ended, never reads as an active turn of that turn again.
-NoRevival == ~(ended /\ row = "turn_active" /\ nonce = 1)
+NoRevival == ~(ended /\ row = "turn_active" /\ nonce # 2)
 \* Once the cancel or row end finished, the cancel selection (status = 'turn_active') skips the
 \* retired turn's row.
-EndedTurnNotSelectable == (phase = "done" /\ nonce = 1) => row # "turn_active"
+EndedTurnNotSelectable == (phase = "done" /\ nonce # 2) => row # "turn_active"
 \* A turn start under a new nonce is never refused.
 NewTurnNotRefused == ~refused
 \* The reader whose guarded save read its inflight row as gone never writes the session row again.
@@ -179,5 +176,5 @@ LostReaderNeverWrites == ~lostWrite
 NewTurnRowNotOverwritten == ~oldOverNew
 
 RowSettles == <>[](row \in Ended)
-PresenceLeavesBusy == (exec = "retired" /\ nonce = 1) ~> (pres # "busy")
+PresenceLeavesBusy == (exec = "retired" /\ nonce # 2) ~> (pres # "busy")
 ====
