@@ -129,6 +129,31 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     assert_eq!(legacy_sent(43, ClaudeTui).await, Ok(false));
     assert_eq!(boot.candidate(42).unwrap().peek(), Adoption::Committed);
     assert_eq!(boot.candidate(42).unwrap().sends(), (0, 0));
+
+    let mut config = config();
+    config.cluster.enabled = true;
+    config.cluster.instance_id = Some("gateway".into());
+    config.cluster.gateway_preferred_instance_id = Some("gateway".into());
+    config.agents[0].o_home = Some("worker".into());
+    let root = tempfile::tempdir().unwrap();
+    store(root.path(), &init(43, Some(42)));
+    let validated = BootChannels::validate(&config).unwrap();
+    let foreign = seeded_from_store(validated, &config, Some(root.path())).unwrap();
+    assert!(foreign.foreign_stores.contains(&43));
+    assert!(foreign.resolve_child(45, 42, Some(thread(45, 42)), true));
+    let forced = test_override::force_boot(foreign.clone());
+    for id in [43, 45] {
+        assert_eq!(foreign.writer_policy_channel(id), 42);
+        assert_eq!(foreign.kind(id), Some(ClaudeTui));
+        assert!(foreign.proactive_channels().contains(&id));
+        assert!(!foreign.hosts_output(id));
+        assert!(foreign.output_candidate(id).is_none());
+        assert_eq!(
+            legacy_sent(id, ClaudeTui).await,
+            Err(IdentityError::ChildHeld)
+        );
+    }
+    drop(forced);
 }
 
 #[cfg(unix)]

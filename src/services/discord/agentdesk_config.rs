@@ -82,6 +82,7 @@ pub fn ensure_agent_setup_config(
         department: None,
         avatar_emoji: None,
         preferred_intake_node_labels: None,
+        o_home: None,
         memory_group: None,
         claude: Default::default(),
     });

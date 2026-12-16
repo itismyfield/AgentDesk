@@ -143,7 +143,7 @@ pub(super) async fn parent_owns_message(
 }
 
 pub(super) fn left_for_remote_writer(data: &Data, channel: u64) -> bool {
-    let Some(remote) = crate::services::tui_o::cutover::intake_route::remote_writer(
+    let Some(remote) = crate::services::tui_o::cutover::intake_route::unread_writer(
         data.provider.as_str(),
         channel,
     ) else {

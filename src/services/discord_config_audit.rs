@@ -397,6 +397,7 @@ mod db_agent_drift_tests {
             department: None,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
+            o_home: None,
             memory_group: None,
             claude: Default::default(),
         }

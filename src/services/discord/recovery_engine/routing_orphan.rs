@@ -203,7 +203,7 @@ pub async fn cleanup_routing_orphaned_inflight(
     let outcome = if retired_dm {
         super::RecoveryRelayOutcome::PermanentFailure
     } else {
-        let text = super::interrupted_recovery_message(state, &state.full_response);
+        let text = super::state_extractors::interrupted_notice(state);
         super::relay_recovery_body_notice(http, shared, provider, state, &text).await
     };
     dispose_recovery_relay_outcome(
