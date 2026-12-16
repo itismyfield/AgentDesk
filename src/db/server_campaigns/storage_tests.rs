@@ -1188,6 +1188,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             &[
                 "function:adk_notify_delegation_result",
                 "trigger:turns:adk_delegation_result_wakeup",
+                "trigger:kv_meta:adk_delegation_route_wakeup",
             ],
         ),
     ];

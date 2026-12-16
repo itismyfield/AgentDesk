@@ -1143,7 +1143,7 @@
     },
     {
       "path": "migrations/postgres/0238_delegation_result_pg_wakeup.sql",
-      "sha256": "46426dc6fab8e74f81bb49d86068d0b62ce6466de60ca2ac5b6b4a372bbe8dad",
+      "sha256": "4d19f7655a3fc1aca82ae871a9865c9d56f25c9a2da6d75060d30f8b1a0e32ab",
       "version": 238
     }
   ],
