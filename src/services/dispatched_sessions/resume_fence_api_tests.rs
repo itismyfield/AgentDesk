@@ -56,12 +56,30 @@ async fn selector_get_hides_fenced_ids_and_returns_the_new_id_after_release_pg()
         .unwrap()
         .unwrap();
     assert!(fence::release_pg(&pool, &captured, &new).await.unwrap());
+    sqlx::query(
+        "UPDATE sessions SET status = 'turn_active', active_dispatch_id = 'fixture-active',
+             active_turn_nonce = 'fixture-successor', last_heartbeat = NOW() - INTERVAL '7 hours'
+         WHERE session_key = $1",
+    )
+    .bind(key)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let row = || {
+        sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT to_jsonb(s) FROM sessions s WHERE session_key = $1",
+        )
+        .bind(key)
+        .fetch_one(&pool)
+    };
+    let before_get = row().await.unwrap();
     let (_, Json(visible)) = get_claude_session_id(State(state.clone()), params())
         .await
         .unwrap();
     assert_eq!(visible["claude_session_id"], new);
     assert_eq!(visible["session_id"], new);
     assert_eq!(visible["raw_provider_session_id"], new);
+    assert_eq!(row().await.unwrap(), before_get);
     sqlx::query("UPDATE sessions SET provider_resume_fence='{}'::jsonb WHERE session_key=$1")
         .bind(key)
         .execute(&pool)
