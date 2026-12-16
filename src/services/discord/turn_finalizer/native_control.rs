@@ -1,10 +1,10 @@
 use super::SharedData;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, Disposition, EffectClaim, EffectConfirmation, NativeControlResult,
+    AttemptId, Disposition, EffectClaim, EffectConfirmation, NativeControlResult, OriginalGroup,
 };
-use crate::services::turn_orchestrator::queued_head::{QueueIdentity, v2_types::AttemptRef};
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::ChannelId;
+use serde_json::Value;
 
 pub(super) async fn recover_terminated(
     owner: &crate::services::discord::native_owners::ChannelOwner,
@@ -98,6 +98,11 @@ pub(super) async fn operator_release(
         .map(Some)
 }
 
+pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Result<Value> {
+    row.full_response = String::new();
+    serde_json::to_value(row)
+}
+
 async fn settle_owned(
     store: &crate::services::discord::native_owners::ChannelOwner,
     id: &AttemptId,
@@ -131,10 +136,7 @@ async fn settle_owned(
     let provider = row
         .provider_kind()
         .ok_or("native control provider unavailable")?;
-    let row_json = Some(
-        super::native_effects::capture_effect_row(row.clone())
-            .map_err(|error| error.to_string())?,
-    );
+    let row_json = Some(capture_effect_row(row.clone()).map_err(|error| error.to_string())?);
     let (control, reason, terminal) = match operator {
         Some(hold_bound_notice) => (
             Control::OperatorReleased {
@@ -166,8 +168,6 @@ async fn settle_owned(
         .await
         .map_err(|error| format!("{error:?}"))
 }
-
-pub(super) type OriginalGroup = (AttemptRef, Vec<QueueIdentity>);
 
 pub(super) async fn release_lease(
     shared: &std::sync::Arc<SharedData>,

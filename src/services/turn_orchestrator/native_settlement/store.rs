@@ -10,7 +10,7 @@ use super::{
     SourceBinding, SourceId, SourceRoute, State,
 };
 #[cfg(unix)]
-use super::{SelectorExpectation, SourceGrant, SourceRelease, SourceSeal};
+use super::{SourceGrant, SourceRelease, SourceSeal};
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::runtime_store::AtomicWriteContext;
 use crate::services::discord::runtime_store::durable_publish::{
@@ -918,20 +918,10 @@ impl State {
             ));
         }
         #[cfg(unix)]
-        if let Some(clear) = &self.clear
-            && let SelectorExpectation::Captured(value) = &clear.fence().selector
-        {
-            use crate::db::dispatched_sessions::rotation_selector::SelectorSnapshot;
-            let selector = serde_json::from_value::<SelectorSnapshot>(value.clone())
-                .map_err(|_| StoreError::Corrupt("native boot selector invalid".into()))?;
-            if !namespace
-                .split_once('/')
-                .is_some_and(|(provider, token)| selector.matches_scope(provider, token, channel))
-            {
-                return Err(StoreError::Corrupt(
-                    "native boot selector scope mismatch".into(),
-                ));
-            }
+        if let Some(clear) = &self.clear {
+            clear
+                .validate_selector_scope(namespace, channel)
+                .map_err(|reason| StoreError::Corrupt(reason.into()))?;
         }
         let _ = (namespace, channel);
         Ok(())

@@ -2,8 +2,6 @@ use std::time::Instant;
 
 use poise::serenity_prelude::MessageId;
 
-#[cfg(unix)]
-use super::queued_head::{QueueIdentity, v2_types::AttemptRef};
 use super::*;
 
 #[derive(Clone, Debug)]
@@ -41,8 +39,7 @@ pub enum ReleaseCommit {
     Native(
         Box<(
             native_settlement::EffectClaim,
-            AttemptRef,
-            Vec<QueueIdentity>,
+            native_settlement::OriginalGroup,
         )>,
     ),
     HoldBound {
@@ -157,7 +154,7 @@ impl ChannelMailboxHandle {
     pub async fn finish_native_primary(
         &self,
         claim: native_settlement::EffectClaim,
-        (key, originals): (AttemptRef, Vec<QueueIdentity>),
+        original: native_settlement::OriginalGroup,
         actor: Arc<CancelToken>,
         before: Instant,
         persistence: QueuePersistenceContext,
@@ -169,7 +166,7 @@ impl ChannelMailboxHandle {
             active_started_before: Some(before),
             turn_nonce_guard: TurnNonceGuard::exact(Some(episode.turn_nonce.clone())),
             preserve_queue: false,
-            commit: Some(ReleaseCommit::Native(Box::new((claim, key, originals)))),
+            commit: Some(ReleaseCommit::Native(Box::new((claim, original)))),
             persistence,
         };
         Some(self.request_finish_if_matches(request).await)
@@ -322,7 +319,7 @@ pub(super) fn finish_turn_if_matches(
     let allowed = match commit {
         #[cfg(unix)]
         Some(ReleaseCommit::Native(release)) => {
-            let (claim, key, originals) = *release;
+            let (claim, (key, originals)) = *release;
             if let Some(episode) = claim.episode().filter(|episode| {
                 claim.step() == native_settlement::EffectStep::ReleaseLease
                     && claim.channel() == channel_id.get()

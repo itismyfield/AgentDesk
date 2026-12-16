@@ -94,6 +94,27 @@ impl ClearProgress {
         self.cancelled
     }
 
+    #[cfg(unix)]
+    pub(super) fn validate_selector_scope(
+        &self,
+        namespace: &str,
+        channel: u64,
+    ) -> Result<(), &'static str> {
+        use crate::db::dispatched_sessions::rotation_selector::SelectorSnapshot;
+        let SelectorExpectation::Captured(value) = &self.fence.selector else {
+            return Ok(());
+        };
+        let selector = serde_json::from_value::<SelectorSnapshot>(value.clone())
+            .map_err(|_| "native boot selector invalid")?;
+        if !namespace
+            .split_once('/')
+            .is_some_and(|(provider, token)| selector.matches_scope(provider, token, channel))
+        {
+            return Err("native boot selector scope mismatch");
+        }
+        Ok(())
+    }
+
     pub fn selector_result(&self) -> Option<SelectorResult> {
         self.selector
     }

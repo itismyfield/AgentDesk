@@ -421,7 +421,7 @@ impl Port {
                     })
                     .unwrap_or_default(),
                 row: row
-                    .map(super::native_effects::capture_effect_row)
+                    .map(super::native_control::capture_effect_row)
                     .transpose()
                     .map_err(|error| error.to_string())?,
                 confirmed_at: chrono::Utc::now(),

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::Instrument;
 
-use super::native_control::OriginalGroup;
+use super::native_control::capture_effect_row;
 use super::terminal_handler::native_supply::native_completion::{
     CompletionPayload, classifier_refusal,
 };
@@ -30,19 +30,8 @@ use crate::services::tui_input::human_frame::history::v2::native::{
 };
 use crate::services::turn_orchestrator::native_settlement::{
     Attempt, AttemptId, ChannelStore, Command, Disposition, EffectCapture, EffectClaim,
-    EffectConfirmation, EffectReason, EffectStep, Outcome, ReceiptKind,
+    EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome, ReceiptKind,
 };
-
-fn original_group(input: &Attempt) -> Result<OriginalGroup, String> {
-    let attr = input
-        .attribution
-        .as_ref()
-        .ok_or("native effect original missing")?;
-    let originals = std::iter::once(attr.key.identity.clone())
-        .chain(attr.followers.iter().cloned())
-        .collect();
-    Ok((attr.key.clone(), originals))
-}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn port_for_tests(
@@ -61,11 +50,6 @@ struct CapturedProof {
     transcript_version: Option<crate::db::session_transcripts::NativeTranscriptRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     classifier_view: Option<Value>,
-}
-
-pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Result<Value> {
-    row.full_response = String::new();
-    serde_json::to_value(row)
 }
 
 pub fn capture_evidence(
@@ -336,12 +320,14 @@ impl<'a> NativeEffectPorts<'a> {
             return Ok(None);
         };
         let step = claim.step();
-        let original = original_group(
-            store
-                .settlement()
-                .attempt(id)
-                .ok_or("native effect attempt missing")?,
-        )?;
+        let original = store
+            .settlement()
+            .attempt(id)
+            .ok_or("native effect attempt missing")?
+            .attribution
+            .as_ref()
+            .ok_or("native effect original missing")?
+            .original_group();
         let confirmation = self
             .run(store.runtime_base(), &claim, None, &original)
             .await?;
@@ -375,7 +361,7 @@ impl<'a> NativeEffectPorts<'a> {
                     .attribution
                     .as_ref()
                     .ok_or("native effect original missing")?;
-                let original = original_group(input)?;
+                let original = attr.original_group();
                 let channel_id = owner.settlement().channel();
                 if !owner
                     .settlement()

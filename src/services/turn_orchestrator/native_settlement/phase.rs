@@ -144,7 +144,13 @@ pub(super) enum NoKeyQueueDebt {
     Interrupted,
 }
 
+pub type OriginalGroup = (AttemptRef, Vec<QueueIdentity>);
+
 impl Attribution {
+    pub fn original_group(&self) -> OriginalGroup {
+        (self.key.clone(), self.members().cloned().collect())
+    }
+
     pub(super) fn members(&self) -> impl Iterator<Item = &QueueIdentity> {
         std::iter::once(&self.key.identity).chain(&self.followers)
     }

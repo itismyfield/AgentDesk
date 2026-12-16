@@ -26,9 +26,9 @@ pub use effects::{
     EffectStep,
 };
 pub use phase::{
-    AttemptPhase, Attribution, Barrier, Command, Control, Disposition, Frame, FrameHash, Outcome,
-    Receipt, ReceiptKind, Receipts, Refusal, SourceBinding, SourceGrant, SourceHandle, SourceId,
-    SourceRelease, SourceRoute, SourceSeal, Supersession,
+    AttemptPhase, Attribution, Barrier, Command, Control, Disposition, Frame, FrameHash,
+    OriginalGroup, Outcome, Receipt, ReceiptKind, Receipts, Refusal, SourceBinding, SourceGrant,
+    SourceHandle, SourceId, SourceRelease, SourceRoute, SourceSeal, Supersession,
 };
 use retention::Obligation;
 pub use retention::{Budget, Provenance};
