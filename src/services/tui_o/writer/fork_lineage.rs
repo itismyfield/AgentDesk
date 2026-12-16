@@ -12,7 +12,7 @@ use crate::services::tui_o::shadow::capture::{
     FileMatch, PrefixConsumer, SourceCapture, file_identity, file_match,
 };
 use crate::services::tui_o::shadow::identity::row_key;
-use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKind};
+use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, UnitKind};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Id {
@@ -71,6 +71,7 @@ pub(super) enum Class {
 #[derive(Default)]
 pub(super) struct Lineage {
     through: u64,
+    spool_proof: Option<(String, Vec<u64>)>,
     ids: HashMap<Id, (u64, [u8; 32])>,
     /// Bytes after the last newline before `through`, joined to the next read.
     tail: Vec<u8>,
@@ -166,6 +167,32 @@ impl Lineage {
     }
 }
 
+struct Prefix<'a>(ShadowProvider, Lineage, &'a [u64]);
+
+impl PrefixConsumer for Prefix<'_> {
+    fn prefix_bytes(&mut self, mut bytes: &[u8]) {
+        let Self(provider, lineage, cuts) = self;
+        while !bytes.is_empty() {
+            let limit = cuts.first().map_or(bytes.len(), |cut| {
+                (*cut - lineage.through).min(bytes.len() as u64) as usize
+            });
+            for part in bytes[..limit].split_inclusive(|b| *b == b'\n') {
+                lineage.tail.extend_from_slice(part);
+                lineage.through += part.len() as u64;
+                let cut = cuts.first() == Some(&lineage.through);
+                if cut || part.last() == Some(&b'\n') {
+                    let start = lineage.through - lineage.tail.len() as u64;
+                    lineage.finish_row(*provider, start);
+                }
+                if cut {
+                    *cuts = &cuts[1..];
+                }
+            }
+            bytes = &bytes[limit..];
+        }
+    }
+}
+
 pub(super) fn verified(
     provider: ShadowProvider,
     parent: &SourceId,
@@ -173,30 +200,6 @@ pub(super) fn verified(
     hash: &str,
     cuts: &[u64],
 ) -> Option<Lineage> {
-    struct Prefix<'a>(ShadowProvider, Lineage, &'a [u64]);
-    impl PrefixConsumer for Prefix<'_> {
-        fn prefix_bytes(&mut self, mut bytes: &[u8]) {
-            let Self(provider, lineage, cuts) = self;
-            while !bytes.is_empty() {
-                let limit = cuts.first().map_or(bytes.len(), |cut| {
-                    (*cut - lineage.through).min(bytes.len() as u64) as usize
-                });
-                for part in bytes[..limit].split_inclusive(|b| *b == b'\n') {
-                    lineage.tail.extend_from_slice(part);
-                    lineage.through += part.len() as u64;
-                    let cut = cuts.first() == Some(&lineage.through);
-                    if cut || part.last() == Some(&b'\n') {
-                        let start = lineage.through - lineage.tail.len() as u64;
-                        lineage.finish_row(*provider, start);
-                    }
-                    if cut {
-                        *cuts = &cuts[1..];
-                    }
-                }
-                bytes = &bytes[limit..];
-            }
-        }
-    }
     if through > LINEAGE_SCAN_CAP_BYTES {
         return None;
     }
@@ -204,6 +207,60 @@ pub(super) fn verified(
     SourceCapture::reopen_with_prefix(parent.clone(), through, hash, prefix)
         .ok()
         .map(|(_, prefix)| prefix.1)
+}
+
+pub(super) fn verified_spool(
+    provider: ShadowProvider,
+    through: u64,
+    hash: &str,
+    cuts: &[u64],
+    read: impl FnOnce(&mut dyn FnMut(CapturedRecord)) -> bool,
+) -> Option<Lineage> {
+    if through > LINEAGE_SCAN_CAP_BYTES
+        || cuts.iter().any(|cut| *cut == 0 || *cut > through)
+        || !cuts.windows(2).all(|pair| pair[0] < pair[1])
+    {
+        return None;
+    }
+    let mut prefix = Prefix(provider, Lineage::default(), cuts);
+    let mut digest = Sha256::new();
+    let mut valid = true;
+    let complete = read(&mut |record| {
+        if record.start >= through || !valid {
+            return;
+        }
+        let physical = record.physical();
+        if record.start != prefix.1.through
+            || record.end > through
+            || record.end.checked_sub(record.start)
+                != Some(record.line.len() as u64 + u64::from(!physical))
+        {
+            valid = false;
+            return;
+        }
+        digest.update(&record.line);
+        prefix.prefix_bytes(&record.line);
+        if !physical {
+            digest.update(b"\n");
+            prefix.prefix_bytes(b"\n");
+        }
+    });
+    if !complete || !valid || prefix.1.through != through || hex::encode(digest.finalize()) != hash
+    {
+        return None;
+    }
+    prefix.1.spool_proof = Some((hash.into(), cuts.to_vec()));
+    Some(prefix.1)
+}
+
+impl Lineage {
+    pub(super) fn matches_spool(&self, through: u64, hash: &str, cuts: &[u64]) -> bool {
+        self.through == through
+            && self
+                .spool_proof
+                .as_ref()
+                .is_some_and(|(held, saved)| held == hash && saved.as_slice() == cuts)
+    }
 }
 
 /// Brings `cached` to the parent's consumed bytes `0..through`, checking the parent path's
@@ -224,7 +281,7 @@ pub(super) fn sync(
     };
     let mut file = File::open(&parent.path).ok()?;
     readable(&file)?;
-    let mut lineage = match cached {
+    let mut lineage = match cached.filter(|lineage| lineage.spool_proof.is_none()) {
         Some(lineage) if lineage.through <= through => lineage,
         _ => Lineage::default(),
     };

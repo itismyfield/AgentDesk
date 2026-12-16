@@ -135,14 +135,9 @@ impl Fixture {
 /// restart by the listener alone; H is typed once in all, and B follows at the slow check.
 #[tokio::test(flavor = "current_thread")]
 async fn s3_a_recorded_paste_left_unknown_is_consumed_after_a_restart_pg() {
-    recorded_paste_left_unknown(6_813_443, false).await;
-}
-
-/// The same paste is still consumed once its history moved to V2, and B follows through the
-/// unscoped writer's keyless V2 registration.
-#[tokio::test(flavor = "current_thread")]
-async fn s3_a_recorded_paste_is_consumed_after_its_history_moved_to_v2_pg() {
-    recorded_paste_left_unknown(6_813_452, true).await;
+    for (channel, moved) in [(6_813_443, false), (6_813_452, true)] {
+        recorded_paste_left_unknown(channel, moved).await;
+    }
 }
 
 async fn recorded_paste_left_unknown(channel: u64, moved: bool) {

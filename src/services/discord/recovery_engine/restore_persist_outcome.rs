@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::services::session_host::with_tmux_source_authority;
+use adk_failure_policy::{Failure, resolve};
 
 pub(super) enum RestorePersistOutcome {
     UseOutputPath(String),
@@ -36,13 +37,23 @@ pub(super) fn restore_codex_rollout_output_path(
             .as_deref()
             .is_some_and(crate::services::tui_prompt_dedupe::codex_verified_requires_proof);
     if channel_requires_proof && state.tmux_session_name.as_deref() != Some(canary) {
-        return RestorePersistOutcome::SkipWatcher;
+        return skip_watcher(
+            provider,
+            state,
+            "canary_session_unproved",
+            Failure::IntegrityUnproved,
+        );
     }
     if requires_proof
         && std::fs::metadata(&output_path).is_ok()
         && !verified_restore_output_allowed(state, &output_path)
     {
-        return RestorePersistOutcome::SkipWatcher;
+        return skip_watcher(
+            provider,
+            state,
+            "recorded_source_unproved",
+            Failure::IntegrityUnproved,
+        );
     }
     if std::fs::metadata(&output_path).is_err()
         && matches!(
@@ -56,7 +67,12 @@ pub(super) fn restore_codex_rollout_output_path(
             {
                 let rollout_str = rollout.display().to_string();
                 if requires_proof && !verified_restore_output_allowed(state, &rollout_str) {
-                    return RestorePersistOutcome::SkipWatcher;
+                    return skip_watcher(
+                        provider,
+                        state,
+                        "fallback_source_unproved",
+                        Failure::IntegrityUnproved,
+                    );
                 }
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
@@ -76,34 +92,31 @@ pub(super) fn restore_codex_rollout_output_path(
                     inflight::GuardedSaveOutcome::Saved => {
                         output_path = rollout_str;
                     }
-                    inflight::GuardedSaveOutcome::AuthorityPinned
-                    | inflight::GuardedSaveOutcome::Unnameable
-                    | inflight::GuardedSaveOutcome::SuccessorOwned => {
-                        tracing::warn!(
-                            provider = %provider.as_str(),
-                            channel_id = state.channel_id,
-                            stale_user_msg_id = state.user_msg_id,
-                            stale_output_path = %output_path,
-                            recovered_output_path = %rollout_str,
-                            persist_outcome = ?persist_outcome,
-                            "recovery restore skipped stale Codex rollout watcher because the inflight row was replaced during the restore scan"
+                    inflight::GuardedSaveOutcome::SuccessorOwned
+                    | inflight::GuardedSaveOutcome::RowAbsent => {
+                        return skip_watcher(
+                            provider,
+                            state,
+                            "superseded_scan",
+                            Failure::IsolatedItem,
                         );
-                        return RestorePersistOutcome::SkipWatcher;
                     }
-                    inflight::GuardedSaveOutcome::RowAbsent => {
-                        tracing::info!(
-                            provider = %provider.as_str(),
-                            channel_id = state.channel_id,
-                            stale_user_msg_id = state.user_msg_id,
-                            stale_output_path = %output_path,
-                            recovered_output_path = %rollout_str,
-                            persist_outcome = ?persist_outcome,
-                            "recovery restore skipped stale Codex rollout watcher because the inflight row disappeared during the restore scan"
+                    inflight::GuardedSaveOutcome::AuthorityPinned
+                    | inflight::GuardedSaveOutcome::Unnameable => {
+                        return skip_watcher(
+                            provider,
+                            state,
+                            "authority_unproved",
+                            Failure::IntegrityUnproved,
                         );
-                        return RestorePersistOutcome::SkipWatcher;
                     }
                     inflight::GuardedSaveOutcome::IoError if requires_proof => {
-                        return RestorePersistOutcome::SkipWatcher;
+                        return skip_watcher(
+                            provider,
+                            state,
+                            "source_persist_failed",
+                            Failure::IntegrityUnproved,
+                        );
                     }
                     inflight::GuardedSaveOutcome::IoError => {
                         // Durable state is unknown after an I/O error. Keep the
@@ -126,9 +139,32 @@ pub(super) fn restore_codex_rollout_output_path(
     }
 
     if requires_proof && !verified_restore_output_allowed(state, &output_path) {
-        return RestorePersistOutcome::SkipWatcher;
+        return skip_watcher(
+            provider,
+            state,
+            "source_unproved",
+            Failure::IntegrityUnproved,
+        );
     }
     RestorePersistOutcome::UseOutputPath(output_path)
+}
+
+fn skip_watcher(
+    provider: &ProviderKind,
+    state: &inflight::InflightTurnState,
+    reason: &'static str,
+    failure: Failure,
+) -> RestorePersistOutcome {
+    resolve(failure, |alarm| {
+        tracing::warn!(
+            provider = provider.as_str(),
+            channel_id = state.channel_id,
+            reason,
+            ?alarm,
+            "recovery did not attach the Codex rollout watcher"
+        )
+    });
+    RestorePersistOutcome::SkipWatcher
 }
 
 fn verified_restore_output_allowed(state: &inflight::InflightTurnState, path: &str) -> bool {

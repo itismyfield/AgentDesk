@@ -149,13 +149,12 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
                 ));
             }
             let admitted = match &call.request {
-                HerdrRequest::Ping {} => true,
+                HerdrRequest::Ping {} | HerdrRequest::SessionSnapshot {} => true,
                 HerdrRequest::WorkspaceCreate { cwd, label, .. } => {
                     test_instance::validate_herdr_create_target(Path::new(cwd), label)
                         .map_err(HerdrTransportError::NotSent)?;
                     true
                 }
-                HerdrRequest::SessionSnapshot {} => false,
                 _ => {
                     let wire: serde_json::Value = serde_json::from_slice(&frame)
                         .map_err(|error| HerdrTransportError::NotSent(error.to_string()))?;

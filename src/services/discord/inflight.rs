@@ -802,22 +802,6 @@ pub fn load_inflight_state_read_only(
         .flatten()
 }
 
-#[cfg(unix)]
-pub(super) fn try_pin_current_row(
-    provider: &ProviderKind,
-    channel: u64,
-) -> Result<(impl Drop, InflightTurnState), String> {
-    let path = inflight_state_path(
-        &inflight_runtime_root().ok_or("missing runtime")?,
-        provider,
-        channel,
-    );
-    let pin = try_lock_inflight_state_path(&path)?;
-    let current =
-        load_inflight_state_read_only_result(provider, channel)?.ok_or("inflight row missing")?;
-    Ok((pin, current))
-}
-
 /// Read without backfills, distinguishing genuine absence from failed observation.
 pub fn load_inflight_state_read_only_result(
     provider: &ProviderKind,

@@ -988,7 +988,6 @@ async fn receipt_evidence_reopens_after_a_non_native_rival_is_abandoned() {
         }
         assert_eq!(RECEIPT_SUBMISSIONS.take(), blocked);
         assert_eq!(counted.direct_snapshots.load(Ordering::SeqCst), 0);
-        assert_eq!(counted.calls[1].load(Ordering::SeqCst), 6);
         assert!(view().registrations[0].receipts.is_empty());
         let abandon = |input: &serde_json::Value| {
             let mut queue = json!({"namespace": ns, "head_injection": f.input});

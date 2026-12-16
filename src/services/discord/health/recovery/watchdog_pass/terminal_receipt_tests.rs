@@ -347,12 +347,13 @@ fn completed_row(fx: &Fixture, answer: &str) -> (InflightTurnState, i64) {
 #[tokio::test(flavor = "current_thread")]
 async fn completed_idle_row_releases_front_after_terminal_delivery_pg() {
     let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
-    completed_idle_row_releases_front(7_807_704, true).await;
-    completed_idle_row_releases_front(7_807_705, false).await;
+    completed_idle_row_releases_front(7_807_704, true, false).await;
+    completed_idle_row_releases_front(7_807_705, false, false).await;
+    completed_idle_row_releases_front(7_807_706, true, true).await;
 }
 
 #[cfg(unix)]
-async fn completed_idle_row_releases_front(channel: u64, o_owned: bool) {
+async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: bool) {
     use crate::services::discord::outbound::delivery_record::{
         DeliveredCommit, write_delivered_frontier,
     };
@@ -371,7 +372,11 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool) {
     let fx = Fixture::new(channel, false, true, Some(answer)).await;
     let _legacy =
         (!o_owned).then(|| crate::services::tui_o::cutover::test_override::force_channels(&[]));
-    let (completed, generation) = completed_row(&fx, answer);
+    let (mut completed, generation) = completed_row(&fx, answer);
+    if native {
+        completed.hosted_execution_nonce = Some("native-watchdog".into());
+        inflight::save_inflight_state(&completed).unwrap();
+    }
     let session = completed.tmux_session_name.clone().unwrap();
     let path = completed.output_path.clone().unwrap();
     let end = completed.last_offset;
@@ -528,6 +533,15 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool) {
     assert_eq!(resumed, Ok(next));
     let successor = fx.row().expect("the successor owns the inflight row");
     assert_eq!(successor.user_msg_id, next);
+    assert_eq!(
+        discord::status_panel_orphan_store::is_queued(
+            &PROVIDER,
+            &fx.shared.token_hash,
+            channel.get(),
+            completed.current_msg_id,
+        ),
+        native
+    );
     let queue = mailbox
         .v2_request(|slot| slot.as_ref().unwrap().json())
         .await

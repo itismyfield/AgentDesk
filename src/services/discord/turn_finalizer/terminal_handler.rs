@@ -752,12 +752,23 @@ impl NativeCleanup {
         Ok(saved)
     }
 
+    pub(super) fn retire_row(
+        shared: &Arc<SharedData>,
+        row: &super::super::inflight::InflightTurnState,
+        committed: bool,
+    ) -> bool {
+        use super::super::inflight::GuardedClearOutcome;
+        matches!(
+            shared.retire_native_row(&ProviderKind::Claude, row, committed),
+            (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
+        )
+    }
+
     pub async fn drive(
         &self,
         history: &crate::services::tui_input::human_frame::history::v2::Registry,
         shared: &Arc<SharedData>,
     ) -> Result<bool, String> {
-        use super::super::inflight::GuardedClearOutcome;
         use crate::services::tui_input::human_frame::history::v2::native::Disposition;
         let evidence = &self.admission.evidence;
         let outcome = self.outcome()?;
@@ -826,15 +837,7 @@ impl NativeCleanup {
             else {
                 return Ok(false);
             };
-            let (cleared, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                &ProviderKind::Claude,
-                &row,
-                committed,
-            );
-            if !matches!(
-                (cleared, detail.reason),
-                (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
-            ) {
+            if !Self::retire_row(shared, &row, committed) {
                 return Ok(false);
             }
         }
@@ -926,3 +929,60 @@ pub(super) async fn prepare_saved_notice(
 #[cfg(unix)]
 #[path = "native_supply.rs"]
 pub mod native_supply;
+
+#[cfg(unix)]
+impl SharedData {
+    pub(super) fn stage_native_placeholder(
+        &self,
+        provider: &ProviderKind,
+        current: &super::super::inflight::InflightTurnState,
+        anchor: &mut Option<u64>,
+    ) -> bool {
+        let id = current.current_msg_id;
+        if provider != &ProviderKind::Claude
+            || current.provider != provider.as_str()
+            || current
+                .hosted_execution_nonce
+                .as_deref()
+                .is_none_or(str::is_empty)
+            || current.anchorless_turn_mode
+            || current.terminal_delivery_completed()
+            || !crate::services::tui_input::input_key::is_discord_key(id)
+            || current.user_msg_id == id
+            || current.source_message_ids.contains(&id)
+            || current.injected_prompt_message_id == Some(id)
+            || current.status_message_id == Some(id)
+            || current.stop_notice_message_id == Some(id)
+        {
+            return true;
+        }
+        *anchor = Some(id);
+        self.enqueue_native_placeholder(current.channel_id, id)
+            && super::super::busy_followup_retry_store::release_notice_if_matches(
+                provider,
+                current.channel_id,
+                current,
+                Some(id),
+            )
+    }
+
+    pub fn retire_native_row(
+        self: &Arc<Self>,
+        provider: &ProviderKind,
+        row: &super::super::inflight::InflightTurnState,
+        committed: bool,
+    ) -> (super::super::inflight::GuardedClearOutcome, &'static str) {
+        use super::super::inflight::GuardedClearOutcome;
+        let mut anchor = None;
+        let (cleared, detail) =
+            GuardedClearOutcome::retire_native_snapshot(provider, row, committed, |current| {
+                self.stage_native_placeholder(provider, current, &mut anchor)
+            });
+        if cleared == GuardedClearOutcome::Cleared
+            && let Some(id) = anchor
+        {
+            self.retry_native_placeholder(row.channel_id, id);
+        }
+        (cleared, detail.reason)
+    }
+}

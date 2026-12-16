@@ -166,7 +166,7 @@ fn record_keys(
         match fact {
             RecordFact::Unit(key, kind, _) => keys.push((key, kind, Seen::Sealed)),
             RecordFact::Announced(key, kind) => keys.push((key, kind, Seen::Announced)),
-            RecordFact::Blocked(_) => return None,
+            RecordFact::Blocked(_) | RecordFact::UnplacedResumeChrome => return None,
             _ => {}
         }
     }
@@ -441,7 +441,9 @@ impl<B: BindingEvents> Sources<B> {
         let Some(logged) = self.read_log(writer, 0)? else {
             return Ok(None);
         };
-        let seq = self.names.start(writer.store(), &logged)?;
+        let seq = self
+            .names
+            .start(writer.store(), &logged, self.native.is_some())?;
         let seq =
             seq.ok_or_else(|| halt("no binding baseline: no event binds an attached source"))?;
         if self.seed_hops(writer, &logged.1, seq)?.is_none() {
@@ -520,8 +522,11 @@ impl<B: BindingEvents> Sources<B> {
         let cursor = writer.store().cursor(&new).cloned();
         if cursor.is_none() && !self.rotation.links.contains_key(&key) {
             let store = writer.store();
-            let parent =
-                parent_hint.filter(|parent| **parent != new && store.cursor(parent).is_some());
+            let parent = parent_hint.filter(|parent| {
+                !matches!(cause, BindingCause::Clear | BindingCause::Startup)
+                    && **parent != new
+                    && store.cursor(parent).is_some()
+            });
             let log = self.bindings.binding_events_since(self.channel, 0);
             let attached = |source: &SourceId| store.cursor(source).is_some();
             let unread = past_bind::unread_before(log.as_deref().ok(), event.seq, &new, attached);
@@ -620,7 +625,7 @@ impl<B: BindingEvents> Sources<B> {
                 (Some(cursor), Some(capture))
             }
             Some(cursor) if cursor.retired => {
-                let capture = self.retired_capture(&cursor)?;
+                let (capture, _) = self.retired_capture(&cursor)?;
                 (
                     Some(Cursor {
                         retired: false,
@@ -723,40 +728,9 @@ impl<B: BindingEvents> Sources<B> {
         self.names.bind_name(store, source)
     }
 
-    fn unretire<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
-        &mut self,
-        writer: &mut ChannelWriter<P, L, A>,
-        source: &SourceId,
-    ) -> Result<(), WriterAlarm> {
-        let unset = writer.store().set_retired(source, false);
-        unset.map_err(halted("retire"))?;
-        let cursor = writer
-            .store()
-            .cursor(source)
-            .cloned()
-            .ok_or_else(|| halt("retired source lost its cursor"))?;
-        let capture = self.retired_capture(&cursor)?;
-        self.reset_retired_reader(source, capture);
-        Ok(())
-    }
-
-    fn retired_capture(&mut self, cursor: &Cursor) -> Result<Option<SourceCapture>, WriterAlarm> {
-        let reader = self
-            .readers
-            .iter()
-            .find(|r| r.source == cursor.source)
-            .ok_or_else(|| halt("an attached source has no reader"))?;
-        reader
-            .capture
-            .is_none()
-            .then(|| {
-                owe::reopen_native(&mut self.native, self.channel, self.provider, cursor)
-                    .map_err(|failed| failed.halt_at(&cursor.source))
-            })
-            .transpose()
-    }
-
     fn reset_retired_reader(&mut self, source: &SourceId, capture: Option<SourceCapture>) {
+        self.clear_due = true;
+        self.codex_end_due = true;
         if let Some(reader) = self.readers.iter_mut().find(|r| r.source == *source) {
             (reader.retired_watch, reader.quiet) = (None, None);
             if let Some(capture) = capture {
@@ -782,48 +756,6 @@ impl<B: BindingEvents> Sources<B> {
             .iter()
             .find(stuck)
             .map(|old| old.source.clone())
-    }
-
-    /// Brings the parent identities a source is judged against to the parent's durable cursor.
-    fn sync_parent(
-        &mut self,
-        key: &str,
-        projection: &super::restart_end::Projection,
-        consumed: impl Fn(&SourceId) -> Option<(u64, String)>,
-    ) {
-        let Some(link) = self.rotation.links.get(key) else {
-            return;
-        };
-        let Some(parent) = link.parent.clone() else {
-            return;
-        };
-        let wanted = match &link.boundary {
-            Boundary::Undecided => true,
-            Boundary::Owed { .. } => matches!(
-                self.rotation.link(&parent).map(|l| &l.boundary),
-                None | Some(Boundary::Owed { .. })
-            ),
-            Boundary::Pending { .. } => false,
-        };
-        if !wanted {
-            return;
-        }
-        let parent_key = source_key(&parent);
-        let cached = self.lineage.remove(&parent_key);
-        let through = consumed(&parent);
-        let automatic = link.hot_candidate.is_some();
-        let synced = through.and_then(|(t, hash)| {
-            let (t, hash) = projection.parent_prefix(&parent, t, hash)?;
-            let cuts = projection.cuts(&parent, t);
-            if automatic || !cuts.is_empty() {
-                fork_lineage::verified(self.provider, &parent, t, &hash, &cuts)
-            } else {
-                fork_lineage::sync(cached, self.provider, &parent, t)
-            }
-        });
-        if let Some(lineage) = synced {
-            self.lineage.insert(parent_key, lineage);
-        }
     }
 
     /// A source still undecided once its file is read to the end has shown no new row.
@@ -866,14 +798,16 @@ impl<B: BindingEvents> Sources<B> {
 
     fn reconcile_boundary_pending<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &self,
-        writer: &ChannelWriter<P, L, A>,
+        writer: &mut ChannelWriter<P, L, A>,
     ) {
+        let store = writer.store();
         let count = self
             .rotation
             .links
             .values()
             .filter(|link| {
-                matches!(link.boundary, Boundary::Pending { .. })
+                (matches!(link.boundary, Boundary::Pending { .. })
+                    || self.retired_lineage_pending(store, &source_key(&link.source)))
                     && self.resume_selected(&link.source)
             })
             .count();
@@ -891,7 +825,18 @@ impl<B: BindingEvents> Sources<B> {
         let readers = self
             .readers
             .iter()
-            .filter(|reader| !reader.parked)
+            .filter(|reader| !reader.parked && !self.refined.contains(&reader.source))
+            .filter(|reader| {
+                self.native.is_some()
+                    || reader.retired_watch.is_none()
+                    || !self.rotation.links.values().any(|link| {
+                        link.parent.as_ref() == Some(&reader.source)
+                            || link
+                                .hot_candidate
+                                .as_ref()
+                                .is_some_and(|candidate| candidate.parent == reader.source)
+                    })
+            })
             .filter(decided);
         readers.map(|r| (r.source.clone(), keep(r))).collect()
     }

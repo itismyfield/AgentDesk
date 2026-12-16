@@ -57,7 +57,7 @@ impl From<StoreError> for Error {
 pub enum Post {
     Created(NonZeroU64),
     NotSent(String),
-    Unknown,
+    Unknown(String),
 }
 
 pub struct Evidence {
@@ -314,15 +314,17 @@ impl<'a> Replay<'a> {
                 );
                 let outcome = tokio::time::timeout(super::deliver::POST_TIMEOUT, post)
                     .await
-                    .unwrap_or(Ok(Post::Unknown))?;
+                    .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?;
                 match outcome {
                     Post::Created(id) => id,
                     Post::NotSent(reason) => {
                         self.commit(|state| state.attempt = Some(Attempt::Prepared))?;
                         return Ok(Progress::Held(reason));
                     }
-                    Post::Unknown => {
-                        return Ok(Progress::Held("agy POST awaits exact confirmation".into()));
+                    Post::Unknown(reason) => {
+                        return Ok(Progress::Held(format!(
+                            "agy POST awaits exact confirmation: {reason}"
+                        )));
                     }
                 }
             }
@@ -431,6 +433,7 @@ async fn confirm_piece(
 ) -> Result<NonZeroU64, Error> {
     let mut before = None;
     let mut candidate = None;
+    let echo_hash = piece.echo_hash();
     loop {
         let page = guarded(
             gate,
@@ -452,7 +455,7 @@ async fn confirm_piece(
             {
                 continue;
             }
-            if hash(&evidence.content) != piece.payload_hash
+            if hash(evidence.content.trim_end()) != echo_hash
                 || candidate.is_some_and(|id| id != evidence.id)
             {
                 return Err(Error::Unconfirmed(

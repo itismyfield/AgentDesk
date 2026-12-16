@@ -301,6 +301,60 @@ fn routines_config_values_preserve_public_contract() {
 }
 
 #[test]
+fn retired_dm_agent_is_ignored_without_changing_owner_settings() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tracing_subscriber::prelude::*;
+
+    struct Warnings(Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let metadata = event.metadata();
+            if metadata.target().ends_with("::config::discord")
+                && *metadata.level() == tracing::Level::WARN
+                && metadata.fields().field("key").is_some()
+            {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    crate::logging::test_capture::pin_callsite_interest();
+    let warnings = Arc::new(AtomicUsize::new(0));
+    let subscriber = tracing_subscriber::registry().with(Warnings(warnings.clone()));
+    tracing::subscriber::with_default(subscriber, || {
+        let active = "server: {}\ndiscord:\n  owner_id: '91'\n  guild_id: '92'\n";
+        let current: Config = serde_yaml::from_str(active).unwrap();
+        for value in [
+            "former-agent",
+            "null",
+            "42",
+            "[former-agent]",
+            "{agent: former-agent}",
+        ] {
+            let yaml = format!("{active}  dm_default_agent: {value}\n");
+            let loaded: Config = serde_yaml::from_str(&yaml).unwrap();
+            assert_eq!(loaded.discord.owner_id, Some(91));
+            assert_eq!(loaded.discord, current.discord);
+            assert!(!format!("{:?}", loaded.discord).contains("former-agent"));
+            assert!(
+                serde_yaml::to_value(&loaded.discord)
+                    .unwrap()
+                    .get("dm_default_agent")
+                    .is_none()
+            );
+        }
+    });
+    assert_eq!(warnings.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn retired_cluster_leader_preference_keeps_existing_yaml_parseable() {
     let config: Config = serde_yaml::from_str(
         "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n",

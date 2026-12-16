@@ -158,7 +158,8 @@ class IncreaseAndDecrease(GateFixture):
         repo = self.repo(extra=exported)
         repo.put("src/lib.rs", source("crate::upper::hit();", exported.replace("First;", "First; pub struct Second;")))
         result = self.run_gate(repo)
-        self.assertEqual(self.codes(result), ["public-surface-growth"], result["errors"])
+        self.assertEqual(self.codes(result), [], result["errors"])
+        self.assertEqual([w["code"] for w in result["warnings"]], ["public-surface-growth"])
         self.assertEqual(result["extra"]["base_structure"]["public"]["src/lib.rs::crate"]["count"], 1)
         self.assertEqual(result["extra"]["measurement"]["structure"]["public"]["src/lib.rs::crate"]["count"], 2)
 
@@ -169,6 +170,50 @@ class IncreaseAndDecrease(GateFixture):
         repo.put("src/lib.rs", source("crate::upper::hit(); crate::spare::hit();", "// later\n"))
         repo.commit("unrelated follow-up")
         self.assertIn("new-id", self.codes(self.run_gate(repo)))
+
+
+class StructureSeverity(GateFixture):
+    def audit(self, repo):
+        from audit_maintainability.checks import module_layers
+        env = {"GITHUB_ACTIONS": "false", gate.BASE_ENV: "", "GITHUB_STEP_SUMMARY": ""}
+        with mock.patch.object(module_layers.common, "REPO_ROOT", repo.root), mock.patch.dict(os.environ, env):
+            return list(module_layers.CHECK.runner(set()))
+
+    def test_hub_and_public_growth_only_warn(self):
+        layers = LAYERS.replace("rules = [", 'rules = [{prefix="config",layer="foundation",reason="fixture config"},')
+        config = "mod config { pub fn get() {} }\n"
+        repo = self.repo("", layers, config)
+        repo.put("src/lib.rs", source("crate::config::get();", config + "pub struct Added;"))
+        summary, hub, public = self.audit(repo)
+        self.assertIn("errors=0 warnings=2;", summary.message)
+        self.assertEqual((hub.severity, hub.extra["code"]), ("warn", "hub-neighborhood-growth"))
+        self.assertIn("fan-in grew from 0 to 1; two-hop-in grew from 0 to 1", hub.message)
+        self.assertEqual((public.severity, public.extra["code"]), ("warn", "public-surface-growth"))
+        self.assertIn("public symbols grew from 0 to 1", public.message)
+
+    def test_new_production_giant_only_warns(self):
+        repo = self.repo("")
+        repo.put("src/lib.rs", "".join(f"fn item{i}() {{}}\n" for i in range(1000)))
+        summary, giant = self.audit(repo)
+        self.assertIn("errors=0 warnings=1;", summary.message)
+        self.assertEqual((giant.severity, giant.extra["code"], giant.file), ("warn", "new-giant-file", "src/lib.rs"))
+        self.assertIn("new production giant: 1000 lines (threshold 1000)", giant.message)
+
+    def test_new_cycle_still_blocks(self):
+        repo = self.repo("")
+        repo.put("src/lib.rs", "mod upper { pub fn hit() { crate::spare::hit(); } }"
+                               "mod spare { pub fn hit() { crate::upper::hit(); } }")
+        summary, cycle = self.audit(repo)
+        self.assertIn("errors=1 warnings=0;", summary.message)
+        self.assertEqual((cycle.severity, cycle.extra["code"]), ("error", "new-cyclic-dependency"))
+
+    def test_unresolved_public_glob_still_blocks_alongside_growth(self):
+        repo = self.repo("")
+        repo.put("src/lib.rs", source("", "pub use external::*; pub struct Added;"))
+        summary, *findings = self.audit(repo)
+        self.assertIn("errors=1 ", summary.message)
+        self.assertEqual({item.extra["code"]: item.severity for item in findings if item.extra["section"] == "structure"},
+                         {"public-surface-growth": "warn", "unknown-public-glob": "error"})
 
 
 class Approvals(GateFixture):
@@ -533,7 +578,9 @@ class BaseResolution(GateFixture):
         self.add_workspace_member(repo)
         repo.commit("add workspace member")
         result = self.run_gate(repo, self.push_env(repo, base))
-        self.assertEqual(self.codes(result), ["public-surface-growth"] * 2, result["errors"])
+        self.assertEqual(self.codes(result), [], result["errors"])
+        self.assertEqual([w["code"] for w in result["warnings"] if w["section"] == "structure"],
+                         ["public-surface-growth"] * 2)
         self.assertEqual(len(result["draft"]["base"]["reverse_dependencies"]), 1)
 
     def test_diagnostic_snapshot_refuses_tracked_member_manifest_drift(self):

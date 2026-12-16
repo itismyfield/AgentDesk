@@ -172,16 +172,42 @@ impl<B: BindingEvents> Sources<B> {
             .get(&source_key(&candidate.parent))
             .filter(|next| next.source == link.source && next.seq == Some(link.seq))
             .is_some_and(|next| next.drain_to.is_none_or(|to| parent_through >= to));
-        if !drained || child.captured_through > LINEAGE_SCAN_CAP_BYTES || reopen(&child).is_err() {
+        if !drained || child.captured_through > LINEAGE_SCAN_CAP_BYTES {
             return Ok(None);
         }
-        let Some(lineage) = fork_lineage::verified(
-            self.provider,
-            &candidate.parent,
-            parent_through,
-            &parent_hash,
-            &projection.cuts(&candidate.parent, parent_through),
-        ) else {
+        if if child.retired && self.native.is_none() {
+            self.verified_spooled_prefix(
+                writer.store(),
+                &child.source,
+                child.captured_through,
+                &child.prefix_hash,
+                &[],
+            )
+            .is_none()
+        } else {
+            reopen(&child).is_err()
+        } {
+            return Ok(None);
+        }
+        let cuts = projection.cuts(&candidate.parent, parent_through);
+        let lineage = if parent.retired && self.native.is_none() {
+            self.verified_spooled_prefix(
+                writer.store(),
+                &candidate.parent,
+                parent_through,
+                &parent_hash,
+                &cuts,
+            )
+        } else {
+            fork_lineage::verified(
+                self.provider,
+                &candidate.parent,
+                parent_through,
+                &parent_hash,
+                &cuts,
+            )
+        };
+        let Some(lineage) = lineage else {
             return Ok(None);
         };
         let mut scratch = UnitDeriver::new(self.channel, self.provider);
@@ -211,7 +237,7 @@ impl<B: BindingEvents> Sources<B> {
                             let key = match &work {
                                 Derived::Piece(p) | Derived::Image(p, _) => p.unit_key.clone(),
                                 Derived::Excluded { unit_key, .. } => unit_key.clone(),
-                                Derived::Blocked { .. } => {
+                                Derived::Blocked { .. } | Derived::SkipResumeChrome { .. } => {
                                     invalid = true;
                                     return;
                                 }

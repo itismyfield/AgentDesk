@@ -242,3 +242,28 @@ fn a_namespace_conflict_is_not_a_queue_read_failure() {
         assert!(!crate::services::turn_orchestrator::is_queue_unread(&error));
     });
 }
+
+#[test]
+fn agy_queue_never_confirms_a_memory_only_or_different_persisted_head() {
+    let _root = root();
+    block_on(async {
+        let channel = ChannelId::new(8_339_305);
+        let provider = ProviderKind::Antigravity;
+        let context = QueuePersistenceContext::new(&provider, TOKEN, None);
+        let handle = ChannelMailboxRegistry::default().handle(channel);
+        let mut regenerated = human(305, 7, "original");
+        let admission = handle.enqueue(regenerated.clone(), context.clone()).await;
+        assert!(admission.enqueued);
+        regenerated.source_message_queued_generations[0].queued_generation += 1;
+        for disk in [
+            vec![],
+            vec![human(305, 7, "different")],
+            vec![human(306, 7, "original")],
+            vec![regenerated],
+        ] {
+            save_channel_queue(&provider, TOKEN, channel, &disk, None).unwrap();
+            assert!(handle.agy_queue_evidence(context.clone()).await.is_err());
+        }
+        assert_eq!(ids(queued(&handle).await), [305]);
+    });
+}

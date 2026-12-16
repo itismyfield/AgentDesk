@@ -197,6 +197,23 @@ impl SharedData {
         self.mailboxes.peek(channel_id)
     }
 
+    pub(super) async fn hydrate_pending_queue_from_disk(
+        &self,
+        channel_id: ChannelId,
+        persistence: crate::services::turn_orchestrator::QueuePersistenceContext,
+    ) -> Result<
+        super::HydratePendingQueueResult,
+        crate::services::turn_orchestrator::registry_purge::MailboxRefusal,
+    > {
+        self.mailboxes
+            .with_current_mailbox(channel_id, |handle| async move {
+                handle
+                    .hydrate_pending_queue_from_disk_or_refused(persistence)
+                    .await
+            })
+            .await
+    }
+
     pub fn health_registry(&self) -> Option<Arc<dyn RuntimeHealth>> {
         self.health_registry.upgrade()
     }

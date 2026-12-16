@@ -23,7 +23,7 @@ pub(super) struct Log(
 impl Write for Log {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         // Runs before the line is counted, so a waiter that sees the halt also sees the hook's work.
-        if String::from_utf8_lossy(bytes).contains("writer stopped and stays stopped")
+        if String::from_utf8_lossy(bytes).contains("writer actor stopped")
             && let Some(hook) = self.1.lock().unwrap().take()
         {
             hook();
@@ -583,6 +583,7 @@ async fn scenario(role: &str, wake: Wake) {
                     msg_id: 9000,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 })
                 .unwrap();
         }
@@ -737,7 +738,7 @@ async fn scenario(role: &str, wake: Wake) {
                 .retired
         );
         std::fs::remove_file(&source.path).unwrap();
-        until(|| log.count("writer stopped and stays stopped") == 1).await;
+        until(|| log.count("writer actor stopped") == 1).await;
         accepts(channel).await;
         write_claude_reply(&path, &native, reply);
         until(|| {
@@ -765,7 +766,7 @@ async fn scenario(role: &str, wake: Wake) {
         assert!(!retained_bytes(root.path(), channel, &watched).is_empty());
         std::fs::rename(&watched.path, &watched_kept).unwrap();
     }
-    until(|| log.count("writer stopped and stays stopped") == 1).await;
+    until(|| log.count("writer actor stopped") == 1).await;
     if tmux_only {
         until(|| log.count("missing-source retry remains parked") != 0).await;
         expect_missing_route(channel, false).await;
@@ -1119,7 +1120,7 @@ async fn scenario(role: &str, wake: Wake) {
             assert!(recovered.cursor(&pinned).is_none());
         }
         assert_eq!(
-            log.count("writer stopped and stays stopped"),
+            log.count("writer actor stopped"),
             1 + usize::from(wake == Wake::ClaudeFailedPending)
         );
         assert!(!source.path.exists());
@@ -1151,7 +1152,7 @@ async fn scenario(role: &str, wake: Wake) {
             accepts(channel).await;
             restarted.remove(0).stop_and_join().await.unwrap();
             assert_eq!(
-                log.count("writer stopped and stays stopped"),
+                log.count("writer actor stopped"),
                 1 + usize::from(wake == Wake::ClaudeFailedPending)
             );
             let posts = discord.posts.lock().unwrap();
@@ -1245,12 +1246,12 @@ async fn scenario(role: &str, wake: Wake) {
     eprintln!(
         "MISSING_HALT_STABLE role={role} wake={wake:?} boots={} halts={} generation={:?} presence={:?}",
         log.count("stage=\"hosted\" status=\"start\""),
-        log.count("writer stopped and stays stopped"),
+        log.count("writer actor stopped"),
         host::process_readiness().hosted_by(channel),
         stable.observed
     );
     assert_eq!(
-        log.count("writer stopped and stays stopped"),
+        log.count("writer actor stopped"),
         1,
         "unchanged Missing/Unknown must halt once"
     );
@@ -1294,7 +1295,7 @@ async fn scenario(role: &str, wake: Wake) {
             until(|| !host::process_readiness().is_hosted(channel)).await;
         } else if wake == Wake::Replaced {
             std::fs::write(&source.path, b"{}\n{}\n").unwrap();
-            until(|| log.count("writer stopped and stays stopped") == 2).await;
+            until(|| log.count("writer actor stopped") == 2).await;
             assert!(
                 handles[0].live(),
                 "unsafe replacement keeps the original claim quarantined"
@@ -1343,7 +1344,7 @@ async fn scenario(role: &str, wake: Wake) {
             format!("{}\n", serde_json::to_string(&event).unwrap()),
         )
         .unwrap();
-        until(|| log.count("writer stopped and stays stopped") >= 2).await;
+        until(|| log.count("writer actor stopped") >= 2).await;
         event.seq = 2;
         let mut file = std::fs::OpenOptions::new()
             .append(true)
@@ -1419,7 +1420,7 @@ async fn scenario(role: &str, wake: Wake) {
             1,
             "the retry must wait for actual PG metadata recovery before booting"
         );
-        assert_eq!(log.count("writer stopped and stays stopped"), 1);
+        assert_eq!(log.count("writer actor stopped"), 1);
         assert_eq!(retained_bytes(root.path(), channel, &source), original);
     } else if wake == Wake::HeldNewSource {
         let next = transcript(root.path(), "next.jsonl");
@@ -1440,7 +1441,7 @@ async fn scenario(role: &str, wake: Wake) {
             .execute(&pool)
             .await
             .unwrap();
-        until(|| log.count("writer stopped and stays stopped") >= 2).await;
+        until(|| log.count("writer actor stopped") >= 2).await;
         tokio::time::sleep(Duration::from_millis(2200)).await;
         assert_eq!(
             log.count("stage=\"hosted\" status=\"start\""),

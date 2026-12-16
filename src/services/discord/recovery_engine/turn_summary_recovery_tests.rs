@@ -21,16 +21,18 @@ async fn actual_recovery_old_panel_edit_is_exercised_without_posting_a_terminal_
         "turn_summary_recovery_positive_test",
     )
     .await;
-    let calls = recorder.calls();
-    assert_eq!(
-        calls.len(),
-        1,
-        "actual recovery old-panel completion must not POST a summary"
+    let mut writes = recorder.calls();
+    writes.retain(|call| !call.route.starts_with("GET "));
+    let [edit] = writes.as_slice() else {
+        panic!("expected one old-panel edit and no summary POST: {writes:?}");
+    };
+    assert!(edit.route.starts_with("PATCH "));
+    assert!(
+        edit.route
+            .ends_with(&format!("/channels/{channel}/messages/101"))
     );
-    assert!(calls[0].route.starts_with("PATCH "));
-    assert!(calls[0].route.ends_with("/messages/101"));
     assert_eq!(
-        calls[0].content.as_deref().unwrap().lines().next(),
+        edit.content.as_deref().unwrap().lines().next(),
         Some("-# ✅ 완료")
     );
 }

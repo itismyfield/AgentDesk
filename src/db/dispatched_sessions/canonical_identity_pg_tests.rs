@@ -646,7 +646,11 @@ async fn canonical_identity_ambiguous_mutations_fail_closed_without_row_change_p
         .await
         .expect("seed conflicting alias evidence");
 
-    assert!(clear_session_id_by_key_pg(&pool, locator).await.is_err());
+    assert!(
+        clear_session_id_by_key_pg(&pool, locator, false)
+            .await
+            .is_err()
+    );
     assert!(delete_session_by_key_pg(&pool, locator).await.is_err());
     let unchanged: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT session_key, claude_session_id, raw_provider_session_id
@@ -2549,6 +2553,115 @@ async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg()
     let result = apply_session_delete_pg(&pool, key, Some(&candidate)).await;
     assert!(result.is_err_and(|error| error.contains("changed after its hosted execution check")));
     assert_eq!(remaining_keys(&pool).await.len(), 4);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exact_host_end_ignores_stale_turn_metadata_but_keeps_another_dispatch_pg() {
+    let Some(db) = CanonicalIdentityPgDatabase::create().await else {
+        return;
+    };
+    let pool = db.migrate().await;
+    let (key, channel) = ("claude/k06-end-occupancy", "436");
+    let id = insert_session(&pool, key, "turn_active", None).await;
+    set_identity(&pool, key, channel).await;
+    let owner = owner(channel);
+    let bound = record(&owner, "ended-execution", HostedState::Bound);
+    let retired = record(&owner, "ended-execution", HostedState::Retired);
+    for (turn, dispatch, exact_end, closes) in [
+        (None, Some("ended-dispatch"), true, true),
+        (Some("ended-turn"), None, true, true),
+        (None, None, true, true),
+        (Some("prior-turn"), Some("ended-dispatch"), true, true),
+        (Some("prior-turn"), None, true, true),
+        (Some("ended-turn"), Some("other-dispatch"), true, false),
+        (None, None, false, false),
+    ] {
+        for already_retired in [false, true] {
+            set_raw(
+                &pool,
+                key,
+                Some(wire(if already_retired { &retired } else { &bound })),
+            )
+            .await;
+            sqlx::query("UPDATE sessions SET status = 'turn_active', active_turn_nonce = $2, active_dispatch_id = $3 WHERE id = $1")
+                .bind(id).bind(turn).bind(dispatch).execute(&pool).await.unwrap();
+            let dispatch_ended = dispatch.map(|_| "ended-dispatch");
+            if already_retired {
+                if !exact_end {
+                    continue;
+                }
+                assert_eq!(
+                    http_force::disconnect_retired_pg(&pool, id, &retired, dispatch_ended, true)
+                        .await,
+                    Ok(closes)
+                );
+            } else {
+                let observed = observe(&pool, key).await;
+                assert_eq!(
+                    retire_turn_pg(
+                        &pool,
+                        &observed,
+                        &owner,
+                        "ended-execution",
+                        exact_end.then_some(dispatch_ended)
+                    )
+                    .await,
+                    Ok(HostedCasOutcome::Written)
+                );
+            }
+            let stored: (String, Option<String>, Option<String>) = sqlx::query_as(
+                "SELECT status, active_dispatch_id, active_turn_nonce FROM sessions WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let expected = if closes {
+                ("disconnected", None)
+            } else {
+                ("turn_active", dispatch)
+            };
+            assert_eq!(
+                (stored.0.as_str(), stored.1.as_deref(), stored.2.as_deref()),
+                (expected.0, expected.1, turn),
+                "{already_retired} {turn:?} {dispatch:?} {exact_end}"
+            );
+        }
+    }
+    set_raw(&pool, key, Some(wire(&bound))).await;
+    let replay = crate::db::replay_disposition::tests::receipt_on(
+        &pool,
+        channel,
+        "claude",
+        &["9090"],
+        "withheld",
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sessions SET current_replay_receipt_id = $2 WHERE id = $1")
+        .bind(id)
+        .bind(replay)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let observed = observe(&pool, key).await;
+    assert_eq!(
+        retire_turn_pg(&pool, &observed, &owner, "ended-execution", Some(None)).await,
+        Ok(HostedCasOutcome::Written)
+    );
+    assert_eq!(
+        http_force::disconnect_retired_pg(&pool, id, &retired, None, true).await,
+        Ok(false)
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM sessions WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "turn_active");
     pool.close().await;
     db.drop().await;
 }
