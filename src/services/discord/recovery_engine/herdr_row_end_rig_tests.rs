@@ -9,7 +9,7 @@ use crate::services::discord::recovery_engine::{
     interrupted_recovery_message_for_test as interrupted_recovery_message, restore_inflight_turns,
 };
 use crate::services::discord::{SharedData, inflight};
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{ProviderKind, ProviderRuntimeExt};
 use crate::services::session_host;
 use poise::serenity_prelude::{self as serenity, ChannelId};
 use std::sync::{Arc, atomic::Ordering};
@@ -325,23 +325,17 @@ fn replace_source(path: &Path) {
     );
 }
 
-struct Setup {
-    provider: ProviderKind,
-    channel: u64,
-    /// The Discord fake answers the channel, so routing reads it as a direct message.
-    routed: bool,
-}
-
 impl Run {
     /// Binds the execution, logs its source, saves the prior process's row and restart mark,
     /// then moves this process to the next generation.
-    async fn start(rig: &herdr::P11TerminationRig, setup: Setup) -> Self {
+    async fn start(rig: &herdr::P11TerminationRig, provider: ProviderKind, channel: u64) -> Self {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mock = DiscordMockState::new();
-        if setup.routed {
-            mock.allow_channel(setup.channel);
-        }
+        mock.allow_channel(channel);
+        let suffix = provider.registry_entry().unwrap().channel_suffix.unwrap();
+        let channel_name = format!("row-end{suffix}");
+        mock.name_channel(channel, &channel_name);
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         let mut shared =
@@ -354,13 +348,9 @@ impl Run {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(7);
             settings.allow_all_users = true;
-            if !setup.routed {
-                settings.allowed_channel_ids = vec![discord_mock::CHANNEL_ID];
-            }
         }
         shared.http.cached_serenity_ctx.set(ctx).unwrap();
-        let provider = setup.provider;
-        let logical = provider.build_tmux_session_name("row-end");
+        let logical = provider.build_tmux_session_name(&channel_name);
         // This host's namespaced key, the one the intake derives for the channel's next input.
         let key = crate::services::discord::adk_session::build_namespaced_session_key(
             &shared.token_hash,
@@ -386,7 +376,7 @@ impl Run {
                     created_at: chrono::Utc::now(),
                     execution_nonce: herdr::EXECUTION.into(),
                     tmux_session: logical.clone(),
-                    channel_id: Some(setup.channel),
+                    channel_id: Some(channel),
                     owner_runtime_root: session_host::current_tmux_owner_marker(),
                     host: None,
                     expected_native_session_id: None,
@@ -424,14 +414,14 @@ impl Run {
         let root_dir = PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
         let source = root_dir.join(format!("{}-source.jsonl", provider.as_str()));
         let row = if restarted {
-            inflight::load_inflight_state_read_only(&provider, setup.channel)
+            inflight::load_inflight_state_read_only(&provider, channel)
                 .expect("the old process's row")
         } else {
             generation(PRIOR);
             let mut row = inflight::InflightTurnState::new(
                 provider.clone(),
-                setup.channel,
-                Some("row-end".into()),
+                channel,
+                Some(channel_name),
                 7,
                 51,
                 52,
@@ -461,7 +451,7 @@ impl Run {
                 ino: meta.ino(),
             };
             let proposal = Proposal {
-                channel_id: setup.channel,
+                channel_id: channel,
                 provider: provider.as_str(),
                 tmux_session: &logical,
                 session_id: Some("session-row-end"),
@@ -478,7 +468,7 @@ impl Run {
             )
             .await;
             assert_eq!(marked.marked, 1, "the shutdown marks the row");
-            inflight::load_inflight_state_read_only(&provider, setup.channel).unwrap()
+            inflight::load_inflight_state_read_only(&provider, channel).unwrap()
         };
         generation(CURRENT);
         Self {
@@ -488,7 +478,7 @@ impl Run {
             mock,
             server,
             provider,
-            channel: ChannelId::new(setup.channel),
+            channel: ChannelId::new(channel),
             key,
             logical,
             source,
@@ -523,7 +513,7 @@ impl Run {
         crate::services::discord::host_defer_gate::tests::map_channel(
             &self.shared,
             self.channel,
-            "row-end",
+            self.row.channel_name.as_deref().unwrap(),
         )
         .await;
         if let Some(session) = self
@@ -578,7 +568,7 @@ impl Run {
     }
 
     fn interrupted(&self) -> String {
-        interrupted_recovery_message(&self.row, "")
+        interrupted_recovery_message("")
     }
 
     /// The next input waiting in the queue, and each time the idle kickoff takes it with whether
@@ -766,15 +756,7 @@ fn r1_restarted_claude_turn_ends_with_its_transcript_answer_pg() {
 
 async fn r1(rig: herdr::P11TerminationRig, phase: String) {
     let carried = herdr::held();
-    let run = Run::start(
-        &rig,
-        Setup {
-            provider: ProviderKind::Claude,
-            channel: R1,
-            routed: true,
-        },
-    )
-    .await;
+    let run = Run::start(&rig, ProviderKind::Claude, R1).await;
     if phase == "before" {
         // A wrapper file the session name once had: the wrapper path would show it.
         let stale = session_host::session_temp_path(&run.logical, "jsonl");
@@ -817,15 +799,7 @@ fn r2_restarted_codex_turn_ends_with_the_recovery_notice_pg() {
         ProviderKind::Codex,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Codex,
-                    channel: R2,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Codex, R2).await;
             append(&run.source, &terminal(&ProviderKind::Codex, &run.row));
             let rollout = std::fs::read(&run.source).unwrap();
             let history = "earlier transcript\n".repeat(63);
@@ -884,15 +858,7 @@ fn r3_a_turn_busy_at_boot_ends_on_a_later_pass_pg() {
         Owner::Legacy,
         tokio::runtime::Builder::new_current_thread(),
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: R3,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, R3).await;
             run.relay.set(|pane| pane.screen = Some(BUSY.into()));
             let (taken, _reset) = run.sentinel().await;
             let (finished, mut passes) = tokio::sync::mpsc::unbounded_channel();
@@ -934,15 +900,7 @@ fn r4_an_ended_execution_retires_and_ends_its_row_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: R4,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, R4).await;
             run.relay.set(|pane| pane.exited = true);
             let (taken, _reset) = run.sentinel().await;
             run.boot().await;
@@ -968,15 +926,7 @@ fn restarted_root_replaced_e_retires_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: R5,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, R5).await;
             rig.restore_shell();
             // What I would deliver, had it read this pane as its idle provider.
             append(&run.source, &terminal(&ProviderKind::Claude, &run.row));

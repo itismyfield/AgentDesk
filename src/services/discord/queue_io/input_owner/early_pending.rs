@@ -30,12 +30,12 @@ pub(super) async fn note(shared: &SharedData, channel: ChannelId, message: Messa
 }
 
 /// Settles the head on every handoff return, including early returns before provider dispatch.
-pub async fn after_handoff(
+pub async fn after_handoff<E>(
     runtime: Option<Arc<SharedData>>,
     channel: u64,
     message: u64,
-    handoff: impl Future<Output = Result<(), String>>,
-) -> Result<(), String> {
+    handoff: impl Future<Output = Result<(), E>>,
+) -> Result<(), E> {
     let result = handoff.await;
     if let Some(shared) = runtime.as_deref()
         && channel != 0

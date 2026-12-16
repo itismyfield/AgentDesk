@@ -190,16 +190,12 @@ impl OwedLog {
     }
 }
 
-fn card_key(derived: &Derived) -> Option<&UnitKey> {
-    match derived {
-        Derived::Piece(piece)
-            if piece.unit_key.kind == UnitKind::Tool
-                && piece.unit_key.native_key.ends_with("#card") =>
-        {
-            Some(&piece.unit_key)
-        }
-        _ => None,
-    }
+pub(super) fn card_key(derived: &Derived) -> Option<&UnitKey> {
+    let Derived::Piece(piece) = derived else {
+        return None;
+    };
+    piece.unit_key.card_last_member()?;
+    Some(&piece.unit_key)
 }
 
 /// What one re-evaluation read: no origin is kept unless the whole read succeeded.
@@ -308,7 +304,7 @@ fn unit_key(derived: &Derived) -> Option<&UnitKey> {
     match derived {
         Derived::Piece(piece) | Derived::Image(piece, _) => Some(&piece.unit_key),
         Derived::Excluded { unit_key, .. } => Some(unit_key),
-        Derived::Blocked { .. } => None,
+        Derived::Blocked { .. } | Derived::SkipResumeChrome { .. } => None,
     }
 }
 
@@ -326,7 +322,7 @@ pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
             posted || ledger.excluded(&piece.unit_key).is_some()
         }
         Derived::Excluded { unit_key, .. } => ledger.excluded(unit_key).is_some(),
-        Derived::Blocked { .. } => false,
+        Derived::Blocked { .. } | Derived::SkipResumeChrome { .. } => false,
     }
 }
 
@@ -405,7 +401,9 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
         }
         match step {
             Step::Done
-                if already_uploaded || acked(writer.store().ledger(), &log.work[at].derived) =>
+                if already_uploaded
+                    || matches!(log.work[at].derived, Derived::SkipResumeChrome { .. })
+                    || acked(writer.store().ledger(), &log.work[at].derived) =>
             {
                 if let Some(key) = card_key(&log.work[at].derived) {
                     log.card_members.remove(key);

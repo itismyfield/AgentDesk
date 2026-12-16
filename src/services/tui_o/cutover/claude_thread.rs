@@ -208,17 +208,29 @@ pub(in crate::services::tui_o) fn owns_binding_context(event: &BindingEvent) -> 
         .is_some()
 }
 
+fn matches_marker(event: &BindingEvent) -> bool {
+    match observe_spawn_nonce_marker(&event.tmux_session) {
+        SpawnNonceMarker::Known(current) => current == event.execution_nonce,
+        SpawnNonceMarker::Absent => true,
+        SpawnNonceMarker::Unreadable => false,
+    }
+}
+
+pub(in crate::services::tui_o) fn matches_startup(event: &BindingEvent) -> bool {
+    use crate::services::tui_prompt_dedupe::binding_context::{ContextPresence, context_presence};
+    matches_marker(event)
+        && match context_presence("claude", &event.execution_nonce) {
+            ContextPresence::Absent => true,
+            ContextPresence::Present => owns_binding_context(event),
+            ContextPresence::Unknown => false,
+        }
+}
+
 pub(in crate::services::tui_o) fn matches_prelaunch_source(
     event: &BindingEvent,
     native: &str,
 ) -> bool {
-    !native.is_empty()
-        && owns_binding_context(event)
-        && match observe_spawn_nonce_marker(&event.tmux_session) {
-            SpawnNonceMarker::Known(current) => current == event.execution_nonce,
-            SpawnNonceMarker::Absent => true,
-            SpawnNonceMarker::Unreadable => false,
-        }
+    !native.is_empty() && owns_binding_context(event) && matches_marker(event)
 }
 
 pub(in crate::services::tui_o) fn hook_verified(event: &BindingEvent, source: &SourceId) -> bool {

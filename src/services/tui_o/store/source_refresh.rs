@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::anchor_bindings::FILE as ANCHOR_BINDINGS_FILE;
-use super::rotation::{BOUNDARY_FILE, Rotation};
+use super::rotation::{BOUNDARY_FILE, BindingPublication, Rotation};
 use super::spool::{self, source_key};
 use super::{
     CURSOR_DIR, ChannelStore, INIT_FILE, LEDGER_FILE, SPOOL_DIR, StoreError, damage, durable,
@@ -39,6 +39,28 @@ struct Intent {
     segments: Vec<u64>,
     #[serde(default)]
     anchor_bindings: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Publication {
+    Binding(Box<BindingPublication>),
+    Refresh(Intent),
+}
+
+pub(super) fn publish_binding(dir: &Path, binding: BindingPublication) -> Result<(), StoreError> {
+    publish(dir, &Publication::Binding(Box::new(binding)))
+}
+
+pub(super) fn lock_for_publish(dir: &Path) -> Result<durable::LockedFile, StoreError> {
+    ready_lock(dir, false)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound).into())
+}
+
+fn publish(dir: &Path, publication: &Publication) -> Result<(), StoreError> {
+    let path = dir.join(INTENT);
+    refresh_fault!(&path, RefreshBeforeIntent);
+    durable::create_once(&path, &serde_json::to_vec(publication)?)?;
+    finish(dir)
 }
 
 impl Intent {
@@ -75,13 +97,19 @@ fn staged(dir: &Path, index: usize) -> PathBuf {
     dir.join(STAGE).join(format!("{index}.tmp"))
 }
 
+fn lock_dir(dir: &Path, shared: bool) -> io::Result<Option<durable::LockedFile>> {
+    match File::open(dir) {
+        Ok(file) if shared => durable::LockedFile::try_shared(file).map(Some),
+        Ok(file) => durable::LockedFile::lock(file).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn recover(dir: &Path) -> Result<Option<durable::LockedFile>, StoreError> {
-    let file = match File::open(dir) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+    let Some(lock) = lock_dir(dir, false)? else {
+        return Ok(None);
     };
-    let lock = durable::LockedFile::lock(file)?;
     finish(dir)?;
     let stage = dir.join(STAGE);
     if stage.try_exists()? {
@@ -90,24 +118,29 @@ pub(super) fn recover(dir: &Path) -> Result<Option<durable::LockedFile>, StoreEr
     Ok(Some(lock))
 }
 
-pub(super) fn snapshot(dir: &Path) -> Result<Option<durable::LockedFile>, StoreError> {
-    let file = match File::open(dir) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let lock = durable::LockedFile::try_shared(file)?;
-    if dir.join(INTENT).try_exists()? {
+fn ready_lock(dir: &Path, shared: bool) -> Result<Option<durable::LockedFile>, StoreError> {
+    let lock = lock_dir(dir, shared)?;
+    if lock.is_some() && dir.join(INTENT).try_exists()? {
         return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
     }
-    Ok(Some(lock))
+    Ok(lock)
+}
+
+pub(super) fn snapshot(dir: &Path) -> Result<Option<durable::LockedFile>, StoreError> {
+    ready_lock(dir, true)
 }
 
 fn finish(dir: &Path) -> Result<(), StoreError> {
     let path = dir.join(INTENT);
-    let Some(intent) = durable::read_json::<Intent>(&path)? else {
-        return Ok(());
-    };
+    match durable::read_json::<Publication>(&path)? {
+        None => return Ok(()),
+        Some(Publication::Binding(binding)) => binding.install(dir)?,
+        Some(Publication::Refresh(intent)) => finish_refresh(dir, intent)?,
+    }
+    Ok(durable::unlink_synced(&path, false)?)
+}
+
+fn finish_refresh(dir: &Path, intent: Intent) -> Result<(), StoreError> {
     let key = |key: &str| key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit());
     if !key(&intent.old)
         || !key(&intent.new)
@@ -130,7 +163,7 @@ fn finish(dir: &Path) -> Result<(), StoreError> {
     for (previous, _) in intent.paths(dir).filter(|(old, new)| old != new) {
         durable::unlink_synced(&previous, true)?;
     }
-    Ok(durable::unlink_synced(&path, false)?)
+    Ok(())
 }
 
 fn replace_source(value: &mut Value, old: &Value, new: &Value) -> bool {
@@ -269,7 +302,7 @@ impl ChannelStore {
             }
             cursor.source = new.clone();
             let dir = &store.dir;
-            let _publication = durable::LockedFile::lock(File::open(dir)?)?;
+            let _publication = lock_for_publish(dir)?;
             let intent = Intent {
                 old: old_key,
                 new: new_key,
@@ -296,7 +329,7 @@ impl ChannelStore {
                     }
                     1 => serde_json::to_writer(
                         &mut output,
-                        &remap_rotation(store.rotation()?, old, new, &intent),
+                        &remap_rotation(store.rotation_unlocked()?, old, new, &intent),
                     )?,
                     2 => {
                         let mut reader = BufReader::new(&*ledger);
@@ -339,9 +372,7 @@ impl ChannelStore {
                 return Err(damage("transcript moved during source refresh"));
             }
             fsync_parent_dir(&staged(dir, 0))?;
-            refresh_fault!(&dir.join(INTENT), RefreshBeforeIntent);
-            durable::create_once(&dir.join(INTENT), &serde_json::to_vec(&intent)?)?;
-            finish(dir)?;
+            publish(dir, &Publication::Refresh(intent))?;
             store.sources = spool::recover_sources(dir, &init, &projected)?;
             store.ledger = projected;
             store.ledger_revision = store.ledger_revision.wrapping_add(1);

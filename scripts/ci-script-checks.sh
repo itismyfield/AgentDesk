@@ -154,7 +154,35 @@ CURRENT_CHECK=""
 check_files=(scripts/ci/checks.d/*.sh)
 SCRIPT_CHECK_SHARDS=""
 if [ -f "${check_files[0]}" ]; then
-  SCRIPT_CHECK_SHARDS=$(awk 'FNR == 1 && /^if run_check [a-z][a-z0-9]* ".*"; then$/ && !seen[$3]++ {print $3}' "${check_files[@]}")
+  SCRIPT_CHECK_SHARDS=$(awk '
+    BEGIN {
+      for (i = 1; i < ARGC; i++) {
+        file = ARGV[i]
+        if ((getline header < file) != 1 || header !~ /^if run_check [a-z][a-z0-9]* "[^"$`\\\t]+"; then$/) {
+          printf "ERROR: invalid script check registration in %s\n", file > "/dev/stderr"
+          exit 1
+        }
+        split(header, parts, "\"")
+        title = parts[2]
+        if (title in owners) {
+          printf "ERROR: duplicate script check title %s in %s and %s\n", title, owners[title], file > "/dev/stderr"
+          exit 1
+        }
+        while ((getline line < file) == 1) {
+          if (line ~ /^[[:blank:]]*if[[:blank:]]+run_check[[:blank:]]/) {
+            printf "ERROR: multiple script check registrations in %s\n", file > "/dev/stderr"
+            exit 1
+          }
+        }
+        close(file)
+        owners[title] = file
+        split(parts[1], words, " ")
+        shard = words[3]
+        if (!seen[shard]++) print shard
+      }
+      exit
+    }
+  ' "${check_files[@]}")
 fi
 SCRIPT_CHECK_SHARD="${SCRIPT_CHECK_SHARD:-}"
 script_check_title=""

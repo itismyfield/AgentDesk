@@ -249,6 +249,7 @@ fn an_earlier_childs_model_reply_never_answers_the_next_childs_write() {
             outcome: Err(RpcError {
                 code: -32000,
                 message: "stale".into(),
+                exact: true,
             }),
         },
     };
@@ -901,13 +902,326 @@ mod recorded_relay {
         tokio::spawn(relay.run(child))
     }
 
+    fn acp_request(
+        root: &Path,
+        auth_overlay: crate::services::provider_auth_profile::ProviderAuthOverlay,
+    ) -> crate::services::stream_json_cli::request::ProviderTurnRequest {
+        crate::services::stream_json_cli::request::ProviderTurnRequest {
+            provider: crate::services::provider::ProviderKind::Antigravity,
+            prompt: "hello".into(),
+            system_prompt: None,
+            tool_policy: Default::default(),
+            model: None,
+            working_directory: root.join("tmp"),
+            session: None,
+            timeout: std::time::Duration::from_secs(10),
+            cancel: None,
+            auth_overlay,
+        }
+    }
+
+    #[test]
+    fn test_instance_recorded_acp_spawn_uses_declared_tmpdir() {
+        use crate::config::test_instance::{self, read_json_for_test, test_support as fixture};
+        use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+        use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
+        use crate::services::agy_acp::{
+            installed,
+            plan::RecordedStdio,
+            relay::launch::{RELAY_ENV, RelayLaunch, serve},
+        };
+        use crate::services::herdr_launch::HerdrLaunchEndpoint;
+        use crate::services::provider::ProviderKind;
+        use crate::services::provider_auth_profile::{ProviderAuthOverlay, resolve};
+        use crate::services::session_host::ServerWitness;
+        use crate::test_support::wait::await_within;
+        use std::collections::BTreeMap;
+
+        const CHILD: &str = "ADK_AGY_RECORDED_TMP_CHILD";
+        const AMBIENT: [&str; 6] = [
+            "SYNTHETIC_AMBIENT",
+            "HERDR_ENV",
+            "HERDR_PANE_ID",
+            "HERDR_SESSION",
+            "HERDR_PANE_RUNTIME_ID",
+            RELAY_ENV,
+        ];
+        let name = concat!(
+            module_path!(),
+            "::test_instance_recorded_acp_spawn_uses_declared_tmpdir"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        if std::env::var_os(CHILD).is_none() {
+            let (_temp, root, _) = fixture::agy_fixture();
+            let manifest = root.join("manifest.json");
+            let mut declaration = read_json_for_test(&manifest).unwrap();
+            declaration["profile"]["name"] = json!("agy-acp");
+            std::fs::write(&manifest, declaration.to_string()).unwrap();
+            let output = fixture::command(&root)
+                .current_dir(&root)
+                .args(["--exact", name, "--nocapture"])
+                .env(CHILD, "1")
+                .envs(AMBIENT.map(|key| (key, "fixture")))
+                .output()
+                .unwrap();
+            fixture::assert_single_test_passed(&output, name);
+            return;
+        }
+
+        test_instance::initialize().unwrap();
+        let instance = test_instance::current().unwrap().unwrap();
+        let root = &instance.root;
+        let destination = 41;
+        let old_tmp = root
+            .join("agy_acp")
+            .join(destination.to_string())
+            .join("tmp");
+        let overlay = resolve(
+            ProviderKind::Antigravity,
+            Some("test-antigravity"),
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+        let validate = |overlay: &ProviderAuthOverlay| {
+            test_instance::environment::validate_overlay(
+                "antigravity",
+                &overlay.profile_id,
+                overlay.home.as_deref(),
+                &overlay.env,
+            )
+        };
+        validate(&overlay).unwrap();
+        let mut invalid = overlay.clone();
+        invalid
+            .env
+            .insert("TMPDIR".into(), old_tmp.to_str().unwrap().into());
+        let rejection = "test instance host declaration rejected";
+        assert_eq!(validate(&invalid).unwrap_err(), rejection);
+
+        let request = acp_request(root, overlay);
+        let capture = root.join("runtime/agy-env");
+        std::fs::write(&capture, "").unwrap();
+        let provider = installed(&request, destination).unwrap();
+        assert_eq!(provider.unset_env, ["NVIDIA_API_KEY"]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut relay_keys = Vec::new();
+        for reject in [true, false] {
+            let mut launch = provider.clone();
+            launch.env.push(("HERDR_FUTURE_KEY".into(), "1".into()));
+            if reject {
+                launch
+                    .env
+                    .push(("TMPDIR".into(), old_tmp.to_str().unwrap().into()));
+            }
+            let plan = RecordedStdio {
+                logical_channel: destination,
+                endpoint: HerdrLaunchEndpoint {
+                    execution_node: instance.instance_id.clone(),
+                    config_key: instance.herdr.endpoint_key.clone(),
+                    socket_addr: instance.herdr.socket.display().to_string(),
+                    herdr_session: instance.herdr.session.clone(),
+                },
+                owner: HostedOwner {
+                    provider: "antigravity".into(),
+                    runtime_root: root.display().to_string(),
+                    owner_node: instance.instance_id.clone(),
+                    ..owner(&destination.to_string())
+                },
+                identity: SessionIdentityKind::DiscordChannel,
+                execution_nonce: uuid::Uuid::new_v4(),
+                witness: ServerWitness::for_test(1),
+            };
+            let relay = RelayLaunch::prepare(
+                &root.join("ar"),
+                plan,
+                &launch,
+                instance.herdr.endpoint_key.clone(),
+                std::path::Path::new("/usr/bin/env"),
+            )
+            .unwrap();
+            let spec = relay.dir().parent().unwrap().join("spec.json");
+            let document = read_json_for_test(&spec).unwrap();
+            let unset_env = document["unset_env"].as_array().unwrap();
+            assert!(unset_env.contains(&json!("NVIDIA_API_KEY")));
+            assert!(unset_env.contains(&json!("HERDR_SESSION")));
+            if !reject {
+                let output = std::process::Command::new("/bin/sh")
+                    .args(["-c", relay.command()])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                let env = String::from_utf8(output.stdout).unwrap();
+                assert!(
+                    env.lines()
+                        .any(|line| line.starts_with(&format!("{RELAY_ENV}=")))
+                );
+                relay_keys = env
+                    .lines()
+                    .filter_map(|line| line.split_once('='))
+                    .filter(|(key, _)| key.starts_with("HERDR_"))
+                    .map(|(key, _)| key.to_owned())
+                    .collect();
+            }
+            let result = runtime.block_on(await_within(serve(&spec), WAIT_CAP));
+            if reject {
+                assert_eq!(result.unwrap_err().to_string(), rejection);
+                let captured = std::fs::read_to_string(&capture).unwrap();
+                assert!(!captured.lines().any(|line| line == "ADK_CHILD acp"));
+            } else {
+                result.unwrap();
+            }
+            let mut prefix = Prefix::open(relay.dir(), relay.header()).unwrap();
+            let end = prefix.durable_end().unwrap();
+            let first = prefix.next_until(end).unwrap().unwrap().record;
+            if reject {
+                let Record::Intent { epoch: 0, body } = first else {
+                    panic!("expected a rejected spawn to record its intent, got {first:?}");
+                };
+                assert_eq!(body, json!({"kind": "spawn_failed"}));
+            } else {
+                assert!(matches!(
+                    first,
+                    Record::Exit {
+                        code: Some(0),
+                        signal: None
+                    }
+                ));
+            }
+            assert!(matches!(
+                prefix.next_until(end).unwrap().unwrap().record,
+                Record::Seal
+            ));
+            assert!(prefix.next_until(end).unwrap().is_none());
+        }
+
+        assert!(!old_tmp.exists());
+        let captured = std::fs::read_to_string(capture).unwrap();
+        assert_eq!(
+            captured
+                .lines()
+                .filter(|line| *line == "ADK_CHILD acp")
+                .count(),
+            1
+        );
+        let (_, values) = captured.split_once("ADK_CHILD acp\n").unwrap();
+        let values: BTreeMap<_, _> = values
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        assert_eq!(
+            values.get("TMPDIR").copied(),
+            request.working_directory.to_str()
+        );
+        let login = root.parent().unwrap().parent().unwrap().join("agy-login");
+        assert_eq!(values.get("HOME").copied(), login.to_str());
+        let expected_path = std::env::var("PATH").unwrap();
+        assert_eq!(values.get("PATH").copied(), Some(expected_path.as_str()));
+        assert_eq!(values.get("AGENTDESK_TEST_AGY_LOGIN"), Some(&"1"));
+        assert_eq!(values.get("AGY_CLI_DISABLE_AUTO_UPDATE"), Some(&"1"));
+        let child_keys: Vec<_> = values
+            .keys()
+            .filter(|key| key.starts_with("HERDR_"))
+            .collect();
+        assert!(
+            relay_keys.is_empty() && child_keys.is_empty(),
+            "relay {relay_keys:?}, agy {child_keys:?}"
+        );
+        for key in AMBIENT
+            .into_iter()
+            .chain(["NVIDIA_API_KEY", "GEMINI_API_KEY"])
+        {
+            assert!(!values.contains_key(key), "unexpected child key: {key}");
+        }
+    }
+
+    #[test]
+    fn agy_installed_non_instance_keeps_channel_tmpdir() {
+        use crate::config::test_instance::{requested, test_support as fixture};
+        use crate::services::agy_acp::installed;
+        use crate::services::provider::ProviderKind;
+        use crate::services::provider_auth_profile::{ProviderAuthProfileDef, resolve};
+
+        const CHILD: &str = "ADK_AGY_NON_INSTANCE_TMP_CHILD";
+        let name = concat!(
+            module_path!(),
+            "::agy_installed_non_instance_keeps_channel_tmpdir"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        if std::env::var_os(CHILD).is_none() {
+            let (_temp, root, home) = fixture::agy_fixture();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(&root)
+                .env_clear()
+                .env(CHILD, "1")
+                .env("HOME", root.join("home"))
+                .env("PATH", "/usr/bin:/bin")
+                .env("AGENTDESK_ROOT_DIR", &root)
+                .env("AGENTDESK_AGY_PATH", home.join("agy-bin/agy"))
+                .args(["--exact", name, "--nocapture"])
+                .output()
+                .unwrap();
+            fixture::assert_single_test_passed(&output, name);
+            return;
+        }
+
+        assert!(!requested());
+        let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
+        let overlay = resolve(
+            ProviderKind::Antigravity,
+            Some("fixture-agy"),
+            None,
+            &[(
+                "fixture-agy".into(),
+                ProviderAuthProfileDef {
+                    provider: "antigravity".into(),
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+        let request = acp_request(&root, overlay);
+        for channel in [41, 42] {
+            let launch = installed(&request, channel).unwrap();
+            let tmp = root.join("agy_acp").join(channel.to_string()).join("tmp");
+            assert!(tmp.is_dir());
+            assert_eq!(
+                launch.env,
+                [
+                    ("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "1".to_owned()),
+                    ("TMPDIR".to_owned(), tmp.display().to_string())
+                ]
+            );
+            assert_eq!(
+                launch.args,
+                [
+                    "acp",
+                    "--dangerously-skip-permissions",
+                    "--app-data-dir",
+                    "antigravity-acp"
+                ]
+            );
+            assert_eq!(launch.cwd, request.working_directory);
+            assert_eq!(launch.unset_env, ["NVIDIA_API_KEY"]);
+        }
+    }
+
     #[tokio::test]
     async fn blocked_stdin_and_detach_preserve_accepted_work_across_barrier() {
         tokio::time::timeout(WAIT_CAP, async {
             let tmp = tempfile::tempdir_in("/tmp").unwrap();
             let dir = tmp.path().join("episode");
             let id = header();
-            let server = start(&dir, &id, "while [ ! -f go ]; do sleep 0.02; done; exec head -c 2097153 > received");
+            let server = start(&dir, &id, "while [ ! -f go ]; do sleep 0.02; done; head -c 2097153 > received; exit $?");
             let mut old = Controller::attach(&dir, &id).await.unwrap();
             let intent = json!({"source":"input-A","text":"first\nsecond", "turn":17});
             let cause = old.intent(intent.clone()).await.unwrap().start;
@@ -1108,21 +1422,33 @@ os._exit(0)"#;
             let tmp = tempfile::tempdir_in("/tmp").unwrap();
             let dir = tmp.path().join("episode");
             let id = header();
-            let server = start(&dir, &id,
-                "while [ ! -f go ]; do sleep 0.02; done; echo inbound; while [ ! -f quit ]; do sleep 0.02; done");
+            let server = start(
+                &dir,
+                &id,
+                "while [ ! -f go ]; do sleep 0.02; done; echo inbound; read line",
+            );
             let mut client = Controller::attach(&dir, &id).await.unwrap();
             let before = client.frontier().await.unwrap();
-            let _fault = fault::plant(&dir, Step::Append(Keep::All), std::io::ErrorKind::Other, Some(1));
+            let _fault = fault::plant(
+                &dir,
+                Step::Append(Keep::All),
+                std::io::ErrorKind::Other,
+                Some(1),
+            );
             std::fs::write(dir.join("go"), []).unwrap();
-            while std::fs::metadata(dir.join(LOG)).unwrap().len() == before {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-            assert_eq!(client.frontier().await.unwrap(), before);
-            assert_eq!(Prefix::open(&dir, &id).unwrap().durable_end().unwrap(), before);
-            std::fs::write(dir.join("quit"), []).unwrap();
-            assert!(server.await.unwrap().is_err());
-            assert_eq!(Prefix::open(&dir, &id).unwrap().durable_end().unwrap(), before);
-        }).await.unwrap();
+            assert_eq!(
+                server.await.unwrap().unwrap_err().kind(),
+                std::io::ErrorKind::Other
+            );
+            let physical_end = std::fs::metadata(dir.join(LOG)).unwrap().len();
+            assert!(physical_end > before);
+            assert!(client.frontier().await.is_err());
+            let mut prefix = Prefix::open(&dir, &id).unwrap();
+            assert_eq!(prefix.durable_end().unwrap(), before);
+            assert!(prefix.next_until(physical_end).is_err());
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

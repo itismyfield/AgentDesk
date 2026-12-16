@@ -97,7 +97,28 @@ fn pane_checks_allow_identity_and_reject_other_herdr_variables() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let own = context(NONCE);
     let mut environ = env_naming(&own);
+    #[cfg(not(unix))]
     environ.extend(["HERDR_ENV=1".into(), "HERDR_PANE_ID=w1:p1".into()]);
+    #[cfg(unix)]
+    {
+        let script = crate::services::herdr_launch::unset_herdr_env_before_exec(
+            "export HERDR_FUTURE_KEY=1\nexec /usr/bin/env",
+        )
+        .unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .env_clear()
+            .env("HERDR_ENV", "1")
+            .env("HERDR_PANE_ID", "w1:p1")
+            .env("HERDR_PANE_RUNTIME_ID", "test")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let child = String::from_utf8(output.stdout).unwrap();
+        environ.extend(child.lines().map(str::to_owned));
+    }
+    assert!(environ.iter().any(|entry| entry == "HERDR_ENV=1"));
+    assert!(environ.iter().any(|entry| entry == "HERDR_PANE_ID=w1:p1"));
     let os = FakeOs::launched(environ.clone());
     let pane = Pane::new(vec![listed(&[PROVIDER])]);
     assert_eq!(
@@ -111,11 +132,13 @@ fn pane_checks_allow_identity_and_reject_other_herdr_variables() {
 
     for key in [
         "HERDR_SOCKET_PATH",
+        "HERDR_SESSION",
         "HERDR_BIN_PATH",
         "HERDR_CONFIG_PATH",
         "HERDR_TAB_ID",
         "HERDR_WORKSPACE_ID",
         "HERDR_PANE_ID_EXTRA",
+        "HERDR_PANE_RUNTIME_ID",
     ] {
         let entry = format!("{key}=present");
         let os = FakeOs::launched([environ.clone(), vec![entry.clone()]].concat());

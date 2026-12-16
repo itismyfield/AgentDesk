@@ -40,14 +40,14 @@ pub(super) async fn claim_tui_direct_synthetic_turn_prepared(
         Ok(admission) => admission,
         Err(error) => {
             tracing::warn!(%error, "synthetic ownership capture failed before admission");
-            return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start_offset);
+            return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
         }
     };
     let cancel_token = admission.token.clone();
     let pg_pin = admission.pg_pin.clone();
     let class = admission.class.clone();
     if !original_source_matches(&admission.fence, output_path.as_deref(), lease).await {
-        return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start_offset);
+        return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
     }
     super::super::super::super::turn_stop::bind_cancel_token_tmux_runtime(
         provider,
@@ -152,7 +152,7 @@ pub(super) async fn claim_tui_direct_synthetic_turn_prepared(
                     anchor_message_id = anchor_message_id.get(),
                     "skipping TUI-direct synthetic inflight; mailbox already owns a different turn"
                 );
-                return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start_offset);
+                return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
             }
         }
     }
@@ -166,12 +166,12 @@ pub(super) async fn claim_tui_direct_synthetic_turn_prepared(
     // authority for the nonce persisted below and the allocation handed to the bridge.
     let active_snapshot = super::super::super::super::mailbox_snapshot(shared, channel_id).await;
     if active_snapshot.active_user_message_id != Some(anchor_message_id)
-        || active_snapshot.cancel_token.as_ref().is_none_or(|active| {
-            (mailbox_activation_occurred || relay_owner == ExternalInputRelayOwner::BridgeAdapter)
-                && !Arc::ptr_eq(active, &cancel_token)
-        })
+        || active_snapshot
+            .cancel_token
+            .as_ref()
+            .is_none_or(|active| mailbox_activation_occurred && !Arc::ptr_eq(active, &cancel_token))
     {
-        return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start_offset);
+        return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
     }
     let admitted_actor = if mailbox_activation_occurred {
         cancel_token
@@ -197,7 +197,7 @@ pub(super) async fn claim_tui_direct_synthetic_turn_prepared(
     if !bridge_handoff::actor_is_current(shared, channel_id, anchor_message_id, &admitted_actor)
         .await
     {
-        return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start_offset);
+        return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
     }
 
     let mut inflight_state = build_tui_direct_synthetic_inflight_state(
@@ -273,7 +273,7 @@ pub(super) async fn claim_tui_direct_synthetic_turn_prepared(
             )
             .await;
         }
-        return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start_offset);
+        return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
     }
 
     match super::super::super::super::tui_direct_pending_start::save_row_unless_retired(
@@ -296,7 +296,7 @@ pub(super) async fn claim_tui_direct_synthetic_turn_prepared(
                 )
                 .await;
             }
-            return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start_offset);
+            return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
         }
         Err(error) => {
             tracing::warn!(
@@ -315,7 +315,7 @@ pub(super) async fn claim_tui_direct_synthetic_turn_prepared(
                 )
                 .await;
             }
-            return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start_offset);
+            return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
         }
     }
 
@@ -328,7 +328,7 @@ pub(super) async fn claim_tui_direct_synthetic_turn_prepared(
     )
     .await
     {
-        return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start_offset);
+        return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
     }
     identity.publish_deferred_lease(relay_owner);
     tracing::info!(
@@ -340,7 +340,7 @@ pub(super) async fn claim_tui_direct_synthetic_turn_prepared(
         mailbox_started = started,
         "created TUI-direct synthetic inflight for already-submitted provider turn"
     );
-    TuiDirectSyntheticTurnClaim::new(relay_owner, true, start_offset)
+    TuiDirectSyntheticTurnClaim::new(relay_owner, true)
 }
 
 async fn original_source_matches(

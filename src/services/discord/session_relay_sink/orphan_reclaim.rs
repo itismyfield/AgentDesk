@@ -194,45 +194,59 @@ mod tests {
         std::fs::write(&path, json).expect("write inflight row");
     }
 
-    #[tokio::test]
-    async fn cross_session_reclaim_uses_row_owner_and_unblocks_iterating_session() {
-        let temp = tempfile::TempDir::new().expect("temp runtime root");
-        let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-
-        let provider = ProviderKind::Claude;
-        let channel_id = 4_136_116;
-        let owner_session = "AgentDesk-claude-vanished-owner-x";
-        let iterating_session = "AgentDesk-claude-live-iterator-y";
-        let inflight = stale_session_bound_relay_row(channel_id, owner_session);
-        write_inflight_row_verbatim(temp.path(), &provider, channel_id, &inflight);
-
-        let health_registry = HealthRegistry::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        health_registry
-            .register(provider.as_str().to_string(), shared)
+    async fn claude_health_registry() -> HealthRegistry {
+        let health = HealthRegistry::new();
+        health
+            .register(
+                ProviderKind::Claude.as_str().to_string(),
+                crate::services::discord::make_shared_data_for_tests(),
+            )
             .await;
-        let producers = RelayProducerRegistry::new();
+        health
+    }
 
+    async fn reclaim_and_read(
+        health: &HealthRegistry,
+        producers: &RelayProducerRegistry,
+        iterating_session: &str,
+        inflight: &InflightTurnState,
+    ) -> InflightTurnState {
+        let provider = ProviderKind::Claude;
         assert!(
             reclaim_orphaned_session_bound_relay_if_dead(
-                &health_registry,
-                &producers,
+                health,
+                producers,
                 &provider,
-                channel_id,
+                inflight.channel_id,
                 iterating_session,
-                &inflight,
+                inflight,
             )
             .await,
-            "iterating session Y must be able to reclaim a dead orphan owned by vanished session X"
+            "a dead owner must not block the iterating session",
         );
-
-        let reloaded =
-            inflight::load_inflight_state(&provider, channel_id).expect("downgraded row survives");
+        let reloaded = inflight::load_inflight_state(&provider, inflight.channel_id)
+            .expect("downgraded row survives");
         assert_eq!(
             reloaded.effective_relay_owner_kind(),
-            inflight::RelayOwnerKind::None,
-            "dead-owner reclaim downgrades the row to ownerless; it never reassigns ownership to Y"
+            inflight::RelayOwnerKind::None
         );
+        reloaded
+    }
+
+    #[tokio::test]
+    async fn cross_session_reclaim_uses_row_owner_and_unblocks_iterating_session() {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let provider = ProviderKind::Claude;
+        let channel = 4_136_116;
+        let inflight = stale_session_bound_relay_row(channel, "AgentDesk-claude-vanished-owner-x");
+        write_inflight_row_verbatim(root.path(), &provider, channel, &inflight);
+        let reloaded = reclaim_and_read(
+            &claude_health_registry().await,
+            &RelayProducerRegistry::new(),
+            "AgentDesk-claude-live-iterator-y",
+            &inflight,
+        )
+        .await;
         assert!(
             inflight::ownerless_external_input_inflight_is_stale(&reloaded),
             "Y's next idle tick sees a stale ownerless blocker and can proceed to its own JSONL backlog"
@@ -247,21 +261,14 @@ mod tests {
         use crate::services::cluster::stream_relay::{DiscardSink, RelaySink, spawn_stream_relay};
         use std::sync::Arc;
 
-        let temp = tempfile::TempDir::new().expect("temp runtime root");
-        let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-
+        let root = crate::config::TestRuntimeRootGuard::new();
         let provider = ProviderKind::Claude;
         let channel_id = 4_140_117;
         let owner_session = provider.build_tmux_session_name("dead-producer-owner");
-        let iterating_session = "AgentDesk-claude-live-iterator-z";
         let inflight = stale_session_bound_relay_row(channel_id, &owner_session);
-        write_inflight_row_verbatim(temp.path(), &provider, channel_id, &inflight);
+        write_inflight_row_verbatim(root.path(), &provider, channel_id, &inflight);
 
-        let health_registry = HealthRegistry::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        health_registry
-            .register(provider.as_str().to_string(), shared)
-            .await;
+        let health_registry = claude_health_registry().await;
         let producers = RelayProducerRegistry::new();
         let matched = MatchedChannel {
             channel_id: "dead-producer-owner".to_string(),
@@ -281,26 +288,13 @@ mod tests {
             "registry must still contain a non-live producer before reclaim"
         );
 
-        assert!(
-            reclaim_orphaned_session_bound_relay_if_dead(
-                &health_registry,
-                &producers,
-                &provider,
-                channel_id,
-                iterating_session,
-                &inflight,
-            )
-            .await,
-            "a registered but shutdown producer is dead for orphan reclaim"
-        );
-
-        let reloaded =
-            inflight::load_inflight_state(&provider, channel_id).expect("downgraded row survives");
-        assert_eq!(
-            reloaded.effective_relay_owner_kind(),
-            inflight::RelayOwnerKind::None,
-            "dead registered producer reclaim downgrades the row to ownerless"
-        );
+        reclaim_and_read(
+            &health_registry,
+            &producers,
+            "AgentDesk-claude-live-iterator-z",
+            &inflight,
+        )
+        .await;
     }
 
     /// #3960 — the AUTHORITATIVE no-double-relay guard for the watermark-only

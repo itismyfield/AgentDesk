@@ -4,6 +4,7 @@ use crate::services::discord::commands::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests, restart_channel_for_tests,
 };
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
+
 use crate::services::discord::queue_io::input_owner::restart_gate;
 use crate::services::discord::queue_io::input_owner::restart_seed::{
     Admitted, Seed, SeedStatus, Target,
@@ -278,9 +279,9 @@ fn restart_common_cancelled_request_still_caches_its_completed_operation_pg() {
             arrived.send(()).unwrap();
             tokio::time::timeout(WAIT, released).await.expect("the retired postlude is released").unwrap();
         })));
-        let (shared, http) = (node.shared.clone(), Arc::new(serenity::Http::new("")));
+        let data = data(&node);
+        let http = Arc::new(serenity::Http::new(""));
         let request = tokio::spawn(async move {
-            let data = crate::services::discord::Data { shared, token:"restart-common-fixture".into(), provider:ProviderKind::Claude };
             restart_channel_for_tests(&http, &data, channel(), ("restart-fixture", "!restart", 900_812_805)).await
         });
         tokio::time::timeout(WAIT, paused).await.expect("the actual close retired before its postlude").unwrap();
@@ -693,16 +694,7 @@ fn restart_seed_left_before_the_close_is_refused_at_boot_and_never_reaches_the_l
         install_owner(&node).await;
         crashed_after_commit(&node, 900_812_815).await;
         let _gateway = gateway(&node).await;
-        let launched = ran();
-        let reached = launched.clone();
-        let _launch = install_root_recovery_launch(
-            channel(),
-            Box::new(move |owner, _| {
-                reached.store(true, Ordering::SeqCst);
-                owner.defer_before_submit("fixture_stop");
-                Err("NotSent(\"fixture_stop\")".into())
-            }),
-        );
+        let (launched, _launch) = observe_restart_launch();
         wake_drive_for_test(&node.shared, channel());
         let prior = || prior_of(&node, 900_812_815);
         until("the boot drive settles the greeting", async || {
@@ -771,8 +763,10 @@ async fn text_clear(node: &Node) -> Vec<String> {
 async fn owner_pass(node: &Node) {
     use crate::services::discord::queue_io::input_owner::drive::{self, Handoff};
     let shared = node.shared.clone();
-    let idle: Handoff =
-        Arc::new(move |front| Box::pin(start_idle_for_test(shared.clone(), channel(), front)));
+    let idle: Handoff = Arc::new(move |front| {
+        let shared = shared.clone();
+        Box::pin(async move { start_idle_for_test(shared, channel(), front).await })
+    });
     let mut drive = owner_drive_for_test(
         (node.shared.mailbox(channel()), Some(node.pool.clone())),
         (ProviderKind::Claude, CHANNEL),
@@ -892,13 +886,8 @@ async fn clear_before_seed(
         (false, Some(_)) => 900_812_826,
         (false, None) => 900_812_823,
     };
-    let shared = node.shared.clone();
+    let data = data(&node);
     let request = tokio::spawn(async move {
-        let data = crate::services::discord::Data {
-            shared,
-            token: "restart-common-fixture".into(),
-            provider: ProviderKind::Claude,
-        };
         let http = Arc::new(serenity::Http::new(""));
         restart_channel_for_tests(
             &http,
@@ -1066,16 +1055,7 @@ fn restart_seed_left_after_the_retirement_detaches_its_captured_dispatch_at_boot
         crashed_after_commit_owning(&node, 900_812_821, Some(DISPATCH)).await;
         let before = dispatch_state(&node).await;
         let _gateway = gateway(&node).await;
-        let launched = ran();
-        let reached = launched.clone();
-        let _launch = install_root_recovery_launch(
-            channel(),
-            Box::new(move |owner, _| {
-                reached.store(true, Ordering::SeqCst);
-                owner.defer_before_submit("fixture_stop");
-                Err("NotSent(\"fixture_stop\")".into())
-            }),
-        );
+        let (launched, _launch) = observe_restart_launch();
         wake_drive_for_test(&node.shared, channel());
         until("the drive settles the greeting", async || {
             prior_of(&node, 900_812_821).await != Ok(SeedStatus::Queued)
@@ -1128,16 +1108,7 @@ fn restart_seed_never_joins_a_live_execution_it_was_not_queued_against_pg() {
         let admitted = seed.admit(&mailbox, ("!restart", "restart-fixture"), against);
         assert!(matches!(admitted.await, Admitted::Created));
         let _gateway = gateway(&node).await;
-        let launched = ran();
-        let reached = launched.clone();
-        let _launch = install_root_recovery_launch(
-            channel(),
-            Box::new(move |owner, _| {
-                reached.store(true, Ordering::SeqCst);
-                owner.defer_before_submit("fixture_stop");
-                Err("NotSent(\"fixture_stop\")".into())
-            }),
-        );
+        let (launched, _launch) = observe_restart_launch();
         wake_drive_for_test(&node.shared, channel());
         until("the drive settles the greeting", async || {
             prior_of(&node, 900_812_819).await != Ok(SeedStatus::Queued)

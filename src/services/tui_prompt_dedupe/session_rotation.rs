@@ -325,52 +325,29 @@ mod tests {
     #[test]
     fn second_hop_preserves_the_original_frozen_transcript() {
         let _serial = serial();
-        record_claude_session_rotation(rotation("pane", "/tmp/a.jsonl", "/tmp/b.jsonl"));
-        let mut second = rotation("pane", "/tmp/b.jsonl", "/tmp/c.jsonl");
-        second.new_session_id = "third-uuid".to_string();
-        record_claude_session_rotation(second);
-
-        let stored = claude_session_rotation_for_tmux("pane").expect("record retained");
-        assert_eq!(
-            stored.old_output_path, "/tmp/a.jsonl",
-            "the FIRST frozen transcript is the one that may still owe bytes; a \
-             later hop must not repoint the drain target"
-        );
-        assert_eq!(stored.new_output_path, "/tmp/c.jsonl");
-        assert_eq!(
-            hook_adopted_claude_session_id("pane").as_deref(),
-            Some("third-uuid"),
-            "the adopted-session authority tracks the NEWEST hop"
-        );
-    }
-
-    /// P1-A. The settle pass retires the rotation record on its FIRST ~500ms
-    /// tick (a `/clear` leaves no inflight to drain, so the plan is
-    /// `RebindOnly`), while the rehydration pass that consumes the adopted id
-    /// only runs every 5s. If the two shared one record the authority signal
-    /// would be gone before its reader ever woke up — present for roughly one
-    /// tick in ten, absent forever after.
-    #[test]
-    fn settling_a_rotation_does_not_retire_the_adopted_session_authority() {
-        let _serial = serial();
-        record_claude_session_rotation(rotation("pane", "/tmp/a.jsonl", "/tmp/b.jsonl"));
-        assert_eq!(
-            hook_adopted_claude_session_id("pane").as_deref(),
-            Some("new-uuid")
-        );
-
-        assert!(clear_claude_session_rotation("pane"));
-
-        assert!(
-            claude_session_rotation_for_tmux("pane").is_none(),
-            "the pending-work marker is done and must not be re-settled"
-        );
-        assert_eq!(
-            hook_adopted_claude_session_id("pane").as_deref(),
-            Some("new-uuid"),
-            "the adopted-session authority must OUTLIVE the settle record; it is \
-             read by a slower poll and is what stops the launch script from \
-             reverting delivery to the frozen transcript"
-        );
+        for (pane, two_hops, expected_path, expected_id) in [
+            ("pane", false, "/tmp/b.jsonl", "new-uuid"),
+            ("pane-two-hops", true, "/tmp/c.jsonl", "third-uuid"),
+        ] {
+            record_claude_session_rotation(rotation(pane, "/tmp/a.jsonl", "/tmp/b.jsonl"));
+            if two_hops {
+                let mut second = rotation(pane, "/tmp/b.jsonl", "/tmp/c.jsonl");
+                second.new_session_id = expected_id.to_string();
+                record_claude_session_rotation(second);
+            }
+            let stored = claude_session_rotation_for_tmux(pane).expect("record retained");
+            assert_eq!(stored.old_output_path, "/tmp/a.jsonl");
+            assert_eq!(stored.new_output_path, expected_path);
+            assert_eq!(
+                hook_adopted_claude_session_id(pane).as_deref(),
+                Some(expected_id)
+            );
+            assert!(clear_claude_session_rotation(pane));
+            assert!(claude_session_rotation_for_tmux(pane).is_none());
+            assert_eq!(
+                hook_adopted_claude_session_id(pane).as_deref(),
+                Some(expected_id)
+            );
+        }
     }
 }

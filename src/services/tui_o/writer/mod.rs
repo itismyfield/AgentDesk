@@ -128,6 +128,13 @@ pub trait DiscordPort: Send + Sync + 'static {
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         None
     }
+    fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
+        |_| None
+    }
+
+    fn codex_subscription_check(&self) -> fn(&str) -> bool {
+        |_| false
+    }
     /// The first poll runs under the ownership gate and starts the request; the future owns
     /// everything it needs.
     fn post(
@@ -234,6 +241,9 @@ pub enum WriterAlarm {
     PausedNoGateway,
     SchemaBlocked {
         reason: String,
+    },
+    ResumeChromeSkipped {
+        at: u64,
     },
     LedgerViolation {
         detail: String,

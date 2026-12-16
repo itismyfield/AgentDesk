@@ -50,7 +50,7 @@ impl UnadoptedAnswer {
 /// A recovered answer on the row's own confirmed Claude/Codex TUI channel.
 fn confirmed_tui_answer(state: &inflight::InflightTurnState, text: &str) -> bool {
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    carries_body(state, text)
+    carries_body(text)
         && matches!(
             state.own_channel_kind(state.channel_id),
             Some(ClaudeTui | CodexTui)

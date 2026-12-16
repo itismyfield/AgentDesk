@@ -16,12 +16,6 @@ pub async fn for_input_placement(provider: &str, channel: u64) -> IntakeRoute {
         .unwrap_or_else(|_| super::writer_unready(channel))
 }
 
-pub async fn text_for_input_placement(provider: &str, channel: &str) -> IntakeRoute {
-    placement(provider, channel.parse().ok())
-        .await
-        .unwrap_or_else(RemoteWriter::hold)
-}
-
 pub async fn observe_input_placement(
     provider: &str,
     channel: u64,
@@ -36,7 +30,7 @@ pub async fn classify_input_placement(
     classify(provider, Some(channel)).await
 }
 
-pub async fn classify_text_input_placement(
+pub(crate) async fn classify_text_input_placement(
     provider: &str,
     channel: &str,
 ) -> Result<IntakeRoute, TransientIntake> {
@@ -113,18 +107,31 @@ pub async fn for_claimed_input(
     row: i64,
     phase: &'static str,
 ) -> IntakeRoute {
-    if !selected_codex_input(provider, channel) {
-        return super::route_claimed(provider, channel).await;
-    }
     if let Err(detail) = super::super::claimed_child_input(channel) {
         return IntakeRoute::Hold(detail);
+    }
+    input_route(provider, channel, phase, Some(row)).await
+}
+
+pub async fn accepts_queued_input(provider: &str, channel: u64) -> bool {
+    input_route(provider, channel, "discovery", None).await == IntakeRoute::Gateway
+}
+
+async fn input_route(
+    provider: &str,
+    channel: u64,
+    phase: &'static str,
+    row: Option<i64>,
+) -> IntakeRoute {
+    if !selected_codex_input(provider, channel) {
+        return claude_missing_route(provider, channel, super::route(provider, channel)).await;
     }
     let provider = provider.to_owned();
     blocking_route(move || {
         super::route_parsed_with(
             &provider,
             || Some(channel),
-            |provider, channel, kind| judge_at(provider, channel, kind, phase, Some(row)),
+            |provider, channel, kind| judge_at(provider, channel, kind, phase, row),
         )
     })
     .await
@@ -182,7 +189,7 @@ pub(super) async fn claude_missing_route(
     }
 }
 
-pub fn selected_codex_input(provider: &str, channel: u64) -> bool {
+pub(crate) fn selected_codex_input(provider: &str, channel: u64) -> bool {
     provider.trim().eq_ignore_ascii_case("codex")
         && channel == crate::services::codex_tui::canary::CANARY_CHANNEL
         && super::super::owned_kind(channel) == Some(RuntimeHandoffKind::CodexTui)

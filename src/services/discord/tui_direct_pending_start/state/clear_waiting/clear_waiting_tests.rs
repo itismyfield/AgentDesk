@@ -194,7 +194,7 @@ fn finalized_view(
                 entered.notify_one();
                 resume.notified().await;
             }
-            Some(PriorTurnObservation {
+            PendingStartView::PriorTurn(PriorTurnObservation {
                 view: PriorTurnView {
                     inflight_present: false,
                     inflight_is_own_anchor: false,
@@ -213,7 +213,7 @@ fn recording_claim(calls: Arc<AtomicUsize>) -> ClaimFn {
         let calls = calls.clone();
         Box::pin(async move {
             calls.fetch_add(1, Ordering::SeqCst);
-            true
+            ClaimOutcome::Claimed
         })
     })
 }

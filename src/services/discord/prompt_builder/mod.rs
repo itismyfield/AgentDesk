@@ -588,7 +588,7 @@ pub fn build_system_prompt_with_manifest(
                     )
             })
             .fold(0_i64, |sum, layer| {
-                sum.saturating_add(layer.original_bytes.unwrap_or(layer.chars).max(0))
+                sum.saturating_add(layer.original_bytes.max(0))
             });
         prompt_manifest.total_input_bytes = i64::try_from(system_prompt_owned.len())
             .unwrap_or(i64::MAX)

@@ -220,3 +220,75 @@ fn a_herdr_reply_never_takes_another_turns_fallback_body() {
     assert!(matches!(result, ReadOutputResult::Completed { .. }));
     assert_eq!(terminal_frames(&frames), ["native:Completed:own partial"]);
 }
+
+#[test]
+fn task_complete_error_stops_at_its_own_record_in_live_tail_and_herdr_replay() {
+    use super::RolloutRecordDecoder;
+
+    let fixture =
+        include_str!("../../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
+    let end = fixture
+        .split_inclusive('\n')
+        .take(3)
+        .map(str::len)
+        .sum::<usize>() as u64;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), fixture).unwrap();
+    let token = herdr_token(false);
+    let (legacy, frames) = read_rollout(file.path(), &token, false, |_, _| true);
+    assert!(matches!(legacy, ReadOutputResult::Completed { offset } if offset == end));
+    assert!(matches!(
+        frames.as_slice(),
+        [StreamMessage::Error { message, stderr, .. }]
+            if message.contains("Dec 13th, 2026 10:29 AM") && stderr == "usage_limit_exceeded"
+    ));
+
+    let (herdr, frames) = read_rollout(file.path(), &token, true, |_, _| true);
+    assert!(matches!(herdr, ReadOutputResult::Completed { offset } if offset == end));
+    assert!(matches!(
+        frames.as_slice(),
+        [StreamMessage::CodexTuiTerminalDone { complete_record_end, result, .. }]
+            if *complete_record_end == end && result.is_empty()
+    ));
+    let replay = RolloutRecordDecoder::replay_herdr_turn(
+        &mut file.reopen().unwrap(),
+        0,
+        fixture.len() as u64,
+        &token,
+    )
+    .unwrap();
+    assert_eq!(replay.end, end);
+    assert_eq!(replay.error.unwrap().code, "usage_limit_exceeded");
+    assert!(
+        RolloutRecordDecoder::closed_own_herdr_turn(&mut file.reopen().unwrap(), 0, end).is_none()
+    );
+}
+
+#[test]
+fn streaming_decoder_emits_error_not_same_record_done_and_accepts_a_successor() {
+    let fixture =
+        include_str!("../../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
+    let mut lines = fixture
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+    let mut decoder = super::RolloutRecordDecoder::default();
+    let start = lines.next().unwrap();
+    let foreign = lines.next().unwrap();
+    let own = lines.next().unwrap();
+    assert!(decoder.decode(&start).unwrap().is_empty());
+    assert!(decoder.decode(&foreign).unwrap().is_empty());
+    assert!(matches!(
+        decoder.decode(&own).unwrap().as_slice(),
+        [StreamMessage::Error { stderr, .. }] if stderr == "usage_limit_exceeded"
+    ));
+    assert!(decoder.decode(&own).unwrap().is_empty());
+    assert!(decoder.decode(&lines.next().unwrap()).unwrap().is_empty());
+    assert!(
+        decoder
+            .decode(&lines.next().unwrap())
+            .unwrap()
+            .iter()
+            .all(|msg| !matches!(msg, StreamMessage::Error { .. }))
+    );
+    assert!(decoder.reading_started_turn());
+}

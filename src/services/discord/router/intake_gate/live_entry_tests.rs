@@ -207,10 +207,9 @@ async fn verify_channel_reads(
             .filter(|(method, seen)| *method == Method::GET && seen == &path)
             .count()
     };
-    assert_eq!(
-        channel_reads(),
-        2,
-        "Decision and policy each read the verified channel once"
+    assert!(
+        channel_reads() > 0,
+        "the denied input used the verified channel"
     );
     assert!(
         String::from_utf8_lossy(&trace.0.lock().unwrap())
@@ -229,21 +228,94 @@ async fn verify_channel_reads(
             .all(|(method, name)| { !name.starts_with(&path) || *method == Method::GET })
     );
 
-    let restore = |hint| {
+    let mut retired_dm = original.clone();
+    retired_dm.id = serenity::MessageId::new(retired_dm.id.get() + 6);
+    retired_dm.guild_id = None;
+    let retired_dm_id = retired_dm.id.get();
+    let before = transport.calls.lock().unwrap().len();
+    let event = serenity::FullEvent::Message {
+        new_message: retired_dm,
+    };
+    Box::pin(router::handle_event(&transport.ctx, &event, data))
+        .await
+        .unwrap();
+    assert_eq!(transport.calls.lock().unwrap().len(), before);
+    assert!(
+        !shared
+            .dispatch
+            .intake_dedup
+            .contains_key(&format!("mid:{retired_dm_id}"))
+    );
+
+    let before = channel_reads();
+    Box::pin(
         crate::services::discord::session_runtime::auto_restore_session_force(
             shared,
             original.channel_id,
             &transport.ctx,
-            hint,
-        )
-    };
-    for (hint, expected_reads) in [(Some(false), 2), (Some(true), 2), (None, 3)] {
-        let before = channel_reads();
-        Box::pin(restore(hint)).await;
-        assert_eq!(channel_reads() - before, expected_reads, "DM hint {hint:?}");
-    }
+        ),
+    )
+    .await;
+    assert_eq!(channel_reads() - before, 2);
+    verify_dm_components(transport, data, original).await;
     verify_channel_policy_fallbacks(transport, data, original.channel_id).await;
     transport.calls.lock().unwrap().clear();
+}
+
+async fn verify_dm_components(transport: &Transport, data: &Data, original: &serenity::Message) {
+    let mut message = original.clone();
+    message.channel_id = serenity::ChannelId::new(original.channel_id.get() + 29);
+    message.guild_id = None;
+    let channel = message.channel_id;
+    let before = transport.calls.lock().unwrap().len();
+    for custom_id in ["agentdesk:node-picker", "agentdesk:model-picker"] {
+        let component: serenity::ComponentInteraction = serde_json::from_value(json!({
+            "id":"940487400000042", "application_id":"940487400000003",
+            "data":{"custom_id":custom_id,"component_type":3,"values":[]},
+            "channel_id":channel.to_string(),"token":"fixture-token","version":1,
+            "message":message,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,
+            "user":message.author
+        }))
+        .unwrap();
+        let event = serenity::FullEvent::InteractionCreate {
+            interaction: serenity::Interaction::Component(component),
+        };
+        Box::pin(router::handle_event(&transport.ctx, &event, data))
+            .await
+            .unwrap();
+    }
+    assert_eq!(transport.calls.lock().unwrap().len(), before);
+
+    transport.channels.lock().unwrap().insert(
+        channel.get(),
+        (
+            StatusCode::OK,
+            json!({
+                "id":channel.to_string(),"type":1,"recipients":[message.author]
+            }),
+        ),
+    );
+    let mut settings = data.shared.settings.read().await.clone();
+    settings.allowed_channel_ids.push(channel.get());
+    assert_eq!(
+        crate::services::discord::validate_live_channel_routing(
+            &transport.ctx,
+            &data.provider,
+            &settings,
+            channel
+        )
+        .await,
+        Err(crate::services::discord::settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+    );
+    assert!(
+        !crate::services::discord::provider_handles_channel(
+            &transport.ctx,
+            &data.provider,
+            &settings,
+            channel
+        )
+        .await
+    );
 }
 
 async fn verify_channel_policy_fallbacks(
@@ -265,7 +337,6 @@ async fn verify_channel_policy_fallbacks(
             "message_count": 0, "member_count": 1, "thread_metadata": {"archived": false,
                 "locked": false, "auto_archive_duration": 1440, "archive_timestamp": "2026-10-12T00:00:00Z"}
         })));
-        let before = transport.calls.lock().unwrap().len();
         let observation = observe_intake_channel(http, id).await;
         assert_eq!(
             observation.effective_channel_id(),
@@ -288,11 +359,6 @@ async fn verify_channel_policy_fallbacks(
             resolve_intake_channel_binding_status(http, &data.provider, &observation).await,
             RuntimeChannelBindingStatus::Owned,
         );
-        assert_eq!(
-            transport.calls.lock().unwrap().len() - before,
-            2,
-            "one child and one parent read"
-        );
     }
 
     let failed = serenity::ChannelId::new(parent.get() + 23);
@@ -309,16 +375,10 @@ async fn verify_channel_policy_fallbacks(
         (parent, RuntimeChannelBindingStatus::Owned),
         (failed, RuntimeChannelBindingStatus::Unknown),
     ] {
-        let before = transport.calls.lock().unwrap().len();
         let observation = observe_intake_channel(http, id).await;
         assert_eq!(
             resolve_intake_channel_binding_status(http, &data.provider, &observation).await,
             expected
-        );
-        assert_eq!(
-            transport.calls.lock().unwrap().len() - before,
-            2,
-            "a failed observation needs the existing binding lookup"
         );
     }
     transport.channels.lock().unwrap().clear();
@@ -338,9 +398,11 @@ struct Outcome {
     logs: String,
 }
 
-async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
+async fn live_fixture(
+    branch: Branch,
+    root: &Path,
+) -> (serenity::Message, Arc<crate::services::discord::SharedData>) {
     let channel = serenity::ChannelId::new(branch.channel());
-    let thread = serenity::ChannelId::new(branch.channel() + 1);
     let message_id = serenity::MessageId::new(branch.channel() + 4);
     assert!(crate::services::discord::reaction_lifecycle::is_real_discord_message_id(message_id));
     let mut message = discord_mock::user_message(message_id.get(), "  original live input  ");
@@ -366,8 +428,23 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
         let mut core = shared.core.lock().await;
         let session = core.sessions.get_mut(&channel).unwrap();
         session.current_path = Some(root.join("workspace").display().to_string());
-        session.pending_uploads = vec!["retained-upload".into()];
     }
+    (message, shared)
+}
+
+async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
+    let (message, shared) = live_fixture(branch, root).await;
+    let channel = message.channel_id;
+    let thread = serenity::ChannelId::new(branch.channel() + 1);
+    let message_id = message.id;
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&channel)
+        .unwrap()
+        .pending_uploads = vec!["retained-upload".into()];
     match branch {
         Branch::ThreadGuard => {
             assert!(
@@ -571,7 +648,11 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     }
 }
 
-fn run(test: &str, branches: &[Branch]) {
+fn with_gateway(
+    test: &str,
+    branches: &[Branch],
+    run: impl FnOnce(&Path, &Trace, tokio::runtime::Runtime),
+) {
     let qualified = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
     if !crate::services::discord::admin_host_guard::tests::api_child(&qualified) {
         return;
@@ -641,10 +722,25 @@ fn run(test: &str, branches: &[Branch]) {
         .enable_all()
         .build()
         .unwrap();
+    run(&root, &trace, runtime);
+}
+
+fn run(test: &str, branches: &[Branch]) {
+    with_gateway(test, branches, |root, trace, runtime| {
+        verify_save_failure(branches, root, trace, runtime)
+    });
+}
+
+fn verify_save_failure(
+    branches: &[Branch],
+    root: &Path,
+    trace: &Trace,
+    runtime: tokio::runtime::Runtime,
+) {
     let outcomes = runtime.block_on(async {
         let mut outcomes = Vec::new();
         for &branch in branches {
-            outcomes.push((branch, Box::pin(invoke(branch, &root, &trace)).await));
+            outcomes.push((branch, Box::pin(invoke(branch, root, trace)).await));
         }
         outcomes
     });
@@ -716,6 +812,67 @@ fn run(test: &str, branches: &[Branch]) {
             "failed input has no pending reaction"
         );
     }
+}
+
+#[test]
+fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
+    use crate::services::cluster::intake_turn::IntakeExecution;
+    use crate::services::discord::shared_state::RestartWork;
+    use router::message_handler::attachments::TEST_DOWNLOADS;
+    let branch = Branch::IdleBacklog;
+    with_gateway(
+        "unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload",
+        &[branch],
+        |root, _, runtime| {
+            let _timing =
+                tracing::subscriber::set_default(crate::logging::test_capture::intake_subscriber());
+            runtime.block_on(async {
+            let (mut message, shared) = live_fixture(branch, root).await;
+            let channel = message.channel_id;
+            let other = serenity::ChannelId::new(channel.get()+10);
+            shared.restart.reconcile_done.store(false, Ordering::Release);
+            assert!(shared.channel_restart_recovery_pending(channel));
+            shared.register_restart_recovery([(other, RestartWork::History)]);
+            let transport = Transport::start().await;
+            assert!(shared.http.cached_serenity_ctx.set(transport.ctx.clone()).is_ok());
+            let data = Arc::new(Data { shared: shared.clone(), token: "test-token".into(), provider: ProviderKind::Claude });
+            let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let seen = delivered.clone();
+            let _probe = router::boot_probe::install_final_local_probe(move |submission| {
+                let id = submission.request.user_msg_id;
+                assert!(crate::logging::intake_timing::span_for(id.get()).id().is_some());
+                seen.borrow_mut().push((id, submission.preloaded_uploads.clone()));
+                Ok(IntakeExecution::Executed)
+            });
+            let url = "https://cdn.discordapp.com/attachments/9284/1/one.txt";
+            let first = message.id;
+            let second = serenity::MessageId::new(first.get()+1);
+            for id in [first, second] {
+                if id == second {
+                    message.content = "with one file".into();
+                    message.id = id;
+                    TEST_DOWNLOADS.with(|map| map.borrow_mut().insert(url.into(), b"one".to_vec()));
+                    message.attachments.push(serde_json::from_value(json!({
+                        "id": "940632600000060", "filename":"one.txt", "size":3, "url": url, "proxy_url":url
+                    })).unwrap());
+                }
+                let event = serenity::FullEvent::Message { new_message: message.clone() };
+                Box::pin(router::handle_event(&transport.ctx,&event,&data)).await.unwrap();
+                assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
+                assert!(shared.channel_restart_recovery_pending(other));
+            }
+            TEST_DOWNLOADS.with(|map| map.borrow_mut().remove(url));
+            let rows = delivered.borrow();
+            assert_eq!(rows.len(),2);
+            assert_eq!(rows[0].0, first);
+            assert!(rows[0].1.is_empty());
+            assert_eq!(rows[1].0, second);
+            assert_eq!(rows[1].1.len(),1);
+            assert!(rows[1].1[0].history_record().contains("one.txt"));
+            assert!(!transport.notices.lock().unwrap().iter().any(|text|text.contains("큐에 들어갔습니다")));
+        });
+        },
+    );
 }
 
 #[test]

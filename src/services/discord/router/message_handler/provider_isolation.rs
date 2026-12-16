@@ -576,18 +576,6 @@ pub(super) async fn reconcile_managed_tmux_runtime_kind_for_config(
     );
 }
 
-#[cfg(test)]
-#[allow(dead_code)] // #3034: test-only runtime-kind mismatch classifier (no live caller).
-pub(super) fn runtime_kind_mismatch_requires_recreate(
-    observed_runtime_kind: Option<RuntimeHandoffKind>,
-    expected_runtime_kind: Option<RuntimeHandoffKind>,
-) -> bool {
-    matches!(
-        (observed_runtime_kind, expected_runtime_kind),
-        (Some(observed), Some(expected)) if observed != expected
-    )
-}
-
 pub(super) fn apply_prelaunch_runtime_kind(
     state: &mut InflightTurnState,
     runtime_kind: Option<RuntimeHandoffKind>,

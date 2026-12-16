@@ -22,6 +22,35 @@ pub(super) fn frame(binding: &MatchedChannel, payload: &str, sequence: u64) -> S
     }
 }
 
+pub(in crate::services::discord::session_relay_sink) fn assistant(text: &str) -> String {
+    format!(
+        "{}\n",
+        serde_json::json!({
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": text}]}
+        })
+    )
+}
+
+pub(in crate::services::discord::session_relay_sink) fn result(text: &str) -> String {
+    format!(
+        "{}\n",
+        serde_json::json!({"type": "result", "result": text})
+    )
+}
+
+pub(in crate::services::discord::session_relay_sink) fn spanned(
+    binding: &MatchedChannel,
+    payload: &str,
+    sequence: u64,
+    start: u64,
+) -> StreamFrame {
+    StreamFrame {
+        source_span: Some((start, start.saturating_add(payload.len() as u64))),
+        ..frame(binding, payload, sequence)
+    }
+}
+
 pub(super) fn ranged_frame(
     binding: &MatchedChannel,
     payload: &str,

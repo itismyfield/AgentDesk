@@ -56,7 +56,7 @@ pub(super) fn sweep_tmp(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> {
+pub(crate) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> {
     if let Err(error) = fs::remove_file(path)
         && !(allow_missing && error.kind() == io::ErrorKind::NotFound)
     {
@@ -182,6 +182,10 @@ impl Drop for LockedFile {
     fn drop(&mut self) {
         let _ = self.0.unlock();
     }
+}
+
+pub(super) fn replace_json(path: &Path, record: &impl serde::Serialize) -> Result<(), StoreError> {
+    Ok(replace(path, &serde_json::to_vec(record)?)?)
 }
 
 /// Reads a JSON file; absent is `None`, unparsable is store damage.

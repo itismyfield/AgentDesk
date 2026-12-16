@@ -1,23 +1,23 @@
 use super::*;
-pub mod backstop;
+pub(in crate::services::discord) mod backstop;
 pub mod held_sources;
 pub mod human_input;
 pub mod input_owner;
 #[cfg(any(test, feature = "test-support"))]
 pub use input_owner::admission as input_admission;
-pub use input_owner::ingress as input_ingress;
 pub mod retained_notice;
 pub(in crate::services) use backstop::BackstopSlot;
 pub use backstop::spawn_turn_completion_idle_queue_listener;
+#[cfg(any(test, feature = "test-support"))]
+pub use backstop::{
+    BackstopSlot as BackstopSlotForTests, DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY,
+    deferred_idle_queue_initial_presleep, emit_idle_queue_backstop_warn,
+    hook_tests as backstop_hooks_for_tests, idle_queue_backstop_backlog_units,
+};
 pub use backstop::{
     DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY, arm_event_backstop_after_no_start_if_queue_nonempty,
     arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
     schedule_deferred_idle_queue_kickoff_immediate,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use backstop::{
-    DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
-    emit_idle_queue_backstop_warn, idle_queue_backstop_backlog_units,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fires_for_tests};
@@ -412,7 +412,7 @@ pub fn schedule_writer_ready_queue_kick(
 ) {
     super::task_supervisor::spawn_observed("writer_ready_queue_kick", async move {
         #[cfg(unix)]
-        match input_ingress::installed(&shared.mailbox(channel_id)).await {
+        match input_owner::ingress::installed(&shared.mailbox(channel_id)).await {
             Ok(true) => {
                 (shared.router_ports.owner_wake)(&shared, channel_id);
                 return;

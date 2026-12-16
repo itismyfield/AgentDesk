@@ -1,10 +1,10 @@
-"""Measure main and the candidate in one run; only new module-layer debt blocks.
+"""Compare layers with main. Hub growth, public API growth and new giants warn; new cycles and unresolved public globs block.
 
 The base is always a commit on main's history, chosen from the CI event payload (pull request: the
 merge commit's first parent; main push: the event's ``before``) or, locally, ``MODULE_LAYER_BASE_REF``
 or ``git merge-base HEAD origin/main``. Both sides are measured by the candidate's own code in the
-same interpreter and compared per (section, id) with ``module_layer_ratchet.compare``. Increases are
-admitted only by approval files that this candidate adds under ``layer_approvals/``; files already on
+same interpreter and compared per (section, id) with ``module_layer_ratchet.compare``. Reverse debt
+increases require approval files added by the candidate under ``layer_approvals/``; files already on
 the base are immutable and have no effect. Contract: docs/module-layer-base-compare.design.md.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ from audit_maintainability.checks.module_layer_ratchet import SECTIONS, _path_ta
 
 APPROVALS = "scripts/audit_maintainability/layer_approvals"
 BASE_ENV = "MODULE_LAYER_BASE_REF"
-BASE_SNAPSHOT_VERSION = 2
+BASE_SNAPSHOT_VERSION = 3
 EDGE_SECTIONS = ("reverse_dependencies", "indeterminate_dependencies")
 # The measurement (analyze/baseline/project) and its local imports. A test pins that this covers them.
 MEASURING_CODE = (
@@ -44,6 +44,8 @@ MEASURING_CODE = (
     "scripts/audit_maintainability/checks/__init__.py",
     "scripts/audit_maintainability/checks/module_layers.py",
     "scripts/audit_maintainability/checks/module_layer_baseline.py",
+    "scripts/audit_maintainability/checks/structure_public.py",
+    "scripts/audit_maintainability/checks/structure_ratchet.py",
     "scripts/audit_maintainability/checks/service_server_backflow.py",
     "scripts/ci/rust_test_relocations.py",
     "scripts/ci/rust_test_sources.py",
@@ -67,7 +69,7 @@ ENTRY_KEYS = {
 DRIVER = r"""
 import json, sys, tomllib
 from pathlib import Path
-code, tree, mapping_path, out, sha = sys.argv[1:6]
+code, tree, mapping_path, out, sha, mode = sys.argv[1:7]
 sys.path.insert(0, code)
 from audit_maintainability.checks.module_layers import analyze
 from audit_maintainability.checks import module_layer_baseline as mb
@@ -76,11 +78,13 @@ try:
 except (OSError, UnicodeError, ValueError) as exc:
     mapping = {"schema_version": 1, "layers": {}, "_errors": [f"layers.toml unavailable: {type(exc).__name__}"]}
 occurrences = []
-graph = analyze(Path(tree), occurrence_projection=occurrences)
+options = {"measure_structure": True} if mode == "structure" else {}
+graph = analyze(Path(tree), occurrence_projection=occurrences, **options)
 projection = mb.project(graph, mapping, occurrences)
 Path(out).write_text(json.dumps({"payload": mb.baseline(graph, mapping, sha, occurrences),
                                  "layers_of": {r["module"]: r["layer"] for r in projection["classifications"]},
-                                 "ranks": mapping.get("layers", {}) if isinstance(mapping.get("layers"), dict) else {}}))
+                                 "ranks": mapping.get("layers", {}) if isinstance(mapping.get("layers"), dict) else {},
+                                 "structure": graph.get("structure")}))
 """
 
 
@@ -189,7 +193,8 @@ def _start_measurement(code, tree, mapping_text, sha, workdir, label):
     if mapping_text is not None:
         mapping.write_text(mapping_text, encoding="utf-8")
     out = workdir / f"{label}.json"
-    process = subprocess.Popen([sys.executable, "-I", "-c", DRIVER, str(code), str(tree), str(mapping), str(out), sha],
+    mode = "structure" if label == "base" else "layers"
+    process = subprocess.Popen([sys.executable, "-I", "-c", DRIVER, str(code), str(tree), str(mapping), str(out), sha, mode],
                                cwd=workdir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     return process, out
 
@@ -578,6 +583,7 @@ def evaluate(repo, env):
 
 
 def _evaluate(repo, env):
+    from audit_maintainability.checks import structure_ratchet
     from audit_maintainability.checks.module_layers import analyze
     chosen = resolve_base(repo, env)
     base_sha, head_sha, mode = chosen["base"], chosen["head"], chosen["mode"]
@@ -601,7 +607,7 @@ def _evaluate(repo, env):
             _materialize(repo, base_sha, scripts, ("scripts",))
             old_code = _base_measurement(repo, base_sha, scripts / "scripts", workdir, False, "base-by-base-code")[0]
         occurrences = []
-        graph = analyze(repo, occurrence_projection=occurrences)
+        graph = analyze(repo, occurrence_projection=occurrences, measure_structure=True)
         mapping = load_mapping(repo)
         projection = project(graph, mapping, occurrences)
         head = baseline_from_projection(projection, mapping, head_sha)
@@ -616,7 +622,8 @@ def _evaluate(repo, env):
                 temporary_cache.write_text(json.dumps(base_side))
                 os.replace(temporary_cache, cache)
         elif base_side is None:
-            base_side = {"payload": deepcopy(head), "layers_of": dict(head_layers), "ranks": ranks}
+            base_side = {"payload": deepcopy(head), "layers_of": dict(head_layers), "ranks": ranks,
+                         "structure": graph["structure"]}
         old_side = _finish(*old_code, "base-by-base-code") if old_code else None
     base = base_side["payload"]
     for side, payload in (("base", base), ("head", head)):
@@ -630,7 +637,10 @@ def _evaluate(repo, env):
     errors.extend(apply_errors)
     comparison = compare(accepted, head, moves, sources)
     errors.extend(comparison["errors"])
+    structure = structure_ratchet.compare(base_side["structure"], graph["structure"])
+    errors.extend(structure["errors"])
     errors.extend(moved_hidden_reverse(accepted, head, moves, sources, comparison))
+    comparison["warnings"].extend(structure["warnings"])
     errors.extend(layer_rules(base, head, base_side["layers_of"], head_layers, ranks, _edges(graph, occurrences),
                               sources, accepted, moves, [e["prefix"] for e in entries["reclassify"]]))
     delta = analyzer_delta(old_side["payload"], base) if old_side else {"digest": None, "reverse_removed": 0, "reverse_added": 0}
@@ -656,6 +666,7 @@ def _evaluate(repo, env):
                + ", ".join(f"{s.split('_')[0]} {drop[s][0]} id/{drop[s][1]} occ" for s in SECTIONS)
                + f"; approvals used: {len(approval_files)}; analyzer: {analyzer}")
     extra = {"measurement": graph, "reference_occurrences": occurrences, "layer_analysis": projection,
+             "base_structure": base_side["structure"],
              "ratchet": comparison, "gate": {"mode": mode, "base": base_sha, "head": head_sha, "dirty": dirty,
                                              "approval_files": approval_files, "analyzer": delta}}
     draft = {"head": head, "base": base, "errors": errors, "delta": delta, "moves": moves["moves"]}

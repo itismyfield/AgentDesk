@@ -324,7 +324,7 @@ esac
 }
 
 async fn owner_install(rt: &Runtime, pane: &InjectPane, active: bool) {
-    use crate::services::discord::queue_io::input_ingress as ingress;
+    use crate::services::discord::queue_io::input_owner::ingress;
     let channel = ChannelId::new(CHANNEL_ID);
     let generation = crate::services::discord::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
@@ -393,7 +393,7 @@ async fn owner_deliver(rt: &Runtime, message: u64, text: &str) {
     tokio::time::timeout(
         WAIT,
         tokio::spawn(async move {
-            crate::services::discord::queue_io::input_ingress::ADOPTS
+            crate::services::discord::queue_io::input_owner::ingress::ADOPTS
                 .scope(true, super::super::boxed_intake(&ctx, &event, &data))
                 .await
         }),
