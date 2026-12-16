@@ -120,7 +120,6 @@ pub(in crate::services::discord) async fn absent(launch: &HerdrLaunchEndpoint) -
     matches!(seen, Ok(Presence::Absent(_)))
 }
 
-/// Claude, and Codex while its Herdr switch is on.
 pub(super) fn hosted_provider(provider: &ProviderKind) -> bool {
     match provider {
         ProviderKind::Claude => true,
