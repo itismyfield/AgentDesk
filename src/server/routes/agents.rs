@@ -53,9 +53,6 @@ pub struct StartAgentTurnBody {
     #[serde(default)]
     pub source: Option<String>,
     /// Optional provider override: "claude" or "codex".
-    /// When set, the turn runs on that provider's channel binding instead
-    /// of the agent's primary channel — lets external babysitters drive
-    /// either side without going through the command bot.
     #[serde(default)]
     pub provider: Option<String>,
     /// Optional explicit channel override (Discord channel id or alias).

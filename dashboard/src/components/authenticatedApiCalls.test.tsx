@@ -249,7 +249,7 @@ describe("settings under token authentication", () => {
 describe("onboarding wizard under token authentication", () => {
   it("hydrates from status and syncs the draft with the tab token", async () => {
     serve({
-      "GET /api/onboarding/status": ok({ setup_mode: "fresh", bot_tokens: { command: "server-command-token" } }),
+      "GET /api/onboarding/status": ok({ setup_mode: "fresh", bot_tokens: { provider: "server-command-token" } }),
       "GET /api/onboarding/draft": ok({ draft: null }),
       "PUT /api/onboarding/draft": ok({ ok: true }),
     });
