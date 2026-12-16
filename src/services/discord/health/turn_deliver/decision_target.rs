@@ -3,13 +3,14 @@
 
 use std::future::Future;
 
-use async_trait::async_trait;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::super::ThreadTurnRuntime;
 use super::{DeliveryPorts, HealthRegistry, HumanInputRequest, ProviderKind, StartAttempt};
 use crate::db::decisions::{self, AttemptState, DecisionProvenance};
 use crate::domain::human_input::HumanInputError;
+use crate::services::discord::decision_drain;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 
 /// How the first attempt of an event ended.
@@ -20,31 +21,17 @@ pub enum FirstAttempt {
     /// Another caller holds this event's workflow; nothing was sent here.
     AlreadyReserved,
     /// Real activity holds the channel: the one original waits for the turn boundary.
-    NormalWait { turn_id: String },
+    NormalWait {
+        turn_id: String,
+    },
     /// A start took the input as its first prompt and answered before the provider read it:
     /// the row stays `may_have_sent` until that turn's receipt settles it. No deliver follows.
-    Started { turn_id: String },
+    Started {
+        turn_id: String,
+    },
     /// Confirmed not sent and closed with this reason; the input is not kept for a retry.
     Failed(String),
-    /// A write may have happened: the row stays `may_have_sent` and nothing is sent again.
-    Unknown(String),
-}
-
-/// What one normalization of an absent or refusing session reported.
-pub enum Normalized {
-    /// The session start carried this input as its first prompt, under this turn. Like any
-    /// start it is no receipt: the event settles from the evidence that turn leaves.
-    FirstPrompt(String),
-    /// A session is up and the input still has to be delivered.
-    Started,
-    NotSentRefused(String),
-    Unknown(String),
-}
-
-/// Brings up the current session of the event's agent and channel, at most once per event.
-#[async_trait]
-pub trait Normalizer: Send + Sync {
-    async fn normalize_once(&self) -> Normalized;
+    Unready(String),
 }
 
 /// The input as the delivery path sees it: the approved actor as author and the event as origin.
@@ -105,7 +92,7 @@ impl Workflow<'_> {
             self.approved.origin(),
             self.approved.channel_id(),
         );
-        let closed = crate::services::discord::decision_drain::close_admitted;
+        let closed = decision_drain::close_admitted;
         if let Err(error) = closed(self.pool, event, &reason).await {
             tracing::warn!(event_id = %self.event, %error, "decision close left for settlement");
         }
@@ -178,20 +165,17 @@ impl Workflow<'_> {
     }
 }
 
-/// Reserves the event and makes its first attempt on the ports `resolve` finds at that moment.
-/// A confirmed refusal continues through one normalization; every other failure ends here.
 pub(super) async fn first_attempt<P, R, RF>(
     pool: &PgPool,
     (event_id, text): (Uuid, &str),
     resolve: R,
-    normalizer: &dyn Normalizer,
 ) -> Result<FirstAttempt, sqlx::Error>
 where
     P: DeliveryPorts,
     R: Fn(&DecisionProvenance) -> RF,
     RF: Future<Output = Result<P, HumanInputError>>,
 {
-    use AttemptState::{MayHaveSent, Normalizing, Resolving};
+    use AttemptState::{Normalizing, Resolving};
     let Some(event) = decisions::load_event(pool, event_id).await? else {
         return Ok(FirstAttempt::NotApproved);
     };
@@ -203,67 +187,61 @@ where
     let Some((_, ticket)) = ticket.filter(|_| event.approves(text)) else {
         return Ok(FirstAttempt::NotApproved);
     };
-    // The run's start is fixed before the row is moved, so boot recovery never reads it as old.
-    crate::services::discord::decision_drain::run(pool).await?;
+    let mut ports = match resolve(&event).await {
+        Err(HumanInputError::RuntimeUnavailable(reason)) => {
+            return Ok(FirstAttempt::Unready(reason));
+        }
+        resolved => resolved,
+    };
+    decision_drain::run(pool).await?;
     if !decisions::reserve_first_attempt(pool, event_id, &ticket).await? {
         return Ok(FirstAttempt::AlreadyReserved);
     }
-    crate::services::discord::decision_drain::note_open();
+    decision_drain::note_open();
     let workflow = Workflow {
         pool,
         event: event_id,
         approved: &event,
     };
     loop {
-        let refusal = match resolve(&event).await {
-            Ok(ports) => match workflow.try_once(&ports).await? {
-                Tried::Done(outcome) => return Ok(outcome),
-                Tried::NotSent(reason) => reason,
-            },
-            // No runtime owns the channel: nothing was touched.
-            Err(HumanInputError::RuntimeUnavailable(reason)) => reason,
+        let refusal = match ports {
+            Ok(ports) => {
+                let tried = workflow.try_once(&ports);
+                match decision_drain::carrying(event.clone(), tried).await? {
+                    Tried::Done(outcome) => return Ok(outcome),
+                    Tried::NotSent(reason) => reason,
+                }
+            }
             Err(error) => return workflow.fail(Resolving, error.kind().to_string()).await,
         };
-        // The update refuses a second normalization of the same event.
         if !workflow.step((Resolving, Normalizing), None, None).await? {
             return workflow.fail(Resolving, refusal).await;
         }
-        match normalizer.normalize_once().await {
-            Normalized::FirstPrompt(turn_id) => {
-                workflow
-                    .step((Normalizing, MayHaveSent), Some(&turn_id), None)
-                    .await?;
-                return Ok(FirstAttempt::Started { turn_id });
-            }
-            Normalized::Started => {
-                if !workflow.step((Normalizing, Resolving), None, None).await? {
-                    return Ok(FirstAttempt::AlreadyReserved);
-                }
-            }
-            Normalized::NotSentRefused(reason) => return workflow.fail(Normalizing, reason).await,
-            Normalized::Unknown(detail) => {
-                workflow
-                    .step((Normalizing, MayHaveSent), None, Some(&detail))
-                    .await?;
-                return Ok(FirstAttempt::Unknown(detail));
-            }
+        ports = resolve(&event).await;
+        if !workflow.step((Normalizing, Resolving), None, None).await? {
+            return Ok(FirstAttempt::AlreadyReserved);
         }
     }
 }
 
 /// Delivers an approved event once on the runtime that owns its channel now. `provider` is the
 /// channel's current binding as the caller just resolved it.
-pub async fn deliver_once(
+pub(crate) async fn deliver_once(
     registry: &HealthRegistry,
     pool: &PgPool,
     (event_id, text): (Uuid, &str),
     provider: &ProviderKind,
-    normalizer: &dyn Normalizer,
+    thread: Option<&ThreadTurnRuntime>,
 ) -> Result<FirstAttempt, sqlx::Error> {
     let resolve = |event: &DecisionProvenance| {
-        registry.live_ports(request_of(event, provider.clone(), text), None, None, None)
+        registry.live_ports(
+            request_of(event, provider.clone(), text),
+            None,
+            thread,
+            None,
+        )
     };
-    first_attempt(pool, (event_id, text), resolve, normalizer).await
+    first_attempt(pool, (event_id, text), resolve).await
 }
 
 #[cfg(test)]

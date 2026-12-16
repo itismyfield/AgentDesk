@@ -414,8 +414,7 @@ pub(super) async fn handle_text_message(
         };
 
         // Sanitize input
-        let sanitized_input =
-            ai_screen::sanitize_user_input(user_text);
+        let sanitized_input = crate::services::discord::decision_drain::turn_input(user_text);
 
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
@@ -1392,6 +1391,8 @@ pub(super) async fn handle_text_message(
                     inflight_offset,
                 )
             });
+        (inflight_state.input_origin_ids)
+            .extend(crate::services::discord::decision_drain::approved_origin(user_text));
         inflight_state.busy_followup_retry_user_msg_id = busy_followup_retry_user_msg_id.get();
         inflight_state.anchorless_turn_mode = placeholderless && placeholder_msg_id.is_none();
         inflight_state.turn_nonce = cancel_token.turn_nonce().map(str::to_owned);

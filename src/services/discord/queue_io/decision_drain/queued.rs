@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{OPEN, RUN, note_open, run, settle};
-use crate::db::decisions::{self, AttemptState};
+use crate::db::decisions::{self, AttemptState, DecisionProvenance};
 use crate::services::turn_orchestrator::Intervention;
 
 /// The origin a queue entry claims under the Decision source, whether or not it names an event.
@@ -18,12 +18,12 @@ pub(crate) fn origin(entry: &Intervention) -> Option<&str> {
 }
 
 /// What a non-owner drain does with the original it dequeued.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Dequeued {
     /// Not a Decision input: the queue runs it as it always did.
     Other,
     /// The approved event, journaled for this one start.
-    Journaled(Uuid),
+    Journaled(DecisionProvenance),
     /// Closed, never approved or not the approved input: it never runs and is not put back.
     Closed,
     /// PG could not be read: the original goes back unrun.
@@ -46,18 +46,18 @@ pub async fn begin(pool: Option<&PgPool>, channel: u64, entry: &Intervention) ->
         _ => return Dequeued::Unread,
     };
     // A Decision original is never merged: one source, the approved actor, the approved bytes.
-    let approved = event.is_some_and(|event| {
+    let approved = event.filter(|event| {
         event.origin() == origin
             && event.channel_id() == channel
             && event.actor_id() == entry.author_id.get()
             && entry.source_message_queued_generations.len() == 1
             && event.approves(&entry.text)
     });
-    if !approved {
+    let Some(approved) = approved else {
         return Dequeued::Closed;
-    }
+    };
     match decisions::begin_write(pool, event_id).await {
-        Ok(true) => Dequeued::Journaled(event_id),
+        Ok(true) => Dequeued::Journaled(approved),
         Ok(false) => {
             let gone = (MayHaveSent, UnknownClosed);
             if let Err(error) = decisions::advance(pool, event_id, gone, None, None).await {

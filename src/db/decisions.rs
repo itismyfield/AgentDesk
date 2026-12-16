@@ -33,6 +33,7 @@ pub enum EventKind {
 /// that the service approved this input; a source string or request metadata never is.
 #[derive(Clone, Debug)]
 pub struct DecisionProvenance {
+    event_id: Uuid,
     kind: EventKind,
     origin: String,
     channel_id: u64,
@@ -41,7 +42,11 @@ pub struct DecisionProvenance {
 }
 
 impl DecisionProvenance {
-    pub(crate) fn kind(&self) -> EventKind {
+    pub fn event_id(&self) -> Uuid {
+        self.event_id
+    }
+
+    pub fn kind(&self) -> EventKind {
         self.kind
     }
 
@@ -64,12 +69,12 @@ impl DecisionProvenance {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl DecisionProvenance {
-    /// An approved event for tests of the code that only accepts one; no PG row backs it.
-    pub(crate) fn for_tests(kind: EventKind, actor_id: u64, text: &str) -> Self {
+    pub fn for_tests(kind: EventKind, actor_id: u64, text: &str) -> Self {
         let event_id = Uuid::new_v4();
         Self {
+            event_id,
             kind,
             origin: format!("decision:{event_id}"),
             channel_id: 7,
@@ -94,6 +99,7 @@ pub async fn load_event(
         // An origin that does not name its own event is not an approval this build understands.
         (event_of_origin(&origin) == Some(event_id)).then_some(())?;
         Some(DecisionProvenance {
+            event_id,
             kind: match kind.as_str() {
                 "selection" => EventKind::Selection,
                 _ => EventKind::Opinion,

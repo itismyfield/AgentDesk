@@ -3,6 +3,7 @@ use super::provider_dispatch::producer_panic;
 use super::turn_context::retired_dm_target;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
+use crate::services::discord::decision_drain;
 use crate::services::discord::live_bridge::register_without_requeue as register_headless_original;
 use crate::services::provider::ProviderRuntimeExt;
 
@@ -63,7 +64,10 @@ async fn start_reserved_headless_turn_admitted(
             "DM turn targets are retired".into(),
         ));
     }
-    let prompt = prompt.trim();
+    let prompt = match decision_drain::is_approved(prompt) {
+        true => prompt,
+        false => prompt.trim(),
+    };
     if prompt.is_empty() {
         return Err(HeadlessTurnStartError::Internal(
             "prompt is required".to_string(),
@@ -202,6 +206,7 @@ async fn start_reserved_headless_turn_admitted(
     live_events.observe_panel_channel_kind(channel_id, is_dm_hint, None);
     let resolved_channel_name_for_session = channel_name_hint
         .clone()
+        .or(early_channel_name)
         .or_else(|| early_resolved_channel_name.clone())
         .or_else(|| {
             super::super::super::adk_session::registered_channel_fallback_name(
@@ -745,7 +750,7 @@ async fn start_reserved_headless_turn_admitted(
             .as_deref(),
         author_name: request_owner_name,
         author_id: request_owner,
-        user_input: ai_screen::sanitize_user_input(prompt),
+        user_input: decision_drain::turn_input(prompt),
     }
     .build();
 

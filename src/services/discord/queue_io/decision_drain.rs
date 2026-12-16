@@ -19,7 +19,9 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, DecisionHeld as Held,
 };
 
+mod approved;
 pub mod queued;
+pub use approved::{approved_origin, carrying, is_approved, preserved_frame, turn_input};
 
 /// Whether a request body claims the Decision source, in its source or its input metadata.
 pub fn self_declared(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
@@ -374,7 +376,7 @@ pub async fn hand_idle(
         }
         Err(_) => return Err(unavailable()),
     }
-    let result = idle(front).await;
+    let result = carrying(approved, idle(front)).await;
     if let Err(error) = settle(pool, Some(mailbox), &row, Some(&result)).await {
         tracing::warn!(%event_id, %error, "decision input left for its next settlement");
     }
