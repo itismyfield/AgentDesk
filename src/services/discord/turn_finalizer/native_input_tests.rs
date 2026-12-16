@@ -4962,18 +4962,25 @@ mod native_receipt_tests;
 
 mod native_closed_lease {
     use super::*;
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::{
+        inflight,
+        turn_finalizer::{
+            native_prepare::{BootInputs, boot_ready},
+            test_support::{advance_closed_placeholder, replay_closed_proof, take_native_orphans},
+        },
+    };
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
 
     #[tokio::test]
     async fn closed_episode_live_retry_acks_once_after_receipt_row_clear_refusal_pg() {
-        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::discord::turn_completion_events;
         use crate::services::discord::turn_finalizer::{
             actor_state::Phase, terminal_handler::native_policy,
         };
-        use crate::services::discord::{inflight, turn_completion_events};
         use crate::services::turn_orchestrator::{QueuePersistenceContext, ReleaseCommit};
         use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
-        use serde_json::json;
-        use std::sync::atomic::Ordering;
 
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let db = TestPostgresDb::create().await;
@@ -4981,6 +4988,7 @@ mod native_closed_lease {
         let shared = b2b_shared(Some(pool.clone()));
         let namespace = format!("claude/{}", shared.token_hash);
         let channel = 9_284_050;
+        let placeholder = channel + 10;
         let f = Fixture::at_namespace(
             runtime.path().join("runtime/injected_frames.json"),
             channel,
@@ -4992,6 +5000,7 @@ mod native_closed_lease {
         let (key, actor) = b2b_active(&f, &shared).await;
         let mut row = b2b_row(&f);
         row.session_key = Some("closed-episode-session".into());
+        row.current_msg_id = placeholder;
         inflight::save_inflight_state(&row).unwrap();
         let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
         let mut entry = LedgerEntry::registered(
@@ -5053,12 +5062,7 @@ mod native_closed_lease {
         );
         let proof = json!({"row": row, "file": source.file, "start": source.offset,
             "end": std::fs::metadata(&source.transcript).unwrap().len()});
-        let stale_boot =
-            crate::services::discord::turn_finalizer::native_prepare::BootInputs::prepare(
-                &runtime.path().join("runtime"),
-                2,
-            )
-            .unwrap();
+        let stale_boot = BootInputs::prepare(&runtime.path().join("runtime"), 2).unwrap();
         let revision = f
             .history
             .native_classification_revision_for_channel(channel)
@@ -5199,20 +5203,16 @@ mod native_closed_lease {
             assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 1);
             if blocked {
                 assert!(events.try_recv().is_err());
+                assert!(take_native_orphans(&shared).is_empty());
                 std::fs::remove_dir(&lock_path).unwrap();
-                let unchanged =
-                    inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel)
-                        .unwrap();
-                inflight::save_inflight_state(&unchanged).unwrap();
-                let advanced =
-                    inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel)
-                        .unwrap();
-                assert!(advanced.save_generation > unchanged.save_generation);
+                advance_closed_placeholder(channel, placeholder);
             }
         }
+        assert_eq!(take_native_orphans(&shared), [(channel, placeholder)]);
         assert!(events.try_recv().unwrap().queue_is_eligible());
         native_policy::reconcile(&mut entry, &shared).await;
         assert!(events.try_recv().is_err());
+        assert!(take_native_orphans(&shared).is_empty());
 
         let mut restarted = b2b_shared(Some(pool.clone()));
         Arc::get_mut(&mut restarted)
@@ -5220,26 +5220,14 @@ mod native_closed_lease {
             .restart
             .current_generation = 2;
         stale_boot.restore(&restarted).await.unwrap();
-        assert!(
-            crate::services::discord::turn_finalizer::native_prepare::boot_ready(
-                &restarted,
-                key.channel_id,
-            )
-            .await
-        );
+        assert!(boot_ready(&restarted, key.channel_id).await);
+        assert!(take_native_orphans(&restarted).is_empty());
         pool.close().await;
         db.drop().await;
     }
 
     #[tokio::test]
     async fn proved_before_crash_resumes_without_an_actor_and_reopening_acked_input_pg() {
-        use crate::db::test_postgres_db::TestPostgresDb;
-        use crate::services::discord::{
-            inflight,
-            turn_finalizer::native_prepare::{BootInputs, boot_ready},
-        };
-        use serde_json::json;
-        use std::sync::atomic::Ordering;
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -5258,7 +5246,7 @@ mod native_closed_lease {
             json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
             &namespace,
         );
-        let mut row = b2b_row(&f);
+        let row = b2b_row(&f);
         let source = f.ticket.source.as_ref().unwrap();
         let proof = json!({"row":row,"file":source.file,"start":source.offset,"end":std::fs::metadata(&source.transcript).unwrap().len()});
         f.history
@@ -5277,11 +5265,8 @@ mod native_closed_lease {
                 .unwrap()
                 .has_open_barrier
         );
-        row.current_msg_id = channel + 10;
-        inflight::save_inflight_state(&row).unwrap();
-        let refreshed =
-            inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
-        assert!(refreshed.save_generation > row.save_generation);
+        let placeholder = channel + 10;
+        advance_closed_placeholder(channel, placeholder);
         let root = runtime.path().join("runtime");
         let id = ChannelId::new(channel);
         BootInputs::prepare(&root, 2)
@@ -5293,14 +5278,7 @@ mod native_closed_lease {
         assert!(settlement.closed_episode_acked() && settlement.outcome.is_none());
         assert!(boot_ready(&shared, id).await);
         assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).is_none());
-        assert!(
-            crate::services::discord::status_panel_orphan_store::is_queued(
-                &ProviderKind::Claude,
-                &shared.token_hash,
-                channel,
-                row.current_msg_id,
-            )
-        );
+        assert_eq!(take_native_orphans(&shared), [(channel, placeholder)]);
         assert!(
             !f.history
                 .native_classification_for_channel(channel)
@@ -5328,13 +5306,13 @@ mod native_closed_lease {
         successor.born_generation = 3;
         inflight::save_inflight_state(&successor).unwrap();
         assert_eq!(
-            next.settle_closed(&f.history, &namespace, &f.ticket, &proof)
-                .await,
+            replay_closed_proof(&next, &f, &namespace, &proof).await,
             Ok(false)
         );
         let retained =
             inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
         assert_eq!(retained.turn_nonce, successor.turn_nonce);
+        assert!(take_native_orphans(&next).is_empty());
         pool.close().await;
         db.drop().await;
     }
