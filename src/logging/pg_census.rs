@@ -32,6 +32,10 @@ const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
 
 static PRODUCTION: OnceLock<Census> = OnceLock::new();
 
+tokio::task_local! {
+    pub static PRESENCE_READER: &'static str;
+}
+
 pub fn path(path: &'static str) -> Span {
     tracing::debug_span!(target: PATH_TARGET, "pg_path", path)
 }
@@ -464,14 +468,21 @@ pub mod test_access {
 
     /// Pool acquires by census path, for futures run under the returned dispatch.
     pub fn acquire_census() -> (tracing::Dispatch, impl Fn(&str) -> u64) {
+        path_census(|row| row.acquires)
+    }
+
+    pub fn statement_census() -> (tracing::Dispatch, impl Fn(&str) -> u64) {
+        path_census(|row| row.statements)
+    }
+
+    fn path_census(
+        count: fn(&super::PathCounts) -> u64,
+    ) -> (tracing::Dispatch, impl Fn(&str) -> u64) {
         let census = Census::new(4_096);
         crate::logging::test_capture::pin_callsite_interest();
         let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(census.layer()));
-        let acquires = move |path: &str| {
-            let counts = census.snapshot();
-            counts.paths.get(path).map_or(0, |row| row.acquires)
-        };
-        (dispatch, acquires)
+        let counts = move |path: &str| census.snapshot().paths.get(path).map_or(0, count);
+        (dispatch, counts)
     }
 
     /// A pool whose acquires reach the census, as the service pool's do.
