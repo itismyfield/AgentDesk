@@ -15,7 +15,7 @@ from scripts.dev_instance.files import InstanceError, safe_absolute
 from scripts.e2e.continuous import budget, channel_lock, release_host, runner
 from scripts.e2e.continuous.store import write_json
 
-from . import NOT_LIVE_BEFORE_DEADLINE, instance, scenario
+from . import instance, is_startup_reason, scenario
 
 SPEC = Path(__file__).with_name("E-66.yaml")
 PROFILES = scenario.AGY_PROFILES
@@ -37,9 +37,10 @@ def report(result, config, run_id):
              "reason": result.get("status")}
     if "instance_id" not in result or "nonce" not in result:
         reasons = result.get("reasons")
-        if (value["status"] == "FAIL" and sent == 0 and isinstance(reasons, dict)
-                and reasons.get("instance") == [NOT_LIVE_BEFORE_DEADLINE]):
-            value["reason"] = NOT_LIVE_BEFORE_DEADLINE
+        causes = reasons.get("instance") if isinstance(reasons, dict) else None
+        if (value["status"] == "FAIL" and sent == 0 and isinstance(causes, list)
+                and len(causes) == 1 and is_startup_reason(causes[0])):
+            value["reason"] = causes[0]
         return value
     reasons, inputs = result.get("reasons") or {}, result.get("inputs") or {}
     evidence = config["state_dir"] / "results" / f"e66-{run_id}.json"
