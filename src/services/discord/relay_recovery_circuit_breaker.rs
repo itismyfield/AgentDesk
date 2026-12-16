@@ -593,7 +593,7 @@ pub(super) async fn queue_or_resume_open_alert_with_enqueue(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -641,13 +641,16 @@ mod tests {
     }
 
     struct FailThenSucceedEnqueue {
-        calls: AtomicUsize,
+        fail: AtomicBool,
+        staged: Mutex<Vec<u64>>,
         expected_channel_id: u64,
     }
 
+    #[derive(Default)]
     struct CrashAfterLocalCommitEnqueue {
-        enqueue_calls: AtomicUsize,
-        activate_calls: AtomicUsize,
+        staged: Mutex<Vec<u64>>,
+        crashed: AtomicBool,
+        activated: Mutex<Vec<i64>>,
     }
 
     struct ProgressThenCancelFailureEnqueue {
@@ -707,9 +710,10 @@ mod tests {
                     .starts_with("relay_reattach_circuit_open:")
             );
             assert!(request.content.contains("자동 redrive만 차단"));
-            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            if self.fail.swap(false, Ordering::SeqCst) {
                 Err("injected enqueue failure".to_string())
             } else {
+                self.staged.lock().unwrap().push(request.channel_id);
                 Ok(1)
             }
         }
@@ -728,17 +732,18 @@ mod tests {
         async fn enqueue(
             &self,
             _pool: Option<&sqlx::PgPool>,
-            _request: &CircuitAlertRequest,
+            request: &CircuitAlertRequest,
         ) -> Result<i64, String> {
-            self.enqueue_calls.fetch_add(1, Ordering::SeqCst);
+            self.staged.lock().unwrap().push(request.channel_id);
             Ok(91)
         }
 
         async fn activate(&self, _pool: Option<&sqlx::PgPool>, id: i64) -> Result<bool, String> {
             assert_eq!(id, 91);
-            if self.activate_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            if !self.crashed.swap(true, Ordering::SeqCst) {
                 Err("injected process loss after local commit".to_string())
             } else {
+                self.activated.lock().unwrap().push(id);
                 Ok(true)
             }
         }
@@ -1293,7 +1298,8 @@ mod tests {
         )
         .expect("serialize inflight");
         let enqueue = FailThenSucceedEnqueue {
-            calls: AtomicUsize::new(0),
+            fail: AtomicBool::new(true),
+            staged: Mutex::default(),
             expected_channel_id: channel.get(),
         };
 
@@ -1324,6 +1330,7 @@ mod tests {
             record_before.baseline_relay_offset
         );
         assert!(!after_failure.alert_queued);
+        assert!(enqueue.staged.lock().unwrap().is_empty());
 
         queue_open_alert_once_with_enqueue(
             &shared, &provider, channel, &episode, &open, 1, &enqueue,
@@ -1346,7 +1353,7 @@ mod tests {
             record_before.baseline_relay_offset
         );
         assert!(after_success.alert_queued);
-        assert_eq!(enqueue.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(*enqueue.staged.lock().unwrap(), [channel.get()]);
         assert_eq!(
             shared.tmux_watchers.len(),
             0,
@@ -1389,10 +1396,7 @@ mod tests {
         else {
             panic!("episode must open before staging");
         };
-        let enqueue = CrashAfterLocalCommitEnqueue {
-            enqueue_calls: AtomicUsize::new(0),
-            activate_calls: AtomicUsize::new(0),
-        };
+        let enqueue = CrashAfterLocalCommitEnqueue::default();
 
         queue_or_resume_open_alert_with_enqueue(
             &shared, &provider, channel, &episode, &open, 1, None, &enqueue,
@@ -1407,6 +1411,8 @@ mod tests {
             panic!("failed activation must retain the exact staged obligation");
         };
         assert_eq!(staged_id, 91);
+        assert!(enqueue.crashed.load(Ordering::SeqCst));
+        assert!(enqueue.activated.lock().unwrap().is_empty());
 
         queue_or_resume_open_alert_with_enqueue(
             &shared,
@@ -1427,8 +1433,8 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(enqueue.enqueue_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(enqueue.activate_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(*enqueue.staged.lock().unwrap(), [channel.get()]);
+        assert_eq!(*enqueue.activated.lock().unwrap(), [staged_id]);
     }
 
     #[tokio::test]
@@ -1450,10 +1456,7 @@ mod tests {
         else {
             panic!("episode must open");
         };
-        let enqueue = CrashAfterLocalCommitEnqueue {
-            enqueue_calls: AtomicUsize::new(0),
-            activate_calls: AtomicUsize::new(0),
-        };
+        let enqueue = CrashAfterLocalCommitEnqueue::default();
         queue_or_resume_open_alert_with_enqueue(
             &shared, &provider, channel, &episode, &open, 1, None, &enqueue,
         )

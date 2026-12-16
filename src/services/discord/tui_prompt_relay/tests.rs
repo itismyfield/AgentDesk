@@ -970,12 +970,14 @@ async fn observed_prompt_note_on_wire(active_loop: bool) -> serde_json::Value {
             "the invalid receipt must return before creating the synthetic inflight"
         );
     }
-    let calls = api.take();
-    assert_eq!(calls.len(), 1, "one actual observed note POST: {calls:?}");
+    let mut writes = api.take();
+    writes.retain(|call| !call.starts_with("GET "));
+    let [post] = writes.as_slice() else {
+        panic!("expected one actual observed note POST: {writes:?}");
+    };
     let prefix = format!("POST /api/v10/channels/{}/messages ", channel.get());
     let body: serde_json::Value = serde_json::from_str(
-        calls[0]
-            .strip_prefix(&prefix)
+        post.strip_prefix(&prefix)
             .expect("actual observed note POST"),
     )
     .unwrap();

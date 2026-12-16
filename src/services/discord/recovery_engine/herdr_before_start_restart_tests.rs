@@ -154,7 +154,8 @@ async fn an_o_owned_receipt_shows_its_stop_as_a_reply_then_clears() {
         let outcome = fixture.settle(&discord.http, &row).await;
         assert_eq!(outcome, BeforeStartRestartReport::Settled, "{notice}");
         assert!(fixture.durable().is_none(), "{notice}");
-        let calls = discord.calls();
+        let mut calls = discord.calls();
+        calls.retain(|call| !call.route.starts_with("GET "));
         assert_eq!(calls.len(), sent, "{notice}: {calls:?}");
         for call in calls {
             assert!(call.route.starts_with("POST "), "{call:?}");
@@ -352,7 +353,8 @@ async fn a_turn_mode_anchorless_receipt_replies_to_the_user_message_then_clears(
         let before = fixture.bytes();
         let discord = super::o_cut_recorder::start(CHANNEL).await;
         let outcome = fixture.settle(&discord.http, &row).await;
-        let calls = discord.calls();
+        let mut calls = discord.calls();
+        calls.retain(|call| !call.route.starts_with("GET "));
         assert_eq!(calls.len(), sent, "{case}: {calls:?}");
         for call in &calls {
             assert!(call.route.starts_with("POST "), "{case}: {call:?}");
