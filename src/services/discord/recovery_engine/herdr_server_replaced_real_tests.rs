@@ -60,7 +60,11 @@ impl Real {
         use std::os::unix::fs::MetadataExt;
 
         let config = std::fs::metadata(self.home.home.join(".config/herdr/config.toml")).unwrap();
-        let changed = UNIX_EPOCH + Duration::new(config.ctime().try_into().unwrap(), config.ctime_nsec().try_into().unwrap());
+        let changed = UNIX_EPOCH
+            + Duration::new(
+                config.ctime().try_into().unwrap(),
+                config.ctime_nsec().try_into().unwrap(),
+            );
         let written = config.modified().unwrap().max(changed);
         poll_within(
             async || {

@@ -405,13 +405,11 @@ mod tests {
         // the dcserver-side DB-down signal. It must name the attempt count and
         // carry the final error so the stderr log alone explains the exit.
         let failure = futures::executor::block_on(connect_with_backoff(
-            || {
-                async {
-                    Err::<Option<u32>, _>(PgConnectFailure::from_sqlx(
-                        "connect postgres startup/migrate pool",
-                        sqlx::Error::PoolTimedOut,
-                    ))
-                }
+            || async {
+                Err::<Option<u32>, _>(PgConnectFailure::from_sqlx(
+                    "connect postgres startup/migrate pool",
+                    sqlx::Error::PoolTimedOut,
+                ))
             },
             |_delay| async {},
             || true,

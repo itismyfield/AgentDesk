@@ -367,12 +367,15 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
     assert_eq!(reused.unwrap().get(), FIRST);
 
     let calls = mock.successful_requests_for(MAIN);
-    assert!(calls.iter().all(|call| {
-        call.starts_with("GET ")
-            || call.starts_with("POST /api/v10/channels/871401/messages ")
-            || call.starts_with("POST /api/v10/channels/871401/messages/871411/threads ")
-            || call.starts_with("PATCH ")
-    }), "{calls:?}");
+    assert!(
+        calls.iter().all(|call| {
+            call.starts_with("GET ")
+                || call.starts_with("POST /api/v10/channels/871401/messages ")
+                || call.starts_with("POST /api/v10/channels/871401/messages/871411/threads ")
+                || call.starts_with("PATCH ")
+        }),
+        "{calls:?}"
+    );
     let posts = calls
         .iter()
         .filter_map(|request| request.strip_prefix("POST /api/v10/channels/871401/messages "))
@@ -412,7 +415,9 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
     assert_eq!(
         calls
             .iter()
-            .filter(|call| call.starts_with("POST /api/v10/channels/871401/messages/871411/threads "))
+            .filter(
+                |call| call.starts_with("POST /api/v10/channels/871401/messages/871411/threads ")
+            )
             .count(),
         1
     );

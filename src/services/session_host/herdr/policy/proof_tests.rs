@@ -66,9 +66,13 @@ async fn semantic_false_and_whole_checker_are_both_required() {
                 .is_ok(),
             "semantic boolean false must pass: {text}"
         );
-        let failed = FixtureChecker { result: Err(Unverified::Diagnostics) };
+        let failed = FixtureChecker {
+            result: Err(Unverified::Diagnostics),
+        };
         assert_eq!(
-            ProofCache::default().next_restart(source.clone(), &failed).await,
+            ProofCache::default()
+                .next_restart(source.clone(), &failed)
+                .await,
             Err(Unverified::Diagnostics),
             "a semantic false alone cannot establish startup proof: {text}"
         );

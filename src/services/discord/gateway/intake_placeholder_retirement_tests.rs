@@ -9,7 +9,10 @@ fn intake_post_and_edit_expose_processing_not_standalone_dots() {
         root.path(),
     );
     let (_, calls) = placeholder_tests::runtime().block_on(placeholder_tests::exercise(false));
-    let [(post_method, post_path, post), (patch_method, patch_path, patch)] = calls.as_slice()
+    let [
+        (post_method, post_path, post),
+        (patch_method, patch_path, patch),
+    ] = calls.as_slice()
     else {
         panic!("expected one placeholder POST and one PATCH: {calls:?}");
     };

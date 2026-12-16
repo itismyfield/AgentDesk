@@ -84,8 +84,10 @@ mod placeholder_tests {
         );
         for fail in [false, true] {
             let (results, calls) = runtime().block_on(exercise(fail));
-            let [(post_method, post_path, post), (patch_method, patch_path, patch)] =
-                calls.as_slice()
+            let [
+                (post_method, post_path, post),
+                (patch_method, patch_path, patch),
+            ] = calls.as_slice()
             else {
                 panic!("expected one placeholder POST and one PATCH: {calls:?}");
             };

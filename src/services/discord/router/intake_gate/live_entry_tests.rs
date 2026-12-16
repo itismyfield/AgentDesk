@@ -207,7 +207,10 @@ async fn verify_channel_reads(
             .filter(|(method, seen)| *method == Method::GET && seen == &path)
             .count()
     };
-    assert!(channel_reads() > 0, "the denied input used the verified channel");
+    assert!(
+        channel_reads() > 0,
+        "the denied input used the verified channel"
+    );
     assert!(
         String::from_utf8_lossy(&trace.0.lock().unwrap())
             .lines()
@@ -242,7 +245,10 @@ async fn verify_channel_reads(
     let before = channel_reads();
     Box::pin(restore(None)).await;
     let without_hint = channel_reads() - before;
-    assert!(hinted.into_iter().all(|reads| reads + 1 == without_hint), "a DM hint skips the extra Discord lookup");
+    assert!(
+        hinted.into_iter().all(|reads| reads + 1 == without_hint),
+        "a DM hint skips the extra Discord lookup"
+    );
     verify_channel_policy_fallbacks(transport, data, original.channel_id).await;
     transport.calls.lock().unwrap().clear();
 }

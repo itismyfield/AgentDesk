@@ -364,7 +364,9 @@ async fn t7638_an_idle_launcher_is_waited_out_then_one_server_starts() {
         async || {
             let selection = tokio::task::spawn_blocking(move || {
                 HostOs.herdr_processes().map(|processes| {
-                    let process = processes.into_iter().find(|part| part.pid == launcher_pid)?;
+                    let process = processes
+                        .into_iter()
+                        .find(|part| part.pid == launcher_pid)?;
                     Some(select(&process.argv?, &process.environ?))
                 })
             })

@@ -473,7 +473,10 @@ fn a_pre_write_herdr_gate_refusal_has_no_unknown_attempt() {
             result,
             Completion::NotSent(NoKey::new(Cause::PaneUnavailable, "PaneUnavailable"))
         );
-        assert!(replaced.load(Ordering::SeqCst), "the original pane was replaced");
+        assert!(
+            replaced.load(Ordering::SeqCst),
+            "the original pane was replaced"
+        );
         assert!(pane.rig.sends().is_empty());
         let snapshot = runtime
             .block_on(mailbox.v2_request(|s| s.as_ref().unwrap().json()))

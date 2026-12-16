@@ -280,7 +280,10 @@ fn judgments_fold_once_per_log_and_replay_the_prefix_before_filtering() {
     filetime::set_file_mtime(&replacement, mtime).unwrap();
     fs::rename(&replacement, &path).unwrap();
     let changed = judge(2).unwrap();
-    assert!(refolded.replace(false), "replacement must refresh the judgment");
+    assert!(
+        refolded.replace(false),
+        "replacement must refresh the judgment"
+    );
     assert_eq!(
         changed
             .iter()

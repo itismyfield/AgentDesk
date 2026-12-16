@@ -461,7 +461,10 @@ async fn key_promotion_live_failed_unknown_foreign_server_and_pending_hold_pg() 
         .await
         .unwrap_err();
     assert!(reappeared.load(std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(conflict.conflict_kind(), Some(SessionIdentityConflictKind::OwnershipMismatch));
+    assert_eq!(
+        conflict.conflict_kind(),
+        Some(SessionIdentityConflictKind::OwnershipMismatch)
+    );
     assert_eq!(
         state(&pool).await,
         before,

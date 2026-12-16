@@ -50,11 +50,7 @@ impl Mock {
             reply: Arc::new(Mutex::new(reply)),
             stop: Arc::default(),
         };
-        let (seen, reply, stop) = (
-            mock.seen.clone(),
-            mock.reply.clone(),
-            mock.stop.clone(),
-        );
+        let (seen, reply, stop) = (mock.seen.clone(), mock.reply.clone(), mock.stop.clone());
         thread::spawn(move || {
             while let Ok((stream, _)) = listener.accept() {
                 if stop.load(Ordering::SeqCst) {
@@ -77,9 +73,14 @@ impl Mock {
 
     fn take_post(&self) -> Seen {
         let requests = std::mem::take(&mut *self.seen.lock().unwrap());
-        let [request]: [Seen; 1] = requests.try_into().expect("one terminate POST without retry");
+        let [request]: [Seen; 1] = requests
+            .try_into()
+            .expect("one terminate POST without retry");
         assert_eq!(request.line, format!("POST {PATH} HTTP/1.1"));
-        assert_eq!(serde_json::from_str::<Value>(&request.body).unwrap(), body());
+        assert_eq!(
+            serde_json::from_str::<Value>(&request.body).unwrap(),
+            body()
+        );
         request
     }
 }
@@ -131,7 +132,6 @@ fn answer(mut stream: TcpStream, seen: &Mutex<Vec<Seen>>, reply: Reply) {
         Reply::Redirect(status, location) => {
             (status, format!("location: {location}\r\n"), String::new())
         }
-
     };
     let response = format!(
         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{payload}",
@@ -316,15 +316,21 @@ fn act_cli_terminate_stalled_server_times_out_once() {
     stalled.set_nonblocking(true).unwrap();
     let _env = env(None, None);
     let base = format!("http://{}", stalled.local_addr().unwrap());
-    let client = thread::spawn(move || post_local(&base, PATH, &body(), Duration::from_millis(300)));
+    let client =
+        thread::spawn(move || post_local(&base, PATH, &body(), Duration::from_millis(300)));
     let result = join_within(client, Duration::from_secs(10));
     assert!(
         matches!(result, Err(LocalPostError::Transport(_))),
         "{result:?}"
     );
-    let (stream, _) = stalled.accept().expect("the terminate POST reached the server");
+    let (stream, _) = stalled
+        .accept()
+        .expect("the terminate POST reached the server");
     let request = read_request(&stream);
     assert_eq!(request.line, format!("POST {PATH} HTTP/1.1"));
-    assert_eq!(serde_json::from_str::<Value>(&request.body).unwrap(), body());
+    assert_eq!(
+        serde_json::from_str::<Value>(&request.body).unwrap(),
+        body()
+    );
     assert_no_connection(&stalled);
 }

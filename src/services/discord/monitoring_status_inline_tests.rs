@@ -276,5 +276,10 @@ async fn monitoring_store_render_posts_and_edits_one_inline_provider_surface() {
             .unwrap()
             .contains("coord \\`events\\` (+1줄)")
     );
-    assert!(edit.3["content"].as_str().unwrap().contains("latest (+2줄)"));
+    assert!(
+        edit.3["content"]
+            .as_str()
+            .unwrap()
+            .contains("latest (+2줄)")
+    );
 }
