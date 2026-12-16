@@ -1048,7 +1048,7 @@ mod custody_notice_drain_tests {
             .unwrap();
         finish(db, pool).await;
 
-        let output = "재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.";
+        let output = "이 턴 출력 일부가 전달되지 않았을 수 있음.";
         assert_eq!(posts.len(), 1);
         assert!(posts[0].1["content"].as_str().unwrap().contains(output));
         assert_eq!(old_state, "cancelled");

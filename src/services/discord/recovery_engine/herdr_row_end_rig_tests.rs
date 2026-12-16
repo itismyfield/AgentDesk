@@ -565,7 +565,7 @@ impl Run {
     }
 
     fn interrupted(&self) -> String {
-        interrupted_recovery_message(&self.row, "")
+        interrupted_recovery_message("")
     }
 
     /// The next input waiting in the queue, and each time the idle kickoff takes it with whether
