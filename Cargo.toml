@@ -6,7 +6,7 @@ description = "AI agent orchestration platform"
 license = "MIT"
 
 [workspace]
-members = ["crates/adk-base", "crates/adk-discord", "crates/adk-engine", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support", "crates/adk-upper-relay"]
+members = ["crates/adk-base", "crates/adk-discord", "crates/adk-engine", "crates/adk-failure-policy", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support", "crates/adk-upper-relay"]
 resolver = "3"
 
 [lib]
@@ -48,6 +48,7 @@ test-support = ["adk-discord/test-support", "adk-engine/test-support", "adk-runt
 adk-base = { path = "crates/adk-base" }
 adk-discord = { path = "crates/adk-discord" }
 adk-engine = { path = "crates/adk-engine" }
+adk-failure-policy = { path = "crates/adk-failure-policy" }
 adk-runtime = { path = "crates/adk-runtime" }
 adk-test-support = { path = "crates/adk-test-support", optional = true }
 adk-store = { path = "crates/adk-store" }

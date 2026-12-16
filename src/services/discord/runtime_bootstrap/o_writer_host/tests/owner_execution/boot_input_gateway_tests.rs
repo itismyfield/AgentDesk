@@ -698,15 +698,16 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 assert_eq!(handles.len(), 1);
                 crate::test_support::wait::poll_within(
                     async || {
-                        (!host::process_readiness().is_hosted(f.channel))
-                            .then_some(())
-                            .ok_or_else(|| "writer has not settled the startup failure".into())
+                        host::channel_startup_failure(f.channel)
+                            .map(|_| ())
+                            .ok_or_else(|| "writer has not recorded the startup failure".into())
                     },
                     Duration::from_secs(5),
                     "permanent store recovery refusal",
                 )
                 .await
                 .unwrap();
+                assert!(host::process_readiness().is_hosted(f.channel));
                 crate::test_support::wait::await_within(
                     handles.pop().unwrap().stop_and_join(),
                     Duration::from_secs(5),

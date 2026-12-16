@@ -14,6 +14,8 @@
 
 use std::sync::Arc;
 
+use adk_failure_policy::{Failure, resolve};
+
 // Mirror the discord module's `serenity` alias (the crate-wide convention) so
 // `serenity::Http` resolves to the poise re-export, matching the call sites.
 use poise::serenity_prelude as serenity;
@@ -123,14 +125,12 @@ async fn routing_orphan_tmux_alive(
     tmux_session_name: Option<&str>,
 ) -> Option<bool> {
     let Some(name) = tmux_session_name else {
-        tracing::warn!(
-            channel_id = state.channel_id,
-            "recovery: routing-orphaned row names no tmux session; pane unmeasured, so no budget force-clear"
-        );
+        warn_unproved(state.channel_id, "pane_not_named");
         return Some(routing_orphan_pane_alive(PaneLiveness::ProbeError));
     };
     let liveness = host_liveness::observe_liveness(name, Some(state));
     if liveness == SessionLiveness::Unknown {
+        warn_unproved(state.channel_id, "pane_liveness_unknown");
         return None;
     }
     if routing_orphan_pane_alive(host_liveness::as_pane_liveness(liveness)) {
@@ -150,6 +150,17 @@ async fn routing_orphan_tmux_alive(
         KeyedTeardown::Cleared(_) | KeyedTeardown::RowMissing => Some(false),
         KeyedTeardown::Kept => None,
     }
+}
+
+fn warn_unproved(channel_id: u64, reason: &'static str) {
+    resolve(Failure::IntegrityUnproved, |alarm| {
+        tracing::warn!(
+            channel_id,
+            reason,
+            ?alarm,
+            "routing-orphaned row has no trusted pane evidence"
+        )
+    });
 }
 
 /// Finalize a restart-time inflight row whose bot/channel routing CHANGED while
