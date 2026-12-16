@@ -1281,3 +1281,20 @@ mod preferred_holder {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn gateway_reacquire_deadline_rejects_stuck_and_late_authority_with_alarm() {
+    use adk_failure_policy::Disposition;
+
+    let (_capture, reader) = observability_capture();
+    let window = expiry::ReacquireWindow::begin();
+    assert_eq!(window.proof(async { 41 }).await, Some(41));
+    let (result, ()) = tokio::join!(
+        window.proof(std::future::pending::<u64>()),
+        tokio::time::advance(expiry::REACQUIRE_CAP),
+    );
+    assert_eq!(result, None);
+    assert_eq!(window.proof(async { 42 }).await, None);
+    assert_eq!(window.alarm("claude", 43), Disposition::Halt);
+    assert!(observability_logs(reader).contains("gateway lease re-acquire cap reached"));
+}

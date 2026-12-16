@@ -1,5 +1,6 @@
 //! A joined writer can restart once under its original claim.
 
+use super::super::actor::native_input::hold_after_policy;
 use super::recover::recover;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
@@ -11,7 +12,6 @@ impl<I: HostIo> Hosted<'_, I> {
         let mut retried = false;
         let mut observed = missing::Observation::default();
         loop {
-            // Preserve evidence from before this run, including changes before it joined.
             let known: Vec<_> = store
                 .cursors()
                 .map(|cursor| {
@@ -19,8 +19,19 @@ impl<I: HostIo> Hosted<'_, I> {
                     (cursor.source.clone(), present)
                 })
                 .collect();
-            let Some(absent) = unless_stopped(&self.stopping, observed.starting(&self)).await
-            else {
+            let start = resume::with_proof_budget(Box::pin(observed.starting(&self)), |alarm| {
+                hold_after_policy(
+                    &self.alarms,
+                    channel,
+                    "missing-source restart metadata wait cap reached",
+                    alarm,
+                );
+            });
+            let Some(observation) = unless_stopped(&self.stopping, start).await else {
+                break;
+            };
+            let Some(absent) = observation else {
+                self.quarantine().await;
                 break;
             };
             #[cfg(unix)]
@@ -29,7 +40,7 @@ impl<I: HostIo> Hosted<'_, I> {
                 break;
             };
             let alarm = &cause.alarm;
-            tracing::error!(channel, ?alarm, "[tui_o] writer stopped and stays stopped");
+            tracing::error!(channel, ?alarm, "[tui_o] writer actor stopped");
             if retried {
                 self.alarms.resume_pending(channel, false);
             }
@@ -122,12 +133,29 @@ impl<I: HostIo> Hosted<'_, I> {
         observed: &mut missing::Observation,
         claude: Option<&missing::ClaudeMissing>,
     ) -> Option<ChannelStore> {
+        let mut budget = resume::ProofBudget::default();
+        let mut retry = false;
         loop {
+            let proof = async {
+                if retry {
+                    tokio::time::sleep(actor::POLL_INTERVAL).await;
+                }
+                observed
+                    .wait_for_evidence(self, source, known, claude)
+                    .await
+            };
             let successor = unless_stopped(
                 &self.stopping,
-                observed.wait_for_evidence(self, source, known, claude),
+                budget.wait(Box::pin(proof), |alarm| {
+                    hold_after_policy(
+                        &self.alarms,
+                        self.channel,
+                        "missing-source evidence wait cap reached",
+                        alarm,
+                    );
+                }),
             )
-            .await?;
+            .await??;
             let mut store = self.replay(cause)?;
             let Some((claude, successor)) = claude.zip(successor) else {
                 return Some(store);
@@ -135,9 +163,7 @@ impl<I: HostIo> Hosted<'_, I> {
             unless_stopped(&self.stopping, until_owned(self.gate)).await?;
             match claude.retire(self, &mut store, &successor) {
                 Ok(true) => return Some(store),
-                Ok(false) => {
-                    unless_stopped(&self.stopping, tokio::time::sleep(actor::POLL_INTERVAL)).await?
-                }
+                Ok(false) => retry = true,
                 Err(error) => {
                     hold(
                         &self.alarms,
@@ -161,7 +187,7 @@ impl<I: HostIo> Hosted<'_, I> {
 
     fn replay(&self, cause: &StopCause) -> Option<ChannelStore> {
         match recover(self.runtime_root, self.channel, cause.unsent.as_ref()) {
-            Ok(Recovered::Store(store)) => self.safe_replay(store),
+            Ok(Recovered::Store(store)) => self.safe_replay(*store),
             Ok(Recovered::Fresh(_)) => {
                 hold(&self.alarms, self.channel, "init missing on resume");
                 None
@@ -190,7 +216,14 @@ impl<I: HostIo> Hosted<'_, I> {
     async fn retry_io(&self, cause: &StopCause) -> Option<ChannelStore> {
         let mut backoff = resume::Backoff::default();
         loop {
-            let wait = backoff.next_wait();
+            let wait = backoff.next_wait(|alarm| {
+                hold_after_policy(
+                    &self.alarms,
+                    self.channel,
+                    "writer store retry cap reached",
+                    alarm,
+                );
+            })?;
             tracing::warn!(
                 channel = self.channel, ?wait,
                 io = ?cause.io, "[tui_o] waiting to replay after a transient store halt"
@@ -200,7 +233,7 @@ impl<I: HostIo> Hosted<'_, I> {
             let recovered = recover(self.runtime_root, self.channel, cause.unsent.as_ref());
             phase.finish(if recovered.is_ok() { "ok" } else { "held" });
             match recovered {
-                Ok(Recovered::Store(store)) => return self.safe_replay(store),
+                Ok(Recovered::Store(store)) => return self.safe_replay(*store),
                 Err(error) if error.transient => {
                     tracing::warn!(
                         channel = self.channel,

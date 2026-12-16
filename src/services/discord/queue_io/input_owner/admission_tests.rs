@@ -1363,6 +1363,51 @@ async fn hold_bound_target_running_idle_screen_open_transcript_notices_once_pg()
 }
 
 #[tokio::test(start_paused = true)]
+async fn hold_bound_remaining_lease_alarms_and_stops_retrying_without_ownership_proof() {
+    crate::logging::test_capture::pin_callsite_interest();
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let rig = Rig::open(84_343, ProviderKind::Claude, None, true).await;
+    let capture = Capture::new(
+        rig.channel.get(),
+        WitnessSample {
+            transcript: Transcript::Unknown,
+            ..WitnessSample::at("herdr", CLAUDE_DRAFT)
+        },
+    );
+    let logs = Logs::default();
+    let _dispatch = tracing::dispatcher::set_default(&logs.dispatch());
+    rig.lease(Some(OLD_MESSAGE)).await;
+    let mut events = turn_completion_events::subscribe_turn_completion_events(&rig.shared);
+
+    rig.hold().await;
+    step(BOUND).await;
+    until(
+        || capture.reads() == 1,
+        "first read evaluated the held lease",
+    )
+    .await;
+    let cap = Duration::from_secs(600);
+    step(cap - BOUND).await;
+    until(
+        || logs.read().contains("input_hold_bound_retry_cap"),
+        "lease hold exhausted its budget",
+    )
+    .await;
+    rig.kept().await;
+    assert_eq!(capture.reads(), 1);
+    step(RETRY * 2).await;
+    drive::wake(rig.drive.clone());
+    ready_tasks().await;
+    assert_eq!(
+        capture.reads(),
+        1,
+        "same source cannot reopen the automatic lease probe"
+    );
+    assert!(events.try_recv().is_err());
+    assert_eq!(logs.read().matches("input_hold_bound_retry_cap").count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn hold_bound_target_ended_transcript_releases_with_unread_or_missing_capture() {
     let _root = TestRuntimeRootGuard::with_isolated_config();
     let cases = [
