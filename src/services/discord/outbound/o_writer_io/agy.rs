@@ -458,7 +458,8 @@ mod tests {
         use crate::services::tui_o::writer::agy_delivery::QueueEvidence;
         use crate::services::turn_orchestrator::{
             ActiveTurnKind, ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
-            TurnAdmissionOrder, queued_head::root_test_support::{human, queue, root},
+            TurnAdmissionOrder,
+            queued_head::root_test_support::{human, queue, root},
         };
 
         let _root = root();

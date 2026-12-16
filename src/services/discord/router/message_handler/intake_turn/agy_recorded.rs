@@ -412,13 +412,16 @@ async fn recorded_sealed_exit(restart: bool) {
     use crate::services::discord::{
         increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
         queue_io::mailbox_try_start_turn_behind_queue as start_next,
-        runtime_store::{allocate_and_publish_process_generation_for_tests as boot, process_generation},
+        runtime_store::{
+            allocate_and_publish_process_generation_for_tests as boot, process_generation,
+        },
     };
     use crate::services::tui_o::{
         channel_policy::BootChannels,
         writer::agy_delivery::{
-            Evidence, LiveTransport, Piece, Post, Transport, idle_clear,
+            Evidence, LiveTransport, Piece, Post, Transport,
             boot_recovery::{self, RecoveryScope},
+            idle_clear,
         },
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};
