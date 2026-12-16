@@ -249,11 +249,14 @@ impl HeadLedger {
         &mut self,
         message: MessageId,
         nonce: &str,
-        namespace: &str,
+        (namespace, attempt): (&str, &str),
         key: &v2_types::AttemptRef,
         originals: &[QueueIdentity],
     ) -> Result<(), String> {
-        let held = self.holds_native_primary(message, nonce, Some((namespace, &key.attempt.nonce)));
+        if key.attempt.nonce != attempt || key.identity.primary != message.get() {
+            return Err("native lease release claim changed".into());
+        }
+        let held = self.holds_native_primary(message, nonce, Some((namespace, attempt)));
         let owner = self.v2.as_mut().ok_or("native queue not adopted")?;
         if held {
             owner.settle_native(

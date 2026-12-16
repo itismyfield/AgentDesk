@@ -106,13 +106,10 @@ impl ClearProgress {
         };
         let selector = serde_json::from_value::<SelectorSnapshot>(value.clone())
             .map_err(|_| "native boot selector invalid")?;
-        if !namespace
-            .split_once('/')
-            .is_some_and(|(provider, token)| selector.matches_scope(provider, token, channel))
-        {
-            return Err("native boot selector scope mismatch");
+        match namespace.split_once('/') {
+            Some((provider, token)) if selector.matches_scope(provider, token, channel) => Ok(()),
+            _ => Err("native boot selector scope mismatch"),
         }
-        Ok(())
     }
 
     pub fn selector_result(&self) -> Option<SelectorResult> {

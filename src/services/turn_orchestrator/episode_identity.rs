@@ -323,15 +323,13 @@ pub(super) fn finish_turn_if_matches(
             if let Some(episode) = claim.episode().filter(|episode| {
                 claim.step() == native_settlement::EffectStep::ReleaseLease
                     && claim.channel() == channel_id.get()
-                    && claim.attempt().key == key.attempt.nonce
-                    && key.identity.primary == expected_user_message_id.get()
                     && episode.user_message_id == expected_user_message_id.get()
                     && turn_nonce_guard.named_nonce() == Some(episode.turn_nonce.as_str())
             }) {
                 state.queued_head.settle_native_release(
                     expected_user_message_id,
                     &episode.turn_nonce,
-                    &claim.attempt().namespace,
+                    (&claim.attempt().namespace, &claim.attempt().key),
                     &key,
                     &originals,
                 )
