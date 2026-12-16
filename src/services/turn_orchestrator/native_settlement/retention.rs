@@ -256,18 +256,11 @@ impl Budget {
             .attempts
             .iter()
             .filter(|(_, attempt)| obligation(&state.floor, attempt) == Obligation::Debt);
-        let effects = state
-            .effects
-            .iter()
-            .filter(|(_, debt)| debt.next().is_some());
+        let effects = state.effects.iter()
+            .filter(|(_, debt)| debt.next().is_some()).map(|entry| packed_size(&entry));
+        let fixed = state.clear.as_ref().map_or(0, packed_size) + state.controls.size();
         held.clone().count() <= self.debt
-            && held
-                .map(size)
-                .chain(effects.map(|entry| packed_size(&entry)))
-                .sum::<usize>()
-                + state.clear.as_ref().map_or(0, packed_size)
-                + state.controls.size()
-                <= self.debt_bytes
+            && held.map(size).chain(effects).sum::<usize>() + fixed <= self.debt_bytes
     }
 
     pub(super) fn prune(&self, state: &mut State, excess: usize) {

@@ -29,6 +29,8 @@ use std::{
 };
 use tracing::Instrument;
 
+use super::native_terminal::stamp as capture_stamp;
+
 /// Records an executed primary's completion once its result is durable and before its row CAS.
 /// A missing or replaced row, or an unreadable run, ends the step without records.
 #[cfg(any(test, feature = "test-support"))]
@@ -106,13 +108,6 @@ pub async fn record(
         .await;
 }
 
-pub(in crate::services::discord::turn_finalizer) fn capture_stamp(
-    source: &Source,
-    file: &std::fs::File,
-) -> Result<crate::services::tui_o::shadow::capture::Fingerprint, String> {
-    super::native_terminal::stamp(source, file)
-}
-
 pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     owner: &Attempt,
     evidence: &Evidence,
@@ -127,6 +122,7 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     };
     let [refusal_start, end] = refusal.unwrap_or([member_end, evidence.range.1]);
     if source.provider != "claude"
+        || start >= member_end
         || refusal_start < member_end
         || refusal_start >= end
         || end > evidence.range.1
