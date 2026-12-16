@@ -142,10 +142,16 @@ mod tests {
             let mut posts = calls.iter().filter(|call| call.route.starts_with("POST "));
             let post = posts.next().expect("the rejected marker must be reposted");
             assert!(posts.next().is_none(), "duplicate restart marker");
-            assert!(post.route.ends_with(&format!("/channels/{CHANNEL}/messages")));
+            assert!(
+                post.route
+                    .ends_with(&format!("/channels/{CHANNEL}/messages"))
+            );
             assert_eq!(post.content.as_deref(), Some(marker.as_str()));
             assert!(
-                calls.iter().filter_map(|call| call.content.as_deref()).all(|body| !body.contains(PARTIAL))
+                calls
+                    .iter()
+                    .filter_map(|call| call.content.as_deref())
+                    .all(|body| !body.contains(PARTIAL))
             );
         })
         .await;

@@ -574,12 +574,15 @@ fn e08_non_owner_real_forward_once_pg() {
             match case {
                 "lost" => {
                     assert_eq!(status, StatusCode::BAD_GATEWAY);
-                    let killed = received.iter().filter(|request| {
-                        request.method == "POST"
-                            && request.path.ends_with("/force-kill")
-                            && request.answered.0 == StatusCode::OK
-                            && request.answered.1["ok"].as_bool() == Some(true)
-                    }).count();
+                    let killed = received
+                        .iter()
+                        .filter(|request| {
+                            request.method == "POST"
+                                && request.path.ends_with("/force-kill")
+                                && request.answered.0 == StatusCode::OK
+                                && request.answered.1["ok"].as_bool() == Some(true)
+                        })
+                        .count();
                     assert_eq!(killed, 1, "the owner must apply the kill exactly once");
                     assert_eq!(after.closes(), before.closes());
                     assert_eq!(after.session, kept("disconnected", None));

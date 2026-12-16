@@ -191,7 +191,11 @@ impl Fixture {
                 }
                 "PATCH" => {
                     let id = panel.take().expect("only the old panel may be edited once");
-                    assert!(path.ends_with(&format!("{messages}/{id}")), "{}", call.route);
+                    assert!(
+                        path.ends_with(&format!("{messages}/{id}")),
+                        "{}",
+                        call.route
+                    );
                     assert_eq!(
                         call.content.as_deref().and_then(|body| body.lines().next()),
                         Some("-# ✅ 완료")
