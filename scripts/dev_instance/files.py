@@ -18,6 +18,7 @@ AGY_PROVIDER_CREDENTIAL_NAMES = frozenset({"gemini_api_key"})
 # Each live profile admits exactly one of these credential sets.
 ADMISSION_NAME_SETS = (LIVE_CREDENTIAL_NAMES, AGY_CREDENTIAL_NAMES)
 STORED_CREDENTIAL_NAMES = LIVE_CREDENTIAL_NAMES | AGY_CREDENTIAL_NAMES | AGY_PROVIDER_CREDENTIAL_NAMES
+AGY_CLI_LOG_LINK = ("home", ".gemini", "antigravity-cli", "cli.log")
 LAYOUT_DIRS = (
     "config", "runtime", "data", "logs", "outputs", "workspaces",
     "credential", "postgres", "postgres/data", "postgres/socket",
@@ -178,6 +179,38 @@ def credential_alias(root, relative, descriptor, metadata):
     return True
 
 
+def agy_cli_log_link(relative, descriptor, metadata):
+    if relative != AGY_CLI_LOG_LINK or not stat.S_ISLNK(metadata.st_mode):
+        return False
+    uid = os.geteuid()
+    if metadata.st_uid != uid or metadata.st_nlink != 1:
+        return False
+    try:
+        if os.fstat(descriptor).st_uid != uid:
+            return False
+        target = re.fullmatch(r"log/(cli-[^/]+\.log)", os.readlink(relative[-1], dir_fd=descriptor))
+        if target is None:
+            return False
+        directory = os.open("log", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
+        try:
+            opened = os.fstat(directory)
+            log = os.stat(target[1], dir_fd=directory, follow_symlinks=False)
+            current_dir = os.stat("log", dir_fd=descriptor, follow_symlinks=False)
+            current = os.stat(relative[-1], dir_fd=descriptor, follow_symlinks=False)
+            return (
+                stat.S_ISREG(log.st_mode) and log.st_uid == uid and log.st_nlink == 1
+                and (current_dir.st_dev, current_dir.st_ino, current_dir.st_uid)
+                == (opened.st_dev, opened.st_ino, uid)
+                and stat.S_ISLNK(current.st_mode)
+                and (current.st_dev, current.st_ino, current.st_uid, current.st_nlink)
+                == (metadata.st_dev, metadata.st_ino, uid, 1)
+            )
+        finally:
+            os.close(directory)
+    except OSError:
+        return False
+
+
 def validate_tree(root: str | Path, live_sockets=None) -> None:
     root = safe_absolute(root)
     sockets = _socket_witnesses(root, live_sockets)
@@ -241,7 +274,7 @@ def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, roo
     for name in os.listdir(descriptor):
         child = relative + (name,)
         metadata = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-        if credential_alias(root, child, descriptor, metadata):
+        if credential_alias(root, child, descriptor, metadata) or agy_cli_log_link(child, descriptor, metadata):
             continue
         if stat.S_ISLNK(metadata.st_mode):
             raise InstanceError("instance tree contains a symlink")
