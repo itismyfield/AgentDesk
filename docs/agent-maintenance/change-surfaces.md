@@ -1178,7 +1178,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     +54 from #3282: the deferred pending-start worker's terminal backstop ABORT
     (`backstop_abort_foreign_inflight_live`) now runs the injected
     `pending_start_abort_cleanup_fn` — resolved from the SAME
-    `shared.serenity_http_or_token_fallback()` provider/command-bot identity that
+    `shared.serenity_http_or_token_fallback()` provider bot identity that
     added the anchor `⏳` (#3164 add≡remove invariant) — removing the stranded
     `⏳` and marking `⚠` on the anchor message (precedent: the watcher's
     auth-expired `⏳ → ⚠` swap), because no claim ever drives the normal
