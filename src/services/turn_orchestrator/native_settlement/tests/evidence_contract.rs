@@ -376,6 +376,11 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     let phase = &blocked.attempt(&id).unwrap().phase;
     assert!(matches!(phase, AttemptPhase::Barriered { .. }));
     assert_eq!(phase.barrier(), Some(&prompt));
+    assert!(matches!(
+        phase.apply(&CommitControl(Control::Cancelled { row: None }), true),
+        Ok(Some(AttemptPhase::OutcomeCommitted { outcome, .. }))
+            if outcome.disposition == Disposition::Cancelled
+    ));
 
     let (mut channel, id, file) = receipted(&saved.ticket, [own, end]);
     commit(&mut channel, &id, RecordBarrier(barrier.clone())).unwrap();
