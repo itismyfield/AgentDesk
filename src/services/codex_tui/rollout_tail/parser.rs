@@ -102,7 +102,9 @@ impl RolloutRecordDecoder {
 
     pub fn completed_model(&self) -> Option<&str> {
         self.0.turn_model.as_deref().filter(|_| {
-            self.0.own_turn_complete_seen && self.reading_started_turn() && !self.0.mixed_turn
+            self.0.own_turn_complete_seen
+                && self.reading_started_turn()
+                && !self.0.mixed_turn
                 && !self.0.conflicting_model
         })
     }
@@ -178,7 +180,8 @@ pub(super) struct RolloutParseState {
 
 impl RolloutParseState {
     fn observe_turn_context(&mut self, payload: &Value) {
-        if !self.turn_complete_seen && started_turn_named_by(self, payload)
+        if !self.turn_complete_seen
+            && started_turn_named_by(self, payload)
             && let Some(model) = payload["model"].as_str().filter(|id| !id.is_empty())
         {
             self.conflicting_model |= self.turn_model.as_deref().is_some_and(|old| old != model);

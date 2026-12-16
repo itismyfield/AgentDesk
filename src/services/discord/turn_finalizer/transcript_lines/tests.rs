@@ -970,10 +970,18 @@ fn native_codex_transcript_uses_only_its_own_context_including_replayed_prefix()
         let decoder = RolloutRecordDecoder::from_reader(prefix.as_bytes()).unwrap();
         tools.restore_native_codex(decoder, &mut response);
         let mut buffer = format!("{tail}\n{terminal}\n");
-        process_watcher_lines(&mut buffer, &mut StreamLineState::new(), &mut response, &mut tools);
+        process_watcher_lines(
+            &mut buffer,
+            &mut StreamLineState::new(),
+            &mut response,
+            &mut tools,
+        );
         let result = serde_json::to_value(tools.transcript_events.last().unwrap()).unwrap();
         assert_eq!(result["kind"], "result");
         assert_eq!(result["content"], "answer");
-        assert_eq!(result.get("model").and_then(serde_json::Value::as_str), expected);
+        assert_eq!(
+            result.get("model").and_then(serde_json::Value::as_str),
+            expected
+        );
     }
 }

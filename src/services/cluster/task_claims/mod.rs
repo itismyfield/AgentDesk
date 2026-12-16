@@ -207,7 +207,10 @@ pub(crate) mod task_dispatch_claims_pg_tests {
         .unwrap();
         assert_eq!(
             routes,
-            [("disp-ok".to_owned(), json!({"agent_id": "agent-1", "eligible_candidates": 1}))]
+            [(
+                "disp-ok".to_owned(),
+                json!({"agent_id": "agent-1", "eligible_candidates": 1})
+            )]
         );
 
         pool.close().await;

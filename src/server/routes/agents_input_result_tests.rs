@@ -765,9 +765,12 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     assert_eq!(parent["model"], "claude-sonnet");
     assert_eq!(parent["cost_usd"], json!(0.0125));
     assert_eq!(parent["input_tokens"], 1234);
-    assert_eq!(parent["events"][1], json!({
-        "kind":"tool_use","span_id":"s1","exec_ms":420,"tokens":12,"queued_ms":0,"waiting_ms":40
-    }));
+    assert_eq!(
+        parent["events"][1],
+        json!({
+            "kind":"tool_use","span_id":"s1","exec_ms":420,"tokens":12,"queued_ms":0,"waiting_ms":40
+        })
+    );
     assert!(parent["events"][0].get("model").is_none());
     assert!(parent["events"][3].get("cost_usd").is_none());
     let (_, body) = local_get(&app, uri).await;

@@ -121,7 +121,12 @@ pub(in crate::server::routes) async fn project_page(
                 issue_url: spec.issue_url.clone(),
                 human_status: json!(human_status),
                 required_inputs: node.runtime.required_inputs.to_vec(),
-                satisfied_inputs: node.runtime.satisfied_inputs.into_iter().map(str::to_owned).collect(),
+                satisfied_inputs: node
+                    .runtime
+                    .satisfied_inputs
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
                 awaiting_human: node.runtime.awaiting_human,
                 wait_started_at: campaign_openings.and_then(|times| times.get(node.id).copied()),
             });

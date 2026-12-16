@@ -5,8 +5,8 @@ use crate::services::agents::serialization::{
     agent_skill_json, build_channel_deeplinks, dedup_dispatched_sessions, dispatched_session_json,
     timeline_event_json,
 };
-use adk_runtime::services::analytics::routing_audit;
 use crate::services::session_activity::SessionActivityResolver;
+use adk_runtime::services::analytics::routing_audit;
 
 #[derive(Debug, Clone)]
 pub struct AgentDiagSession {

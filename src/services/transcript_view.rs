@@ -54,17 +54,32 @@ impl TranscriptView {
         };
         events.retain(Value::is_object);
         let roots = events.iter().filter(|e| e["parent_span_id"].is_null());
-        self.model = agreed(roots.clone()
-            .filter(|e| matches!(e["kind"].as_str(), Some("assistant" | "tool_use" | "result" | "error")))
-            .filter_map(|e| e["model"].as_str())
-            .filter(|id| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b|
-                b.is_ascii_alphanumeric() || b"-_./:[]".contains(&b))))
-            .map(str::to_owned);
-        self.cost_usd = agreed(roots
-            .filter(|e| matches!(e["kind"].as_str(), Some("result" | "error")))
-            .filter_map(|e| e["cost_usd"].as_number())
-            .filter(|n| n.as_f64().is_some_and(|value| value >= 0.0)))
-            .cloned();
+        self.model = agreed(
+            roots
+                .clone()
+                .filter(|e| {
+                    matches!(
+                        e["kind"].as_str(),
+                        Some("assistant" | "tool_use" | "result" | "error")
+                    )
+                })
+                .filter_map(|e| e["model"].as_str())
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 128
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_./:[]".contains(&b))
+                }),
+        )
+        .map(str::to_owned);
+        self.cost_usd = agreed(
+            roots
+                .filter(|e| matches!(e["kind"].as_str(), Some("result" | "error")))
+                .filter_map(|e| e["cost_usd"].as_number())
+                .filter(|n| n.as_f64().is_some_and(|value| value >= 0.0)),
+        )
+        .cloned();
         for fields in events.iter_mut().filter_map(Value::as_object_mut) {
             fields.remove("model");
             fields.remove("cost_usd");

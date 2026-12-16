@@ -21,8 +21,8 @@ use crate::services::agents::query::{
 };
 use crate::services::agents::turn::{
     AgentTurnLookupError, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
-    inflight_recent_output, load_agent_turn_status_pg,
-    load_inflight_snapshot, loop_suspicion, parse_local_timestamp_to_unix,
+    inflight_recent_output, load_agent_turn_status_pg, load_inflight_snapshot, loop_suspicion,
+    parse_local_timestamp_to_unix,
 };
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,

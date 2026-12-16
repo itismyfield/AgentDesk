@@ -160,7 +160,10 @@ impl ClaudeTools {
                 call.associate(child);
             }
             let result = &aggregate["toolUseResult"];
-            let usage = (result["totalDurationMs"].as_u64(), result["totalTokens"].as_u64());
+            let usage = (
+                result["totalDurationMs"].as_u64(),
+                result["totalTokens"].as_u64(),
+            );
             if usage != (None, None) && !tool_use_result_is_async_launch(aggregate) {
                 call.conflicting_usage |= call.usage.is_some_and(|old| old != usage);
                 call.usage = Some(usage);
@@ -392,7 +395,9 @@ impl ClaudeTools {
         }
         for i in (0..events.len()).rev() {
             let event = &mut events[i];
-            let Some(span) = event.span_id.as_deref() else { continue };
+            let Some(span) = event.span_id.as_deref() else {
+                continue;
+            };
             if matches!(event.tool_name.as_deref(), Some("Agent" | "Task"))
                 && matches(span, None)
                 && let Some(call) = self.calls.get(span)

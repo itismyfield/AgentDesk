@@ -704,7 +704,13 @@ async fn session_audit_logs_filters_and_counts_pg() {
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
     };
     let all = read("/api/audit-logs").await;
-    assert!(all["logs"].as_array().unwrap().iter().all(|row| row["actor"] != "system:dispatch-routing-v1"));
+    assert!(
+        all["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["actor"] != "system:dispatch-routing-v1")
+    );
     let route = "/api/audit-logs?entity=task_dispatch&entityId=route-a";
     assert_eq!(get(route, false).await.status(), StatusCode::UNAUTHORIZED);
     let audit = read(route).await;

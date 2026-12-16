@@ -67,8 +67,11 @@ pub async fn list_transcripts_pg(
     .bind(clamp_api_limit(Some(limit)) as i64)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(|mut row| {
-        row.project_events();
-        json!(row)
-    }).collect())
+    Ok(rows
+        .into_iter()
+        .map(|mut row| {
+            row.project_events();
+            json!(row)
+        })
+        .collect())
 }

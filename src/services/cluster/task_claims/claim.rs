@@ -193,10 +193,13 @@ pub(super) async fn claim_task_dispatches_with_cluster_config(
                 });
                 continue;
             }
-            selections.push((id.clone(), routing_audit::Evidence {
-                agent_id: row.get("to_agent_id"),
-                eligible_candidates: candidates.iter().filter(|c| c.decision.eligible).count(),
-            }));
+            selections.push((
+                id.clone(),
+                routing_audit::Evidence {
+                    agent_id: row.get("to_agent_id"),
+                    eligible_candidates: candidates.iter().filter(|c| c.decision.eligible).count(),
+                },
+            ));
         }
 
         let updated = sqlx::query(

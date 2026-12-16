@@ -70,7 +70,10 @@ impl<'a> NodeRuntimeView<'a> {
         match action {
             NextAction::OpenGate { gate } | NextAction::AwaitApproval { gate } => {
                 let (binding, status) = if matches!(action, NextAction::AwaitApproval { .. }) {
-                    (current_binding(state, node_id, gate), HumanStatus::AwaitingApproval)
+                    (
+                        current_binding(state, node_id, gate),
+                        HumanStatus::AwaitingApproval,
+                    )
                 } else {
                     (None, HumanStatus::DecisionRequired)
                 };

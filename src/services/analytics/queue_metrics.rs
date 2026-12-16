@@ -44,10 +44,13 @@ pub async fn audit_logs_pg(
         if let Some(entity_type) = params.entity_type {
             query.push(" AND a.entity_type = ").push_bind(entity_type);
         } else {
-            query.push(" AND (a.entity_type, a.action, a.actor) IS DISTINCT FROM (")
+            query
+                .push(" AND (a.entity_type, a.action, a.actor) IS DISTINCT FROM (")
                 .push_bind(routing_audit::ENTITY)
-                .push(", ").push_bind(routing_audit::ACTION)
-                .push(", ").push_bind(routing_audit::ACTOR)
+                .push(", ")
+                .push_bind(routing_audit::ACTION)
+                .push(", ")
+                .push_bind(routing_audit::ACTOR)
                 .push(")");
         }
         if let Some(entity_id) = params.entity_id {
@@ -163,8 +166,13 @@ pub async fn audit_logs_pg(
                     "card_issue_url": card_issue_url,
                     "card_assigned_agent_id": card_assigned_agent_id,
                 });
-                if route_logs && actor == routing_audit::ACTOR && action == routing_audit::ACTION
-                    && let Some(trace) = row.try_get("route_detail").ok().and_then(routing_audit::decision_trace)
+                if route_logs
+                    && actor == routing_audit::ACTOR
+                    && action == routing_audit::ACTION
+                    && let Some(trace) = row
+                        .try_get("route_detail")
+                        .ok()
+                        .and_then(routing_audit::decision_trace)
                 {
                     log["decision_trace"] = trace;
                 }

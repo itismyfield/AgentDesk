@@ -1122,12 +1122,21 @@ async fn native_claude_tool_offsets_persist_pg() {
         .collect::<Vec<_>>();
         assert_eq!(actual, expected, "{host} in {channel}: {events}");
         let rows = events.as_array().unwrap();
-        let agent = rows.iter().find(|e| e["span_id"] == "toolu_agent_a").unwrap();
+        let agent = rows
+            .iter()
+            .find(|e| e["span_id"] == "toolu_agent_a")
+            .unwrap();
         assert_eq!(agent["exec_ms"], 415);
         assert_eq!(agent["tokens"], 23);
-        assert!(rows.iter().filter(|e| e["span_id"] != "toolu_agent_a")
-            .all(|e| e.get("exec_ms").is_none() && e.get("tokens").is_none()));
-        assert_eq!(rows.iter().find(|e| e["kind"] == "assistant").unwrap()["model"], "claude-sonnet");
+        assert!(
+            rows.iter()
+                .filter(|e| e["span_id"] != "toolu_agent_a")
+                .all(|e| e.get("exec_ms").is_none() && e.get("tokens").is_none())
+        );
+        assert_eq!(
+            rows.iter().find(|e| e["kind"] == "assistant").unwrap()["model"],
+            "claude-sonnet"
+        );
         assert_eq!(answer, "own answer");
         assert!(!events.to_string().contains("child-private-argument"));
     }

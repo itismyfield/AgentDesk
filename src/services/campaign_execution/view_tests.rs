@@ -243,8 +243,14 @@ fn join_gate_inputs_follow_main_integration() {
 
     state.nodes.get_mut("c").unwrap().main_integrated = true;
     let opening = join_runtime(&state);
-    assert_eq!(opening["pending_gate"]["required_inputs"], json!(["a", "c"]));
-    assert_eq!(opening["pending_gate"]["satisfied_inputs"], json!(["a", "c"]));
+    assert_eq!(
+        opening["pending_gate"]["required_inputs"],
+        json!(["a", "c"])
+    );
+    assert_eq!(
+        opening["pending_gate"]["satisfied_inputs"],
+        json!(["a", "c"])
+    );
     assert_eq!(opening["pending_gate"]["awaiting_human"], true);
     let state = step(
         &state,

@@ -402,7 +402,10 @@ fn scan_watcher_lines_for_turn(
                             }),
                             content: result_str.clone(),
                             model: val["model"].as_str().map(str::to_owned),
-                            cost_usd: val["cost_usd"].as_number().filter(|n| n.as_f64().is_some_and(|v| v >= 0.0)).cloned(),
+                            cost_usd: val["cost_usd"]
+                                .as_number()
+                                .filter(|n| n.as_f64().is_some_and(|v| v >= 0.0))
+                                .cloned(),
                             queued_ms: val["queued_ms"].as_u64(),
                             waiting_ms: val["waiting_ms"].as_u64(),
                             status: Some(if is_error { "error" } else { "success" }.to_string()),
