@@ -1172,6 +1172,13 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "trigger:routine_runs:adk_routine_run_wakeup",
             ],
         ),
+        (
+            238,
+            &[
+                "function:adk_notify_delegation_result",
+                "trigger:turns:adk_delegation_result_wakeup",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
