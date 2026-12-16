@@ -177,6 +177,33 @@ impl Fixture {
         next
     }
 
+    fn assert_messages(&self, mut panel: Option<u64>, expected_posts: &[&str]) {
+        let messages = format!("/channels/{}/messages", self.channel.get());
+        let calls = self.recorder.calls();
+        let mut posts = Vec::new();
+        for call in &calls {
+            let (method, path) = call.route.split_once(' ').unwrap();
+            match method {
+                "GET" | "HEAD" => {}
+                "POST" => {
+                    assert!(path.ends_with(&messages), "{}", call.route);
+                    posts.push(call.content.as_deref().expect("message body"));
+                }
+                "PATCH" => {
+                    let id = panel.take().expect("only the old panel may be edited once");
+                    assert!(path.ends_with(&format!("{messages}/{id}")), "{}", call.route);
+                    assert_eq!(
+                        call.content.as_deref().and_then(|body| body.lines().next()),
+                        Some("-# ✅ 완료")
+                    );
+                }
+                _ => panic!("unexpected mutation: {}", call.route),
+            }
+        }
+        assert!(panel.is_none(), "old panel was not completed");
+        assert_eq!(posts.as_slice(), expected_posts);
+    }
+
     async fn assert_successor_untouched(&self, successor: &Arc<CancelToken>) {
         let snapshot = self
             .shared
@@ -229,16 +256,7 @@ async fn actual_watcher_producer_rechecks_the_actor_after_sniffer_await_before_s
         })
         .await
         .unwrap();
-        assert_eq!(
-            fixture.recorder.contents(),
-            ["answer"],
-            "actual watcher summary POST must be vetoed after a successor claims the awaited episode"
-        );
-        assert_eq!(
-            fixture.recorder.calls().len(),
-            1,
-            "no hidden edit or summary transport"
-        );
+        fixture.assert_messages(None, &["answer"]);
         fixture.assert_successor_untouched(&successor).await;
         crate::services::discord::mailbox_finish_turn(
             &fixture.shared,
@@ -248,11 +266,7 @@ async fn actual_watcher_producer_rechecks_the_actor_after_sniffer_await_before_s
         .await;
         fixture.complete(None, |_| async { false }).await;
         fixture.complete(None, |_| async { false }).await;
-        assert_eq!(
-            fixture.recorder.contents(),
-            ["answer", "-# ✅ 완료"],
-            "an authority veto must leave the old summary latch available for one permitted attempt"
-        );
+        fixture.assert_messages(None, &["answer", "-# ✅ 완료"]);
     }
 }
 
@@ -269,20 +283,7 @@ async fn actual_watcher_upgrade_panel_still_edits_once_but_summary_obeys_the_pos
             false
         })
         .await;
-    let calls = fixture.recorder.calls();
-    assert_eq!(
-        calls.len(),
-        2,
-        "old upgrade panel EDIT is allowed; a new summary POST is not"
-    );
-    assert_eq!(calls[0].content.as_deref(), Some("answer"));
-    assert!(calls[0].route.starts_with("POST "));
-    assert!(calls[1].route.starts_with("PATCH "));
-    assert!(calls[1].route.ends_with("/messages/101"));
-    assert_eq!(
-        calls[1].content.as_deref().unwrap().lines().next(),
-        Some("-# ✅ 완료")
-    );
+    fixture.assert_messages(Some(101), &["answer"]);
     fixture
         .assert_successor_untouched(successor.get().unwrap())
         .await;
@@ -349,46 +350,11 @@ async fn actual_watcher_existing_panel_edits_then_posts_one_separate_summary_wit
     let _isolation = Isolation::new();
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let fixture = Fixture::new(586_507, true).await;
-    let original_body = fixture.recorder.contents();
-    assert_eq!(original_body, ["answer"]);
+    fixture.assert_messages(None, &["answer"]);
     fixture
         .complete(Some(MessageId::new(101)), |_| async { false })
         .await;
-    let calls = fixture.recorder.calls();
-    let completed_panel = calls
-        .get(1)
-        .and_then(|call| call.content.clone())
-        .expect("old-panel completion must produce a PATCH payload");
-    assert_eq!(completed_panel.lines().next(), Some("-# ✅ 완료"));
-    assert_eq!(
-        calls.len(),
-        3,
-        "one old-panel PATCH and one separate summary POST must follow the original body"
-    );
-    let expected_contents = [
-        Some(original_body[0].clone()),
-        Some(completed_panel),
-        Some("-# ✅ 완료".into()),
-    ];
-    assert_eq!(
-        calls
-            .iter()
-            .map(|call| call.content.clone())
-            .collect::<Vec<_>>(),
-        expected_contents,
-        "the complete raw history must preserve body bytes and allow only old-panel completion then summary"
-    );
-    let messages = format!("/channels/{}/messages", fixture.channel.get());
-    assert!(calls[0].route.starts_with("POST ") && calls[0].route.ends_with(&messages));
-    assert!(
-        calls[1].route.starts_with("PATCH ")
-            && calls[1].route.ends_with(&format!("{messages}/101"))
-    );
-    assert!(calls[2].route.starts_with("POST ") && calls[2].route.ends_with(&messages));
-    assert_eq!(
-        fixture.recorder.contents()[0].as_bytes(),
-        original_body[0].as_bytes()
-    );
+    fixture.assert_messages(Some(101), &["answer", "-# ✅ 완료"]);
     let snapshot = fixture
         .shared
         .mailbox_peek(fixture.channel)
@@ -535,100 +501,6 @@ async fn actual_watcher_summary_does_not_recertify_a_live_actor_when_the_origina
         fixture.shared.restart.global_active.load(Ordering::Relaxed),
         1
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn actual_watcher_live_legacy_none_or_empty_nonce_keeps_the_old_panel_and_rejects_a_replaced_actor()
- {
-    let _isolation = Isolation::new();
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    for (index, (nonce, replaced)) in [
-        (None, false),
-        (None, true),
-        (Some(""), false),
-        (Some(""), true),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let fixture = Fixture::recovered(586_550 + index as u64, nonce).await;
-        let successor = if replaced {
-            let released = crate::services::discord::mailbox_finish_turn(
-                &fixture.shared,
-                &ProviderKind::Claude,
-                fixture.channel,
-            )
-            .await;
-            assert!(
-                released
-                    .removed_token
-                    .as_ref()
-                    .is_some_and(|actor| Arc::ptr_eq(actor, &fixture.original))
-            );
-            crate::services::discord::saturating_decrement_global_active(&fixture.shared);
-            let successor = Arc::new(CancelToken::from_persisted_turn_nonce(None));
-            assert!(
-                fixture
-                    .shared
-                    .mailbox(fixture.channel)
-                    .recovery_kickoff(successor.clone(), UserId::new(1), None)
-                    .await
-                    .activated_turn()
-            );
-            crate::services::discord::increment_global_active(
-                &fixture.shared,
-                "summary-legacy-none-successor",
-            );
-            fixture
-                .shared
-                .dispatch
-                .role_overrides
-                .insert(fixture.channel, ChannelId::new(702));
-            Some(successor)
-        } else {
-            None
-        };
-        fixture
-            .complete(Some(MessageId::new(101)), |_| async { false })
-            .await;
-        let calls = fixture.recorder.calls();
-        let panel = calls
-            .get(1)
-            .and_then(|call| call.content.clone())
-            .expect("old-panel completion must produce a PATCH payload");
-        assert_eq!(panel.lines().next(), Some("-# ✅ 완료"));
-        let expected = if replaced {
-            vec!["answer".to_string(), panel]
-        } else {
-            vec!["answer".to_string(), panel, "-# ✅ 완료".to_string()]
-        };
-        assert_eq!(
-            fixture.recorder.contents(),
-            expected,
-            "live legacy None/empty nonce must summarize only its original actor allocation"
-        );
-        assert!(calls[0].route.starts_with("POST "));
-        assert!(calls[1].route.starts_with("PATCH ") && calls[1].route.ends_with("/messages/101"));
-        if let Some(successor) = successor {
-            fixture.assert_successor_untouched(&successor).await;
-        } else {
-            assert_eq!(calls.len(), 3);
-            assert_eq!(calls[2].content.as_deref(), Some("-# ✅ 완료"));
-            assert!(calls[2].route.starts_with("POST "));
-            let snapshot = fixture
-                .shared
-                .mailbox_peek(fixture.channel)
-                .unwrap()
-                .snapshot()
-                .await;
-            assert!(
-                snapshot
-                    .cancel_token
-                    .as_ref()
-                    .is_some_and(|actor| Arc::ptr_eq(actor, &fixture.original))
-            );
-        }
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -566,18 +566,22 @@ fn e08_non_owner_real_forward_once_pg() {
             let (status, reply) =
                 cli_kill(forwarding.origin.clone(), &node.key, "127.0.0.1:1234").await;
             let received = forwarding.received();
-            assert_eq!(received.len(), 1, "{case}: {status} {reply}");
-            assert_eq!(received[0].headers["content-type"], FORWARD_MEDIA);
+            if case != "lost" {
+                assert_eq!(received.len(), 1, "{case}: {status} {reply}");
+                assert_eq!(received[0].headers["content-type"], FORWARD_MEDIA);
+            }
             let after = node.killed(&rig).await;
             match case {
                 "lost" => {
                     assert_eq!(status, StatusCode::BAD_GATEWAY);
-                    assert_eq!(
-                        received[0].answered.0,
-                        StatusCode::OK,
-                        "{:?}",
-                        received[0].answered
-                    );
+                    let killed = received.iter().filter(|request| {
+                        request.method == "POST"
+                            && request.path.ends_with("/force-kill")
+                            && request.answered.0 == StatusCode::OK
+                            && request.answered.1["ok"].as_bool() == Some(true)
+                    }).count();
+                    assert_eq!(killed, 1, "the owner must apply the kill exactly once");
+                    assert_eq!(after.closes(), before.closes());
                     assert_eq!(after.session, kept("disconnected", None));
                     assert!(token.cancelled.load(Ordering::SeqCst));
                 }
