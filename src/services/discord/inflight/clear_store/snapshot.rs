@@ -23,14 +23,14 @@ impl GuardedClearOutcome {
     pub(in crate::services::discord) fn retire_native_snapshot(
         provider: &ProviderKind,
         snapshot: &InflightTurnState,
-        receipt_committed: bool,
+        settled: bool,
         before_remove: impl FnOnce(&InflightTurnState) -> bool,
     ) -> (Self, SnapshotClearDetail) {
         let nonce = snapshot.hosted_execution_nonce.as_deref();
         let matches = |row: &InflightTurnState| {
             nonce.is_some_and(|n| !n.is_empty()) && row.hosted_execution_nonce.as_deref() == nonce
         };
-        Self::checked(provider, snapshot, receipt_committed, matches, before_remove)
+        Self::checked(provider, snapshot, settled, matches, before_remove)
     }
 
     pub(in crate::services::discord) fn for_downtime(
@@ -284,6 +284,7 @@ fn clear_snapshot_checked(
         impl FnOnce(&InflightTurnState) -> bool,
     ),
 ) -> (GuardedClearOutcome, SnapshotClearDetail) {
+    use GuardedClearOutcome::{PlannedRestartSkipped, RebindOriginSkipped, UserMsgMismatch};
     let (receipt_committed, runtime_matches, before_remove) = runtime;
     let (expected_finalizer_turn_id, expected_episode) = expected_pin;
     let path = inflight_state_path(root, provider, channel_id);
@@ -301,13 +302,12 @@ fn clear_snapshot_checked(
         Ok(state) => state,
         Err(reason) => return (GuardedClearOutcome::Missing, detail(reason, None)),
     };
-    use GuardedClearOutcome::UserMsgMismatch;
     let report = |outcome, why| (outcome, detail(why, Some(state.save_generation)));
     if state.restart_mode.is_some() && !(receipt_committed && state.prior_drain_restart()) {
-        return report(GuardedClearOutcome::PlannedRestartSkipped, "planned_restart");
+        return report(PlannedRestartSkipped, "planned_restart");
     }
     if state.rebind_origin {
-        return report(GuardedClearOutcome::RebindOriginSkipped, "rebind_origin");
+        return report(RebindOriginSkipped, "rebind_origin");
     }
     if !runtime_matches(&state) {
         return report(UserMsgMismatch, "native_runtime_changed");
