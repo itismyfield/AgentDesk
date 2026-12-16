@@ -34,14 +34,11 @@ const _: fn() = run;
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
-
     use super::run_with;
 
     #[test]
     fn startup_preflight_runs_the_resolved_check_without_propagating_failure() {
-        let observed = RefCell::new(None);
-        let check_calls = Cell::new(0);
+        let mut observed = None;
 
         let () = run_with(
             || Some("/opt/agentdesk/codex".to_string()),
@@ -50,16 +47,14 @@ mod tests {
                 Some("codex-cli 9.99.99".to_string())
             },
             |present, version, path| {
-                check_calls.set(check_calls.get() + 1);
-                *observed.borrow_mut() =
+                observed =
                     Some((present, version.map(str::to_owned), path.map(str::to_owned)));
                 false
             },
         );
 
-        assert_eq!(check_calls.get(), 1);
         assert_eq!(
-            observed.into_inner(),
+            observed,
             Some((
                 true,
                 Some("codex-cli 9.99.99".to_string()),

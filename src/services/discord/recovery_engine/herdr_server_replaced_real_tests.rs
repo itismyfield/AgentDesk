@@ -227,22 +227,19 @@ async fn t7638_the_owner_resolves_an_unplaced_pending() {
         "{recent:?}"
     );
     assert_eq!(real.state().await, HostedState::Pending);
+    let observed = Instant::now();
     poll_within(
         async || {
-            if created.elapsed().unwrap_or_default() < UNPLACED_QUIET {
-                return Err("launch too recent".to_owned());
-            }
-            match real.recover().await {
-                Err(reason) if reason.contains("launch too recent") => Err(reason),
-                result => Ok(result),
-            }
+            (observed.elapsed() >= UNPLACED_QUIET && created.elapsed().unwrap_or_default() >= UNPLACED_QUIET)
+                .then_some(())
+                .ok_or_else(|| "launch too recent".to_owned())
         },
         Duration::from_secs(61),
         "unplaced launch quiet",
     )
     .await
-    .unwrap()
     .unwrap();
+    assert_eq!(real.recover().await, Ok(()));
     assert_eq!(real.state().await, HostedState::Retired);
     real.fx.close().await;
 }

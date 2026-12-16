@@ -794,9 +794,13 @@ mod o_cut_tests {
                 );
             }
             let calls = handoff(false, 9_425_911).await;
-            assert_eq!(calls.len(), 1, "{calls:?}");
+            let [notice] = calls.as_slice() else {
+                panic!("expected one restart notice: {calls:?}");
+            };
+            #[cfg(unix)]
+            assert!(notice.route.ends_with(&format!("/channels/{CHANNEL}/messages/9425911")));
             assert_eq!(
-                calls[0].content,
+                notice.content,
                 Some(super::super::turn_stop::stale_inflight_message(""))
             );
             check.assert_settled();

@@ -721,10 +721,14 @@ mod tests {
             .await
             .unwrap();
         assert!(!tail.has_running());
-        let calls = mock.successful_requests_for(PARENT);
-        assert_eq!(calls.len(), 2, "{calls:?}");
-        assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
-        assert!(calls[1].starts_with("PATCH") && calls[1].contains("완료"));
+        let mut writes = mock.successful_requests_for(PARENT);
+        writes.retain(|call| !call.starts_with("GET "));
+        let [post, edit] = writes.as_slice() else {
+            panic!("expected one parent card and one completion: {writes:?}");
+        };
+        assert!(post.starts_with("POST /api/v10/channels/828801/messages ") && post.contains("진행 중"));
+        assert!(edit.starts_with("PATCH /api/v10/channels/828801/messages/828811 ") && edit.contains("완료"));
+        assert!(mock.requests_for(THREAD).iter().all(|call| call.starts_with("GET ")));
         CARDS.remove(&MessageId::new(828_811));
     }
 }
