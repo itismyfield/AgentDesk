@@ -523,6 +523,7 @@ fn settled_ownership_never_overrides_prepared_or_uncertain_send() {
                     msg_id: 1,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 },
             );
             assert_eq!(posted.violation(), None);
