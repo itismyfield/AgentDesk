@@ -27,6 +27,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::provider_error_transcript::is_strong_provider_error_transcript;
 use crate::utils::format::is_no_reply_only;
 
+use super::action::retired_target;
 use super::discord_port::{RoutineBotHttpPort, RoutineFailureAdmissionPort};
 use super::fresh_context_guaranteed;
 use super::runtime::RoutineRunOutcome;
@@ -126,7 +127,6 @@ impl RoutineAgentExecutor {
         store: &RoutineStore,
         claimed: ClaimedRoutineRun,
         prompt: String,
-        dm_user_id: Option<String>,
         checkpoint: Option<Value>,
         last_result: Option<String>,
         next_due_at: Option<DateTime<Utc>>,
@@ -147,7 +147,6 @@ impl RoutineAgentExecutor {
                     agent_id: &agent_id,
                     attempt_kind: "primary",
                     prompt: &prompt,
-                    dm_user_id: dm_user_id.as_deref(),
                     checkpoint: &checkpoint,
                     next_due_at,
                     execution_mode: execution::AgentExecutionMode::for_new(
@@ -178,7 +177,6 @@ impl RoutineAgentExecutor {
                     agent_id: &agent_id,
                     attempt_kind: "primary",
                     prompt: &prompt,
-                    dm_user_id: dm_user_id.as_deref(),
                     checkpoint: &checkpoint,
                     next_due_at,
                     execution_mode: execution::AgentExecutionMode::for_new(
@@ -207,7 +205,6 @@ impl RoutineAgentExecutor {
                     store,
                     claimed,
                     prompt,
-                    dm_user_id,
                     checkpoint,
                     last_result,
                     next_due_at,
@@ -229,7 +226,6 @@ impl RoutineAgentExecutor {
         store: &RoutineStore,
         claimed: ClaimedRoutineRun,
         prompt: String,
-        dm_user_id: Option<String>,
         checkpoint: Option<Value>,
         last_result: Option<String>,
         next_due_at: Option<DateTime<Utc>>,
@@ -305,7 +301,6 @@ impl RoutineAgentExecutor {
                             agent_id: &fallback_agent_id,
                             attempt_kind: "fallback",
                             prompt: &prompt,
-                            dm_user_id: dm_user_id.as_deref(),
                             checkpoint: &checkpoint,
                             next_due_at,
                             execution_mode: execution::AgentExecutionMode::for_new(
@@ -376,6 +371,21 @@ impl RoutineAgentExecutor {
         let pending = store.list_running_agent_runs(limit).await?;
         let mut outcomes = Vec::new();
         for run in pending {
+            if surface::unavailable(&run) {
+                let message = "routine delivery target retired or unverified";
+                let result = json!({"status": "failed", "error": message});
+                if let Some(closed) = fail_running_agent_run(
+                    store,
+                    run,
+                    (message, Some(result), false),
+                    pause_on_terminal_failure,
+                )
+                .await?
+                {
+                    outcomes.push(closed);
+                }
+                continue;
+            }
             match settlement::delivery_deadline(self, store, &run, pause_on_terminal_failure)
                 .await?
             {
@@ -627,7 +637,7 @@ impl RoutineAgentExecutor {
         let checkpoint = pending_checkpoint(run.result_json.as_ref());
         let next_due_at = pending_next_due_at(run.result_json.as_ref());
         let claimed = claimed_from_running_run(&run);
-        let (attempt_kind, dm_user_id) = start_deferral::reattempt(run.result_json.as_ref());
+        let attempt_kind = start_deferral::reattempt(run.result_json.as_ref());
         match self
             .start_turn(
                 store,
@@ -636,7 +646,6 @@ impl RoutineAgentExecutor {
                     agent_id: &agent_id,
                     attempt_kind: &attempt_kind,
                     prompt: &prompt,
-                    dm_user_id: dm_user_id.as_deref(),
                     checkpoint: &checkpoint,
                     next_due_at,
                     execution_mode: execution::AgentExecutionMode::from_result(
@@ -668,7 +677,6 @@ impl RoutineAgentExecutor {
                     agent_id: &agent_id,
                     attempt_kind: &attempt_kind,
                     prompt: &prompt,
-                    dm_user_id: dm_user_id.as_deref(),
                     checkpoint: &checkpoint,
                     next_due_at,
                     execution_mode: execution::AgentExecutionMode::from_result(
@@ -802,7 +810,6 @@ impl RoutineAgentExecutor {
                             agent_id: &fallback_agent_id,
                             attempt_kind: "fallback",
                             prompt: &prompt,
-                            dm_user_id: None,
                             checkpoint: &checkpoint,
                             next_due_at,
                             execution_mode: execution::AgentExecutionMode::from_result(
@@ -1202,6 +1209,7 @@ fn retry_scheduled_result_for_claimed(
 ) -> Value {
     json!({
         "status": "retry_scheduled",
+        "channel_targets_only": true,
         "error": error,
         "failed_agent_id": failed_agent_id,
         "attempt_kind": attempt_kind,
@@ -1290,6 +1298,7 @@ fn retry_scheduled_result(
     preserve_pending_agent_state(&mut retry_result, run.result_json.as_ref());
     if let Some(object) = retry_result.as_object_mut() {
         object.remove("owner_input");
+        object.insert("channel_targets_only".to_string(), Value::Bool(true));
     }
     result_with_fresh_context_guarantee(retry_result, false)
 }
@@ -1588,20 +1597,6 @@ fn terminal_completion_from_quality_event(
 
 fn is_no_deliverable_quality_event(event_type: &str, outcome: Option<&str>) -> bool {
     event_type == "turn_error" && outcome == Some("empty_response")
-}
-
-/// Whether a started fresh-turn `result_json` describes a DM-bound turn (#3022).
-/// DM sessions are not thread-resolvable and are excluded from boot recovery.
-/// Treats explicit `is_dm: true` or non-null `dm_user_id` as a DM turn.
-fn started_turn_is_dm(result_json: &Value) -> bool {
-    result_json
-        .get("is_dm")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || result_json
-            .get("dm_user_id")
-            .map(|value| !value.is_null())
-            .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -2092,13 +2087,27 @@ pub(crate) mod tests {
     fn started_turn_is_dm_detects_dm_routing() {
         // #3022: DM-bound fresh turns must be excluded from ownership recording
         // (their session is not thread-resolvable).
-        assert!(started_turn_is_dm(&json!({ "is_dm": true })));
-        assert!(started_turn_is_dm(
+        assert!(retired_target(&json!({ "is_dm": true })));
+        assert!(retired_target(
             &json!({ "dm_user_id": "000000000000847601" })
         ));
-        assert!(started_turn_is_dm(
+        assert!(retired_target(
             &json!({ "is_dm": false, "dm_user_id": "1" })
         ));
+    }
+
+    #[test]
+    fn legacy_retried_thread_run_is_not_rejected_after_its_turn_started() {
+        let mut run = running_run_with_result(json!({
+            "status": "started", "is_dm": false, "dm_user_id": null,
+            "discord_thread_id": "9100000000000847602"
+        }));
+        run.run_spec = Some(json!({"execution_mode": null}));
+        run.retry_count = 1;
+        assert!(run.turn_id.is_some());
+        assert!(!surface::unavailable(&run));
+        run.turn_id = None;
+        assert!(surface::unavailable(&run));
     }
 
     #[test]
@@ -2108,9 +2117,21 @@ pub(crate) mod tests {
             json!({ "discord_thread_id": "9100000000000847602" }),
         ] {
             assert!(result["discord_thread_id"] == "9100000000000847602");
-            assert!(!started_turn_is_dm(&result));
+            assert!(!retired_target(&result));
         }
-        assert!(!started_turn_is_dm(&json!({})));
+        assert!(!retired_target(&json!({})));
+        let mut run = running_run_with_result(json!({"status":"deferred","dm_user_id":null}));
+        run.turn_id = None;
+        assert!(!surface::unavailable(&run));
+        let retry = retry_scheduled_result(&run, None, "not started", 1, chrono::Utc::now());
+        run.result_json = Some(retry);
+        run.retry_count = 1;
+        assert!(!surface::unavailable(&run));
+        run.attempts = json!([{"owner_input":{"context":{"dmUserId":"1"}}}]);
+        assert!(surface::unavailable(&run));
+        run.attempts = json!([]);
+        run.run_spec = Some(json!({"runner":{"dmUserId":"1"}}));
+        assert!(surface::unavailable(&run));
     }
 }
 

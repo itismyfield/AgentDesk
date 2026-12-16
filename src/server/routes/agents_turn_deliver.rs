@@ -231,7 +231,9 @@ pub async fn deliver_turn_input(
         }
     };
     let channel_id = target.channel_id;
-    let agy = if let Some(gate) = imsg_reply::agy_input::selected(&target.provider, channel_id) {
+    let agy = if let Some(gate) =
+        imsg_reply::agy_input::selected(&target.provider, channel_id, target.logical_channel())
+    {
         match agy_input::validate_origin(&source, raw_origin.as_deref()) {
             Ok(origin) => Some((gate, origin)),
             Err(response) => return response,

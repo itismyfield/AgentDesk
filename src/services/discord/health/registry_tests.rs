@@ -367,23 +367,65 @@ async fn background_subagent_card_completes_and_resume_reuses_its_thread() {
     assert_eq!(reused.unwrap().get(), FIRST);
 
     let calls = mock.successful_requests_for(MAIN);
-    assert_eq!(calls.len(), 5, "{calls:?}");
-    for request in [&calls[0], &calls[3]] {
-        let payload: serde_json::Value = serde_json::from_str(
-            request
-                .strip_prefix("POST /api/v10/channels/871401/messages ")
-                .unwrap(),
-        )
-        .unwrap();
+    assert!(
+        calls.iter().all(|call| {
+            call.starts_with("GET ")
+                || call.starts_with("POST /api/v10/channels/871401/messages ")
+                || call.starts_with("POST /api/v10/channels/871401/messages/871411/threads ")
+                || call.starts_with("PATCH ")
+        }),
+        "{calls:?}"
+    );
+    let posts = calls
+        .iter()
+        .filter_map(|request| request.strip_prefix("POST /api/v10/channels/871401/messages "))
+        .collect::<Vec<_>>();
+    assert_eq!(posts.len(), 2, "{calls:?}");
+    for body in posts {
+        let payload: serde_json::Value = serde_json::from_str(body).unwrap();
         assert!(payload["content"].as_str().unwrap().contains("진행 중"));
         assert_eq!(payload["components"], json!([]));
     }
-    assert!(calls[1].starts_with("PATCH /api/v10/channels/871401/messages/871411 "));
-    assert!(calls[1].contains("완료") && calls[1].contains("Done (3 tools · 4s)"));
-    assert!(calls[2].starts_with("POST /api/v10/channels/871401/messages/871411/threads "));
-    assert!(calls[4].starts_with("PATCH /api/v10/channels/871401/messages/871412 "));
-    assert!(calls[4].contains("실패"));
-    assert!(mock.successful_requests_for(SOURCE).is_empty());
+    let edits: Vec<_> = calls
+        .iter()
+        .filter(|call| call.starts_with("PATCH "))
+        .collect();
+    assert_eq!(edits.len(), 2, "{calls:?}");
+    for (path, status, usage) in [
+        (
+            "PATCH /api/v10/channels/871401/messages/871411 ",
+            "완료",
+            Some("Done (3 tools · 4s)"),
+        ),
+        (
+            "PATCH /api/v10/channels/871401/messages/871412 ",
+            "실패",
+            None,
+        ),
+    ] {
+        assert!(
+            edits.iter().any(|call| {
+                call.starts_with(path)
+                    && call.contains(status)
+                    && usage.is_none_or(|summary| call.contains(summary))
+            }),
+            "{calls:?}"
+        );
+    }
+    assert_eq!(
+        calls
+            .iter()
+            .filter(
+                |call| call.starts_with("POST /api/v10/channels/871401/messages/871411/threads ")
+            )
+            .count(),
+        1
+    );
+    assert!(
+        mock.successful_requests_for(SOURCE)
+            .iter()
+            .all(|call| call.starts_with("GET "))
+    );
 }
 
 #[cfg(unix)]
@@ -477,6 +519,11 @@ mod subagent_card_regressions {
         })
     }
 
+    fn card_writes(mut requests: Vec<String>) -> Vec<String> {
+        requests.retain(|call| !call.starts_with("GET "));
+        requests
+    }
+
     #[tokio::test]
     async fn subagent_card_finishes_on_native_notice_after_waiting() {
         let channel = 871_490;
@@ -485,7 +532,7 @@ mod subagent_card_regressions {
         let mut tail = Tail::default();
         launch(&mut parent);
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let running = mock.requests_for(channel);
+        let running = card_writes(mock.requests_for(channel));
         assert_eq!(running.len(), 1, "{running:?}");
         assert!(running[0].starts_with("POST") && running[0].contains("진행 중"));
 
@@ -499,7 +546,7 @@ mod subagent_card_regressions {
         writeln!(parent, "{waiting}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         assert_eq!(
-            mock.requests_for(channel),
+            card_writes(mock.requests_for(channel)),
             running,
             "waiting edited the card"
         );
@@ -512,7 +559,7 @@ mod subagent_card_regressions {
         );
         writeln!(parent, "{finished}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.requests_for(channel);
+        let calls = card_writes(mock.requests_for(channel));
         assert_eq!(calls.len(), 2, "finished should edit once: {calls:?}");
         assert!(calls[1].starts_with("PATCH") && calls[1].contains("/messages/871491"));
         assert!(calls[1].contains("완료"));
@@ -534,7 +581,7 @@ mod subagent_card_regressions {
         );
         writeln!(parent, "{spoof}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.requests_for(channel);
+        let calls = card_writes(mock.requests_for(channel));
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
     }
@@ -556,7 +603,11 @@ mod subagent_card_regressions {
             "message":{"stop_reason":"end_turn"}
         }))).unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        assert!(mock.successful_requests_for(channel)[1].contains("완료"));
+        assert!(mock.successful_requests_for(channel).iter().any(|call| {
+            call.starts_with("PATCH ")
+                && call.contains("/messages/871491 ")
+                && call.contains("완료")
+        }));
 
         append(
             &mut parent,
@@ -572,11 +623,11 @@ mod subagent_card_regressions {
             "completed",
         );
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].contains("/messages/871491") && calls[1].contains("완료"));
         assert!(calls[2].starts_with("POST") && calls[2].contains("진행 중"));
-        let running = mock.requests_for(channel);
+        let running = card_writes(mock.requests_for(channel));
         let late = task_notification(
             "2026-12-05T14:08:03.500Z",
             "late-native",
@@ -586,7 +637,7 @@ mod subagent_card_regressions {
         writeln!(parent, "{late}").unwrap();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         assert_eq!(
-            mock.requests_for(channel),
+            card_writes(mock.requests_for(channel)),
             running,
             "late native notice edited the resumed card"
         );
@@ -599,9 +650,11 @@ mod subagent_card_regressions {
             "failed",
         );
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.requests_for(channel);
-        assert_eq!(calls.len(), running.len() + 1, "{calls:?}");
-        let edit = calls.last().unwrap();
+        let calls = card_writes(mock.requests_for(channel));
+        let new_writes = calls.strip_prefix(running.as_slice()).unwrap();
+        let [edit] = new_writes else {
+            panic!("expected one new card edit: {new_writes:?}");
+        };
         assert!(edit.starts_with("PATCH") && edit.contains("/messages/871492"));
         assert!(edit.contains("실패"));
     }
@@ -642,7 +695,11 @@ mod subagent_card_regressions {
                 writeln!(parent, "{}", completion("original", "first", DONE, 3)).unwrap();
             }
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            assert!(mock.successful_requests_for(channel)[1].contains("완료"));
+            assert!(mock.successful_requests_for(channel).iter().any(|call| {
+                call.starts_with("PATCH ")
+                    && call.contains("/messages/871491 ")
+                    && call.contains("완료")
+            }));
 
             append(
                 &mut parent,
@@ -655,7 +712,7 @@ mod subagent_card_regressions {
                 writeln!(parent, "{same_payload}").unwrap();
             }
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            let calls = mock.successful_requests_for(channel);
+            let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 3, "{calls:?}");
             assert!(calls[2].starts_with("POST") && calls[2].contains("진행 중"));
 
@@ -664,7 +721,7 @@ mod subagent_card_regressions {
             let current = completion("resumed-completion", "resumed", finished_at, tools);
             writeln!(parent, "{current}").unwrap();
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            let calls = mock.successful_requests_for(channel);
+            let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 4, "{calls:?}");
             assert!(calls[3].contains("/messages/871492") && calls[3].contains("완료"));
             assert!(
@@ -674,7 +731,7 @@ mod subagent_card_regressions {
             if rollout_first {
                 writeln!(parent, "{}", completion("late", "first", FINAL, 3)).unwrap();
                 assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-                assert_eq!(mock.successful_requests_for(channel), calls);
+                assert_eq!(card_writes(mock.successful_requests_for(channel)), calls);
             }
         }
     }
@@ -712,7 +769,7 @@ mod subagent_card_regressions {
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         assert!(subagent_cards(&token_hash).is_empty());
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(calls[1].starts_with("POST") && calls[1].contains("진행 중"));
         assert!(calls[2].contains("/messages/871492") && calls[2].contains("완료"));
@@ -741,11 +798,11 @@ mod subagent_card_regressions {
 
         let mut tail = Tail::default();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
+        let calls = card_writes(mock.successful_requests_for(channel));
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(calls[1].contains("/messages/871491") && calls[1].contains("완료"));
     }
@@ -809,7 +866,7 @@ mod subagent_card_regressions {
             let mut tail = Tail::default();
             assert!(!tick(&mut tail, &mock, channel, parent.path()).await);
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            let calls = mock.successful_requests_for(channel);
+            let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 2, "{calls:?}");
             assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
             assert!(calls[1].starts_with("PATCH") && calls[1].contains("/messages/871491"));

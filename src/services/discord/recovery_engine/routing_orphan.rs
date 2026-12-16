@@ -34,7 +34,6 @@ pub(super) struct RestoreRoute<'a> {
     pub shared: &'a Arc<SharedData>,
     pub settings: &'a super::DiscordBotSettings,
     pub provider: &'a ProviderKind,
-    pub is_dm: bool,
 }
 
 pub(super) enum Destination {
@@ -63,7 +62,7 @@ impl RestoreRoute<'_> {
             allowed,
             name.as_deref(),
             parent.as_deref().or(name.as_deref()),
-            self.is_dm,
+            false,
         ) {
             Ok(()) => Destination::Owned(name),
             Err(reason) if reason.orphans_inflight_on_restart() => Destination::Orphan(reason),
@@ -198,6 +197,10 @@ pub async fn cleanup_routing_orphaned_inflight(
     let Some(tmux_alive) = tmux_alive else {
         return;
     };
+    let retired_dm = reason == BotChannelRoutingGuardFailure::ChannelNotAllowed;
+    if retired_dm && (tmux_alive || state.born_in_generation(shared.restart.current_generation)) {
+        return;
+    }
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::warn!(
         "  [{ts}] 🧹 recovery: inflight routing changed for channel {} ({reason}) — finalizing orphaned turn instead of stranding it for the sweeper (#3869)",
@@ -208,8 +211,12 @@ pub async fn cleanup_routing_orphaned_inflight(
     // not re-enter the restart path for a channel this bot no longer routes.
     // Idempotent when none exists.
     (shared.runtime_ports.clear_restart_report_for_orphan)(provider, state.channel_id);
-    let text = super::state_extractors::interrupted_notice(state);
-    let outcome = super::relay_recovery_body_notice(http, shared, provider, state, &text).await;
+    let outcome = if retired_dm {
+        super::RecoveryRelayOutcome::PermanentFailure
+    } else {
+        let text = super::state_extractors::interrupted_notice(state);
+        super::relay_recovery_body_notice(http, shared, provider, state, &text).await
+    };
     dispose_recovery_relay_outcome(
         shared,
         provider,
@@ -219,7 +226,7 @@ pub async fn cleanup_routing_orphaned_inflight(
         "recovery_routing_orphaned",
         "routing_orphaned",
         &state.full_response,
-        false,
+        retired_dm,
     )
     .await;
 }

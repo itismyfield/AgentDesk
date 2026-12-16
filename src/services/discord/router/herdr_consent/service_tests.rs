@@ -8,7 +8,7 @@ fn component_fixture(custom_id: &str) -> serenity::ComponentInteraction {
     serde_json::from_value(json!({
         "id":"940487400000042", "application_id":"940487400000003",
         "data":{"custom_id":custom_id,"component_type":2},
-        "channel_id":discord_mock::CHANNEL_ID.to_string(),"token":"test-token","version":1,
+        "guild_id":message.guild_id,"channel_id":discord_mock::CHANNEL_ID.to_string(),"token":"test-token","version":1,
         "message":message,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,
         "user":message.author
     }))

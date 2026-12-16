@@ -2,7 +2,7 @@
 
 // The rich block remains a budget input; new placeholder writes use only this anchor.
 pub(in crate::services::discord) fn visible_anchor(_legacy_status_block: &str) -> &'static str {
-    "⠋ 계속 처리 중"
+    super::status_panel_orphan_store::INTAKE_ANCHOR
 }
 
 pub fn enqueue_completed_singletons(

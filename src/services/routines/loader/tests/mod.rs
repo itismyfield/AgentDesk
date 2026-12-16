@@ -1390,7 +1390,7 @@ fn bundled_sample_routines_load_and_validate() {
 }
 
 #[test]
-fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
+fn family_profile_probe_agent_action_cannot_fall_back_to_a_channel() {
     let root = fixture_routines_root();
     let loader = RoutineScriptLoader::new().unwrap();
     loader
@@ -1400,7 +1400,7 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
     let now = chrono::DateTime::parse_from_rfc3339("2026-05-30T03:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let action = loader
+    let error = loader
         .execute_tick(
             "sample-delivery-probe.js",
             RoutineTickContext {
@@ -1427,35 +1427,11 @@ fn family_profile_probe_agent_action_defers_daily_marker_until_delivery() {
                 limits: ObservationLimits::default(),
             },
         )
-        .unwrap();
-
-    match action {
-        crate::services::routines::RoutineAction::Agent {
-            dm_user_id,
-            checkpoint,
-            ..
-        } => {
-            assert_eq!(dm_user_id.as_deref(), Some("000000000000847601"));
-            let checkpoint = checkpoint.expect("agent checkpoint");
-            assert!(
-                checkpoint.get("lastTriggeredDate").is_none(),
-                "generated-but-undelivered DM must not consume today's marker"
-            );
-            assert_eq!(
-                checkpoint
-                    .pointer("/checkpointAfterDelivery/routineId")
-                    .and_then(serde_json::Value::as_str),
-                Some("routine-delivery-example")
-            );
-            assert_eq!(
-                checkpoint
-                    .pointer("/checkpointAfterDelivery/lastTriggeredDate")
-                    .and_then(serde_json::Value::as_str),
-                Some("2026-05-30")
-            );
-        }
-        other => panic!("unexpected action: {other:?}"),
-    }
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unsupported RoutineAction field 'dmUserId'"
+    );
 }
 
 fn automation_recommender_context(

@@ -130,16 +130,23 @@ impl RoutineStore {
         mode.ok_or_else(|| anyhow!("routine run {run_id} not found while reading its mode"))
     }
 
-    pub async fn run_runner(&self, run_id: &str) -> Result<Option<RunnerSpec>> {
-        let runner: Option<Option<Value>> =
-            sqlx::query_scalar("SELECT run_spec -> 'runner' FROM routine_runs WHERE id = $1")
-                .bind(run_id)
-                .fetch_optional(&*self.pool)
-                .await
-                .map_err(|e| anyhow!("read routine run {run_id} runner: {e}"))?;
-        Ok(runner
-            .flatten()
-            .and_then(|runner| serde_json::from_value(runner).ok()))
+    pub(in crate::services::routines) async fn run_runner(
+        &self,
+        claimed: &ClaimedRoutineRun,
+    ) -> Result<Option<RunnerSpec>> {
+        let spec: Option<Value> =
+            sqlx::query_scalar("SELECT run_spec FROM routine_runs WHERE id = $1")
+                .bind(&claimed.run_id)
+                .fetch_one(&*self.pool)
+                .await?;
+        let spec = spec.unwrap_or_default();
+        if super::super::action::retired_target(&spec) {
+            return Ok(None);
+        }
+        Ok(match spec.get("runner") {
+            None | Some(Value::Null) => Some(RunnerSpec::quickjs(&claimed.script_ref)),
+            Some(runner) => RunnerSpec::deserialize(runner).ok(),
+        })
     }
 
     /// The provider and model pinned at claim; a run claimed before the pin inherits the primary.
@@ -196,18 +203,6 @@ impl RoutineStore {
         .await
         .map_err(|e| anyhow!("read routine run {run_id} fallback policy: {e}"))?;
         Ok(forbidden.unwrap_or(false))
-    }
-
-    /// Explicit-mode runs refuse the legacy dynamic DM override; null-mode runs keep it.
-    pub async fn run_forbids_dm_override(&self, run_id: &str) -> Result<bool> {
-        let explicit: Option<bool> = sqlx::query_scalar(
-            "SELECT run_spec ->> 'execution_mode' IS NOT NULL FROM routine_runs WHERE id = $1",
-        )
-        .bind(run_id)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("read routine run {run_id} execution mode: {e}"))?;
-        Ok(explicit.unwrap_or(false))
     }
 }
 

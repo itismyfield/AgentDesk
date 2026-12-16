@@ -49,7 +49,7 @@ tokio::task_local! {
     pub static SELECTED_WRITER: WriterGate;
 }
 
-type WriterLookup = fn(&ProviderKind, u64) -> Option<WriterGate>;
+type WriterLookup = fn(&ProviderKind, u64, u64) -> Option<WriterGate>;
 
 static WRITER_LOOKUP: std::sync::OnceLock<WriterLookup> = std::sync::OnceLock::new();
 
@@ -63,7 +63,11 @@ impl WriterGate {
     }
 }
 
-pub fn selected(provider: &ProviderKind, destination: u64) -> Option<WriterGate> {
+pub fn selected(
+    provider: &ProviderKind,
+    destination: u64,
+    logical_channel: u64,
+) -> Option<WriterGate> {
     if *provider != ProviderKind::Antigravity || destination == 0 {
         return None;
     }
@@ -71,11 +75,16 @@ pub fn selected(provider: &ProviderKind, destination: u64) -> Option<WriterGate>
     if let Ok(writer) = SELECTED_WRITER.try_with(Clone::clone) {
         return (writer.destination == destination).then_some(writer);
     }
-    (WRITER_LOOKUP.get()?)(provider, destination).filter(|writer| writer.destination == destination)
+    (WRITER_LOOKUP.get()?)(provider, destination, logical_channel)
+        .filter(|writer| writer.destination == destination)
 }
 
-pub fn ready(provider: &ProviderKind, destination: u64) -> Option<WriterSelection> {
-    selected(provider, destination)?.ready
+pub fn ready(
+    provider: &ProviderKind,
+    destination: u64,
+    logical_channel: u64,
+) -> Option<WriterSelection> {
+    selected(provider, destination, logical_channel)?.ready
 }
 
 pub fn request_hash(input: &AdmissionInput<'_>, logical_channel: u64) -> String {
@@ -187,7 +196,7 @@ pub fn restore_queued(
     author: u64,
     text: &str,
 ) -> Option<ClaimedInput> {
-    let selection = ready(provider, channel)?;
+    let selection = ready(provider, channel, split_hash(&row.request_hash).0?)?;
     let input = AdmissionInput {
         origin_id: &row.origin_id,
         agent_id: &row.agent_id,

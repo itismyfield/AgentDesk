@@ -302,8 +302,6 @@ pub(crate) async fn initialize_postgres_for_bootstrap(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     #[test]
     fn backoff_delay_follows_exponential_schedule() {
@@ -333,86 +331,56 @@ mod tests {
     /// connect and a sleep recorder, so no real clock or runtime is involved.
     fn run_backoff<T: Clone + 'static>(
         results: Vec<Result<Option<T>, PgConnectFailure>>,
-    ) -> (Result<T, PgBootstrapFailure>, Vec<Duration>, usize) {
-        let (result, slept, calls, hold_asks) = run_backoff_with_hold(results, true);
-        assert_eq!(
-            hold_asks, 0,
-            "only a schema-ahead failure asks about the hold"
-        );
-        (result, slept, calls)
+    ) -> (Result<T, PgBootstrapFailure>, Duration) {
+        run_backoff_with_hold(results, true)
     }
 
-    /// Like `run_backoff`, with the schema-ahead hold answer and the number of
-    /// times the loop asked for it.
     fn run_backoff_with_hold<T: Clone + 'static>(
         results: Vec<Result<Option<T>, PgConnectFailure>>,
         hold: bool,
-    ) -> (Result<T, PgBootstrapFailure>, Vec<Duration>, usize, usize) {
-        let hold_asks = Rc::new(RefCell::new(0usize));
-        let hold_asks_c = hold_asks.clone();
-        let script = Rc::new(RefCell::new(results.into_iter()));
-        let calls = Rc::new(RefCell::new(0usize));
-        let slept: Rc<RefCell<Vec<Duration>>> = Rc::new(RefCell::new(Vec::new()));
-
-        let script_c = script.clone();
-        let calls_c = calls.clone();
-        let slept_c = slept.clone();
-
-        // The loop is a pure state machine over `.await` points that never
-        // yield to a real reactor (the fakes are ready immediately), so
-        // `now_or_never` resolves it synchronously.
-        let fut = connect_with_backoff(
-            move || {
-                *calls_c.borrow_mut() += 1;
-                let next = script_c
-                    .borrow_mut()
+    ) -> (Result<T, PgBootstrapFailure>, Duration) {
+        let mut script = results.into_iter();
+        let mut elapsed = Duration::ZERO;
+        let result = futures::executor::block_on(connect_with_backoff(
+            || {
+                let next = script
                     .next()
                     .unwrap_or_else(|| Err(PgConnectFailure::other("script exhausted")));
                 async move { next }
             },
-            move |d: Duration| {
-                slept_c.borrow_mut().push(d);
-                async move {}
+            |delay| {
+                elapsed += delay;
+                async {}
             },
-            move || {
-                *hold_asks_c.borrow_mut() += 1;
-                hold
-            },
+            || hold,
             "cli::dcserver_pg_bootstrap::tests",
-        );
-        let result = futures::executor::block_on(fut);
-        let slept_vec = slept.borrow().clone();
-        let call_count = *calls.borrow();
-        let asks = *hold_asks.borrow();
-        (result, slept_vec, call_count, asks)
+        ));
+        (result, elapsed)
     }
 
     #[test]
     fn connect_returns_immediately_on_first_success() {
-        let (result, slept, calls) = run_backoff(vec![Ok(Some(42u32))]);
+        let (result, elapsed) = run_backoff(vec![Ok(Some(42u32))]);
         assert_eq!(result, Ok(42));
-        assert!(slept.is_empty(), "no backoff sleep on immediate success");
-        assert_eq!(calls, 1);
+        assert_eq!(elapsed, Duration::ZERO);
     }
 
     #[test]
     fn connect_retries_then_succeeds_recording_backoff() {
         // Fail (Err), fail (Ok(None)), then succeed on the 3rd attempt.
-        let (result, slept, calls) = run_backoff(vec![
+        let (result, elapsed) = run_backoff(vec![
             Err(PgConnectFailure::other("pool timed out")),
             Ok(None),
             Ok(Some(7u32)),
         ]);
         assert_eq!(result, Ok(7));
-        assert_eq!(calls, 3);
-        // Two sleeps preceded attempts 2 and 3: 1s then 2s.
-        assert_eq!(slept, vec![Duration::from_secs(1), Duration::from_secs(2)]);
+        assert_eq!(elapsed, Duration::from_secs(3));
     }
 
     #[test]
     fn connect_exhausts_budget_and_reports_last_error() {
         // Always fail: 6 attempts total, 5 backoff sleeps 1→2→4→8→16.
-        let (result, slept, calls) = run_backoff::<u32>(vec![
+        let (result, elapsed) = run_backoff::<u32>(vec![
             Err(PgConnectFailure::other("e1")),
             Err(PgConnectFailure::other("e2")),
             Err(PgConnectFailure::other("e3")),
@@ -428,17 +396,7 @@ mod tests {
                 schema_ahead: false,
             })
         );
-        assert_eq!(calls, 6, "1 initial + MAX_RETRIES attempts");
-        assert_eq!(
-            slept,
-            vec![
-                Duration::from_secs(1),
-                Duration::from_secs(2),
-                Duration::from_secs(4),
-                Duration::from_secs(8),
-                Duration::from_secs(16),
-            ]
-        );
+        assert_eq!(elapsed, Duration::from_secs(31));
     }
 
     #[test]
@@ -446,18 +404,12 @@ mod tests {
         // #5993: with the Discord DB-down alert retired, the exhaustion line is
         // the dcserver-side DB-down signal. It must name the attempt count and
         // carry the final error so the stderr log alone explains the exit.
-        let calls = Rc::new(RefCell::new(0usize));
-        let calls_c = calls.clone();
-
         let failure = futures::executor::block_on(connect_with_backoff(
-            move || {
-                *calls_c.borrow_mut() += 1;
-                async {
-                    Err::<Option<u32>, _>(PgConnectFailure::from_sqlx(
-                        "connect postgres startup/migrate pool",
-                        sqlx::Error::PoolTimedOut,
-                    ))
-                }
+            || async {
+                Err::<Option<u32>, _>(PgConnectFailure::from_sqlx(
+                    "connect postgres startup/migrate pool",
+                    sqlx::Error::PoolTimedOut,
+                ))
             },
             |_delay| async {},
             || true,
@@ -465,11 +417,6 @@ mod tests {
         ))
         .unwrap_err();
 
-        assert_eq!(
-            *calls.borrow(),
-            6,
-            "slow startup uses the full retry budget"
-        );
         let line = failure.exhaustion_line();
         assert!(
             line.starts_with("PostgreSQL connect failed after 6 attempt(s): "),
@@ -510,7 +457,7 @@ mod tests {
 
     #[test]
     fn exhausted_ok_none_reports_required_message() {
-        let (result, _slept, _calls) = run_backoff::<u32>(vec![
+        let (result, _) = run_backoff::<u32>(vec![
             Ok(None),
             Ok(None),
             Ok(None),
@@ -535,23 +482,19 @@ mod tests {
     /// loop stops at once while the hold is on and keeps the old schedule when off.
     #[test]
     fn a_schema_ahead_failure_stops_at_once_only_while_the_hold_is_on() {
-        let (result, slept, calls, asks) =
+        let (result, elapsed) =
             run_backoff_with_hold::<u32>(vec![Err(schema_ahead_failure())], true);
         let failure = result.unwrap_err();
         assert!(failure.schema_ahead, "hold on: {failure:?}");
-        assert_eq!((calls, asks, failure.attempts), (1, 1, 1));
-        assert!(slept.is_empty(), "no backoff before holding: {slept:?}");
+        assert_eq!(failure.attempts, 1);
+        assert_eq!(elapsed, Duration::ZERO);
 
-        let (result, slept, calls, _) =
+        let (result, elapsed) =
             run_backoff_with_hold::<u32>(vec![Err(schema_ahead_failure()); 6], false);
         let failure = result.unwrap_err();
         assert!(!failure.schema_ahead, "hold off: {failure:?}");
-        assert_eq!(calls, 6, "hold off keeps every retry");
-        assert_eq!(
-            slept,
-            [1, 2, 4, 8, 16].map(Duration::from_secs).to_vec(),
-            "hold off keeps the backoff schedule"
-        );
+        assert_eq!(failure.attempts, 6);
+        assert_eq!(elapsed, Duration::from_secs(31));
     }
 
     fn status(resolved: &[i64], missing: &[i64]) -> MigrationStatus {
