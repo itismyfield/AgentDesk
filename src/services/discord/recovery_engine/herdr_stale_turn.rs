@@ -250,21 +250,26 @@ pub struct ClosedEpisodeProof {
     apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
 }
 
-fn submitted(actor: &CancelToken, logical: &str, nonce: &str, start: &HerdrTurnStart) -> bool {
-    let Some(state) = actor.herdr_interrupt_state() else {
-        return false;
-    };
-    actor.turn_nonce() == Some(nonce)
+fn submitted(
+    actor: &CancelToken,
+    logical: &str,
+    nonce: &str,
+    start: &HerdrTurnStart,
+) -> Option<bool> {
+    let state = actor.herdr_interrupt_state()?;
+    (actor.turn_nonce() == Some(nonce)
         && actor.restart_mode().is_none()
-        && !actor.cancelled.load(Ordering::Acquire)
-        && !state.user_stop.load(Ordering::Acquire)
-        && state.stop_sent.get().is_none()
         && state.turn_start.get() == Some(start)
         && herdr_turn(logical, nonce).is_some_and(|turn| Arc::ptr_eq(&turn, &state))
         && state.submission.try_lock().is_ok_and(|input| {
             input.submission == HerdrSubmission::Submitted
                 && input.execution.as_ref() == Some(&start.execution_nonce)
-        })
+        }))
+    .then(|| {
+        !actor.cancelled.load(Ordering::Acquire)
+            && !state.user_stop.load(Ordering::Acquire)
+            && state.stop_sent.get().is_none()
+    })
 }
 
 impl SharedData {
@@ -286,7 +291,6 @@ impl SharedData {
             {
                 return collect(self, channel, row)
                     .await
-                    .map(Some)
                     .ok_or_else(|| "closed episode unproved".into());
             }
         }
@@ -322,7 +326,7 @@ async fn collect(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     mut row: inflight::InflightTurnState,
-) -> Option<ClosedEpisodeProof> {
+) -> Option<Option<ClosedEpisodeProof>> {
     use super::o_delivery_progress::{ODeliveryError, o_delivered_through_file};
     use crate::services::tui_prompt_dedupe::binding_events::subscribe_binding_events;
     let before = Instant::now();
@@ -332,13 +336,6 @@ async fn collect(
     let message = row.user_msg_id;
     if message == 0
         || message != row.effective_finalizer_turn_id()
-        || row
-            .terminal_receipt
-            .is_some_and(|stamp| stamp.outcome != crate::db::turns::TerminalOutcome::Completed)
-        || !matches!(
-            row.tui_terminal_kind,
-            None | Some(NativeTerminalKind::Completed)
-        )
         || inflight::before_start_receipt_present(provider, channel.get())
     {
         return None;
@@ -359,7 +356,6 @@ async fn collect(
         || active.active_turn_nonce.as_ref() != Some(&nonce)
         || active.clear_takes_injection_reservation
         || actor.herdr_interrupt_state()?.owner != execution.owner
-        || !submitted(&actor, &logical, &nonce, &start)
         || shared
             .tmux_watchers
             .channel_binding(&channel)
@@ -367,6 +363,7 @@ async fn collect(
     {
         return None;
     }
+    let close_allowed = submitted(&actor, &logical, &nonce, &start)?;
     let front = if active.v2_queue.is_some() {
         mailbox
             .v2_request(|slot| {
@@ -423,7 +420,7 @@ async fn collect(
     let fingerprint = |path: &std::path::Path| Fingerprint::of(&std::fs::metadata(path).ok()?).ok();
     let stamp = fingerprint(&start.source)?;
     let (read, session, end) = (start.clone(), source.session_id.clone(), stamp.len);
-    let opener = tokio::task::spawn_blocking(move || {
+    let (opener, closed) = tokio::task::spawn_blocking(move || {
         crate::services::tui_o::writer::input_facts::native::closed_episode(
             &read.source,
             &session,
@@ -436,6 +433,22 @@ async fn collect(
     .await
     .ok()??;
     if opener < source.offset {
+        return None;
+    }
+    if !closed {
+        return (*binding.borrow() == seq
+            && fingerprint(&start.source)? == stamp
+            && history
+                .native_classification_revision_for_channel(channel.get())
+                .ok()?
+                == revision)
+            .then_some(None);
+    }
+    if !close_allowed
+        || row
+            .terminal_receipt
+            .is_some_and(|stamp| stamp.outcome != crate::db::turns::TerminalOutcome::Completed)
+    {
         return None;
     }
     match o_delivered_through_file(channel, &start.source, file, end).await {
@@ -506,12 +519,12 @@ async fn collect(
             || !runtime
                 .mailbox_peek(channel)
                 .is_some_and(|handle| handle.same_actor(&expected))
-            || !submitted(
+            || submitted(
                 &token,
                 &logical,
                 row.turn_nonce.as_deref().ok_or("turn nonce missing")?,
                 &start,
-            )
+            ) != Some(true)
             || inflight::before_start_receipt_present(provider, channel.get())
             || !idle.try_current()
             || fingerprint(&start.source) != Some(stamp)
@@ -525,7 +538,7 @@ async fn collect(
         }
         history.try_prove_closed_episode(&namespace, &ticket, &proof, revision)
     });
-    Some(ClosedEpisodeProof {
+    Some(Some(ClosedEpisodeProof {
         observed,
         turn: CapturedMailboxTurn {
             channel,
@@ -538,7 +551,7 @@ async fn collect(
         input,
         front,
         apply,
-    })
+    }))
 }
 
 impl ClosedEpisodeProof {

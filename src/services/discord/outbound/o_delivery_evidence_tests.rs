@@ -879,6 +879,40 @@ mod closed_episode {
         }
     }
 
+    #[tokio::test]
+    async fn closed_manifest_waits_for_writer_drain_when_tool_image_is_present() {
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        for (channel, image) in [(928413, false), (928414, true)] {
+            let mut ending = closed_ending();
+            let result = if image {
+                json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}})
+            } else {
+                json!({"type":"text","text":"tool result"})
+            };
+            let rows = ending.as_array_mut().unwrap();
+            rows.insert(3, json!({"type":"assistant","uuid":"tool","apiBlockIndex":0,
+                "message":{"id":"tool","stop_reason":"tool_use","content":[{"type":"tool_use","id":"call","name":"snapshot","input":{}}]}}));
+            rows.insert(
+                4,
+                json!({"type":"user","uuid":"tool-result","sessionId":"native-session",
+                    "message":{"content":[{"type":"tool_result","tool_use_id":"call","content":[result]}]}}),
+            );
+            let f = Fixture::new_scoped(
+                channel,
+                ProviderKind::Claude,
+                &[],
+                0,
+                Some(ending),
+                None,
+                (0, false, false, PostEvidence::Exact),
+            )
+            .await;
+            assert_eq!(closed_plan(&f).is_none(), image);
+            assert_eq!(f.port.reads.load(Ordering::SeqCst), 0);
+        }
+    }
+
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn closed_merged_range_needs_all_local_and_pg_receipts_without_http_pg() {
         use crate::services::discord::krx_tui_o_test_host::repost_probe::{Fake, run};

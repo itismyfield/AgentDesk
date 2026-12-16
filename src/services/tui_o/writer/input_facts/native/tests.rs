@@ -386,16 +386,28 @@ fn closed_episode_keeps_a_single_merged_run_and_rejects_new_or_pending_work() {
     };
     f.append(&[json!({"type":"system","subtype":"metadata"})]);
     let start = std::fs::metadata(path).unwrap().len();
-    f.append(&merged);
-    let before_close = std::fs::metadata(path).unwrap().len();
+    f.append(&merged[..3]);
+    let open = std::fs::metadata(path).unwrap().len();
+    assert_eq!(
+        range(start),
+        Some((start, false)),
+        "open run returns to the legacy observer"
+    );
+    f.append(&merged[3..4]);
     assert_eq!(
         range(start),
         None,
-        "stop-hook metadata cannot close this episode"
+        "an end_turn without its closing record is not known"
+    );
+    f.append(&merged[4..]);
+    assert_eq!(
+        range(start),
+        Some((start, false)),
+        "stop-hook metadata cannot prove this episode closed"
     );
     f.append(std::slice::from_ref(&duration));
     let closed = std::fs::metadata(path).unwrap().len();
-    assert_eq!(range(start), Some(start));
+    assert_eq!(range(start), Some((start, true)));
     assert_eq!(range(start - 1), None, "start cannot split a line");
     for late in [
         prompt("another-run"),
@@ -411,22 +423,42 @@ fn closed_episode_keeps_a_single_merged_run_and_rejects_new_or_pending_work() {
         f.append(&[late]);
         assert_eq!(range(start), None);
     }
+    for alternate in [
+        json!({"type":"user","uuid":"interrupt","message":{"content":"[Request interrupted by user]"}}),
+        json!({"type":"assistant","uuid":"api-error","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"temporary provider error"}]}}),
+        json!({"type":"system","subtype":"stop_hook_summary","preventedContinuation":true}),
+        json!({"type":"result","subtype":"success"}),
+    ] {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(open)
+            .unwrap();
+        f.append(&[alternate]);
+        assert_eq!(range(start), Some((start, false)));
+        f.append(&[prompt("different-episode")]);
+        assert_eq!(range(start), None);
+    }
     std::fs::OpenOptions::new()
         .write(true)
         .open(path)
         .unwrap()
-        .set_len(before_close)
+        .set_len(open)
         .unwrap();
-    f.append(&[json!({"type":"user","uuid":"interrupt","message":{"content":"[Request interrupted by user]"}})]);
+    f.append(&[
+        json!({"type":"system","subtype":"stop_hook_summary","preventedContinuation":"unknown"}),
+    ]);
     assert_eq!(range(start), None);
     std::fs::OpenOptions::new()
         .write(true)
         .open(path)
         .unwrap()
-        .set_len(before_close)
+        .set_len(open)
         .unwrap();
+    f.append(&merged[3..]);
     f.append(&[duration]);
-    assert_eq!(range(start), Some(start));
+    assert_eq!(range(start), Some((start, true)));
     std::fs::OpenOptions::new()
         .append(true)
         .open(path)

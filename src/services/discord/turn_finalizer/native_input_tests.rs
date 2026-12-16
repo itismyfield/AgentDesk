@@ -5020,7 +5020,7 @@ mod native_closed_lease {
                 std::fs::metadata(&source.transcript).unwrap().len(),
                 submitted
             ),
-            Some(source.offset)
+            Some((source.offset, true))
         );
         let proof = json!({"row": row, "file": source.file, "start": source.offset,
             "end": std::fs::metadata(&source.transcript).unwrap().len()});
@@ -5171,6 +5171,14 @@ mod native_closed_lease {
             if blocked {
                 assert!(events.try_recv().is_err());
                 std::fs::remove_dir(&lock_path).unwrap();
+                let unchanged =
+                    inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel)
+                        .unwrap();
+                inflight::save_inflight_state(&unchanged).unwrap();
+                let advanced =
+                    inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel)
+                        .unwrap();
+                assert!(advanced.save_generation > unchanged.save_generation);
             }
         }
         assert!(events.try_recv().unwrap().queue_is_eligible());
@@ -5240,6 +5248,10 @@ mod native_closed_lease {
                 .unwrap()
                 .has_open_barrier
         );
+        inflight::save_inflight_state(&row).unwrap();
+        let refreshed =
+            inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
+        assert!(refreshed.save_generation > row.save_generation);
         let root = runtime.path().join("runtime");
         let id = ChannelId::new(channel);
         BootInputs::prepare(&root, 2)
@@ -5270,6 +5282,21 @@ mod native_closed_lease {
             f.history.native_settlement(&namespace, &f.ticket).unwrap(),
             settlement
         );
+        let mut successor = row;
+        successor.user_msg_id += 1;
+        successor.current_msg_id = successor.user_msg_id;
+        successor.finalizer_turn_id = successor.user_msg_id;
+        successor.turn_nonce = Some("successor".into());
+        successor.born_generation = 3;
+        inflight::save_inflight_state(&successor).unwrap();
+        assert_eq!(
+            next.settle_closed(&f.history, &namespace, &f.ticket, &proof)
+                .await,
+            Ok(false)
+        );
+        let retained =
+            inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
+        assert_eq!(retained.turn_nonce, successor.turn_nonce);
         pool.close().await;
         db.drop().await;
     }

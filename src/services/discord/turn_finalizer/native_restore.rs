@@ -671,6 +671,10 @@ impl SharedData {
         let channel = ChannelId::new(ticket.channel_id);
         let mailbox = self.mailbox(channel);
         let idle = || async { matches!(mailbox.has_active_turn().await, Ok(false)) };
+        let current_row = || {
+            inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, ticket.channel_id)
+        };
+        let mut wake = true;
         if !settlement.closed_episode_acked() {
             if !idle().await {
                 return Err("closed episode still has a live actor".into());
@@ -689,26 +693,57 @@ impl SharedData {
                 TerminalOutcome::Completed,
             )
             .await?;
-            let (clear, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                &ProviderKind::Claude,
-                &row,
-                true,
-            );
-            if !matches!(
-                (clear, detail.reason),
-                (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
-            ) {
-                return Err(format!(
-                    "closed episode projection retained: {}",
-                    detail.reason
-                ));
+            if let Some(current) = current_row()? {
+                wake = current.provider == row.provider
+                    && current.channel_id == row.channel_id
+                    && current.user_msg_id == row.user_msg_id
+                    && current.born_generation == row.born_generation
+                    && current.turn_nonce == row.turn_nonce
+                    && current.started_at == row.started_at;
+                if wake {
+                    if current.session_id != row.session_id
+                        || current.output_path != row.output_path
+                        || current.hosted_execution_nonce != row.hosted_execution_nonce
+                        || current.tmux_session_name != row.tmux_session_name
+                        || current.turn_start_offset != row.turn_start_offset
+                        || current.session_key != row.session_key
+                        || current.logical_channel_id != row.logical_channel_id
+                        || current.hosted_record_id != row.hosted_record_id
+                        || current.herdr_turn_start != row.herdr_turn_start
+                        || current.runtime_kind != row.runtime_kind
+                        || current.runtime_kind_unknown_on_disk
+                        || current.effective_finalizer_turn_id()
+                            != row.effective_finalizer_turn_id()
+                        || !current.tui_terminal_kind.unwrap_or_default().is_completed()
+                        || current
+                            .terminal_receipt
+                            .is_some_and(|stamp| stamp.outcome != TerminalOutcome::Completed)
+                    {
+                        return Err("closed episode projection identity changed".into());
+                    }
+                    let (clear, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
+                        &ProviderKind::Claude,
+                        &current,
+                        true,
+                    );
+                    if !matches!(
+                        (clear, detail.reason),
+                        (GuardedClearOutcome::Cleared, _)
+                            | (GuardedClearOutcome::Missing, "not_found")
+                    ) {
+                        return Err(format!(
+                            "closed episode projection retained: {}",
+                            detail.reason
+                        ));
+                    }
+                }
             }
             history.try_ack_closed_episode(namespace, ticket, proof)?;
         }
         let root = runtime_store::runtime_root().ok_or("closed episode boot root missing")?;
         let record = history.try_native_boot_record(namespace, ticket)?;
         inflight::persist_native_boot_record_off_worker(root, record).await?;
-        Ok(idle().await)
+        Ok(wake && idle().await && current_row()?.is_none())
     }
 
     pub(in crate::services::discord::turn_finalizer) async fn reconcile_closed_boot(

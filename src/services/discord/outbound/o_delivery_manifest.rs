@@ -554,7 +554,16 @@ fn derive_lines(
                 .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_use"));
         let mut facts = identity::classify_with_version(provider, &value, version);
         if allow_merged_prompts_and_empty {
-            if manifest.completed && duration
+            let tool_image = value["type"] == "user"
+                && value["message"]["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|block| block["type"] == "tool_result")
+                    .flat_map(|block| block["content"].as_array().into_iter().flatten())
+                    .any(|part| part["type"] == "image");
+            if tool_image
+                || manifest.completed && duration
                 || value["isApiErrorMessage"] == true
                 || value["preventedContinuation"] == true
                 || (!duration
@@ -641,7 +650,6 @@ fn derive_lines(
                 {
                     return None;
                 }
-                Derived::Image(..) if allow_merged_prompts_and_empty => return None,
                 Derived::Piece(piece) if piece.unit_key.kind == UnitKind::Body => {
                     let (unit_start, text) = unit_spans.get(&piece.unit_key)?;
                     let through = consumed.entry(piece.unit_key.clone()).or_insert(0);

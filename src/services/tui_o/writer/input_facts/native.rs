@@ -254,7 +254,7 @@ mod projection {
         offset: u64,
         end: u64,
         submitted_at: chrono::DateTime<chrono::Utc>,
-    ) -> Option<u64> {
+    ) -> Option<(u64, bool)> {
         use crate::services::tui_o::shadow::{
             CaptureOutcome, SourceId,
             capture::{Fingerprint, observation::ObservationCapture},
@@ -289,6 +289,7 @@ mod projection {
         };
         let mut queued = super::super::new_queue_tracker();
         let (mut opened, mut ended, mut closed) = (None, false, false);
+        let (mut summary_seen, mut alternate_end) = (false, false);
         while projection.through < end {
             let prior = capture.read_through();
             let CaptureOutcome::Batch(batch) = capture.poll_until(256 * 1024, end, limit) else {
@@ -311,17 +312,25 @@ mod projection {
                 }
                 let duration = value["type"] == "system" && value["subtype"] == "turn_duration";
                 let summary = value["type"] == "system" && value["subtype"] == "stop_hook_summary";
+                let continuation = &value["preventedContinuation"];
+                let reason = &value["stopReason"];
+                let hooks = [&value["hookErrors"], &value["hookAdditionalContext"]];
                 if summary
-                    && ((!value["preventedContinuation"].is_null()
-                        && value["preventedContinuation"] != false)
-                        || (!value["stopReason"].is_null() && value["stopReason"] != "")
-                        || ["hookErrors", "hookAdditionalContext"].iter().any(|key| {
-                            let entries = &value[*key];
-                            !(entries.is_null() || entries.as_array().is_some_and(Vec::is_empty))
-                        }))
+                    && ((!continuation.is_null() && continuation.as_bool().is_none())
+                        || (!reason.is_null() && reason.as_str().is_none())
+                        || hooks
+                            .iter()
+                            .any(|entries| !entries.is_null() && !entries.is_array()))
                 {
                     return None;
                 }
+                let abnormal = value["isApiErrorMessage"] == true
+                    || summary
+                        && (continuation.as_bool() == Some(true)
+                            || reason.as_str().is_some_and(|reason| !reason.is_empty())
+                            || hooks
+                                .iter()
+                                .any(|entries| entries.as_array().is_some_and(|a| !a.is_empty())));
                 let completed_reply = value["type"] == "assistant"
                     && value["message"]["stop_reason"] == "end_turn"
                     && !value["message"]["content"]
@@ -340,20 +349,20 @@ mod projection {
                 } else {
                     super::super::scoped_facts(&projection.binding, &projection.state, &value)
                 };
-                if closed && (duration || !facts.is_empty())
-                    || value["type"] == "result"
-                    || value["isApiErrorMessage"] == true
+                if (closed || alternate_end) && (duration || !facts.is_empty())
+                    || abnormal && (closed || opened.is_none())
                 {
                     return None;
                 }
                 let prompt = facts
                     .iter()
                     .any(|fact| matches!(fact, RecordFact::Prompt(true, _)));
-                if value["type"] == "assistant" {
+                if value["type"] == "assistant" || prompt {
                     ended = opened.is_some() && completed_reply;
-                } else if prompt {
-                    ended = false;
+                    summary_seen = false;
                 }
+                summary_seen |= summary;
+                alternate_end |= abnormal;
                 let range = (record.start, record.end);
                 projection
                     .read_value(range, &value, &record.line, facts)
@@ -386,6 +395,11 @@ mod projection {
                         closed = true;
                         false
                     }
+                    [Edge::Closed { .. }] if !duration => {
+                        queued.closed();
+                        alternate_end = true;
+                        false
+                    }
                     [] if !duration => false,
                     _ => return None,
                 };
@@ -393,10 +407,13 @@ mod projection {
             }
         }
         capture.validate_handoff().ok()?;
-        (closed
-            && queued.owed() == 0
-            && Fingerprint::path(&projection.binding.source).ok()? == before)
-            .then_some(opened?)
+        if queued.owed() != 0
+            || Fingerprint::path(&projection.binding.source).ok()? != before
+            || ended && !closed && !summary_seen && !alternate_end
+        {
+            return None;
+        }
+        Some((opened?, closed))
     }
     impl Projection {
         /// Kept facts and an estimate of their bytes, rows and boundaries included.
