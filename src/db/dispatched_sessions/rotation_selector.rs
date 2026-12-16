@@ -250,7 +250,12 @@ pub async fn clear_selector_pg(
             }
         }
         Some(current)
-            if fence.generation == snapshot.clear_generation && current == snapshot.row =>
+            if fence.generation == snapshot.clear_generation
+                && current.selector == snapshot.row.selector
+                && current.raw_selector == snapshot.row.raw_selector
+                && current.recorded_at == snapshot.row.recorded_at
+                && current.hosted_execution == snapshot.row.hosted_execution
+                && current.resume_fence == snapshot.row.resume_fence =>
         {
             let affected = sqlx::query(
                 "UPDATE sessions

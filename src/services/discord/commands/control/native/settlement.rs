@@ -29,6 +29,7 @@ pub(in super::super) type ApplyMemory =
 
 pub(in super::super) struct ClearActions {
     pub(super) apply_memory: ApplyMemory,
+    pub(super) herdr_hosted: for<'a> fn(&'a SharedData, ChannelId) -> PortFuture<'a, bool>,
     pub(super) retire: for<'a> fn(
         &'a Arc<SharedData>,
         &'a sqlx::PgPool,
@@ -48,7 +49,8 @@ pub(in super::super) async fn route_clear(
         return None;
     }
     let hosted = !existing_only
-        && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get());
+        && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get())
+        && (actions.herdr_hosted)(shared, channel).await;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return hosted.then(|| Err("native channel owner not active".into()));
     };
@@ -63,14 +65,13 @@ pub(in super::super) async fn route_clear(
     };
     let relevant = {
         let state = owner.lock().await;
-        if existing_only {
-            state
-                .settlement()
-                .clear_fence()
-                .is_some_and(|clear| !clear.confirmed())
-        } else {
-            true
-        }
+        let settlement = state.settlement();
+        settlement.clear_fence().is_some_and(|clear| !clear.confirmed())
+            || !existing_only && (hosted || settlement.attempts().any(|(_, attempt)| {
+                attempt.attribution.is_some() && attempt.phase.may_have_sent()
+                    && (attempt.phase.unresolved()
+                        || matches!(attempt.phase, AttemptPhase::OutcomeCommitted { .. }))
+            }))
     };
     if !relevant {
         return None;
@@ -184,6 +185,7 @@ async fn settle(
     ClearActions {
         apply_memory,
         retire,
+        ..
     }: ClearActions,
 ) -> Result<ClearProgress, String> {
     let boot = crate::services::herdr_launch::clear_epoch::begin_clear(

@@ -601,3 +601,38 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
     assert_eq!(before.attribution.unwrap().followers[0].primary, 43);
     rejected_replays(&root, channel, &mut store, KeyAlreadyIssued).await;
 }
+
+#[tokio::test]
+async fn keyed_native_refusal_cannot_cross_a_committed_clear_fence() {
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let channel = 905411;
+    let (mailbox, key, item) = reserve_sources(&root, channel, "covered", &[42]).await;
+    let mut store = open_native(&root, channel);
+    let epoch = store.settlement().epoch();
+    store.with_first_key(epoch, &mailbox, &key, &item, |_, _, _| ()).await.unwrap();
+    let attempt = native_id("covered");
+    let fence = ClearFence {
+        request: uuid::Uuid::new_v4(),
+        epoch,
+        revision: store.settlement().revision(),
+        episode: None,
+        targets: ClearTargets {
+            originals: [42].into_iter().collect(),
+            reservations: Default::default(),
+            markers: Default::default(),
+        },
+        selector: SelectorExpectation::VerifiedAbsent,
+        queue: None,
+        host: None,
+    };
+    fixtures::commit(&mut store, SettlementEvent::Clear(ClearEvent::Fence(Box::new(fence)))).unwrap();
+    assert_eq!(
+        fixtures::commit(&mut store, SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
+            attempt: attempt.clone(),
+            reason: "no first key".into(),
+        })),
+        Err(Refused(ControlMismatch)),
+    );
+    assert!(matches!(store.settlement().attempt(&attempt).unwrap().phase, AttemptPhase::Keyed { .. }));
+}

@@ -673,6 +673,15 @@ mod work_dispatch {
             .unwrap();
             assert_eq!(ids.claude_session_id.as_deref(), Some(selected));
             assert!(transcript(&fixture.pool, &turn_id).await.is_none());
+            assert_eq!(
+                sqlx::query("UPDATE sessions SET last_heartbeat = NOW() WHERE session_key = $1")
+                    .bind(&locator)
+                    .execute(&fixture.pool)
+                    .await
+                    .unwrap()
+                    .rows_affected(),
+                1,
+            );
             latch.rollback().await.unwrap();
         }
         if let Some(herdr::EndCheckPause { arrived, release }) = end_check {

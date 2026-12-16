@@ -772,7 +772,7 @@ impl AttemptPhase {
         )
     }
 
-    pub(super) fn apply(&self, command: &Command) -> Result<Option<Self>, Refusal> {
+    pub(super) fn apply(&self, command: &Command, exact_cancel: bool) -> Result<Option<Self>, Refusal> {
         use AttemptPhase::*;
         use Command::*;
         let illegal = || Refusal::Illegal {
@@ -830,6 +830,10 @@ impl AttemptPhase {
                 (Receipted { .. }, CommitOutcome(_))
                     if matches!(outcome.disposition, Executed | Cancelled)
                         && outcome.range.is_some() => {}
+                (
+                    Barriered { barrier: Barrier::ForeignPrompt(_), .. },
+                    CommitControl(Control::Cancelled { .. }),
+                ) if exact_cancel => {}
                 (Keyed { .. } | Receipted { .. }, CommitControl(_))
                 | (Barriered { .. }, CommitControl(Control::OperatorReleased { .. }))
                 | (

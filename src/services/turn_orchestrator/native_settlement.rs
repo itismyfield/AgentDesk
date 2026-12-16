@@ -284,6 +284,13 @@ impl ChannelSettlement {
                     };
                 }
                 let changed = if let AttemptPhase::Keyed { frame, .. } = &current.phase {
+                    if next.clear.as_ref().is_some_and(|clear| {
+                        !clear.confirmed()
+                            && (clear.covers(&attempt)
+                                || current.originals().any(|input| clear.protects_input(input)))
+                    }) {
+                        return Err(Refusal::ControlMismatch);
+                    }
                     if next.effects.contains_key(&attempt) {
                         return Err(Refusal::EffectMismatch);
                     }
@@ -821,7 +828,16 @@ impl ChannelSettlement {
             }
             _ => {}
         }
-        let Some(phase) = current.apply(command)? else {
+        #[cfg(unix)]
+        let exact_cancel = self.native_control_result(id) == Some(NativeControlResult::Ended)
+            || next.clear.as_ref().is_some_and(|clear| {
+                !clear.confirmed()
+                    && clear.fence().host.is_some()
+                    && clear.fence().episode.as_ref().is_some_and(|episode| &episode.attempt == id)
+            });
+        #[cfg(not(unix))]
+        let exact_cancel = false;
+        let Some(phase) = current.apply(command, exact_cancel)? else {
             return Ok(false);
         };
         if let Command::BindSource(handle) = command {
