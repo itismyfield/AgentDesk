@@ -84,24 +84,8 @@ async fn durable_reattach_circuit_open_preserves_every_live_turn_authority() {
     shared.tmux_watchers.insert(channel, watcher);
 
     let snapshot = RelayHealthSnapshot {
-        provider: provider.as_str().to_string(),
-        channel_id: channel.get(),
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some(tmux_session.to_string()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
-        watcher_owner_channel_id: Some(channel.get()),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
         bridge_current_msg_id: Some(response_message.get()),
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(user_message.get()),
-        mailbox_turn_started_at_ms: None,
-        last_capture_offset: Some(128),
-        last_relay_offset: 0,
-        unread_bytes: Some(128),
-        desynced: true,
-        ..snapshot()
+        ..watcher_snapshot(&provider, channel, user_message, tmux_session, 128)
     };
     let mut decision = plan_relay_recovery(
         &snapshot,
@@ -239,24 +223,8 @@ async fn zero_originating_message_with_a_distinct_mailbox_anchor_reaches_reattac
     shared.tmux_watchers.insert(channel, watcher);
 
     let snapshot = RelayHealthSnapshot {
-        provider: provider.as_str().to_string(),
-        channel_id: channel.get(),
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some(tmux_session.clone()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
-        watcher_owner_channel_id: Some(channel.get()),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
         bridge_current_msg_id: Some(response_message.get()),
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(mailbox_message.get()),
-        mailbox_turn_started_at_ms: None,
-        last_capture_offset: Some(128),
-        last_relay_offset: 0,
-        unread_bytes: Some(128),
-        desynced: true,
-        ..snapshot()
+        ..watcher_snapshot(&provider, channel, mailbox_message, &tmux_session, 128)
     };
     let mut decision = plan_relay_recovery(
         &snapshot,
@@ -355,24 +323,8 @@ async fn first_reserved_dead_frontier_apply_preserves_episode_and_reattaches_wat
     shared.tmux_watchers.insert(channel, watcher);
 
     let snapshot = RelayHealthSnapshot {
-        provider: provider.as_str().to_string(),
-        channel_id: channel.get(),
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some(tmux_session.clone()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
-        watcher_owner_channel_id: Some(channel.get()),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
         bridge_current_msg_id: Some(response_message.get()),
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(user_message.get()),
-        mailbox_turn_started_at_ms: None,
-        last_capture_offset: Some(128),
-        last_relay_offset: 0,
-        unread_bytes: Some(128),
-        desynced: true,
-        ..snapshot()
+        ..watcher_snapshot(&provider, channel, user_message, &tmux_session, 128)
     };
     let mut decision = plan_relay_recovery(
         &snapshot,
