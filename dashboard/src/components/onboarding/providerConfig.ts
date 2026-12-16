@@ -1,6 +1,6 @@
-import type { CommandBotEntry } from "../onboardingDraft";
+import type { ProviderBotEntry } from "../onboardingDraft";
 
-export const COMMAND_PROVIDERS = ["claude", "codex"] as const;
+export const BOT_PROVIDERS = ["claude", "codex"] as const;
 
 const PROVIDER_CONFIG = {
   claude: {
@@ -33,7 +33,7 @@ const PROVIDER_CONFIG = {
     loginHintEn: "Login: gemini",
     loginCommand: "gemini",
   },
-} as const satisfies Record<CommandBotEntry["provider"], {
+} as const satisfies Record<ProviderBotEntry["provider"], {
   suffix: string;
   label: string;
   cliName: string;
@@ -44,28 +44,28 @@ const PROVIDER_CONFIG = {
   loginCommand: string;
 }>;
 
-export function providerSuffix(provider: CommandBotEntry["provider"]) {
+export function providerSuffix(provider: ProviderBotEntry["provider"]) {
   return PROVIDER_CONFIG[provider].suffix;
 }
 
-export function providerLabel(provider: CommandBotEntry["provider"]) {
+export function providerLabel(provider: ProviderBotEntry["provider"]) {
   return PROVIDER_CONFIG[provider].label;
 }
 
-export function providerCliName(provider: CommandBotEntry["provider"]) {
+export function providerCliName(provider: ProviderBotEntry["provider"]) {
   return PROVIDER_CONFIG[provider].cliName;
 }
 
-export function providerInstallHint(provider: CommandBotEntry["provider"], isKo: boolean) {
+export function providerInstallHint(provider: ProviderBotEntry["provider"], isKo: boolean) {
   const config = PROVIDER_CONFIG[provider];
   return isKo ? config.installHintKo : config.installHintEn;
 }
 
-export function providerLoginHint(provider: CommandBotEntry["provider"], isKo: boolean) {
+export function providerLoginHint(provider: ProviderBotEntry["provider"], isKo: boolean) {
   const config = PROVIDER_CONFIG[provider];
   return isKo ? config.loginHintKo : config.loginHintEn;
 }
 
-export function providerLoginCommand(provider: CommandBotEntry["provider"]) {
+export function providerLoginCommand(provider: ProviderBotEntry["provider"]) {
   return PROVIDER_CONFIG[provider].loginCommand;
 }
