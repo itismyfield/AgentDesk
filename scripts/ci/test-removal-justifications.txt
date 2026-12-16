@@ -16,6 +16,7 @@
 # Vitest buildSetupBody / buildDuplicateBody > preserves department_id null when unset | removed | #8466: the duplicate request no longer carries department_id, and the server inherits it from the source agent.
 adk-base domain::dispatch_summary::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::a2ui::tests::a2ui_fence_recognizes_only_one_top_level_create | removed | i8603-s2d-mm-3 (landing train): test removed by the item, justification row restored at assembly
+adk-discord services::discord::agentdesk_config::memory_tests::memory_group_reaches_channel_and_dm_bindings | removed | #8813: The unbound DM target is retired; memory_group_reaches_channel_bindings preserves the configured channel memory contract.
 adk-discord services::discord::delivery_lease_cell::publication_coordinate_tests::only_positive_coordinate_exposes_frontier_range | removed | #8705: 양의 범위 전용 미사용 좌표 합 타입 삭제. 현역 exact lease 및 source epoch 시험 유지.
 adk-discord services::discord::delivery_lease_cell::publication_coordinate_tests::positive_byte_range_requires_strictly_positive_width | removed | #8705: 미사용 PositiveByteRange 삭제. 현역 exact lease 및 source epoch 시험 유지.
 adk-discord services::discord::dispatch_policy::dispatch_turn_gate_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
@@ -977,6 +978,7 @@ adk-discord services::discord::outbound::send_api::senddm_parse_tests::normalize
 adk-discord services::discord::outbound::send_gate::send_source_tests::cli_cannot_impersonate_loopback_only_labels | removed | keep-essential-tests-1202 (#8463, keep-outbound): prune redundant or nonessential coverage
 adk-discord services::discord::outbound::send_gate::send_source_tests::dashboard_can_use_dashboard_or_known_agent_role_labels | removed | keep-essential-tests-1202 (#8463, keep-outbound): prune redundant or nonessential coverage
 adk-discord services::discord::outbound::send_gate::send_source_tests::dashboard_role_labels_restores_env_after_panic_absent | removed | keep-essential-tests-1202 (#8463, keep-outbound): prune redundant or nonessential coverage
+adk-discord services::discord::outbound::send_gate::send_source_tests::dm_default_agent_allows_headless_private_channel_when_provider_bound | removed | #8813: The implicit headless DM allow rule was retired; queue and HTTP target refusal and explicit notification coverage remain.
 adk-discord services::discord::outbound::send_gate::send_source_tests::dm_default_agent_restores_env_after_panic_absent | removed | keep-essential-tests-1202 (#8463, keep-outbound): prune redundant or nonessential coverage
 adk-discord services::discord::outbound::send_gate::send_source_tests::dm_default_agent_restores_env_after_panic_present | removed | keep-essential-tests-1202 (#8463, keep-outbound): prune redundant or nonessential coverage
 adk-discord services::discord::outbound::send_gate::send_source_tests::from_header_parses_known_caller_classes | removed | keep-essential-tests-1202 (#8463, keep-outbound): prune redundant or nonessential coverage
@@ -2236,7 +2238,10 @@ adk-engine services::qwen::* | removed | #8466 C: The Qwen CLI runtime and sessi
 adk-engine services::qwen_tmux_wrapper::* | removed | #8466 C: The Qwen managed tmux wrapper is retired
 adk-engine services::retrospectives::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::review_decision::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::routines::agent_executor::start_deferral::tests::dm_reservation_failures_keep_the_dm_user_and_defer_only_transient_causes | removed | #8813: The DM reservation retry path was removed; the persistent old-target refusal is covered by the routine retry regression.
+adk-engine services::routines::agent_executor::tests::fresh_dm_probe_transcript_completion_promotes_pending_delivery_marker | removed | #8813: A new DM probe no longer starts; the supported non-DM completion contracts remain.
 adk-engine services::routines::execution_mode::tests::create_refuses_every_explicit_mode_until_its_runtime_exists | removed | #8216 F2: Script and Headless now run, so create_refuses_explicit_modes_without_a_runtime covers the modes still refused
+adk-engine services::routines::loader::tests::family_profile_probe_agent_action_defers_daily_marker_until_delivery | removed | #8813: The old addressed DM action no longer starts. Replaced by a refused dynamic-address test.
 adk-engine services::routines::store::tests::automation_candidate_card_observations_are_executor_only | removed | #8705 E①b 루틴의 자동화 후보 칸반 관측 소스 제거.
 adk-engine services::scheduled_messages::context_snapshot::* | removed | #8710: removed the scheduled message API and execution worker.
 adk-engine services::scheduled_messages::external_delivery::* | removed | #8710: removed the scheduled message API and execution worker.
@@ -3983,6 +3988,8 @@ agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::fresh_worktree_start
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::scope_direct_implementation_is_created_and_linked_despite_a_slow_origin_pg | removed | The retired assessment hook no longer creates worktrees. The normal fresh-worktree baseline test remains.
 agentdesk ke_auto_queue_test_host::malformed_context_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk ke_engine_test_host::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_routines_tests::execution_mode_pg::explicit_mode_refuses_dynamic_dm_while_legacy_null_mode_keeps_it_pg | removed | #8813: The legacy DM exception was retired. Replaced by refusal tests for both execution modes.
+agentdesk ke_routines_tests::reliability_pg::dm_agent_start_before_runtime_is_ready_defers_then_fails_after_window_pg | removed | #8813: DM starts no longer defer. Replaced by coverage preventing persisted DM targets from retrying or falling back.
 agentdesk ke_routines_tests::scheduled_messages_postgres::* | removed | #8710: removed the scheduled message API and execution worker.
 agentdesk ke_services_test_host::claude_first_input::fresh_readiness_exhaustion_keeps_error_and_exact_attempt_budget | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk ke_services_test_host::claude_first_input::fresh_submit_held_never_retries_or_writes_payload | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -4749,6 +4756,7 @@ agentdesk services::discord::dl_turn_presence_test_host::owner_tests::scheduled_
 agentdesk services::discord::dl_turn_presence_test_host::owner_tests::scheduled_binding_with_inflight_stays_held_pg | removed | #8710 예약 메시지 기능 제거
 agentdesk services::discord::dl_turn_presence_test_host::supervisor_tests::a_mailbox_token_keeps_presence_from_typing | removed | #8081 reverses the token-based suppression rule. The reworked case lives in adk-discord's existing supervisor deadline tests and verifies Busy refresh and Idle silence with the token held.
 agentdesk services::discord::dl_turn_presence_unix_test_host::activity_tests::operator_release_retires_only_the_observed_open_transcript | removed | #8081: moved under the same name into src/services/discord/turn_presence/activity/claude_activity_leaf_tests.rs as a tokio test that drives the verified Stop through the hook receiver instead of committing the operator boundary by hand.
+agentdesk services::discord::health::headless_turn::dm_reserved_label_tests::dm_starter_hands_its_own_label_to_the_shared_starter_call | removed | #8813: The DM-only reservation and runner were retired; channel and routine thread starts retain shared starter coverage.
 agentdesk services::discord::health::liveness_authority::tests::publish_monotonic_regression_ignored | removed | keep-essential-tests-1202 (#8463/#8588): 6범주 밖 단위·중복 시험 정리; 운영 발행에서 은퇴한 모의 verdict 저장의 과거 시각 분기만 실행함. ceiling 교착 검사와 실제 redrive 회귀는 유지.
 agentdesk services::discord::health::o_transition::codex_context::tests::retention_e2e::codex_native_legacy_sweep_retires_only_aged_backlog_and_records_atomic_audit | removed | #8463 older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect runs the same two-source assert_sweep with the same durable audit checks.
 agentdesk services::discord::health::presence_unknown::tests::groups_distinct_channels_and_projects_the_same_oldest_age | removed | #8463 keep-essential-tests-1202: 합성 스냅샷 그룹과 경과 시간 투영만 비교.

@@ -1000,8 +1000,9 @@ async fn no_core_stale_canonical_phase(periodic_only: bool) {
     .unwrap();
     crate::config_live_reload::install(config);
     let old = ProviderKind::Claude.build_tmux_session_name(&format!("s1-restored-old-{id}"));
-    let canonical =
-        ProviderKind::Claude.build_tmux_session_name(&format!("s1-restored-canonical-{id}"));
+    let canonical_basis = format!("s1-restored-canonical-{id}");
+    let canonical = ProviderKind::Claude.build_tmux_session_name(&canonical_basis);
+    fixture.mock.name_channel(id, &canonical_basis);
     let transcript = fixture.rig.root.path().join("s1-restored-history.jsonl");
     std::fs::write(&transcript, "{}\n").unwrap();
     crate::services::discord::turn_presence::activity::tests::log_turn_source(
