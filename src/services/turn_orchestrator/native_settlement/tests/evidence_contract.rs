@@ -654,3 +654,56 @@ async fn keyed_native_refusal_cannot_cross_a_committed_clear_fence() {
         AttemptPhase::Keyed { .. }
     ));
 }
+
+#[test]
+fn inode_address_reuse_preserves_old_identity_and_refuses_live_alias() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let lease = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    let active =
+        super::super::boot::ActivationRoot::activate(&lease, &base, "claude/token", || Ok(()))
+            .unwrap();
+    let old = base.join("old.jsonl");
+    let new = base.join("new.jsonl");
+    std::fs::write(&old, "").unwrap();
+    std::fs::hard_link(&old, &new).unwrap();
+    let meta = new.metadata().unwrap();
+    let source = |path: &std::path::Path| super::super::SourceId {
+        path: path.to_str().unwrap().to_owned(),
+        ino: meta.ino(),
+    };
+    let binding = |session: &str, channel| super::super::SourceBinding {
+        namespace: "claude/token".into(),
+        channel,
+        logical: session.into(),
+        nonce: session.into(),
+        ordinal: channel,
+        session: session.into(),
+        file: [meta.dev(), meta.ino()],
+        start: 0,
+    };
+    active
+        .pin_source_address(&source(&old), meta.dev(), &binding("old", 1), 1)
+        .unwrap();
+    assert!(
+        active
+            .pin_source_address(&source(&new), meta.dev(), &binding("new", 2), 1)
+            .is_err()
+    );
+    std::fs::remove_file(&old).unwrap();
+    active
+        .pin_source_address(&source(&new), meta.dev(), &binding("new", 2), 1)
+        .unwrap();
+    assert!(
+        active
+            .source_route(&source(&new), meta.dev(), "new")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        active
+            .source_route(&source(&old), meta.dev(), "old")
+            .is_err()
+    );
+}

@@ -77,22 +77,28 @@ impl Port {
             };
         };
         let store = channel.try_lock().map_err(|_| NoticeOwner::Busy)?;
-        Ok(store
-            .native_evidence_registrations()
-            .into_iter()
-            .filter(|registration| {
-                let ticket = &registration.ticket;
-                let target = &ticket.key["attempt"]["target"];
-                !registration.not_sent
-                    && target["owner"] == origin.logical_session
-                    && target["execution_nonce"] == origin.execution_nonce
-                    && ticket.source.as_ref().is_none_or(|source| {
-                        source.transcript == origin.record.source.path
-                            && source.session_id == origin.record.source.session_id
-                            && source.file[1] == origin.record.source.ino
-                    })
-            })
-            .collect())
+        let mut matches = Vec::new();
+        for registration in store.native_evidence_registrations() {
+            let ticket = &registration.ticket;
+            let target = &ticket.key["attempt"]["target"];
+            if registration.not_sent
+                || target["owner"] != origin.logical_session
+                || target["execution_nonce"] != origin.execution_nonce
+            {
+                continue;
+            }
+            if let Some(source) = &ticket.source {
+                let current = &origin.record.source;
+                if source.transcript != current.path || source.session_id != current.session_id {
+                    continue;
+                }
+                if source.file != [current.dev, current.ino] {
+                    return Err(NoticeOwner::Pending);
+                }
+            }
+            matches.push(registration);
+        }
+        Ok(matches)
     }
 }
 
