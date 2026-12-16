@@ -444,21 +444,46 @@ A scheduled wake and an attempted kickoff are not durable receipts.
 
 | Queue policy | TLC 2.19 result | Evidence |
 |---|---|---|
-| [Before](AgyAcpQueueCompletionBefore.cfg) | RED, exit 13 | `QueueWakeProgress` fails even with readable, aligned heads and no restart. |
-| [Skip the check](AgyAcpQueueCompletionSkip.cfg) | RED, exit 12 | `CompleteNeedsQueueEvidence` fails: the journal reaches Complete without a verdict. |
+| [Before](AgyAcpQueueCompletionBefore.cfg) | RED, exit 13, 150 distinct states | `QueueWakeProgress` fails even with readable, aligned heads and no restart. |
+| [Skip the check](AgyAcpQueueCompletionSkip.cfg) | RED, exit 12, 53 distinct states before stop | `CompleteNeedsQueueEvidence` fails: the journal reaches Complete without a verdict. |
 | [Verify custody](AgyAcpQueueCompletion.cfg) | GREEN, exit 0, 150 distinct states | All three invariants and `QueueWakeProgress` hold, including acceptance of the waiting input. |
+| [Utility restart without actor read](AgyAcpQueueCompletionUtilityRestartBefore.cfg) | RED, exit 13, 48 distinct states | `QueueWakeProgress` fails: 97 generated, queue exhausted. |
+| [Utility restart with actor read](AgyAcpQueueCompletionUtilityRestart.cfg) | GREEN, exit 0, 56 distinct states | All three invariants and `QueueWakeProgress` hold: 123 generated, queue exhausted. |
 | [Cutover](AgyAcpCutoverQueueCompletion.cfg) | GREEN, exit 0, 24 distinct states | Drop and recorded membership remain exclusive. |
 
-`aligned` represents the mailbox and checked storage agreeing after restore.
-With neither a reservation nor a marker, `judge_head` accepts a waiting
-head as `DurableHandoff` only when the trusted queue and actor have the
-same primary, ordered source generations and canonical payload. A one-sided
-head, unresolved injection or disagreement stays held. The verdict neither
+`aligned` represents the actor mailbox and checked storage agreeing. With
+neither a reservation nor a marker, `judge_head` accepts a waiting head as
+`DurableHandoff` only when the trusted queue and actor have the same primary,
+ordered source generations and canonical payload. A one-sided head,
+unresolved injection or disagreement stays held. The verdict neither
 dequeues the input nor claims its execution. Only the existing dispatch
 path takes the head, writes the marker and starts the successor.
 
-A crash drops the volatile agreement, reservation and wake, not the stored
-head. Progress assumes the existing restore, wake and backstop paths run
-fairly once storage stabilizes. No claim is made for an unrecoverable
-snapshot. The scoped checker matched all four configurations, including
-both expected counterexamples. These are model checks, not a live ACP run.
+Both Utility configurations allow crashes only while the predecessor's
+journal is `QueueDue`. They start with a waiting successor already known to
+the actor. A crash drops volatile agreement, reservation and wake, not the
+stored head. In the RED trace, ReopenAtStage → ScheduleWake → PersistHandoff →
+Crash → Stabilize → Boot → ReopenAtStage → ScheduleWake leaves disk readable
+but the mailbox unaligned. JudgeHead returns Held, and RetryWake →
+ScheduleWake repeats without a reservation or journal completion.
+
+A targeted replay restricting crashes to a still unreserved waiting head
+also reproduced the review sequence: Crash → Boot → Stabilize → ReopenAtStage
+→ ScheduleWake → JudgeHead (Held) → RetryWake. With the same property and
+invariants, TLC found the loop before the change (exit 13, 72 generated / 36
+distinct), but no violation after the actor read (exit 0, 60 / 30).
+
+In GREEN, the Utility ScheduleWake reads the stored queue into the actor
+before judging. Utility boot has no independent restore action or fairness
+assumption for one. The general configurations still model normal providers
+with a boot-time queue restore; Backstop itself never reads or aligns the
+queue. Readable storage and matching heads remain required. The model assumes
+storage eventually stabilizes and the existing wake, retry and dispatch paths
+run fairly.
+
+A separate crash after the journal reaches `Complete` is outside the Utility
+GREEN claim. A scratch model allowing that crash reached Complete → Crash →
+Stabilize → Boot → Backstop and then stalled on the waiting head (TLC exit 13,
+`QueueWakeProgress`, 152 generated / 72 distinct). The scoped checker matched
+all six committed-model configurations. These are model checks, not a live
+ACP run.

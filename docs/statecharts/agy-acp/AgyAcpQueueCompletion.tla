@@ -13,6 +13,8 @@ Init ==
     /\ head = IF origin THEN "waiting" ELSE "absent"
     /\ reserved = FALSE /\ successor = "idle" /\ evidence = "none"
 
+Utility(policy) == policy \in {"utilityBefore", "utilityRead"}
+
 Crash ==
     /\ agentUp /\ ~stable /\ agentUp' = FALSE /\ aligned' = FALSE
     /\ probe' = "closed" /\ wake' = FALSE /\ reserved' = FALSE
@@ -26,8 +28,8 @@ Stabilize ==
     /\ ~stable /\ stable' = TRUE /\ readable' = TRUE
     /\ UNCHANGED <<agentUp, aligned, journal, probe, wake, origin, head, reserved, successor, evidence>>
 
-RestoreFront ==
-    /\ agentUp /\ readable /\ ~aligned
+RestoreProviderFront(policy) ==
+    /\ ~Utility(policy) /\ agentUp /\ readable /\ ~aligned
     /\ aligned' = TRUE
     /\ UNCHANGED <<agentUp, stable, readable, journal, probe, wake, origin, head, reserved, successor, evidence>>
 
@@ -36,10 +38,11 @@ ReopenAtStage ==
     /\ probe' = "due"
     /\ UNCHANGED <<agentUp, stable, readable, aligned, journal, wake, origin, head, reserved, successor, evidence>>
 
-ScheduleWake ==
+ScheduleWake(policy) ==
     /\ agentUp /\ probe = "due"
     /\ probe' = "scheduled" /\ wake' = TRUE
-    /\ UNCHANGED <<agentUp, stable, readable, aligned, journal, origin, head, reserved, successor, evidence>>
+    /\ aligned' = IF policy = "utilityRead" THEN readable ELSE aligned
+    /\ UNCHANGED <<agentUp, stable, readable, journal, origin, head, reserved, successor, evidence>>
 
 Backstop ==
     /\ agentUp /\ readable /\ journal = "Complete"
@@ -86,17 +89,21 @@ Complete ==
     /\ UNCHANGED <<agentUp, stable, readable, aligned, wake, origin, head, reserved, successor>>
 
 Next(policy) ==
-    \/ Crash \/ Boot \/ Stabilize \/ RestoreFront \/ ReopenAtStage \/ ScheduleWake \/ Backstop
+    \/ (Crash /\ (~Utility(policy) \/ journal = "QueueDue"))
+    \/ Boot \/ Stabilize \/ RestoreProviderFront(policy) \/ ReopenAtStage \/ ScheduleWake(policy) \/ Backstop
     \/ PersistHandoff \/ RestoreHandoff \/ RefuseUnsettled \/ AcceptHandoff
     \/ JudgeHead(policy) \/ RetryWake \/ Complete
 
 Fairness(policy) ==
-    /\ WF_vars(Boot) /\ WF_vars(Stabilize) /\ WF_vars(RestoreFront) /\ WF_vars(ReopenAtStage)
-    /\ WF_vars(ScheduleWake) /\ WF_vars(PersistHandoff) /\ WF_vars(RestoreHandoff)
+    /\ WF_vars(Boot) /\ WF_vars(Stabilize) /\ WF_vars(RestoreProviderFront(policy)) /\ WF_vars(ReopenAtStage)
+    /\ WF_vars(ScheduleWake(policy)) /\ WF_vars(PersistHandoff) /\ WF_vars(RestoreHandoff)
     /\ WF_vars(RefuseUnsettled) /\ WF_vars(AcceptHandoff) /\ WF_vars(Backstop)
     /\ WF_vars(JudgeHead(policy)) /\ WF_vars(RetryWake) /\ WF_vars(Complete)
 
 Spec == Init /\ [][Next("checked")]_vars /\ Fairness("checked")
+UtilityRestartInit == Init /\ origin /\ readable /\ aligned
+UtilityRestartBeforeSpec == UtilityRestartInit /\ [][Next("utilityBefore")]_vars /\ Fairness("utilityBefore")
+UtilityRestartSpec == UtilityRestartInit /\ [][Next("utilityRead")]_vars /\ Fairness("utilityRead")
 BeforeSpec == Init /\ [][Next("before")]_vars /\ Fairness("before")
 SkipSpec == Init /\ [][Next("skip")]_vars /\ Fairness("skip")
 

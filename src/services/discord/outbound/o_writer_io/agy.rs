@@ -354,14 +354,26 @@ pub mod projection {
                         .bind(row.hosted_execution_nonce.as_deref())
                         .execute(pool).await.map_err(|error| error.to_string())?;
                     }
-                    let result = inflight::clear_inflight_state_for_captured_episode(
-                        &provider,
-                        channel.get(),
-                        &inflight::InflightTurnIdentity::from_state(&row),
-                        Some(&nonce),
-                    );
+                    let drained = row.agy_recorded_output
+                        && row.drain_before(shared.restart.current_generation);
+                    let result = if drained {
+                        inflight::GuardedClearOutcome::for_downtime(&provider, &row, |current| {
+                            current.agy_recorded_output
+                                && current.channel_id == channel.get()
+                                && current.provider == provider.as_str()
+                                && current.hosted_execution_nonce == row.hosted_execution_nonce
+                        })
+                    } else {
+                        inflight::clear_inflight_state_for_captured_episode(
+                            &provider,
+                            channel.get(),
+                            &inflight::InflightTurnIdentity::from_state(&row),
+                            Some(&nonce),
+                        )
+                    };
                     match result {
-                        Cleared | Missing | UserMsgMismatch => Ok(()),
+                        Cleared => Ok(()),
+                        Missing | UserMsgMismatch if !drained => Ok(()),
                         other => Err(format!("agy inflight projection held ({other:?})")),
                     }
                 }
@@ -416,6 +428,9 @@ pub mod projection {
                 return Err("agy queue projection is outside its provider".into());
             }
             let channel = ChannelId::from(lease.key.destination);
+            let mailbox =
+                discord::queue_io::waiting_inputs::load_waiting_queue(shared, &provider, channel)
+                    .await?;
             discord::schedule_deferred_idle_queue_kickoff(
                 shared.clone(),
                 provider.clone(),
@@ -423,10 +438,7 @@ pub mod projection {
                 "agy_done",
             );
             let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
-            shared
-                .mailbox(channel)
-                .agy_queue_evidence(persistence)
-                .await
+            mailbox.agy_queue_evidence(persistence).await
         }
     }
 }
