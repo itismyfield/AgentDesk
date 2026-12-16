@@ -2,9 +2,9 @@ use std::time::Instant;
 
 use poise::serenity_prelude::MessageId;
 
-use super::*;
 #[cfg(unix)]
 use super::queued_head::{QueueIdentity, v2_types::AttemptRef};
+use super::*;
 
 #[derive(Clone, Debug)]
 pub(super) enum TurnNonceGuard {
@@ -38,7 +38,13 @@ pub(super) fn turn_nonce_guard_matches(
 
 pub enum ReleaseCommit {
     #[cfg(unix)]
-    Native(Box<(native_settlement::EffectClaim, AttemptRef, Vec<QueueIdentity>)>),
+    Native(
+        Box<(
+            native_settlement::EffectClaim,
+            AttemptRef,
+            Vec<QueueIdentity>,
+        )>,
+    ),
     HoldBound {
         notice_id: uuid::Uuid,
         apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
@@ -336,7 +342,9 @@ pub(super) fn finish_turn_if_matches(
                 Err("native lease release claim changed".into())
             }
         }
-        Some(ReleaseCommit::HoldBound { apply, .. }) => super::policy_close::permit_ordinary_release(state).and_then(|()| apply()),
+        Some(ReleaseCommit::HoldBound { apply, .. }) => {
+            super::policy_close::permit_ordinary_release(state).and_then(|()| apply())
+        }
         None => super::policy_close::permit_ordinary_release(state),
     };
     if let Err(error) = allowed {

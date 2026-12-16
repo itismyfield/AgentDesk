@@ -326,26 +326,42 @@ fn durable_execution_seal_waits_for_retirement_before_reclaiming_provenance() {
         file: [1, 3],
         start: 0,
     };
-    settlement.committed.floor.routes.insert(source(3), SourceRoute {
-        serial: 1,
-        binding: binding.clone(),
-        floor: 0,
-        from: None,
-        release: None,
-        seal: None,
-    });
-    durable(&mut settlement, SettlementEvent::SealSource {
-        source: source(3),
-        seal: SourceSeal {
-            binding,
-            through: 1000,
-            digest: "0".repeat(64),
+    settlement.committed.floor.routes.insert(
+        source(3),
+        SourceRoute {
+            serial: 1,
+            binding: binding.clone(),
+            floor: 0,
+            from: None,
+            release: None,
+            seal: None,
         },
-    }).unwrap();
-    assert_eq!(settlement.provenance(&source(3), ReceiptKind::User, 20), Provenance::Attempt(id("closed")));
+    );
+    durable(
+        &mut settlement,
+        SettlementEvent::SealSource {
+            source: source(3),
+            seal: SourceSeal {
+                binding,
+                through: 1000,
+                digest: "0".repeat(64),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::Attempt(id("closed"))
+    );
     finish(&mut settlement, "closed", executed(20));
-    assert_eq!(settlement.provenance(&source(3), ReceiptKind::User, 20), Provenance::BelowFloor);
-    assert_eq!(settlement.provenance(&source(2), ReceiptKind::User, 20), Provenance::Unknown);
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::BelowFloor
+    );
+    assert_eq!(
+        settlement.provenance(&source(2), ReceiptKind::User, 20),
+        Provenance::Unknown
+    );
 }
 
 #[test]

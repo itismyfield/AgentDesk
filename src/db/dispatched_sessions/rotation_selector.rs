@@ -76,6 +76,8 @@ pub struct SelectorSnapshot {
     discord_token_hash: String,
     channel_id: String,
     clear_generation: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bound_provider_session: Option<String>,
     row: SelectorRow,
 }
 
@@ -94,7 +96,6 @@ struct SelectorRow {
     recorded_at: Option<chrono::DateTime<chrono::Utc>>,
     hosted_execution: Option<serde_json::Value>,
     resume_fence: Option<serde_json::Value>,
-    version: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,7 +141,7 @@ async fn lock_selector(
         "SELECT claude_session_id AS selector,
                 raw_provider_session_id AS raw_selector,
                 claude_session_id_recorded_at AS recorded_at, hosted_execution,
-                provider_resume_fence AS resume_fence, xmin::text AS version
+                provider_resume_fence AS resume_fence
          FROM sessions
          WHERE id = $1 AND provider = $2 AND discord_token_hash = $3 AND channel_id = $4
            AND identity_kind = 'discord_channel'
@@ -160,13 +161,15 @@ pub async fn capture_selector_pg(
     provider: &str,
     discord_token_hash: &str,
     channel_id: &str,
-    expected_execution_nonce: Option<&str>,
+    expected_execution: Option<(&str, Option<&str>)>,
 ) -> Result<Option<SelectorSnapshot>, String> {
     if session_row_id <= 0
         || provider.trim().is_empty()
         || discord_token_hash.trim().is_empty()
         || channel_id.parse::<std::num::NonZeroU64>().is_err()
-        || expected_execution_nonce.is_some_and(|nonce| nonce.trim().is_empty())
+        || expected_execution.is_some_and(|(nonce, session)| {
+            nonce.trim().is_empty() || session.is_some_and(|session| session.trim().is_empty())
+        })
     {
         return Ok(None);
     }
@@ -191,7 +194,7 @@ pub async fn capture_selector_pg(
                 record
                     .as_ref()
                     .map(|record| record.execution_nonce.as_str())
-                    == expected_execution_nonce
+                    == expected_execution.map(|(nonce, _)| nonce)
             })
         })
         .map(|row| SelectorSnapshot {
@@ -200,6 +203,9 @@ pub async fn capture_selector_pg(
             discord_token_hash: discord_token_hash.to_owned(),
             channel_id: channel_id.to_owned(),
             clear_generation: fence.generation,
+            bound_provider_session: expected_execution
+                .and_then(|(_, session)| session)
+                .map(str::to_owned),
             row,
         }))
 }
@@ -251,11 +257,18 @@ pub async fn clear_selector_pg(
         }
         Some(current)
             if fence.generation == snapshot.clear_generation
-                && current.selector == snapshot.row.selector
-                && current.raw_selector == snapshot.row.raw_selector
-                && current.recorded_at == snapshot.row.recorded_at
                 && current.hosted_execution == snapshot.row.hosted_execution
-                && current.resume_fence == snapshot.row.resume_fence =>
+                && current.resume_fence == snapshot.row.resume_fence
+                && ((current.selector == snapshot.row.selector
+                    && current.raw_selector == snapshot.row.raw_selector
+                    && current.recorded_at == snapshot.row.recorded_at)
+                    || snapshot
+                        .bound_provider_session
+                        .as_deref()
+                        .is_some_and(|bound| {
+                            current.selector.as_deref() == Some(bound)
+                                && current.raw_selector.as_deref() == Some(bound)
+                        })) =>
         {
             let affected = sqlx::query(
                 "UPDATE sessions
@@ -276,8 +289,7 @@ pub async fn clear_selector_pg(
             if affected != 1 {
                 return Ok(Unconfirmed);
             }
-            let previous_session = snapshot
-                .row
+            let previous_session = current
                 .selector
                 .as_deref()
                 .filter(|id| uuid::Uuid::parse_str(id).is_ok())

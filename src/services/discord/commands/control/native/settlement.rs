@@ -66,12 +66,17 @@ pub(in super::super) async fn route_clear(
     let relevant = {
         let state = owner.lock().await;
         let settlement = state.settlement();
-        settlement.clear_fence().is_some_and(|clear| !clear.confirmed())
-            || !existing_only && (hosted || settlement.attempts().any(|(_, attempt)| {
-                attempt.attribution.is_some() && attempt.phase.may_have_sent()
-                    && (attempt.phase.unresolved()
-                        || matches!(attempt.phase, AttemptPhase::OutcomeCommitted { .. }))
-            }))
+        settlement
+            .clear_fence()
+            .is_some_and(|clear| !clear.confirmed())
+            || !existing_only
+                && (hosted
+                    || settlement.attempts().any(|(_, attempt)| {
+                        attempt.attribution.is_some()
+                            && attempt.phase.may_have_sent()
+                            && (attempt.phase.unresolved()
+                                || matches!(attempt.phase, AttemptPhase::OutcomeCommitted { .. }))
+                    }))
     };
     if !relevant {
         return None;
@@ -298,6 +303,10 @@ async fn settle(
                 }) {
                     return Err("native clear host changed".into());
                 }
+                let bound = episode
+                    .as_ref()
+                    .and_then(|ep| state.native_ticket(&ep.attempt))
+                    .and_then(|ticket| ticket.source);
                 let selector =
                     crate::db::dispatched_sessions::rotation_selector::capture_selector_pg(
                         pool,
@@ -305,7 +314,18 @@ async fn settle(
                         provider.as_str(),
                         &shared.token_hash,
                         &channel.get().to_string(),
-                        record.map(|r| r.execution_nonce.as_str()),
+                        record.map(|record| {
+                            (
+                                record.execution_nonce.as_str(),
+                                bound
+                                    .as_ref()
+                                    .filter(|source| {
+                                        source.target["execution_nonce"] == record.execution_nonce
+                                            && source.target["owner"] == record.owner.logical_key
+                                    })
+                                    .map(|source| source.session_id.as_str()),
+                            )
+                        }),
                     )
                     .await?
                     .ok_or("native clear selector unconfirmed")?;

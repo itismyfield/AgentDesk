@@ -256,14 +256,17 @@ impl HeadLedger {
         let held = self.holds_native_primary(message, nonce, Some((namespace, &key.attempt.nonce)));
         let owner = self.v2.as_mut().ok_or("native queue not adopted")?;
         if held {
-            owner.settle_native(key, originals, chrono::Utc::now().timestamp_millis().max(0) as u64)
+            owner.settle_native(
+                key,
+                originals,
+                chrono::Utc::now().timestamp_millis().max(0) as u64,
+            )
         } else if owner.confirms_native_release(namespace, key, originals)? {
             Ok(())
         } else {
             Err("native lease release claim changed".into())
         }
     }
-
 }
 
 /// Reads this namespace's head and terminal record before the first write; a snapshot the

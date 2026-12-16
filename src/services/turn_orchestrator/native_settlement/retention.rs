@@ -355,9 +355,7 @@ pub(super) fn bind_route(
             return Ok(false);
         }
         if binding.ordinal == old.binding.ordinal {
-            if binding.logical != old.binding.logical
-                || binding.nonce != old.binding.nonce
-            {
+            if binding.logical != old.binding.logical || binding.nonce != old.binding.nonce {
                 return Err(Refusal::ForeignSource);
             }
             return Ok(false);
@@ -420,19 +418,31 @@ pub(super) fn seal_route(
         Some(_) => Err(Refusal::ForeignSource),
         None => {
             route.seal = Some(seal);
+            close_sealed_route(state, source);
             Ok(true)
         }
     }
 }
 
 pub(super) fn close_sealed_route(state: &mut State, source: &SourceId) {
-    let Some(seal) = state.floor.routes.get(source).and_then(|route| route.seal.as_ref()) else {
+    let Some(seal) = state
+        .floor
+        .routes
+        .get(source)
+        .and_then(|route| route.seal.as_ref())
+    else {
         return;
     };
     let mut ordinals = vec![seal.binding.ordinal];
     for attempt in state.attempts.values() {
-        if let Some(handle) = attempt.phase.source().filter(|handle| &handle.source == source) {
-            if obligation(&state.floor, attempt) == Obligation::Debt || handle.range[1] > seal.through {
+        if let Some(handle) = attempt
+            .phase
+            .source()
+            .filter(|handle| &handle.source == source)
+        {
+            if obligation(&state.floor, attempt) == Obligation::Debt
+                || handle.range[1] > seal.through
+            {
                 return;
             }
             ordinals.push(handle.ordinal);

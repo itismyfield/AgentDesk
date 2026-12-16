@@ -129,6 +129,8 @@ pub(super) struct LiveRegistration {
     pub(super) frame_class_hash: String,
     pub(super) receipts: Vec<(String, Receipt)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) absorbed_membership: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) queue_refusal: Option<NoKeyQueueDebt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) source_grant: Option<SourceGrant>,
@@ -772,7 +774,11 @@ impl AttemptPhase {
         )
     }
 
-    pub(super) fn apply(&self, command: &Command, exact_cancel: bool) -> Result<Option<Self>, Refusal> {
+    pub(super) fn apply(
+        &self,
+        command: &Command,
+        exact_cancel: bool,
+    ) -> Result<Option<Self>, Refusal> {
         use AttemptPhase::*;
         use Command::*;
         let illegal = || Refusal::Illegal {
@@ -831,7 +837,10 @@ impl AttemptPhase {
                     if matches!(outcome.disposition, Executed | Cancelled)
                         && outcome.range.is_some() => {}
                 (
-                    Barriered { barrier: Barrier::ForeignPrompt(_), .. },
+                    Barriered {
+                        barrier: Barrier::ForeignPrompt(_),
+                        ..
+                    },
                     CommitControl(Control::Cancelled { .. }),
                 ) if exact_cancel => {}
                 (Keyed { .. } | Receipted { .. }, CommitControl(_))

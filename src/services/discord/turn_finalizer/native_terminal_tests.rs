@@ -1169,7 +1169,7 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
         "claude",
         &shared.token_hash,
         &channel_id,
-        Some("incarnation-1"),
+        Some(("incarnation-1", None)),
     )
     .await
     .unwrap()
@@ -1299,11 +1299,24 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
         "claude",
         &shared.token_hash,
         &channel_id,
-        Some("successor-execution"),
+        Some(("successor-execution", Some("bound-successor"))),
     )
     .await
     .unwrap()
     .unwrap();
+    let change_selector = |selector: &'static str| {
+        sqlx::query("UPDATE sessions SET claude_session_id = $2, raw_provider_session_id = $2, claude_session_id_recorded_at = NOW() WHERE id = $1")
+            .bind(selector_row).bind(selector).execute(&pool)
+    };
+    change_selector("unproven-successor").await.unwrap();
+    assert_eq!(
+        clear_selector_pg(&pool, &latest, uuid::Uuid::new_v4())
+            .await
+            .unwrap(),
+        SelectorClear::Changed
+    );
+    assert_eq!(read_selector().await.unwrap()[0], "unproven-successor");
+    change_selector("bound-successor").await.unwrap();
     let request = uuid::Uuid::new_v4();
     for _ in 0..2 {
         assert_eq!(
@@ -1467,9 +1480,16 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
     use serenity::model::id::{MessageId, UserId};
     use std::sync::atomic::Ordering;
 
-    for (index, case) in ["persistence", "restart", "restored", "superseded", "later-release", "large"]
-        .into_iter()
-        .enumerate()
+    for (index, case) in [
+        "persistence",
+        "restart",
+        "restored",
+        "superseded",
+        "later-release",
+        "large",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let root = runtime.path().canonicalize().unwrap();
@@ -1488,7 +1508,11 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
         let (key, actor) = b2b_active(&f, &shared).await;
         let row = b2b_row(&f);
         let large = (case == "large").then(|| "x".repeat(17 * 1024 * 1024));
-        let disposition = if large.is_some() { Disposition::Executed } else { Disposition::Cancelled };
+        let disposition = if large.is_some() {
+            Disposition::Executed
+        } else {
+            Disposition::Cancelled
+        };
         commit_fixture_effect(pool, &owner, &id, &f, &row, large.as_deref(), disposition).await;
         assert_eq!(
             effect_step(&shared, &owner, &id).await.unwrap(),
@@ -1610,13 +1634,22 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                 crate::services::turn_orchestrator::v2_queue(&persistence, key.channel_id).unwrap();
             let port = NativeEffectPorts::new(&shared);
             if case != "large" {
-                let snapshot = root.join("runtime/native-settlement")
-                    .join(id.namespace.replace('/', "~")).join(format!("{channel}.json"));
-                let failure_path = if case == "persistence" { &queue } else { &snapshot };
-                let fail = Watch::new(failure_path, Plan {
-                    fail: vec![Step::CreateTemp],
-                    ..Default::default()
-                });
+                let snapshot = root
+                    .join("runtime/native-settlement")
+                    .join(id.namespace.replace('/', "~"))
+                    .join(format!("{channel}.json"));
+                let failure_path = if case == "persistence" {
+                    &queue
+                } else {
+                    &snapshot
+                };
+                let fail = Watch::new(
+                    failure_path,
+                    Plan {
+                        fail: vec![Step::CreateTemp],
+                        ..Default::default()
+                    },
+                );
                 assert!(port.drive(&owner, &id).await.is_err());
                 assert_eq!(fail.count(Step::CreateTemp), 1);
                 let mailbox = shared.mailbox(key.channel_id);
@@ -1628,20 +1661,35 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                     assert!(actor.is_completion_cleanup());
                     assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
                     assert!(mailbox.snapshot().await.cancel_token.is_none());
-                    mailbox.restore_active_turn(
-                        Arc::new(CancelToken::from_persisted_turn_nonce(Some("later".into()))),
-                        UserId::new(8),
-                        MessageId::new(channel + 5),
-                    ).await;
-                    assert!(mailbox.finish_turn_if_matches_episode_started_before(
-                        MessageId::new(channel + 5),
-                        Some("later".into()),
-                        std::time::Instant::now(),
-                        persistence.clone(),
-                    ).await.removed_token.is_some());
+                    mailbox
+                        .restore_active_turn(
+                            Arc::new(CancelToken::from_persisted_turn_nonce(Some("later".into()))),
+                            UserId::new(8),
+                            MessageId::new(channel + 5),
+                        )
+                        .await;
+                    assert!(
+                        mailbox
+                            .finish_turn_if_matches_episode_started_before(
+                                MessageId::new(channel + 5),
+                                Some("later".into()),
+                                std::time::Instant::now(),
+                                persistence.clone(),
+                            )
+                            .await
+                            .removed_token
+                            .is_some()
+                    );
                 }
                 assert_eq!(
-                    owner.lock().await.claim_effect(&id).await.unwrap().unwrap().step(),
+                    owner
+                        .lock()
+                        .await
+                        .claim_effect(&id)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .step(),
                     EffectStep::ReleaseLease
                 );
             }
@@ -1650,7 +1698,16 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
                 std::collections::BTreeSet::from([waiting])
             );
             assert!(port.drive(&owner, &id).await.unwrap());
-            assert_retired(&owner, &id, if case == "large" { settlement::Disposition::Executed } else { settlement::Disposition::Cancelled }).await;
+            assert_retired(
+                &owner,
+                &id,
+                if case == "large" {
+                    settlement::Disposition::Executed
+                } else {
+                    settlement::Disposition::Cancelled
+                },
+            )
+            .await;
             assert_eq!(
                 waiting_originals(&shared, channel).await,
                 std::collections::BTreeSet::from([waiting])

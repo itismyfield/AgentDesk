@@ -238,7 +238,12 @@ impl Owner {
                 .snapshot
                 .head_injection
                 .iter()
-                .chain(self.snapshot.retained_inputs.iter().map(|entry| &entry.input))
+                .chain(
+                    self.snapshot
+                        .retained_inputs
+                        .iter()
+                        .map(|entry| &entry.input),
+                )
                 .any(|input| key.matches(input))
         {
             return Err("native completion durable original cohort changed".into());

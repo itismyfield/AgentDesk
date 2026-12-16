@@ -574,11 +574,7 @@ impl ChannelSettlement {
             }
             #[cfg(unix)]
             SettlementEvent::SealSource { source: id, seal } => {
-                let changed = retention::seal_route(&mut next, &id, seal)?;
-                if changed {
-                    retention::close_sealed_route(&mut next, &id);
-                }
-                changed
+                retention::seal_route(&mut next, &id, seal)?
             }
             #[cfg(unix)]
             SettlementEvent::ReleaseSource {
@@ -833,7 +829,11 @@ impl ChannelSettlement {
             || next.clear.as_ref().is_some_and(|clear| {
                 !clear.confirmed()
                     && clear.fence().host.is_some()
-                    && clear.fence().episode.as_ref().is_some_and(|episode| &episode.attempt == id)
+                    && clear
+                        .fence()
+                        .episode
+                        .as_ref()
+                        .is_some_and(|episode| &episode.attempt == id)
             });
         #[cfg(not(unix))]
         let exact_cancel = false;
@@ -898,47 +898,6 @@ impl State {
     fn live_mut(&mut self, id: &AttemptId) -> Option<&mut phase::LiveRegistration> {
         let attribution = self.attempts.get_mut(id)?.attribution.as_mut()?;
         attribution.live.as_deref_mut()
-    }
-
-    fn validate_boot(
-        &self,
-        namespace: &str,
-        channel: u64,
-        epoch: u64,
-        size: usize,
-    ) -> Result<(), StoreError> {
-        if epoch == 0
-            || self
-                .migration_drain
-                .as_ref()
-                .is_some_and(|frozen| size as u64 > frozen.quota)
-            || self.attempts.iter().any(|(id, input)| {
-                matches!(input.phase, AttemptPhase::OutcomeCommitted { .. })
-                    && !self.effects.contains_key(id)
-            })
-        {
-            return Err(StoreError::Corrupt(
-                "native boot obligations invalid".into(),
-            ));
-        }
-        #[cfg(unix)]
-        if let Some(clear) = &self.clear
-            && let SelectorExpectation::Captured(value) = &clear.fence().selector
-        {
-            use crate::db::dispatched_sessions::rotation_selector::SelectorSnapshot;
-            let selector = serde_json::from_value::<SelectorSnapshot>(value.clone())
-                .map_err(|_| StoreError::Corrupt("native boot selector invalid".into()))?;
-            if !namespace
-                .split_once('/')
-                .is_some_and(|(provider, token)| selector.matches_scope(provider, token, channel))
-            {
-                return Err(StoreError::Corrupt(
-                    "native boot selector scope mismatch".into(),
-                ));
-            }
-        }
-        let _ = (namespace, channel);
-        Ok(())
     }
 
     fn check_floor(&self, input: u64) -> Result<(), Refusal> {

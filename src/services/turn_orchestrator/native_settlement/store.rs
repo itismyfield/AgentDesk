@@ -6,11 +6,11 @@ use std::thread::JoinHandle;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AttemptId, Budget, ChannelSettlement, MigrationDrain, Refusal, SettlementEvent, SourceBinding,
-    SourceId, SourceRoute, State,
+    AttemptId, AttemptPhase, Budget, ChannelSettlement, MigrationDrain, Refusal, SettlementEvent,
+    SourceBinding, SourceId, SourceRoute, State,
 };
 #[cfg(unix)]
-use super::{SourceGrant, SourceRelease, SourceSeal};
+use super::{SelectorExpectation, SourceGrant, SourceRelease, SourceSeal};
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::runtime_store::AtomicWriteContext;
 use crate::services::discord::runtime_store::durable_publish::{
@@ -743,26 +743,43 @@ pub fn confirm_legacy_file(runtime: &Path, path: &Path) -> Result<(), StoreError
     use crate::services::discord::runtime_store::durable_publish::{
         FlushStatus, flush_chain_before_publish,
     };
-    if !path.starts_with(runtime) || path.canonicalize().map_err(|error| StoreError::Unconfirmed(error.to_string()))? != path
+    if !path.starts_with(runtime)
+        || path
+            .canonicalize()
+            .map_err(|error| StoreError::Unconfirmed(error.to_string()))?
+            != path
     {
-        return Err(StoreError::Corrupt("legacy native authority escaped its root".into()));
+        return Err(StoreError::Corrupt(
+            "legacy native authority escaped its root".into(),
+        ));
     }
-    let held = same_file::Handle::from_path(path).map_err(|error| StoreError::Unconfirmed(error.to_string()))?;
+    let held = same_file::Handle::from_path(path)
+        .map_err(|error| StoreError::Unconfirmed(error.to_string()))?;
     let file = held.as_file();
     if !file
         .metadata()
         .map_err(|error| StoreError::Unconfirmed(error.to_string()))?
         .is_file()
     {
-        return Err(StoreError::Corrupt("legacy native authority is not a regular file".into()));
+        return Err(StoreError::Corrupt(
+            "legacy native authority is not a regular file".into(),
+        ));
     }
-    file.sync_all().map_err(|error| StoreError::Unconfirmed(error.to_string()))?;
-    if same_file::Handle::from_path(path).map_err(|error| StoreError::Unconfirmed(error.to_string()))? != held {
-        return Err(StoreError::Unconfirmed("legacy native authority changed during confirmation".into()));
+    file.sync_all()
+        .map_err(|error| StoreError::Unconfirmed(error.to_string()))?;
+    if same_file::Handle::from_path(path)
+        .map_err(|error| StoreError::Unconfirmed(error.to_string()))?
+        != held
+    {
+        return Err(StoreError::Unconfirmed(
+            "legacy native authority changed during confirmation".into(),
+        ));
     }
     match flush_chain_before_publish(runtime, path) {
         FlushStatus::Flushed => Ok(()),
-        failure => Err(StoreError::Unconfirmed(format!("legacy native authority not durable: {failure:?}"))),
+        failure => Err(StoreError::Unconfirmed(format!(
+            "legacy native authority not durable: {failure:?}"
+        ))),
     }
 }
 
@@ -870,6 +887,49 @@ impl ChannelStore {
         }) {
             return Err(StoreError::Refused(Refusal::ForeignSource));
         }
+        Ok(())
+    }
+}
+
+impl State {
+    pub(super) fn validate_boot(
+        &self,
+        namespace: &str,
+        channel: u64,
+        epoch: u64,
+        size: usize,
+    ) -> Result<(), StoreError> {
+        if epoch == 0
+            || self
+                .migration_drain
+                .as_ref()
+                .is_some_and(|frozen| size as u64 > frozen.quota)
+            || self.attempts.iter().any(|(id, input)| {
+                matches!(input.phase, AttemptPhase::OutcomeCommitted { .. })
+                    && !self.effects.contains_key(id)
+            })
+        {
+            return Err(StoreError::Corrupt(
+                "native boot obligations invalid".into(),
+            ));
+        }
+        #[cfg(unix)]
+        if let Some(clear) = &self.clear
+            && let SelectorExpectation::Captured(value) = &clear.fence().selector
+        {
+            use crate::db::dispatched_sessions::rotation_selector::SelectorSnapshot;
+            let selector = serde_json::from_value::<SelectorSnapshot>(value.clone())
+                .map_err(|_| StoreError::Corrupt("native boot selector invalid".into()))?;
+            if !namespace
+                .split_once('/')
+                .is_some_and(|(provider, token)| selector.matches_scope(provider, token, channel))
+            {
+                return Err(StoreError::Corrupt(
+                    "native boot selector scope mismatch".into(),
+                ));
+            }
+        }
+        let _ = (namespace, channel);
         Ok(())
     }
 }

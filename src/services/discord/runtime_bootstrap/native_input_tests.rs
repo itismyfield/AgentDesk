@@ -858,7 +858,10 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         let read_busy = || {
             ActivationRoot::activate(&root, runtime, namespace, || {
                 crate::services::turn_orchestrator::native_settlement::boot::legacy_queue_quiescent(
-                    &root, runtime, namespace, |_| true,
+                    &root,
+                    runtime,
+                    namespace,
+                    |_| true,
                 )
             })
         };

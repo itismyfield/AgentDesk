@@ -69,11 +69,15 @@ fn read_native_custody<E: From<String>>(
     let mut records = Vec::new();
     for episode in fs::read_dir(custody).map_err(|e| e.to_string())? {
         let episode = episode.map_err(|e| e.to_string())?;
-        if episode.file_name() == ".DS_Store" && episode.file_type().map_err(|e| e.to_string())?.is_file() {
+        if episode.file_name() == ".DS_Store"
+            && episode.file_type().map_err(|e| e.to_string())?.is_file()
+        {
             continue;
         }
         if !episode.file_type().map_err(|e| e.to_string())?.is_dir() {
-            return Err("native custody episode is not a directory".to_string().into());
+            return Err("native custody episode is not a directory"
+                .to_string()
+                .into());
         }
         let mut revisions: Vec<_> = fs::read_dir(episode.path())
             .and_then(Iterator::collect)
@@ -84,7 +88,9 @@ fn read_native_custody<E: From<String>>(
                 continue;
             }
             if !revision.file_type().map_err(|e| e.to_string())?.is_dir() {
-                return Err("native custody revision is not a directory".to_string().into());
+                return Err("native custody revision is not a directory"
+                    .to_string()
+                    .into());
             }
             let manifest = revision.path().join("manifest.json");
             if fs::symlink_metadata(&manifest)

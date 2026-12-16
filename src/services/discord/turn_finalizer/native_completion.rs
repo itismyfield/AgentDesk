@@ -11,14 +11,22 @@ use crate::services::discord::turn_finalizer::transcript_lines::{
 use crate::services::discord::turn_finalizer::{TurnKey, terminal_handler::native_row_matches};
 use crate::services::discord::{ChannelId, SharedData};
 use crate::services::tui_input::human_frame::history::v2::Source;
+use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 #[cfg(any(test, feature = "test-support"))]
-use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Settlement};
+use crate::services::tui_input::human_frame::history::v2::native::Settlement;
 use crate::services::tui_o::writer::input_facts::native::Evidence;
-use crate::services::turn_orchestrator::native_settlement::AttemptId;
+use crate::services::tui_o::{
+    shadow::{CapturedRecord, ShadowProvider, UnitKind, capture::MAX_PARTIAL_BYTES},
+    writer::pieces::{Derived, UnitDeriver},
+};
+use crate::services::turn_orchestrator::native_settlement::{Attempt, AttemptId, ReceiptKind};
 use adk_runtime::services::provider::CancelToken;
 use poise::serenity_prelude::MessageId;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+};
 use tracing::Instrument;
 
 /// Records an executed primary's completion once its result is durable and before its row CAS.
@@ -94,7 +102,7 @@ pub async fn record(
         return;
     };
     let _ = payload
-        .persist_exact(shared, &row, None, &revision, &source.session_id)
+        .persist_exact(shared, &row, None, Some(&revision), &source.session_id)
         .await;
 }
 
@@ -103,6 +111,114 @@ pub(in crate::services::discord::turn_finalizer) fn capture_stamp(
     file: &std::fs::File,
 ) -> Result<crate::services::tui_o::shadow::capture::Fingerprint, String> {
     super::native_terminal::stamp(source, file)
+}
+
+pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
+    owner: &Attempt,
+    evidence: &Evidence,
+    refusal: Option<[u64; 2]>,
+) -> Result<Option<String>, String> {
+    let (Some(source), Some(member), Some((start, member_end))) = (
+        evidence.ticket.source.as_ref(),
+        evidence.membership_row.as_deref(),
+        evidence.membership_range,
+    ) else {
+        return Ok(None);
+    };
+    let [refusal_start, end] = refusal.unwrap_or([member_end, evidence.range.1]);
+    if source.provider != "claude"
+        || refusal_start < member_end
+        || refusal_start >= end
+        || end > evidence.range.1
+        || !matches!(
+            evidence.disposition,
+            Disposition::Cancelled | Disposition::Executed
+        )
+    {
+        return Ok(None);
+    }
+    let Some(row) = owner
+        .phase
+        .receipts()
+        .and_then(|rows| rows.get(&ReceiptKind::User))
+    else {
+        return Ok(None);
+    };
+    if row.row != start
+        || row.end != member_end
+        || row.source.ino != source.file[1]
+        || source.transcript.to_str() != Some(row.source.path.as_str())
+        || source
+            .transcript
+            .components()
+            .any(|part| part.as_os_str() == "subagents")
+    {
+        return Ok(None);
+    }
+    let len = end
+        .checked_sub(start)
+        .ok_or("native classifier range changed")?;
+    let mut file = File::open(&source.transcript).map_err(|error| error.to_string())?;
+    let stamp = capture_stamp(source, &file)?;
+    if stamp.len < end {
+        return Err("native classifier range is not in the source".into());
+    }
+    file.seek(SeekFrom::Start(start))
+        .map_err(|error| error.to_string())?;
+    let key = format!("{member}#safety_classifier");
+    let mut deriver = UnitDeriver::new(evidence.ticket.channel_id, ShadowProvider::Claude);
+    let mut offset = start;
+    let mut bytes = Vec::new();
+    let mut reader = BufReader::new(&mut file).take(len);
+    while reader.limit() > 0 {
+        bytes.clear();
+        let count = reader
+            .by_ref()
+            .take(MAX_PARTIAL_BYTES as u64 + 1)
+            .read_until(b'\n', &mut bytes)
+            .map_err(|error| error.to_string())?;
+        if count == 0 || count > MAX_PARTIAL_BYTES {
+            return Err("native classifier record unavailable".into());
+        }
+        let next = offset + count as u64;
+        let line = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        if (offset == start && line.iter().all(u8::is_ascii_whitespace)) || !bytes.ends_with(b"\n")
+        {
+            return Ok(None);
+        }
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            let value: serde_json::Value =
+                serde_json::from_slice(line).map_err(|error| error.to_string())?;
+            if value["sessionId"]
+                .as_str()
+                .is_some_and(|id| id != source.session_id)
+                || (offset == start
+                    && (next != member_end || value["uuid"].as_str() != Some(member)))
+            {
+                return Ok(None);
+            }
+            let record = CapturedRecord {
+                start: offset,
+                end: next,
+                line: line.to_vec(),
+            };
+            let piece = deriver.derive(&record).into_iter().any(|derived| {
+                matches!(derived, Derived::Piece(piece) if piece.unit_key.kind == UnitKind::Body && piece.unit_key.native_key == key)
+            });
+            let known =
+                value["type"] == "system" && value["subtype"] == "model_refusal_no_fallback";
+            if refusal == Some([offset, next])
+                || (refusal.is_none() && offset >= member_end && known && piece)
+            {
+                if capture_stamp(source, reader.get_ref().get_ref())? != stamp {
+                    return Err("native classifier source changed".into());
+                }
+                return Ok((known && piece).then_some(key));
+            }
+        }
+        offset = next;
+    }
+    Ok(None)
 }
 
 /// The body and events of the run alone: from its opener (never an earlier enqueue) to its closer.
@@ -237,20 +353,24 @@ fn transcript_entry<'a>(
 pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     body: String,
     events: Vec<SessionTranscriptEvent>,
+    #[serde(skip)]
+    verified: bool,
 }
 
 impl CompletionPayload {
     pub(in crate::services::discord::turn_finalizer) fn capture(
         evidence: &Evidence,
     ) -> Result<Self, String> {
-        use crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
         let source = evidence
             .ticket
             .source
             .as_ref()
             .ok_or("missing native completion source")?;
         let (start, end) = evidence.range;
-        let earliest = evidence.run.as_ref().map_or(start, |run| run.start.min(start));
+        let earliest = evidence
+            .run
+            .as_ref()
+            .map_or(start, |run| run.start.min(start));
         if end.saturating_sub(earliest) > MAX_PARTIAL_BYTES as u64 {
             return Err("native completion exceeds capture budget".into());
         }
@@ -263,7 +383,11 @@ impl CompletionPayload {
         if capture_stamp(source, &file)? != stamp {
             return Err("native completion source changed during capture".into());
         }
-        Ok(Self { body, events })
+        Ok(Self {
+            body,
+            events,
+            verified: true,
+        })
     }
 
     fn digest(&self) -> Result<String, String> {
@@ -272,14 +396,21 @@ impl CompletionPayload {
         Ok(hash.finalize().to_hex().to_string())
     }
 
-    pub(in crate::services::discord::turn_finalizer) fn capture_digest(evidence: &Evidence) -> Option<String> {
+    pub(in crate::services::discord::turn_finalizer) fn capture_digest(
+        evidence: &Evidence,
+    ) -> Option<String> {
         Self::capture(evidence).and_then(|payload| payload.digest())
             .map_err(|error| tracing::warn!(channel_id = evidence.ticket.channel_id, %error, "native completion transcript unavailable"))
             .ok()
     }
 
-    pub(in crate::services::discord::turn_finalizer) async fn replay(evidence: Evidence, digest: Option<String>) -> Self {
-        let Some(digest) = digest else { return Self::default(); };
+    pub(in crate::services::discord::turn_finalizer) async fn replay(
+        evidence: Evidence,
+        digest: Option<String>,
+    ) -> Self {
+        let Some(digest) = digest else {
+            return Self::default();
+        };
         let channel = evidence.ticket.channel_id;
         match tokio::task::spawn_blocking(move || {
             let transcript = Self::capture(&evidence)?;
@@ -287,7 +418,11 @@ impl CompletionPayload {
                 return Err("native completion transcript changed".into());
             }
             Ok(transcript)
-        }).await.map_err(|error| error.to_string()).and_then(|result| result) {
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result)
+        {
             Ok(transcript) => transcript,
             Err(error) => {
                 tracing::warn!(channel_id = channel, %error, "native completion transcript omitted");
@@ -301,7 +436,7 @@ impl CompletionPayload {
         shared: &Arc<SharedData>,
         row: &InflightTurnState,
         owner: Option<(&ChannelOwner, &AttemptId)>,
-        expected: &crate::db::session_transcripts::NativeTranscriptRevision,
+        expected: Option<&crate::db::session_transcripts::NativeTranscriptRevision>,
         session_id: &str,
     ) -> Result<(), String> {
         use crate::db::session_transcripts::{
@@ -320,6 +455,7 @@ impl CompletionPayload {
             row.channel_name.as_deref(),
         );
         if !self.body.trim().is_empty() && (routine || !isolated) {
+            let expected = expected.ok_or("native transcript revision not captured")?;
             let entry = transcript_entry(
                 row,
                 &self.body,
@@ -383,7 +519,7 @@ impl CompletionPayload {
             shared,
             row,
             session_id,
-            &self.body,
+            self.verified.then_some(self.body.as_str()),
             actor.as_deref(),
             isolated,
             owner,
@@ -397,13 +533,13 @@ async fn complete_metadata(
     shared: &Arc<SharedData>,
     row: &InflightTurnState,
     session: &str,
-    body: &str,
+    body: Option<&str>,
     actor: Option<&CancelToken>,
     isolated: bool,
     exact: Option<(&ChannelOwner, &AttemptId)>,
 ) {
     let pool = shared.pg_pool.as_ref();
-    let answered = !body.trim().is_empty();
+    let answered = body.is_none_or(|body| !body.trim().is_empty());
     let isolated_run = row.routine_presentation.isolated_run();
     let dispatch = row.dispatch_id.as_deref().filter(|_| answered);
     let owns_channel = !isolated && !isolated_run;

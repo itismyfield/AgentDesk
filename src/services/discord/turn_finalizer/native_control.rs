@@ -1,9 +1,9 @@
-use crate::services::turn_orchestrator::queued_head::{QueueIdentity, v2_types::AttemptRef};
 use super::SharedData;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, Disposition, EffectClaim, EffectConfirmation, NativeControlResult,
 };
+use crate::services::turn_orchestrator::queued_head::{QueueIdentity, v2_types::AttemptRef};
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 pub(super) async fn recover_terminated(
@@ -195,12 +195,15 @@ pub(super) async fn release_lease(
             mailbox.v2_ensure_channel(&persistence, channel).await?;
             let (key, originals) = original.clone();
             let namespace = claim.attempt().namespace.clone();
-            return mailbox.v2_request(move |slot| {
-                slot.as_mut().ok_or("native lease release queue not adopted")?
-                    .confirms_native_release(&namespace, &key, &originals)?
-                    .then_some(LeaseReleased)
-                    .ok_or_else(|| "native lease release unconfirmed".into())
-            }).await;
+            return mailbox
+                .v2_request(move |slot| {
+                    slot.as_mut()
+                        .ok_or("native lease release queue not adopted")?
+                        .confirms_native_release(&namespace, &key, &originals)?
+                        .then_some(LeaseReleased)
+                        .ok_or_else(|| "native lease release unconfirmed".into())
+                })
+                .await;
         }
         Some(active)
             if current.active_user_message_id.is_some()
@@ -231,7 +234,9 @@ pub(super) async fn release_lease(
     if let Some(error) = result.persistence_error {
         return Err(error);
     }
-    let removed = result.removed_token.ok_or("native lease release rejected")?;
+    let removed = result
+        .removed_token
+        .ok_or("native lease release rejected")?;
     mailbox.recovery_done().mark_done();
     if claim.outcome().disposition != Disposition::OperatorReleased {
         removed.mark_completion_cleanup();

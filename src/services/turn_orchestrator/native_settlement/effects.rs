@@ -149,8 +149,6 @@ impl EffectClaim {
 pub struct EffectDebt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     capture: Option<EffectCapture>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) absorbed_membership: Option<(u64, u64)>,
     capture_digest: String,
     reason: EffectReason,
     primary: bool,
@@ -373,6 +371,14 @@ impl ChannelSettlement {
             (_, _, true) => EffectStep::TerminalReceipt,
             _ => EffectStep::ObserveAck,
         };
+        if let Some(range) = absorbed_membership
+            && let Some(live) = next
+                .attempts
+                .get_mut(&attempt)
+                .and_then(|input| input.attribution.as_mut()?.live.as_mut())
+        {
+            live.absorbed_membership = Some(range);
+        }
         next.effects.insert(
             attempt,
             EffectDebt {
@@ -380,7 +386,6 @@ impl ChannelSettlement {
                 reason: capture.reason.clone(),
                 primary: capture.row.is_some(),
                 capture: Some(capture),
-                absorbed_membership,
                 outcome,
                 outcome_revision: revision,
                 next: Some(first),

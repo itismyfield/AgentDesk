@@ -624,7 +624,11 @@ fn native_clear_is_herdr(
     shared: &SharedData,
     channel: serenity::ChannelId,
 ) -> adk_discord::services::discord::shared_state::PortFuture<'_, bool> {
-    Box::pin(async move { host_decision_of(shared, &ProviderKind::Claude, channel.get()).await.is_herdr() })
+    Box::pin(async move {
+        host_decision_of(shared, &ProviderKind::Claude, channel.get())
+            .await
+            .is_herdr()
+    })
 }
 
 async fn clear_channel_session_state_with_audit(

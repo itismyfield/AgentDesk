@@ -156,6 +156,7 @@ impl ChannelStore {
                 exact_frame_hash: format!("{:x}", Sha256::digest(frame.as_bytes())),
                 frame_class_hash: format!("{:x}", Sha256::digest(frame.trim().as_bytes())),
                 receipts: Vec::new(),
+                absorbed_membership: None,
                 queue_refusal: None,
                 source_grant: None,
                 planned_epoch: epoch,
@@ -504,12 +505,7 @@ impl ChannelStore {
                     exact_frame_hash: live.exact_frame_hash.clone(),
                     devices: Vec::new(),
                     receipts: live.receipts.iter().map(|(uuid, _)| uuid.clone()).collect(),
-                    absorbed_membership: self
-                        .settlement()
-                        .committed
-                        .effects
-                        .get(id)
-                        .and_then(|debt| debt.absorbed_membership),
+                    absorbed_membership: live.absorbed_membership,
                     candidate: matches!(
                         attempt.phase,
                         AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }

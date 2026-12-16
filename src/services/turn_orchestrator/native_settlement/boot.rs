@@ -70,7 +70,11 @@ fn find_address(
             match std::fs::metadata(&address.path) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Ok(metadata) if [metadata.dev(), metadata.ino()] != file => {}
-                _ => return Err(StoreError::Corrupt("native source is owned by another session".into())),
+                _ => {
+                    return Err(StoreError::Corrupt(
+                        "native source is owned by another session".into(),
+                    ));
+                }
             }
         }
     }
@@ -78,8 +82,7 @@ fn find_address(
         address.session == session && (address.path == source.path || address.file == file)
     });
     let found = matching.next();
-    if matching.next().is_some() || found.is_some_and(|(_, address)| address.file != file)
-    {
+    if matching.next().is_some() || found.is_some_and(|(_, address)| address.file != file) {
         return Err(StoreError::Corrupt(
             "native source address ambiguous".into(),
         ));
@@ -502,8 +505,7 @@ pub fn legacy_queue_quiescent(
         v2_types::BindAt,
     };
 
-    let (runtime, _) =
-        store::namespace_dir(root, runtime, namespace)?;
+    let (runtime, _) = store::namespace_dir(root, runtime, namespace)?;
     let (provider, token) = namespace
         .split_once('/')
         .ok_or(StoreError::InvalidNamespace)?;
@@ -513,7 +515,11 @@ pub fn legacy_queue_quiescent(
         .join(token);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) if dir.canonicalize().is_ok_and(|path| path == dir) => entries,
-        Ok(_) => return Err(StoreError::Corrupt("native queue directory escaped its owner".into())),
+        Ok(_) => {
+            return Err(StoreError::Corrupt(
+                "native queue directory escaped its owner".into(),
+            ));
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             for parent in dir
                 .ancestors()
@@ -521,7 +527,9 @@ pub fn legacy_queue_quiescent(
             {
                 match std::fs::symlink_metadata(parent) {
                     Ok(metadata) if !metadata.is_dir() => {
-                        return Err(StoreError::Corrupt("native queue directory escaped its owner".into()));
+                        return Err(StoreError::Corrupt(
+                            "native queue directory escaped its owner".into(),
+                        ));
                     }
                     Ok(_) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -533,7 +541,9 @@ pub fn legacy_queue_quiescent(
         Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
     };
     for entry in entries {
-        let path = entry.map_err(|error| StoreError::Unconfirmed(error.to_string()))?.path();
+        let path = entry
+            .map_err(|error| StoreError::Unconfirmed(error.to_string()))?
+            .path();
         if path.extension().is_none_or(|extension| extension != "json") {
             continue;
         }
@@ -547,9 +557,12 @@ pub fn legacy_queue_quiescent(
             })
             .ok_or_else(|| StoreError::Corrupt("native queue channel invalid".into()))?;
         if writer_live(channel) {
-            return Err(StoreError::Unconfirmed(format!("native queue writer still holds channel {channel}")));
+            return Err(StoreError::Unconfirmed(format!(
+                "native queue writer still holds channel {channel}"
+            )));
         }
-        let raw = store::read_owned(&path)?.ok_or_else(|| StoreError::Unconfirmed("native queue vanished".into()))?;
+        let raw = store::read_owned(&path)?
+            .ok_or_else(|| StoreError::Unconfirmed("native queue vanished".into()))?;
         let queue = compat::inspect(&raw).map_err(StoreError::Reservation)?;
         let outstanding = match queue {
             SnapshotRead::Legacy(items, meta) => {
@@ -567,16 +580,12 @@ pub fn legacy_queue_quiescent(
                             .any(|item| item.channel_id.is_some_and(|id| id != channel))
                 });
                 let unsettled_retained = queue.retained_inputs.iter().any(|record| {
-                    if record.owed_to_owner()
+                    record.owed_to_owner()
                         || record.input.identity != identity(&record.input.original)
                         || record
                             .input
                             .members()
                             .any(|item| item.channel_id.is_some_and(|id| id != channel))
-                    {
-                        return true;
-                    }
-                    false
                 });
                 queue
                     .namespace
@@ -595,8 +604,16 @@ pub fn legacy_queue_quiescent(
                         .any(|terminal| terminal.native_attempt.is_some())
                     || !queue.owed_drop_receipts.is_empty()
                     || queue.unfinished_handoff.is_some()
-                    || queue.effort_restart.as_ref().is_some_and(|intent| intent.pending().is_some())
-                    || queue.rotation.as_ref().is_some_and(|intent| intent.barrier.as_ref().is_none_or(|barrier| barrier.fenced || barrier.due))
+                    || queue
+                        .effort_restart
+                        .as_ref()
+                        .is_some_and(|intent| intent.pending().is_some())
+                    || queue.rotation.as_ref().is_some_and(|intent| {
+                        intent
+                            .barrier
+                            .as_ref()
+                            .is_none_or(|barrier| barrier.fenced || barrier.due)
+                    })
                     || queue
                         .hold_notices
                         .iter()
@@ -641,7 +658,6 @@ pub fn legacy_queue_quiescent(
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,7 +688,10 @@ mod tests {
             Err(StoreError::Corrupt(_))
         ));
         std::fs::remove_file(&old).unwrap();
-        assert_eq!(find_address(&addresses, &source, metadata.dev(), "new").unwrap(), None);
+        assert_eq!(
+            find_address(&addresses, &source, metadata.dev(), "new").unwrap(),
+            None
+        );
         addresses.push(SourceAddress {
             path: source.path.clone(),
             file: [metadata.dev(), metadata.ino()],
@@ -681,7 +700,10 @@ mod tests {
             channel: 2,
             serial: 1,
         });
-        assert_eq!(find_address(&addresses, &source, metadata.dev(), "new").unwrap(), Some(1));
+        assert_eq!(
+            find_address(&addresses, &source, metadata.dev(), "new").unwrap(),
+            Some(1)
+        );
         assert!(matches!(
             find_address(&addresses, &source, metadata.dev(), "old"),
             Err(StoreError::Corrupt(_))
