@@ -50,7 +50,6 @@ UNIFORM_WEIGHT = 1.0
 FALLBACK_PERCENTILE = 0.9
 ISSUE_RE = re.compile(r"^#\d+$")
 BUILD_OPTION_RE = re.compile(r"^[A-Z_][A-Z0-9_]*=[^\s]*$")
-DEFAULT_FILTER_LINE = 'default-filter = "all()"'
 POLICY_KEYS = {"scope", "binary-id", "test", "issue", "expires", "reason"}
 # CLI/env settings outrank the config file and would bypass the generated policy.
 FORBIDDEN_ENV = ("NEXTEST_RETRIES", "NEXTEST_TEST_THREADS", "NEXTEST_FLAKY_RESULT")
@@ -238,7 +237,7 @@ def weights_for(universe, timings):
                      "fallback_seconds": fallback}
 
 
-def lpt(weights, workers):
+def lpt(weights, workers, serial=frozenset()):
     """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index."""
     if not 1 <= workers <= MAX_WORKERS:
         raise PlanError(f"workers must be between 1 and {MAX_WORKERS}, got {workers}")
@@ -247,7 +246,7 @@ def lpt(weights, workers):
     heap = [(0.0, 0, i) for i in range(workers)]
     buckets = [[] for _ in range(workers)]
     loads = [0.0] * workers
-    for test_id in sorted(weights, key=lambda t: (-weights[t], t)):
+    for test_id in sorted(weights, key=lambda t: (t not in serial, -weights[t], t)):
         load, count, index = heapq.heappop(heap)
         buckets[index].append(test_id)
         loads[index] = load + weights[test_id]
@@ -312,22 +311,6 @@ def default_filter(tests):
     return _balanced_or(f"({_exact(b, sorted(n))})" for b, n in sorted(by_binary.items()))
 
 
-def _check_base_config(cfg):
-    ci = cfg.get("profile", {}).get("ci", {})
-    expected = {"default-filter": "all()", "retries": 0, "flaky-result": "fail",
-                "fail-fast": False, "test-threads": 4}
-    for key, value in expected.items():
-        if type(ci.get(key)) is not type(value) or ci.get(key) != value:
-            raise PlanError(f"base config profile.ci.{key} must be {value!r}, got {ci.get(key)!r}")
-    if cfg.get("profile", {}).get("default", {}).get("retries", 0) != 0:
-        raise PlanError("base config profile.default.retries must be 0")
-    for name, profile in cfg.get("profile", {}).items():
-        for override in profile.get("overrides", []):
-            if "retries" in override or "flaky-result" in override:
-                raise PlanError(f"base config profile.{name} overrides may not set retries; "
-                                "use the retry policy file")
-
-
 def _replace_ci_line(lines, old, new):
     """Swap the one `old` line inside [profile.ci]; the same key also appears under other profiles."""
     starts = [i for i, line in enumerate(lines) if line.strip() == "[profile.ci]"]
@@ -339,15 +322,6 @@ def _replace_ci_line(lines, old, new):
     if len(hits) != 1:
         raise PlanError(f"base config [profile.ci] must contain exactly one `{old}` line")
     lines[hits[0]] = new
-
-
-def base_config(base_text):
-    _check_base_config(tomllib.loads(base_text))
-    lines = base_text.splitlines()
-    hits = [i for i, line in enumerate(lines) if line.strip() == DEFAULT_FILTER_LINE]
-    if len(hits) != 1:
-        raise PlanError(f"base config must contain exactly one `{DEFAULT_FILTER_LINE}` line")
-    return tuple(lines), hits[0]
 
 
 def worker_config(base, tests, policy, mode="policy"):
@@ -421,6 +395,8 @@ def only_listed(universe, ignored, path):
 
 
 def cmd_plan(args):
+    from nextest_base_config import base_config
+
     if not (args.scope or "").strip():
         raise PlanError("plan identity needs scope")
     build = build_identity(args)
@@ -432,14 +408,15 @@ def cmd_plan(args):
         _keep_slowest(timings, load_timing_table(args.timing_table))
     weights, timing = weights_for(universe, timings)
     timing["invalid_records"] = invalid
+    base, serial = base_config(Path(args.base_config).read_text(), universe)
     phase = None
     if args.pr_scope:
         if args.only:
             raise PlanError("PR scope requires the unfiltered head universe")
         args.workers = pr_nextest.configured_count("ADK_CI_PR_WORKERS", args.workers, 1, 20)
-        buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights)
+        buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights, serial)
     else:
-        buckets, loads = lpt(weights, args.workers)
+        buckets, loads = lpt(weights, args.workers, serial)
     today = datetime.date.fromisoformat(args.today) if args.today else datetime.datetime.now(datetime.UTC).date()
     policy = load_policy(args.retry_policy, args.scope, today, universe, ignored)
     archives = [Path(path) for path in args.archive]
@@ -449,7 +426,6 @@ def cmd_plan(args):
     if len({archive.parent for archive in archives}) != 1:
         raise PlanError("archives must share one directory")
     digests = [{"file": archive.name, "sha256": _sha256_file(archive)} for archive in archives]
-    base = base_config(Path(args.base_config).read_text())
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     workers = []
