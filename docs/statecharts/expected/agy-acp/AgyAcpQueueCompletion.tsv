@@ -1,2 +1,4 @@
 agy-acp/AgyAcpCutoverQueueCompletion.cfg	AgyAcpQueueCompletion	-	-
 agy-acp/AgyAcpQueueCompletion.cfg	AgyAcpQueueCompletion	-	-
+agy-acp/AgyAcpQueueCompletionBefore.cfg	AgyAcpQueueCompletion	-	QueueWakeProgress
+agy-acp/AgyAcpQueueCompletionSkip.cfg	AgyAcpQueueCompletion	CompleteNeedsQueueEvidence	-
