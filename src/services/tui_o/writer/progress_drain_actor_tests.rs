@@ -118,6 +118,7 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
         LedgerEntry::Excluded {
             unit_key,
             reason: "excluded".into(),
+            settled_coord: None,
         },
     ] {
         store.append_ledger(entry).unwrap();
