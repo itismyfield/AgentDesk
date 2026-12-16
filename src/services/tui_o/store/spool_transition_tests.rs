@@ -101,6 +101,8 @@ fn transition_cleanup_round_trips_and_an_older_binary_rewrite_drops_it_but_stays
         &fixture.channel_dir(),
         &source_key(&fixture.source),
         &audited,
+        None,
+        None,
     )
     .unwrap();
     drop(channel);

@@ -763,10 +763,9 @@ _verify_deploy_target_sha() {
 }
 
 _verify_deploy_target_ci_green() {
-    # Refuse a pinned target without a successful CI Main run; the status filter avoids the run-list page cap.
     local conclusions
     if ! conclusions="$(cd "$REPO" && gh run list --workflow ci-main.yml --commit "$DEPLOY_TARGET_SHA" \
-        --status success --limit 1 --json conclusion --jq '.[].conclusion' 2>&1)"; then
+        --limit 20 --json conclusion --jq '.[].conclusion' 2>&1)"; then
         echo "✗ Refusing release deploy: could not query CI Main for ${DEPLOY_TARGET_SHA}: ${conclusions}"
         exit 1
     fi

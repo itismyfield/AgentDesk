@@ -177,6 +177,7 @@ pub struct SourceCapture {
     /// The open file's own identity; a renumbered source keeps its stored dev, this the live one.
     opened: (u64, u64),
     captured_through: u64,
+    verified_open: Option<Fingerprint>,
     prefix: Sha256,
     /// Bytes after `captured_through` still waiting for their newline.
     partial: Vec<u8>,
@@ -343,13 +344,24 @@ impl SourceCapture {
             return Err(invalid(detail));
         }
         let renumbered = dev != source.dev;
-        let opened = Self::opened_with_prefix(source, file, &meta, through, &mut consumer)?;
+        let verified_open = Fingerprint::of(&meta)?;
+        let mut opened = Self::opened_with_prefix(source, file, &meta, through, &mut consumer)?;
         if opened.prefix_hash() != prefix_hash {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "source bytes before the cursor changed",
             ));
         }
+        let after = opened.fingerprint()?;
+        if (after.dev, after.ino) != opened.opened
+            || (after != verified_open && after.len <= verified_open.len)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source metadata changed during prefix validation",
+            ));
+        }
+        opened.verified_open = (after == verified_open).then_some(verified_open);
         if renumbered {
             let (path, old_dev) = (opened.source.path.display(), opened.source.dev);
             tracing::info!(%path, old_dev, new_dev = dev, "[tui_o] source volume renumbered");
@@ -375,6 +387,7 @@ impl SourceCapture {
             file,
             opened: file_identity(meta),
             captured_through: start,
+            verified_open: None,
             prefix,
             partial: Vec::new(),
             guard,
@@ -426,6 +439,75 @@ impl SourceCapture {
 
     pub fn fingerprint(&self) -> io::Result<Fingerprint> {
         Fingerprint::of(&self.file.metadata()?)
+    }
+
+    pub(crate) fn validate_retained_prefix(&self, through: u64, hash: &str) -> io::Result<u64> {
+        let before = self.fingerprint()?;
+        if before.len < through
+            || (before.dev, before.ino) != self.opened
+            || self.captured_through != through
+            || self.prefix_hash() != hash
+            || !self.verify_prefix()?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "retained prefix changed",
+            ));
+        }
+        let after = self.fingerprint()?;
+        if (after.dev, after.ino) != self.opened || (after != before && after.len <= before.len) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "retained prefix changed",
+            ));
+        }
+        Ok(after.len)
+    }
+
+    fn reopened_stamp(&self, through: u64, eof_hash: Option<&str>) -> io::Result<Fingerprint> {
+        let invalid =
+            || io::Error::new(io::ErrorKind::InvalidData, "source changed during restore");
+        let fd = self.fingerprint()?;
+        if let Some(before) = &self.verified_open
+            && &fd != before
+            && fd.len <= before.len
+        {
+            let hash = eof_hash.ok_or_else(invalid)?;
+            if before.len != through || self.verify_eof(through, hash)? != fd {
+                return Err(invalid());
+            }
+        }
+        let path = Fingerprint::path(&self.source).map_err(|_| invalid())?;
+        if fd.len < through
+            || path.len < fd.len
+            || (path.len == fd.len && path != fd)
+            || self.captured_through != through
+            || (fd.dev, fd.ino) != self.opened
+            || (path.dev, path.ino) != self.opened
+        {
+            return Err(invalid());
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn reopened_len(&self, through: u64) -> io::Result<u64> {
+        self.reopened_stamp(through, None).map(|path| path.len)
+    }
+
+    pub(crate) fn reopened_eof(&self, through: u64, hash: &str) -> io::Result<Option<Fingerprint>> {
+        let invalid =
+            || io::Error::new(io::ErrorKind::InvalidData, "source changed during restore");
+        if self.read_through() != through || self.prefix_hash() != hash {
+            return Err(invalid());
+        }
+        let path = self.reopened_stamp(through, Some(hash))?;
+        if path.len > through {
+            return Ok(None);
+        }
+        if self.verified_open.is_none() {
+            return Err(invalid());
+        }
+        Ok(Some(path))
     }
 
     /// Checks the retained FD even when its pathname has been unlinked.
@@ -585,6 +667,66 @@ mod tests {
         std::fs::write(&path, FIXTURE).unwrap();
         let capture = SourceCapture::open(source_id_for("s", &path).unwrap(), start).unwrap();
         (dir, path, capture)
+    }
+
+    #[test]
+    fn reopened_eof_reuses_the_verified_fd_and_rejects_changed_source() {
+        let (_dir, path, original) = open_fixture(0);
+        let end = FIXTURE.len() as u64;
+        let hash = hex::encode(Sha256::digest(FIXTURE));
+        let source = original.source.clone();
+        let reopened = SourceCapture::reopen(source, end, &hash).unwrap();
+        let verified = reopened.verified_open.as_ref().unwrap();
+        assert_eq!(
+            reopened.reopened_eof(end, &hash).unwrap().as_ref(),
+            Some(verified)
+        );
+        assert_eq!(
+            reopened.reopened_eof(end, &hash).unwrap().as_ref(),
+            Some(verified)
+        );
+
+        let mut changed = FIXTURE.to_vec();
+        changed[0] ^= 1;
+        std::fs::write(&path, changed).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(verified.modified - std::time::Duration::from_secs(1)),
+            )
+            .unwrap();
+        let same_len_changed = Fingerprint::path(&reopened.source).unwrap();
+        assert_eq!(same_len_changed.len, end);
+        assert_ne!(&same_len_changed, verified);
+        assert!(reopened.reopened_eof(end, &hash).is_err());
+    }
+
+    #[test]
+    fn appending_during_prefix_read_keeps_reopen_without_certifying_eof() {
+        use std::io::Write;
+
+        struct Append(Option<File>);
+        impl PrefixConsumer for Append {
+            fn prefix_bytes(&mut self, _: &[u8]) {
+                if let Some(mut file) = self.0.take() {
+                    file.write_all(b"tail\n").unwrap();
+                }
+            }
+        }
+        let (dir, path, original) = open_fixture(0);
+        let end = FIXTURE.len() as u64;
+        let hash = hex::encode(Sha256::digest(FIXTURE));
+        let file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let (mut capture, _) =
+            SourceCapture::reopen_with_prefix(original.source, end, &hash, Append(Some(file)))
+                .unwrap();
+        assert_eq!(capture.reopened_len(end).unwrap(), end + 5);
+        assert_eq!(capture.reopened_eof(end, &hash).unwrap(), None);
+        assert_eq!(poll(&mut capture, MAX).unwrap()[0].line, b"tail");
+        drop(dir);
     }
 
     fn poll(capture: &mut SourceCapture, max: u64) -> Result<Vec<CapturedRecord>, Kind> {
