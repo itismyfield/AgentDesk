@@ -43,6 +43,49 @@ fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'
     }
 }
 
+pub(in crate::services::discord::router) fn enable_acp() -> impl Drop {
+    use crate::services::agy_acp::ENABLED;
+
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ENABLED.store(self.0, Relaxed);
+        }
+    }
+    Restore(ENABLED.swap(true, Relaxed))
+}
+
+pub(in crate::services::discord::router) fn acp_child(
+    execution: uuid::Uuid,
+    answer: bool,
+) -> tokio::process::Child {
+    use std::process::Stdio;
+
+    let reply = if answer {
+        let update = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}});
+        let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":execution,"update":update}});
+        let done = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}});
+        format!("{chunk}\n{done}\n")
+    } else {
+        String::new()
+    };
+    let steered = json!({"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}});
+    let script = r#"ack=
+    while IFS= read -r line; do
+        case "$line" in
+            *"bot update"*) ack="$2";;
+            *"fixture/complete"*) printf '%s%s' "$1" "$ack"; break;;
+        esac
+    done"#;
+    tokio::process::Command::new("/bin/sh")
+        .args(["-c", script, "fixture", &reply, &format!("{steered}\n")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
 pub(in crate::services::discord::router) async fn steer_bot(
     shared: &Arc<SharedData>,
     channel: ChannelId,

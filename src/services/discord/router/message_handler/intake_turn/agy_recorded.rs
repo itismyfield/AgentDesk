@@ -129,7 +129,7 @@ impl Candidate {
         let provider = ProviderKind::Antigravity;
         let channel = self.destination.get();
         if let Some(claim) = crate::services::imsg_reply::agy_input::claimed()
-            && (!super::provider_dispatch::AgyForeground::claim_matches(state, &claim)
+            && (!super::agy_claim::matches(state, &claim)
                 || claim.selection.generation != self.epoch
                 || claim.selection.root != self.root)
         {
@@ -367,7 +367,7 @@ async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delive
 
 #[cfg(test)]
 async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
-    use super::super::intake_gate::busy_inject::payload_tests::steer_bot;
+    use super::super::intake_gate::busy_inject::payload_tests;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
         install_pending_pg, load_hosted_execution_pg, test_support,
@@ -543,7 +543,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
     let gate = ownership::gate(provider.as_str());
     let gateway = gate.acquired();
     let _enabled = bot.map(|id| {
-        let enabled = steering_tests::enable();
+        let enabled = payload_tests::enable_acp();
         shared.restart.reconcile_done.store(true, Ordering::Release);
         crate::services::tui_o::writer::agy_delivery::record_custody_scan(
             root.path(),
@@ -619,7 +619,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
     )
     .unwrap();
     await_within(async {
-        let child = steering_tests::child(execution, restart);
+        let child = payload_tests::acp_child(execution, restart);
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
         let cause = controller.intent(output::prompt_intent(turn)).await.unwrap().start;
@@ -634,7 +634,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
         )).await.unwrap();
         if let Some(id) = bot {
             let _seat = steering_tests::seat(&mut controller, &relay_dir, &header, turn, gateway).await;
-            Box::pin(steer_bot(&shared, channel, id)).await;
+            Box::pin(payload_tests::steer_bot(&shared, channel, id)).await;
         }
         if restart {
             use crate::domain::lifecycle::InflightRestartMode::DrainRestart;

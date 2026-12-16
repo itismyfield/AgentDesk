@@ -26,7 +26,7 @@ pub mod lifecycle_tests;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
@@ -51,7 +51,13 @@ impl AgyAcpConfig {
 }
 
 /// Set once per boot: a config reload never moves running sessions between paths.
-pub static ENABLED: AtomicBool = AtomicBool::new(false);
+pub use boot_switch::ENABLED;
+
+mod boot_switch {
+    use std::sync::atomic::AtomicBool;
+
+    pub static ENABLED: AtomicBool = AtomicBool::new(false);
+}
 
 const ACP_ARGS: [&str; 4] = [
     "acp",

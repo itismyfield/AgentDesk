@@ -84,18 +84,6 @@ impl AgyForeground {
         })
     }
 
-    pub(in crate::services::discord::router::message_handler) fn claim_matches(
-        state: &InflightTurnState,
-        claim: &agy_input::ClaimedInput,
-    ) -> bool {
-        state.channel_id == claim.selection.destination
-            && state.logical_channel_id == Some(claim.selection.logical_channel)
-            && state.user_msg_id == claim.message
-            && state.request_owner_user_id == claim.author
-            && state.agy_imessage_source_sha256.as_deref() == Some(claim.source.digest())
-            && state.input_origin_ids.contains(&claim.guid)
-    }
-
     pub(in crate::services::discord::router::message_handler) fn from_http_claim(
         inflight_saved: bool,
         state: &InflightTurnState,
@@ -103,7 +91,7 @@ impl AgyForeground {
         logical_channel: Option<u64>,
     ) -> Option<Self> {
         let claim = agy_input::claimed()?;
-        let bound = Self::claim_matches(state, &claim);
+        let bound = super::super::agy_claim::matches(state, &claim);
         let ready = claim.selection;
         let token_nonce = cancel.turn_nonce();
         let nonce = token_nonce
