@@ -48,8 +48,8 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
         assert_eq!(worker.state()["activity"], "idle", "channel {id}");
         workers.push((worker, turn));
     }
-    assert!(warm("turn_presence.unbound") > 0);
-    assert!(warm("turn_presence.publish") > 0);
+    assert!(warm("turn_presence.supervisor") > 0);
+    assert!(warm("turn_presence.publish.revalidate") > 0);
     assert_eq!(warm("unscoped"), 0);
     let mut counts = Vec::new();
     let refresh = LiveSupervisor::UNBOUND_REFRESH;
@@ -81,10 +81,12 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
             assert_eq!(worker.state()["activity"], "idle");
         }
         let delta = total.load(Ordering::SeqCst) - before;
+        assert!(acquires("turn_presence.supervisor.digest") > 0);
+        assert_eq!(acquires("turn_presence.unbound"), 0);
         eprintln!(
-            "round={round} idle={} acquires={delta} unbound={} unscoped={}",
+            "round={round} idle={} acquires={delta} digest={} unscoped={}",
             workers.len(),
-            acquires("turn_presence.unbound"),
+            acquires("turn_presence.supervisor.digest"),
             acquires("unscoped")
         );
         counts.push(delta);
