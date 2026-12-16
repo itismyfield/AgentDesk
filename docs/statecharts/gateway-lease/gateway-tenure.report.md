@@ -63,7 +63,7 @@ The shortest `NoHandledRequeue` counterexample starts with the preferred node's 
 | Step | Code |
 |---|---|
 | the main node restarts | deploy restart; the advisory lock ends with its session (`gateway_lease.rs:343-356`) |
-| the standby node takes the free gateway and restores its disk queue | `gateway_lease_recovery.rs:628` or `gateway_lease.rs:500-528` (P not waiting `:161-163`, `:206-212`); restore `recovery_flush.rs:48` -> `queued_recovery.rs:76`, `:57` |
+| the standby node takes the free gateway and restores its disk queue | `gateway_lease_recovery.rs` `spawn_standby_gateway_retry` or `gateway_lease.rs:500-528` (P not waiting `:161-163`, `:206-212`); restore `recovery_flush.rs:48` -> `queued_recovery.rs:76`, `:57` |
 | the standby node queues an input from channel history | `recovery_flush.rs:43`, `spawns.rs:526`, `mailbox_ops.rs:286` -> `catch_up.rs:481`; only N's queue and ledger are read (`classification.rs:109-161`, `phase2_sweep.rs:128-149`) |
 | the standby node starts a queued input | `recovery_flush.rs:95` / owner drive -> `intake_dispatch/queued.rs:317`; the only cross-node guard is `:325-331` |
 | the standby node hands the gateway back and restarts | `gateway_lease.rs:787-818` -> `self_fence_gateway` `:627`, drain `:664`, log `:675` |

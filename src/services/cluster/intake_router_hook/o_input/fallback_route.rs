@@ -10,13 +10,35 @@ pub(super) async fn route(
     pool: &PgPool,
     ctx: &IntakeRouterContext<'_>,
 ) -> Option<IntakeRouterDecision> {
-    let (fallback, _) = crate::services::cluster::input_fallback_config::current();
-    let pair = fallback
-        .pair_for(ctx.channel_id, ctx.policy_channel_id)
-        .cloned();
-    let pair = pair?;
-    let timeout = super::super::switch_timeout();
-    match switch(pool, ctx, pair, timeout).await {
+    let id = OwnerIdentity::new(ctx.provider, ctx.channel_id);
+    let fixed = match ctx
+        .channel_id
+        .parse()
+        .ok()
+        .and_then(|channel| intake_route::configured_home(ctx.provider, channel))
+    {
+        Some((policy, home, true)) => Some((policy, home)),
+        Some((policy, home, false)) => match plan::channel_proof(pool, &id).await {
+            Ok(Some(proof)) if proof["o_home"].is_string() => Some((policy, home)),
+            Err(error) => {
+                return Some(IntakeRouterDecision::Blocked {
+                    reason: IntakeBlockedReason::postgres("O home history", error),
+                });
+            }
+            _ => None,
+        },
+        None => None,
+    };
+    let policy = fixed.as_ref().map(|(parent, _)| parent.to_string());
+    let policy = policy.as_deref().unwrap_or(ctx.policy_channel_id);
+    let pair = match &fixed {
+        Some((_, home)) => [home.clone(), ctx.leader_instance_id.into()],
+        None => crate::services::cluster::input_fallback_config::current()
+            .0
+            .pair_for(ctx.channel_id, policy)?
+            .clone(),
+    };
+    match switch(pool, ctx, &id, policy, pair, fixed.is_some()).await {
         Ok(decision) => decision,
         Err(error) => Some(IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::postgres("input fallback", error),
@@ -83,20 +105,22 @@ async fn adopt_local(
 async fn switch(
     pool: &PgPool,
     ctx: &IntakeRouterContext<'_>,
+    id: &OwnerIdentity,
+    policy: &str,
     pair: [String; 2],
-    timeout: i32,
+    fixed: bool,
 ) -> Result<Option<IntakeRouterDecision>, sqlx::Error> {
-    let id = OwnerIdentity::new(ctx.provider, ctx.channel_id);
-    if let Adoption::Unadopted = adopt_local(pool, &id, ctx.leader_instance_id).await? {
-        return Ok(None);
+    if let Adoption::Unadopted = adopt_local(pool, id, ctx.leader_instance_id).await? {
+        return Ok(fixed.then(|| required_block("O home session binding is unverified".into())));
     }
-    let (agent, labels) = agent_id_and_preferred_labels(pool, ctx.policy_channel_id)
+    let (agent, labels) = agent_id_and_preferred_labels(pool, policy)
         .await?
         .map(|(agent, _, labels)| (agent, labels))
         .unwrap_or_default();
     let context = snapshot::Context {
-        policy_channel: ctx.policy_channel_id.into(),
+        policy_channel: policy.into(),
         pair,
+        fixed,
         gateway: Some(ctx.leader_instance_id.into()),
         auth_profile: crate::services::cluster::readiness::expected_auth_profile(
             ctx.provider,
@@ -106,7 +130,7 @@ async fn switch(
         lease_seconds: i64::try_from(worker_heartbeat_lease_secs()).unwrap_or(i64::MAX),
     };
     let mut tx = pool.begin().await?;
-    let shared = snapshot::read_on_tx(&mut tx, &id, &context).await?;
+    let shared = snapshot::read_on_tx(&mut tx, id, &context).await?;
     tx.commit().await?;
     let target = match shared.target() {
         Target::Selected(target) => target.to_owned(),
@@ -127,7 +151,7 @@ async fn switch(
                 o.status == "active" && o.owner_instance_id == target
             })
     {
-        return local_after_earlier_input(pool, ctx, &id, target)
+        return local_after_earlier_input(pool, ctx, id, target)
             .await
             .map(Some);
     }
@@ -140,7 +164,13 @@ async fn switch(
             },
         }));
     }
-    let payload = build_payload_for_insert(ctx, &target, &labels, &agent);
+    let mut payload = build_payload_for_insert(ctx, &target, &labels, &agent);
+    if let Some(agent) = shared.proof["agents"]
+        .as_array()
+        .and_then(|agents| agents.iter().find(|a| a["id"] == payload.agent_id))
+    {
+        payload.execution_requirements = agent["requirements"].clone();
+    }
     let pending = custody::stage(
         pool,
         custody::StageRequest {
@@ -152,10 +182,10 @@ async fn switch(
     )
     .await?;
     // Every held row gets a plan; only the head may move, otherwise it waits for advance_pending.
-    let Some((head, planned)) = plan::replan_held(pool, &id, &context).await? else {
+    let Some((head, planned)) = plan::replan_held(pool, id, &context).await? else {
         return Ok(Some(forwarded(target, pending)));
     };
-    cleanup::resume_head(pool, &id, head, &planned, timeout).await?;
+    cleanup::resume_head(pool, id, head, &planned, super::super::switch_timeout()).await?;
     let target = if head == pending {
         planned.target
     } else {

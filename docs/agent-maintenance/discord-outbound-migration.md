@@ -1,7 +1,8 @@
 <!-- doc-path-refs: removed src/services/dispatches/discord_delivery/orchestration.rs src/services/dispatches/discord_delivery/transport.rs src/services/dispatches/outbox_route.rs -->
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
 
-> Last refreshed: 2026-12-14 (manual: #8710 retired the scheduled outbox producer).
+> Last refreshed: 2026-12-14 (manual: #8705 retired the TUI idle response
+> tails; #8710 retired the scheduled outbox producer).
 >
 > `outbound/turn_output_controller.rs` handles `Replace`, `SendNewChunks` and
 > `NoOp`. The transport in `turn_output_controller/transport.rs` still sends
@@ -33,6 +34,10 @@
 > the one family still uninstrumented is `pipe stream epoch`, whose own anchor is
 > the open question S5a raised. No delivery behaviour changes, so the coverage
 > rows below are unchanged.
+
+Inline and queued TUI observations still record input and claim ownership. The
+idle readers no longer post a body. Captured terminal obligations still flow
+through the existing exact-source recovery and delivery receipt checks.
 
 > Last refreshed: 2026-08-08 (#5071 T1 S5a — the shadow journal's **family map**
 > was corrected; no family gained instrumentation and the uninstrumented baseline
@@ -379,7 +384,7 @@ stream/placeholder lifecycle contract lands.
 | File:line | Notes | Triage |
 |---|---|---|
 | `src/services/discord/formatting/long_send_rollback.rs` (`send_long_message_raw_with_rollback` family), `src/services/discord/formatting/replace_long_message.rs` (`replace_long_message_raw`) | streaming chunker | **blocker**: needs a future streaming lifecycle variant, not just static split metadata. |
-| `src/services/discord/router/message_handler.rs` (pre-split line list dropped; the direct notices now live under `router/message_handler/`, e.g. `attachments.rs`, `goal_lifecycle.rs`, `pre_admission_control.rs`) | watchdog / restore / upload notices | mixed — some are short, some forward to `send_long_message_raw`. Triage: **medium priority**; short notices can migrate now, streaming-forwarding paths wait for the lifecycle contract. |
+| `src/services/discord/router/message_handler.rs` (pre-split line list dropped; the direct notices now live under `router/message_handler/`, e.g. `attachments.rs`, `pre_admission_control.rs`) | watchdog / restore / upload notices | mixed — some are short, some forward to `send_long_message_raw`. Triage: **medium priority**; short notices can migrate now, streaming-forwarding paths wait for the lifecycle contract. |
 
 Total chunker-bucket: **20 callsites**.
 
@@ -481,11 +486,9 @@ button hits the manual outbound API, which is covered under §3.A
   `v3_split_duplicate_preserves_ordered_chunk_metadata` verifies static v3
   split delivery preserves chunk order and duplicate replay metadata.
 - `src/services/discord/outbound/delivery.rs`:
-  `v3_dedup_reservation_suppresses_concurrent_retry_send` and
-  `v3_dedup_reservation_retries_after_inflight_owner_failure` verify the
-  in-flight reservation primitive suppresses concurrent duplicate sends while
-  allowing a waiting retry to claim the key if the first owner fails before
-  recording a delivery.
+  `v3_dedup_reservation_suppresses_concurrent_retry_send` covers duplicate
+  suppression, a waiting retry after its owner fails, and a later retry after
+  a transient failure.
 - `src/services/discord/outbound/delivery.rs`:
   `v3_dm_user_target_resolves_before_posting` verifies `OutboundTarget::DmUser`
   resolves before first post and duplicate replay does not resolve the DM

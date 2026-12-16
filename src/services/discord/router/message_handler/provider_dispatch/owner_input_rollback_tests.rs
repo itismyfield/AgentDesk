@@ -244,6 +244,7 @@ impl IntakeRig {
             },
         );
         if !codex {
+            fs::write(renderer.join("record-path"), transcript.to_str().unwrap()).unwrap();
             crate::services::claude_tui::readiness::test_support::pre_source(&name, &transcript);
         }
         discord::host_defer_gate::tests::map_channel(&shared, channel, &label).await;
@@ -340,7 +341,7 @@ impl IntakeRig {
             let settled = settled.clone();
             let result = result.lock().unwrap_or_else(|p| p.into_inner()).take();
             Box::pin(async move {
-                let _ = result.map(|result| settled.send(result));
+                let _ = result.map(|result| settled.send(result.map_err(String::from)));
             })
         }));
         (drive, receiver)
@@ -462,10 +463,7 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
     let key = key.await.expect("channel session key");
     discord::inflight::seed_session_row_keyed(&pool, &key, channel.get(), None).await;
     // The carried turn has ended in the transcript; its row from the earlier process still stands.
-    let native = rig.renderer.join("transcript");
-    fs::write(&native, IDLE).unwrap();
-    fs::remove_file(&rig.transcript).unwrap();
-    fs::hard_link(&native, &rig.transcript).unwrap();
+    fs::write(&rig.transcript, IDLE).unwrap();
     let name =
         ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{}", channel.get()));
     let mut row = inflight::InflightTurnState::new(

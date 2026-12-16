@@ -1,15 +1,9 @@
-use adk_runtime::services::discord_http::{HttpOutbound, discord_api_base_url};
 use anyhow::{Result, anyhow};
 use serde::Serialize;
-use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
 
 use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::outbound::{
-    DeliveryResult, DiscordOutboundPolicy, OutboundDelivery, OutboundIntent, OutboundMessageId,
-    OutboundOperationKey, OutboundTargetKey, first_raw_message_id,
-};
 
 use super::discord_port::{RoutineBotHttpPort, resolve_routine_thread_http};
 use super::execution_mode::run_attention_in_routine_thread;
@@ -21,7 +15,6 @@ use super::store::{RecoveredRoutineRun, RoutineRecord, RoutineStore};
 #[cfg(any(test, feature = "test-support"))]
 #[path = "session_control/test_support.rs"]
 pub mod bot_http_tests;
-mod census;
 mod failure_alert;
 mod presentation;
 mod thread_owner;
@@ -417,109 +410,6 @@ impl RoutineDiscordLogger {
         })
     }
 
-    async fn send_or_edit_run_log(
-        &self,
-        target: &RoutineLogTarget,
-        message_id: Option<&str>,
-        content: &str,
-    ) -> Result<String, String> {
-        let channel_id = target
-            .target
-            .strip_prefix("channel:")
-            .unwrap_or(target.target.as_str());
-        let token = crate::credential::read_bot_token(&target.bot)
-            .or_else(|| crate::credential::read_bot_token(UtilityBotRole::Notify.alias()))
-            .ok_or_else(|| {
-                format!(
-                    "routine run Discord summary bot token not configured for {}",
-                    target.bot
-                )
-            })?;
-        let client = HttpOutbound::new(reqwest::Client::new(), token, discord_api_base_url());
-        let channel = channel_id.parse::<u64>().map_err(|error| {
-            format!("invalid routine run Discord summary channel id {channel_id}: {error}")
-        })?;
-        let policy = DiscordOutboundPolicy::default().without_idempotency();
-
-        if let Some(message_id) = message_id.filter(|value| parse_message_id(value).is_some()) {
-            let message_id = OutboundMessageId::new(
-                message_id
-                    .parse::<u64>()
-                    .map_err(|error| format!("invalid routine summary message id: {error}"))?,
-            );
-            let message = OutboundIntent::new(
-                format!("routine-log:no-idempotency:{channel}"),
-                "routine-log:no-idempotency:edit",
-                content.to_string(),
-                OutboundTargetKey::channel(channel),
-                policy,
-            )
-            .with_operation(OutboundOperationKey::Edit { message_id });
-            match client.deliver(message).await {
-                DeliveryResult::Sent { messages, .. }
-                | DeliveryResult::Fallback { messages, .. } => {
-                    if let Some(message_id) = first_raw_message_id(&messages) {
-                        return Ok(message_id);
-                    }
-                    return Err(
-                        "routine run Discord summary edit returned no message id".to_string()
-                    );
-                }
-                DeliveryResult::Duplicate {
-                    existing_messages, ..
-                } => {
-                    if let Some(message_id) = first_raw_message_id(&existing_messages) {
-                        return Ok(message_id);
-                    }
-                    return Err(
-                        "routine run Discord summary edit duplicate without message id".to_string(),
-                    );
-                }
-                DeliveryResult::Skip { reason } => {
-                    return Err(format!(
-                        "routine run Discord summary edit skipped: {reason}"
-                    ));
-                }
-                DeliveryResult::TransientFailure { reason } => return Err(reason),
-                DeliveryResult::PermanentFailure { reason }
-                | DeliveryResult::ConfirmedMissing { reason } => {
-                    tracing::warn!(
-                        target = %target.target,
-                        message_id = %message_id.get(),
-                        error = %reason,
-                        "routine run Discord summary edit failed; sending replacement message"
-                    );
-                }
-            }
-        }
-
-        let message = OutboundIntent::new(
-            format!("routine-log:no-idempotency:{channel}"),
-            "routine-log:no-idempotency:send",
-            content.to_string(),
-            OutboundTargetKey::channel(channel),
-            policy,
-        );
-        match client.deliver(message).await {
-            DeliveryResult::Sent { messages, .. } | DeliveryResult::Fallback { messages, .. } => {
-                first_raw_message_id(&messages).ok_or_else(|| {
-                    "routine run Discord summary send returned no message id".to_string()
-                })
-            }
-            DeliveryResult::Duplicate {
-                existing_messages, ..
-            } => first_raw_message_id(&existing_messages).ok_or_else(|| {
-                "routine run Discord summary send duplicate without message id".to_string()
-            }),
-            DeliveryResult::Skip { reason } => Err(format!(
-                "routine run Discord summary send skipped: {reason}"
-            )),
-            DeliveryResult::TransientFailure { reason }
-            | DeliveryResult::PermanentFailure { reason }
-            | DeliveryResult::ConfirmedMissing { reason } => Err(reason),
-        }
-    }
-
     async fn resolve_or_create_log_thread(
         &self,
         store: &RoutineStore,
@@ -706,14 +596,6 @@ fn parse_channel_id(value: &str) -> Option<poise::serenity_prelude::ChannelId> {
         .parse::<u64>()
         .ok()
         .map(poise::serenity_prelude::ChannelId::new)
-}
-
-fn parse_message_id(value: &str) -> Option<poise::serenity_prelude::MessageId> {
-    value
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(poise::serenity_prelude::MessageId::new)
 }
 
 async fn create_routine_thread(
@@ -950,36 +832,35 @@ fn humanize_secs(secs: i64) -> String {
 }
 
 #[cfg(test)]
-fn render_run_log_sections(sections: &Value) -> String {
-    let Some(object) = sections.as_object() else {
-        return String::new();
-    };
-    let mut parts = Vec::new();
-    for key in RUN_LOG_SECTION_ORDER {
-        if let Some(section) = object.get(key).and_then(Value::as_str) {
-            parts.push(section.to_string());
-        }
-    }
-    let mut extra_keys: Vec<_> = object
-        .keys()
-        .filter(|key| !RUN_LOG_SECTION_ORDER.contains(&key.as_str()))
-        .cloned()
-        .collect();
-    extra_keys.sort();
-    for key in extra_keys {
-        if let Some(section) = object.get(&key).and_then(Value::as_str) {
-            parts.push(section.to_string());
-        }
-    }
-    parts.join("\n\n")
-}
-
-#[cfg(test)]
 mod tests {
     use super::super::store::ClaimedRoutineRun;
     use super::*;
     use chrono::Utc;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    fn render_run_log_sections(sections: &Value) -> String {
+        let Some(object) = sections.as_object() else {
+            return String::new();
+        };
+        let mut parts = Vec::new();
+        for key in RUN_LOG_SECTION_ORDER {
+            if let Some(section) = object.get(key).and_then(Value::as_str) {
+                parts.push(section.to_string());
+            }
+        }
+        let mut extra_keys: Vec<_> = object
+            .keys()
+            .filter(|key| !RUN_LOG_SECTION_ORDER.contains(&key.as_str()))
+            .cloned()
+            .collect();
+        extra_keys.sort();
+        for key in extra_keys {
+            if let Some(section) = object.get(&key).and_then(Value::as_str) {
+                parts.push(section.to_string());
+            }
+        }
+        parts.join("\n\n")
+    }
 
     #[test]
     fn compact_caps_long_values() {

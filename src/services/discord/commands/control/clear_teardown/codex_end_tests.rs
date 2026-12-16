@@ -206,7 +206,7 @@ impl Pane {
                 serenity::ChannelId::new(self.channel),
                 (Some(&self.name), None),
                 guard,
-                &epoch,
+                (&epoch, false),
                 &mut report,
             )
             .await;

@@ -20,7 +20,7 @@ def measure(text):
     return measure_lines(text.splitlines())
 
 
-def measure_lines(lines):
+def measure_lines(lines, on_warning=None):
     warnings = 0
     finished = False
     for line in lines:
@@ -32,7 +32,10 @@ def measure_lines(lines):
             level = message["level"]
             if level not in {"warning", "note", "help", "failure-note"}:
                 raise ValueError("compiler error or invalid diagnostic level")
-            warnings += level == "warning"
+            if level == "warning":
+                warnings += 1
+                if on_warning is not None:
+                    on_warning(event)
         elif event["reason"] == "build-finished":
             if event.get("success") is not True:
                 raise ValueError("unsuccessful build")
@@ -98,6 +101,7 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--base-ref")
+    parser.add_argument("--diff-base", help="exact base of the checked-out candidate for the zero-warning diff gate")
     args = parser.parse_args()
     if args.baseline and not args.base_ref:
         parser.error("--baseline requires --base-ref for no-increase admission")
@@ -110,18 +114,32 @@ def main():
             baseline = load_baseline(args.baseline.read_text())
             if any(report[key] != baseline[key] for key in ENVIRONMENT):
                 raise ValueError("observation environment differs from warning baseline")
+        diff = None
+        if args.diff_base is not None:
+            if __package__:
+                from .ci.clippy_diff import ClippyDiff
+            else:
+                from ci.clippy_diff import ClippyDiff
+            root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
+            diff = ClippyDiff(root, args.diff_base)
         with Path(args.input).open() as diagnostics:
             lines = chain.from_iterable(map(str.splitlines, diagnostics))
-            report.update(valid=True, warnings=measure_lines(lines))
+            report.update(valid=True, warnings=measure_lines(lines, diff.add_warning if diff else None))
+        if diff:
+            report.update(diff_base=diff.base, diff_warnings=len(diff.hits), diff_gate="FAIL" if diff.hits else "PASS")
+            for file, line, lint in sorted(diff.hits):
+                print(f"CLIPPY_DIFF_WARN {file}:{line} [{lint}]")
         if args.baseline:
             enforce(report, args.baseline, args.base_ref)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         report["error"] = str(error)
         if args.baseline:
             report["gate"] = "FAIL"
+        if args.diff_base is not None:
+            report.setdefault("diff_gate", "FAIL")
     Path(args.output).write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
-    return 0 if report["valid"] and "error" not in report else 1
+    return 0 if report["valid"] and "error" not in report and report.get("diff_gate") != "FAIL" else 1
 
 
 if __name__ == "__main__":

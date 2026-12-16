@@ -1004,7 +1004,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     of #3833; external-input ownership, synthetic-start, and Claude idle
     tail/runtime/bridge glue moved into `tui_prompt_relay/` child modules while
     the #4018 compact-resume stale-mailbox follow-up stayed in those child
-    modules: `tui_prompt_relay/claude_idle_bridge.rs` (662 prod LoC),
+    modules: `tui_prompt_relay/claude_idle_bridge.rs` (removed) (662 prod LoC),
     `tui_prompt_relay/synthetic_start.rs` (1039 prod LoC; crossed the giant
     threshold in #4019 R2 to route idle-tail synthetic release through the
     finalizer, add session-key guarded cleanup, and preserve the global_active
@@ -1319,7 +1319,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     byte-identical call sites, while the module-internal
     `parse_claude_tui_launch_script_content` + `shell_words_from_line` stay private;
     below the giant-file threshold).
-  - `src/services/discord/tui_prompt_relay/idle_offset_resolution.rs` (100 prod
+  - `src/services/discord/tui_prompt_relay/idle_offset_resolution.rs` (removed) (100 prod
     lines; #3479: the idle-tail transcript start-offset resolution helpers — the
     #3154 timestamp-anchor choke point `resolve_idle_tail_start_offset`, the
     `claude_idle_response_start_offset_after_timestamp` timestamp scan, the
@@ -2466,7 +2466,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/codex_tui/input.rs`
 - `src/services/discord/commands/control.rs`
 - `src/services/discord/commands/restart/herdr.rs`
-- `src/services/discord/health/relay_state/lease.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/herdr_terminate.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
@@ -2479,7 +2478,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
 - `src/services/discord/turn_bridge/completion_postlude.rs`
-- `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_presence/supervisor.rs`

@@ -78,13 +78,15 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
             intake.mailbox.clone(),
             intake.runtime.handle().clone(),
         );
-        fx.rig.on_send(move |_| {
+        let mut receipt = busy_submit_receipt(path.clone(), native.clone());
+        fx.rig.on_send(move |params| {
             let snapshot = runtime
                 .block_on(mailbox.v2_request(|slot| slot.as_ref().unwrap().json()))
                 .unwrap();
             seen.lock()
                 .unwrap()
                 .push(snapshot["head_injection"].clone());
+            receipt(params);
         });
         intake.runtime.block_on(async {
             intake.install_holder(&fx, &started).await;
@@ -143,10 +145,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
             .await;
             let sends = fx.rig.sends();
             if expected == BusyState::Held {
-                assert!(
-                    result.is_err_and(|error| error.starts_with("NotSent(")),
-                    "{case}"
-                );
+                assert!(result.is_err_and(|error| error.proof().no_key()), "{case}");
                 assert_eq!(
                     sends.len(),
                     before,
@@ -187,7 +186,11 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
 
 impl Intake {
     pub(super) fn new(fx: &Fixture, started: &Started) -> Self {
-        Self::verified(fx, started, None)
+        Self::verified(fx, started, Default::default())
+    }
+
+    pub(super) fn with_posts(fx: &Fixture, started: &Started, posts: Arc<Posts>) -> Self {
+        Self::verified(fx, started, (None, posts))
     }
 
     pub(super) fn with_parked_writer(fx: &Fixture, started: &Started) -> Self {
@@ -196,13 +199,13 @@ impl Intake {
             .enable_all()
             .build()
             .unwrap();
-        Self::verified(fx, started, Some(writer_runtime))
+        Self::verified(fx, started, (Some(writer_runtime), Arc::default()))
     }
 
     fn verified(
         fx: &Fixture,
         started: &Started,
-        writer_runtime: Option<tokio::runtime::Runtime>,
+        writer: (Option<tokio::runtime::Runtime>, Arc<Posts>),
     ) -> Self {
         assert_eq!(
             started.hook(
@@ -219,7 +222,7 @@ impl Intake {
             ExpectedPin::Verified,
             Arc::default(),
             (false, None),
-            writer_runtime,
+            writer,
         )
     }
 }

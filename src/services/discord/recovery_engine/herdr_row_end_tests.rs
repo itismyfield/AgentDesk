@@ -242,3 +242,148 @@ fn ended_claude_row_accepts_only_a_preboot_device_renumber() {
     }
     set_test_root(None);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn end_request_transition_cap_alarms_without_releasing_another_owner() {
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(CHANNEL + 1);
+    let held = shared
+        .session_transition_locks
+        .lock(channel)
+        .try_lock_owned()
+        .unwrap();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let capture = tracing::subscriber::set_default(subscriber);
+    assert!(
+        row_end_transition(&shared, &ProviderKind::Claude, channel, Duration::ZERO)
+            .await
+            .is_none()
+    );
+    assert!(
+        shared
+            .session_transition_locks
+            .lock(channel)
+            .try_lock_owned()
+            .is_err()
+    );
+    drop(held);
+    assert!(
+        row_end_transition(
+            &shared,
+            &ProviderKind::Claude,
+            channel,
+            Duration::from_secs(1)
+        )
+        .await
+        .is_some()
+    );
+    drop(capture);
+    let evidence = std::fs::read_to_string(log.path()).unwrap();
+    assert!(evidence.contains("RetryCapReached"), "{evidence}");
+    assert!(evidence.contains("retaining custody"), "{evidence}");
+}
+
+#[test]
+fn a_known_active_actor_is_not_an_integrity_failure() {
+    use super::diagnostics::failure_for_reason;
+
+    assert_eq!(failure_for_reason("actor_mailbox"), None);
+    assert_eq!(failure_for_reason("actor_herdr_index"), None);
+    assert_eq!(
+        failure_for_reason("actor_unresolved"),
+        Some(adk_failure_policy::Failure::IntegrityUnproved)
+    );
+}
+
+#[test]
+fn live_provider_exit_does_not_report_server_restart() {
+    use super::super::state_extractors::RecoveryPayload;
+    let mut ended = row(&ProviderKind::Claude, "live-end");
+    ended.born_generation = CURRENT;
+    let notice = RecoveryPayload::LiveExecutionEnded
+        .marker(&ended, true)
+        .unwrap();
+    assert!(notice.contains("공급자 프로세스가 종료"));
+    assert!(!notice.contains("재시작"));
+}
+
+#[test]
+fn server_restart_keeps_the_interrupted_response_and_handoff_markers() {
+    use super::super::state_extractors::{RecoveryPayload, interrupted_notice};
+    use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
+    let mut restarted = row(&ProviderKind::Claude, "restarted");
+    restarted.full_response = "partial response".into();
+    let partial = interrupted_notice(&restarted);
+    assert!(partial.starts_with("partial response"));
+    assert!(partial.ends_with(INCOMPLETE_RESPONSE_NOTICE));
+    assert_eq!(
+        RecoveryPayload::Interrupted(&partial)
+            .marker(&restarted, true)
+            .as_deref(),
+        Some(INCOMPLETE_RESPONSE_NOTICE)
+    );
+    assert!(
+        RecoveryPayload::Text(&partial)
+            .marker(&restarted, true)
+            .is_none()
+    );
+    restarted.restart_mode = Some(InflightRestartMode::DrainRestart);
+    assert_eq!(
+        RecoveryPayload::LiveExecutionEnded
+            .marker(&restarted, true)
+            .as_deref(),
+        Some(INCOMPLETE_RESPONSE_NOTICE)
+    );
+}
+
+#[test]
+fn provider_exit_reports_the_pinned_process_and_herdr_event_once() {
+    use crate::db::dispatched_sessions::hosted_execution::test_support;
+    use crate::services::provider::CancelToken;
+    let owner = test_support::owner(&CHANNEL.to_string());
+    let mut record = test_support::record(&owner, "execution-1", HostedState::Bound);
+    let token = CancelToken::new();
+    let state = token.prepare_herdr_interrupt(ProviderKind::Claude, &owner);
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .without_time()
+        .with_ansi(false)
+        .with_target(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        record.execution_nonce = "other".into();
+        live::log_exit(&state, &record, "pane_missing");
+        record.execution_nonce = "execution-1".into();
+        live::log_exit(&state, &record, "root_replaced");
+        live::log_exit(&state, &record, "execution_retired");
+    });
+    let text = std::fs::read_to_string(log.path()).unwrap();
+    let mut events = text
+        .lines()
+        .filter(|line| line.contains("herdr_provider_exit"));
+    let event = events.next().unwrap();
+    for field in [
+        "execution_nonce=execution-1",
+        "provider_pid=101",
+        "provider_start=1700000001",
+        "exit_code=",
+        "signal=",
+        "unknown",
+        "herdr_event=",
+        "root_replaced",
+        "herdr_pane_snapshot",
+    ] {
+        assert!(event.contains(field), "{event}");
+    }
+    assert!(events.next().is_none());
+}

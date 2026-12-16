@@ -24,7 +24,7 @@ const SESSION: &str = "64860000-0000-4000-8000-000000000001";
 
 #[tokio::test]
 async fn herdr_saved_fast_and_goals_resets_are_consumed_with_one_notice() {
-    use super::super::config::{update_channel_codex_goals, update_channel_fast_mode};
+    use super::super::config::update_channel_fast_mode;
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let discord = Recorder::start().await;
@@ -39,15 +39,34 @@ async fn herdr_saved_fast_and_goals_resets_are_consumed_with_one_notice() {
     update_channel_fast_mode(&shared, token, channel, &provider, true, channel)
         .await
         .unwrap();
-    update_channel_codex_goals(&shared, token, channel, true)
-        .await
-        .unwrap();
+    {
+        let mut settings = shared.settings.write().await;
+        settings
+            .channel_codex_goals
+            .insert(channel.to_string(), true);
+        settings
+            .channel_codex_goals_reset_pending
+            .insert(channel.to_string());
+        settings.try_save_bot_settings(token).unwrap();
+    }
+    shared
+        .overrides
+        .codex_goals_session_reset_pending
+        .insert(channel);
+    sync_session_reset_pending(&shared, channel);
     // The older model writer could leave this marker on the same session.
     shared.overrides.model_session_reset_pending.insert(channel);
 
     for _ in 0..3 {
-        reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
-            .await;
+        reset_provider_session_if_pending(
+            &discord.http,
+            &shared,
+            &provider,
+            channel,
+            channel,
+            None,
+        )
+        .await;
     }
 
     let notices = discord.take();
@@ -171,7 +190,8 @@ impl Fixture {
     async fn consume_on(&self, channel: ChannelId) -> Option<ManagedReset> {
         let http = &self.discord.http;
         let provider = &ProviderKind::Claude;
-        reset_provider_session_if_pending(http, &self.shared, provider, channel, self.channel).await
+        reset_provider_session_if_pending(http, &self.shared, provider, channel, self.channel, None)
+            .await
     }
 
     /// The provider context a turn on `channel` runs its launch under.

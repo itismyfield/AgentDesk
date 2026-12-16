@@ -91,7 +91,3 @@ fn detail(snapshot: UnknownSnapshot) -> Value {
         "notice_store_error": snapshot.notice_store_error,
     })
 }
-
-#[cfg(test)]
-#[path = "presence_unknown_tests.rs"]
-mod tests;

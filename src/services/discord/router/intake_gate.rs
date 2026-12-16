@@ -953,13 +953,7 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Reconcile gate (#122): until startup recovery is complete, queue messages.
-            if !data
-                .shared
-                .restart
-                .reconcile_done
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
+            if data.shared.channel_restart_recovery_pending(channel_id) {
                 let mut queue_effects = IntakeGateQueueEffects { ctx, data };
                 let commit = commit_soft_intervention_transaction(
                     &mut queue_effects,
@@ -1034,7 +1028,6 @@ pub(in crate::services::discord) async fn handle_event(
                 )
                 .await;
 
-                let ts = chrono::Local::now().format("%H:%M:%S");
                 if !commit.accepted() {
                     super::enqueue_loss::notify_if_lost(
                         &ctx.http,
@@ -1047,8 +1040,10 @@ pub(in crate::services::discord) async fn handle_event(
                     return Ok(());
                 }
                 tracing::info!(
-                    "  [{ts}] ⏸ DRAIN: queued message from [{user_name}] in channel {} (restart pending)",
-                    channel_id
+                    channel_id = channel_id.get(),
+                    message_id = new_message.id.get(),
+                    shutting_down = is_shutting_down,
+                    "restart drain retained queued input"
                 );
 
                 if is_shutting_down && commit.checkpoint_advanced() {
@@ -1060,14 +1055,6 @@ pub(in crate::services::discord) async fn handle_event(
                         .map(|entry| (entry.key().get(), *entry.value()))
                         .collect();
                     runtime_store::save_all_last_message_ids(data.provider.as_str(), &ids);
-                } else {
-                    rate_limit_wait(&data.shared, channel_id).await;
-                    let _ = channel_id
-                        .say(
-                            &ctx.http,
-                            "⏸ 재시작 대기 중 — 메시지가 큐에 저장되었고, 재시작 후 처리됩니다.",
-                        )
-                        .await;
                 }
                 return Ok(());
             }
@@ -1160,7 +1147,8 @@ pub(in crate::services::discord) async fn handle_event(
                     || super::live_checkpoint_waits(&data.provider, channel_id));
             let actor = Span::start(message, "owner_actor");
             let adoption =
-                queue_io::input_ingress::adopt(&data.shared, &data.provider, channel_id).await;
+                queue_io::input_owner::ingress::adopt(&data.shared, &data.provider, channel_id)
+                    .await;
             actor.finish(match adoption {
                 Ok(true) => "owned",
                 Ok(false) => "not_owned",

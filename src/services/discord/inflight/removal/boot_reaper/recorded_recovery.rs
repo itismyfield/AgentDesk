@@ -70,9 +70,7 @@ pub async fn recover_pending(
     http: &std::sync::Arc<crate::services::discord::serenity::Http>,
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
 ) {
-    use crate::services::discord::outbound::o_writer_io::{
-        ChannelLeases, GatewayPort, agy::AgyProjection,
-    };
+    use crate::services::discord::outbound::o_writer_io;
     use boot_recovery::RecoveryScope;
 
     let provider = &shared.provider;
@@ -98,26 +96,17 @@ pub async fn recover_pending(
         provider,
         token_hash: &shared.token_hash,
     };
-    let connect = async {
-        let Ok(Ok(bot)) =
-            tokio::time::timeout(std::time::Duration::from_secs(5), http.get_current_user()).await
-        else {
-            return None;
-        };
-        Some(
-            GatewayPort::new(http.clone(), bot.id.get()).with_owner_scope(
-                crate::services::cluster::intake_router_hook::owner_record::output::Scope {
-                    pool: pool.clone(),
-                    provider: provider.as_str().to_owned(),
-                },
-            ),
-        )
-    };
-    let lease = ChannelLeases::from_shared(shared.clone());
-    let projection = AgyProjection(shared.clone());
-    boot_recovery::recover_pending(scope, connect, &lease, &projection, |channel| {
-        observe_turn(shared, channel)
-    })
+    let lease = o_writer_io::ChannelLeases::from_shared(shared.clone());
+    let projection = o_writer_io::agy::AgyProjection(shared.clone());
+    let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str());
+    boot_recovery::recover_pending(
+        scope,
+        connect,
+        &lease,
+        &projection,
+        |channel| observe_turn(shared, channel),
+        |channel| shared.try_agy_boot_host(channel).map(Some),
+    )
     .await;
 }
 

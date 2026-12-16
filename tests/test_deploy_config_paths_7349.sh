@@ -118,10 +118,12 @@ class DeployConfigPaths(unittest.TestCase):
     def test_real_shell_bridge_selects_the_same_layout_and_explicit_paths(self):
         cases = (
             ("canonical", ("config/agentdesk.yaml", "agentdesk.yaml"), None, "config/agentdesk.yaml"),
-            ("legacy", ("agentdesk.yaml",), None, "agentdesk.yaml"),
-            ("explicit", ("chosen.yaml", "config/agentdesk.yaml"), "chosen.yaml", "chosen.yaml"),
+            ("legacy-ignored", ("agentdesk.yaml",), None, "config/agentdesk.yaml"),
+            ("explicit", ("config.yaml", "config/agentdesk.yaml"), "config.yaml", "config.yaml"),
+            ("explicit-root-file", ("agentdesk.yaml", "config/agentdesk.yaml"), "agentdesk.yaml", "agentdesk.yaml"),
             ("missing-explicit", ("config/agentdesk.yaml",), "missing.yaml", "missing.yaml"),
-            ("explicit-layout-sibling", ("agentdesk.yaml",), "config/agentdesk.yaml", "agentdesk.yaml"),
+            ("explicit-layout-sibling-ignored", ("agentdesk.yaml",), "config/agentdesk.yaml", "config/agentdesk.yaml"),
+            ("missing-explicit-root-file", ("config/agentdesk.yaml",), "agentdesk.yaml", "agentdesk.yaml"),
             ("empty", (), None, "config/agentdesk.yaml"),
             ("partial", (), None, "config/agentdesk.yaml"),
         )

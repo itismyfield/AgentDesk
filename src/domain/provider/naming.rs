@@ -5,7 +5,7 @@ use crate::utils::format::safe_prefix;
 use std::sync::OnceLock;
 
 static TEST_PREFIX: OnceLock<String> = OnceLock::new();
-pub const TMUX_SESSION_PREFIX: &str = "AgentDesk";
+const TMUX_SESSION_PREFIX: &str = "AgentDesk";
 
 pub fn install_test_prefix(prefix: &str) -> Result<(), String> {
     let id = prefix
@@ -27,9 +27,21 @@ pub fn tmux_session_prefix() -> &'static str {
         .map_or(TMUX_SESSION_PREFIX, String::as_str)
 }
 
-/// Tmux session name suffix (reserved for future isolation use; currently empty).
-pub fn tmux_env_suffix() -> &'static str {
-    ""
+pub fn legacy_thread_parts(name: &str) -> Option<(&str, &str)> {
+    let (parent, id) = name.rsplit_once("-t")?;
+    if parent.is_empty()
+        || id.len() > 20
+        || !id.bytes().all(|b| b.is_ascii_digit())
+        || id.parse::<u64>().ok()? == 0
+    {
+        return None;
+    }
+    Some((parent, id))
+}
+
+pub fn parse_thread_channel_name(channel_name: &str) -> Option<(&str, &str)> {
+    let (parent, id) = legacy_thread_parts(channel_name)?;
+    (parent != "dm" && id.len() >= 15).then_some((parent, id))
 }
 
 impl ProviderKind {
@@ -44,28 +56,16 @@ impl ProviderKind {
                 }
             })
             .collect();
-        // #145: Preserve -t{thread_id} suffix when truncating, so unified-thread
-        // guards (is_unified_thread_channel_name_active) can extract the thread ID.
-        let trimmed: String = if let Some(pos) = sanitized.rfind("-t") {
-            let suffix = &sanitized[pos..];
-            let is_thread_suffix =
-                suffix.len() > 2 && suffix[2..].chars().all(|c| c.is_ascii_digit());
-            if is_thread_suffix && sanitized.len() > 44 {
-                let prefix_budget = 44_usize.saturating_sub(suffix.len());
-                let prefix = safe_prefix(&sanitized[..pos], prefix_budget);
-                format!("{}{}", prefix, suffix)
-            } else {
-                safe_prefix(&sanitized, 44).to_string()
-            }
+        let name = if let Some((parent, id)) = sanitized.rsplit_once("-t")
+            && sanitized.len() > 44
+            && !id.is_empty()
+            && id.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            let parent = safe_prefix(parent, 42_usize.saturating_sub(id.len()));
+            format!("{parent}-t{id}")
         } else {
             safe_prefix(&sanitized, 44).to_string()
         };
-        format!(
-            "{}-{}-{}{}",
-            tmux_session_prefix(),
-            self.as_str(),
-            trimmed,
-            tmux_env_suffix()
-        )
+        format!("{}-{}-{name}", tmux_session_prefix(), self.as_str())
     }
 }

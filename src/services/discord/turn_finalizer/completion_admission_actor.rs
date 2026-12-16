@@ -347,53 +347,78 @@ mod tests {
         .await;
     }
 
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn finalized_authority_accepts_edge_after_legacy_sixty_second_window_4906() {
-        with_isolated_runtime_root(|| async move {
-            let shared = make_shared_data_for_tests_with_storage(None);
-            let mut completion_events =
-                turn_completion_events::subscribe_turn_completion_events(&shared);
-            let channel_id = ChannelId::new(4_906_111);
-            let turn_id = 4_906_112;
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let _token = seed_active_turn(&shared, channel_id, turn_id).await;
-            let finalizer = TurnFinalizer::spawn();
-            let key = TurnKey::new(channel_id, turn_id, 7);
-            finalizer.register_start_with_completion_admission(
-                key,
-                ProviderKind::Claude,
-                RelayOwnerKind::Watcher,
-                CompletionAdmissionPlan::AfterTerminalProjectionSettled,
-                &shared,
-            );
-
-            let outcome = finalizer
-                .submit_terminal(
+    #[test]
+    fn finalized_authority_accepts_edge_after_legacy_sixty_second_window_4906() {
+        for (channel, turn_id, generation, settles_early) in [
+            (4_888_121, 4_888_122, 0, true),
+            (4_906_111, 4_906_112, 7, false),
+        ] {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            runtime.block_on(with_isolated_runtime_root(|| async move {
+                let shared = make_shared_data_for_tests_with_storage(None);
+                let mut completion_events =
+                    turn_completion_events::subscribe_turn_completion_events(&shared);
+                let channel_id = ChannelId::new(channel);
+                shared.restart.global_active.store(1, Ordering::Relaxed);
+                let token = seed_active_turn(&shared, channel_id, turn_id).await;
+                let finalizer = TurnFinalizer::spawn();
+                let key = TurnKey::new(channel_id, turn_id, generation);
+                finalizer.register_start_with_completion_admission(
                     key,
                     ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
-            let released = completion_events.try_recv().expect("mailbox release edge");
-            assert!(!released.queue_is_eligible());
+                    RelayOwnerKind::Watcher,
+                    CompletionAdmissionPlan::AfterTerminalProjectionSettled,
+                    &shared,
+                );
+                if settles_early {
+                    finalizer.note_terminal_projection_settled(key, true, shared.clone());
+                    assert!(
+                        finalizer
+                            .has_live_watcher_pending(channel_id, generation)
+                            .await
+                    );
+                    assert!(completion_events.try_recv().is_err());
+                }
 
-            tokio::time::advance(Duration::from_secs(61)).await;
-            tokio::task::yield_now().await;
-            finalizer.note_terminal_projection_settled(key, true, shared.clone());
-            assert!(!finalizer.has_live_watcher_pending(channel_id, 7).await);
+                let outcome = finalizer
+                    .submit_terminal(
+                        key,
+                        ProviderKind::Claude,
+                        TerminalEvent::Complete,
+                        FinalizeContext::watcher(),
+                        shared.clone(),
+                    )
+                    .await;
+                assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
+                let released = completion_events.try_recv().expect("mailbox release edge");
+                assert!(!released.queue_is_eligible());
+                if !settles_early {
+                    tokio::time::advance(Duration::from_secs(61)).await;
+                    tokio::task::yield_now().await;
+                    finalizer.note_terminal_projection_settled(key, true, shared.clone());
+                    assert!(
+                        !finalizer
+                            .has_live_watcher_pending(channel_id, generation)
+                            .await
+                    );
+                }
 
-            let eligible = completion_events
-                .try_recv()
-                .expect("late projection edge must retain admission authority beyond 60 seconds");
-            assert!(eligible.queue_is_eligible());
-            assert_eq!(eligible.turn_id, Some(turn_id));
-            finalizer.note_terminal_projection_settled(key, true, shared.clone());
-            assert!(completion_events.try_recv().is_err());
-        })
-        .await;
+                let eligible = completion_events.try_recv().unwrap_or_else(|error| {
+                    panic!("projection edge: early={settles_early}: {error}")
+                });
+                assert!(eligible.queue_is_eligible());
+                assert_eq!(eligible.turn_id, Some(turn_id));
+                if !settles_early {
+                    finalizer.note_terminal_projection_settled(key, true, shared.clone());
+                }
+                assert!(completion_events.try_recv().is_err());
+                drop(token);
+            }));
+        }
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -428,53 +453,6 @@ mod tests {
             assert!(eligible.queue_is_eligible());
             assert_eq!(eligible.turn_id, Some(turn_id));
             finalizer.note_mailbox_released(key, shared.clone());
-            assert!(completion_events.try_recv().is_err());
-        })
-        .await;
-    }
-
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn projection_settlement_before_mailbox_release_is_not_lost_4888() {
-        with_isolated_runtime_root(|| async move {
-            let shared = make_shared_data_for_tests_with_storage(None);
-            let mut completion_events =
-                turn_completion_events::subscribe_turn_completion_events(&shared);
-            let channel_id = ChannelId::new(4_888_121);
-            let turn_id = 4_888_122;
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let _token = seed_active_turn(&shared, channel_id, turn_id).await;
-            let finalizer = TurnFinalizer::spawn();
-            let key = TurnKey::new(channel_id, turn_id, 0);
-            finalizer.register_start_with_completion_admission(
-                key,
-                ProviderKind::Claude,
-                RelayOwnerKind::Watcher,
-                CompletionAdmissionPlan::AfterTerminalProjectionSettled,
-                &shared,
-            );
-            finalizer.note_terminal_projection_settled(key, true, shared.clone());
-            assert!(finalizer.has_live_watcher_pending(channel_id, 0).await);
-            assert!(completion_events.try_recv().is_err());
-
-            let outcome = finalizer
-                .submit_terminal(
-                    key,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(matches!(outcome, FinalizeOutcome::Finalized { .. }));
-            let released = completion_events
-                .try_recv()
-                .expect("mailbox release must publish its non-eligible edge");
-            assert!(!released.queue_is_eligible());
-            let eligible = completion_events
-                .try_recv()
-                .expect("mailbox release must consume the previously settled projection edge");
-            assert!(eligible.queue_is_eligible());
-            assert_eq!(eligible.turn_id, Some(turn_id));
             assert!(completion_events.try_recv().is_err());
         })
         .await;

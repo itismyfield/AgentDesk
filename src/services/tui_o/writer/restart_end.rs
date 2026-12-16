@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
+use super::binding::{BindingEvent, BindingEvents, bound_source};
 use super::deliver::ChannelWriter;
 use super::input_notices::NoticeOrigin;
 use super::pieces::UnitDeriver;
@@ -31,14 +31,6 @@ pub(super) fn scope_matches(
     event: &BindingEvent,
     binding: &SourceBinding,
 ) -> bool {
-    let source = match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        }
-        | BindingRecord::Resolved { source, .. } => Some(source),
-        _ => None,
-    };
     end.channel == binding.channel_id
         && end.provider == binding.provider
         && same_source(&end.source, &binding.source)
@@ -47,7 +39,7 @@ pub(super) fn scope_matches(
         && event.seq == end.binding_seq
         && event.tmux_session == end.tmux_session
         && event.execution_nonce == end.execution_nonce
-        && source == Some(&end.source)
+        && bound_source(event) == Some(&end.source)
 }
 
 #[derive(Clone, Debug)]
@@ -215,6 +207,28 @@ fn checked_snapshot(
         .ok()
 }
 
+pub(super) fn verified_observed(
+    end: RestartEnd,
+    previous: u64,
+    observed: &Fingerprint,
+) -> Result<VerifiedEnd, String> {
+    if end.open_after <= previous || end.open_after > end.cutoff || end.cutoff != observed.len {
+        return Err("restart end is outside the observed window".into());
+    }
+    let (snapshot, tail) =
+        restart_end::checked_snapshot(&end, previous).map_err(|error| error.to_string())?;
+    if snapshot != *observed {
+        return Err("restart end is outside the observed source".into());
+    }
+    Ok(VerifiedEnd {
+        end,
+        snapshot: Some(snapshot),
+        captured: false,
+        tail: tail.map(Arc::new),
+        previous,
+    })
+}
+
 /// Called on a worker before folding native records; the current resume nonce may be newer.
 pub fn validated(
     ends: Vec<RestartEnd>,
@@ -232,6 +246,24 @@ pub fn validated_durable(
     binding: &SourceBinding,
 ) -> Result<Vec<VerifiedEnd>, String> {
     verify(ends, history, Some(binding), &[])
+}
+
+pub fn durable_for_binding(
+    root: &std::path::Path,
+    history: &[BindingEvent],
+    binding: &SourceBinding,
+    binding_seq: u64,
+) -> Result<Vec<VerifiedEnd>, String> {
+    let mut records = restart_end::read_durable(root, binding.channel_id)?;
+    records.retain(|end| {
+        end.provider == binding.provider && same_source(&end.source, &binding.source)
+    });
+    let count = records.len();
+    let verified = validated_durable(records, history, binding)?;
+    if verified.len() != count || verified.iter().any(|end| end.binding_seq > binding_seq) {
+        return Err("unverified previous physical end".into());
+    }
+    Ok(verified)
 }
 
 fn verify(
@@ -317,6 +349,22 @@ pub(super) struct Projection {
 }
 
 impl Projection {
+    #[cfg(unix)]
+    pub(super) fn install_verified(
+        &mut self,
+        mut ends: Vec<VerifiedEnd>,
+        source: &SourceId,
+    ) -> Option<()> {
+        for end in &mut ends {
+            if !same_source(&end.source, source) {
+                return None;
+            }
+            end.end.source.clone_from(source);
+        }
+        self.ends = ends;
+        Some(())
+    }
+
     pub(super) fn take(&mut self, source: &SourceId, key: &str, through: u64) -> Option<Ended> {
         if self.ends.is_empty() {
             return None;
@@ -496,19 +544,26 @@ impl Projection {
         Some((end.tail.clone()?, origin))
     }
 
-    pub(super) fn advance_bytes(&mut self, key: &str, tail: &CapturedRecord) {
-        if let Some(window) = self.windows.get_mut(key)
+    pub(super) fn should_derive_tail(&mut self, key: &str, tail: &CapturedRecord) -> bool {
+        let window = self.windows.get_mut(key);
+        if window
+            .as_ref()
+            .is_some_and(|window| window.through >= tail.end)
+        {
+            return false;
+        }
+        if !serde_json::from_slice::<serde_json::Value>(&tail.line)
+            .is_err_and(|error| error.is_eof())
+        {
+            return true;
+        }
+        if let Some(window) = window
             && window.through == tail.start
         {
             tail.hash_into(&mut window.prefix, &mut window.through);
             window.last = Some(tail.clone());
         }
-    }
-
-    pub(super) fn consumed(&self, key: &str, end: u64) -> bool {
-        self.windows
-            .get(key)
-            .is_some_and(|window| window.through >= end)
+        false
     }
 
     fn current(&self, version: (u64, u64)) -> bool {

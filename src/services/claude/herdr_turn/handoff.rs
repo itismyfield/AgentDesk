@@ -413,10 +413,7 @@ pub(super) fn launched_source(
         super::super::tui_session_launch::prepare_claude_herdr_launch(
             prepared,
             working_dir,
-            (
-                &session_id,
-                resumed.as_ref().map(|source| source.path.as_path()),
-            ),
+            (&session_id, resumed.as_ref()),
             turn.system_prompt,
             (turn.model, turn.effort),
             hook_endpoint,
@@ -542,16 +539,14 @@ pub(super) fn launched_source(
         ));
     }
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
-    let cancel = turn.cancel.as_deref();
     let mut exited = super::dead_resume::watch(turn, runtime, ports, &nonce);
     session_started(
+        turn,
         runtime,
         &mut hooks,
         (&session_id, &nonce, resumed.is_some()),
-        cancel,
         &mut exited,
     )
-    .map_err(|e| super::retry_probe::armed(turn, &session_id, e))
     .map_err(|e| launch_error("session_start", e))?;
     if !operator_approved && let Some(captured) = fence {
         runtime

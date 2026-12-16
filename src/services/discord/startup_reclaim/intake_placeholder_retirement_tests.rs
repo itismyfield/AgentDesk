@@ -295,3 +295,66 @@ async fn orphan_reclaim_keeps_o_owned_cards_anchors_and_notices_only_on_o_channe
         assert_eq!(deleted, expected, "released={released} row={row}");
     }
 }
+
+#[tokio::test]
+async fn frozen_boot_panels_lose_only_chrome_and_never_post_a_restart_notice() {
+    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+    use axum::http::Method;
+
+    const CH: u64 = 848_401;
+    const BOT: u64 = 7;
+    let [body, bare, linked, foreign] = [848_411, 848_412, 848_413, 848_414];
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let provider = ProviderKind::Claude;
+    let footer = "⠧ 진행 중 — claude (<t:1600000000:R>)";
+    let preserved = format!("already-relayed response\n\n{footer}");
+    let old = "2020-01-01T00:00:00Z";
+    let page = serde_json::json!([
+        message_json(body, CH, BOT, &preserved, old),
+        message_json(bare, CH, BOT, footer, old),
+        message_json(linked, CH, BOT, footer, old),
+        message_json(foreign, CH, BOT + 1, footer, old),
+    ]);
+    let discord = MockDiscord::start_with(Arc::new(move |method, path| {
+        if method == Method::GET && path.ends_with("/messages") {
+            Some((200, page.clone()))
+        } else if method == Method::PATCH {
+            Some((
+                200,
+                message_json(body, CH, BOT, "already-relayed response", old),
+            ))
+        } else {
+            None
+        }
+    }))
+    .await;
+    let plan = ReclaimScanPlan {
+        protected_message_ids: HashSet::from([linked]),
+        ..Default::default()
+    };
+    let finalized = reclaim_frozen_panels(
+        &discord.http,
+        &shared,
+        &provider,
+        CH,
+        BOT,
+        1_700_000_000,
+        &plan,
+    )
+    .await;
+    assert_eq!(finalized, 2);
+    let writes: Vec<_> = discord
+        .requests_for(CH)
+        .into_iter()
+        .filter(|request| !request.starts_with("GET "))
+        .collect();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    let (edit, delete) = (&writes[0], &writes[1]);
+    let payload = edit.splitn(3, ' ').nth(2).unwrap();
+    assert!(edit.starts_with("PATCH ") && edit.contains(&format!("/messages/{body} ")));
+    let payload: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(payload["content"], "already-relayed response");
+    assert!(delete.starts_with("DELETE ") && delete.contains(&format!("/messages/{bare} ")));
+}
