@@ -752,12 +752,50 @@ impl NativeCleanup {
         Ok(saved)
     }
 
+    pub(super) fn retire_row(
+        shared: &Arc<SharedData>,
+        row: &super::super::inflight::InflightTurnState,
+        committed: bool,
+    ) -> bool {
+        use super::super::{inflight::GuardedClearOutcome, status_panel_orphan_store as orphans};
+        let mut anchor = None;
+        let (cleared, detail) = GuardedClearOutcome::retire_native_snapshot(
+            &ProviderKind::Claude, row, committed, |current| {
+                let id = current.current_msg_id;
+                if current.anchorless_turn_mode
+                    || current.terminal_delivery_completed()
+                    || !crate::services::tui_input::input_key::is_discord_key(id)
+                    || current.user_msg_id == id
+                    || current.source_message_ids.contains(&id)
+                    || current.injected_prompt_message_id == Some(id)
+                    || current.status_message_id == Some(id)
+                    || current.stop_notice_message_id == Some(id)
+                {
+                    return true;
+                }
+                anchor = Some(id);
+                orphans::enqueue_native_placeholder(&shared.token_hash, current.channel_id, id)
+            },
+        );
+        if cleared == GuardedClearOutcome::Cleared
+            && let Some(id) = anchor
+            && let Some(http) = shared.serenity_http_or_token_fallback()
+        {
+            let channel = row.channel_id;
+            let shared = shared.clone();
+            tokio::spawn(async move {
+                orphans::drain_one(&http, &shared, &ProviderKind::Claude, &shared.token_hash, channel, id).await;
+            });
+        }
+        matches!((cleared, detail.reason),
+            (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found"))
+    }
+
     pub async fn drive(
         &self,
         history: &crate::services::tui_input::human_frame::history::v2::Registry,
         shared: &Arc<SharedData>,
     ) -> Result<bool, String> {
-        use super::super::inflight::GuardedClearOutcome;
         use crate::services::tui_input::human_frame::history::v2::native::Disposition;
         let evidence = &self.admission.evidence;
         let outcome = self.outcome()?;
@@ -826,15 +864,7 @@ impl NativeCleanup {
             else {
                 return Ok(false);
             };
-            let (cleared, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                &ProviderKind::Claude,
-                &row,
-                committed,
-            );
-            if !matches!(
-                (cleared, detail.reason),
-                (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
-            ) {
+            if !Self::retire_row(shared, &row, committed) {
                 return Ok(false);
             }
         }

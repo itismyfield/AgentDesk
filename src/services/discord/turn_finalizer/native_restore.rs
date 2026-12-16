@@ -344,16 +344,7 @@ impl RestoredInput {
                         // retries this debt once the receipt can commit.
                         return Ok(());
                     };
-                    let (cleared, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                        &ProviderKind::Claude,
-                        &row,
-                        committed,
-                    );
-                    if !matches!(
-                        (cleared, detail.reason),
-                        (GuardedClearOutcome::Cleared, _)
-                            | (GuardedClearOutcome::Missing, "not_found")
-                    ) {
+                    if !super::super::terminal_handler::NativeCleanup::retire_row(shared, &row, committed) {
                         return Err("native boot row CAS deferred".into());
                     }
                 }

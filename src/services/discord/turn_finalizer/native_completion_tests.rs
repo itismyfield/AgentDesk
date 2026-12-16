@@ -552,14 +552,43 @@ fn cleanup_complete(f: &Fixture) -> bool {
 
 #[tokio::test]
 async fn native_completion_retires_only_its_unconfirmed_placeholder() {
-    use crate::services::discord::status_panel_orphan_store as orphans;
+    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+    use crate::services::discord::{shared_state::test_rest, status_panel_orphan_store as orphans};
+    use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
+
     let root = TestRuntimeRootGuard::new();
-    let shared = b2b_shared(None);
-    let channel = 1_430_000_000_000_009_432;
-    let f = Fixture::at(root.path().join("runtime/frames.json"), channel, true);
+    let spinner = "⠋ 계속 처리 중";
+    for (offset, (case, author, body, deletes)) in [
+        ("delayed", 42, spinner, 2),
+        ("direct", 42, spinner, 1),
+        ("result", 42, "final answer", 0),
+        ("other", 43, spinner, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let shared = b2b_shared(None);
+        let channel = 1_430_000_000_000_009_432 + offset as u64 * 10;
+        let f = Fixture::at(root.path().join(format!("runtime/{case}.json")), channel, true);
+        let anchor = channel + 2;
+        let deny_once = AtomicBool::new(case == "delayed");
+        let discord = MockDiscord::start_with(Arc::new(move |method, path| {
+            if method.as_str() == "DELETE" && deny_once.swap(false, Ordering::SeqCst) {
+                return Some((403, json!({"code":50013,"message":"Missing Permissions"})));
+            }
+            if method.as_str() != "GET" {
+                return None;
+            }
+            if path.ends_with("/users/@me") {
+                return Some((200, json!({"id":"42","username":"bot","discriminator":"0001","avatar":null,"bot":true})));
+            }
+            path.ends_with(&format!("/channels/{channel}/messages/{anchor}")).then(|| {
+                (200, message_json(anchor, channel, author, body, "2026-10-02T00:00:00+00:00"))
+            })
+        })).await;
+        let _http = (case != "delayed").then(|| test_rest::install(discord.http.clone()));
     let (key, actor) = b2b_active(&f, &shared).await;
     let mut row = b2b_row(&f);
-    let anchor = channel + 2;
     row.current_msg_id = anchor;
     inflight::save_inflight_state(&row).unwrap();
     assert!(!crate::services::tui_o::turn_mode::transcript_turns(channel));
@@ -580,7 +609,30 @@ async fn native_completion_retires_only_its_unconfirmed_placeholder() {
     assert!(b2b_submit(&shared, cleanup, &f.history).await.unwrap());
     let queued = |id| orphans::is_queued(&ProviderKind::Claude, &shared.token_hash, channel, id);
     assert!(!queued(row.user_msg_id));
-    assert!(queued(anchor));
+        if case == "delayed" {
+            assert!(queued(anchor));
+            let mut successor = row.clone();
+            successor.turn_nonce = Some("successor".into());
+            successor.user_msg_id += 10;
+            inflight::save_inflight_state(&successor).unwrap();
+            let provider = ProviderKind::Claude;
+            let drain = || orphans::drain(&discord.http, &shared, &provider, &shared.token_hash);
+            assert_eq!(drain().await, 0);
+            assert!(queued(anchor));
+            assert!(discord.calls_for(channel).is_empty());
+            successor.current_msg_id = anchor + 10;
+            inflight::save_inflight_state(&successor).unwrap();
+            assert_eq!(drain().await, 0);
+            assert!(queued(anchor));
+            assert_eq!(drain().await, 1);
+        } else {
+            poll_within(async || {
+                (!queued(anchor)).then_some(()).ok_or_else(|| case.into())
+            }, WAIT_CAP, "native placeholder retirement").await.unwrap();
+        }
+        assert!(!queued(anchor));
+        assert_eq!(discord.calls_for(channel).iter().filter(|call| call.starts_with("DELETE") && call.ends_with(&format!("/messages/{anchor}"))).count(), deletes, "{case}");
+    }
 }
 
 async fn during_registry_lock<T>(path: &Path, action: impl Future<Output = T>) -> T {
