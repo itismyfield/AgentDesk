@@ -488,7 +488,7 @@ async fn collect(
     let proof = serde_json::json!({"row":row,"file":file,"start":opener,"end":end});
     let apply = Box::new(move || {
         let provider = &ProviderKind::Claude;
-        let (_pin, current) = inflight::try_pin_current_row(provider, channel.get())?;
+        let (_pin, current) = runtime.try_pin_native_row(channel.get())?;
         if current.save_generation != row.save_generation
             || current.updated_at != row.updated_at
             || current.output_path != row.output_path
@@ -515,7 +515,6 @@ async fn collect(
                 saved.start != start || Some(&saved.turn_nonce) != row.turn_nonce.as_ref()
             })
             || current.tui_terminal_kind != row.tui_terminal_kind
-            || runtime.restart.current_generation != current.born_generation
             || !runtime
                 .mailbox_peek(channel)
                 .is_some_and(|handle| handle.same_actor(&expected))

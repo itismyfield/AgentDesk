@@ -820,18 +820,6 @@ pub fn load_inflight_state_read_only_result(
     }
 }
 
-#[cfg(unix)]
-pub(in crate::services::discord) fn try_pin_current_row(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Result<(store::InflightStateFileLock, InflightTurnState), String> {
-    let root = inflight_runtime_root().ok_or("inflight root unavailable")?;
-    let pin = try_lock_inflight_state_path(&inflight_state_path(&root, provider, channel_id))?;
-    let current = load_inflight_state_read_only_result(provider, channel_id)?
-        .ok_or("inflight row missing")?;
-    Ok((pin, current))
-}
-
 #[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/o_seed_observation.rs"]
 pub mod o_seed_observation;
