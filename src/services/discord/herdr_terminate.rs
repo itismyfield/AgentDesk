@@ -818,7 +818,7 @@ async fn settle_owned_termination(
     persisted: &HostedObservation,
     execution: &HostedExecution,
     turn: Option<&CapturedTurn>,
-    claim: Option<super::native_owners::control::Claim>,
+    claim: Option<Box<super::native_owners::control::Claim>>,
 ) -> Result<bool, TerminationResult> {
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Ok(false);

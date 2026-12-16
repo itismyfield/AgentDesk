@@ -27,14 +27,16 @@ pub(in super::super) trait Checkpoint: Send {
 pub(in super::super) type ApplyMemory =
     for<'a> fn(&'a Arc<SharedData>, ChannelId, BTreeSet<u64>, bool) -> PortFuture<'a, ()>;
 
+type RetireHost = for<'a> fn(
+    &'a Arc<SharedData>,
+    &'a sqlx::PgPool,
+    ClearHostTarget,
+) -> PortFuture<'a, Result<(), String>>;
+
 pub(in super::super) struct ClearActions {
     pub(super) apply_memory: ApplyMemory,
     pub(super) herdr_hosted: for<'a> fn(&'a SharedData, ChannelId) -> PortFuture<'a, bool>,
-    pub(super) retire: for<'a> fn(
-        &'a Arc<SharedData>,
-        &'a sqlx::PgPool,
-        ClearHostTarget,
-    ) -> PortFuture<'a, Result<(), String>>,
+    pub(super) retire: RetireHost,
 }
 
 pub(in super::super) async fn route_clear(

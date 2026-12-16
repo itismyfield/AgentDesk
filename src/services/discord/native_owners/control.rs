@@ -11,7 +11,7 @@ use adk_runtime::services::provider::CancelToken;
 pub(in crate::services::discord) enum Authority {
     Ordinary,
     AlreadyRequested,
-    Claimed(Claim),
+    Claimed(Box<Claim>),
 }
 
 pub(in crate::services::discord) struct Claim {
@@ -172,5 +172,5 @@ pub(in crate::services::discord) async fn begin<C, R>(
         claim.record(NativeControlResult::Unconfirmed).await?;
         return Err(error);
     }
-    Ok(Authority::Claimed(claim))
+    Ok(Authority::Claimed(Box::new(claim)))
 }
