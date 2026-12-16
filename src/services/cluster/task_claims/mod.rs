@@ -252,6 +252,10 @@ pub(crate) mod task_dispatch_claims_pg_tests {
         )
         .await;
 
+        sqlx::query("ALTER TABLE audit_logs ADD CHECK (action <> 'capability_route_selected')")
+            .execute(&pool)
+            .await
+            .unwrap();
         let outcome = claim_task_dispatches_with_cluster_config(
             &pool,
             &TaskDispatchClaimRequest {

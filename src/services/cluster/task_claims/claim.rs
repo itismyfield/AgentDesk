@@ -225,10 +225,12 @@ pub(super) async fn claim_task_dispatches_with_cluster_config(
         claimed.push(claim_from_row(updated));
     }
 
+    routing_audit::record(&mut tx, selections)
+        .await
+        .map_err(|error| format!("claim task dispatches audit savepoint: {error}"))?;
     tx.commit()
         .await
         .map_err(|error| format!("claim task dispatches commit: {error}"))?;
-    routing_audit::record(pool, selections).await;
     Ok(TaskDispatchClaimOutcome { claimed, skipped })
 }
 

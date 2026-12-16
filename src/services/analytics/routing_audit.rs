@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, QueryBuilder};
+use sqlx::{Acquire, Postgres, QueryBuilder, Transaction};
 
 pub const ENTITY: &str = "task_dispatch";
 pub const ACTION: &str = "capability_route_selected";
@@ -13,9 +13,12 @@ pub(crate) struct Evidence {
     pub eligible_candidates: usize,
 }
 
-pub(crate) async fn record(pool: &PgPool, selections: Vec<(String, Evidence)>) {
+pub(crate) async fn record(
+    tx: &mut Transaction<'_, Postgres>,
+    selections: Vec<(String, Evidence)>,
+) -> Result<(), sqlx::Error> {
     if selections.is_empty() {
-        return;
+        return Ok(());
     }
     let mut insert = QueryBuilder::<Postgres>::new(
         "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail) ",
@@ -27,8 +30,13 @@ pub(crate) async fn record(pool: &PgPool, selections: Vec<(String, Evidence)>) {
             .push_bind(ACTOR)
             .push_bind(sqlx::types::Json(evidence));
     });
-    if let Err(error) = insert.build().execute(pool).await {
-        tracing::warn!(%error, "could not audit committed dispatch routes");
+    let mut savepoint = tx.begin().await?;
+    match insert.build().execute(&mut *savepoint).await {
+        Ok(_) => savepoint.commit().await,
+        Err(error) => {
+            tracing::warn!(%error, "could not audit dispatch routes");
+            savepoint.rollback().await
+        }
     }
 }
 
