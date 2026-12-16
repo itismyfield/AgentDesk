@@ -766,6 +766,95 @@ async fn physical_end_seals_only_released_codex_body_once() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn retired_restart_end_replays_across_a_positive_delivery_start() {
+    use crate::services::tui_o::shadow::{
+        CaptureOutcome, CaptureSource, UnitKind, capture::SourceCapture,
+    };
+    use crate::services::tui_o::store::restart_end as store_end;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    let guards = contexts();
+    let fixture = Fixture::new();
+    let base = std::fs::read(&fixture.old_path).unwrap();
+    let mut capture = SourceCapture::reopen(
+        fixture.old.clone(),
+        base.len() as u64,
+        &hex::encode(Sha256::digest(&base)),
+    )
+    .unwrap();
+    let mut source = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.old_path)
+        .unwrap();
+    let opener = codex_line(serde_json::json!({
+        "type": "event_msg", "payload": {"type": "task_started", "turn_id": "t"}
+    }));
+    let body = codex_line(serde_json::json!({
+        "type": "event_msg", "payload": {"type": "item_completed", "turn_id": "t",
+            "item": {"type": "AgentMessage", "id": "end-body",
+                "content": [{"type": "Text", "text": "stored before cutoff"}]}}
+    }));
+    let open_after = base.len() + opener.len();
+    source.write_all(&opener).unwrap();
+    source.write_all(&body).unwrap();
+    let through = [base.as_slice(), opener.as_slice(), body.as_slice()].concat();
+    let end = store_end::RestartEnd {
+        end_id: uuid::Uuid::new_v4().simple().to_string(),
+        channel: CHANNEL,
+        provider: ShadowProvider::Codex,
+        tmux_session: "tmux".into(),
+        execution_nonce: fixture.old_context.execution_nonce.clone(),
+        binding_seq: 1,
+        source: fixture.old.clone(),
+        cutoff: through.len() as u64,
+        prefix_hash: hex::encode(Sha256::digest(&through)),
+        open_after: open_after as u64,
+        native_turn_id: Some("t".into()),
+    };
+    assert_eq!(
+        store_end::append(fixture.harness._runtime.path(), &end),
+        Ok(store_end::Appended::Durable)
+    );
+    source
+        .write_all(&answer("after-end", "stored after cutoff"))
+        .unwrap();
+    drop(source);
+    let CaptureOutcome::Batch(batch) = capture.poll(1 << 20) else {
+        panic!("restart spool was not captured");
+    };
+    assert!(batch.captured_through > end.cutoff);
+    let mut writer = fixture.harness.writer();
+    writer.store().attach_source(&fixture.old).unwrap();
+    writer
+        .store()
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
+    writer.store().set_retired(&fixture.old, true).unwrap();
+    drop(writer);
+    fixture.bind();
+    let mut writer = fixture.harness.writer();
+    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+    super::super::restart_end::refresh(
+        &mut writer,
+        &mut deriver,
+        fixture.bindings.as_ref(),
+        ShadowProvider::Codex,
+    )
+    .await
+    .unwrap();
+    let mut sources = Sources::new(CHANNEL, ShadowProvider::Codex, fixture.bindings.clone());
+    let mut owed = VecDeque::new();
+    sources
+        .resume_at(&mut writer, &mut deriver, &mut owed, SystemTime::now())
+        .unwrap();
+    assert!(deriver.sealed("end-body", UnitKind::Body));
+    assert!(owed.iter().any(|item| matches!(item, Derived::Piece(piece)
+        if piece.payload == "stored before cutoff")));
+    drop(guards);
+}
+
 async fn deliver_all(writer: &mut Writer, owed: &mut VecDeque<Derived>) {
     while let Some(item) = owed.pop_front() {
         writer.deliver(&item).await;

@@ -583,6 +583,7 @@ async fn scenario(role: &str, wake: Wake) {
                     msg_id: 9000,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 })
                 .unwrap();
         }

@@ -173,8 +173,10 @@ impl<B: BindingEvents> Sources<B> {
         if !Fingerprint::path(source).is_ok_and(|fp| fp.len > through) {
             return Ok(false);
         }
-        self.unretire(writer, source)?;
-        regrowth_alarm(writer, source.clone());
-        Ok(true)
+        let resumed = self.unretire(writer, source)?;
+        if resumed {
+            regrowth_alarm(writer, source.clone());
+        }
+        Ok(resumed)
     }
 }
