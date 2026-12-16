@@ -173,21 +173,26 @@ fn recorded_completion_with_bound_host_kicks_off_the_next_turn_once_pg() {
     };
     use crate::services::cluster::intake_turn::IntakeExecution;
     use crate::services::discord::recovery_engine::{
-        herdr_attach::HerdrSourceAttach, herdr_reader::first_input_waits, host_reconcile::reconcile_hosted,
+        herdr_attach::HerdrSourceAttach, herdr_reader::first_input_waits,
+        host_reconcile::reconcile_hosted,
     };
     use crate::services::discord::shared_state::QueuedRun;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(42003);
     let provider = ProviderKind::Antigravity;
-    let hosts = move || crate::config::session_hosts::force_for_test(
-        Some("test-node"), &[(channel.get(), "test-node")],
-    );
+    let hosts = move || {
+        crate::config::session_hosts::force_for_test(
+            Some("test-node"),
+            &[(channel.get(), "test-node")],
+        )
+    };
     let _hosts = hosts();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .on_thread_start(move || std::mem::forget(hosts()))
-        .build().unwrap();
+        .build()
+        .unwrap();
     runtime.block_on(async {
     let mut owner = owner(&channel.to_string());
     owner.provider = provider.as_str().to_owned();

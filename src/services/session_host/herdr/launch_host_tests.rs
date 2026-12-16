@@ -1003,7 +1003,9 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
                 HostedState,
                 test_support::{owner, record},
             };
-            use crate::services::session_host::herdr::pane_probe::test_support::{FakeOs, context, env_naming};
+            use crate::services::session_host::herdr::pane_probe::test_support::{
+                FakeOs, context, env_naming,
+            };
             use crate::services::session_host::{HerdrRegistry, PaneProvider, PaneReading};
 
             let mut stored = record(&owner("1"), &request.nonce, HostedState::Bound);
@@ -1016,7 +1018,8 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
                 pane_id: "w1:p1".into(),
             });
             let registry = HerdrRegistry::with_transport(
-                host.endpoint(&endpoint).unwrap().0.clone(), transport.clone(),
+                host.endpoint(&endpoint).unwrap().0.clone(),
+                transport.clone(),
             );
             let os = FakeOs::launched(env_naming(&context(&request.nonce)));
             let view = registry.view(&stored).unwrap().with_os(Arc::new(os));
@@ -1026,7 +1029,11 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
             } if process.pid == 20 && root.pid == 10));
             let calls = server.methods();
             assert_eq!(calls[before], "ping");
-            assert!(calls[before+1..].iter().all(|method| method == "pane.process_info"));
+            assert!(
+                calls[before + 1..]
+                    .iter()
+                    .all(|method| method == "pane.process_info")
+            );
             let pong = server.pong.lock().unwrap().clone();
             server.pong.lock().unwrap()["protocol"] = json!(21);
             assert!(matches!(view.read_execution(), PaneReading::Unreadable(_)));
