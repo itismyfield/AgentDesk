@@ -11,8 +11,7 @@ import { Cap, Chip, Desc, InspSection, Num } from "../common/KitPrimitives";
 import { useShellFocus } from "../../app/shellFocus";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { WidgetState } from "../common/WidgetState";
-import { campaignStageStep } from "./campaignModel";
-import { legacyTask, type OverviewTask } from "./campaignOverviewModel";
+import { ledgerRepairs, ledgerStageNames, legacyTask, type OverviewTask } from "./campaignOverviewModel";
 import type { Tr } from "./campaignPresentation";
 import CampaignLoopPetriSection from "./CampaignLoopPetriSection";
 import PipelineCanvas, { type PinDrop, type StateNodeData } from "./PipelineCanvas";
@@ -38,7 +37,7 @@ type Picking = {
 
 const METRO_COLORS = ["#0190fe", "#10b981", "#f59e0b", "#06b6d4", "#ec4899", "#3b82f6"];
 
-type StageBucket = "plan" | "build" | "review" | "repair" | "merge" | "done" | "blocked";
+type StageBucket = "plan" | "build" | "review" | "repair" | "merge" | "done" | "blocked" | "unrecorded";
 
 function isTaskHeld(task: OverviewTask): boolean {
   return task.status === "failed" || task.status === "blocked" || (task.attention && !task.gate);
@@ -47,23 +46,15 @@ function isTaskHeld(task: OverviewTask): boolean {
 function taskStageBucket(task: OverviewTask): StageBucket {
   if (task.status === "completed" || task.status === "skipped") return "done";
   if (isTaskHeld(task)) return "blocked";
-  const step = campaignStageStep(task.stage).index;
-  if (step === 4) return "repair";
-  if (step >= 5) return "merge";
-  if (step === 3) return "review";
-  if (step === 2) return "build";
-  return "plan";
+  return task.ledger?.bucket ?? "unrecorded";
 }
 
 function metroStationForTask(task: OverviewTask): string {
   if (isTaskHeld(task)) return "held";
-  const step = campaignStageStep(task.stage).index;
-  if (step === 4) return "move";
-  if (step === 6 || task.gate) return "wsl";
-  if (step === 5) return "push";
-  if (step === 3) return "check";
-  if (step === 2) return "edit";
-  return "brief";
+  const bucket = task.ledger?.bucket;
+  if (!bucket) return "unrecorded";
+  if (task.ledger?.phase === "deploy_check") return "wsl";
+  return { plan: "brief", build: "edit", review: "check", repair: "move", merge: "push" }[bucket];
 }
 
 /** Compact stage state-machine & active-task metro-map summary for ledger campaigns. */
@@ -78,18 +69,19 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
 
   const { states, edges, current, activeLines, stations, diagnostics } = useMemo(() => {
     const byBucket: Record<StageBucket, OverviewTask[]> = {
-      plan: [], build: [], review: [], repair: [], merge: [], done: [], blocked: [],
+      plan: [], build: [], review: [], repair: [], merge: [], done: [], blocked: [], unrecorded: [],
     };
     for (const task of resolved) byBucket[taskStageBucket(task)].push(task);
 
     const stageTitles: Record<"plan" | "build" | "review" | "repair" | "merge", string> = {
-      plan: tr("조사·설계", "Plan & Design"),
-      build: tr("구현", "Build"),
+      plan: tr("설계", "Design"),
+      build: tr("구현", "Implement"),
       review: tr("리뷰", "Review"),
-      repair: tr("수리·재작업", "Fix & Rework"),
-      merge: tr("머지·배포", "Merge & Check"),
+      repair: tr("수리", "Repair"),
+      merge: ledgerStageNames(byBucket.merge, tr) || tr("착지·CI·배포", "Landing, CI & deploy"),
     };
     const activeTotal = resolved.filter((t) => t.status !== "completed" && t.status !== "skipped").length;
+    const repairs = ledgerRepairs(resolved, tr);
     const reworkCount = byBucket.repair.length;
     const reworkShare = activeTotal > 0 ? Math.round((reworkCount / activeTotal) * 100) : 0;
     const blockedCount = byBucket.blocked.length;
@@ -120,9 +112,14 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
       { id: "review", title: stageTitles.review, column: 2, row: 0, count: byBucket.review.length, detail: detailFor("review"), tone: waitingTone("review") },
       { id: "merge", title: stageTitles.merge, column: 3, row: 0, count: byBucket.merge.length, detail: detailFor("merge"), tone: waitingTone("merge") },
       { id: "done", title: tr("완료", "Done"), column: 4, row: 0, count: byBucket.done.length, detail: detailFor("done"), tone: "final" },
-      { id: "repair", title: stageTitles.repair, column: 2, row: 1, count: byBucket.repair.length, detail: detailFor("repair"), tone: byBucket.repair.length > 0 ? "waiting" : "normal" },
+      { id: "repair", title: stageTitles.repair, column: 2, row: 1, count: byBucket.repair.length, detail: detailFor("repair"), tone: waitingTone("repair") },
       { id: "blocked", title: tr("막힘·실패", "Blocked & Failed"), column: 3, row: 1, count: byBucket.blocked.length, detail: detailFor("blocked"), tone: byBucket.blocked.length > 0 ? "error" : "normal" },
     ];
+
+    if (byBucket.unrecorded.length) {
+      states.push({ id: "unrecorded", title: tr("단계 미기록", "Phase not recorded"), column: 0, row: 1,
+        count: byBucket.unrecorded.length, detail: detailFor("unrecorded"), tone: waitingTone("unrecorded") });
+    }
 
     const pastMerge = byBucket.done.length;
     const pastReview = pastMerge + byBucket.merge.length;
@@ -134,18 +131,20 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
       { from: "build", to: "review", label: tr("구현 완료", "built"), count: pastBuild },
       { from: "review", to: "merge", label: tr("리뷰 통과", "reviewed"), count: pastReview },
       { from: "merge", to: "done", label: tr("착지 완료", "landed"), count: pastMerge },
-      { from: "review", to: "repair", label: tr("재작업", "rework"), count: byBucket.repair.length },
+      { from: "review", to: "repair", label: tr("수리", "repair"), count: repairs?.count ?? undefined },
       { from: "repair", to: "review", label: tr("재리뷰", "re-review"), count: byBucket.repair.length },
       { from: "build", to: "blocked", label: tr("막힘·실패", "blocked"), count: byBucket.blocked.length },
     ];
 
-    const gated = (["merge", "review", "build", "plan"] as StageBucket[]).find((b) => byBucket[b].some((t) => t.gate !== null));
-    const mostActive = (["merge", "review", "repair", "build", "plan"] as StageBucket[])
+    const gated = (["merge", "review", "repair", "build", "plan", "unrecorded"] as StageBucket[]).find((b) => byBucket[b].some((t) => t.gate !== null));
+    const mostActive = (["merge", "review", "repair", "build", "plan", "unrecorded"] as StageBucket[])
       .map((b) => ({ b, r: byBucket[b].filter((t) => t.status === "running").length }))
       .sort((a, b) => b.r - a.r)[0];
     const current = gated
       ?? (mostActive && mostActive.r > 0 ? mostActive.b : null)
-      ?? (byBucket.blocked.length > 0 ? "blocked" : byBucket.done.length > 0 && byBucket.done.length === resolved.length ? "done" : "plan");
+      ?? (byBucket.blocked.length > 0 ? "blocked" : null)
+      ?? (["plan", "build", "review", "repair", "merge", "unrecorded"] as const).find((b) => byBucket[b].length)
+      ?? (byBucket.done.length ? "done" : "plan");
 
     const runningTasks = resolved.filter((t) => t.status === "running" && !isTaskHeld(t));
     const byStation = new Map<string, OverviewTask[]>();
@@ -156,7 +155,7 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
     }
     const stationMeta = (id: string, ko: string, en: string, column: number, row: number): MetroStation => {
       const here = byStation.get(id) ?? [];
-      const base = tr(ko, en);
+      const base = id === "push" ? ledgerStageNames(here, tr) || tr(ko, en) : tr(ko, en);
       return {
         id,
         name: here.length > 0 ? `${base} (${here.length})` : base,
@@ -164,19 +163,21 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
         row,
         waiting: id === "held" ? here.length > 0 : here.some((t) => t.gate !== null),
         note: here.length > 0
-          ? here.slice(0, 4).map((t) => `${t.number ?? t.id} ${t.title}`).join(" · ")
+          ? here.slice(0, 4).map((t) => [t.number ?? t.id, t.title, t.ledger && tr(...t.ledger.caption)].filter(Boolean).join(" · ")).join(" / ")
           : tr("머무는 작업 없음", "No tasks at this station"),
       };
     };
     const stations: MetroStation[] = [
-      stationMeta("brief", "조사·설계", "Plan", 0, 1),
-      stationMeta("edit", "구현", "Build", 1, 0),
+      stationMeta("brief", "설계", "Design", 0, 1),
+      stationMeta("edit", "구현", "Implement", 1, 0),
       stationMeta("check", "리뷰", "Review", 2, 0),
-      stationMeta("push", "머지", "Merge", 3, 0),
-      stationMeta("move", "수리", "Fix", 1, 2),
-      stationMeta("wsl", "배포 확인", "Verify", 2, 2),
+      stationMeta("push", "착지 준비·CI", "Landing prep & CI", 3, 0),
+      stationMeta("move", "수리", "Repair", 1, 2),
+      stationMeta("wsl", "배포 확인", "Deploy check", 2, 2),
       stationMeta("held", "막힘", "Held", 0, 3),
     ];
+
+    if (byStation.has("unrecorded")) stations.push(stationMeta("unrecorded", "단계 미기록", "Phase not recorded", 2, 0));
 
     const activeLines: MetroLine[] = runningTasks.slice(0, 6).map((task, idx) => {
       const here = metroStationForTask(task);
@@ -185,7 +186,7 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
       return {
         id: task.id,
         name: label.length > 22 ? `${label.slice(0, 21)}…` : label,
-        stations: lower ? ["brief", "edit", "move", "wsl", "push"] : ["brief", "edit", "check", "push"],
+        stations: here === "unrecorded" ? [here] : lower ? ["brief", "edit", "move", "wsl", "push"] : ["brief", "edit", "check", "push"],
         here,
         status: "running",
         color: METRO_COLORS[idx % METRO_COLORS.length],
@@ -203,7 +204,7 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
       });
     }
 
-    return { states, edges, current, activeLines, stations, diagnostics: { bottleneck, reworkCount, reworkShare, blockedCount } };
+    return { states, edges, current, activeLines, stations, diagnostics: { bottleneck, repairs, reworkCount, reworkShare, blockedCount, unrecorded: byBucket.unrecorded.length } };
   }, [resolved, tr]);
 
   return (
@@ -227,17 +228,20 @@ function LedgerStageSummary({ campaign, tasks, tr }: { campaign?: Campaign; task
                     )}
               </Num>
             </Chip>
+          ) : diagnostics.unrecorded ? (
+            <Chip tone="neutral">{tr(`단계 미기록 ${diagnostics.unrecorded}개`, `${diagnostics.unrecorded} without a recorded phase`)}</Chip>
           ) : (
             <Chip tone="ok">{tr("병목 없음 · 흐름 원활", "No bottleneck · Flow healthy")}</Chip>
           )}
           <Chip tone={diagnostics.reworkCount > 0 ? "warn" : "neutral"}>
             <Num>
               {tr(
-                `재작업 루프 (리뷰 ⇄ 수리) · ${diagnostics.reworkCount}건 (${diagnostics.reworkShare}%)`,
-                `Rework loop (Review ⇄ Fix) · ${diagnostics.reworkCount} (${diagnostics.reworkShare}%)`,
+                `수리 단계 작업 ${diagnostics.reworkCount}개 (${diagnostics.reworkShare}%)`,
+                `Tasks in repair: ${diagnostics.reworkCount} (${diagnostics.reworkShare}%)`,
               )}
             </Num>
           </Chip>
+          {diagnostics.repairs && <Chip tone="neutral">{diagnostics.repairs.text}</Chip>}
           {diagnostics.blockedCount > 0 && (
             <Chip tone="err">
               <Num>{tr(`막힘·실패 · ${diagnostics.blockedCount}건`, `Blocked / Failed · ${diagnostics.blockedCount}`)}</Num>
