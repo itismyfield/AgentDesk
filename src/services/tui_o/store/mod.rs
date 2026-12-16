@@ -501,8 +501,10 @@ impl OStore {
         for swept in [dir.clone(), dir.join(SPOOL_DIR), dir.join(CURSOR_DIR)] {
             durable::sweep_tmp(&swept).map_err(StoreError::from)?;
         }
+        let started = std::time::Instant::now();
         let (ledger, withdrew) =
             ledger::recover_withdrawing(&dir.join(LEDGER_FILE), init.initial_anchor, unsent)?;
+        let ledger_elapsed = started.elapsed();
         if withdrew {
             let serial = unsent.map(Unsent::serial);
             tracing::warn!(
@@ -514,7 +516,13 @@ impl OStore {
         #[cfg(any(test, feature = "test-support"))]
         durable::fault::strike(&dir, durable::fault::Step::SpoolRecovery)
             .map_err(StoreError::from)?;
-        let sources = spool::recover_sources(&dir, &init, &ledger)?;
+        let started = std::time::Instant::now();
+        let (sources, spool_records) = spool::recover_sources(&dir, &init, &ledger)?;
+        let recovery = RecoveryCosts {
+            ledger: ledger_elapsed,
+            spool: started.elapsed(),
+            spool_records,
+        };
         let (segment_max, spool_cap) = (spool::SEGMENT_MAX_BYTES, spool::SPOOL_CAP_BYTES);
         Ok(Some(ChannelStore {
             dir,
@@ -526,8 +534,16 @@ impl OStore {
             segment_max,
             spool_cap,
             failed: None,
+            recovery,
         }))
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RecoveryCosts {
+    pub ledger: std::time::Duration,
+    pub spool: std::time::Duration,
+    pub spool_records: u64,
 }
 
 /// One recovered channel. After an I/O error it refuses writes until reopened through recovery.
@@ -542,9 +558,14 @@ pub struct ChannelStore {
     spool_cap: u64,
     /// The kind of the first I/O error, which leaves the store refusing writes.
     failed: Option<io::ErrorKind>,
+    recovery: RecoveryCosts,
 }
 
 impl ChannelStore {
+    pub(super) fn recovery_costs(&self) -> RecoveryCosts {
+        self.recovery
+    }
+
     pub fn init(&self) -> &Initialized {
         &self.init
     }
@@ -938,6 +959,7 @@ mod tests {
                 msg_id: 300,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             })
             .unwrap();
         let last = store.open_channel(&era, 7).unwrap().unwrap();

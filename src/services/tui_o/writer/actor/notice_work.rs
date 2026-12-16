@@ -16,7 +16,6 @@ use sha2::Digest;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static EVALUATIONS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) }; }
-/// Membership probes and the last pending list handed to the migration.
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static PENDING_PROBES: std::cell::RefCell<(usize, Vec<UnitKey>)> = const { std::cell::RefCell::new((0, Vec::new())) }; }
 fn probed<T>(value: T) -> T {
@@ -195,6 +194,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             self.writer.record(LedgerEntry::Excluded {
                 unit_key,
                 reason: INPUT_NOTICE_MIGRATION_FLOOR.into(),
+                settled_coord: Some(evidence.record.clone().into()),
             })?;
         }
         Ok(())
@@ -210,6 +210,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             }
         };
         if !refreshed.is_empty() {
+            for (from, to) in &refreshed {
+                self.deriver.remap_owed_coords(from, to);
+            }
             for piece in self.owed.iter_mut().filter_map(|item| match item {
                 Derived::Piece(piece) => Some(piece),
                 _ => None,
@@ -456,7 +459,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 reply: None,
             };
             let owners = std::mem::take(&mut self.writer.notice_owners);
-            let admission = admit_notice(&piece, self.writer.store(), Some(&owners), |_| ());
+            let admission = admit_notice(&piece, self.writer.store(), Some(&owners), None, |_| ());
             self.writer.notice_owners = owners;
             match admission {
                 Ok(()) => {
