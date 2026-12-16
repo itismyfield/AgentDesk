@@ -221,37 +221,29 @@ pub(in crate::services::discord) fn request(
     let (shared, provider) = (shared.clone(), provider.clone());
     super::task_supervisor::spawn_observed("herdr_server_replaced", async move {
         let _claim = claim;
-        while let Err(error) = recover(&shared, &provider, channel).await {
-            if recovery_failed(&shared, &provider, channel, &error) {
-                return;
+        match recover(&shared, &provider, channel).await {
+            outcome @ Ok(()) => {
+                observed_success(&shared, channel.get());
+                tracing::info!(
+                    provider = provider.as_str(),
+                    channel_id = channel.get(),
+                    ?outcome,
+                    "herdr_server_replaced"
+                );
+                super::schedule_deferred_idle_queue_kickoff_immediate(
+                    shared.clone(),
+                    provider.clone(),
+                    channel,
+                    "herdr_server_replaced",
+                );
             }
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            if !keeps_input_held(&shared, &provider, channel).await {
-                break;
-            }
+            Err(error) => recovery_failed(&shared, &provider, channel, &error),
         }
-        observed_success(&shared, channel.get());
-        tracing::info!(
-            provider = provider.as_str(),
-            channel_id = channel.get(),
-            "herdr_server_replaced settled"
-        );
-        super::schedule_deferred_idle_queue_kickoff_immediate(
-            shared,
-            provider,
-            channel,
-            "herdr_server_replaced",
-        );
     });
 }
 
 /// Warns the failure and counts it while the recovery still holds its claim.
-fn recovery_failed(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    error: &str,
-) -> bool {
+fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: ChannelId, error: &str) {
     tracing::warn!(
         provider = provider.as_str(),
         channel_id = channel.get(),
@@ -278,7 +270,6 @@ fn recovery_failed(
             )
         },
     ) == Disposition::Halt;
-    streak.capped
 }
 
 async fn recover(
