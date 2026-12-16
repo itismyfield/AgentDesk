@@ -153,9 +153,6 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     {
         return Ok(None);
     }
-    let len = end
-        .checked_sub(start)
-        .ok_or("native classifier range changed")?;
     let mut file = File::open(&source.transcript).map_err(|error| error.to_string())?;
     let stamp = capture_stamp(source, &file)?;
     if [stamp.dev, stamp.ino] != source.file || stamp.len < end {
@@ -166,7 +163,7 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     let mut current_member = false;
     let mut offset = start;
     let mut bytes = Vec::new();
-    let mut reader = BufReader::new(&mut file).take(len);
+    let mut reader = BufReader::new(file).take(end - start);
     while reader.limit() > 0 {
         bytes.clear();
         let count = reader

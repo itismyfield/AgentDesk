@@ -574,12 +574,13 @@ pub(super) fn confirmed(written: Result<FlushStatus, String>) -> Result<(), Stor
 }
 
 fn scoped_digest(state: &State, lineage: Option<uuid::Uuid>) -> Result<String, String> {
-    let bytes = match lineage {
-        Some(lineage) => serde_json::to_vec(&(lineage, state)),
-        None => serde_json::to_vec(state),
+    let mut hash = blake3::Hasher::new();
+    match lineage {
+        Some(lineage) => serde_json::to_writer(&mut hash, &(lineage, state)),
+        None => serde_json::to_writer(&mut hash, state),
     }
     .map_err(|error| error.to_string())?;
-    Ok(blake3::hash(&bytes).to_hex().to_string())
+    Ok(hash.finalize().to_hex().to_string())
 }
 
 fn encode(

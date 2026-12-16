@@ -270,10 +270,8 @@ async fn settle_row(
         }
     }
     let silent = matches!(settle, Settle::Silent | Settle::Restart(_));
-    let mut cleanup_card = silent;
-    if silent {
-        diagnostics::phase(provider, channel.get(), "commit");
-        commit(shared, provider, channel, pool, &seen).await?;
+    let http = if silent {
+        None
     } else {
         let http = shared
             .serenity_http_or_token_fallback()
@@ -283,8 +281,15 @@ async fn settle_row(
         if !routed(&http, shared, provider, channel, &row).await {
             return Err("routed_false");
         }
-        diagnostics::phase(provider, channel.get(), "commit");
-        commit(shared, provider, channel, pool, &seen).await?;
+        Some(http)
+    };
+    diagnostics::phase(provider, channel.get(), "commit");
+    commit(pool, &seen).await?;
+    if !seen.idle {
+        seal_ended_native(shared, provider, channel, &seen.logical, &seen.nonce).await;
+    }
+    let mut cleanup_card = silent;
+    if let Some(http) = http {
         diagnostics::phase(provider, channel.get(), "notice");
         let outcome = notice(&http, shared, provider, &row, settle).await;
         cleanup_card = outcome == RecoveryRelayOutcome::NoticeOnly;
@@ -574,21 +579,12 @@ fn ended_read(
 }
 
 /// Retires an E's execution by CAS, then releases the execution's input hold.
-async fn commit(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    pool: &sqlx::PgPool,
-    seen: &Seen,
-) -> Result<(), Held> {
+async fn commit(pool: &sqlx::PgPool, seen: &Seen) -> Result<(), Held> {
     if let Some((observation, record)) = &seen.retire {
         #[cfg(any(test, feature = "test-support"))]
         row_end_hook_tests::hook("before_retire").await;
         let retired = retire_confirmed(pool, observation, record).await;
         retired.map_err(|_| "retire_cas_failed")?;
-    }
-    if !seen.idle {
-        seal_ended_native(shared, provider, channel, &seen.logical, &seen.nonce).await;
     }
     match release_hold(&seen.nonce) {
         HoldRelease::Released => Ok(()),
@@ -597,7 +593,6 @@ async fn commit(
     }
 }
 
-#[cfg(unix)]
 async fn seal_ended_native(
     shared: &SharedData,
     provider: &ProviderKind,
