@@ -341,6 +341,19 @@ pub(in crate::services::discord) async fn closed_input(
     input.closed_identity()
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub async fn replay_closed_proof(
+    shared: &Arc<SharedData>,
+    history: &Registry,
+    namespace: &str,
+    ticket: &Ticket,
+    proof: &serde_json::Value,
+) -> Result<bool, String> {
+    shared
+        .settle_closed(history, namespace, ticket, proof)
+        .await
+}
+
 pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntry>) {
     match msg {
         FinalizeMsg::NativeAbstain {

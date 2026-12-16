@@ -5236,7 +5236,7 @@ mod native_closed_lease {
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::discord::{
             inflight,
-            turn_finalizer::native_prepare::{BootInputs, boot_ready},
+            turn_finalizer::native_prepare::{BootInputs, boot_ready, replay_closed_proof},
         };
         use serde_json::json;
         use std::sync::atomic::Ordering;
@@ -5328,8 +5328,7 @@ mod native_closed_lease {
         successor.born_generation = 3;
         inflight::save_inflight_state(&successor).unwrap();
         assert_eq!(
-            next.settle_closed(&f.history, &namespace, &f.ticket, &proof)
-                .await,
+            replay_closed_proof(&next, &f.history, &namespace, &f.ticket, &proof).await,
             Ok(false)
         );
         let retained =
