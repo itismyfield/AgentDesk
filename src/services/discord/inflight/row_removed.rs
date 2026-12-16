@@ -1,8 +1,12 @@
 use super::*;
 #[cfg(unix)]
 use std::{
-    ffi::OsString, os::unix::fs::MetadataExt,
-    sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicBool, Ordering}},
+    ffi::OsString,
+    os::unix::fs::MetadataExt,
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[cfg(unix)]

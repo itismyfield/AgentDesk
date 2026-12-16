@@ -252,13 +252,22 @@ impl Budget {
     }
 
     pub(super) fn admits(&self, state: &State) -> bool {
-        let held = state.attempts.iter().filter(|(_, attempt)| {
-            obligation(&state.floor, attempt) == Obligation::Debt
-        });
-        let effects = state.effects.iter().filter(|(_, debt)| debt.next().is_some());
+        let held = state
+            .attempts
+            .iter()
+            .filter(|(_, attempt)| obligation(&state.floor, attempt) == Obligation::Debt);
+        let effects = state
+            .effects
+            .iter()
+            .filter(|(_, debt)| debt.next().is_some());
         held.clone().count() <= self.debt
-            && held.map(size).chain(effects.map(|entry| packed_size(&entry))).sum::<usize>()
-                + state.clear.as_ref().map_or(0, packed_size) + state.controls.size() <= self.debt_bytes
+            && held
+                .map(size)
+                .chain(effects.map(|entry| packed_size(&entry)))
+                .sum::<usize>()
+                + state.clear.as_ref().map_or(0, packed_size)
+                + state.controls.size()
+                <= self.debt_bytes
     }
 
     pub(super) fn prune(&self, state: &mut State, excess: usize) {

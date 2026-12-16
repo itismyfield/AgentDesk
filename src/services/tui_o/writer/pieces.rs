@@ -562,10 +562,7 @@ impl UnitDeriver {
         }
     }
 
-    pub fn classifier_target<'a>(
-        &mut self,
-        row: &'a serde_json::Value,
-    ) -> Option<&'a str> {
+    pub fn classifier_target<'a>(&mut self, row: &'a serde_json::Value) -> Option<&'a str> {
         if self.provider != ShadowProvider::Claude {
             return None;
         }

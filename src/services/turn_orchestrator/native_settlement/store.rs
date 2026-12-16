@@ -796,7 +796,9 @@ impl ChannelStore {
             .routes
             .iter()
             .filter(|(_, route)| {
-                route.release.is_none() && route.seal.is_none() && route.binding.nonce == nonce
+                route.release.is_none()
+                    && route.seal.is_none()
+                    && route.binding.nonce == nonce
                     && route.binding.logical == logical
             })
             .map(|(source, route)| (source.clone(), route.binding.clone()))
