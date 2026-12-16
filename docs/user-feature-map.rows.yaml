@@ -843,7 +843,7 @@ host_parity:
     herdr: 현 배포 smoke reset의 Herdr preset skip 또는 generic ready. 별도 Herdr 관측·continuous 활성화는 main에 있음
     verdict: 다름
     owner: '#8120이 양쪽 동일 초기 전제 확인 책임'
-    evidence: '`scripts/deploy-release.sh:4558,4621`, `scripts/e2e/post_deploy_turn_smoke.py:411,419,434,446,508,519`, `scripts/e2e/tui_relay/channel_reset.py:4,14`.
+    evidence: '`scripts/e2e/post_deploy_smoke.sh`, `scripts/e2e/post_deploy_turn_smoke.py:411,419,434,446,508,519`, `scripts/e2e/tui_relay/channel_reset.py:4,14`.
       generic ready로 초기화 성공을 증명할 수 없음'
   - feature_id: threads
     scope: preferred node의 첫 입력
