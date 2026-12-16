@@ -285,3 +285,49 @@ async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
         true
     );
 }
+
+#[test]
+fn a_current_generation_boot_record_holds_only_its_own_channel() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().join("runtime");
+    let path = root.join("injected_frames.json");
+    let kept = Fixture::at(path.clone(), 81489955, true);
+    let neighbor = Fixture::at(path, 81489956, false);
+    for f in [&kept, &neighbor] {
+        f.history
+            .note_native_any_key("native-fixture", &f.ticket)
+            .unwrap();
+    }
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let capture = tracing::subscriber::set_default(subscriber);
+    let plan = BootInputs::prepare(&root, 1).unwrap();
+    assert!(plan.held.contains_key(&kept.ticket.channel_id));
+    assert_eq!(
+        plan.inputs
+            .iter()
+            .map(|input| input.key.channel_id.get())
+            .collect::<Vec<_>>(),
+        [neighbor.ticket.channel_id]
+    );
+    assert!(
+        !kept
+            .history
+            .native_settlement("native-fixture", &kept.ticket)
+            .unwrap()
+            .cleanup_complete
+    );
+    drop(capture);
+    let evidence = std::fs::read_to_string(log.path()).unwrap();
+    assert!(evidence.contains("IsolatedItemSkipped"), "{evidence}");
+    assert!(
+        evidence.contains(&kept.ticket.channel_id.to_string()),
+        "{evidence}"
+    );
+}

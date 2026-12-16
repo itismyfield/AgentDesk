@@ -492,6 +492,46 @@ async fn a_resumed_sessions_synthetic_chrome_is_excluded_and_the_next_answer_pos
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn unplaced_resume_chrome_alarms_without_stopping_but_a_body_still_halts() {
+    for with_body in [false, true] {
+        let (harness, path, _) = switched_over(&row("m0", "before the switch"));
+        harness.gate.acquired();
+        let (stop, task) = spawn(harness.writer());
+        let last = if with_body {
+            "Unplaced assistant output."
+        } else {
+            "No response requested."
+        };
+        let synthetic = serde_json::json!({
+            "type": "assistant",
+            "uuid": "u-resume",
+            "message": {"model":"<synthetic>", "role":"assistant", "content":[
+                {"type":"text", "text":"No response requested."},
+                {"type":"text", "text":last}
+            ]}
+        });
+        append(&path, format!("{synthetic}\n").as_bytes());
+        append(&path, &row("m1", "later authoritative body"));
+        polls(3).await;
+        if with_body {
+            assert!(matches!(
+                harness.alarms.taken().as_slice(),
+                [WriterAlarm::SchemaBlocked { .. }]
+            ));
+            assert!(harness.port.posts().is_empty());
+            assert!(task.await.unwrap().is_some());
+        } else {
+            assert!(matches!(
+                harness.alarms.taken().as_slice(),
+                [WriterAlarm::ResumeChromeSkipped { .. }]
+            ));
+            assert_eq!(harness.port.posts(), ["later authoritative body"]);
+            halt(stop, task).await;
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct WaitingAlarms {
     raised: Arc<Mutex<Vec<WriterAlarm>>>,
