@@ -518,10 +518,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 })
                 .map_or_else(|step| step, |()| Step::Done)
             }
-            Derived::Piece(piece) => self.deliver_piece(piece, admission, settled_coord).await,
+            Derived::Piece(piece) => {
+                Box::pin(self.deliver_piece(piece, admission, settled_coord)).await
+            }
             Derived::Image(piece, attachment) => {
-                self.deliver_image(piece, attachment, admission, settled_coord)
-                    .await
+                Box::pin(self.deliver_image(piece, attachment, admission, settled_coord)).await
             }
         }
     }
