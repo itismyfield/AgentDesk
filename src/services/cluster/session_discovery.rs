@@ -707,6 +707,14 @@ async fn reconcile_tick(
     registry: &SessionRegistry,
     load_directory: impl AsyncFnOnce(HashSet<String>) -> Result<ChannelDirectory, sqlx::Error>,
 ) -> TickReport {
+    if enumeration.is_empty() {
+        return reconcile_from_enumeration(
+            instance_id,
+            enumeration,
+            &ChannelDirectory::new(),
+            registry,
+        );
+    }
     let live_session_names = enumeration
         .iter()
         .map(|session| session.session_name.clone())
@@ -795,19 +803,23 @@ mod tests {
             let sessions = vec![enumerated(&name(channel), "claude")];
             let report = reconcile_tick(Some(node), sessions, &registry, async |names| {
                 assert_eq!(names, HashSet::from([name(channel)]));
-                Ok(ChannelDirectory::from_bindings([binding(channel, "agent", ProviderKind::Claude)]))
-            }).await;
+                let entry = binding(channel, "agent", ProviderKind::Claude);
+                Ok(ChannelDirectory::from_bindings([entry]))
+            })
+            .await;
             assert_eq!(report.matched, 1);
         }
 
         let before = registry.list_matched();
         let mut requested = None;
-        let live = vec![enumerated(&name("local"), "claude")];
+        let session_name = name("local");
+        let live = vec![enumerated(&session_name, "claude")];
         let failed = reconcile_tick(Some(NODE_A), live, &registry, async |names| {
             requested = Some(names);
             Err(sqlx::Error::PoolClosed)
-        }).await;
-        assert_eq!(requested, Some(HashSet::from([name("local")])));
+        })
+        .await;
+        assert_eq!(requested, Some(HashSet::from([session_name.clone()])));
         assert_eq!(failed, TickReport::default());
         assert_eq!(registry.list_matched(), before);
 
@@ -815,11 +827,12 @@ mod tests {
         let idle = reconcile_tick(Some(NODE_A), vec![], &registry, async |_| {
             loads += 1;
             Err(sqlx::Error::PoolClosed)
-        }).await;
+        })
+        .await;
         assert_eq!(loads, 0);
-        assert_eq!(idle.changes, [RegistryChange::Removed { session_name: name("local") }]);
-        assert!(registry.lookup(&name("local")).is_none());
+        assert!(registry.lookup(&session_name).is_none());
         assert!(registry.lookup(&name("peer")).is_some());
+        assert_eq!(idle.changes, [RegistryChange::Removed { session_name }]);
     }
 
     #[test]
