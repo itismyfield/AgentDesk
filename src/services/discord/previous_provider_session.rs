@@ -957,27 +957,25 @@ fn recorded_idle(
     else {
         return false;
     };
-    if matches!(&foreground, ExpiryForeground::Herdr(observe) if observe() != Some(true)) {
-        return false;
-    }
-    let idle = match (evidence.path(), provider, foreground) {
-        (None, _, ExpiryForeground::Tmux(observe)) => observe() == Descendants::NoneObserved,
-        (None, _, ExpiryForeground::Herdr(_)) => true,
-        (_, ProviderKind::Claude, _) => activity::recorded_idle(activity::RecordedBinding {
+    let children: &dyn Fn() -> Descendants = match foreground {
+        ExpiryForeground::Tmux(observe) if observe() == Descendants::NoneObserved => observe,
+        ExpiryForeground::Herdr(observe) if observe() == Some(true) => &|| Descendants::Unknown,
+        _ => return false,
+    };
+    let idle = match (evidence.path(), provider) {
+        (None, _) => true,
+        (Some(_), ProviderKind::Claude) => activity::recorded_idle(activity::RecordedBinding {
             context: &context,
             pin: &pin,
         }),
-        (_, ProviderKind::Codex, foreground) => matches!(
+        (Some(_), ProviderKind::Codex) => matches!(
             readiness::decide(
                 Pane {
                     liveness: PaneLiveness::Live,
                     nonce: Some(nonce.to_owned()),
                     floor: Some(context.created_at),
                     source: pin.path.clone(),
-                    children: &|| match &foreground {
-                        ExpiryForeground::Tmux(observe) => observe(),
-                        ExpiryForeground::Herdr(_) => Descendants::Unknown,
-                    },
+                    children,
                 },
                 chrono::Utc::now(),
             ),

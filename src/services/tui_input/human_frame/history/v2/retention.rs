@@ -190,19 +190,20 @@ impl Snapshot {
                 return true;
             };
             let retained = passive.state == "retained";
-            let since = retained
+            let grace_elapsed = retained
                 .then_some(passive.registered_at)
                 .flatten()
                 .map(NonZeroU64::get)
-                .or(passive.retired_at);
-            if since.is_some_and(|start| epoch.saturating_sub(start) <= RETENTION.as_secs()) {
+                .or(passive.retired_at)
+                .map(|start| epoch.saturating_sub(start) > RETENTION.as_secs());
+            if retained && grace_elapsed == Some(false) {
                 return true;
             }
             let mut missing = || {
-                if retained && since.is_none() {
+                grace_elapsed.unwrap_or_else(|| {
                     undated.push(at);
-                }
-                since.is_some()
+                    false
+                })
             };
             let remove = match source {
                 None => missing(),

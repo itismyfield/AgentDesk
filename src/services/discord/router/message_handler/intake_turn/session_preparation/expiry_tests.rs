@@ -240,7 +240,13 @@ async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
                 let root = home.join("sessions");
                 let path = root.join(format!("rollout-2026-01-01T00-00-00-{native}.jsonl"));
                 let meta = json!({"type":"session_meta","payload":{"id":native,"cwd":cwd}});
-                (path, root, format!("{meta}\n"))
+                let turn = |kind: &str| {
+                    json!({"type":"event_msg","timestamp":at,
+                    "payload":{"type":kind,"turn_id":"t1","root_turn_id":"t1"}})
+                };
+                let start = turn("task_started");
+                let end = turn("task_complete");
+                (path, root, format!("{meta}\n{start}\n{end}\n"))
             }
             _ => unreachable!(),
         };
@@ -312,26 +318,29 @@ async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
             )
         };
         let pane = (logical.as_str(), channel, nonce.as_str());
-        let check = |evidence: &StoredExpiry, foreground: ExpiryForeground<'_>| {
-            recorded_idle(&provider, evidence, pane, foreground)
+        let check_foreground = |evidence: &StoredExpiry| {
+            let idle = |foreground: ExpiryForeground<'_>| {
+                recorded_idle(&provider, evidence, pane, foreground)
+            };
+            assert!(idle(Tmux(&|| Descendants::NoneObserved)));
+            assert!(idle(Herdr(&|| Some(true))));
+            assert!(!idle(Tmux(&|| Descendants::Present)));
+            assert!(!idle(Tmux(&|| Descendants::Unknown)));
+            assert!(!idle(Herdr(&|| Some(false))));
+            assert!(!idle(Herdr(&|| None)));
         };
         if provider == ProviderKind::Claude {
             assert!(rows.len() > 4 * 1024 * 1024);
-            let old = capture()
-                .await
-                .expect("bound expiry must use the restored selector");
-            assert_eq!(old.0[0].1.path(), Some(path.as_path()));
-            assert!(check(&old, Herdr(&|| Some(true))));
         }
+        let old = capture()
+            .await
+            .expect("bound expiry must use the restored selector");
+        assert_eq!(old.0[0].1.path(), Some(path.as_path()));
+        check_foreground(&old);
         fs::remove_file(&path).unwrap();
         let missing = capture().await.unwrap();
         assert!(missing.0[0].1.path().is_none());
-        assert!(check(&missing, Tmux(&|| Descendants::NoneObserved)));
-        assert!(check(&missing, Herdr(&|| Some(true))));
-        assert!(!check(&missing, Tmux(&|| Descendants::Present)));
-        assert!(!check(&missing, Tmux(&|| Descendants::Unknown)));
-        assert!(!check(&missing, Herdr(&|| Some(false))));
-        assert!(!check(&missing, Herdr(&|| None)));
+        check_foreground(&missing);
         assert!(!recorded_idle(
             &provider,
             &missing,
@@ -342,6 +351,6 @@ async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
             fs::write(&path, &rows).unwrap();
             Some(true)
         };
-        assert!(!check(&missing, Herdr(&reappear)));
+        assert!(!recorded_idle(&provider, &missing, pane, Herdr(&reappear)));
     }
 }

@@ -393,15 +393,20 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         active_key,
         resume_key,
     ] = &keys;
-    history
-        .project(&projection(
-            Some(&input(live, &frames[0])),
-            &[input(queued_key, &frames[5])],
-            &[
-                shared, gone_key, idle_key, fresh_key, pathless, active_key, resume_key,
-            ],
-        ))
-        .unwrap();
+    let mut snapshot = projection(
+        Some(&input(live, &frames[0])),
+        &[input(queued_key, &frames[5])],
+        &[
+            shared, gone_key, idle_key, fresh_key, pathless, active_key, resume_key,
+        ],
+    );
+    let refused = [(877, false), (878, true)].map(|(id, pre)| {
+        let rejected = input(&key(id, &gone, pre), &frame("never sent"));
+        history.prepare(NS, &rejected).unwrap();
+        json!({"input": rejected})
+    });
+    snapshot["refused_inputs"] = json!(refused);
+    history.project(&snapshot).unwrap();
     std::fs::remove_file(&gone).unwrap();
     let kept = [
         (live, 0),
@@ -445,7 +450,7 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("\"nonce{id}\"")).collect() };
     assert_eq!(
         nonces(),
-        expected(&[810, 820, 830, 840, 850, 860, 870, 875, 876])
+        expected(&[810, 820, 830, 840, 850, 860, 870, 875, 876, 877, 878])
     );
 
     let sweep_at = SystemTime::now() + retention::RETENTION + Duration::from_secs(1);
@@ -496,10 +501,7 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
     clear_tmux_runtime_binding(&pane);
     pending.unwrap();
     sweep.unwrap();
-    assert_eq!(
-        nonces(),
-        expected(&[810, 820, 830, 850, 860, 870, 875, 876])
-    );
+    assert_eq!(nonces(), expected(&[810, 820, 850, 860, 875, 876]));
 
     let reopened = Registry::at(history.path.clone());
     assert_eq!(
@@ -507,9 +509,8 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         before,
         "a restart judges the kept rows alike"
     );
-    assert!(!super::super::known(&frames[3]));
-    for at in [2, 6] {
-        assert!(super::super::known(&frames[at]), "{} preserved", frames[at]);
+    for at in [2, 3, 6] {
+        assert!(!super::super::known(&frames[at]), "{} expired", frames[at]);
     }
 }
 
@@ -645,6 +646,10 @@ fn retention_prunes_inactive_evidence_while_its_transcript_still_exists() {
         .transaction(|state| {
             assert!(state.live.is_empty() && state.planned.is_empty());
             assert_eq!(state.prune_retired(cutoff), 0);
+            let moved = transcript.with_extension("away");
+            std::fs::rename(&transcript, &moved).unwrap();
+            assert_eq!(state.prune_retired(cutoff), 0);
+            std::fs::rename(&moved, &transcript).unwrap();
             assert_eq!(
                 state.prune_retired(cutoff + std::time::Duration::from_secs(1)),
                 1,
@@ -705,9 +710,9 @@ fn retention_keeps_missing_and_prunes_expired_transcripts_after_a_logged_clear()
         }
     }
 
-    let now = SystemTime::now();
     let reopened = Registry::at(history.path.clone());
     let removed = reopened.transaction(|state| {
+        let now = SystemTime::now();
         assert_eq!(
             state.passive.len(),
             2,
@@ -721,8 +726,8 @@ fn retention_keeps_missing_and_prunes_expired_transcripts_after_a_logged_clear()
     binding_events::set_test_root(previous_root.as_deref());
     assert_eq!(
         removed.unwrap(),
-        (0, 1),
-        "only proven expired evidence is pruned"
+        (0, 2),
+        "missing evidence expires after grace"
     );
 }
 

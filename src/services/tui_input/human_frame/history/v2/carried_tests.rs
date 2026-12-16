@@ -557,10 +557,26 @@ fn compaction_removes_only_proven_expired_rows_and_keeps_live_and_unknown_receip
     assert_ne!(after["generation"], before["generation"]);
     assert!(!retired.try_exists().unwrap());
     assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "expired");
-    let restarted = Registry::at(history.path.clone()).json().unwrap();
+    let reopened = Registry::at(history.path.clone());
+    let restarted = reopened.json().unwrap();
     assert_eq!(restarted["live"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        restarted["passive"],
-        json!(&original["passive"].as_array().unwrap()[1..])
+    let mut expected = original["passive"].as_array().unwrap()[1..].to_vec();
+    expected[1]["retired_at"] = json!(
+        now.duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
     );
+    assert_eq!(restarted["passive"], json!(expected));
+    reopened
+        .transaction(|state| {
+            let cutoff = now + retention::RETENTION;
+            state.prune_retired(cutoff);
+            assert_eq!(json!(state.passive), json!(&expected[1..]));
+            state.prune_retired(cutoff + Duration::from_secs(1));
+            Ok(())
+        })
+        .unwrap();
+    let after = Registry::at(history.path).json().unwrap();
+    assert_eq!(after["passive"], json!(&expected[2..]));
+    assert_eq!(after["live"], restarted["live"]);
 }
