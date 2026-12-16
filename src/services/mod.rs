@@ -22,7 +22,6 @@ pub use adk_runtime::services::cswap;
 pub(crate) use adk_runtime::services::dcserver_singleton;
 pub mod discord;
 pub use adk_engine::services::discord_config_audit;
-pub use adk_engine::services::discord_dm_reply_store;
 pub use adk_engine::services::dispatched_sessions;
 pub use adk_engine::services::github_issue_creation;
 pub(crate) use adk_engine::services::hang_forensics;

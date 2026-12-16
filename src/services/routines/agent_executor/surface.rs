@@ -1,5 +1,3 @@
-//! The Discord surface of a routine agent turn. A run claimed as headless shares its agent's
-//! primary channel as an isolated process turn; every other run keeps its thread or DM.
 use super::*;
 
 /// Launch metadata key the headless turn start reads to isolate the run from its channel.
@@ -11,19 +9,6 @@ pub(super) async fn headless(store: &RoutineStore, run_id: &str) -> Result<bool>
     Ok(store.run_execution_mode(run_id).await?.as_deref() == Some("headless"))
 }
 
-/// A headless run always runs as a process turn on the primary channel, never in a DM.
-pub(super) fn headless_backend(
-    provider: &ProviderKind,
-    dm_user_id: Option<&str>,
-) -> Result<execution::AgentExecutionMode> {
-    if dm_user_id.is_some() {
-        return Err(anyhow!("a headless routine run cannot target a DM"));
-    }
-    let process = execution::AgentExecutionMode::Process;
-    process.ensure_provider(provider)?;
-    Ok(process)
-}
-
 pub(super) fn mark_thread(metadata: &mut Value) {
     metadata[RUN_MODE_KEY] = json!("thread");
 }
@@ -32,4 +17,27 @@ pub(super) fn mark_thread(metadata: &mut Value) {
 pub(super) fn mark_headless(metadata: &mut Value) {
     metadata[RUN_MODE_KEY] = json!("headless");
     metadata["silent"] = json!(true);
+}
+
+pub(super) fn unavailable(run: &RunningAgentRoutineRun) -> bool {
+    let spec = run.run_spec.as_ref().unwrap_or(&Value::Null);
+    let result = run.result_json.as_ref().unwrap_or(&Value::Null);
+    if retired_target(spec)
+        || retired_target(result)
+        || run
+            .attempts
+            .as_array()
+            .is_some_and(|attempts| attempts.iter().any(retired_target))
+    {
+        return true;
+    }
+    let bound = spec["channel_targets_only"] == true
+        || result["channel_targets_only"] == true
+        || matches!(
+            spec["execution_mode"].as_str(),
+            Some("headless" | "thread" | "channel")
+        );
+    let deferred_channel =
+        result["status"] == "deferred" && result.get("dm_user_id") == Some(&Value::Null);
+    !bound && run.turn_id.is_none() && !deferred_channel
 }
