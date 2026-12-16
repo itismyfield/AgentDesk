@@ -22,6 +22,7 @@ use crate::services::herdr_launch::unplaced::{
 };
 use crate::services::session_host::autostart::spawn::{self as autostart, Ensured};
 use crate::services::session_host::{GrantedServer, PaneProvider, PaneReading, herdr_endpoints};
+use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
 /// The channel's user_default endpoint, only when this node executes it.
 pub fn local_endpoint(shared: &SharedData, channel: u64) -> Option<HerdrLaunchEndpoint> {
@@ -179,28 +180,25 @@ impl Drop for Claim {
 }
 
 /// Consecutive failed recoveries per bot and channel, in memory only; a restart forgets them.
-static FAILURES: LazyLock<Mutex<HashMap<(String, u64), u32>>> = LazyLock::new(Default::default);
+static FAILURES: LazyLock<Mutex<HashMap<(String, u64), RecoveryFailures>>> =
+    LazyLock::new(Default::default);
+
+#[derive(Default)]
+struct RecoveryFailures {
+    count: u32,
+    capped: bool,
+}
 
 /// Failures in a row after which a channel stops asking until a success is observed.
 const FAILURE_CAP: u32 = 5;
 
-fn failures() -> std::sync::MutexGuard<'static, HashMap<(String, u64), u32>> {
+fn failures() -> std::sync::MutexGuard<'static, HashMap<(String, u64), RecoveryFailures>> {
     FAILURES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A recovery or the granted server answering clears the channel's failures and its cap.
 pub(in crate::services::discord) fn observed_success(shared: &SharedData, channel: u64) {
     failures().remove(&(shared.token_hash.clone(), channel));
-}
-
-/// Counts one failure; true only for the one that reaches the cap.
-fn failed(shared: &SharedData, channel: u64) -> bool {
-    let mut failures = failures();
-    let count = failures
-        .entry((shared.token_hash.clone(), channel))
-        .or_default();
-    *count = count.saturating_add(1);
-    *count == FAILURE_CAP
 }
 
 pub(in crate::services::discord) fn request(
@@ -217,10 +215,7 @@ pub(in crate::services::discord) fn request(
     };
     // Failures are counted under the claim, so read under it the cap no recovery can still reach.
     let key = (shared.token_hash.clone(), channel.get());
-    if failures()
-        .get(&key)
-        .is_some_and(|count| *count >= FAILURE_CAP)
-    {
+    if failures().get(&key).is_some_and(|failures| failures.capped) {
         return;
     }
     let (shared, provider) = (shared.clone(), provider.clone());
@@ -263,16 +258,27 @@ fn recovery_failed(
         %error,
         "herdr_server_replaced"
     );
-    let capped = failed(shared, channel.get());
-    if capped {
-        tracing::warn!(
-            provider = provider.as_str(),
-            channel_id = channel.get(),
-            failures = FAILURE_CAP,
-            "herdr_server_replaced_capped"
-        );
-    }
-    capped
+    let mut failures = failures();
+    let streak = failures
+        .entry((shared.token_hash.clone(), channel.get()))
+        .or_default();
+    streak.count = streak.count.saturating_add(1);
+    streak.capped = resolve(
+        Failure::Transient(RetryBudget::Attempts {
+            used: streak.count,
+            cap: FAILURE_CAP,
+        }),
+        |alarm| {
+            tracing::warn!(
+                provider = provider.as_str(),
+                channel_id = channel.get(),
+                ?alarm,
+                failures = FAILURE_CAP,
+                "herdr_server_replaced_capped"
+            )
+        },
+    ) == Disposition::Halt;
+    streak.capped
 }
 
 async fn recover(
