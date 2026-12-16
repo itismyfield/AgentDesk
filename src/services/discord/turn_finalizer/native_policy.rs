@@ -1,6 +1,5 @@
 //! Exact actor custody grants an explicit close; its durable intent survives the existing tail.
 use super::*;
-use crate::services::discord::inflight::GuardedClearOutcome;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
     native::{Disposition, Outcome, Ticket, control::Intent},
@@ -232,15 +231,7 @@ impl NativePrepared {
                 {
                     return Ok(None);
                 }
-                let (clear, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                    &ProviderKind::Claude,
-                    &row,
-                    false,
-                );
-                if !matches!(
-                    (clear, detail.reason),
-                    (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
-                ) {
+                if !NativeCleanup::retire_row(shared, &row, false) {
                     return Ok(None);
                 }
             } else {
@@ -335,7 +326,7 @@ pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
     }
 }
 
-async fn settle_controls(shared: &Arc<SharedData>, inputs: &[NativePrepared]) -> Option<bool> {
+async fn settle_controls(shared: &Arc<SharedData>, inputs: &[Arc<NativePrepared>]) -> Option<bool> {
     let mut wake = true;
     for input in inputs {
         match input.settle_control(shared, &input.history).await {

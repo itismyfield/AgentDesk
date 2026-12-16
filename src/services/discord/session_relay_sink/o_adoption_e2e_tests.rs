@@ -1,11 +1,10 @@
 use super::*;
 use crate::services::discord::SharedData;
-use crate::services::discord::outbound::o_writer_legacy::LegacyRelay;
 use crate::services::tui_o::channel_policy::{self, Adoption, BootChannels, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
 use crate::services::tui_o::writer::activation::{self, test_hook};
-use crate::services::tui_o::writer::adoption::{self as held, LegacyView};
+use crate::services::tui_o::writer::adoption as held;
 use crate::services::tui_o::writer::binding::BindingEvents;
 use crate::services::tui_o::writer::host::{self, HostIo, HostParts, Readiness, test_io::TestHost};
 use std::time::{Duration, Instant};
@@ -440,22 +439,7 @@ fn rehydrated(leg: &Leg) -> u64 {
     end
 }
 
-fn legacy_cursor(leg: &Leg) -> u64 {
-    let session = &leg.binding.expected_session_name;
-    let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session);
-    binding.unwrap().last_offset
-}
-
 impl Pair {
-    /// O reads this process's real Legacy relay state for A, under A's own tmux session.
-    fn read_legacy(&self) -> Arc<dyn LegacyView> {
-        let legacy: Arc<dyn LegacyView> = Arc::new(LegacyRelay::new(self.shared.clone()));
-        *self.io.legacy.lock().unwrap() = Some(Arc::clone(&legacy));
-        let session = self.legs[0].binding.expected_session_name.clone();
-        self.io.sessions.lock().unwrap().insert(A, session);
-        legacy
-    }
-
     /// A's warm-up turn, delivered by Legacy up to where its own reader ends the turn, before A
     /// was selected; returns Legacy's cursor after a restart's rehydrate pass.
     async fn delivered_history(&self) -> u64 {
@@ -481,7 +465,8 @@ impl Pair {
         );
         drop(unselected);
         assert_eq!(self.legs[0].legacy_posts(), 1);
-        self.read_legacy();
+        let session = self.legs[0].binding.expected_session_name.clone();
+        self.io.sessions.lock().unwrap().insert(A, session);
         rehydrated(&self.legs[0])
     }
 
@@ -494,52 +479,26 @@ impl Pair {
             .expect("A's current source is attached")
             .delivery_start
     }
-
-    fn released_for(&self, reason: &str) {
-        let alarms = self.io.alarms.0.lock().unwrap();
-        let released = |(channel, alarm): &(u64, _)| {
-            *channel == A
-                && matches!(alarm, crate::services::tui_o::writer::WriterAlarm::Released { detail } if detail.contains(reason))
-        };
-        assert!(
-            alarms.iter().any(released),
-            "released for {reason}: {alarms:?}"
-        );
-    }
 }
 
 async fn unit_after_the_pin() {
     let pair = Pair::new().await;
-    let cursor = pair.delivered_history().await;
-    let _candidates =
-        cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
-    let written = Arc::new(std::sync::Mutex::new(None));
-    let slot = Arc::clone(&written);
-    let path = pair.legs[0].binding.expected_rollout_path.clone();
-    let body = pair.legs[0].body.clone();
-    test_hook::set(A, test_hook::Step::BeforeLock, move || {
-        *slot.lock().unwrap() = Some(write_second(&path, &body));
-        Ok(())
-    });
-    let hosts = pair.host(&pair.io);
-    settle().await;
-    assert_eq!(adoption(A), Adoption::Released);
-    assert!(!pair.init_exists(), "a moved transcript writes no init");
-    pair.released_for("length moved");
-    let (start, rows) = written
-        .lock()
-        .unwrap()
-        .take()
-        .expect("the unit was written");
-    assert_eq!(start, cursor, "the unit starts at Legacy's cursor");
-    deliver_second(&pair.legs[0], start, &rows).await;
-    settle().await;
-    assert_eq!(
-        pair.posts(&pair.io, 0, None),
-        (0, 2),
-        "Legacy posts the unit from its cursor"
+    let eof = pair.delivered_history().await;
+    let log = pair.io.bindings(A, ShadowProvider::Claude);
+    let events = log.binding_events_since(A, 0).unwrap();
+    let snapshot = held::pin(&events, A).unwrap();
+    let leg = &pair.legs[0];
+    let (start, _) = write_second(&leg.binding.expected_rollout_path, &leg.body);
+    assert_eq!(start, eof);
+    assert!(
+        snapshot
+            .recheck(&*log, A)
+            .unwrap_err()
+            .to_string()
+            .contains("length moved")
     );
-    hosts.iter().for_each(tokio::task::JoinHandle::abort);
+    assert!(!pair.init_exists());
+    assert_eq!(pair.posts(&pair.io, 0, None), (0, 1));
 }
 
 #[tokio::test(start_paused = true)]
@@ -552,59 +511,33 @@ async fn a_unit_written_after_the_pin_keeps_the_channel_on_legacy_from_its_curso
 }
 
 #[tokio::test(start_paused = true)]
-async fn deferred_stall_releases_a_held_answer_to_retained_recovery_once() {
-    if isolated("adoption::deferred_stall_releases_a_held_answer_to_retained_recovery_once") {
-        undelivered_closed_turn(true).await;
+async fn retained_terminal_custody_blocks_adoption_until_exact_recovery() {
+    if !isolated("adoption::retained_terminal_custody_blocks_adoption_until_exact_recovery") {
+        return;
     }
-}
-
-async fn undelivered_closed_turn(stall: bool) {
     let pair = Pair::new().await;
-    // A's turn reached the transcript but no Legacy delivery covered it yet: its inflight row
-    // still stands, and the gateway reads that as Legacy's custody.
     let leg = &pair.legs[0];
     std::fs::write(&leg.binding.expected_rollout_path, first_turn(&leg.body)).unwrap();
-    pair.read_legacy();
-    let cursor = rehydrated(leg);
+    let eof = rehydrated(leg);
+    pair.io
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(A, leg.binding.expected_session_name.clone());
     row_custody(&pair);
     let _candidates =
         cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
+    hold_answer(leg).await;
     let hosts = pair.host(&pair.io);
     settle().await;
     assert_eq!(adoption(A), Adoption::Deferred);
-    hold_answer(leg).await;
-    tokio::time::sleep(Duration::from_secs(39 * 60 - 3)).await;
-    assert_eq!(adoption(A), Adoption::Deferred);
-    if !stall {
-        recover_once(&pair).await;
-    }
-    tokio::time::sleep(Duration::from_secs(2 * 60)).await;
-    if stall {
-        assert_eq!(adoption(A), Adoption::Released, "{:?}", pair.alarms());
-        pair.released_for("retained terminal");
-        assert!(!pair.init_exists());
-        recover_once(&pair).await;
-        assert_eq!(pair.posts(&pair.io, 0, None), (0, 1));
-        hosts.iter().for_each(tokio::task::JoinHandle::abort);
-        return;
-    }
-    assert_eq!(
-        pair.posts(&pair.io, 0, None),
-        (0, 1),
-        "Legacy posts the turn once"
-    );
+    assert!(!pair.init_exists());
+    recover_once(&pair).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(adoption(A), Adoption::Committed, "{:?}", pair.alarms());
-    assert_eq!(pair.o_start(), cursor);
-    assert_eq!(pair.alarms(), [], "what Legacy delivered is not reported");
+    assert_eq!(pair.o_start(), eof);
+    assert_eq!(pair.posts(&pair.io, 0, None), (0, 1));
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_closed_turn_legacy_delivers_late_goes_through_legacy_before_o_adopts() {
-    if isolated("adoption::a_closed_turn_legacy_delivers_late_goes_through_legacy_before_o_adopts")
-    {
-        undelivered_closed_turn(false).await;
-    }
 }
 
 async fn adopted_by_the_host() {
@@ -625,9 +558,9 @@ async fn adopted_by_the_host() {
     settle().await;
     assert_eq!(adoption(A), Adoption::Committed);
     assert_eq!(
-        (pair.o_start(), legacy_cursor(&pair.legs[0])),
-        (cursor, cursor),
-        "the host starts O at the cursor Legacy reads from"
+        pair.o_start(),
+        cursor,
+        "the host starts O at the pinned EOF"
     );
     let (start, rows) = written
         .lock()
@@ -644,7 +577,7 @@ async fn adopted_by_the_host() {
     assert_eq!(
         pair.legs[0].legacy_posts(),
         1,
-        "Legacy consumed the second turn"
+        "only the warm-up used the old sender"
     );
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
 }
@@ -671,11 +604,10 @@ async fn unit_after_the_recheck() {
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &pair.root);
     let store = store.unwrap().unwrap();
     let (log, adopting) = (pair.io.bindings(A, ShadowProvider::Claude), candidate(A));
-    let legacy = pair.io.legacy();
     let activation = std::thread::spawn(move || {
         let events = log.binding_events_since(A, 0)?;
-        let snapshot = held::pin(&*legacy, &events, A)?;
-        let sources = || snapshot.recheck(&*legacy, &*log, A).map_err(String::from);
+        let snapshot = held::pin(&events, A)?;
+        let sources = || snapshot.recheck(&*log, A).map_err(String::from);
         let facts = Ok(Default::default());
         let asked = Instant::now();
         let result = activation::activate_with(&store, A, facts, || Ok(false), &adopting, sources);
@@ -703,15 +635,11 @@ async fn unit_after_the_recheck() {
         "the judgement waited: {waited:?}"
     );
     assert_eq!(adoption(A), Adoption::Committed);
-    assert_eq!(
-        (pair.o_start(), legacy_cursor(&pair.legs[0])),
-        (cursor, cursor),
-        "O starts at the cursor Legacy reads from"
-    );
+    assert_eq!(pair.o_start(), cursor, "O starts at the pinned EOF");
     assert_eq!(
         pair.legs[0].legacy_posts(),
         1,
-        "Legacy consumed the second turn"
+        "only the warm-up used the old sender"
     );
     let hosts = pair.host(&pair.io);
     settle().await;
@@ -836,12 +764,6 @@ async fn row_over_delivered_history() {
         cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
     let hosts = pair.host(&pair.io);
     settle().await;
-    assert_eq!(
-        adoption(A),
-        Adoption::Deferred,
-        "the row defers the adoption"
-    );
-    tokio::time::sleep(Duration::from_secs(60)).await;
     assert_eq!(adoption(A), Adoption::Committed, "{:?}", pair.alarms());
     assert_eq!(pair.o_start(), cursor);
     assert_eq!(
@@ -878,117 +800,5 @@ async fn an_inflight_row_left_over_delivered_history_does_not_keep_the_channel_f
         "adoption::an_inflight_row_left_over_delivered_history_does_not_keep_the_channel_from_o",
     ) {
         row_over_delivered_history().await;
-    }
-}
-
-async fn row_over_a_dead_tail() {
-    let pair = Pair::new().await;
-    let leg = &pair.legs[0];
-    std::fs::write(&leg.binding.expected_rollout_path, first_turn(&leg.body)).unwrap();
-    pair.read_legacy();
-    let cursor = rehydrated(leg);
-    stale_row(leg);
-    row_custody(&pair);
-    let candidates =
-        cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
-    let hosts = pair.host(&pair.io);
-    tokio::time::sleep(Duration::from_secs(39 * 60)).await;
-    assert_eq!(adoption(A), Adoption::Deferred, "Legacy may still deliver");
-    assert_eq!(pair.alarms(), []);
-    tokio::time::sleep(Duration::from_secs(3 * 60)).await;
-    assert_eq!(adoption(A), Adoption::Committed, "{:?}", pair.alarms());
-    assert_eq!(pair.o_start(), cursor);
-    let abandoned = crate::services::tui_o::writer::WriterAlarm::Abandoned {
-        source: leg.source(),
-        from: 0,
-        to: cursor,
-    };
-    assert_eq!(
-        pair.alarms(),
-        [(A, abandoned.clone())],
-        "one report of the whole tail"
-    );
-
-    retry_first_turn(leg).await;
-    assert_eq!(
-        pair.posts(&pair.io, 0, None),
-        (0, 0),
-        "the retried tail is posted by neither"
-    );
-    let (start, rows) = write_second(&leg.binding.expected_rollout_path, &leg.body);
-    deliver_second(leg, start, &rows).await;
-    settle().await;
-    let posts = pair.io.posts.to(A);
-    assert_eq!(
-        posts,
-        [format!("{} second", leg.body), TURN_DONE.to_owned()]
-    );
-    assert_eq!(leg.legacy_posts(), 0, "the abandoned turn was never posted");
-    hosts.iter().for_each(tokio::task::JoinHandle::abort);
-    drop(candidates);
-    let io = pair.restarted().await;
-    assert_eq!(pair.posts(&io, 0, None), (0, 0), "restart is silent");
-    assert_eq!(
-        *io.alarms.0.lock().unwrap(),
-        [],
-        "nor reports the tail again"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_tail_legacy_never_delivers_is_abandoned_once_after_the_stall_and_never_posted() {
-    if isolated(
-        "adoption::a_tail_legacy_never_delivers_is_abandoned_once_after_the_stall_and_never_posted",
-    ) {
-        row_over_a_dead_tail().await;
-    }
-}
-
-async fn tail_left_by_a_restart_drain() {
-    let pair = Pair::new().await;
-    pair.delivered_history().await;
-    let leg = &pair.legs[0];
-    // A restart drained Legacy's row and kept its frontier; the turn written before it is owed.
-    let (start, rows) = write_second(&leg.binding.expected_rollout_path, &leg.body);
-    let cursor = rehydrated(leg);
-    let candidates =
-        cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
-    let hosts = pair.host(&pair.io);
-    settle().await;
-    assert_eq!(adoption(A), Adoption::Deferred, "{:?}", pair.alarms());
-    assert!(!pair.init_exists());
-    assert_eq!(pair.alarms(), []);
-    deliver_second(leg, start, &rows).await;
-    assert_eq!(leg.legacy_posts(), 1);
-    recover_once(&pair).await;
-    tokio::time::sleep(Duration::from_secs(60)).await;
-    assert_eq!(adoption(A), Adoption::Committed, "{:?}", pair.alarms());
-    assert_eq!(pair.o_start(), cursor);
-    assert_eq!(pair.alarms(), [], "what Legacy delivered is not reported");
-    assert_eq!(
-        pair.posts(&pair.io, 0, None),
-        (0, 2),
-        "Legacy posts the owed turn once"
-    );
-    let (start, rows) = write_second(&leg.binding.expected_rollout_path, &leg.body);
-    deliver_second(leg, start, &rows).await;
-    settle().await;
-    assert_eq!(
-        pair.posts(&pair.io, 0, Some(&format!("{} second", leg.body))),
-        (1, 2),
-        "O posts the next turn once"
-    );
-    hosts.iter().for_each(tokio::task::JoinHandle::abort);
-    drop(candidates);
-    let io = pair.restarted().await;
-    assert_eq!(pair.posts(&io, 0, None), (0, 2), "restart is silent");
-    assert_eq!(*io.alarms.0.lock().unwrap(), []);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_turn_legacy_owes_after_a_restart_goes_through_legacy_before_o_adopts() {
-    if isolated("adoption::a_turn_legacy_owes_after_a_restart_goes_through_legacy_before_o_adopts")
-    {
-        tail_left_by_a_restart_drain().await;
     }
 }

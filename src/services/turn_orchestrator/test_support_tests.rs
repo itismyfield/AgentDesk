@@ -226,3 +226,9 @@ impl ChannelMailboxHandle {
         })
     }
 }
+
+impl super::PendingQueueItem {
+    pub fn notice_claimed_for_test(&self) -> Option<bool> {
+        self.queue_notice_claimed
+    }
+}

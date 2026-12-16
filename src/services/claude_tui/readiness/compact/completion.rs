@@ -1,6 +1,6 @@
 //! Only a confirmed local compact reservation can consume its own command output.
 use super::super::{Reservation, evidence::Stamp};
-use crate::services::tui_turn_state::claude_idle_metadata;
+use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
@@ -31,29 +31,23 @@ pub(in super::super) fn read(
             return None;
         }
         let value: Value = serde_json::from_slice(&row).ok()?;
-        if value["sessionId"]
-            .as_str()
-            .or_else(|| value["session_id"].as_str())
-            .is_some_and(|seen| seen != native)
-        {
+        let record = ClaudeRecord::new(&value);
+        if record.session_id().is_some_and(|seen| seen != native) {
             return None;
         }
-        match value["type"].as_str()? {
-            "system"
-                if value["subtype"] == "compact_boundary"
-                    && value["compactMetadata"]["trigger"] == "manual"
-                    && !command
-                    && !boundary =>
+        match record.kind {
+            Kind::CompactBoundary
+                if value["compactMetadata"]["trigger"] == "manual" && !command && !boundary =>
             {
                 boundary = true;
             }
-            "user" => {
-                let text = value["message"]["content"].as_str()?.trim();
+            Kind::User => {
+                let text = record.content.as_str()?.trim();
                 if output.is_some() {
                     return None;
                 }
                 if !command
-                    && ((value["isCompactSummary"] == true && boundary)
+                    && ((record.compact_summary && boundary)
                         || text.starts_with("<local-command-caveat>"))
                 {
                     // Summary and caveat content are opaque, never readiness authority.
@@ -81,8 +75,8 @@ pub(in super::super) fn read(
                 }
             }
             // Any attachment is opaque here; other rows pass only as Claude idle metadata.
-            "attachment" => {}
-            _ if claude_idle_metadata(&value) => {}
+            Kind::Attachment => {}
+            _ if record.idle_metadata() => {}
             _ => return None,
         }
         // Retire the completed control even if a new native turn beat this timer read.

@@ -11,7 +11,6 @@ pub(super) async fn authorize(
     if request.source != Some("routine")
         || !routine_metadata::routine_process_turn(metadata)
         || metadata_silent_flag(metadata)
-        || request.dm_hint == Some(true)
     {
         return Ok(None);
     }

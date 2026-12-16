@@ -175,16 +175,7 @@ impl Work {
         {
             return Err("abstain terminal receipt pending".into());
         }
-        let (result, detail) = inflight::GuardedClearOutcome::for_native_snapshot_with_detail(
-            &ProviderKind::Claude,
-            &row,
-            false,
-        );
-        if !matches!(
-            (result, detail.reason),
-            (inflight::GuardedClearOutcome::Cleared, _)
-                | (inflight::GuardedClearOutcome::Missing, "not_found")
-        ) {
+        if !NativeCleanup::retire_row(shared, &row, false) {
             return Err("abstain row retry deferred".into());
         }
         Ok(true)
@@ -213,8 +204,10 @@ pub(in crate::services::discord::turn_finalizer) fn handle(
     {
         return Err("abstain row custody changed".into());
     }
-    if registered.row_witness.is_none() {
-        registered.row_witness = input.row_witness.clone();
+    if registered.row_witness.is_none()
+        && let Some(row) = &input.row_witness
+    {
+        Arc::make_mut(registered).row_witness = Some(row.clone());
     }
     if input.actor.is_none() {
         if finish.is_some() {

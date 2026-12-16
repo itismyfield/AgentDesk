@@ -240,6 +240,7 @@ async fn legacy_tool_result_retries_and_refusals_are_excluded_across_restart() {
                 msg_id: 999,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             }),
             "rejected" | "approved" => Some(LedgerEntry::Rejected {
                 serial: 0,
@@ -537,7 +538,7 @@ async fn tool_image_post_skips_current_user_upload_and_settles_results() {
                         || matches!(item, Derived::Excluded { unit_key, .. } if unit_key.kind == UnitKind::ToolResult)
                 });
                 verified.owe(&source, row, result);
-                owed::deliver_owed(&mut writer, &mut verified, |_, _| ()).await;
+                owed::deliver_owed(&mut writer, &mut verified, |_| None, |_, _| ()).await;
                 assert!(verified.work.is_empty());
                 for item in other {
                     assert_eq!(writer.deliver(&item).await, Step::Done);
@@ -605,6 +606,72 @@ async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
     assert!(attachments[0].0.ends_with(".png"));
     assert!(attachments[1].0.ends_with(".jpeg"));
     assert_eq!(harness.port.posts().last().unwrap(), "next body");
+}
+
+#[tokio::test]
+async fn first_image_attempt_crash_keeps_the_second_image_owed() {
+    use crate::services::tui_o::store::ledger::SettledCoord;
+
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let row = image_row("two-images-before-crash", &[PNG, JPEG]);
+    let source = SourceId {
+        session_id: "image-source".into(),
+        path: harness._runtime.path().join("images.jsonl"),
+        dev: 1,
+        ino: 2,
+    };
+    let coord = SettledCoord::new(source, row.start..row.end);
+    let mut writer = harness.writer();
+    let work: Vec<_> = image_work(&mut writer, &row)
+        .into_iter()
+        .filter(|item| matches!(item, Derived::Image(..)))
+        .collect();
+    assert_eq!(work.len(), 2);
+    assert_eq!(
+        writer
+            .deliver_admitted(&work[0], None, Some(coord.clone()))
+            .await,
+        Step::Done
+    );
+    drop(writer);
+    let path = ledger_path(&harness);
+    let bytes = std::fs::read(&path).unwrap();
+    let (mut end, mut found) = (0, false);
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        end += line.len();
+        let parsed: serde_json::Value = serde_json::from_slice(line).unwrap();
+        let entry = &parsed["entry"];
+        if entry["reason"] == "image_attempted" {
+            assert!(entry.get("settled_coord").is_none());
+            found = true;
+            break;
+        }
+    }
+    assert!(found);
+    std::fs::write(&path, &bytes[..end]).unwrap();
+    harness.port.attachments.lock().unwrap().clear();
+
+    let mut writer = harness.writer();
+    for item in image_work(&mut writer, &row) {
+        assert_eq!(
+            writer
+                .deliver_admitted(&item, None, Some(coord.clone()))
+                .await,
+            Step::Done
+        );
+    }
+    let attachments = harness.port.attachments.lock().unwrap();
+    assert_eq!(attachments.len(), 1);
+    assert!(attachments[0].0.ends_with(".jpeg"));
+    let entries = std::fs::read_to_string(path).unwrap();
+    assert!(
+        entries
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .any(|line| line["entry"]["type"] == "posted"
+                && line["entry"]["settled_coord"].is_object())
+    );
 }
 
 #[tokio::test]

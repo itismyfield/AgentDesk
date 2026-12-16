@@ -877,16 +877,17 @@ async fn i8529_trimmed_post_response_confirms_split_pieces() {
     assert!(first.payload.ends_with('\n'));
     assert!(second.payload.starts_with("  - "));
     let local = fixture_local(&f).unwrap();
-    for (piece, stored) in plan
-        .pieces
-        .iter()
-        .zip(f.port.messages.lock().unwrap().iter())
     {
-        assert_eq!(stored.content, piece.payload.trim());
-        assert_eq!(
-            local.confirmed_post(&piece.key, piece.index, 42),
-            Some(stored.id)
-        );
+        let posted = f.port.messages.lock().unwrap();
+        assert_eq!(posted.len(), plan.pieces.len());
+        for (piece, stored) in plan.pieces.iter().zip(posted.iter()) {
+            assert_ne!(stored.content, piece.payload);
+            assert_eq!(stored.content, piece.payload.trim());
+            assert_eq!(
+                local.confirmed_post(&piece.key, piece.index, 42),
+                Some(stored.id)
+            );
+        }
     }
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
     assert!(
@@ -916,56 +917,22 @@ async fn i8529_trimmed_post_response_confirms_split_pieces() {
     );
     assert_eq!(f.port.reads.load(Ordering::SeqCst), 0);
     assert_eq!(f.get_calls.load(Ordering::SeqCst), 0);
-}
+    assert_eq!(content_transforms(f.row.channel_id), 0);
 
-/// A POST response differing only in edge whitespace raises no
-/// `content_transform`; a response whose body actually changed raises exactly one.
-#[cfg(test)]
-#[tokio::test]
-async fn i8529_content_transform_alarm_only_on_real_body_change() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    // Split pieces keep edge whitespace (first ends in '\n', second starts with "  - "), so a
-    // trimmed response differs from each payload only at its edges.
-    let split = format!("{}\n\n  - {}", "a".repeat(1980), "b".repeat(30));
-    for (channel, evidence, body, alarms) in [
-        (852902, PostEvidence::Trimmed, split.as_str(), 0),
-        (852903, PostEvidence::Transformed, "original body", 1),
-    ] {
-        let f = Fixture::new_scoped(
-            channel,
-            ProviderKind::Claude,
-            &[body],
-            0,
-            None,
-            None,
-            (0, false, false, evidence),
-        )
-        .await;
-        let plan = f.plan();
-        let stored = f.port.messages.lock().unwrap().clone();
-        assert_eq!(stored.len(), plan.pieces.len());
-        for (piece, message) in plan.pieces.iter().zip(&stored) {
-            assert_ne!(message.content, piece.payload);
-            assert_eq!(
-                message.content.trim() == piece.payload.trim(),
-                evidence == PostEvidence::Trimmed
-            );
-        }
-        assert_eq!(content_transforms(channel), alarms, "{channel}");
-    }
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn i8529_changed_post_response_remains_unconfirmed() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let f = Fixture::confirmed_with_prefix(852901, &["original body"], 0, true).await;
-    let plan = f.plan();
-    let piece = &plan.pieces[0];
-    let local = fixture_local(&f).unwrap();
-    let id = f.port.messages.lock().unwrap()[0].id;
+    let changed = Fixture::confirmed_with_prefix(852901, &["original body"], 0, true).await;
+    let plan = changed.plan();
+    let [piece] = plan.pieces.as_slice() else {
+        panic!("expected one transformed piece");
+    };
+    let id = {
+        let posted = changed.port.messages.lock().unwrap();
+        let [stored] = posted.as_slice() else {
+            panic!("expected one transformed POST");
+        };
+        assert_ne!(stored.content.trim(), piece.payload.trim());
+        stored.id
+    };
+    let local = fixture_local(&changed).unwrap();
     assert_eq!(
         local
             .latest_piece(&piece.key, piece.index)
@@ -975,6 +942,7 @@ async fn i8529_changed_post_response_remains_unconfirmed() {
         Some(PieceOutcome::Posted(id))
     );
     assert_eq!(local.confirmed_post(&piece.key, piece.index, 42), None);
+    assert_eq!(content_transforms(changed.row.channel_id), 1);
 }
 
 #[cfg(test)]

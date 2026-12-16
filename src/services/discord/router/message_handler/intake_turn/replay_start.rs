@@ -41,8 +41,6 @@ pub(super) fn check<'a>(
     })
 }
 
-/// A dormant build keeps the legacy start without IO; an active one begins the request or its exact
-/// continuation once no other turn owns the channel. `true` means the stale resume was dropped.
 async fn admit(
     shared: &Arc<SharedData>,
     request: StartRequest<'_>,
@@ -105,7 +103,7 @@ async fn admit(
 
 /// Settles a start that did not happen: a consumed request releases its claim, a deferred one
 /// goes back to the front of its queue; `Err` when that custody was refused.
-async fn stop(
+pub(super) async fn stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     inflight: &InflightTurnState,

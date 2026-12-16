@@ -36,6 +36,8 @@ pub mod rotation;
 pub mod round_trip;
 pub(crate) mod suspension;
 mod tool_cards;
+#[cfg(unix)]
+pub(crate) use tool_cards::{render_activity_thought, render_activity_tool};
 pub(crate) mod tool_images;
 mod tool_results;
 pub(crate) mod turn_summary;
@@ -124,6 +126,13 @@ pub trait DiscordPort: Send + Sync + 'static {
 
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         None
+    }
+    fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
+        |_| None
+    }
+
+    fn codex_subscription_check(&self) -> fn(&str) -> bool {
+        |_| false
     }
     /// The first poll runs under the ownership gate and starts the request; the future owns
     /// everything it needs.
@@ -231,6 +240,9 @@ pub enum WriterAlarm {
     PausedNoGateway,
     SchemaBlocked {
         reason: String,
+    },
+    ResumeChromeSkipped {
+        at: u64,
     },
     LedgerViolation {
         detail: String,

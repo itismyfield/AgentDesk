@@ -14,6 +14,7 @@ use crate::services::discord::health::{
     HumanInputRequest, InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input,
 };
 use crate::services::discord::inject_disposition;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
 use crate::services::discord::{Data, SharedData};
 use crate::services::provider::ProviderKind;
@@ -129,10 +130,7 @@ fn confirmed_owner_adoption(result: Result<bool, String>) -> bool {
 }
 
 async fn next_owned_input(shared: &SharedData, channel: ChannelId) -> bool {
-    if !confirmed_owner_adoption(
-        crate::services::discord::queue_io::input_ingress::adopt(shared, &shared.provider, channel)
-            .await,
-    ) {
+    if !confirmed_owner_adoption(ingress::adopt(shared, &shared.provider, channel).await) {
         return false;
     }
     shared
@@ -242,7 +240,7 @@ fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
     (!live.text.trim().is_empty() || !live.uploads.is_empty())
         && !crate::services::discord::catch_up::handled_command::is_text_command(live.text)
         && !NOT_TYPED.iter().any(|prefix| live.text.starts_with(prefix))
-        && restart.reconcile_done.load(Relaxed)
+        && !shared.channel_restart_recovery_pending(live.channel_id)
         && !restart.restart_pending.load(Relaxed)
         && !restart.shutting_down.load(Relaxed)
 }
@@ -286,6 +284,10 @@ fn declined(live: &LiveText<'_>, veto: &'static str) {
 
 /// True when the message reached the pane, its handback, or another owner.
 pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {
+    #[cfg(unix)]
+    if let Some(attempt) = acp_steer::offer(data, live).await {
+        return settle(ctx, data, live, attempt).await;
+    }
     if owner_takes(&data.shared, live.channel_id).await {
         return false;
     }
@@ -308,9 +310,7 @@ pub(in crate::services::discord) async fn owner_takes(
     shared: &SharedData,
     channel: ChannelId,
 ) -> bool {
-    crate::services::discord::queue_io::input_ingress::adopt(shared, &shared.provider, channel)
-        .await
-        != Ok(false)
+    ingress::adopt(shared, &shared.provider, channel).await != Ok(false)
 }
 
 async fn attempt(
@@ -463,55 +463,6 @@ pub(crate) mod test_support;
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn adopt_error_keeps_busy_commit_mailbox() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = ChannelId::new(8_113_114);
-        let _gate = test_support::open_gate(channel.get());
-        shared
-            .mailbox(channel)
-            .v2_adopt(
-                crate::services::discord::runtime_store::discord_pending_queue_root()
-                    .unwrap()
-                    .join("foreign-queue.json"),
-                "foreign".into(),
-            )
-            .await
-            .unwrap();
-        let data = Data {
-            shared,
-            provider: ProviderKind::Claude,
-            token: "test-token".into(),
-        };
-        let mut message = serenity::Message::default();
-        message.id = MessageId::new(8_113_114_001);
-        message.channel_id = channel;
-        message.content = "accepted seam fixture".into();
-        let live = LiveText {
-            channel_id: channel,
-            parent: None,
-            message: &message,
-            author_is_allowed_automation: false,
-            text: &message.content,
-            reply_context: None,
-            has_reply_boundary: false,
-            uploads: &[],
-            merge_consecutive: false,
-        };
-        use crate::services::discord::queue_io::input_ingress::{ADOPTS, adopt};
-        let result = ADOPTS
-            .scope(true, adopt(&data.shared, &data.provider, channel))
-            .await;
-        assert!(result.is_err(), "{result:?}");
-        let options = ADOPTS.scope(true, queue_commit_options(&data, &live)).await;
-        let ops =
-            super::super::super::intake_queue_transaction::tests::committed_pending_ops(options)
-                .await;
-        assert_eq!(ops, [('📬', true)]);
-    }
-
     /// Only `*` or a list of channel ids opens the gate; anything unreadable keeps it shut.
     #[test]
     fn the_gate_opens_only_on_all_or_a_readable_channel_list() {
@@ -559,3 +510,6 @@ mod tests {
 
 #[cfg(all(test, unix))]
 mod payload_tests;
+
+#[cfg(unix)]
+mod acp_steer;

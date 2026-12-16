@@ -6,7 +6,7 @@ use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
 async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
     use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
     use crate::services::discord::{
-        host_teardown_gate::test_support::ResumeOwnerWakeProbe, queue_io::input_ingress,
+        host_teardown_gate::test_support::ResumeOwnerWakeProbe, queue_io::input_owner::ingress,
         runtime_store::allocate_and_publish_process_generation_for_tests,
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -52,16 +52,15 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                 preserve_on_cancel: true,
             };
             assert_eq!(
-                input_ingress::intake(
+                ingress::intake(
                     &shared,
                     &shared.provider,
                     &request,
                     vec![],
-                    input_ingress::IntakeSource::Live,
-                    false
+                    ingress::IntakeSource::Live,
                 )
                 .await,
-                Some(input_ingress::Intake::Accepted),
+                Some(ingress::Intake::Accepted),
             );
             let mut report = ClearReport::default();
             discard_waiting(
@@ -555,6 +554,15 @@ mod retired_selector {
             let _root = crate::config::TestRuntimeRootGuard::new();
             let seeded = seeded(&rig, EXACT, herdr::HostedState::Retired).await;
             let (id, record) = seeded.record().await;
+            sqlx::query("UPDATE sessions SET status = 'turn_active', active_dispatch_id = 'k06-clear-retired', tokens = 70 WHERE id = $1")
+                .bind(id).execute(&seeded.pool).await.unwrap();
+            sqlx::query(
+                "ALTER TABLE sessions ADD CONSTRAINT fixture_atomic_retired_clear CHECK (
+                    hosted_execution->>'state' IS DISTINCT FROM 'retired' OR claude_session_id IS NOT NULL
+                    OR (status = 'disconnected' AND active_dispatch_id IS NULL AND tokens = 0)
+                 )",
+            )
+            .execute(&seeded.pool).await.unwrap();
             let mut other_nonce = record.clone();
             other_nonce.execution_nonce = "another-execution".into();
             let mut other_owner = record.clone();
@@ -582,6 +590,10 @@ mod retired_selector {
             super::super::super::clear_teardown::note_retired_selector(exact, &mut report);
             assert!(report.failed.is_empty());
             assert_eq!(seeded.selected().await, None);
+            let state: (String, Option<String>, i64) = sqlx::query_as(
+                "SELECT status, active_dispatch_id, tokens FROM sessions WHERE id = $1",
+            ).bind(id).fetch_one(&seeded.pool).await.unwrap();
+            assert_eq!(state, ("disconnected".into(), None, 0));
             seeded.done().await;
         });
     }

@@ -257,6 +257,7 @@ struct AppliedTarget {
     identity: ResolvedIdentity,
     start_attempt: Option<TurnStartAttempt>,
     early_accept: bool,
+    classifier_abort_attempt: Option<TurnStartAttempt>,
     legacy_queue_reactions: Vec<char>,
 }
 
@@ -337,6 +338,8 @@ struct PersistedTargetState {
     start_attempt_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     accept_attempt_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    classifier_abort_attempt_id: Option<u64>,
 }
 
 #[derive(Default)]
@@ -422,6 +425,7 @@ impl TurnViewReconciler {
                 .then_some(start_attempt)
                 .flatten(),
             early_accept: false,
+            classifier_abort_attempt: None,
             legacy_queue_reactions: Vec::new(),
         }
     }
@@ -442,6 +446,7 @@ impl TurnViewReconciler {
             identity: current.identity.clone(),
             start_attempt: Some(start_attempt),
             early_accept: false,
+            classifier_abort_attempt: None,
             legacy_queue_reactions: current.legacy_queue_reactions.clone(),
         };
         self.targets.insert(target, updated.clone());
@@ -481,9 +486,15 @@ impl TurnViewReconciler {
         start_attempt: TurnStartAttempt,
         source: &'static str,
     ) -> bool {
-        self.note_start_rolled_back_to_queued_delivery(shared, target, owner, start_attempt, source)
-            .await
-            .delivered()
+        crate::logging::intake_stage::after(self.note_start_rolled_back_to_queued_delivery(
+            shared,
+            target,
+            owner,
+            start_attempt,
+            source,
+        ))
+        .await
+        .delivered()
     }
 
     pub async fn note_queue_marker_removed(
@@ -535,25 +546,41 @@ impl TurnViewReconciler {
             return TurnViewDelivery::Delivered;
         }
 
-        let target_lock = self.target_lock(target);
-        {
-            let _target_guard = target_lock.lock().await;
-            let resolved_identity =
-                match self.resolve_identity(shared, target.kind, identity, source) {
-                    Some(identity) => identity,
-                    None => return TurnViewDelivery::Failed,
+        let effect = async {
+            let target_lock = self.target_lock(target);
+            {
+                let intake_message = if target.kind == TurnViewTargetKind::IntakeUserMessage && add
+                {
+                    target.message_id.get()
+                } else {
+                    0
                 };
-            let delivery = self
-                .apply_reaction(shared, target, emoji, add, &resolved_identity, source)
+                let target_guard = crate::logging::intake_stage::lock_wait_for(
+                    intake_message,
+                    "reaction_target_lock",
+                    target_lock.lock(),
+                )
                 .await;
-            if !delivery.delivered() {
-                return delivery;
+                let resolved_identity =
+                    match self.resolve_identity(shared, target.kind, identity, source) {
+                        Some(identity) => identity,
+                        None => return TurnViewDelivery::Failed,
+                    };
+                let delivery = self
+                    .apply_reaction(shared, target, emoji, add, &resolved_identity, source)
+                    .await;
+                if !delivery.delivered() {
+                    return delivery;
+                }
+                drop(target_guard);
             }
-        }
-        if !self.targets.contains_key(&target) {
-            self.prune_target_lock_if_idle(target);
-        }
-        TurnViewDelivery::Delivered
+            if !self.targets.contains_key(&target) {
+                self.prune_target_lock_if_idle(target);
+            }
+            TurnViewDelivery::Delivered
+        };
+        let observe = add && target.kind == TurnViewTargetKind::IntakeUserMessage;
+        crate::logging::intake_stage::after_if(observe, effect).await
     }
 
     async fn note_start_rolled_back_to_queued_delivery(

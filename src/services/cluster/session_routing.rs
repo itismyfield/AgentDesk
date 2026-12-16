@@ -1,6 +1,7 @@
 use serde_json::Value;
 
 use crate::config::ClusterConfig;
+use crate::services::dashboard_response::SessionOwnerResponse;
 
 fn normalize_api_base_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -60,11 +61,11 @@ pub(crate) fn worker_api_base_url_from_capabilities(capabilities: &Value) -> Opt
         .and_then(normalize_api_base_url)
 }
 
-pub(crate) fn session_owner_routing_status(
+pub fn session_owner_routing_status(
     owner_instance_id: Option<&str>,
     local_instance_id: Option<&str>,
     worker_nodes: &[Value],
-) -> Value {
+) -> SessionOwnerResponse {
     let owner_instance_id = owner_instance_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
@@ -115,15 +116,15 @@ pub(crate) fn session_owner_routing_status(
         None
     };
 
-    serde_json::json!({
-        "instance_id": owner_instance_id,
-        "scope": scope,
-        "is_local": is_local,
-        "node_status": node_status,
-        "api_base_url": api_base_url,
-        "routable": routable,
-        "reason": reason,
-    })
+    SessionOwnerResponse {
+        instance_id: owner_instance_id.map(str::to_owned),
+        scope: scope.into(),
+        is_local,
+        node_status: node_status.map(str::to_owned),
+        api_base_url,
+        routable,
+        reason: reason.map(str::to_owned),
+    }
 }
 
 pub fn enrich_session_owner_routing(
@@ -142,7 +143,10 @@ pub fn enrich_session_owner_routing(
             worker_nodes,
         );
         if let Some(obj) = session.as_object_mut() {
-            obj.insert("owner".to_string(), owner);
+            obj.insert(
+                "owner".to_string(),
+                serde_json::to_value(owner).expect("session owner routing is serializable"),
+            );
         }
     }
 }

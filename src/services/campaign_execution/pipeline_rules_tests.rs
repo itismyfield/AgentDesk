@@ -35,6 +35,31 @@ fn unconfirmed_effort_does_not_resolve_minimal_roles() {
     }
 }
 
+#[test]
+fn minimal_review_requires_a_supported_provider_with_independent_review() {
+    let inputs = sources();
+    let mut observations = settings();
+    observations.capabilities[1].independent_review_conversation = false;
+    assert!(matches!(
+        resolve(&observations, scope(), &inputs),
+        ProfileResolution::Unsupported {
+            role: Some(Role::Review),
+            ..
+        }
+    ));
+
+    observations.capabilities[1].independent_review_conversation = true;
+    observations.capabilities[1].provider = "unregistered-review-provider".into();
+    observations.roles[1].provider = observations.capabilities[1].provider.clone();
+    assert!(matches!(
+        resolve(&observations, scope(), &inputs),
+        ProfileResolution::Unsupported {
+            role: Some(Role::Review),
+            ..
+        }
+    ));
+}
+
 fn sources() -> Sources {
     REQUIRED_RULE_SOURCES
         .iter()
@@ -57,7 +82,7 @@ fn settings() -> AdkSettingsObservation {
     AdkSettingsObservation {
         roles: [
             (Role::Implementation, "codex", "work", "xhigh"),
-            (Role::Review, "webgpt", "review", "pro"),
+            (Role::Review, "claude", "review", "high"),
         ]
         .into_iter()
         .map(|(role, provider, agent, effort)| RoleSettingObservation {
@@ -72,7 +97,7 @@ fn settings() -> AdkSettingsObservation {
             source: "session-observation".into(),
         })
         .collect(),
-        capabilities: ["codex", "webgpt", "claude"]
+        capabilities: ["codex", "claude"]
             .into_iter()
             .map(|provider| ProviderCapability {
                 provider: provider.into(),

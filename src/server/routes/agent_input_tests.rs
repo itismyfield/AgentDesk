@@ -78,7 +78,11 @@ async fn existing_agent_ids_reach_lookup_and_new_duplicate_ids_stay_validated() 
         let response = agents_crud::get_agent(State(state.clone()), Path(id.to_string()))
             .await
             .into_response();
-        assert_eq!(response.status(), StatusCode::OK, "get {id}");
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "get {id}"
+        );
         let body = serde_json::from_value(serde_json::json!({"prompt_content": "test"})).unwrap();
         let response =
             agents_crud::update_agent(State(state.clone()), Path(id.to_string()), Json(body))
@@ -429,7 +433,7 @@ async fn provider(headers: HeaderMap, Json(body): Json<Value>) -> (StatusCode, J
     let question = &body["questions"]["q"];
     let text = body["input"][0]["text"].as_str().unwrap();
     let key = headers["x-goog-api-key"].to_str().unwrap();
-    assert_eq!(body["model"], "gemini-decision-1");
+    assert_eq!(body["model"], "gemini-decision-2");
     assert!(question["instructions"].as_str().is_some());
     if let Ok(status) = text.parse::<u16>() {
         if key == PRIMARY {

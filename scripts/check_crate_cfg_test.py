@@ -106,7 +106,7 @@ def target_start(code: str, after: int) -> int:
     return after
 
 
-def target_end(code: str, start: int, item: re.Match | None) -> int:
+def target_end(source: str, code: str, start: int, item: re.Match | None) -> int:
     if item and item["head"] not in {"use", "const", "static", "type"}:
         cursor = start
         while match := HEADER_DELIMITER.search(code, cursor):
@@ -114,7 +114,10 @@ def target_end(code: str, start: int, item: re.Match | None) -> int:
                 return match.start()
             cursor = end_group(code, match.start())
     try:
-        return cfg_item_end(code, start, scan_balanced)
+        end = cfg_item_end(source, start)
+        if item and code[end - 1] == ";" and code[start:end - 1].rstrip().endswith("}"):
+            return end - 1
+        return end
     except ParseError:
         next_line = code.find("\n", start)
         return len(code) if next_line < 0 else next_line
@@ -188,7 +191,7 @@ def file_findings(path: str, source: str):
             else:
                 item = ITEM.match(code, start)
                 kind = "cfg-not-test" if negated else "cfg-test-item" if item else "cfg-test-statement"
-                target = normalized(comments_removed[start:target_end(code, start, item)])
+                target = normalized(comments_removed[start:target_end(source, code, start, item)])
                 if kind == "cfg-test-item" and item["head"] in {"fn", "const", "static", "struct", "enum", "type", "use"}:
                     stop = item_end(code, item, HEADER_DELIMITER, end_group)
                     digest = sha256(source[match.start():stop].encode()).hexdigest()

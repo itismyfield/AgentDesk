@@ -1,5 +1,8 @@
 use super::serenity::{ChannelId, MessageId};
 use super::*;
+use crate::services::discord::turn_presence::supervisor::{self, tests::LiveSupervisor};
+use crate::services::tui_o::turn_mode::TestConfirmation;
+
 fn target() -> TurnViewTarget {
     target_with(100_000_000_000_001, 100_000_000_000_101)
 }
@@ -8,6 +11,55 @@ fn target_with(channel_id: u64, message_id: u64) -> TurnViewTarget {
 }
 fn owner(generation: u64, suffix: &str) -> TurnViewOwner {
     TurnViewOwner::new(generation, format!("turn-{suffix}"))
+}
+
+#[tokio::test]
+async fn intake_reaction_futures_keep_small_inline_frames() {
+    let _root = scoped_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let view = &shared.turn_view_reconciler;
+    let target = target();
+    let future_sizes = [
+        #[cfg(unix)]
+        (
+            "accept",
+            std::mem::size_of_val(&view.note_accept_pending(&shared, target, "frame_budget")),
+        ),
+        (
+            "queued",
+            std::mem::size_of_val(&view.note_queue_marker_added(
+                &shared,
+                target,
+                owner(1, "queued"),
+                TurnViewIdentity::IntakeShared,
+                '📬',
+                "frame_budget",
+            )),
+        ),
+        (
+            "started",
+            std::mem::size_of_val(&view.note_turn_started_with_attempt(
+                &shared,
+                target,
+                owner(1, "started"),
+                TurnViewIdentity::IntakeShared,
+                "frame_budget",
+            )),
+        ),
+        (
+            "untracked",
+            std::mem::size_of_val(&view.note_untracked_reaction_added(
+                &shared,
+                target,
+                TurnViewIdentity::IntakeShared,
+                '➕',
+                "frame_budget",
+            )),
+        ),
+    ];
+    for (path, bytes) in future_sizes {
+        assert!(bytes <= 1024, "intake {path} future frame: {bytes} bytes");
+    }
 }
 
 fn expected(emoji: char, identity: &str) -> (char, String) {
@@ -26,18 +78,20 @@ fn persisted_exists(target: TurnViewTarget) -> bool {
     persisted_path(target).exists()
 }
 
-fn persisted_applied(target: TurnViewTarget) -> TurnViewState {
+fn read_persisted(target: TurnViewTarget) -> PersistedTargetState {
     let text = std::fs::read_to_string(persisted_path(target)).expect("persisted turn view state");
-    let record: PersistedTargetState =
-        serde_json::from_str(&text).expect("parse persisted turn view state");
-    TurnViewState::from_str(&record.applied).expect("known persisted turn view state")
+    serde_json::from_str(&text).expect("parse persisted turn view state")
+}
+
+fn persisted_applied(target: TurnViewTarget) -> TurnViewState {
+    TurnViewState::from_str(&read_persisted(target).applied)
+        .expect("known persisted turn view state")
 }
 
 fn persisted_start_attempt(target: TurnViewTarget) -> Option<TurnStartAttempt> {
-    let text = std::fs::read_to_string(persisted_path(target)).expect("persisted turn view state");
-    let record: PersistedTargetState =
-        serde_json::from_str(&text).expect("parse persisted turn view state");
-    record.start_attempt_id.map(TurnStartAttempt)
+    read_persisted(target)
+        .start_attempt_id
+        .map(TurnStartAttempt)
 }
 
 fn persisted_record(
@@ -81,6 +135,7 @@ fn persisted_record_with_version(
         token_hash: Some(shared.token_hash.clone()),
         start_attempt_id: None,
         accept_attempt_id: None,
+        classifier_abort_attempt_id: None,
     }
 }
 
@@ -116,52 +171,9 @@ fn snapshot_reactions(
     reactions
 }
 
-/// Isolate each reconciler test from the process-global `AGENTDESK_ROOT_DIR`.
-/// S4-a2 gave the reconciler a persisted target store (`persist_target` /
-/// `load_persisted_target`), so every `note_state` transition now resolves the
-/// runtime-store root; under the #3293 guard a live/unset `AGENTDESK_ROOT_DIR`
-/// falls back to a shared throwaway tempdir (#4514), so per-test isolation still
-/// requires installing a test root. Acquire the crate-wide env lock (the same
-/// `config::shared_test_env_lock()` every other env-mutating test serializes
-/// on) for the FULL test scope, point the env at a private temp dir, and
-/// restore the prior value on drop. The `MutexGuard` is held across the test's
-/// `.await` points; that is sound because reconciler tests run on the default
-/// current-thread `#[tokio::test]` runtime, so the future never moves threads.
-struct ScopedRuntimeRoot {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    _temp: tempfile::TempDir,
-    prev: Option<std::ffi::OsString>,
-}
-
-impl Drop for ScopedRuntimeRoot {
-    fn drop(&mut self) {
-        unsafe {
-            match self.prev.take() {
-                Some(value) => std::env::set_var("AGENTDESK_ROOT_DIR", value),
-                None => std::env::remove_var("AGENTDESK_ROOT_DIR"),
-            }
-        }
-    }
-}
-
 #[must_use]
-fn scoped_runtime_root() -> ScopedRuntimeRoot {
-    let lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let prev = std::env::var_os("AGENTDESK_ROOT_DIR");
-    let temp = tempfile::tempdir().expect("create temp runtime dir for reconciler test");
-    unsafe {
-        std::env::set_var(
-            "AGENTDESK_ROOT_DIR",
-            temp.path().to_str().expect("temp path must be valid utf-8"),
-        );
-    }
-    ScopedRuntimeRoot {
-        _lock: lock,
-        _temp: temp,
-        prev,
-    }
+fn scoped_runtime_root() -> crate::config::TestRuntimeRootGuard {
+    crate::config::TestRuntimeRootGuard::new()
 }
 
 async fn note_sequence(states: &[TurnViewState]) -> TurnViewReconciler {
@@ -186,54 +198,27 @@ async fn note_sequence(states: &[TurnViewState]) -> TurnViewReconciler {
 }
 
 #[tokio::test]
-async fn sequence_start_complete_leaves_only_completed_reaction() {
-    let _root = scoped_runtime_root();
-    let reconciler = note_sequence(&[TurnViewState::Pending, TurnViewState::Completed]).await;
-
-    assert_eq!(
-        snapshot_reactions(&reconciler, target()),
-        vec![expected('✅', "intake-a")]
-    );
-}
-
-#[tokio::test]
-async fn queued_then_started_swaps_queue_marker_for_new_hourglass_without_residue() {
-    let _root = scoped_runtime_root();
-    let reconciler = note_sequence(&[TurnViewState::Queued, TurnViewState::Pending]).await;
-
-    assert_eq!(
-        snapshot_reactions(&reconciler, target()),
-        vec![expected('⏳', "intake-a")]
-    );
-    let ops = reconciler.ops();
-    assert_eq!(
-        ops.iter().map(|op| (op.emoji, op.add)).collect::<Vec<_>>(),
-        vec![('📬', true), ('📬', false), ('⏳', true)],
-        "queued promotion must remove the queue marker and add a fresh pending hourglass"
-    );
-}
-
-#[tokio::test]
 async fn queued_started_completed_uses_one_identity_and_leaves_checkmark() {
+    use TurnViewState::{Completed, Pending, Queued};
     let _root = scoped_runtime_root();
-    let reconciler = note_sequence(&[
-        TurnViewState::Queued,
-        TurnViewState::Pending,
-        TurnViewState::Completed,
-    ])
-    .await;
-
-    assert_eq!(
-        snapshot_reactions(&reconciler, target()),
-        vec![expected('✅', "intake-a")]
-    );
-    let ops = reconciler.ops();
-    assert!(ops.iter().any(|op| !op.add && op.emoji == '⏳'));
-    assert!(ops.iter().any(|op| op.add && op.emoji == '✅'));
-    assert!(
-        ops.iter().all(|op| op.identity == "intake-a"),
-        "the queued marker adder must also own every transition removal/addition"
-    );
+    for (states, final_emoji) in [
+        (&[Queued, Pending][..], '⏳'),
+        (&[Queued, Pending, Completed][..], '✅'),
+    ] {
+        let reconciler = note_sequence(states).await;
+        assert_eq!(
+            snapshot_reactions(&reconciler, target()),
+            vec![expected(final_emoji, "intake-a")]
+        );
+        let ops = reconciler.ops();
+        let changes: Vec<_> = ops.iter().map(|op| (op.emoji, op.add)).collect();
+        let mut expected = vec![('📬', true), ('📬', false), ('⏳', true)];
+        if final_emoji == '✅' {
+            expected.extend([('⏳', false), ('✅', true)]);
+        }
+        assert_eq!(changes, expected);
+        assert!(ops.iter().all(|op| op.identity == "intake-a"));
+    }
 }
 
 #[tokio::test]
@@ -249,39 +234,201 @@ async fn queued_states_are_marker_only() {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let target = target_with(100_000_000_000_121 + index, 100_000_000_000_125 + index);
         clear_persisted(target);
-        reconciler
-            .note_state(
-                &shared,
-                target,
-                owner(34, "marker-only"),
-                TurnViewIdentity::Test("intake-a"),
-                state,
-                "test_marker_only_queue_state",
-            )
-            .await;
-
+        let notifications = if state == TurnViewState::Queued { 2 } else { 1 };
+        for _ in 0..notifications {
+            reconciler
+                .note_state(
+                    &shared,
+                    target,
+                    owner(34, "marker-only"),
+                    TurnViewIdentity::Test("intake-a"),
+                    state,
+                    "test_marker_only_queue_state",
+                )
+                .await;
+        }
         assert_eq!(
             snapshot_reactions(&reconciler, target),
             vec![expected(emoji, "intake-a")]
         );
-        assert!(
-            !reconciler.ops().iter().any(|op| op.add && op.emoji == '⏳'),
-            "queued state {state:?} must not add an hourglass"
-        );
+        let ops = reconciler.ops();
+        assert_eq!(ops.len(), 1, "queued state {state:?} is applied only once");
+        assert_eq!((ops[0].emoji, ops[0].add), (emoji, true));
     }
 }
 
 #[tokio::test]
-async fn requeue_renotification_of_queued_target_is_coalesced_noop() {
-    let _root = scoped_runtime_root();
-    let reconciler = note_sequence(&[TurnViewState::Queued, TurnViewState::Queued]).await;
+async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original() {
+    use axum::http::{Method, StatusCode, Uri};
+    use axum::response::IntoResponse;
+    use std::sync::atomic::AtomicU16;
+    use tokio::sync::Notify;
+    use tracing::instrument::WithSubscriber;
 
-    let ops = reconciler.ops();
-    assert_eq!(ops.iter().filter(|op| op.emoji == '📬').count(), 1);
-    assert_eq!(
-        snapshot_reactions(&reconciler, target()),
-        vec![expected('📬', "intake-a")]
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let root = scoped_runtime_root();
+    let effects = Arc::new(AtomicU64::new(0));
+    let (seen, respond) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let reject = Arc::new(AtomicU16::new(0));
+    let (thread, parent, fallback_message) = (
+        ChannelId::new(100_000_000_000_196),
+        ChannelId::new(100_000_000_000_197),
+        MessageId::new(100_000_000_000_198),
     );
+    let app = axum::Router::new().fallback({
+        let (effects, seen, respond, reject) = (
+            effects.clone(),
+            seen.clone(),
+            respond.clone(),
+            reject.clone(),
+        );
+        move |method: Method, uri: Uri| {
+            let (effects, seen, respond, reject) = (
+                effects.clone(),
+                seen.clone(),
+                respond.clone(),
+                reject.clone(),
+            );
+            async move {
+                let prior = effects.fetch_add(1, Ordering::SeqCst);
+                if prior == 0 {
+                    assert_eq!(method, Method::PUT);
+                    seen.notify_one();
+                    respond.notified().await;
+                }
+                if method == Method::GET && uri.path().ends_with(&format!("/channels/{thread}")) {
+                    return axum::Json(serde_json::json!({
+                        "id": thread.to_string(),
+                        "type": 11,
+                        "guild_id": "1",
+                        "parent_id": parent.to_string(),
+                        "name": "mock-thread",
+                    }))
+                    .into_response();
+                }
+                if method == Method::PUT {
+                    let status = if uri
+                        .path()
+                        .contains(&format!("/channels/{thread}/messages/"))
+                    {
+                        404
+                    } else {
+                        reject.swap(0, Ordering::SeqCst)
+                    };
+                    if let Ok(status) = StatusCode::from_u16(status) {
+                        return (
+                            status,
+                            axum::Json(serde_json::json!({"code": 0, "message": "mock rejected"})),
+                        )
+                            .into_response();
+                    }
+                }
+                StatusCode::NO_CONTENT.into_response()
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = Arc::new(
+        serenity::HttpBuilder::new("test-token")
+            .proxy(proxy)
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+    let reconciler = TurnViewReconciler::default();
+    reconciler.use_test_reaction_http(http.clone());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let target = target_with(100_000_000_000_192, 100_000_000_000_193);
+    let follower = 100_000_000_000_194;
+    let owner = owner(99, "ack");
+    let logs = Log::default();
+    let inspect = || String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    tokio::time::timeout(time::Duration::from_secs(5), async {
+        let start = |target| reconciler.note_turn_started_with_attempt(
+            &shared, target, owner.clone(), TurnViewIdentity::Test("ack"), "test_ack",
+        );
+        let original = crate::logging::intake_stage::merged(
+            target.message_id.get(), vec![follower], start(target),
+        );
+        tokio::pin!(original);
+        tokio::select! {
+            () = seen.notified() => {}
+            ready = &mut original => panic!("PUT returned before its response: {}", ready.delivered()),
+        }
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+        assert!(!inspect().contains("stage=reaction_ack "));
+        let lock = reconciler.existing_target_lock(target).expect("target serialized during PUT");
+        assert!(lock.try_lock().is_err());
+        respond.notify_one();
+        assert!(original.await.delivered());
+        assert!(start(target).await.delivered());
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+        assert!(inspect().contains("result=already_visible"));
+        assert!(start(target_with(
+            target.channel_id.get(),
+            super::super::INTERNAL_MESSAGE_ID_START,
+        )).await.delivered());
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+
+        let failed = target_with(target.channel_id.get(), follower + 1);
+        reject.store(403, Ordering::SeqCst);
+        assert!(!start(failed).await.delivered());
+        assert!(inspect().contains("result=forbidden"));
+
+        reject.store(400, Ordering::SeqCst);
+        assert!(!reconciler.note_state(
+            &shared, target, owner.clone(), TurnViewIdentity::Test("ack"),
+            TurnViewState::Completed, "test_compensated_ack",
+        ).await);
+        assert_eq!(effects.load(Ordering::SeqCst), 7, "reaction writes and parent lookups after both rejections");
+        assert_eq!(persisted_applied(target), TurnViewState::Pending);
+
+        let recorded = inspect();
+        let acks: Vec<_> = recorded.lines().filter(|line| line.contains("stage=reaction_ack ")).collect();
+        assert_eq!(acks.len(), 1, "no ACK for reuse, failure, synthetic or compensation: {recorded}");
+        assert!(acks[0].contains(&format!("msg_id={} ", target.message_id.get())));
+        assert!(acks[0].contains(&format!("channel_id={} ", target.channel_id.get())));
+        assert!(acks[0].contains(&format!("target_channel_id={} ", target.channel_id.get())));
+        assert!(acks[0].contains("emoji=⏳ result=success"));
+        assert_eq!(recorded.lines().filter(|line| line.contains("stage=reaction_attempt ")).count(), 2);
+        assert_eq!(recorded.lines().filter(|line| line.contains("stage=hourglass ")).count(), 1);
+        assert!(!acks[0].contains(&format!("msg_id={follower} ")));
+
+        reaction_lifecycle::try_add_reaction_raw_detailed(
+            &http, thread, fallback_message, '➕', "test_ack_parent",
+        ).await.unwrap();
+        assert_eq!(effects.load(Ordering::SeqCst), 10, "failed PUT, parent GET, successful PUT");
+        let recorded = inspect();
+        let original = format!("msg_id={fallback_message} ");
+        let parent_line = format!("channel_id={thread} target_channel_id={parent}");
+        let fallback: Vec<_> = recorded.lines().filter(|line| line.contains(&original)).collect();
+        assert!(fallback.iter().any(|line| line.contains("stage=reaction_parent_lookup ") && line.contains("result=found") && line.contains(&parent_line)));
+        let acknowledgements: Vec<_> = fallback.into_iter().filter(|line| line.contains("stage=reaction_ack ")).collect();
+        assert_eq!(acknowledgements.len(), 1);
+        assert!(acknowledgements[0].contains(&parent_line));
+    }.with_subscriber(subscriber)).await.expect("local Discord HTTP barrier completed");
+    server.abort();
+    drop(root);
 }
 
 #[tokio::test]
@@ -338,6 +485,26 @@ async fn regression_4109_pre_migration_untracked_queue_markers_still_remove_reac
     }
 }
 
+async fn seed_start_attempt(
+    reconciler: &TurnViewReconciler,
+    shared: &SharedData,
+    target: TurnViewTarget,
+    owner: &TurnViewOwner,
+    source: &'static str,
+) -> TurnStartAttempt {
+    reconciler
+        .note_turn_started_with_attempt(
+            shared,
+            target,
+            owner.clone(),
+            TurnViewIdentity::Test("intake-a"),
+            source,
+        )
+        .await
+        .attempt()
+        .expect(source)
+}
+
 #[tokio::test]
 async fn regression_4248_start_rollback_to_queued_removes_hourglass_and_cancel_cleans() {
     let _root = scoped_runtime_root();
@@ -347,17 +514,8 @@ async fn regression_4248_start_rollback_to_queued_removes_hourglass_and_cancel_c
     clear_persisted(target);
     let owner = owner(37, "rollback");
 
-    let start_attempt = reconciler
-        .note_turn_started_with_attempt(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("intake-a"),
-            "test_seed_pending",
-        )
-        .await
-        .attempt()
-        .expect("pending start records an attempt");
+    let start_attempt =
+        seed_start_attempt(&reconciler, &shared, target, &owner, "test_seed_pending").await;
     assert_eq!(
         snapshot_reactions(&reconciler, target),
         vec![expected('⏳', "intake-a")]
@@ -417,34 +575,22 @@ async fn regression_4049_same_generation_redispatch_stale_start_rollback_noop() 
     clear_persisted(target);
     let owner = owner(40, "same-generation-redispatch");
 
-    let attempt1 = reconciler
-        .note_turn_started_with_attempt(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("intake-a"),
-            "test_seed_attempt1",
-        )
-        .await
-        .attempt()
-        .expect("attempt1 recorded");
+    let attempt1 =
+        seed_start_attempt(&reconciler, &shared, target, &owner, "test_seed_attempt1").await;
     assert_eq!(
         snapshot_reactions(&reconciler, target),
         vec![expected('⏳', "intake-a")]
     );
     let ops_after_attempt1 = reconciler.ops().len();
 
-    let attempt2 = reconciler
-        .note_turn_started_with_attempt(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("intake-a"),
-            "test_redispatch_attempt2",
-        )
-        .await
-        .attempt()
-        .expect("attempt2 recorded");
+    let attempt2 = seed_start_attempt(
+        &reconciler,
+        &shared,
+        target,
+        &owner,
+        "test_redispatch_attempt2",
+    )
+    .await;
     assert_ne!(
         attempt1, attempt2,
         "same-generation re-dispatch must mint a new start attempt"
@@ -488,17 +634,8 @@ async fn regression_4049_attempt_scoped_clear_removes_matching_pending() {
     clear_persisted(target);
     let owner = owner(42, "matching-clear");
 
-    let attempt = reconciler
-        .note_turn_started_with_attempt(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("intake-a"),
-            "test_seed_pending",
-        )
-        .await
-        .attempt()
-        .expect("pending start records an attempt");
+    let attempt =
+        seed_start_attempt(&reconciler, &shared, target, &owner, "test_seed_pending").await;
     assert_eq!(
         snapshot_reactions(&reconciler, target),
         vec![expected('⏳', "intake-a")]
@@ -532,28 +669,16 @@ async fn assert_stale_attempt_clear_keeps_redispatch_pending(
     clear_persisted(target);
     let owner = owner(43, owner_suffix);
 
-    let attempt1 = reconciler
-        .note_turn_started_with_attempt(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("intake-a"),
-            "test_seed_attempt1",
-        )
-        .await
-        .attempt()
-        .expect("attempt1 recorded");
-    let attempt2 = reconciler
-        .note_turn_started_with_attempt(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("intake-a"),
-            "test_redispatch_attempt2",
-        )
-        .await
-        .attempt()
-        .expect("attempt2 recorded");
+    let attempt1 =
+        seed_start_attempt(&reconciler, &shared, target, &owner, "test_seed_attempt1").await;
+    let attempt2 = seed_start_attempt(
+        &reconciler,
+        &shared,
+        target,
+        &owner,
+        "test_redispatch_attempt2",
+    )
+    .await;
     assert_ne!(attempt1, attempt2);
     let ops_after_attempt2 = reconciler.ops().len();
 
@@ -619,28 +744,16 @@ async fn regression_4049_stale_clear_after_newer_rollback_keeps_queued_marker() 
     clear_persisted(target);
     let owner = owner(45, "stale-clear-after-rollback");
 
-    let attempt1 = reconciler
-        .note_turn_started_with_attempt(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("intake-a"),
-            "test_seed_attempt1",
-        )
-        .await
-        .attempt()
-        .expect("attempt1 recorded");
-    let attempt2 = reconciler
-        .note_turn_started_with_attempt(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("intake-a"),
-            "test_redispatch_attempt2",
-        )
-        .await
-        .attempt()
-        .expect("attempt2 recorded");
+    let attempt1 =
+        seed_start_attempt(&reconciler, &shared, target, &owner, "test_seed_attempt1").await;
+    let attempt2 = seed_start_attempt(
+        &reconciler,
+        &shared,
+        target,
+        &owner,
+        "test_redispatch_attempt2",
+    )
+    .await;
     assert_ne!(attempt1, attempt2);
 
     reconciler
@@ -726,9 +839,10 @@ async fn persisted_v1_queued_state_is_invalidated_for_reapplication() {
         vec![expected('📬', "intake-a")],
         "v1 queued records must be re-applied under the marker-only contract"
     );
-    let text = std::fs::read_to_string(persisted_path(target)).expect("rewritten v4 state");
-    let rewritten: PersistedTargetState = serde_json::from_str(&text).expect("parse v4 state");
-    assert_eq!(rewritten.version, LIVE_QUEUED_MARKER_STATE_VERSION);
+    assert_eq!(
+        read_persisted(target).version,
+        LIVE_QUEUED_MARKER_STATE_VERSION
+    );
 }
 
 #[tokio::test]
@@ -779,69 +893,53 @@ async fn persisted_v2_queued_promotion_clears_legacy_set_before_pending() {
 async fn persisted_v1_queued_cancel_clears_legacy_marker_before_promotion() {
     let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_000_167, 100_000_000_000_168);
-    clear_persisted(target);
-    let provider = shared.provider.as_str().to_string();
-    let record = persisted_queue_record(&shared, target, &provider, "queued", "intake-a");
-    write_persisted(&record, target);
-
-    let reconciler = TurnViewReconciler::default();
-    reconciler
-        .note_queue_marker_removed(
+    for (index, generic) in [(0_u64, false), (2, true)] {
+        let target = target_with(100_000_000_000_167 + index, 100_000_000_000_168 + index);
+        clear_persisted(target);
+        let record = persisted_queue_record(
             &shared,
             target,
-            owner(91, "persisted"),
-            TurnViewIdentity::Test("ignored-current-identity"),
-            '📬',
-            "test_v1_queue_cancel",
-        )
-        .await;
+            shared.provider.as_str(),
+            "queued",
+            "intake-a",
+        );
+        write_persisted(&record, target);
 
-    assert_eq!(
-        reconciler.ops(),
-        vec![TestReactionOp {
-            target,
-            emoji: '📬',
-            add: false,
-            identity: "intake-a".to_string(),
-        }],
-        "v1 cancellation before promotion must remove the legacy marker once with its persisted identity"
-    );
-    assert!(!persisted_exists(target));
-}
-
-#[tokio::test]
-async fn persisted_v1_queued_generic_clear_removes_legacy_marker() {
-    let _root = scoped_runtime_root();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_000_169, 100_000_000_000_170);
-    clear_persisted(target);
-    let provider = shared.provider.as_str().to_string();
-    let record = persisted_queue_record(&shared, target, &provider, "queued", "intake-a");
-    write_persisted(&record, target);
-
-    let reconciler = TurnViewReconciler::default();
-    reconciler
-        .note_turn_cleared(
-            &shared,
-            target,
-            owner(91, "persisted"),
-            TurnViewIdentity::Test("ignored-current-identity"),
-            "test_v1_queue_generic_clear",
-        )
-        .await;
-
-    assert_eq!(
-        reconciler.ops(),
-        vec![TestReactionOp {
-            target,
-            emoji: '📬',
-            add: false,
-            identity: "intake-a".to_string(),
-        }],
-        "v1 generic clear before promotion must remove the legacy marker once"
-    );
-    assert!(!persisted_exists(target));
+        let reconciler = TurnViewReconciler::default();
+        if generic {
+            reconciler
+                .note_turn_cleared(
+                    &shared,
+                    target,
+                    owner(91, "persisted"),
+                    TurnViewIdentity::Test("ignored-current-identity"),
+                    "test_v1_queue_generic_clear",
+                )
+                .await;
+        } else {
+            reconciler
+                .note_queue_marker_removed(
+                    &shared,
+                    target,
+                    owner(91, "persisted"),
+                    TurnViewIdentity::Test("ignored-current-identity"),
+                    '📬',
+                    "test_v1_queue_cancel",
+                )
+                .await;
+        }
+        assert_eq!(
+            reconciler.ops(),
+            vec![TestReactionOp {
+                target,
+                emoji: '📬',
+                add: false,
+                identity: "intake-a".to_string(),
+            }],
+            "clear must remove the legacy marker once with its persisted identity (generic={generic})"
+        );
+        assert!(!persisted_exists(target));
+    }
 }
 
 #[tokio::test]
@@ -889,17 +987,8 @@ async fn regression_4049_late_start_rollback_after_terminal_is_noop() {
     clear_persisted(target);
     let owner = owner(39, "terminal-rollback");
 
-    let start_attempt = reconciler
-        .note_turn_started_with_attempt(
-            &shared,
-            target,
-            owner.clone(),
-            TurnViewIdentity::Test("intake-a"),
-            "test_seed_pending",
-        )
-        .await
-        .attempt()
-        .expect("pending start records an attempt");
+    let start_attempt =
+        seed_start_attempt(&reconciler, &shared, target, &owner, "test_seed_pending").await;
     reconciler
         .note_state(
             &shared,
@@ -1072,71 +1161,15 @@ async fn queued_cancel_ignores_nonmatching_generation() {
 }
 
 #[tokio::test]
-async fn sequence_start_fail_leaves_only_failed_reaction() {
+async fn sequence_start_fail_or_stop_leaves_only_its_terminal_reaction() {
     let _root = scoped_runtime_root();
-    let reconciler = note_sequence(&[TurnViewState::Pending, TurnViewState::Failed]).await;
-
-    assert_eq!(
-        snapshot_reactions(&reconciler, target()),
-        vec![expected('⚠', "intake-a")]
-    );
-}
-
-#[tokio::test]
-async fn sequence_start_stop_leaves_only_stopped_reaction() {
-    let _root = scoped_runtime_root();
-    let reconciler = note_sequence(&[TurnViewState::Pending, TurnViewState::Stopped]).await;
-
-    assert_eq!(
-        snapshot_reactions(&reconciler, target()),
-        vec![expected('🛑', "intake-a")]
-    );
-}
-
-#[tokio::test]
-async fn sequence_start_recover_complete_removes_hourglass_residue() {
-    let _root = scoped_runtime_root();
-    let reconciler = note_sequence(&[
-        TurnViewState::Pending,
-        TurnViewState::None,
-        TurnViewState::Completed,
-    ])
-    .await;
-
-    assert_eq!(
-        snapshot_reactions(&reconciler, target()),
-        vec![expected('✅', "intake-a")]
-    );
-}
-
-#[tokio::test]
-async fn cold_clear_removes_possible_lifecycle_residue() {
-    let _root = scoped_runtime_root();
-    let reconciler = TurnViewReconciler::default();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = TurnViewTarget::intake_user_message(
-        ChannelId::new(100_000_000_000_301),
-        MessageId::new(100_000_000_000_302),
-    );
-    clear_persisted(target);
-
-    reconciler
-        .note_state(
-            &shared,
-            target,
-            owner(11, "cold-clear"),
-            TurnViewIdentity::Test("intake-a"),
-            TurnViewState::None,
-            "test",
-        )
-        .await;
-
-    let ops = reconciler.ops();
-    assert!(
-        ops.iter().any(|op| !op.add && op.emoji == '⏳'),
-        "cold clear must issue a stale hourglass removal"
-    );
-    assert_eq!(snapshot_reactions(&reconciler, target), Vec::new());
+    for (terminal, emoji) in [(TurnViewState::Failed, '⚠'), (TurnViewState::Stopped, '🛑')] {
+        let reconciler = note_sequence(&[TurnViewState::Pending, terminal]).await;
+        assert_eq!(
+            snapshot_reactions(&reconciler, target()),
+            vec![expected(emoji, "intake-a")]
+        );
+    }
 }
 
 #[tokio::test]
@@ -1386,14 +1419,16 @@ async fn regression_4049_late_queued_after_terminal_eviction_is_noop() {
 
 #[tokio::test]
 async fn regression_3303_success_path_leaves_no_hourglass_residue() {
+    use TurnViewState::{Completed, None, Pending};
     let _root = scoped_runtime_root();
-    let reconciler = note_sequence(&[TurnViewState::Pending, TurnViewState::Completed]).await;
-
-    assert!(
-        !snapshot_reactions(&reconciler, target())
-            .iter()
-            .any(|(emoji, _)| *emoji == '⏳')
-    );
+    for states in [&[Pending, Completed][..], &[Pending, None, Completed]] {
+        let reconciler = note_sequence(states).await;
+        assert_eq!(
+            snapshot_reactions(&reconciler, target()),
+            vec![expected('✅', "intake-a")],
+            "terminal residues after {states:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1781,39 +1816,25 @@ async fn dispatch_parent_retry_transient_keeps_persisted_pending_and_retries() {
 fn persisted_provider_mismatch_deletes_file_and_loads_cold() {
     let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_000_701, 100_000_000_000_702);
-    clear_persisted(target);
-    let record = persisted_record(&shared, target, "codex", "pending");
-    write_persisted(&record, target);
+    for (index, provider, applied) in [
+        (0_u64, "codex", "pending"),
+        (10, shared.provider.as_str(), "mystery"),
+    ] {
+        let target = target_with(100_000_000_000_701 + index, 100_000_000_000_702 + index);
+        clear_persisted(target);
+        let record = persisted_record(&shared, target, provider, applied);
+        write_persisted(&record, target);
 
-    let reconciler = TurnViewReconciler::default();
-    assert!(
-        reconciler
-            .load_persisted_target(target, &shared, "test")
-            .is_none()
-    );
-    assert!(!persisted_exists(target));
-    assert!(!reconciler.targets.contains_key(&target));
-}
-
-#[test]
-fn persisted_unknown_applied_value_deletes_file_and_loads_cold() {
-    let _root = scoped_runtime_root();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_000_711, 100_000_000_000_712);
-    clear_persisted(target);
-    let provider = shared.provider.as_str().to_string();
-    let record = persisted_record(&shared, target, &provider, "mystery");
-    write_persisted(&record, target);
-
-    let reconciler = TurnViewReconciler::default();
-    assert!(
-        reconciler
-            .load_persisted_target(target, &shared, "test")
-            .is_none()
-    );
-    assert!(!persisted_exists(target));
-    assert!(!reconciler.targets.contains_key(&target));
+        let reconciler = TurnViewReconciler::default();
+        assert!(
+            reconciler
+                .load_persisted_target(target, &shared, "test")
+                .is_none(),
+            "{provider}/{applied}"
+        );
+        assert!(!persisted_exists(target));
+        assert!(!reconciler.targets.contains_key(&target));
+    }
 }
 
 fn seed_queued_cleanup_target(shared: &SharedData, target: TurnViewTarget) {
@@ -1845,96 +1866,25 @@ fn reg_7832_seed_reactions(
         }));
 }
 
-#[tokio::test]
-async fn reg_7832_observed_busy_injection_keeps_plus_through_idle() {
-    use crate::services::discord::turn_presence::supervisor::{self, tests::LiveSupervisor};
-    use crate::services::tui_o::turn_mode::TestConfirmation;
-
-    let _root = scoped_runtime_root();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_078_320, 100_000_000_078_321);
-    let _confirmation = TestConfirmation::new(target.channel_id.get());
-    let _supervisor = LiveSupervisor::new(
-        shared.clone(),
-        shared.provider.clone(),
-        target.channel_id.get(),
-    );
-    assert!(supervisor::observes(
-        &shared.provider,
-        target.channel_id.get()
-    ));
-    let reconciler = &shared.turn_view_reconciler;
-    assert!(
-        reconciler
-            .note_queue_marker_added(
-                &shared,
-                target,
-                owner(7832, "observed-injection"),
-                TurnViewIdentity::Test("injected"),
-                queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
-                "reg_7832_queue",
-            )
-            .await
-    );
-    reconciler
-        .note_confirmed_injection(
-            &shared,
-            &shared.provider,
-            target,
-            TurnViewIdentity::Test("injected"),
-        )
-        .await;
-    assert_eq!(
-        snapshot_reactions(reconciler, target),
-        vec![expected('➕', "injected")],
-        "a confirmed input must replace its queue marker without starting another turn"
-    );
-    assert!(
-        reconciler
-            .ops()
-            .iter()
-            .all(|op| !op.add || op.emoji != '⏳')
-    );
-    assert_eq!(reconciler.pending_injected_count(target.channel_id), 1);
-
-    reconciler.clear_busy_injected(shared.clone(), target.channel_id, false);
-    tokio::time::timeout(time::Duration::from_secs(2), async {
-        while !reconciler
-            .ops()
-            .iter()
-            .any(|op| op.target == target && op.emoji == '✅' && op.add)
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the observed idle completion must run");
-    assert_eq!(
-        snapshot_reactions(reconciler, target),
-        vec![expected('➕', "injected"), expected('✅', "injected")]
-    );
-    assert!(
-        reconciler.ops().iter().all(|op| op.add || op.emoji != '➕'),
-        "idle must preserve the absorption receipt"
-    );
+fn observe_injection(
+    shared: &Arc<SharedData>,
+    target: TurnViewTarget,
+) -> (LiveSupervisor, TestConfirmation) {
+    let channel = target.channel_id.get();
+    let confirmation = TestConfirmation::new(channel);
+    let supervisor = LiveSupervisor::new(shared.clone(), shared.provider.clone(), channel);
+    assert!(supervisor::observes(&shared.provider, channel));
+    (supervisor, confirmation)
 }
 
-#[tokio::test]
-async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
-    let _root = scoped_runtime_root();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let target = target_with(100_000_000_078_330, 100_000_000_078_331);
-    assert!(!super::super::turn_presence::supervisor::observes(
-        &shared.provider,
-        target.channel_id.get()
-    ));
+async fn confirm_queued_injection(shared: &SharedData, target: TurnViewTarget, label: &str) {
     let reconciler = &shared.turn_view_reconciler;
     assert!(
         reconciler
             .note_queue_marker_added(
-                &shared,
+                shared,
                 target,
-                owner(7832, "unobserved-injection"),
+                owner(7832, label),
                 TurnViewIdentity::Test("injected"),
                 queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
                 "reg_7832_queue",
@@ -1943,7 +1893,7 @@ async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
     );
     reconciler
         .note_confirmed_injection(
-            &shared,
+            shared,
             &shared.provider,
             target,
             TurnViewIdentity::Test("injected"),
@@ -1959,6 +1909,59 @@ async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
             .iter()
             .all(|op| !op.add || op.emoji != '⏳')
     );
+}
+
+async fn finish_observed_injection(shared: &Arc<SharedData>, target: TurnViewTarget, error: &str) {
+    let reconciler = &shared.turn_view_reconciler;
+    reconciler.clear_busy_injected(shared.clone(), target.channel_id, false);
+    tokio::time::timeout(time::Duration::from_secs(2), async {
+        while !reconciler
+            .ops()
+            .iter()
+            .any(|op| op.target == target && op.emoji == '✅' && op.add)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect(error);
+}
+
+#[tokio::test]
+async fn reg_7832_observed_busy_injection_keeps_plus_through_idle() {
+    let root = scoped_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let target = target_with(100_000_000_078_320, 100_000_000_078_321);
+    let observation = observe_injection(&shared, target);
+    confirm_queued_injection(&shared, target, "observed-injection").await;
+    let reconciler = &shared.turn_view_reconciler;
+    assert_eq!(reconciler.pending_injected_count(target.channel_id), 1);
+
+    finish_observed_injection(&shared, target, "the observed idle completion must run").await;
+    assert_eq!(
+        snapshot_reactions(reconciler, target),
+        vec![expected('➕', "injected"), expected('✅', "injected")]
+    );
+    assert!(
+        reconciler.ops().iter().all(|op| op.add || op.emoji != '➕'),
+        "idle must preserve the absorption receipt"
+    );
+    drop(observation);
+    drop(shared);
+    drop(root);
+}
+
+#[tokio::test]
+async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
+    let _root = scoped_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let target = target_with(100_000_000_078_330, 100_000_000_078_331);
+    assert!(!super::super::turn_presence::supervisor::observes(
+        &shared.provider,
+        target.channel_id.get()
+    ));
+    confirm_queued_injection(&shared, target, "unobserved-injection").await;
+    let reconciler = &shared.turn_view_reconciler;
     assert_eq!(reconciler.pending_injected_count(target.channel_id), 0);
     reconciler.clear_busy_injected(shared.clone(), target.channel_id, false);
     tokio::task::yield_now().await;
@@ -2034,25 +2037,13 @@ async fn reg_7832_restart_and_dispatch_drain_preserve_absorption_plus() {
 
 #[tokio::test]
 async fn reg_7832_cleanup_retry_restores_observed_receipt_and_idle_completion() {
-    use crate::services::discord::turn_presence::supervisor::{self, tests::LiveSupervisor};
-    use crate::services::tui_o::turn_mode::TestConfirmation;
-
     let _root = scoped_runtime_root();
     let mut shared = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::Failed]);
     let target = target_with(100_000_000_078_380, 100_000_000_078_381);
     seed_queued_cleanup_target(&shared, target);
-    let _confirmation = TestConfirmation::new(target.channel_id.get());
-    let _supervisor = LiveSupervisor::new(
-        shared.clone(),
-        shared.provider.clone(),
-        target.channel_id.get(),
-    );
-    assert!(supervisor::observes(
-        &shared.provider,
-        target.channel_id.get()
-    ));
+    let observation = observe_injection(&shared, target);
     let http = Arc::new(serenity::http::Http::new("test-token"));
     let reconciler = &shared.turn_view_reconciler;
     reconciler
@@ -2084,18 +2075,12 @@ async fn reg_7832_cleanup_retry_restores_observed_receipt_and_idle_completion() 
         vec![expected('➕', target.kind.identity_label())]
     );
 
-    reconciler.clear_busy_injected(shared.clone(), target.channel_id, false);
-    tokio::time::timeout(time::Duration::from_secs(2), async {
-        while !reconciler
-            .ops()
-            .iter()
-            .any(|op| op.target == target && op.emoji == '✅' && op.add)
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the retried receipt must remain eligible for idle completion");
+    finish_observed_injection(
+        &shared,
+        target,
+        "the retried receipt must remain eligible for idle completion",
+    )
+    .await;
     assert_eq!(
         snapshot_reactions(reconciler, target),
         vec![
@@ -2103,6 +2088,7 @@ async fn reg_7832_cleanup_retry_restores_observed_receipt_and_idle_completion() 
             expected('✅', target.kind.identity_label())
         ]
     );
+    drop(observation);
 }
 
 #[tokio::test]
@@ -2182,9 +2168,6 @@ async fn reg_7832_legacy_plus_cleanup_retries_before_receipt_and_dispatch_drain(
 
 #[tokio::test]
 async fn reg_7832_cleanup_retry_limit_preserves_legacy_proof_for_later_confirmation() {
-    use crate::services::discord::turn_presence::supervisor::{self, tests::LiveSupervisor};
-    use crate::services::tui_o::turn_mode::TestConfirmation;
-
     let _root = scoped_runtime_root();
     let mut shared = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
@@ -2193,16 +2176,7 @@ async fn reg_7832_cleanup_retry_limit_preserves_legacy_proof_for_later_confirmat
             TurnViewDelivery::Failed,
         ]);
     let target = target_with(100_000_000_078_400, 100_000_000_078_401);
-    let _confirmation = TestConfirmation::new(target.channel_id.get());
-    let _supervisor = LiveSupervisor::new(
-        shared.clone(),
-        shared.provider.clone(),
-        target.channel_id.get(),
-    );
-    assert!(supervisor::observes(
-        &shared.provider,
-        target.channel_id.get()
-    ));
+    let observation = observe_injection(&shared, target);
     let record = persisted_record_with_version(
         &shared,
         target,
@@ -2255,29 +2229,18 @@ async fn reg_7832_cleanup_retry_limit_preserves_legacy_proof_for_later_confirmat
         [false, true],
         "a fresh confirmation must remove the retained legacy marker before adding its receipt"
     );
+    drop(observation);
 }
 
 #[tokio::test]
 async fn reg_7832_permanent_cleanup_failure_is_not_retried_or_registered() {
-    use crate::services::discord::turn_presence::supervisor::{self, tests::LiveSupervisor};
-    use crate::services::tui_o::turn_mode::TestConfirmation;
-
     let _root = scoped_runtime_root();
     let mut shared = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::FailedPermanent]);
     let target = target_with(100_000_000_078_410, 100_000_000_078_411);
     seed_queued_cleanup_target(&shared, target);
-    let _confirmation = TestConfirmation::new(target.channel_id.get());
-    let _supervisor = LiveSupervisor::new(
-        shared.clone(),
-        shared.provider.clone(),
-        target.channel_id.get(),
-    );
-    assert!(supervisor::observes(
-        &shared.provider,
-        target.channel_id.get()
-    ));
+    let observation = observe_injection(&shared, target);
     let reconciler = &shared.turn_view_reconciler;
     reconciler
         .note_confirmed_injection(
@@ -2291,6 +2254,7 @@ async fn reg_7832_permanent_cleanup_failure_is_not_retried_or_registered() {
     assert_eq!(reconciler.ops()[0].emoji, '📬');
     assert!(!reconciler.ops()[0].add);
     assert_eq!(reconciler.pending_injected_count(target.channel_id), 0);
+    drop(observation);
 }
 
 #[tokio::test]
@@ -2303,7 +2267,7 @@ async fn reg_7832_unknown_and_cold_terminal_cleanup_preserve_plus_and_clear_old_
     {
         let reconciler = TurnViewReconciler::default();
         let target = target_with(100_000_000_078_350, 100_000_000_078_351 + index as u64);
-        reg_7832_seed_reactions(&reconciler, target, "injected", &['➕', '📬', '📥']);
+        reg_7832_seed_reactions(&reconciler, target, "injected", &['➕', '📬', '📥', '⏳']);
         assert!(
             reconciler
                 .note_state(

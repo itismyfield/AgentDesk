@@ -6,6 +6,20 @@
 
 use super::*;
 
+#[tokio::test]
+async fn utility_retries_held_agy_without_catching_up() {
+    for (utility, expected) in [(true, &["agy"][..]), (false, &["catch_up", "agy"][..])] {
+        let events = std::cell::RefCell::new(Vec::new());
+        periodic_recovery_pass(
+            utility,
+            async || events.borrow_mut().push("catch_up"),
+            async || events.borrow_mut().push("agy"),
+        )
+        .await;
+        assert_eq!(events.into_inner(), expected);
+    }
+}
+
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) async fn commit_restart_for_tests(
     shared: &Arc<SharedData>,
@@ -132,7 +146,7 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn carried_restart_marked(provider: &ProviderKind) -> bool {
+async fn carried_restart_marked(provider: &ProviderKind) -> bool {
     super::deferred_restart_marked(provider).await
 }
 

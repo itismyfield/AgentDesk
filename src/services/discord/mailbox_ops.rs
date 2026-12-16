@@ -14,10 +14,9 @@ use super::{
     PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER, ProviderKind, SharedData, UserId,
     VALVE_CLEARED_DISPATCH_MARKER_GRACE, apply_queue_exit_feedback, automatic_queue_progression,
     inflight, load_channel_pending_dispatch_marker, mailbox_finish,
-    mailbox_has_blocking_active_turn, mailbox_take_next_automatic_intervention, queue_io,
-    queue_persistence_context, schedule_deferred_idle_queue_kickoff,
-    schedule_deferred_idle_queue_kickoff_immediate, task_supervisor, tui_direct_pending_start,
-    turn_stop,
+    mailbox_has_blocking_active_turn, queue_io, queue_persistence_context,
+    schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
+    task_supervisor, tui_direct_pending_start, turn_stop,
 };
 use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
 
@@ -374,7 +373,13 @@ pub async fn idle_queue_take_next_soft_if_ready(
         return MailboxTakeNextSoftOutcome::default();
     }
 
-    mailbox_take_next_automatic_intervention(shared, provider, channel_id).await
+    super::queue_dispatch::mailbox_take_next_automatic_under_transition(
+        shared,
+        provider,
+        channel_id,
+        _transition_guard,
+    )
+    .await
 }
 
 pub async fn mailbox_abandon_pending_dispatch(
@@ -454,12 +459,9 @@ pub async fn mailbox_hydrate_pending_queue_from_disk(
     crate::services::turn_orchestrator::registry_purge::MailboxRefusal,
 > {
     let persistence = queue_persistence_context(shared, provider, channel_id);
-    mailbox_finish::try_restitution(shared, channel_id, |handle| async move {
-        handle
-            .hydrate_pending_queue_from_disk_or_refused(persistence)
-            .await
-    })
-    .await
+    shared
+        .hydrate_pending_queue_from_disk(channel_id, persistence)
+        .await
 }
 
 pub async fn mailbox_restart_drain_all(

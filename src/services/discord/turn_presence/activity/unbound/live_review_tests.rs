@@ -527,6 +527,13 @@ async fn s1e_actual_reading_revalidates_absence_and_has_no_busy_identity_pg() {
         "newer successful absence supersedes old publication"
     );
     assert!(second.publish_if_current(|| ()).await.is_some());
+    let core = rig.shared.core.lock().await;
+    assert!(
+        second.publish_if_current(|| ()).await.is_none(),
+        "unverifiable core must fail closed"
+    );
+    drop(core);
+    assert!(second.publish_if_current(|| ()).await.is_some());
     let marker = marker_path(&rig.name(), "host_kind");
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(marker, "process").unwrap();

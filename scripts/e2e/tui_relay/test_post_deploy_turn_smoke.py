@@ -86,7 +86,7 @@ class LiveShapedDiscord:
 
     def send(self, channel_id, content):  # noqa: ARG002
         sent = self._post(content, author=assertions.OUR_BOT_ID)
-        if content.startswith("!clear"):
+        if content.strip() == "!clear":
             if self.after_clear != "resume_old":
                 self.session_id = "00000000-0000-4000-8000-000000000002"
             self._post(CLEARED, author=self.provider_bot)
@@ -1190,12 +1190,7 @@ class CellResetTest(unittest.TestCase):
                 self.assertEqual(self.calls, [])
 
     def deploy_round_trip(self, *, run_all=False):
-        deploy = Path(os.environ.get("DEPLOY_SH_OVERRIDE", ROOT / "scripts/deploy-release.sh")).read_text()
-        names = ["_release_config_path", "_post_deploy_smoke_check_relay_round_trip",
-                 "_post_deploy_smoke_check_durable_record",
-                 "_post_deploy_smoke_run_turn_scenario", "_post_deploy_smoke_check_turn_scenarios"]
-        functions = "\n".join(name + "() {\n" + deploy.split(name + "() {\n", 1)[1].split("\n}\n", 1)[0]
-                              + "\n}" for name in names)
+        smoke = Path(os.environ.get("SMOKE_SH_OVERRIDE", ROOT / "scripts/e2e/post_deploy_smoke.sh"))
         release = self.root / "release"
         (release / "config").mkdir(parents=True, exist_ok=True)
         (release / "config/agentdesk.yaml").write_bytes(self.config.read_bytes())
@@ -1223,6 +1218,7 @@ out.mkdir(parents=True, exist_ok=True)
         script = """set -euo pipefail
 REPO=$1; fixture=$2; REL_PORT=$3; ADK_DEFAULT_LOOPBACK=127.0.0.1
 SCRIPT_DIR=$REPO/scripts
+. "$5"
 unset AGENTDESK_CONFIG
 ADK_REL=$fixture/release
 POST_DEPLOY_SMOKE_RELAY_CELL=claude-tui; POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-tui
@@ -1236,6 +1232,7 @@ POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
 POST_DEPLOY_SMOKE_E35_DEADLINE_S=900; POST_DEPLOY_SMOKE_LOG_PATH=$ADK_REL/logs/dcserver.stdout.log
 POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096; POST_DEPLOY_SMOKE_TURN_COVERAGE=''
 POST_DEPLOY_SMOKE_GATEWAY_READY_S=120; POST_DEPLOY_SMOKE_RELAY_PATH=''
+_release_config_path() { printf '%s\\n' "$ADK_REL/config/agentdesk.yaml"; }
 _post_deploy_smoke_note() { printf '%s\\n' "$1"; }
 _post_deploy_smoke_fail() { printf 'FAIL: %s\\n' "$1"; }
 _notify_channel() { printf 'NOTIFY: %s\\n' "$1"; }
@@ -1255,7 +1252,6 @@ python3() {
     esac
     command python3 "$@"
 }
-""" + functions + """
 rc=0
 _post_deploy_smoke_check_relay_round_trip || rc=1
 if [ "$4" = all ]; then
@@ -1265,8 +1261,8 @@ if [ "$4" = all ]; then
 fi
 exit "$rc"
 """
-        return subprocess.run(["bash", "-c", script, "fixture", str(ROOT), str(self.root),
-                               str(self.server.server_port), "all" if run_all else "e1"],
+        return subprocess.run(["/bin/bash", "-c", script, "fixture", str(ROOT), str(self.root),
+                               str(self.server.server_port), "all" if run_all else "e1", str(smoke)],
                               capture_output=True, text=True, timeout=120)
 
     def test_deploy_resets_both_cells_before_first_idle_guard(self):
@@ -1451,11 +1447,17 @@ class ScenarioPlanTests(unittest.TestCase):
     def test_captures_bound_the_clear_and_plan_is_idempotent(self):
         planned = clear_fresh_session.plan(self.scenario, cell="claude-tui")
         steps = planned["steps"]
-        clear = next(i for i, step in enumerate(steps) if step.get("send_discord_prompt", "").startswith("!clear "))
+        clear = next(i for i, step in enumerate(steps) if step.get("send_discord_prompt", "").strip() == "!clear")
         self.assertEqual(steps[clear - 1], {"capture_provider_session": {"label": "before_clear"}})
         self.assertEqual(steps[-1], {"capture_provider_session": {"label": "after_clear"}})
         self.assertEqual(steps[-2]["wait_for_discord_text"], "[E2E:E50:{run_id}:AFTER_CLEAR]")
         self.assertEqual(clear_fresh_session.plan(planned, cell="claude-tui"), planned)
+
+    def test_clear_plan_rejects_a_message_with_trailing_words(self):
+        clear = next(step for step in self.scenario["steps"] if step.get("send_discord_prompt") == "!clear")
+        clear["send_discord_prompt"] = "!clear now"
+        with self.assertRaisesRegex(ValueError, "one text !clear"):
+            clear_fresh_session.plan(self.scenario, cell="claude-tui")
 
     def test_pipe_plan_is_unchanged(self):
         self.assertEqual(clear_fresh_session.plan(self.scenario, cell="claude-pipe"), self.scenario)

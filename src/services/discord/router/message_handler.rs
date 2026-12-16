@@ -21,12 +21,10 @@ use super::turn_start::{
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_turn::{IntakeExecution, TurnKind};
 use crate::services::discord::session_runtime::load_session_runtime_state;
-#[cfg(unix)]
-use crate::services::discord::tmux_reaper::heal_stale_busy_mailbox;
 use crate::services::provider::CancelToken;
 use std::sync::Arc;
 use url::Url;
-mod attachments;
+pub(super) mod attachments;
 mod busy_retry;
 mod control;
 mod foreign_row;
@@ -45,6 +43,9 @@ pub(in crate::services::discord) use self::provider_dispatch::{
 };
 #[cfg(all(test, unix))]
 pub(crate) use provider_dispatch::herdr_tests::exact_close_tests::OldTmux as PrivateOldTmuxForTest;
+#[cfg(unix)]
+#[path = "message_handler/intake_turn/agy_recorded.rs"]
+mod agy_recorded;
 mod provider_isolation;
 mod tui_followup;
 mod turn_lifecycle;
@@ -92,67 +93,32 @@ use self::turn_lifecycle::{
 };
 use self::watchdog::*;
 
-type IntakeClaimContext<'a, 'b, 'c, 'd> = (
-    (Option<&'a str>, &'b ProviderKind, Option<&'c str>),
-    Option<LaunchState<'d>>,
-);
+type IntakeClaimContext<'a> = (Option<&'a str>, &'a ProviderKind, LaunchState<'a>);
 
-/// Claim an intake turn, healing a stale busy mailbox and retrying once when
-/// its managed tmux session is proven absent. On non-Unix platforms the tmux
-/// self-heal is unavailable, so this preserves the ordinary single claim.
-async fn try_start_turn_with_stale_busy_heal(
+async fn try_start_intake_turn(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     cancel_token: Arc<CancelToken>,
     request_owner: serenity::UserId,
     user_msg_id: serenity::MessageId,
-    context: IntakeClaimContext<'_, '_, '_, '_>,
+    context: IntakeClaimContext<'_>,
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
 ) -> bool {
-    let ((session_key, provider, tmux_session_name), mut launch) = context;
+    let (session_key, provider, launch) = context;
     let started = mailbox_try_start_turn_with_terminal_marker_cleanup(
         shared,
         channel_id,
-        cancel_token.clone(),
+        cancel_token,
         request_owner,
         user_msg_id,
-        (session_key, front.clone()),
+        (session_key, front),
     )
     .await;
-
-    #[cfg(unix)]
-    let started = if !started
-        && let Some(tmux_session_name) = tmux_session_name
-        && heal_stale_busy_mailbox(
-            shared,
-            provider,
-            channel_id,
-            tmux_session_name,
-            "discord_intake",
-        )
-        .await
-    {
-        mailbox_try_start_turn_with_terminal_marker_cleanup(
-            shared,
-            channel_id,
-            cancel_token,
-            request_owner,
-            user_msg_id,
-            (session_key, front),
-        )
-        .await
-    } else {
-        started
-    };
-
-    #[cfg(not(unix))]
-    let _ = (provider, tmux_session_name);
-    if started && let Some(launch) = launch.take() {
+    if started {
         refresh_claimed_runtime_for_launch(
             shared,
             provider,
             channel_id,
-            true,
             (launch.path, launch.session_id, launch.loaded, launch.reason),
         )
         .await;
@@ -163,15 +129,15 @@ async fn try_start_turn_with_stale_busy_heal(
 fn intake_claim_context<'a>(
     session_key: Option<&'a str>,
     provider: &'a ProviderKind,
-    tmux_session_name: Option<&'a str>,
     path: &'a mut String,
     session_id: &'a mut Option<String>,
     loaded: &'a mut bool,
     reason: &'a mut &'static str,
-) -> IntakeClaimContext<'a, 'a, 'a, 'a> {
+) -> IntakeClaimContext<'a> {
     (
-        (session_key, provider, tmux_session_name),
-        Some(LaunchState::new(path, session_id, loaded, reason)),
+        session_key,
+        provider,
+        LaunchState::new(path, session_id, loaded, reason),
     )
 }
 
@@ -267,12 +233,10 @@ async fn resolve_channel_runtime_for_launch(
     )
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 async fn refresh_claimed_runtime_for_launch(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-    started: bool,
     state: (
         &mut String,
         &mut Option<String>,
@@ -280,9 +244,6 @@ async fn refresh_claimed_runtime_for_launch(
         &mut &'static str,
     ),
 ) {
-    if !started {
-        return;
-    }
     let current = (state.0.clone(), state.1.clone(), *state.2, *state.3);
     let runtime = resolve_channel_runtime_for_launch(shared, provider, channel_id, current).await;
     *state.0 = runtime.0;

@@ -15,9 +15,10 @@ use std::sync::{
 };
 use tower::ServiceExt;
 
-const NODE_PATHS: [(&str, Method); 2] = [
+const NODE_PATHS: [(&str, Method); 3] = [
     ("/api/internal/node-probe", Method::GET),
     ("/api/internal/home-stop/v1", Method::POST),
+    ("/api/internal/node-probe/readiness", Method::POST),
 ];
 const OTHER_INTERNAL: [&str; 2] = [
     "/api/internal/node-probe/suffix",

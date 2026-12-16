@@ -601,6 +601,15 @@ pub struct NativeCleanup {
 
 #[cfg(unix)]
 impl NativeCleanup {
+    pub(super) fn effect_parts(
+        &self,
+    ) -> (
+        &NativeAdmission,
+        Option<&super::super::inflight::InflightTurnState>,
+    ) {
+        (&self.admission, self.row.as_ref())
+    }
+
     pub(super) fn primary_key(&self) -> Option<TurnKey> {
         self.admission.cleanup.as_ref().map(|(key, _)| *key)
     }
@@ -743,12 +752,23 @@ impl NativeCleanup {
         Ok(saved)
     }
 
+    pub(super) fn retire_row(
+        shared: &Arc<SharedData>,
+        row: &super::super::inflight::InflightTurnState,
+        committed: bool,
+    ) -> bool {
+        use super::super::inflight::GuardedClearOutcome;
+        matches!(
+            shared.retire_native_row(&ProviderKind::Claude, row, committed),
+            (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
+        )
+    }
+
     pub async fn drive(
         &self,
         history: &crate::services::tui_input::human_frame::history::v2::Registry,
         shared: &Arc<SharedData>,
     ) -> Result<bool, String> {
-        use super::super::inflight::GuardedClearOutcome;
         use crate::services::tui_input::human_frame::history::v2::native::Disposition;
         let evidence = &self.admission.evidence;
         let outcome = self.outcome()?;
@@ -817,15 +837,7 @@ impl NativeCleanup {
             else {
                 return Ok(false);
             };
-            let (cleared, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                &ProviderKind::Claude,
-                &row,
-                committed,
-            );
-            if !matches!(
-                (cleared, detail.reason),
-                (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
-            ) {
+            if !Self::retire_row(shared, &row, committed) {
                 return Ok(false);
             }
         }
@@ -840,6 +852,17 @@ impl NativeCleanup {
         }
         Ok(true)
     }
+}
+
+#[cfg(unix)]
+pub fn withdrawal_notice_expired(message_id: u64, now_ms: i64) -> bool {
+    use crate::db::session_transcripts::discord_message_started_at_millis;
+    use crate::services::discord::reaction_lifecycle::is_real_discord_message_id_value;
+    use serenity::model::id::MessageId;
+
+    is_real_discord_message_id_value(message_id)
+        && discord_message_started_at_millis(Some(MessageId::new(message_id)))
+            .is_some_and(|created_ms| now_ms.saturating_sub(created_ms) > 86_400_000)
 }
 
 #[cfg(unix)]
@@ -863,33 +886,40 @@ pub(super) async fn prepare_saved_notice(
         .is_some_and(|o| o.disposition == Disposition::WithdrawnNotExecuted)
         && !settlement.withdrawal_notice
     {
-        let pool = shared
-            .pg_pool
-            .as_ref()
-            .ok_or("native withdrawal outbox unavailable")?;
-        let stable = serde_json::to_vec(&(namespace, ticket)).map_err(|e| e.to_string())?;
-        let dedupe = format!("native-withdrawal:{}", blake3::hash(&stable));
-        let enqueued = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-                pool,
-                crate::services::message_outbox::OutboxMessage {
-                    target: &format!("channel:{}", ticket.channel_id),
-                    content: "입력이 실행 전에 철회되었습니다.",
-                    bot: "claude",
-                    source: "retained_input_notice",
-                    reason_code: None,
-                    session_key: Some(&dedupe),
-                },
-            ),
-        )
-        .await;
-        if !matches!(enqueued, Ok(Ok(_))) {
-            native_supply::native_resubmit::note_db_failure(ticket.channel_id);
+        let expired = ticket.key["identity"]["primary"]
+            .as_u64()
+            .is_some_and(|message_id| {
+                withdrawal_notice_expired(message_id, chrono::Utc::now().timestamp_millis())
+            });
+        if !expired {
+            let pool = shared
+                .pg_pool
+                .as_ref()
+                .ok_or("native withdrawal outbox unavailable")?;
+            let stable = serde_json::to_vec(&(namespace, ticket)).map_err(|e| e.to_string())?;
+            let dedupe = format!("native-withdrawal:{}", blake3::hash(&stable));
+            let enqueued = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+                    pool,
+                    crate::services::message_outbox::OutboxMessage {
+                        target: &format!("channel:{}", ticket.channel_id),
+                        content: "입력이 실행 전에 철회되었습니다.",
+                        bot: "claude",
+                        source: "retained_input_notice",
+                        reason_code: None,
+                        session_key: Some(&dedupe),
+                    },
+                ),
+            )
+            .await;
+            if !matches!(enqueued, Ok(Ok(_))) {
+                native_supply::native_resubmit::note_db_failure(ticket.channel_id);
+            }
+            enqueued
+                .map_err(|_| "native withdrawal outbox timed out")?
+                .map_err(|e| e.to_string())?;
         }
-        enqueued
-            .map_err(|_| "native withdrawal outbox timed out")?
-            .map_err(|e| e.to_string())?;
         history.ack_native_withdrawal_notice(namespace, ticket)?;
         settlement.withdrawal_notice = true;
     }
@@ -899,3 +929,60 @@ pub(super) async fn prepare_saved_notice(
 #[cfg(unix)]
 #[path = "native_supply.rs"]
 pub mod native_supply;
+
+#[cfg(unix)]
+impl SharedData {
+    pub(super) fn stage_native_placeholder(
+        &self,
+        provider: &ProviderKind,
+        current: &super::super::inflight::InflightTurnState,
+        anchor: &mut Option<u64>,
+    ) -> bool {
+        let id = current.current_msg_id;
+        if provider != &ProviderKind::Claude
+            || current.provider != provider.as_str()
+            || current
+                .hosted_execution_nonce
+                .as_deref()
+                .is_none_or(str::is_empty)
+            || current.anchorless_turn_mode
+            || current.terminal_delivery_completed()
+            || !crate::services::tui_input::input_key::is_discord_key(id)
+            || current.user_msg_id == id
+            || current.source_message_ids.contains(&id)
+            || current.injected_prompt_message_id == Some(id)
+            || current.status_message_id == Some(id)
+            || current.stop_notice_message_id == Some(id)
+        {
+            return true;
+        }
+        *anchor = Some(id);
+        self.enqueue_native_placeholder(current.channel_id, id)
+            && super::super::busy_followup_retry_store::release_notice_if_matches(
+                provider,
+                current.channel_id,
+                current,
+                Some(id),
+            )
+    }
+
+    pub fn retire_native_row(
+        self: &Arc<Self>,
+        provider: &ProviderKind,
+        row: &super::super::inflight::InflightTurnState,
+        committed: bool,
+    ) -> (super::super::inflight::GuardedClearOutcome, &'static str) {
+        use super::super::inflight::GuardedClearOutcome;
+        let mut anchor = None;
+        let (cleared, detail) =
+            GuardedClearOutcome::retire_native_snapshot(provider, row, committed, |current| {
+                self.stage_native_placeholder(provider, current, &mut anchor)
+            });
+        if cleared == GuardedClearOutcome::Cleared
+            && let Some(id) = anchor
+        {
+            self.retry_native_placeholder(row.channel_id, id);
+        }
+        (cleared, detail.reason)
+    }
+}

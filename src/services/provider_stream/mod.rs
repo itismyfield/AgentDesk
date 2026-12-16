@@ -1,6 +1,17 @@
 use crate::services::agent_protocol::StreamMessage;
 use std::sync::{Arc, mpsc};
 
+pub(super) fn codex_error_result(mut message: String, stderr: &str) -> serde_json::Value {
+    if !stderr.trim().is_empty() {
+        message.push('\n');
+        message.push_str(stderr.trim());
+    }
+    serde_json::json!({
+        "type": "result", "subtype": "error", "is_error": true,
+        "result": message, "errors": [message],
+    })
+}
+
 pub struct StreamMessageReceiverAdapter {
     rx: tokio::sync::mpsc::UnboundedReceiver<StreamMessage>,
     stop: Arc<std::sync::atomic::AtomicBool>,

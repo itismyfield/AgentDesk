@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 import yaml
+from scripts.ci.check_action_pins import action_pin
 from scripts.ci.script_check_registry import CHECKS_DIR, RUNNER, check_files, registry_text
 from tests.test_fast_check_ci_wiring import eval_expression, eval_step_if
 
@@ -29,7 +30,7 @@ MEM_MEASURE = REPO_ROOT / "scripts/ci/mem-measure.sh"
 SAMPLER_KILL_GRACE_SECONDS = 5
 SWAP_ACTION = "./.github/actions/ensure-swap"
 SCCACHE_ACTION = "./.github/actions/sccache-or-nothing"
-MOZILLA_SCCACHE_ACTION = "mozilla-actions/sccache-action@v0.0.10"
+MOZILLA_SCCACHE_ACTION = "mozilla-actions/sccache-action"
 DUAL_RUNNER_WORKFLOWS = (".github/workflows/ci-main.yml", ".github/workflows/ci-pr.yml")
 
 # Ubuntu jobs that link the lib test binary or run workspace clippy, per workflow.
@@ -155,9 +156,15 @@ class SwapStepWiring(unittest.TestCase):
         hosted = ["ubuntu-24.04"]
         repo = "owner/project"
 
-        def build_routes(label):
-            gcp = ["self-hosted", "linux", "x64", label, "gcp"]
-            return {"": gcp, "self-hosted": gcp, "gcp": gcp, "wsl": gcp[:-1], "hosted": hosted}
+        wsl = ["self-hosted", "linux", "x64", "adk-wsl-rust"]
+        build_routes = {
+            "": hosted,
+            "hosted": hosted,
+            "self-hosted": hosted,
+            "unapproved-runner": hosted,
+            "gcp": [*wsl, "gcp"],
+            "wsl": wsl,
+        }
 
         cases = (
             ("push", "refs/heads/main", None, None),
@@ -186,7 +193,7 @@ class SwapStepWiring(unittest.TestCase):
                 push = {key: value for key, value in events["push"].items() if key != "paths-ignore"}
                 events = {**events, "push": push}
             self.assertEqual(events, expected_events, workflow)
-            runners = {"rust_build": build_routes("adk-wsl-rust")}
+            runners = {"rust_build": build_routes}
             self.assertEqual(jobs["test_non_lib"]["runs-on"], "ubuntu-24.04")
             if is_main:
                 self.assertEqual(jobs["rust_tests"]["runs-on"], "ubuntu-24.04")
@@ -218,10 +225,11 @@ class SwapStepWiring(unittest.TestCase):
                             self.assertEqual(json.loads(selected), route if trusted else hosted)
 
     def test_rust_build_uses_only_the_caches_and_swap_for_its_runner(self):
-        actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION}
         for workflow in DUAL_RUNNER_WORKFLOWS:
             job = workflow_document(REPO_ROOT / workflow)["jobs"]["rust_build"]
-            hosted_steps = [step for step in job["steps"] if step.get("uses") in actions | {MOZILLA_SCCACHE_ACTION}]
+            actions = {SWAP_ACTION, action_pin(job["steps"], "Swatinem/rust-cache"), SCCACHE_ACTION}
+            hosted_steps = [step for step in job["steps"] if step.get("uses") in actions
+                            or step.get("uses", "").partition("@")[0] == MOZILLA_SCCACHE_ACTION]
             self.assertEqual({step["uses"] for step in hosted_steps}, actions)
             self.assertEqual(len(hosted_steps), len(actions))
             uncached, = [step for step in job["steps"] if step.get("name") == "Disable remote compiler cache"]
@@ -242,16 +250,18 @@ class SwapStepWiring(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 job = workflow_document(REPO_ROOT / workflow)["jobs"]["lint"]
                 self.assertEqual(job["runs-on"], "ubuntu-24.04")
-                actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION, "taiki-e/install-action@v2"}
-                known_actions = actions | {MOZILLA_SCCACHE_ACTION}
-                hosted_steps = [step for step in job["steps"] if step.get("uses") in known_actions]
+                rust_cache = action_pin(job["steps"], "Swatinem/rust-cache")
+                install = action_pin(job["steps"], "taiki-e/install-action")
+                actions = {SWAP_ACTION, rust_cache, SCCACHE_ACTION, install}
+                hosted_steps = [step for step in job["steps"] if step.get("uses") in actions
+                                or step.get("uses", "").partition("@")[0] == MOZILLA_SCCACHE_ACTION]
                 self.assertEqual({step["uses"] for step in hosted_steps}, actions)
                 self.assertEqual(len(hosted_steps), len(actions))
                 for step in hosted_steps:
                     self.assertNotIn("if", step)
                 inputs = {step["uses"]: step.get("with") for step in hosted_steps}
-                self.assertEqual(inputs["taiki-e/install-action@v2"], {"tool": "just@1.51.0"})
-                self.assertEqual(inputs["Swatinem/rust-cache@v2"], {
+                self.assertEqual(inputs[install], {"tool": "just@1.51.0"})
+                self.assertEqual(inputs[rust_cache], {
                     "cache-targets": False,
                     "cache-bin": False,
                     "shared-key": "cargo-dependencies-v2",

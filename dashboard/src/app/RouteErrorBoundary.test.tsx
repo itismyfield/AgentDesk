@@ -244,16 +244,16 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
           btnPrimary=""
           btnSecondary=""
           btnSmall=""
-          commandBots={[{ provider: "claude", token: "", botInfo: null }]}
-          commandBotsReady={false}
+          providerBots={[{ provider: "claude", token: "", botInfo: null }]}
+          providerBotsReady={false}
           goToStep={() => {}}
           inputStyle=""
           makeInviteUrl={() => ""}
           notifyBotInfo={null}
           notifyToken=""
-          permissions={{ announce: "", command: "", notify: "" }}
+          permissions={{ announce: "", provider: "", notify: "" }}
           setAnnounceToken={() => {}}
-          setCommandBots={() => {}}
+          setProviderBots={() => {}}
           setNotifyToken={() => {}}
           step1Checklist={[]}
           stepBox=""
@@ -269,7 +269,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     expect(flowWrap.className).not.toContain("max-h-48");
     expect(flowWrap.className).toContain("max-w-[440px]");
     expect(flowWrap.textContent).toContain("AgentDesk 허브");
-    expect(flowWrap.textContent).toContain("Discord 실행·통신 봇 오케스트레이션");
+    expect(flowWrap.textContent).toContain("Discord 프로바이더·통신 봇 오케스트레이션");
     expect(flowWrap.textContent).not.toContain("Data Analysis");
     expect(flowWrap.textContent).toContain("Antigravity");
   });

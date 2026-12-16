@@ -18,6 +18,7 @@ pub mod fallback;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod instance_env_tests;
 mod profile_root;
+pub use profile_root::codex_profile_for_sessions;
 
 use crate::domain::provider_auth_profile::ProfileOverrides;
 pub use crate::domain::provider_auth_profile::{

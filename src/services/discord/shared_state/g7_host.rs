@@ -5,6 +5,8 @@ use std::sync::atomic::Ordering;
 
 use super::SharedData;
 use crate::services::cluster::intake_worker::{IntakeHost, IntakeWorkerLifecycle, ShutdownProbe};
+#[cfg(unix)]
+use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::discord::session_transition::{SessionTransitionHost, SessionTransitionLocks};
 
 impl SessionTransitionHost for SharedData {
@@ -14,6 +16,23 @@ impl SessionTransitionHost for SharedData {
 
     fn transition_token_hash(&self) -> &str {
         &self.token_hash
+    }
+}
+
+#[cfg(unix)]
+type AgyBootHost = (UnplacedLease, super::super::herdr_owner_port::BootOwner);
+
+#[cfg(unix)]
+impl SharedData {
+    pub(in crate::services::discord) fn try_agy_boot_host(
+        &self,
+        channel: u64,
+    ) -> Result<AgyBootHost, String> {
+        let transition =
+            UnplacedLease::try_acquire(self, poise::serenity_prelude::ChannelId::new(channel))
+                .map_err(|_| "agy Pending channel transition busy")?;
+        let owner = super::super::herdr_owner_port::agy_boot_host()?;
+        Ok((transition, owner))
     }
 }
 

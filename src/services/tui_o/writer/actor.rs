@@ -287,6 +287,7 @@ pub mod codex_submission;
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     fn project_operator_resumes(&mut self) {
+        self.deriver.retain_owed_coords(&self.owed);
         let pieces: Vec<_> = self
             .writer
             .resume_pieces()
@@ -454,6 +455,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             None
         };
         if let Some(summary) = summary {
+            self.deriver.retain_owed_coords(&self.owed);
             self.writer.boot.replay("refilter", 0, summary, 0);
             return true;
         }
@@ -504,7 +506,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 ));
             };
             // Legacy retries in `owed` have no provenance, so they stay Unknown here.
-            return super::owed::deliver_owed(&mut self.writer, log, delivered).await;
+            let (deriver, sources) = (&mut self.deriver, &mut self.sources);
+            let scope = move |source: &crate::services::tui_o::shadow::SourceId| {
+                deriver
+                    .ready_to_certify(source)
+                    .then(|| sources.replay_scope(source, deriver.replay_projection()))
+                    .flatten()
+            };
+            return super::owed::deliver_owed(&mut self.writer, log, scope, delivered).await;
         }
         let mut budget = super::replay::Budget::new();
         let visits = self.owed.len();
@@ -535,10 +544,53 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 continue;
             }
             let input = matches!(item, Derived::Piece(piece) if piece.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice);
+            let mut settled = self.deriver.owed_coord(item);
+            if let Some(coord) = &mut settled
+                && self.owed.len()
+                    <= crate::services::tui_o::store::ledger::settlement::MAX_HOLES + 1
+                && self.deriver.ready_to_certify(&coord.source)
+                && let Some(scope) = self
+                    .sources
+                    .replay_scope(&coord.source, self.deriver.replay_projection())
+                && self
+                    .writer
+                    .store()
+                    .ledger()
+                    .input_notices()
+                    .unresolved
+                    .is_empty()
+            {
+                let holes: Option<Vec<_>> = self
+                    .owed
+                    .iter()
+                    .skip(1)
+                    .map(|pending| {
+                        let at = self.deriver.owed_coord(pending)?;
+                        (at.source != coord.source || super::replay::independent_hole(pending))
+                            .then_some(at)
+                    })
+                    .collect();
+                if let Some(holes) = holes {
+                    let ranges: Vec<_> = holes
+                        .into_iter()
+                        .filter_map(|hole| (hole.source == coord.source).then_some(hole.range))
+                        .collect();
+                    if let Err(error) = self
+                        .writer
+                        .store()
+                        .certify_settlement(coord, scope, &ranges)
+                    {
+                        self.writer.stop(WriterAlarm::Halted {
+                            detail: format!("settled replay: {error:?}"),
+                        });
+                        return;
+                    }
+                }
+            }
             let step = if first_drain {
                 let step = self
                     .writer
-                    .deliver(item)
+                    .deliver_admitted(item, None, settled)
                     .instrument(tracing::info_span!("tui_o_first_drain"))
                     .await;
                 if step != Step::Done {
@@ -546,7 +598,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 }
                 step
             } else {
-                self.writer.deliver(item).await
+                self.writer.deliver_admitted(item, None, settled).await
             };
             if step != Step::Done && !(input && step == Step::Withheld) {
                 return;
@@ -559,7 +611,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 return;
             }
             if acked {
-                self.owed.pop_front();
+                if let Some(item) = self.owed.pop_front() {
+                    self.deriver.forget_owed_coord(&item);
+                }
             } else {
                 self.owed.rotate_left(1);
             }
@@ -603,7 +657,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             ) {
                 continue;
             }
-            while self.writer.store().retained_segments(&source) > keep {
+            while self.writer.store().retained_segments(&source) > keep
+                && self.writer.store().settled_replay_allows_gc(&source)
+            {
                 if let Err(error) = self.writer.store().gc_oldest_segment(&source) {
                     let violation = self.writer.store().ledger().violation().map(str::to_string);
                     let alarm = match violation {
@@ -668,8 +724,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         );
         let store = self.writer.store();
         let prepared = usize::from(store.ledger().unresolved().is_some());
-        let rotation = store.rotation().ok()?;
-        let checkpoint = store.binding_checkpoint().ok()?;
+        let (rotation, checkpoint, _) = store.binding_snapshot().ok()?;
         let mut uncaptured = 0;
         let mut captured = Vec::new();
         for cursor in store
@@ -683,7 +738,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let unapplied = latest.saturating_sub(checkpoint.unwrap_or(0));
         let unapplied = usize::try_from(unapplied).unwrap_or(usize::MAX);
         let links = rotation.links.values();
-        let waiting = links.filter(|link| matches!(link.boundary, Boundary::Pending { .. }));
+        let waiting = links.filter(|link| {
+            matches!(link.boundary, Boundary::Pending { .. })
+                || self
+                    .sources
+                    .retired_lineage_pending(store, &source_key(&link.source))
+        });
         Some(Undelivered {
             owed,
             notice_owed,

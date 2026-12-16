@@ -24,6 +24,12 @@ async fn retire_during_admission_refuses_row_save_and_releases_mailbox() {
             relay_last_offset: None,
         },
     );
+    synthetic_start::tests::install_covering_watcher(
+        &shared,
+        channel,
+        tmux,
+        transcript.to_str().unwrap(),
+    );
     let anchor = 6_287_105u64;
     let record = tui_direct_pending_start::TuiDirectPendingStart {
         hosted_source: None,

@@ -131,7 +131,11 @@ INSTALL_COMMITTED=1
         text = self.read_script()
 
         self.assertIn('CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"', text)
-        self.assertIn('LEGACY_CONFIG_PATH="$INSTALL_DIR/agentdesk.yaml"', text)
+        self.assertNotIn("LEGACY_CONFIG_PATH", text)
+        retired_config_check = text.index(
+            'if [ ! -f "$CONFIG_PATH" ] && [ -f "$INSTALL_DIR/agentdesk.yaml" ]; then'
+        )
+        self.assertLess(retired_config_check, text.index("\nprepare_install_support\n"))
         self.assertIn('cat > "$CONFIG_PATH" << YAML', text)
         self.assertNotIn('cat > "$INSTALL_DIR/agentdesk.yaml" << YAML', text)
 
@@ -436,19 +440,23 @@ INSTALL_COMMITTED=1
         self.write_executable(fakebin / "npm", "exit 0\n")
         self.write_executable(fakebin / "uname", r"""
             case "${1:-}" in
-              -s) echo Darwin ;;
+              -s) echo "${FIXTURE_OS:-Darwin}" ;;
               -m) echo "${FIXTURE_ARCH:-arm64}" ;;
               *) /usr/bin/uname "$@" ;;
             esac
         """)
         self.write_executable(fakebin / "git", r"""
-            if [[ "${1:-}" == "clone" ]]; then
-              printf '%s\n' clone >> "$FIXTURE_RELEASE_LOG"
-              target="${@: -1}"
-              cp -R "$FIXTURE_ROOT" "$target"
-              exit 0
-            fi
-            /usr/bin/git "$@"
+            case "${1:-}:${3:-}" in
+              init:*|-C:checkout|-C:ls-files) exec /usr/bin/git "$@" ;;
+              -C:fetch)
+                [[ "${@: -2:1}" == "https://github.com/example/AgentDesk.git" ]] || exit 91
+                ref="${@: -1}"
+                printf 'fetch %s\n' "$ref" >> "$FIXTURE_RELEASE_LOG"
+                [[ "${FIXTURE_FAIL_SOURCE_FETCH:-0}" != 1 ]] || exit 92
+                exec /usr/bin/git -c protocol.file.allow=always "${@:1:$#-2}" "file://$FIXTURE_ROOT" "$ref"
+                ;;
+              *) exit 93 ;;
+            esac
         """)
         self.write_executable(fakebin / "tar", r"""
             printf '%s\n' tar >> "$FIXTURE_RELEASE_LOG"
@@ -576,14 +584,19 @@ elif "https://github.com/example/AgentDesk/releases/download/" in request:
     }
     if url not in assets or url.rsplit("/", 1)[-1] == os.environ.get("FIXTURE_UNAVAILABLE_ASSET"):
         sys.exit(22)
-    shutil.copyfile(os.environ[assets[url]], args[args.index("-o") + 1])
+    destination = pathlib.Path(args[args.index("-o") + 1])
+    shutil.copyfile(os.environ[assets[url]], destination)
+    if os.environ.get("FIXTURE_TAMPER_ARCHIVE") and url.endswith(".tar.gz"):
+        with destination.open("ab") as archive:
+            archive.write(b"changed in transit")
 else:
     sys.exit(22)
 """
         (fakebin / "curl").write_text(f"#!{sys.executable}\n" + textwrap.dedent(curl_body).lstrip(), encoding="utf-8")
         (fakebin / "curl").chmod(0o755)
-        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Installer Test", "-c",
-                     "user.email=installer@example.invalid", "commit", "-qm", "fixture"]):
+        for args in (["init", "-q"], ["symbolic-ref", "HEAD", "refs/heads/main"], ["add", "."],
+                     ["-c", "user.name=Installer Test", "-c", "user.email=installer@example.invalid",
+                      "commit", "-qm", "fixture"], ["tag", "v1.0.0"]):
             subprocess.run(["/usr/bin/git", "-C", str(fixture), *args], check=True, capture_output=True)
         env = os.environ.copy()
         env.update({
@@ -664,6 +677,19 @@ else:
         self.assertIn("Installation Complete", result.stdout)
 
     @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
+    def test_installer_stops_before_installing_over_a_legacy_config(self):
+        _, runtime, fixture, env = self.installer_sandbox("source")
+        runtime.mkdir(parents=True, exist_ok=True)
+        old = runtime / "agentdesk.yaml"
+        old.write_text("server: {}\n", encoding="utf-8")
+        result = self.install_fixture(fixture, env)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Move the root-level config", result.stdout + result.stderr)
+        self.assertFalse((runtime / "bin/agentdesk").exists())
+        self.assertFalse((runtime / "config/agentdesk.yaml").exists())
+        self.assertEqual(old.read_text(encoding="utf-8"), "server: {}\n")
+
+    @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
     def test_source_build_fallback_installs_into_fresh_sandbox(self):
         temp, runtime, fixture, env = self.installer_sandbox("source")
         result = self.install_fixture(fixture, env)
@@ -681,6 +707,10 @@ else:
         self.assertNotIn("port: 8791", config.read_text())
         self.assertNotIn("/Users/itismyfield", rendered)
         self.assertNotIn("/Users/kunkun", rendered)
+        self.assertEqual(Path(env["FIXTURE_RELEASE_LOG"]).read_text().splitlines(), [
+            "https://api.github.com/repos/example/AgentDesk/releases/latest",
+            "fetch refs/heads/main",
+        ])
 
     @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
     def test_release_installs_all_assets_into_fresh_sandbox(self):
@@ -689,13 +719,35 @@ else:
         name = "agentdesk-darwin-aarch64.tar.gz"
         archive, checksums = release + name, release + "checksums.txt"
         downloads = (latest, archive, checksums)
+        source = (latest, "fetch refs/tags/v1.0.0")
+
+        def metadata(*names, tag="v1.0.0"):
+            return {"FIXTURE_RELEASE_DATA": json.dumps({
+                "tag_name": tag, "assets": [{"name": item} for item in names],
+            })}
+
         cases = (
             ("arm64", {}, (*downloads, "tar"), None),
-            ("intel_no_asset", {"FIXTURE_ARCH": "x86_64"}, (latest, "clone"), None),
+            ("intel_no_asset", {"FIXTURE_ARCH": "x86_64"}, source, None),
+            ("intel_ignores_unpublished_target", {
+                "FIXTURE_ARCH": "x86_64",
+                **metadata(name, "agentdesk-darwin-x86_64.tar.gz", "checksums.txt"),
+            }, source, None),
+            ("unlisted_architecture", {"FIXTURE_ARCH": "armv7l"}, source, None),
+            ("source_tag_unavailable", {"FIXTURE_ARCH": "x86_64", "FIXTURE_FAIL_SOURCE_FETCH": "1"}, source,
+             "Cannot fetch source ref: refs/tags/v1.0.0"),
+            ("unsafe_tag", {"FIXTURE_ARCH": "x86_64", **metadata(name, "checksums.txt", tag="refs/heads/main")},
+             (latest,), "Invalid latest release metadata"),
+            ("archive_not_listed", metadata("checksums.txt"), (latest,), "Release must list exactly one"),
+            ("checksums_not_listed", metadata(name), (latest,), "Release must list exactly one"),
+            ("archive_listed_twice", metadata(name, name, "checksums.txt"), (latest,), "Release must list exactly one"),
             ("other_filename", {"FIXTURE_CHECKSUM_TEMPLATE": "{digest}  {name}.bak\n"}, downloads,
              "Expected one checksum"),
             ("mismatch", {"FIXTURE_CHECKSUM_TEMPLATE": "0" * 64 + "  {name}\n"}, downloads,
              "Checksum mismatch"),
+            ("archive_tampered", {"FIXTURE_TAMPER_ARCHIVE": "1"}, downloads, "Checksum mismatch"),
+            ("path_in_manifest", {"FIXTURE_CHECKSUM_TEMPLATE": "{digest}  nested/{name}\n"}, downloads,
+             "Malformed checksums.txt"),
             ("duplicate", {"FIXTURE_CHECKSUM_TEMPLATE": "{digest}  {name}\n" * 2}, downloads,
              "Expected one checksum"),
             ("malformed_checksum", {"FIXTURE_CHECKSUM_TEMPLATE": "not-a-hash  {name}\n"}, downloads,
@@ -740,11 +792,55 @@ else:
                     self.assertFalse(Path(env["FIXTURE_LAUNCH_COUNT"]).exists())
                 else:
                     self.assert_installed_fixture(runtime, result)
-                    if case == "intel_no_asset":
+                    if expected_requests == source:
+                        self.assertIn("No prebuilt release", log)
                         self.assertIn("Built and installed from source", log)
                 requests = Path(env["FIXTURE_RELEASE_LOG"]).read_text().splitlines()
                 self.assertEqual(requests, list(expected_requests), log)
                 self.assertFalse(list(Path(env["TMPDIR"]).glob("agentdesk-install.*")), log)
+
+    @unittest.skipIf(os.name == "nt", "POSIX installer fixture")
+    def test_native_runtime_help_uses_the_release_matrix(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+        matrix = workflow["jobs"]["native"]["strategy"]["matrix"]["include"]
+        self.assertCountEqual([row["target"] for row in matrix], [
+            "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
+        ])
+        for os_name, arch, expected in (
+            ("Linux", "x86_64", "agentdesk-linux-x86_64.tar.gz"),
+            ("MINGW64_NT", "x86_64", "agentdesk-windows-x86_64.zip"),
+            ("Linux", "aarch64", "No prebuilt release for linux/aarch64. Build from source."),
+            ("MINGW64_NT", "aarch64", "No prebuilt release for windows/aarch64. Build from source."),
+        ):
+            with self.subTest(os=os_name, arch=arch):
+                _, runtime, fixture, env = self.installer_sandbox("release")
+                result = self.install_fixture(fixture, {**env, "FIXTURE_OS": os_name, "FIXTURE_ARCH": arch})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stdout)
+                self.assertIn("One-click installer is only available on macOS.", result.stdout)
+                self.assertFalse(runtime.exists())
+                self.assertFalse(Path(env["FIXTURE_RELEASE_LOG"]).exists())
+
+    @unittest.skipIf(os.name == "nt" or shutil.which("sha256sum") is None, "POSIX checksum fallback")
+    def test_archive_checksum_can_use_sha256sum_without_shasum(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "python3").symlink_to(sys.executable)
+            (bin_dir / "sha256sum").symlink_to(shutil.which("sha256sum"))
+            archive = root / "agentdesk-darwin-aarch64.tar.gz"
+            archive.write_bytes(b"fixture release")
+            checksums = root / "checksums.txt"
+            checksums.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+            text = self.read_script()
+            functions = text[text.index("release_archive_checksum() {"):text.index("finish_install() {")]
+            result = subprocess.run(
+                ["/bin/bash", "-euc", functions + '\nverify_release_archive "$1" "$2"', "fixture",
+                 str(archive), str(checksums)], env={**os.environ, "PATH": str(bin_dir)},
+                text=True, capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node"), "real macOS immutable flags and Node required")
     def test_real_chflags_reinstall_preserves_operator_files(self):

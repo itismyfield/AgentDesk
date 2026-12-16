@@ -256,6 +256,7 @@ impl TurnViewReconciler {
         );
         target.early_accept =
             target.start_attempt.is_some() && record.start_attempt_id == record.accept_attempt_id;
+        target.classifier_abort_attempt = record.classifier_abort_attempt_id.map(TurnStartAttempt);
         target.legacy_queue_reactions = legacy_queue_reactions;
         Some(target)
     }
@@ -307,6 +308,9 @@ impl TurnViewReconciler {
             accept_attempt_id: applied
                 .start_attempt
                 .filter(|_| applied.early_accept)
+                .map(TurnStartAttempt::get),
+            classifier_abort_attempt_id: applied
+                .classifier_abort_attempt
                 .map(TurnStartAttempt::get),
         };
         let Ok(json) = serde_json::to_string_pretty(&record) else {

@@ -673,8 +673,8 @@ mod tests {
                 target: "channel:1",
                 content: "persistent",
                 bot: "notify",
-                source: "scheduled_message",
-                reason_code: Some("scheduled_message:v1:retention-test:slot"),
+                source: "system",
+                reason_code: Some("system:v1:retention-test:slot"),
                 session_key: None,
             },
         )

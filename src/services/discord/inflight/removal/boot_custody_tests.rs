@@ -352,7 +352,7 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
         let target =
             serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":path});
         let primary = step != "ran";
-        let f = Fixture::at_message(path.clone(), channel, channel + message, primary, target);
+        let f = Fixture::at_message(path, channel, channel + message, primary, target);
         let h = &f.history;
         match step {
             "no" => h.native_not_sent_blocking(ns, &f.ticket).unwrap(),
@@ -375,7 +375,7 @@ fn boot_custody_skips_a_refused_attempt_whose_message_was_delivered() {
                     .unwrap();
             }
         }
-        frames.push(serde_json::from_slice(&fs::read(path).unwrap()).unwrap());
+        frames.push(h.json().unwrap());
     }
     let mut merged = frames[0].clone();
     for frame in &frames[1..] {
@@ -501,13 +501,13 @@ async fn custody_copies_precede_manifest_publication() {
 #[cfg(unix)]
 #[tokio::test]
 async fn recorded_acp_boot_preserves_only_matching_execution() {
-    use super::boot_reaper::recorded_recovery::test_rows;
     use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState, ProcessStamp,
         SourceRef,
     };
     use crate::services::agy_acp::relay::{Header, Relay};
+    use crate::services::tui_o::writer::agy_delivery::boot_recovery::test_rows;
     const AGY: ProviderKind = ProviderKind::Antigravity;
     let env = Env::new();
     let _hosts = crate::config::session_hosts::force_for_test(Some("node"), &[]);
@@ -613,11 +613,21 @@ async fn recorded_acp_boot_preserves_only_matching_execution() {
         kept.exists() && unmarked(&kept),
         "generation invalidation keeps it unmarked too"
     );
-    let restore = super::boot_reaper::recorded_recovery::without_recorded;
+    let recovery = super::boot_reaper::recorded_recovery::without_recorded;
     assert!(
-        restore(vec![old_generation.clone()]).is_empty(),
+        recovery(vec![old_generation.clone()]).is_empty(),
         "the general restore is not handed the recorded execution"
     );
+    let mut stamped = old_generation.clone();
+    stamped.agy_recorded_output = true;
+    stamped.turn_nonce = Some(uuid::Uuid::new_v4().to_string());
+    use crate::services::tui_o::writer::agy_delivery::boot_recovery::RecordedVerdict;
+    assert_eq!(
+        super::boot_reaper::recorded_recovery::verdict(&env.dir(), &AGY, &stamped),
+        RecordedVerdict::Hold,
+        "a matching execution header does not replace the recorded turn's own O journal"
+    );
+    assert!(recovery(vec![stamped]).is_empty());
     seed(
         &env,
         &state(matching, Some(&other_nonce), Some(G - 2), false),
@@ -643,5 +653,5 @@ async fn recorded_acp_boot_preserves_only_matching_execution() {
         held.exists() && unmarked(&held),
         "a failed discovery holds the row at both boundaries"
     );
-    assert!(restore(vec![old_generation]).is_empty());
+    assert!(recovery(vec![old_generation]).is_empty());
 }

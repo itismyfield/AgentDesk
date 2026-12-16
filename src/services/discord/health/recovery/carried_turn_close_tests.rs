@@ -19,15 +19,6 @@ tokio::task_local! {
     static WITHHOLD: (u64, std::cell::Cell<usize>);
 }
 
-#[cfg(unix)]
-pub(super) fn on_archive(channel: u64, hook: impl FnOnce() + 'static) {
-    HOOKS.with(|hooks| {
-        hooks
-            .borrow_mut()
-            .insert(("archive", channel), Box::new(hook))
-    });
-}
-
 pub(super) fn withhold_finalize(channel: u64) -> Option<bool> {
     WITHHOLD
         .try_with(|(target, left)| {

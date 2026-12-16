@@ -135,8 +135,12 @@ class BlockedAgyLogin(InstanceError):
 
 
 AGY_CLI_CANDIDATES = ('/opt/homebrew/bin/agy', '/usr/local/bin/agy')
-# Cheapest model with effort in the id; agy honours it as `--model`, not as a settings.json key.
-AGY_MODEL = 'gemini-3.8-flash-low'
+AGY_MODEL = 'gemini-4-hydrogen-low'
+CHANNEL_MODELS = {
+    'claude': {'model': 'haiku', 'reasoning_effort': 'low'},
+    'codex': {'model': 'gpt-6-luna', 'reasoning_effort': 'low'},
+    'antigravity': {'model': AGY_MODEL},
+}
 
 
 def validate_agy_login(value, root):
@@ -235,6 +239,7 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
 
 def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                  instance_id: str) -> dict:
+    recorded_acp = profile["name"] == AGY_ACP_PROFILE
     features = profile["features"]
     channels = profile["channels"]
     ids = [int(channel) for channel in channels]
@@ -261,7 +266,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 **runtime_entry(provider),
                 "peer_agents": False,
                 "workspace": str(root / "workspaces" / provider),
-                **({"model": AGY_MODEL} if provider == "antigravity" else {}),
+                **CHANNEL_MODELS[provider],
                 "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
             }},
         })
@@ -343,7 +348,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "mode": "user_default", "execution_node": instance_id,
             "socket_path": herdr["socket"], "herdr_home": herdr["home"],
             "herdr_session": herdr["session"],
-        }}, "channels": {}}},
-        **({"agy_acp": {"enabled": True}} if profile["name"] == AGY_ACP_PROFILE else {}),
+        }}, "channels": dict.fromkeys(channels, herdr["endpoint_key"]) if recorded_acp else {}}},
+        **({"agy_acp": {"enabled": True}} if recorded_acp else {}),
         "config_hot_reload": False,
     }

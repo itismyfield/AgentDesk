@@ -4,14 +4,19 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::AppState;
+mod dashboard_response;
+pub(super) mod deploy_checks;
 use crate::db::campaigns::issue_sync::drift_entries;
 use crate::db::campaigns::stale::{closed_issue_waits, open_issues_without_node, stale_nodes};
-use crate::db::campaigns::{self, Campaign, CampaignError, CampaignInput};
+use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
+use dashboard_response::{
+    CampaignDetailResponse, CampaignDigestListResponse, CampaignListResponse, CampaignStaleResponse,
+};
 
 /// A ledger write carries the whole DAG, so campaign routes need far more than the
 /// axum default body limit; below it every checkpoint write is refused.
@@ -36,8 +41,33 @@ pub async fn body_limit_envelope(response: Response) -> Response {
 }
 
 #[derive(Deserialize)]
+struct ReadOnlyPriority {
+    #[serde(default, deserialize_with = "present")]
+    launch_order: bool,
+    #[serde(default, deserialize_with = "present")]
+    priority_stall: bool,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(input).map(|_| true)
+}
+
+impl ReadOnlyPriority {
+    fn reject(&self) -> AppResult<()> {
+        if self.launch_order || self.priority_stall {
+            return Err(error(CampaignError::Unprocessable(
+                "launch_order and priority_stall are read-only campaign fields".into(),
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
 pub struct CreateCampaign {
     pub id: Option<String>,
+    #[serde(flatten)]
+    read_only_priority: ReadOnlyPriority,
     #[serde(flatten)]
     pub campaign: CampaignInput,
 }
@@ -48,6 +78,8 @@ pub struct ReplaceCampaign {
     /// Set on summary-view copies; saving one would clear the node fields it left out.
     #[serde(default)]
     pub nodes_partial: bool,
+    #[serde(flatten)]
+    read_only_priority: ReadOnlyPriority,
     #[serde(flatten)]
     pub campaign: CampaignInput,
 }
@@ -82,30 +114,31 @@ pub enum ListView {
 const SUMMARY_OMITTED_NODE_FIELDS: [&str; 4] =
     ["details", "evidence", "evidence_records", "findings"];
 
-fn campaign_list_json(campaigns: &[Campaign], view: ListView) -> Value {
-    let mut listed = json!(campaigns);
-    if view == ListView::Summary {
-        for campaign in listed
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_object_mut)
-        {
-            let nodes = campaign.get_mut("nodes").and_then(Value::as_array_mut);
-            for node in nodes.into_iter().flatten().filter_map(Value::as_object_mut) {
-                for field in SUMMARY_OMITTED_NODE_FIELDS {
-                    node.remove(field);
-                }
+fn project_summary(body: &mut Value) {
+    for campaign in body["campaigns"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        let nodes = campaign.get_mut("nodes").and_then(Value::as_array_mut);
+        for node in nodes.into_iter().flatten().filter_map(Value::as_object_mut) {
+            for field in SUMMARY_OMITTED_NODE_FIELDS {
+                node.remove(field);
             }
-            campaign.insert("nodes_partial".into(), Value::Bool(true));
         }
+        campaign.insert("nodes_partial".into(), Value::Bool(true));
     }
-    listed
 }
 
 fn error(error: CampaignError) -> AppError {
     match error {
         CampaignError::Validation(message) => AppError::bad_request(message),
+        CampaignError::Unprocessable(message) => AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Validation,
+            message,
+        ),
         CampaignError::NotFound => AppError::not_found("campaign not found"),
         CampaignError::Conflict => {
             AppError::conflict("campaign revision conflict; reload before retrying")
@@ -126,56 +159,63 @@ pub async fn list(
     let limit = i64::from(query.limit.unwrap_or(100).clamp(1, 500));
     let offset = i64::from(query.offset.unwrap_or(0));
     let pool = state.require_pg_pool()?;
-    let mut body = match query.view {
-        ListView::Digest => json!({
-            "campaigns": campaigns::list_digest(pool, limit, offset).await.map_err(error)?,
-        }),
+    let body = match query.view {
+        ListView::Digest => response_value(CampaignDigestListResponse {
+            campaigns: campaigns::list_digest(pool, limit, offset)
+                .await
+                .map_err(error)?,
+            limit,
+            offset,
+        })?,
         ListView::Full | ListView::Summary => {
-            list_with_live(pool, query.view, limit, offset).await?
+            let mut body = response_value(list_with_live(pool, limit, offset).await?)?;
+            if query.view == ListView::Summary {
+                project_summary(&mut body);
+            }
+            body
         }
     };
-    body["limit"] = json!(limit);
-    body["offset"] = json!(offset);
     Ok(revalidated_json(&headers, &body))
 }
 
 async fn list_with_live(
     pool: &sqlx::PgPool,
-    view: ListView,
     limit: i64,
     offset: i64,
-) -> AppResult<Value> {
+) -> AppResult<CampaignListResponse> {
     let campaigns = campaigns::list(pool, limit, offset).await.map_err(error)?;
     let live = campaigns::live_status(pool, &campaigns)
         .await
         .map_err(error)?;
-    let issue_drift: serde_json::Map<String, Value> = campaigns
+    let issue_drift = campaigns
         .iter()
         .filter_map(|campaign| {
             let entries = drift_entries(campaign);
-            (!entries.is_empty()).then(|| (campaign.id.clone(), json!(entries)))
+            (!entries.is_empty()).then(|| (campaign.id.clone(), entries))
         })
         .collect();
     let now = chrono::Utc::now();
     let closed = closed_issue_waits(pool, &campaigns).await.map_err(error)?;
     let (without_node, refreshed_at) = open_issues_without_node(pool).await.map_err(error)?;
-    let stale: serde_json::Map<String, Value> = campaigns
+    let nodes = campaigns
         .iter()
         .filter_map(|campaign| {
             let entries = stale_nodes(campaign, now, &closed);
-            (!entries.is_empty()).then(|| (campaign.id.clone(), json!(entries)))
+            (!entries.is_empty()).then(|| (campaign.id.clone(), entries))
         })
         .collect();
-    Ok(json!({
-        "campaigns": campaign_list_json(&campaigns, view),
-        "live": live,
-        "issue_drift": issue_drift,
-        "stale": {
-            "nodes": stale,
-            "open_issues_without_node": without_node,
-            "open_issues_refreshed_at": refreshed_at,
+    Ok(CampaignListResponse {
+        campaigns,
+        live,
+        issue_drift,
+        stale: CampaignStaleResponse {
+            nodes,
+            open_issues_without_node: without_node,
+            open_issues_refreshed_at: refreshed_at,
         },
-    }))
+        limit,
+        offset,
+    })
 }
 
 pub async fn get(
@@ -194,9 +234,23 @@ pub async fn get(
         .await
         .map_err(error)?;
     let stale = stale_nodes(&campaign, chrono::Utc::now(), &closed);
-    let body =
-        json!({ "campaign": campaign, "live": live, "issue_drift": issue_drift, "stale": stale });
+    let (launch_order, priority_stall) = campaigns::priority::project(&campaign, &stale);
+    let body = response_value(CampaignDetailResponse {
+        campaign: &campaign,
+        live,
+        issue_drift,
+        stale: &stale,
+        launch_order,
+        priority_stall,
+    })?;
     Ok(revalidated_json(&headers, &body))
+}
+
+fn response_value(value: impl Serialize) -> AppResult<Value> {
+    serde_json::to_value(value).map_err(|error| {
+        tracing::error!(%error, "campaign response serialization failed");
+        AppError::internal("campaign response serialization failed")
+    })
 }
 
 /// `live` and `issue_drift` change without a new revision, so the ETag hashes the whole body.
@@ -234,9 +288,14 @@ pub async fn create(
     body: Result<Json<CreateCampaign>, JsonRejection>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let body = ledger_body(body)?;
+    body.read_only_priority.reject()?;
     let id = body.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let pool = state.require_pg_pool()?;
-    let campaign = campaigns::create(pool, id, body.campaign)
+    let targets = crate::server::campaign_deploy_checks::targets(
+        &state.config,
+        state.cluster_instance_id.as_deref(),
+    );
+    let campaign = campaigns::create_with_deploy_targets(pool, id, body.campaign, &targets)
         .await
         .map_err(error)?;
     Ok((StatusCode::CREATED, Json(json!({ "campaign": campaign }))))
@@ -248,6 +307,7 @@ pub async fn replace(
     body: Result<Json<ReplaceCampaign>, JsonRejection>,
 ) -> AppResult<Json<Value>> {
     let body = ledger_body(body)?;
+    body.read_only_priority.reject()?;
     if body.nodes_partial {
         return Err(AppError::bad_request(
             "summary view documents cannot be saved; GET /api/campaigns/{id} first",
@@ -264,9 +324,9 @@ pub async fn delete(
     let revisions = campaigns::delete(state.require_pg_pool()?, &id)
         .await
         .map_err(|e| match e {
-            CampaignError::Conflict => {
-                AppError::conflict("active campaign cannot be deleted; pause or cancel it first")
-            }
+            CampaignError::Conflict => AppError::conflict(
+                "active campaign or unresolved deploy verification cannot be deleted",
+            ),
             other => error(other),
         })?;
     Ok(Json(
@@ -308,13 +368,21 @@ pub async fn patch_node(
         return Err(AppError::internal("invalid stored campaign node"));
     };
     for (field, value) in body.fields {
-        if field == "id" || !merged.contains_key(&field) {
+        if field == "deploy_verification" || field == "launch_order" || field == "priority_stall" {
+            return Err(error(CampaignError::Unprocessable(format!(
+                "read-only node field: {field}"
+            ))));
+        }
+        let priority_field = campaigns::priority::is_field(&field);
+        if field == "id"
+            || (!priority_field && field != "deploy_target" && !merged.contains_key(&field))
+        {
             return Err(AppError::bad_request(format!(
                 "unknown or read-only node field: {field}"
             )));
         }
         // Missing fields keep stored values; explicit null uses the node type's empty default.
-        if value.is_null() {
+        if value.is_null() && !priority_field {
             merged.remove(&field);
         } else {
             merged.insert(field, value);
@@ -340,9 +408,14 @@ async fn replace_campaign(
     input: CampaignInput,
 ) -> AppResult<Json<Value>> {
     let pool = state.require_pg_pool()?;
-    let campaign = campaigns::replace(pool, id, expected_revision, input)
-        .await
-        .map_err(error)?;
+    let targets = crate::server::campaign_deploy_checks::targets(
+        &state.config,
+        state.cluster_instance_id.as_deref(),
+    );
+    let campaign =
+        campaigns::replace_with_deploy_targets(pool, id, expected_revision, input, &targets)
+            .await
+            .map_err(error)?;
     Ok(Json(json!({ "campaign": campaign })))
 }
 
@@ -358,6 +431,65 @@ mod tests {
     };
     use std::sync::Arc;
     use tower::ServiceExt;
+
+    #[test]
+    fn campaign_list_dto_keeps_full_fields_and_only_projects_summary_nodes() {
+        let time = "2026-09-20T00:00:00Z";
+        let campaign = serde_json::from_value(json!({
+            "id": "campaign",
+            "title": "Campaign",
+            "description": "",
+            "status": "active",
+            "round": 1,
+            "revision": 7,
+            "created_at": time,
+            "updated_at": time,
+            "nodes": [{
+                "id": "node", "title": "Node", "status": "pending", "stage": "review",
+                "round": 1, "updated_at": time, "details": "hidden in summary",
+            }],
+        }))
+        .unwrap();
+        let full = response_value(CampaignListResponse {
+            campaigns: vec![campaign],
+            live: Default::default(),
+            issue_drift: Default::default(),
+            stale: CampaignStaleResponse {
+                nodes: Default::default(),
+                open_issues_without_node: Vec::new(),
+                open_issues_refreshed_at: Default::default(),
+            },
+            limit: 100,
+            offset: 0,
+        })
+        .unwrap();
+        assert_eq!(full["live"], json!({}));
+        assert_eq!(full["issue_drift"], json!({}));
+        assert_eq!(
+            full["campaigns"][0]["nodes"][0]["details"],
+            "hidden in summary"
+        );
+        let mut summary = full.clone();
+        project_summary(&mut summary);
+        let mut list_item = summary["campaigns"][0].as_object().unwrap().clone();
+        assert_eq!(list_item.remove("nodes_partial"), Some(json!(true)));
+        let nodes = list_item
+            .get_mut("nodes")
+            .and_then(Value::as_array_mut)
+            .unwrap();
+        let node = nodes[0].as_object_mut().unwrap();
+        for field in SUMMARY_OMITTED_NODE_FIELDS {
+            assert_eq!(
+                node.insert(
+                    field.into(),
+                    full["campaigns"][0]["nodes"][0][field].clone()
+                ),
+                None
+            );
+        }
+        summary["campaigns"][0] = Value::Object(list_item);
+        assert_eq!(summary, full);
+    }
 
     fn router_with_pool(pool: Option<sqlx::PgPool>) -> Router {
         let mut config = crate::config::Config::default();
@@ -397,18 +529,7 @@ mod tests {
     }
 
     fn app(pool: sqlx::PgPool) -> Router {
-        let mut config = crate::config::Config::default();
-        config.server.auth_token = Some("campaign-test-token".into());
-        let broadcast_tx = crate::eventbus::new_broadcast();
-        let state = AppState {
-            pg_pool: Some(pool),
-            config: Arc::new(config),
-            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
-            broadcast_tx,
-            health_registry: None,
-            cluster_instance_id: None,
-        };
-        super::super::domains::admin::router(state.clone()).with_state(state)
+        router_with_pool(Some(pool))
     }
 
     async fn request(
