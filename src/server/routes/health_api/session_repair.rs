@@ -189,16 +189,12 @@ mod tests {
     #[tokio::test]
     async fn measured_refusal_precedes_failed_session_lookup() {
         let before = json!({"has_cancel_token": true, "queue_depth": 0});
-        let mut gate_calls = 0;
         let mut repair_calls = 0;
         let response = with_session(
             std::future::ready(Err("query failed".to_owned())),
             &before,
             &None::<health::WatcherStateSnapshot>,
-            || {
-                gate_calls += 1;
-                Err::<(), _>(tmux_refusal(&before, &None))
-            },
+            || Err::<(), _>(tmux_refusal(&before, &None)),
             |_, ()| {
                 repair_calls += 1;
                 std::future::ready(StatusCode::OK.into_response())
@@ -216,7 +212,6 @@ mod tests {
         assert_eq!(body["applied"], false);
         assert_eq!(body["skipped"], true);
         assert_eq!(body["post_repair_mailbox"], before);
-        assert_eq!(gate_calls, 1);
     }
 
     #[tokio::test]

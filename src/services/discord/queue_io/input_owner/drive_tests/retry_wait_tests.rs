@@ -640,7 +640,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
         wake(drive.clone());
     }
     at(channel, start, 1_200_000).await;
-    assert_eq!(calls.lock().unwrap().len(), 2, "no stage twice");
+    assert_eq!(posts(&calls), [format!("{episode}:1")]);
+    assert_eq!(patches(&calls), [900]);
 
     // The first post is slow: its retries are skipped in flight and stage 2 waits for its answer.
     let channel = 7_272_792;
@@ -657,7 +658,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     let (drive, _mailbox) = waiting_drive(&registry, channel, start, notice).await;
     wake(drive.clone());
     at(channel, start, 30_100).await;
-    assert_eq!(posts(&calls).len(), 1);
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
     at(channel, start, 125_000).await;
     let first = format!("{start}:1");
     assert_eq!(
@@ -677,7 +678,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
         "edited right after the first answer"
     );
     at(channel, start, 1_200_000).await;
-    assert_eq!((posts(&calls).len(), patches(&calls).len()), (5, 1));
+    assert_eq!(posts(&calls), vec![first; 5]);
+    assert_eq!(patches(&calls), [901]);
 
     // A failed post and a failed edit are each sent again, the same request, at their retry due.
     let channel = 7_272_793;
@@ -689,7 +691,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     let (drive, _mailbox) = waiting_drive(&registry, channel, start, notice).await;
     wake(drive.clone());
     at(channel, start, 44_900).await;
-    assert_eq!(posts(&calls).len(), 1);
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
     at(channel, start, 45_100).await;
     assert_eq!(posts(&calls), vec![format!("{start}:1"); 2]);
     at(channel, start, 134_900).await;
@@ -697,7 +699,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     at(channel, start, 135_100).await;
     assert_eq!(patches(&calls), [902, 902]);
     at(channel, start, 1_200_000).await;
-    assert_eq!(calls.lock().unwrap().len(), 4);
+    assert_eq!(posts(&calls), vec![format!("{start}:1"); 2]);
+    assert_eq!(patches(&calls), [902, 902]);
 
     // A tick whose commit fails is tried again 5 s later, not at once for its past due.
     let channel = 7_272_794;
