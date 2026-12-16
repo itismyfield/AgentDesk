@@ -20,7 +20,7 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | 범위 | 진입과 합류 지점 |
 |---|---|
 | CLI send | `src/cli/run.rs:20,192` → `src/cli/client/transport.rs:128` → `src/services/discord/outbound/send_api.rs:21,29` |
-| CLI send-to-agent | `src/cli/run.rs:193`에서 message와 handoff를 선택한다. 실패는 `src/cli/client/transport.rs:143` → `src/domain/agent_handoff.rs:20` 또는 공통 렌더러로 간다. 서버 측은 `src/services/discord/agent_handoff.rs:128`에서 공유한다. |
+| CLI send-to-agent | `src/cli/run.rs`의 `Commands::SendToAgent`에서 message와 handoff를 선택한다. 실패는 `src/cli/client/transport.rs`의 `post_full` → `src/domain/agent_handoff.rs`의 `one_line` 또는 공통 렌더러로 간다. 서버 측은 `src/services/discord/agent_handoff.rs`의 `AgentHandoffError`를 공유한다. |
 | 채널, 스레드, 내부 발송, 첨부 | `src/services/discord/outbound/send_gate.rs:27,140,180,389` → `manual_delivery/resolved.rs:180,37,112` → `manual_delivery.rs:275,311` |
 | DM | `src/services/discord/outbound/send_api.rs:124,163` → `manual_delivery.rs:283,311` |
 | 일반 v3, 저장 nonce | `src/services/discord/outbound/delivery.rs:48,67`, `manual_delivery.rs:437`. 수동 인라인은 `manual_delivery.rs:470`에서 이미 취득한 예약을 사용한다. |

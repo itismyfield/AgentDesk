@@ -56,7 +56,7 @@ pub(crate) enum Commands {
         after_help = "If the server is unavailable, use discord-sendmessage for emergency alerts. Check delivery before repeating a send after a lost response."
     )]
     Send(SendArgs),
-    /// Send a trigger-capable agent handoff through the announce bot
+    #[command(about = "Send an agent message or start a turn through the loopback Full server")]
     SendToAgent(SendToAgentArgs),
     #[command(about = "Read the bundled API documentation locally")]
     Docs(DocsArgs),
@@ -146,7 +146,8 @@ pub(crate) enum DoctorProfileArg {
     Security,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum AgentHandoffChannelKindArg {
     Cc,
     Cdx,
@@ -681,15 +682,19 @@ mod tests {
 
     #[test]
     fn send_offline_exits_once_with_emergency_hint() {
+        run_isolated_cli_child();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let error = cli_error(invoke(
-            &base,
+        for command in [
             "agentdesk send --target channel:123 --content offline",
-        ));
-        assert_eq!(error.lines().count(), 1, "{error}");
-        assert!(error.contains("장애 알림은 discord-sendmessage"), "{error}");
+            "agentdesk send-to-agent --from a --to b --message hi --expect-reply true",
+            "agentdesk send-to-agent --from a --to b --message hi --expect-reply false --start-turn",
+        ] {
+            let error = cli_error(invoke(&base, command));
+            assert_eq!(error.lines().count(), 1, "{command}: {error}");
+            assert!(error.contains("장애 알림은 discord-sendmessage"), "{error}");
+        }
     }
 
     #[test]
@@ -1176,31 +1181,34 @@ mod tests {
             "missing --expect-reply"
         );
 
-        for (command, path, body) in [
-            (
-                "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply true",
-                "/api/agents/b%2Fc/message",
-                serde_json::json!({
-                    "from_agent_id":"a","message":"hi","channel_kind":"cc","prefix":true,"expect_reply":true
-                }),
-            ),
-            (
-                "agentdesk send-to-agent --from a --to b --message hi --expect-reply false --start-turn --no-prefix --channel-kind cdx",
-                "/api/agents/b/handoff",
-                serde_json::json!({
-                    "from_agent_id":"a","prompt":"hi","channel_kind":"cdx","prefix":false,"expect_reply":false,"source":"cli:send-to-agent"
-                }),
-            ),
-        ] {
-            let (_server, base, requests) = isolated_api("full");
-            eprintln!("case: {command}");
-            assert_cli_success(invoke(&base, command));
-            let post = requests
-                .try_recv()
-                .unwrap_or_else(|err| panic!("{command}: {err}"));
-            assert_eq!(post["path"], path, "{command}");
-            assert_eq!(post["body"], body, "{command}");
-            assert!(requests.try_recv().is_err(), "{command}");
+        let (_server, base, requests) = isolated_api("full");
+        for reply in [true, false] {
+            for (flags, path, body) in [
+                (
+                    "",
+                    "/api/agents/b%2Fc/message",
+                    serde_json::json!({
+                        "from_agent_id":"a","message":"hi","channel_kind":"cc","prefix":true,"expect_reply":reply
+                    }),
+                ),
+                (
+                    "--start-turn --no-prefix --channel-kind cdx",
+                    "/api/agents/b%2Fc/handoff",
+                    serde_json::json!({
+                        "from_agent_id":"a","prompt":"hi","channel_kind":"cdx","prefix":false,"expect_reply":reply,"source":"cli:send-to-agent"
+                    }),
+                ),
+            ] {
+                let command = format!(
+                    "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply {reply} {flags}"
+                );
+                assert_cli_success(invoke(&base, &command));
+                let post = requests.try_recv().unwrap();
+                assert_eq!(post["path"], path, "{command}");
+                assert_eq!(post["body"], body, "{command}");
+                assert_eq!(post["media"], "application/json");
+                assert!(requests.try_recv().is_err(), "{command}");
+            }
         }
     }
 

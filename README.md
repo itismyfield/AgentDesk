@@ -454,8 +454,11 @@ receipts, retries skip confirmed chunks. Check delivery after a lost response
 or server restart. The CLI never resends automatically. For outage alerts use
 `discord-sendmessage`. For file attachments use `discord-sendfile`.
 
-`agentdesk send-to-agent` posts through the local Full server. With
-`--start-turn` it requests a handoff turn without posting an announcement.
+`agentdesk send-to-agent` posts to `/api/agents/{id}/message` on the same
+server. Pass `--expect-reply true` or `--expect-reply false`. With `--start-turn`,
+it posts to `/api/agents/{id}/handoff` instead, without an announcement.
+Both modes honor `--channel-kind` and `--no-prefix`.
+
 `agentdesk force-kill --session-key <KEY> [--retry]` requires the same server
 and preserves Herdr executions. All three commands exit with status 1 when
 the server cannot be reached.

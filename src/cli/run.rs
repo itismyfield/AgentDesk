@@ -1,20 +1,12 @@
 use anyhow::Result;
 
 use super::args::{
-    ActivityArgs, AddmcptoolArgs, AgentHandoffChannelKindArg, ApiArgs, CherryMergeArgs,
-    ClaudeHookRelayArgs, CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction,
-    DcserverArgs, DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs,
-    DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs,
-    MonitoringAction, ReportProvider, RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
+    ActivityArgs, AddmcptoolArgs, ApiArgs, CherryMergeArgs, ClaudeHookRelayArgs,
+    CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs,
+    DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs, DocsArgs, DoctorArgs,
+    DoctorProfileArg, ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs, MonitoringAction,
+    ReportProvider, RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
 };
-use crate::domain::agent_handoff::AgentHandoffChannelKind;
-
-fn agent_handoff_channel_kind(value: AgentHandoffChannelKindArg) -> AgentHandoffChannelKind {
-    match value {
-        AgentHandoffChannelKindArg::Cc => AgentHandoffChannelKind::Cc,
-        AgentHandoffChannelKindArg::Cdx => AgentHandoffChannelKind::Cdx,
-    }
-}
 
 fn send(args: SendArgs) -> Result<(), String> {
     use crate::domain::bot_role::UtilityBotRole;
@@ -203,7 +195,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             let id = super::utils::encode_url_component(&args.to_agent_id);
             let mut body = serde_json::json!({
                 "from_agent_id": args.from_agent_id,
-                "channel_kind": agent_handoff_channel_kind(args.channel_kind).as_str(),
+                "channel_kind": args.channel_kind,
                 "prefix": !args.no_prefix,
                 "expect_reply": args.expect_reply,
             });
