@@ -204,7 +204,6 @@ fn m2_natural_a_then_b_late_settlement_preserves_b() {
         });
 }
 
-// TEST_INTENT: an operator can end a live recorded ACP turn, which has no inflight row, and a delivery record of another turn never lets one be captured.
 #[test]
 fn recorded_acp_turn_is_captured_from_its_own_delivery_record() {
     let root = crate::config::TestRuntimeRootGuard::new();

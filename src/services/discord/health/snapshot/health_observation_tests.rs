@@ -520,7 +520,6 @@ fn health_snapshot_reconfirm_does_not_confirm_a_replaced_episode() {
     );
 }
 
-// TEST_INTENT: a live recorded ACP turn, whose only durable owner is its delivery record, is never reported as an orphaned token that recovery may take over.
 #[cfg(unix)]
 #[test]
 fn health_snapshot_recorded_acp_turn_is_not_an_orphan_token() {
