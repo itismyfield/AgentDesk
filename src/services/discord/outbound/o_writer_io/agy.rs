@@ -11,7 +11,16 @@ use serenity::{
 #[derive(Clone)]
 pub(super) struct Correlation {
     token: String,
-    payload_hash: [u8; 32],
+    echo_hash: [u8; 32],
+}
+
+impl From<&Piece> for Correlation {
+    fn from(piece: &Piece) -> Self {
+        Self {
+            token: piece.correlation.clone(),
+            echo_hash: piece.echo_hash(),
+        }
+    }
 }
 
 impl Correlation {
@@ -26,7 +35,21 @@ impl Correlation {
         message.channel_id.get() == channel
             && message.author.id.get() == bot
             && correlation(message) == Some(self.token.as_str())
-            && hash(&message.content) == self.payload_hash
+            && hash(message.content.trim_end()) == self.echo_hash
+    }
+}
+
+fn post_result(outcome: PostOutcome, action: &str) -> Post {
+    match outcome {
+        PostOutcome::Created(message) => NonZeroU64::new(message.id).map_or_else(
+            || Post::Unknown("missing Discord message ID".into()),
+            Post::Created,
+        ),
+        PostOutcome::Refused(status) => {
+            Post::NotSent(format!("agy Discord {action} refused ({status})"))
+        }
+        PostOutcome::Withheld(reason) => Post::NotSent(reason),
+        PostOutcome::Uncertain(reason) => Post::Unknown(reason),
     }
 }
 
@@ -45,26 +68,14 @@ impl Transport for GatewayPort {
             return Post::NotSent("agy output scope or payload hash changed".into());
         }
         let port = Self {
-            agy_correlation: Some(Correlation {
-                token: piece.correlation.clone(),
-                payload_hash: piece.payload_hash,
-            }),
+            agy_correlation: Some(Correlation::from(piece)),
             reply_to: None,
             ..self.clone()
         };
-        match port
+        let result = port
             .post_origin(channel, piece.payload.clone(), piece.output_origin.clone())
-            .await
-        {
-            PostOutcome::Created(message) => {
-                NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)
-            }
-            PostOutcome::Refused(status) => {
-                Post::NotSent(format!("agy Discord POST refused ({status})"))
-            }
-            PostOutcome::Withheld(reason) => Post::NotSent(reason),
-            PostOutcome::Uncertain(_) => Post::Unknown,
-        }
+            .await;
+        post_result(result, "POST")
     }
 
     async fn history_before(
@@ -165,10 +176,6 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
         next: &Piece,
     ) -> Post {
         use super::{http_status, owner_guarded, refusal, seen};
-        let correlation = Correlation {
-            token: previous.correlation.clone(),
-            payload_hash: next.payload_hash,
-        };
         if self
             .owner
             .as_ref()
@@ -178,6 +185,7 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
         {
             return Post::NotSent("agy activity scope or correlation changed".into());
         }
+        let correlation = Correlation::from(next);
         let http = self.http.clone();
         let payload = next.payload.clone();
         let bot = self.bot_id;
@@ -206,24 +214,15 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
                 ),
             }
         };
-        match owner_guarded(
+        let result = owner_guarded(
             self.owner.clone(),
             channel,
             next.payload.clone(),
             next.output_origin.clone(),
             request,
         )
-        .await
-        {
-            PostOutcome::Created(message) => {
-                NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)
-            }
-            PostOutcome::Refused(status) => {
-                Post::NotSent(format!("agy Discord activity edit refused ({status})"))
-            }
-            PostOutcome::Withheld(reason) => Post::NotSent(reason),
-            PostOutcome::Uncertain(_) => Post::Unknown,
-        }
+        .await;
+        post_result(result, "activity edit")
     }
 }
 
@@ -355,14 +354,26 @@ pub mod projection {
                         .bind(row.hosted_execution_nonce.as_deref())
                         .execute(pool).await.map_err(|error| error.to_string())?;
                     }
-                    let result = inflight::clear_inflight_state_for_captured_episode(
-                        &provider,
-                        channel.get(),
-                        &inflight::InflightTurnIdentity::from_state(&row),
-                        Some(&nonce),
-                    );
+                    let drained = row.agy_recorded_output
+                        && row.drain_before(shared.restart.current_generation);
+                    let result = if drained {
+                        inflight::GuardedClearOutcome::for_downtime(&provider, &row, |current| {
+                            current.agy_recorded_output
+                                && current.channel_id == channel.get()
+                                && current.provider == provider.as_str()
+                                && current.hosted_execution_nonce == row.hosted_execution_nonce
+                        })
+                    } else {
+                        inflight::clear_inflight_state_for_captured_episode(
+                            &provider,
+                            channel.get(),
+                            &inflight::InflightTurnIdentity::from_state(&row),
+                            Some(&nonce),
+                        )
+                    };
                     match result {
-                        Cleared | Missing | UserMsgMismatch => Ok(()),
+                        Cleared => Ok(()),
+                        Missing | UserMsgMismatch if !drained => Ok(()),
                         other => Err(format!("agy inflight projection held ({other:?})")),
                     }
                 }
@@ -417,6 +428,9 @@ pub mod projection {
                 return Err("agy queue projection is outside its provider".into());
             }
             let channel = ChannelId::from(lease.key.destination);
+            let mailbox =
+                discord::queue_io::waiting_inputs::load_waiting_queue(shared, &provider, channel)
+                    .await?;
             discord::schedule_deferred_idle_queue_kickoff(
                 shared.clone(),
                 provider.clone(),
@@ -424,28 +438,145 @@ pub mod projection {
                 "agy_done",
             );
             let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
-            shared
-                .mailbox(channel)
-                .agy_queue_evidence(persistence)
-                .await
+            mailbox.agy_queue_evidence(persistence).await
         }
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::discord;
-    use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
     use crate::services::provider::CancelToken;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
-    use crate::services::tui_o::writer::agy_delivery::{Effect, Projection, TurnLease};
+    use crate::services::tui_o::writer::agy_delivery::{Projection, TurnLease};
     use poise::serenity_prelude::{MessageId, UserId};
     use std::sync::Arc;
-    use std::sync::atomic::Ordering;
 
+    #[tokio::test(start_paused = true)]
+    async fn agy_queue_settles_before_the_unreserved_next_turn_starts_once_across_restart() {
+        use crate::services::tui_o::writer::agy_delivery::QueueEvidence;
+        use crate::services::turn_orchestrator::{
+            ActiveTurnKind, ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
+            TurnAdmissionOrder,
+            queued_head::root_test_support::{human, queue, root},
+        };
+
+        let _root = root();
+        for restart in [false, true] {
+            let channel = ChannelId::new(if restart { 8_339_304 } else { 8_339_303 });
+            let mut shared = discord::make_shared_data_for_tests();
+            Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+            let context = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
+            let live = ChannelMailboxRegistry::default().handle(channel);
+            let start = async |handle: &ChannelMailboxHandle, id| {
+                handle
+                    .try_start_turn_kinded_with_persistence(
+                        Arc::new(CancelToken::new()),
+                        UserId::new(7),
+                        MessageId::new(id),
+                        ActiveTurnKind::UserOrAgent,
+                        TurnAdmissionOrder::BehindQueue,
+                        context.clone(),
+                    )
+                    .await
+                    .started
+            };
+            let handed_off = async |handle: &ChannelMailboxHandle| {
+                matches!(
+                    handle.agy_queue_evidence(context.clone()).await,
+                    Ok(QueueEvidence::DurableHandoff)
+                )
+            };
+            assert!(start(&live, 303).await);
+            let nonce = live.snapshot().await.active_turn_nonce.unwrap();
+            let t4 = human(304, 7, "t4");
+            assert!(live.enqueue(t4, context.clone()).await.enqueued);
+            assert!(live.finish_turn(context.clone()).await.has_pending);
+            assert!(live.snapshot().await.pending_user_dispatch.is_none());
+            assert!(handed_off(&live).await);
+            assert_eq!(queue(&live).await, [(304, "t4".to_string())]);
+            let restored = if restart {
+                drop(live);
+                let fresh = shared.mailbox(channel);
+                assert!(fresh.agy_queue_evidence(context.clone()).await.is_err());
+                let lease = TurnLease {
+                    key: TurnKey {
+                        destination: channel.into(),
+                        id: MessageId::new(303).into(),
+                        nonce: nonce.parse().unwrap(),
+                    },
+                    revision: NonZeroU64::MIN,
+                };
+                let evidence = AgyProjection(shared).wake_queue(lease).await.unwrap();
+                assert!(matches!(evidence, QueueEvidence::DurableHandoff));
+                assert_eq!(queue(&fresh).await, [(304, "t4".to_string())]);
+                fresh
+            } else {
+                live
+            };
+            assert!(handed_off(&restored).await);
+            let take = restored.take_next_soft(context.clone()).await;
+            let head = take.intervention.unwrap();
+            assert_eq!(head.message_id.get(), 304);
+            assert_eq!(head.text, "t4");
+            assert!(take.dispatch_lease.is_some());
+            assert!(handed_off(&restored).await);
+            assert!(start(&restored, head.message_id.get()).await);
+            assert!(!start(&restored, head.message_id.get()).await);
+            assert!(matches!(
+                restored.agy_queue_evidence(context.clone()).await,
+                Ok(QueueEvidence::CheckedEmpty)
+            ));
+            assert!(!restored.finish_turn(context.clone()).await.has_pending);
+            let again = ChannelMailboxRegistry::default().handle(channel);
+            let empty = again.take_next_soft(context).await;
+            assert!(empty.persistence_error.is_none());
+            assert!(empty.intervention.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn correlation_matches_trimmed_echo() {
+        let payload = "  one\ntwo\n";
+        let piece = Piece {
+            source: 0..payload.len(),
+            payload: payload.into(),
+            payload_hash: hash(payload),
+            correlation: "agy:echo".into(),
+            output_origin: None,
+        };
+        let expected = Correlation::from(&piece);
+        let mut message = serenity::Message::default();
+        message.channel_id = ChannelId::new(7);
+        message.author.id = UserId::new(9);
+        message.embeds.push(
+            serde_json::from_value(serde_json::json!({"footer":{"text":piece.correlation}}))
+                .unwrap(),
+        );
+        message.content = payload.into();
+        assert!(expected.matches(&message, 7, 9));
+        message.content = payload.trim_end().into();
+        assert!(expected.matches(&message, 7, 9));
+        assert!(!expected.matches(&message, 8, 9));
+        assert!(!expected.matches(&message, 7, 8));
+        for other in ["one\ntwo", "  one two", "  one\ntwO"] {
+            message.content = other.into();
+            assert!(!expected.matches(&message, 7, 9));
+        }
+        message.content = payload.trim_end().into();
+        message.embeds.clear();
+        assert!(!expected.matches(&message, 7, 9));
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn agy_delivery_projects_one_release_and_preserves_the_next_episode() {
+        use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
+        use crate::services::tui_o::writer::agy_delivery::Effect;
+        use std::sync::atomic::Ordering;
+
         with_isolated_runtime_root(|| async {
             let shared = discord::make_shared_data_for_tests();
             let channel = ChannelId::new(827_403_001);

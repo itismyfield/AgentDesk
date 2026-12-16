@@ -254,19 +254,6 @@ impl SupervisedWorkerRegistry {
                 });
                 Ok(None)
             }
-            ServerWorkerId::DmReplyRetry => {
-                let Some(dm_retry_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                self.register_leader_tokio(spec, move || {
-                    let dm_retry_pg_pool = dm_retry_pg_pool.clone();
-                    async move {
-                        super::super::dm_reply_retry_loop(dm_retry_pg_pool).await;
-                    }
-                });
-                Ok(None)
-            }
             ServerWorkerId::WsBatchFlusher => {
                 let tx = broadcast_tx.ok_or_else(|| {
                     anyhow!(
