@@ -297,6 +297,7 @@ fn codex_verified_managed_reset_refuses_history_reset_and_recreation() {
                 reset,
                 history,
                 recreate,
+                None,
             )
             .await;
             assert_eq!(
