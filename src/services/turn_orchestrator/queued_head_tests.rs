@@ -267,7 +267,10 @@ fn agy_queue_settles_before_the_unreserved_next_turn_starts_once_across_restart(
                     .started
             };
             let handed_off = async |handle: &ChannelMailboxHandle| {
-                matches!(handle.agy_queue_evidence(context.clone()).await, Ok(QueueEvidence::DurableHandoff))
+                matches!(
+                    handle.agy_queue_evidence(context.clone()).await,
+                    Ok(QueueEvidence::DurableHandoff)
+                )
             };
             assert!(start(&live, 303).await);
             let t4 = human(304, 7, "t4");
