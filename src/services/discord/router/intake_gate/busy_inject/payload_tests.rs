@@ -43,18 +43,6 @@ fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'
     }
 }
 
-pub(in crate::services::discord::router) fn enable_acp() -> impl Drop {
-    use crate::services::agy_acp::ENABLED;
-
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            ENABLED.store(self.0, Relaxed);
-        }
-    }
-    Restore(ENABLED.swap(true, Relaxed))
-}
-
 pub(in crate::services::discord::router) fn acp_child(
     execution: uuid::Uuid,
     answer: bool,

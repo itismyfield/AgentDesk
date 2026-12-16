@@ -49,8 +49,8 @@ pub fn allows_input(enabled: bool, provider: &ProviderKind, dispatch: bool) -> b
     enabled && *provider == ProviderKind::Antigravity && !dispatch
 }
 
-pub fn separate_call(provider: &ProviderKind, text: &str, apart: bool) -> bool {
-    *provider == ProviderKind::Antigravity && (apart || text.starts_with("DISPATCH:"))
+pub fn separate_call(provider: &ProviderKind, text: &str) -> bool {
+    *provider == ProviderKind::Antigravity && text.starts_with("DISPATCH:")
 }
 
 impl ExecutionPlan {
@@ -75,14 +75,13 @@ mod tests {
     fn channel_input_uses_acp_regardless_of_author_but_dispatch_does_not() {
         use Driver::{Acp, Print};
         use ProviderKind::{Antigravity, Claude};
-        for (enabled, provider, text, apart, expected) in [
-            (true, Antigravity, "channel", false, Acp),
-            (true, Antigravity, "DISPATCH: task", false, Print),
-            (true, Antigravity, "standalone", true, Print),
-            (false, Antigravity, "channel", false, Print),
-            (true, Claude, "channel", false, Print),
+        for (enabled, provider, text, expected) in [
+            (true, Antigravity, "channel", Acp),
+            (true, Antigravity, "DISPATCH: task", Print),
+            (false, Antigravity, "channel", Print),
+            (true, Claude, "channel", Print),
         ] {
-            let dispatch = separate_call(&provider, text, apart);
+            let dispatch = separate_call(&provider, text);
             let eligible = allows_input(enabled, &provider, dispatch);
             assert_eq!(eligible, expected == Driver::Acp);
             assert_eq!(

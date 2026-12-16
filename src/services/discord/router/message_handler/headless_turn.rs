@@ -164,14 +164,15 @@ async fn start_reserved_headless_turn_admitted(
         start_key.label(replay_request.tmux_label),
     );
     let pool = shared.pg_pool.as_ref();
-    let standing = admission::observe_standing(kept, label, owner.is_some());
-    let separate = crate::services::agy_acp::plan::separate_call(
-        &provider,
-        prompt,
-        standing == admission::Standing::Apart,
-    );
+    let separate = crate::services::agy_acp::plan::separate_call(&provider, prompt);
     let channel_key = headless_session_basis(kept, label).is_none();
     let channel_input = channel_key && !separate;
+    let standing = admission::observe_standing(
+        kept,
+        label,
+        owner.is_some(),
+        provider == ProviderKind::Antigravity && channel_input,
+    );
     #[cfg(unix)]
     let recorded_candidate = replay_request.recorded_candidate(owner.is_none() && channel_input)?;
     #[cfg(unix)]

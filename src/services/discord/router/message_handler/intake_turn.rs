@@ -88,7 +88,7 @@ pub(super) async fn handle_text_message(
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
         };
-        let agy_dispatch = |provider: &ProviderKind| crate::services::agy_acp::plan::separate_call(provider, user_text, false);
+        let agy_dispatch = |provider: &ProviderKind| crate::services::agy_acp::plan::separate_call(provider, user_text);
         #[cfg(unix)]
         let early_channel_name = shared
             .core
