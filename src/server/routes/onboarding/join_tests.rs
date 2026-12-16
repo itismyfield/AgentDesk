@@ -11,11 +11,14 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
 };
 use serde_json::json;
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::{Ipv6Addr, SocketAddr},
+    sync::Arc,
+};
 use tower::ServiceExt;
 
 const GUIDE: &str = "/api/cluster/join-instructions";
-const HUB_ORIGIN: &str = "https://hub.example-tailnet.ts.net";
+const HUB_ORIGIN: &str = "https://node-a.tail1234.ts.net";
 const TOKEN: &str = "fixture-admin-only";
 const PASSWORD: &str = "fixture-database-only";
 
@@ -25,7 +28,7 @@ fn app(
     dir: &std::path::Path,
     local: &str,
 ) -> Router {
-    config.server.host = "hub.example-tailnet.ts.net".into();
+    config.server.host = "node-a.tail1234.ts.net".into();
     config.data.dir = dir.join("data");
     let state = state(config, pg_pool, Some(local));
     crate::server::web_surface::router(state, &dir.join("dashboard"), false)
@@ -46,7 +49,7 @@ fn request(method: &str, path: &str, peer: &str) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(path)
-        .header(header::HOST, "hub.example-tailnet.ts.net")
+        .header(header::HOST, "node-a.tail1234.ts.net")
         .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
         .body(Body::empty())
         .unwrap()
@@ -69,7 +72,7 @@ async fn reply(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, 
 
 #[test]
 fn hub_address_requires_an_exact_operator_owned_tailnet_origin() {
-    let postgres = PostgresTarget::new("db.example-tailnet.ts.net", 5432, "agentdesk").unwrap();
+    let postgres = PostgresTarget::new("db.example.test", 5432, "agentdesk").unwrap();
     let guide = |config: &ClusterConfig, local: Option<&str>, nodes: &[Value]| {
         let mut settings = Config::default();
         settings.cluster = config.clone();
@@ -129,11 +132,7 @@ fn hub_address_requires_an_exact_operator_owned_tailnet_origin() {
         JoinInstructions::Ready { .. }
     ));
     assert!(matches!(
-        guide(
-            &config,
-            Some("hub"),
-            &[advertise("https://other.example-tailnet.ts.net")]
-        ),
+        guide(&config, Some("hub"), &[advertise("https://100.64.0.5")]),
         JoinInstructions::TailnetOriginUnavailable
     ));
     let mut offline = hub[0].clone();
@@ -147,24 +146,30 @@ fn hub_address_requires_an_exact_operator_owned_tailnet_origin() {
         JoinInstructions::HubUnavailable
     ));
     for invalid in [
-        "https://hub.example-tailnet.ts.net/config",
-        "https://hub.example-tailnet.ts.net?fixture-secret",
-        "https://hub.example-tailnet.ts.net#fixture-secret",
-        "https://user:fixture-secret@hub.example-tailnet.ts.net",
-        "https://hub.example-tailnet.ts.net.invalid",
+        "https://node-a.tail1234.ts.net/config",
+        "https://node-a.tail1234.ts.net?fixture-secret",
+        "https://node-a.tail1234.ts.net#fixture-secret",
+        "https://user:fixture-secret@node-a.tail1234.ts.net",
+        "https://node-a.tail1234.ts.net.invalid",
         "https://192.0.2.10",
         "https://127.0.0.1",
         "https://100.128.0.2",
-        "https://[fd00::20]",
     ] {
         assert!(tailnet_origin(invalid).is_none(), "{invalid}");
     }
-    for expected in [
-        HUB_ORIGIN,
-        "http://100.64.0.7:8791",
-        "https://[fd7a:115c:a1e0::7]",
-    ] {
+    for expected in [HUB_ORIGIN, "http://100.64.0.7:8791"] {
         assert_eq!(tailnet_origin(expected).as_deref(), Some(expected));
+    }
+    for (ip, accepted) in [
+        (Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0x20), false),
+        (Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 7), true),
+    ] {
+        let origin = format!("https://[{ip}]");
+        assert_eq!(
+            tailnet_origin(&origin).as_deref(),
+            accepted.then_some(origin.as_str()),
+            "{origin}"
+        );
     }
 }
 
@@ -230,7 +235,7 @@ async fn cluster_setup_uses_the_protected_web_surface() {
         let mut plaintext_origin = serve();
         plaintext_origin.headers_mut().insert(
             header::ORIGIN,
-            "http://hub.example-tailnet.ts.net".parse().unwrap(),
+            "http://node-a.tail1234.ts.net".parse().unwrap(),
         );
         assert_eq!(
             reply(&router, plaintext_origin).await.0,
@@ -283,7 +288,7 @@ async fn runner_join_prepares_trusted_http_tailnet_hub() {
         hub_id: "hub".into(),
         hub_origin: "http://100.64.0.7:8791".into(),
         runner_id: "runner-a".into(),
-        runner_origin: "https://runner-a.example-tailnet.ts.net".into(),
+        runner_origin: "https://100.64.0.11".into(),
         postgres: PostgresTarget::new("100.64.0.8", 5432, "agentdesk").unwrap(),
     };
     let config = runner.prepare().unwrap();
@@ -358,8 +363,8 @@ async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
         hub_id: "hub".into(),
         hub_origin: HUB_ORIGIN.into(),
         runner_id: "runner-a".into(),
-        runner_origin: "https://runner-a.example-tailnet.ts.net".into(),
-        postgres: PostgresTarget::new("db.example-tailnet.ts.net", 5432, "agentdesk").unwrap(),
+        runner_origin: "https://100.64.0.11".into(),
+        postgres: PostgresTarget::new("db.example.test", 5432, "agentdesk").unwrap(),
     };
     runner
         .verify_registry(old["nodes"].as_array().unwrap())

@@ -875,7 +875,7 @@ mod tests {
             fallback_agent_id: None,
             max_retries: 0,
             script_ref: Some("family-profile-probe.js".to_string()),
-            name: "family-profile-probe-obujang".to_string(),
+            name: "sample-delivery-probe".to_string(),
             status: "paused".to_string(),
             execution_strategy: "fresh".to_string(),
             schedule: None,
@@ -915,7 +915,7 @@ mod tests {
         let message = stale_paused_message(&routine, 86_400 + 6 * 3_600);
 
         assert!(message.contains("일시정지가"));
-        assert!(message.contains("family-profile-probe-obujang"));
+        assert!(message.contains("sample-delivery-probe"));
         assert!(message.contains("1d 6h"));
         assert!(message.contains("대시보드의 ‘루틴’ 화면"));
         assert!(!message.contains("routine agent turn timed out after 900 seconds"));
