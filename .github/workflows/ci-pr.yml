@@ -429,6 +429,7 @@ jobs:
               - 'src/services/discord/sidecar_interaction.rs'
               - 'src/services/discord/stall_recovery.rs'
               - 'src/services/discord/startup_reclaim.rs'
+              - 'src/services/discord/status_panel_orphan_store.rs'
               - 'src/services/discord/status_panel_orphan_store_tests.rs'
               - 'src/services/discord/status_panel_singleton_store.rs'
               - 'src/services/discord/task_notification_delivery/**'
