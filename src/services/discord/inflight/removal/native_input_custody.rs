@@ -36,36 +36,36 @@ pub(in crate::services::discord) fn persist_native_boot_record(
     )
 }
 
-pub(in crate::services::discord) fn native_activation_custody(
+pub(in crate::services::discord) fn native_activation_custody<E: From<String>>(
     base: &Path,
     provider: &ProviderKind,
-    confirm: impl Fn(&Path) -> Result<(), String>,
-) -> Result<Vec<RestoredRecord>, String> {
+    confirm: impl Fn(&Path) -> Result<(), E>,
+) -> Result<Vec<RestoredRecord>, E> {
     let custody = base.join("runtime/discord_custody").join(provider.as_str());
     for parent in custody.ancestors().take_while(|dir| *dir != base) {
         match fs::symlink_metadata(parent) {
             Ok(metadata) if !metadata.is_dir() => {
-                return Err("native custody root escaped its owner".into());
+                return Err("native custody root escaped its owner".to_string().into());
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(error.to_string().into()),
         }
     }
     match custody.canonicalize() {
         Ok(actual) if actual == custody => {}
-        Ok(_) => return Err("native custody root escaped its owner".into()),
+        Ok(_) => return Err("native custody root escaped its owner".to_string().into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(error.to_string().into()),
     }
     read_native_custody(&custody, provider, confirm)
 }
 
-fn read_native_custody(
+fn read_native_custody<E: From<String>>(
     custody: &Path,
     provider: &ProviderKind,
-    confirm: impl Fn(&Path) -> Result<(), String>,
-) -> Result<Vec<RestoredRecord>, String> {
+    confirm: impl Fn(&Path) -> Result<(), E>,
+) -> Result<Vec<RestoredRecord>, E> {
     let mut records = Vec::new();
     for episode in fs::read_dir(custody).map_err(|e| e.to_string())? {
         let episode = episode.map_err(|e| e.to_string())?;
@@ -73,7 +73,7 @@ fn read_native_custody(
             continue;
         }
         if !episode.file_type().map_err(|e| e.to_string())?.is_dir() {
-            return Err("native custody episode is not a directory".into());
+            return Err("native custody episode is not a directory".to_string().into());
         }
         let mut revisions: Vec<_> = fs::read_dir(episode.path())
             .and_then(Iterator::collect)
@@ -84,7 +84,7 @@ fn read_native_custody(
                 continue;
             }
             if !revision.file_type().map_err(|e| e.to_string())?.is_dir() {
-                return Err("native custody revision is not a directory".into());
+                return Err("native custody revision is not a directory".to_string().into());
             }
             let manifest = revision.path().join("manifest.json");
             if fs::symlink_metadata(&manifest)
@@ -98,7 +98,7 @@ fn read_native_custody(
                         .to_string_lossy()
                         .ends_with("-native_input.json")
                 }) {
-                    return Err("native custody manifest missing".into());
+                    return Err("native custody manifest missing".to_string().into());
                 }
                 continue;
             }
@@ -106,36 +106,36 @@ fn read_native_custody(
                 .map_err(|e| e.to_string())?
                 .is_file()
             {
-                return Err("native custody manifest is not a file".into());
+                return Err("native custody manifest is not a file".to_string().into());
             }
             let value: Value =
                 serde_json::from_slice(&fs::read(&manifest).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
             let entries = value["entries"]
                 .as_array()
-                .ok_or("native custody entries missing")?;
+                .ok_or_else(|| "native custody entries missing".to_string())?;
             for entry in entries.iter().filter(|e| e["kind"] == "native_input") {
                 if value["complete"] != true || !entry["error"].is_null() {
-                    return Err("native custody copy incomplete".into());
+                    return Err("native custody copy incomplete".to_string().into());
                 }
                 let name = entry["copy"]
                     .as_str()
-                    .ok_or("native custody copy missing")?;
+                    .ok_or_else(|| "native custody copy missing".to_string())?;
                 if Path::new(name).components().count() != 1
                     || !name.ends_with("-native_input.json")
                 {
-                    return Err("native custody copy path invalid".into());
+                    return Err("native custody copy path invalid".to_string().into());
                 }
                 let copy = revision.path().join(name);
                 if !fs::symlink_metadata(&copy)
                     .map_err(|e| e.to_string())?
                     .is_file()
                 {
-                    return Err("native custody copy is not a file".into());
+                    return Err("native custody copy is not a file".to_string().into());
                 }
                 let bytes = fs::read(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
                 if entry["sha256"].as_str() != Some(sha(&bytes).as_str()) {
-                    return Err("native custody digest mismatch".into());
+                    return Err("native custody digest mismatch".to_string().into());
                 }
                 let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                 let record = RestoredRecord::decode_for_activation(value)?;
@@ -145,13 +145,13 @@ fn read_native_custody(
                     .as_ref()
                     .map(|e| e.user_message_id)
                     .or_else(|| ticket.key["identity"]["primary"].as_u64())
-                    .ok_or("native custody identity missing")?;
+                    .ok_or_else(|| "native custody identity missing".to_string())?;
                 let key = episode_key(provider, [ticket.channel_id, message], None);
                 if ticket.key["attempt"]["provider"] != provider.as_str()
                     || episode.file_name().to_str()
                         != Some(sha(key.to_string().as_bytes()).as_str())
                 {
-                    return Err("native custody episode mismatch".into());
+                    return Err("native custody episode mismatch".to_string().into());
                 }
                 confirm(&copy)?;
                 confirm(&manifest)?;

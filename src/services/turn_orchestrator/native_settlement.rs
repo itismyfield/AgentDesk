@@ -567,7 +567,11 @@ impl ChannelSettlement {
             }
             #[cfg(unix)]
             SettlementEvent::SealSource { source: id, seal } => {
-                retention::seal_route(&mut next, &id, seal)?
+                let changed = retention::seal_route(&mut next, &id, seal)?;
+                if changed {
+                    retention::close_sealed_route(&mut next, &id);
+                }
+                changed
             }
             #[cfg(unix)]
             SettlementEvent::ReleaseSource {
@@ -843,8 +847,14 @@ impl ChannelSettlement {
             next.effects.remove(id);
             next.controls.retire(id);
         }
+        let closed = matches!(phase, AttemptPhase::Retired { .. })
+            .then(|| phase.source().map(|source| source.source.clone()))
+            .flatten();
         if let Some(attempt) = next.attempts.get_mut(id) {
             attempt.phase = phase;
+        }
+        if let Some(source) = closed {
+            retention::close_sealed_route(next, &source);
         }
         Ok(true)
     }

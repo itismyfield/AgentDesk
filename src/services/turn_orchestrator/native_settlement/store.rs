@@ -293,7 +293,7 @@ impl ChannelStore {
                     )),
                 };
                 verify()?;
-                confirm_legacy_file(&root, &path).map_err(StoreError::Unconfirmed)?;
+                confirm_legacy_file(&root, &path)?;
                 verify()
             })
             .await
@@ -730,30 +730,30 @@ pub(super) mod pairs {
 }
 
 #[cfg(unix)]
-pub fn confirm_legacy_file(runtime: &Path, path: &Path) -> Result<(), String> {
+pub fn confirm_legacy_file(runtime: &Path, path: &Path) -> Result<(), StoreError> {
     use crate::services::discord::runtime_store::durable_publish::{
         FlushStatus, flush_chain_before_publish,
     };
-    if !path.starts_with(runtime) || path.canonicalize().map_err(|error| error.to_string())? != path
+    if !path.starts_with(runtime) || path.canonicalize().map_err(|error| StoreError::Unconfirmed(error.to_string()))? != path
     {
-        return Err("legacy native authority escaped its root".into());
+        return Err(StoreError::Corrupt("legacy native authority escaped its root".into()));
     }
-    let held = same_file::Handle::from_path(path).map_err(|error| error.to_string())?;
+    let held = same_file::Handle::from_path(path).map_err(|error| StoreError::Unconfirmed(error.to_string()))?;
     let file = held.as_file();
     if !file
         .metadata()
-        .map_err(|error| error.to_string())?
+        .map_err(|error| StoreError::Unconfirmed(error.to_string()))?
         .is_file()
     {
-        return Err("legacy native authority is not a regular file".into());
+        return Err(StoreError::Corrupt("legacy native authority is not a regular file".into()));
     }
-    file.sync_all().map_err(|error| error.to_string())?;
-    if same_file::Handle::from_path(path).map_err(|error| error.to_string())? != held {
-        return Err("legacy native authority changed during confirmation".into());
+    file.sync_all().map_err(|error| StoreError::Unconfirmed(error.to_string()))?;
+    if same_file::Handle::from_path(path).map_err(|error| StoreError::Unconfirmed(error.to_string()))? != held {
+        return Err(StoreError::Unconfirmed("legacy native authority changed during confirmation".into()));
     }
     match flush_chain_before_publish(runtime, path) {
         FlushStatus::Flushed => Ok(()),
-        failure => Err(format!("legacy native authority not durable: {failure:?}")),
+        failure => Err(StoreError::Unconfirmed(format!("legacy native authority not durable: {failure:?}"))),
     }
 }
 

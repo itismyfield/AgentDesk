@@ -837,6 +837,10 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
             "version": 2, "namespace": namespace,
             "items": [{"author_id": 8, "message_id": 88, "channel_id": 91,
                 "text": "unsubmitted", "queued_generation": 3}],
+            "effort_restart": {
+                "operation": "finished", "native_session": "prior", "desired_revision": 1,
+                "interrupted_episode": null, "ready": true, "continuation": null, "cancelled": true
+            },
             "head_injection": null, "retained_inputs": [], "terminal_identities": []
         })
         .to_string()
@@ -851,6 +855,15 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         let active_dir = runtime.join("runtime/native-settlement/claude~activated-test");
         assert!(!active_dir.join("activation").exists());
         std::fs::write(&queue_path, &original).unwrap();
+        let read_busy = || {
+            ActivationRoot::activate(&root, runtime, namespace, || {
+                crate::services::turn_orchestrator::native_settlement::boot::legacy_queue_quiescent(
+                    &root, runtime, namespace, |_| true,
+                )
+            })
+        };
+        assert!(matches!(read_busy(), Err(StoreError::Unconfirmed(_))));
+        assert!(!active_dir.join("activation").exists());
         let active = first().unwrap();
         let mut current = active.open(91).unwrap();
         let activated_attempt = AttemptId {

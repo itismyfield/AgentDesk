@@ -423,6 +423,26 @@ pub(super) fn seal_route(
     }
 }
 
+pub(super) fn close_sealed_route(state: &mut State, source: &SourceId) {
+    let Some(seal) = state.floor.routes.get(source).and_then(|route| route.seal.as_ref()) else {
+        return;
+    };
+    let mut ordinals = vec![seal.binding.ordinal];
+    for attempt in state.attempts.values() {
+        if let Some(handle) = attempt.phase.source().filter(|handle| &handle.source == source) {
+            if obligation(&state.floor, attempt) == Obligation::Debt || handle.range[1] > seal.through {
+                return;
+            }
+            ordinals.push(handle.ordinal);
+        } else if attempt.phase.source().is_none() && attempt.phase.unresolved() {
+            return;
+        }
+    }
+    for ordinal in ordinals {
+        state.floor.close(ordinal);
+    }
+}
+
 pub(super) fn closing_ordinals(
     state: &State,
     source: &SourceId,

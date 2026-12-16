@@ -310,6 +310,44 @@ fn retired_sources_do_not_consume_active_debt_and_sparse_closure_preserves_open_
     assert_eq!(seen(&settlement, 3), Provenance::BelowFloor);
 }
 
+#[cfg(unix)]
+#[test]
+fn durable_execution_seal_waits_for_retirement_before_reclaiming_provenance() {
+    let mut settlement = limited(0, 2);
+    plan(&mut settlement, "closed", 1, 3).unwrap();
+    keyed_with_receipt(&mut settlement, "closed", 3, 20);
+    let binding = SourceBinding {
+        namespace: id("closed").namespace,
+        channel: CHANNEL,
+        logical: "logical".into(),
+        nonce: "run".into(),
+        ordinal: 3,
+        session: "session".into(),
+        file: [1, 3],
+        start: 0,
+    };
+    settlement.committed.floor.routes.insert(source(3), SourceRoute {
+        serial: 1,
+        binding: binding.clone(),
+        floor: 0,
+        from: None,
+        release: None,
+        seal: None,
+    });
+    durable(&mut settlement, SettlementEvent::SealSource {
+        source: source(3),
+        seal: SourceSeal {
+            binding,
+            through: 1000,
+            digest: "0".repeat(64),
+        },
+    }).unwrap();
+    assert_eq!(settlement.provenance(&source(3), ReceiptKind::User, 20), Provenance::Attempt(id("closed")));
+    finish(&mut settlement, "closed", executed(20));
+    assert_eq!(settlement.provenance(&source(3), ReceiptKind::User, 20), Provenance::BelowFloor);
+    assert_eq!(settlement.provenance(&source(2), ReceiptKind::User, 20), Provenance::Unknown);
+}
+
 #[test]
 fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
     let mut settlement = limited(1, 4);

@@ -101,7 +101,7 @@ impl ActivationRoot {
         root: &OwnedRuntimeRoot,
         runtime: &Path,
         namespace: &str,
-        first_check: impl FnOnce() -> Result<(), String>,
+        first_check: impl FnOnce() -> Result<(), StoreError>,
     ) -> Result<Self, StoreError> {
         if namespace.split_once('/').is_none() {
             return Err(StoreError::InvalidNamespace);
@@ -112,7 +112,7 @@ impl ActivationRoot {
         let active = match store::read_owned(&manifest)? {
             Some(raw) => Activation::decode(&raw, namespace)?,
             None => {
-                first_check().map_err(StoreError::Reservation)?;
+                first_check()?;
                 if !channel_files(&directory)?.is_empty() {
                     return Err(StoreError::Corrupt(
                         "native channel state has no activation".into(),
@@ -497,7 +497,7 @@ pub fn legacy_queue_quiescent(
     runtime: &Path,
     namespace: &str,
     writer_live: impl Fn(u64) -> bool,
-) -> Result<(), String> {
+) -> Result<(), StoreError> {
     use crate::services::turn_orchestrator::queued_head::{
         HeadPhase,
         compat::{self, SnapshotRead},
@@ -506,17 +506,17 @@ pub fn legacy_queue_quiescent(
     };
 
     let (runtime, _) =
-        store::namespace_dir(root, runtime, namespace).map_err(|error| format!("{error:?}"))?;
+        store::namespace_dir(root, runtime, namespace)?;
     let (provider, token) = namespace
         .split_once('/')
-        .ok_or("native queue namespace invalid")?;
+        .ok_or(StoreError::InvalidNamespace)?;
     let dir = runtime
         .join("runtime/discord_pending_queue")
         .join(provider)
         .join(token);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) if dir.canonicalize().is_ok_and(|path| path == dir) => entries,
-        Ok(_) => return Err("native queue directory escaped its owner".into()),
+        Ok(_) => return Err(StoreError::Corrupt("native queue directory escaped its owner".into())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             for parent in dir
                 .ancestors()
@@ -524,19 +524,19 @@ pub fn legacy_queue_quiescent(
             {
                 match std::fs::symlink_metadata(parent) {
                     Ok(metadata) if !metadata.is_dir() => {
-                        return Err("native queue directory escaped its owner".into());
+                        return Err(StoreError::Corrupt("native queue directory escaped its owner".into()));
                     }
                     Ok(_) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.to_string()),
+                    Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
                 }
             }
             return Ok(());
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
     };
     for entry in entries {
-        let path = entry.map_err(|error| error.to_string())?.path();
+        let path = entry.map_err(|error| StoreError::Unconfirmed(error.to_string()))?.path();
         if path.extension().is_none_or(|extension| extension != "json") {
             continue;
         }
@@ -548,14 +548,12 @@ pub fn legacy_queue_quiescent(
                     .ok()
                     .filter(|id| *id > 0 && id.to_string() == name)
             })
-            .ok_or("native queue channel invalid")?;
+            .ok_or_else(|| StoreError::Corrupt("native queue channel invalid".into()))?;
         if writer_live(channel) {
-            return Err(format!("native queue writer still holds channel {channel}"));
+            return Err(StoreError::Unconfirmed(format!("native queue writer still holds channel {channel}")));
         }
-        let raw = store::read_owned(&path)
-            .map_err(|error| format!("{error:?}"))?
-            .ok_or("native queue vanished")?;
-        let queue = compat::inspect(&raw)?;
+        let raw = store::read_owned(&path)?.ok_or_else(|| StoreError::Unconfirmed("native queue vanished".into()))?;
+        let queue = compat::inspect(&raw).map_err(StoreError::Reservation)?;
         let outstanding = match queue {
             SnapshotRead::Legacy(items, meta) => {
                 items
@@ -637,9 +635,9 @@ pub fn legacy_queue_quiescent(
             }
         };
         if outstanding {
-            return Err(format!(
+            return Err(StoreError::Reservation(format!(
                 "legacy native queue still owes work in channel {channel}"
-            ));
+            )));
         }
         confirm_legacy_file(&runtime, &path)?;
     }
