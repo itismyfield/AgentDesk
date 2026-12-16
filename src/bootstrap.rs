@@ -70,6 +70,31 @@ pub(crate) fn install_boot_snapshots(
     crate::services::provider_hosting::install_provider_hosting_config(config);
     crate::config::session_hosts::install_selected(selection)?;
     crate::services::agy_acp::install(config);
+    #[cfg(unix)]
+    if config.agy_acp.enabled {
+        use crate::services::channel_roles::config_projection::binding_provider;
+        use crate::services::provider::ProviderKind;
+        use crate::services::turn_host::recorded_endpoint;
+
+        let mut missing = std::collections::BTreeSet::new();
+        for agent in &config.agents {
+            for (key, binding) in agent.channels.iter() {
+                if binding_provider(agent, key, binding) == Some(ProviderKind::Antigravity)
+                    && let Some(channel) = binding.target()
+                    && channel
+                        .parse()
+                        .ok()
+                        .and_then(|id| recorded_endpoint(id, id))
+                        .is_none()
+                {
+                    missing.insert(channel);
+                }
+            }
+        }
+        if !missing.is_empty() {
+            tracing::warn!(channels = ?missing, "agy_acp.enabled: no local recording endpoint; falling back to agy --print");
+        }
+    }
     crate::config_live_reload::install(config.clone());
     Ok(())
 }
