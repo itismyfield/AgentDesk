@@ -327,20 +327,30 @@ fn live_provider_exit_does_not_report_server_restart() {
 
 #[test]
 fn server_restart_keeps_the_interrupted_response_and_handoff_markers() {
-    use super::super::state_extractors::{RecoveryPayload, interrupted_recovery_message};
+    use super::super::state_extractors::{RecoveryPayload, interrupted_notice};
+    use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
     let mut restarted = row(&ProviderKind::Claude, "restarted");
-    let marker = RecoveryPayload::Text("").marker(&restarted, true).unwrap();
-    assert!(marker.contains("AgentDesk가 재시작"));
+    restarted.full_response = "partial response".into();
+    let partial = interrupted_notice(&restarted);
+    assert!(partial.starts_with("partial response"));
+    assert!(partial.ends_with(INCOMPLETE_RESPONSE_NOTICE));
+    assert_eq!(
+        RecoveryPayload::Interrupted(&partial)
+            .marker(&restarted, true)
+            .as_deref(),
+        Some(INCOMPLETE_RESPONSE_NOTICE)
+    );
     assert!(
-        interrupted_recovery_message(&restarted, "partial response")
-            .ends_with("[Interrupted by restart]")
+        RecoveryPayload::Text(&partial)
+            .marker(&restarted, true)
+            .is_none()
     );
     restarted.restart_mode = Some(InflightRestartMode::DrainRestart);
-    assert!(
+    assert_eq!(
         RecoveryPayload::LiveExecutionEnded
             .marker(&restarted, true)
-            .unwrap()
-            .contains("dcserver 재시작")
+            .as_deref(),
+        Some(INCOMPLETE_RESPONSE_NOTICE)
     );
 }
 

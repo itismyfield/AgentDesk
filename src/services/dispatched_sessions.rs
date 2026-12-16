@@ -200,7 +200,12 @@ pub async fn get_claude_session_id<R>(
                     )
                     .await
                     .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
-                if fenced.is_some() {
+                if fenced.is_some()
+                    || crate::services::tui_o::cutover::requires_fresh_session(
+                        ids.channel_id.as_deref(),
+                        ids.instance_id.as_deref(),
+                    )
+                {
                     return Ok((
                         StatusCode::OK,
                         Json(json!({
@@ -654,6 +659,8 @@ mod kill_tmux_resume_tests {
         raw_provider_transcript_growth_proven: bool,
     ) -> ProviderSessionIds {
         ProviderSessionIds {
+            channel_id: None,
+            instance_id: None,
             resolved_session_key: "test-session".to_string(),
             claude_session_id: claude_session_id.map(str::to_string),
             raw_provider_session_id: raw_provider_session_id.map(str::to_string),

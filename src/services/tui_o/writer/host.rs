@@ -462,7 +462,7 @@ fn claude_missing_claim(channel: u64) -> Option<Arc<missing::ClaudeMissing>> {
                     && permit.identity.raw_channel_id() == channel.to_string())
                 .then(|| permit.gate())
             }
-            None if matches!(snapshot.site(), Site::Home) => {
+            None if matches!(snapshot.site(channel), Site::Home) => {
                 Some(super::super::ownership::gate("claude"))
             }
             _ => None,

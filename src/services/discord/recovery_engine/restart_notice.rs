@@ -36,7 +36,7 @@ pub(super) fn downtime_provider(
 }
 
 impl inflight::InflightTurnState {
-    pub(in crate::services::discord) fn resumable_downtime(&self, current: u64) -> bool {
+    pub(in crate::services::discord) fn downtime_attempt_before(&self, current: u64) -> bool {
         self.drain_before(current)
             && self.born_generation != 0
             && Some(self.born_generation) <= self.restart_generation
@@ -48,6 +48,10 @@ impl inflight::InflightTurnState {
                 .restart_attempt
                 .as_deref()
                 .is_some_and(|a| !a.is_empty())
+    }
+
+    pub(in crate::services::discord) fn resumable_downtime(&self, current: u64) -> bool {
+        self.downtime_attempt_before(current)
             && self
                 .provider_kind()
                 .and_then(|p| downtime_provider(&p, self))
@@ -65,7 +69,8 @@ pub(super) async fn interrupt(
     owned: bool,
 ) -> RecoveryRelayOutcome {
     use crate::db::turns::TerminalOutcome::Failed;
-    let reserved = schedule(http, shared, row, channel, shadow, text).await;
+    let reserved = row.terminal_delivery_completed()
+        || schedule(http, shared, row, channel, shadow, text).await;
     let captured = !owned || completion_delivery::capture_or_record(shared, row, Failed).await;
     if reserved && captured {
         RecoveryRelayOutcome::NoticeOnly
@@ -98,8 +103,12 @@ async fn schedule(
     let marker = if text == completion_delivery::RECOVERY_NEUTRAL_NOTICE {
         text.to_owned()
     } else {
-        interrupted_recovery_message(row, "")
+        stale_inflight_message("")
     };
+    tracing::info!(
+        channel_id = channel.get(), ?provider, turn_nonce = row.turn_nonce.as_deref(),
+        ?row.restart_mode, "recovery reserved an undelivered-response notice"
+    );
     let (http, shared) = (http.clone(), shared.clone());
     super::super::task_supervisor::spawn_observed("restart_recovery_notice", async move {
         if let Err(error) = send_terminal_notice_http_once(&http, &shared, channel, &marker).await {

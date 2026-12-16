@@ -20,7 +20,7 @@ fn aborted(row: &inflight::InflightTurnState) -> String {
 async fn assert_silent(run: &Run) {
     let ended = wait(Duration::from_secs(30), || run.durable().is_none()).await;
     assert!(ended, "the row ends: {:?}", run.texts());
-    let marker = interrupted_recovery_message(&run.row, "");
+    let marker = interrupted_recovery_message("");
     let texts = run.texts();
     let written = |text: &str| texts.iter().any(|t| t.contains(text));
     assert!(
@@ -151,7 +151,7 @@ fn a_queue_hold_ends_a_relayed_restarted_turn_before_the_next_input_pg() {
             );
             assert!(t_input <= t_clear + Duration::from_secs(15));
             let texts = run.texts();
-            let marker = interrupted_recovery_message(&run.row, "");
+            let marker = interrupted_recovery_message("");
             assert!(
                 !texts
                     .iter()

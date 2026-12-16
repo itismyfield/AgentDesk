@@ -36,8 +36,7 @@ enum NoticeKind {
 impl NoticeKind {
     fn warning(self) -> &'static str {
         match self {
-            Self::BootOutput => "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-            Self::Output => "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.",
+            Self::BootOutput | Self::Output => "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.",
             Self::InputNotSent { .. } => INPUT_NOT_SENT_WARNING,
         }
     }
