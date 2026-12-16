@@ -19,20 +19,6 @@ const LATE: [&str; 5] = ["new-item", "merged", "upload", "generation", "reservat
 /// A forced cancel the purge serves without a race, and the states around it.
 const RECEIPT: [&str; 4] = ["plain", "other-token", "re-inflow", "published-error"];
 
-fn rig(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
-        return None;
-    }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, false);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    Some((rig, runtime))
-}
-
 /// What a queued item carries that a purge must not lose: id, text, sources, uploads, generation.
 type Item = (u64, String, Vec<u64>, usize, u64);
 
@@ -77,10 +63,13 @@ async fn restarted(token: &str) -> Vec<Item> {
     view(&handle.snapshot().await.intervention_queue)
 }
 
-/// Each row starts from an empty pending-queue root.
-fn clear_disk() {
-    let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let _ = std::fs::remove_dir_all(root);
+fn assert_purged(reply: &Value, ids: &[u64], row: &str) {
+    assert_eq!(reply["queue_purged"], json!(ids.len()), "{row}: {reply}");
+    assert_eq!(
+        reply["queue_dead_lettered_message_ids"],
+        json!(ids),
+        "{row}: {reply}"
+    );
 }
 
 fn mergeable(id: u64, text: &str) -> Intervention {
@@ -147,14 +136,14 @@ async fn arrive(shared: &Arc<SharedData>, row: &str) -> Option<Arc<DispatchLease
 // fails, the actor, its file and a restart keep the queue the input left, and nothing is recorded.
 #[test]
 fn e07_snapshot_purge_refuses_late_durable_input_pg() {
-    let Some((rig, runtime)) = rig("e07_snapshot_purge_refuses_late_durable_input_pg") else {
+    let name = "e07_snapshot_purge_refuses_late_durable_input_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let mut rows = 0;
         for row in LATE {
-            clear_disk();
             let node = running(&rig, false).await;
             let token = node.shared.token_hash.clone();
             let (flag, seen) = (ran(), Arc::new(Mutex::new(None)));
@@ -211,14 +200,14 @@ fn e07_snapshot_purge_refuses_late_durable_input_pg() {
 // input alone; a save error that still published the removal records it and fails the request.
 #[test]
 fn e07_snapshot_purge_records_exact_receipt_pg() {
-    let Some((rig, runtime)) = rig("e07_snapshot_purge_records_exact_receipt_pg") else {
+    let name = "e07_snapshot_purge_records_exact_receipt_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let mut rows = 0;
         for row in RECEIPT {
-            clear_disk();
             let node = running(&rig, row == "published-error").await;
             let token = node.shared.token_hash.clone();
             let (flag, other) = (ran(), Arc::new(Mutex::new(None)));
@@ -284,11 +273,7 @@ fn e07_snapshot_purge_records_exact_receipt_pg() {
             match row {
                 "plain" | "other-token" => {
                     assert_eq!(status, StatusCode::OK, "{row}: {reply}");
-                    let claims = (
-                        &reply["queue_purged"],
-                        &reply["queue_dead_lettered_message_ids"],
-                    );
-                    assert_eq!(claims, (&json!(1), &json!([61])), "{row}: {reply}");
+                    assert_purged(&reply, &[61], row);
                     assert_eq!(reply["queue_loss_recorded"], Value::Null, "{row}");
                     assert_eq!(actor(&mailbox).await, (vec![], None), "{row}");
                     assert_eq!(on_disk(&token), (vec![], None), "{row}");
