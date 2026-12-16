@@ -11,14 +11,14 @@ use serenity::{
 #[derive(Clone)]
 pub(super) struct Correlation {
     token: String,
-    payload_hash: [u8; 32],
+    echo_hash: [u8; 32],
 }
 
 impl From<&Piece> for Correlation {
     fn from(piece: &Piece) -> Self {
         Self {
             token: piece.correlation.clone(),
-            payload_hash: piece.payload_hash,
+            echo_hash: piece.echo_hash(),
         }
     }
 }
@@ -35,7 +35,21 @@ impl Correlation {
         message.channel_id.get() == channel
             && message.author.id.get() == bot
             && correlation(message) == Some(self.token.as_str())
-            && hash(&message.content) == self.payload_hash
+            && hash(message.content.trim_end()) == self.echo_hash
+    }
+}
+
+fn post_result(outcome: PostOutcome, action: &str) -> Post {
+    match outcome {
+        PostOutcome::Created(message) => NonZeroU64::new(message.id).map_or_else(
+            || Post::Unknown("missing Discord message ID".into()),
+            Post::Created,
+        ),
+        PostOutcome::Refused(status) => {
+            Post::NotSent(format!("agy Discord {action} refused ({status})"))
+        }
+        PostOutcome::Withheld(reason) => Post::NotSent(reason),
+        PostOutcome::Uncertain(reason) => Post::Unknown(reason),
     }
 }
 
@@ -58,19 +72,10 @@ impl Transport for GatewayPort {
             reply_to: None,
             ..self.clone()
         };
-        match port
+        let result = port
             .post_origin(channel, piece.payload.clone(), piece.output_origin.clone())
-            .await
-        {
-            PostOutcome::Created(message) => {
-                NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)
-            }
-            PostOutcome::Refused(status) => {
-                Post::NotSent(format!("agy Discord POST refused ({status})"))
-            }
-            PostOutcome::Withheld(reason) => Post::NotSent(reason),
-            PostOutcome::Uncertain(_) => Post::Unknown,
-        }
+            .await;
+        post_result(result, "POST")
     }
 
     async fn history_before(
@@ -209,24 +214,15 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
                 ),
             }
         };
-        match owner_guarded(
+        let result = owner_guarded(
             self.owner.clone(),
             channel,
             next.payload.clone(),
             next.output_origin.clone(),
             request,
         )
-        .await
-        {
-            PostOutcome::Created(message) => {
-                NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)
-            }
-            PostOutcome::Refused(status) => {
-                Post::NotSent(format!("agy Discord activity edit refused ({status})"))
-            }
-            PostOutcome::Withheld(reason) => Post::NotSent(reason),
-            PostOutcome::Uncertain(_) => Post::Unknown,
-        }
+        .await;
+        post_result(result, "activity edit")
     }
 }
 
