@@ -63,15 +63,8 @@ require "yaml"
 require "json"
 require "digest"
 
-pr_workflow = ARGV.shift
-main_workflow = ARGV.shift
-warm_workflow = ARGV.shift
-nightly_workflow = ARGV.shift
-sccache_action = ARGV.shift
-runner_memory_steps_json = ARGV.shift
-required_checks_json = ARGV.shift
-required_check_mirror_sha256 = ARGV.shift
-wsl_rust_build_runner = ARGV.shift
+pr_workflow, main_workflow, warm_workflow, nightly_workflow, sccache_action = ARGV.shift(5)
+runner_memory_steps_json, required_checks_json, required_check_mirror_sha256, wsl_rust_build_runner = ARGV.shift(4)
 early_helper_pins = ARGV.dup
 
 def helper_hash_error(helper, expected)
@@ -209,11 +202,7 @@ def raw_job_source(path, key_node)
 end
 
 def string_map(value)
-  return {} unless value.is_a?(Hash)
-
-  value.each_with_object({}) do |(key, item), mapped|
-    mapped[key.to_s] = item
-  end
+  value.is_a?(Hash) ? value.transform_keys(&:to_s) : {}
 end
 
 def nested_value(value, *keys)
@@ -226,20 +215,11 @@ def default_shell_for(runs_on)
   runs_on.to_s.match?(/windows/i) ? "pwsh" : "bash"
 end
 
-def shell_candidates(document, job, step)
+def run_candidates(document, job, step, key)
   {
-    "step" => step.key?("shell") ? step["shell"] : nil,
-    "job_defaults" => nested_value(job, "defaults", "run", "shell"),
-    "workflow_defaults" => nested_value(document, "defaults", "run", "shell"),
-    "runner_default" => default_shell_for(job["runs-on"]),
-  }
-end
-
-def working_directory_candidates(document, job, step)
-  {
-    "step" => step.key?("working-directory") ? step["working-directory"] : nil,
-    "job_defaults" => nested_value(job, "defaults", "run", "working-directory"),
-    "workflow_defaults" => nested_value(document, "defaults", "run", "working-directory"),
+    "step" => step.key?(key) ? step[key] : nil,
+    "job_defaults" => nested_value(job, "defaults", "run", key),
+    "workflow_defaults" => nested_value(document, "defaults", "run", key),
   }
 end
 
@@ -319,8 +299,8 @@ def effective_execution(document, job_id, step_index)
   end
   step_env = string_map(step["env"])
   effective_env = env.merge(step_env)
-  candidates = shell_candidates(document, job, step)
-  working_directory = working_directory_candidates(document, job, step)
+  candidates = run_candidates(document, job, step, "shell").merge("runner_default" => default_shell_for(job["runs-on"]))
+  working_directory = run_candidates(document, job, step, "working-directory")
   {
     "runs-on" => job["runs-on"],
     "protected_step_inventory" => protected_step_inventory(steps),
