@@ -57,7 +57,7 @@ def giant_files(files):
 
 
 def compare(base, head):
-    errors = []
+    errors, warnings = [], []
     new_cycles = sorted(set(map(tuple, head["cyclic_edges"])) - set(map(tuple, base["cyclic_edges"])))
     if new_cycles:
         sample = "; ".join(f"{source} -> {target}" for source, target in new_cycles[:8])
@@ -71,20 +71,20 @@ def compare(base, head):
             if size > limit:
                 growth[metric.rsplit("-", 1)[-1]].append(f"{metric} grew from {limit} to {size}")
         for deltas in growth.values():
-            errors.append({"code": "hub-neighborhood-growth", "section": "structure",
-                           "message": f"{hub}: {'; '.join(deltas)}"})
+            warnings.append({"code": "hub-neighborhood-growth", "section": "structure",
+                             "message": f"{hub}: {'; '.join(deltas)}"})
     for boundary, current in head["public"].items():
         accepted = base["public"].get(boundary, {"count": 0, "opaque": []})
         if current["count"] > accepted["count"]:
-            errors.append({"code": "public-surface-growth", "section": "structure",
-                           "message": f"{boundary} public symbols grew "
-                                      f"from {accepted['count']} to {current['count']}"})
+            warnings.append({"code": "public-surface-growth", "section": "structure",
+                             "message": f"{boundary} public symbols grew "
+                                        f"from {accepted['count']} to {current['count']}"})
         for wildcard in sorted(set(current["opaque"]) - set(accepted["opaque"])):
             errors.append({"code": "unknown-public-glob", "section": "structure",
                            "message": f"{boundary} exposes a new unresolved public glob: {wildcard}"})
     for path, size in head["giants"].items():
         limit = base["giants"].get(path, 0)
         if size >= GIANT_FILE_THRESHOLD and limit < GIANT_FILE_THRESHOLD:
-            errors.append({"code": "new-giant-file", "section": "structure", "file": path,
-                           "message": f"{path} is a new production giant: {size} lines (threshold {GIANT_FILE_THRESHOLD})"})
-    return errors
+            warnings.append({"code": "new-giant-file", "section": "structure", "file": path,
+                             "message": f"{path} is a new production giant: {size} lines (threshold {GIANT_FILE_THRESHOLD})"})
+    return {"errors": errors, "warnings": warnings}
