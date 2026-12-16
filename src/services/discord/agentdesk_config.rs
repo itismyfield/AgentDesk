@@ -408,7 +408,6 @@ pub fn find_discord_bot_by_token(token: &str) -> Option<ResolvedDiscordBotConfig
 ///
 /// Supported launchable shapes:
 /// - legacy provider-named bots (`claude`, `codex`, ...)
-/// - onboarding-managed alias bots (`command`, `command_2`, ...)
 /// - bots explicitly scoped to agent channel IDs
 /// - bots explicitly pinned to a concrete agent id
 pub fn collect_agent_bot_names() -> HashSet<String> {
@@ -460,11 +459,13 @@ pub(super) fn agent_bot_names(config: &Config) -> HashSet<String> {
                 .as_deref()
                 .map(|value| value.trim().to_ascii_lowercase());
             let is_provider_named_bot = provider_keys.contains(&normalized_name);
-            let is_command_alias = matches!(
+            let is_provider_alias = matches!(
                 normalized_provider.as_deref(),
                 Some(provider) if provider_keys.contains(provider)
-            ) && (normalized_name == "command"
-                || normalized_name.starts_with("command_"));
+            ) && (matches!(
+                normalized_name.as_str(),
+                "provider" | "provider_2" | "command"
+            ) || normalized_name.starts_with("command_"));
             let has_explicit_agent = normalized_agent
                 .as_deref()
                 .is_some_and(|agent_id| agent_ids.contains(agent_id));
@@ -475,7 +476,7 @@ pub(super) fn agent_bot_names(config: &Config) -> HashSet<String> {
                 .is_some_and(|ids| ids.iter().any(|id| concrete_channel_ids.contains(id)));
 
             (is_provider_named_bot
-                || is_command_alias
+                || is_provider_alias
                 || has_explicit_agent
                 || has_agent_channel_allowlist)
                 .then(|| name.clone())
@@ -553,6 +554,29 @@ mod worktree_isolation_policy_tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn provider_bot_slots_and_unmigrated_aliases_require_a_bound_provider() {
+        for (first, second) in [("provider", "provider_2"), ("command", "command_2")] {
+            let mut config: Config = serde_json::from_value(serde_json::json!({
+                "server": {},
+                "discord": {"bots": {
+                    (first): {"provider":"claude"},
+                    (second): {"provider":"codex"},
+                    "announce": {"provider":"claude"},
+                    "notify": {"provider":"codex"}
+                }},
+                "agents": [{"id":"sample", "name":"Sample",
+                    "channels":{"claude":{"id":"100000000000000041"}, "codex":{"id":"100000000000000042"}}}]
+            })).unwrap();
+            assert_eq!(
+                agent_bot_names(&config),
+                HashSet::from([first.to_owned(), second.to_owned()])
+            );
+            config.agents.clear();
+            assert!(agent_bot_names(&config).is_empty());
+        }
+    }
 
     #[test]
     fn bindings_fixture_preserves_inherited_external_config_bytes() {

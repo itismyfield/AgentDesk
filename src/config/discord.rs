@@ -30,6 +30,36 @@ pub struct DiscordConfig {
     pub secretary_channels: Vec<String>,
 }
 
+impl DiscordConfig {
+    pub(crate) const PROVIDER_SLOTS: [(&str, &str); 2] =
+        [("provider", "command"), ("provider_2", "command_2")];
+
+    pub fn provider_bot(&self, secondary: bool) -> Option<(&'static str, &BotConfig)> {
+        let (key, legacy) = Self::PROVIDER_SLOTS[usize::from(secondary)];
+        [key, legacy]
+            .into_iter()
+            .find_map(|name| self.bots.get(name).map(|bot| (name, bot)))
+    }
+
+    pub fn upsert_provider_bot(
+        &mut self,
+        secondary: bool,
+        token: &str,
+        provider: &str,
+    ) -> &mut BotConfig {
+        let (key, legacy) = Self::PROVIDER_SLOTS[usize::from(secondary)];
+        if !self.bots.contains_key(key)
+            && let Some(bot) = self.bots.remove(legacy)
+        {
+            self.bots.insert(key.to_owned(), bot);
+        }
+        let bot = self.bots.entry(key.to_owned()).or_default();
+        bot.token = Some(token.trim().to_owned());
+        bot.provider = Some(provider.trim().to_owned());
+        bot
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct BotConfig {
