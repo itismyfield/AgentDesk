@@ -105,3 +105,52 @@ fn interrupted_genesis_projection_has_no_owned_episode_after_owner_exits() {
     fs::write(dir.join(format!("{CHANNEL}.json")), b"corrupt").unwrap();
     assert!(claims_native_projection(&path, &row).is_err());
 }
+
+#[tokio::test]
+async fn canonical_removal_wakes_waiters_registered_through_a_symlink() {
+    let fixture = tempfile::tempdir().unwrap();
+    let real = fixture.path().join("real");
+    let alias = fixture.path().join("alias");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(&alias);
+    let provider = ProviderKind::Claude;
+    for (channel, notify_alias) in [(7_787_993, false), (7_787_994, true)] {
+        let path = inflight_state_path(&inflight_runtime_root().unwrap(), &provider, channel);
+        let mut row = InflightTurnState::new(
+            provider.clone(),
+            channel,
+            Some("fixture".into()),
+            7,
+            8,
+            9,
+            "body".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        row.turn_nonce = Some("fixture-episode".into());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
+        assert!(path.starts_with(&alias));
+        let canonical = path.canonicalize().unwrap();
+        assert_ne!(canonical, path);
+        let observed = watch(&provider, channel).unwrap().unwrap();
+        let mut wake = when_channel_row_clears(&provider, channel, || path.is_file()).unwrap();
+        assert!(matches!(
+            wake.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+
+        let pin = InflightEpisodePin::from_state(&row);
+        fs::rename(&canonical, canonical.with_extension("retired")).unwrap();
+        assert!(!canonical.exists());
+        let notified_path = if notify_alias { &path } else { &canonical };
+        removed(notified_path, Some(pin));
+        assert!(wake.try_recv().is_ok());
+        assert!(observed.0.removed.load(Ordering::Acquire));
+        observed.removed().await;
+    }
+}
