@@ -177,11 +177,11 @@ tmux는 `runtime/tmux/socket`을 명시적으로 선택하며 `AdkTest-<uuid>` n
 획득하고 immutable daemon 항목과 현재 시작 identity를 대조한다.
 
 제품 Herdr transport는 owner receipt의 전용 socket·daemon PID/시작 identity와
-실제 peer가 일치할 때 ping과 자기 create를 허용한다. create는
+실제 peer가 일치할 때 ping, 읽기 전용 `session.snapshot`, 자기 create를 허용한다. create는
 `runtime/herdr-owner.lock`을 유지하고 반환된 workspace/pane 쌍을 atomic 게시한
 뒤에만 해당 pane 입력으로 진행한다. 개별 pane 조회·입력·close는 기록된 pane만
-허용하며 전체 snapshot·기존 workspace 채택·residue 정리는 거부한다.
-재연결 시에는 같은 서버의 ping으로 프로토콜을 확인하고 소유한 pane의
+허용하며 기존 workspace 채택·residue 정리는 거부한다.
+재연결 시에는 snapshot으로 프로토콜과 pane 존재를 확인하고 같은 서버의
 `pane.process_info`로 실행을 대조한다. 응답을 확인하지 못하면 실행이 끝났거나
 pane이 사라졌다고 판단하지 않는다.
 prepare는 `herdr-home/.config/herdr/config.toml`에 restore 비활성 설정을 쓴다.
