@@ -30,8 +30,11 @@ pub async fn read(
         #[cfg(any(test, feature = "test-support"))]
         root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
     });
+    let span = crate::logging::pg_census::PRESENCE_READER
+        .try_with(|_| tracing::Span::none())
+        .unwrap_or_else(|_| crate::logging::pg_census::path("turn_presence.unbound"));
     let result = collect(shared, provider, channel, ports)
-        .instrument(crate::logging::pg_census::path("turn_presence.unbound"))
+        .instrument(span)
         .await;
     let (mut answer, snapshot, namespace, hold) = match result {
         Ok((answer, snapshot, namespace, hold)) => (answer, Some(snapshot), Some(namespace), hold),

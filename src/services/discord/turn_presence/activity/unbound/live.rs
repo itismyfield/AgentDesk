@@ -698,7 +698,9 @@ impl Snapshot {
         comparison.memory(self)?;
         let (before, fresh, next) =
             Self::collect_pair(&shared, &self.provider, self.channel, self.ports.clone())
-                .instrument(crate::logging::pg_census::path("turn_presence.publish"))
+                .instrument(crate::logging::pg_census::path(
+                    "turn_presence.publish.revalidate",
+                ))
                 .await
                 .map_err(|error| Rejection::collected("publication_pair", &error))?;
         comparison.snapshots(&before, &next, "publication_pair")?;
