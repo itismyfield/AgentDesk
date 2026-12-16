@@ -54,6 +54,7 @@ fn local_retry_reducer_rejects_duplicate_mismatched_or_ineligible_children() {
             msg_id: 1,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         },
     ];
     for outcome in outcomes {
@@ -134,6 +135,7 @@ fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
             msg_id: 100,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         },
         prepared(1, Some(LocalRetryMark::Budget)),
         LedgerEntry::NotFound { serial: 1 },
@@ -143,6 +145,7 @@ fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
             msg_id: 101,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         },
         open,
     ];
@@ -268,6 +271,7 @@ fn local_retry_selection_reads_only_budget_roots_of_a_long_ledger() {
         msg_id: serial + 1,
         tool_card_members: Vec::new(),
         confirmation: None,
+        settled_coord: None,
     };
     let check = |state: &LedgerState, expected: Option<u64>| {
         assert_eq!(state.violation(), None);
@@ -327,6 +331,7 @@ fn local_retry_selection_reads_only_budget_roots_of_a_long_ledger() {
         Excluded {
             unit_key,
             reason: "excluded".into(),
+            settled_coord: None,
         },
     );
     for entry in imported_retry(4_007) {
@@ -371,6 +376,7 @@ fn exclusion_key_storage_preserves_replay() {
         let entry = LedgerEntry::Excluded {
             unit_key,
             reason: reason.into(),
+            settled_coord: None,
         };
         append(&path, at, &entry).unwrap();
     };
@@ -401,6 +407,7 @@ fn exclusion_key_storage_preserves_replay() {
         msg_id: 101,
         tool_card_members: Vec::new(),
         confirmation: None,
+        settled_coord: None,
     };
     append(&path, at, &posted).unwrap();
 

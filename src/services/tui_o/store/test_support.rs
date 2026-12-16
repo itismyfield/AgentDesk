@@ -1,5 +1,5 @@
 use super::rotation::CHECKPOINT_FILE;
-use super::spool::{Cursor, source_key, write_cursor};
+use super::spool::{Cursor, source_key, write_binding_cursor};
 use super::*;
 
 impl ChannelStore {
@@ -19,7 +19,7 @@ impl ChannelStore {
         }
         let cursor = Cursor::initial(source.clone());
         self.mutate(|store| {
-            write_cursor(&store.dir, &source_key(source), &cursor)?;
+            write_binding_cursor(&store.dir, &source_key(source), &cursor)?;
             store.install_binding_cursor(cursor.clone());
             Ok(cursor)
         })
