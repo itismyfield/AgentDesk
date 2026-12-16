@@ -641,7 +641,8 @@ mod tests {
     }
 
     struct FailThenSucceedEnqueue {
-        calls: AtomicUsize,
+        fail: std::sync::atomic::AtomicBool,
+        staged: Mutex<Vec<u64>>,
         expected_channel_id: u64,
     }
 
@@ -707,9 +708,10 @@ mod tests {
                     .starts_with("relay_reattach_circuit_open:")
             );
             assert!(request.content.contains("자동 redrive만 차단"));
-            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            if self.fail.swap(false, Ordering::SeqCst) {
                 Err("injected enqueue failure".to_string())
             } else {
+                self.staged.lock().unwrap().push(request.channel_id);
                 Ok(1)
             }
         }
@@ -1293,7 +1295,8 @@ mod tests {
         )
         .expect("serialize inflight");
         let enqueue = FailThenSucceedEnqueue {
-            calls: AtomicUsize::new(0),
+            fail: std::sync::atomic::AtomicBool::new(true),
+            staged: Mutex::default(),
             expected_channel_id: channel.get(),
         };
 
@@ -1324,6 +1327,7 @@ mod tests {
             record_before.baseline_relay_offset
         );
         assert!(!after_failure.alert_queued);
+        assert!(enqueue.staged.lock().unwrap().is_empty());
 
         queue_open_alert_once_with_enqueue(
             &shared, &provider, channel, &episode, &open, 1, &enqueue,
@@ -1346,7 +1350,7 @@ mod tests {
             record_before.baseline_relay_offset
         );
         assert!(after_success.alert_queued);
-        assert_eq!(enqueue.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(*enqueue.staged.lock().unwrap(), [channel.get()]);
         assert_eq!(
             shared.tmux_watchers.len(),
             0,

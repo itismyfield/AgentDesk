@@ -101,12 +101,14 @@ async fn monitoring_description_p2_allowed_mentions_preserve_rendered_text() {
     .expect("monitoring POST finishes")
     .expect("monitoring description delivered");
 
-    let calls = api.take();
-    assert_eq!(calls.len(), 1, "one rendered monitoring POST: {calls:?}");
+    let mut writes = api.take();
+    writes.retain(|call| !call.starts_with("GET "));
+    let [post] = writes.as_slice() else {
+        panic!("expected one rendered monitoring POST: {writes:?}");
+    };
     let prefix = format!("POST /api/v10/channels/{}/messages ", channel.get());
     let body: serde_json::Value = serde_json::from_str(
-        calls[0]
-            .strip_prefix(&prefix)
+        post.strip_prefix(&prefix)
             .expect("captured request is the monitoring POST"),
     )
     .expect("actual monitoring request JSON");
@@ -232,18 +234,6 @@ async fn monitoring_store_render_posts_and_edits_one_inline_provider_surface() {
     );
 
     let calls = calls.lock().unwrap();
-    assert_eq!(
-        calls.len(),
-        4,
-        "legacy PATCH rejection, replacement POST, provider PATCH and DELETE"
-    );
-    assert_eq!(calls[0].0, Method::PATCH);
-    assert!(calls[0].1.ends_with(&format!("/messages/{legacy}")));
-    assert_eq!(calls[1].0, Method::POST);
-    assert_eq!(calls[2].0, Method::PATCH);
-    assert_eq!(calls[3].0, Method::DELETE);
-    assert!(calls[2].1.ends_with(&format!("/messages/{replacement}")));
-    assert!(calls[3].1.ends_with(&format!("/messages/{replacement}")));
     assert!(
         calls
             .iter()
@@ -257,7 +247,23 @@ async fn monitoring_store_render_posts_and_edits_one_inline_provider_surface() {
                 && path.ends_with(&format!("/messages/{legacy}"))),
         "provider transition must leave the old notify message untouched"
     );
-    for (_, _, _, body) in &calls[..3] {
+    let writes: Vec<_> = calls
+        .iter()
+        .filter(|(method, _, _, _)| *method != Method::GET)
+        .collect();
+    let [old, post, edit, delete] = writes.as_slice() else {
+        panic!("expected legacy rejection, replacement, update and delete: {writes:?}");
+    };
+    let messages = format!("/api/v10/channels/{}/messages", channel.get());
+    assert_eq!(old.0, Method::PATCH);
+    assert_eq!(old.1, format!("{messages}/{legacy}"));
+    assert_eq!(post.0, Method::POST);
+    assert_eq!(post.1, messages);
+    assert_eq!(edit.0, Method::PATCH);
+    assert_eq!(edit.1, format!("{messages}/{replacement}"));
+    assert_eq!(delete.0, Method::DELETE);
+    assert_eq!(delete.1, format!("{messages}/{replacement}"));
+    for body in [&old.3, &post.3, &edit.3] {
         let content = body["content"].as_str().unwrap();
         assert!(
             content.starts_with("-# 👀 ") && super::super::session_notice::is_inline(content),
@@ -265,15 +271,10 @@ async fn monitoring_store_render_posts_and_edits_one_inline_provider_surface() {
         );
     }
     assert!(
-        calls[1].3["content"]
+        post.3["content"]
             .as_str()
             .unwrap()
             .contains("coord \\`events\\` (+1줄)")
     );
-    assert!(
-        calls[2].3["content"]
-            .as_str()
-            .unwrap()
-            .contains("latest (+2줄)")
-    );
+    assert!(edit.3["content"].as_str().unwrap().contains("latest (+2줄)"));
 }

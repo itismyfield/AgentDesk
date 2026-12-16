@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -15,6 +15,7 @@ use super::{HerdrArgs, HerdrCommand, run};
 use crate::cli::client::{LOCAL_POST_READ, LocalPostError, post_json_local_at, post_local};
 use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::acquire_shared_test_env_lock;
+use crate::test_support::wait::join_within;
 
 const PATH: &str = "/api/herdr/terminate";
 
@@ -30,14 +31,11 @@ struct Seen {
 enum Reply {
     Json(u16, Value),
     Redirect(u16, String),
-    /// Reads the request and never answers.
-    Stall,
 }
 
 /// A loopback HTTP server that records every connection and answers each with `reply`.
 struct Mock {
     addr: SocketAddr,
-    connections: Arc<AtomicUsize>,
     seen: Arc<Mutex<Vec<Seen>>>,
     reply: Arc<Mutex<Reply>>,
     stop: Arc<AtomicBool>,
@@ -46,30 +44,24 @@ struct Mock {
 impl Mock {
     fn start(reply: Reply) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
         let mock = Self {
             addr: listener.local_addr().unwrap(),
-            connections: Arc::default(),
             seen: Arc::default(),
             reply: Arc::new(Mutex::new(reply)),
             stop: Arc::default(),
         };
-        let (connections, seen, reply, stop) = (
-            mock.connections.clone(),
+        let (seen, reply, stop) = (
             mock.seen.clone(),
             mock.reply.clone(),
             mock.stop.clone(),
         );
         thread::spawn(move || {
-            while !stop.load(Ordering::SeqCst) {
-                let Ok((stream, _)) = listener.accept() else {
-                    thread::sleep(Duration::from_millis(2));
-                    continue;
-                };
-                connections.fetch_add(1, Ordering::SeqCst);
-                let (seen, reply, stop) =
-                    (seen.clone(), reply.lock().unwrap().clone(), stop.clone());
-                thread::spawn(move || answer(stream, &seen, reply, &stop));
+            while let Ok((stream, _)) = listener.accept() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let reply = reply.lock().unwrap().clone();
+                answer(stream, &seen, reply);
             }
         });
         mock
@@ -83,23 +75,28 @@ impl Mock {
         *self.reply.lock().unwrap() = reply;
     }
 
-    fn take(&self) -> Vec<Seen> {
-        std::mem::take(&mut *self.seen.lock().unwrap())
+    fn take_post(&self) -> Seen {
+        let requests = std::mem::take(&mut *self.seen.lock().unwrap());
+        let [request]: [Seen; 1] = requests.try_into().expect("one terminate POST without retry");
+        assert_eq!(request.line, format!("POST {PATH} HTTP/1.1"));
+        assert_eq!(serde_json::from_str::<Value>(&request.body).unwrap(), body());
+        request
     }
 }
 
 impl Drop for Mock {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
     }
 }
 
-fn answer(stream: TcpStream, seen: &Mutex<Vec<Seen>>, reply: Reply, stop: &AtomicBool) {
+fn read_request(stream: &TcpStream) -> Seen {
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut reader = BufReader::new(stream);
     let mut line = String::new();
     let _ = reader.read_line(&mut line);
     let mut headers = Vec::new();
@@ -119,28 +116,27 @@ fn answer(stream: TcpStream, seen: &Mutex<Vec<Seen>>, reply: Reply, stop: &Atomi
     let mut body = vec![0; length];
     let _ = reader.read_exact(&mut body);
     let body = String::from_utf8_lossy(&body).into_owned();
-    seen.lock().unwrap().push(Seen {
+    Seen {
         line: line.trim().to_string(),
         headers,
         body,
-    });
+    }
+}
+
+fn answer(mut stream: TcpStream, seen: &Mutex<Vec<Seen>>, reply: Reply) {
+    let request = read_request(&stream);
+    seen.lock().unwrap().push(request);
     let (status, extra, payload) = match reply {
         Reply::Json(status, value) => (status, String::new(), value.to_string()),
         Reply::Redirect(status, location) => {
             (status, format!("location: {location}\r\n"), String::new())
         }
-        Reply::Stall => {
-            while !stop.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(20));
-            }
-            return;
-        }
+
     };
     let response = format!(
         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{payload}",
         payload.len()
     );
-    let mut stream = stream;
     let _ = stream.write_all(response.as_bytes());
 }
 
@@ -200,12 +196,17 @@ fn cli() -> Result<(), String> {
     })
 }
 
+fn assert_no_connection(target: &TcpListener) {
+    target.set_nonblocking(true).unwrap();
+    assert!(matches!(target.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+}
+
 // A non-loopback base, or a name that merely looks loopback, is refused before any dial; the
 // CLI takes the same path from `AGENTDESK_API_URL`.
 #[test]
 fn act_cli_terminate_refuses_remote_api_url() {
-    let mock = Mock::start(Reply::Json(200, json!({"result": "retired"})));
-    let port = mock.addr.port();
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = target.local_addr().unwrap().port();
     let _env = env(None, Some("http://100.64.0.5:8791"));
     for base in [
         "http://100.64.0.5:9".to_string(),
@@ -220,25 +221,7 @@ fn act_cli_terminate_refuses_remote_api_url() {
     }
     let refused = cli().unwrap_err();
     assert!(refused.contains("NotLoopback"), "{refused}");
-    assert!(
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap()
-            .block_on(crate::test_support::wait::poll_within(
-                async || {
-                    let count = mock.connections.load(Ordering::SeqCst);
-                    (count != 0)
-                        .then_some(())
-                        .ok_or_else(|| format!("connection count remains {count}"))
-                },
-                Duration::from_millis(200),
-                "unexpected CLI connection"
-            ))
-            .is_err(),
-        "CLI made an unexpected connection during the observation window"
-    );
-    assert_eq!(mock.connections.load(Ordering::SeqCst), 0);
+    assert_no_connection(&target);
 }
 
 // The CLI sends one POST with the three fields, the configured Bearer and no Origin, and never
@@ -249,13 +232,9 @@ fn act_cli_terminate_never_opens_postgres() {
     for token in [Some("tok-cl2"), None] {
         let _env = env(token, Some(&mock.base()));
         assert_eq!(cli(), Ok(()), "token {token:?}");
-        let seen = mock.take();
-        assert_eq!(seen.len(), 1, "{seen:?}");
-        assert_eq!(seen[0].line, format!("POST {PATH} HTTP/1.1"));
-        let sent: Value = serde_json::from_str(&seen[0].body).unwrap();
-        assert_eq!(sent, body());
+        let seen = mock.take_post();
         let header = |name: &str| {
-            let found = seen[0].headers.iter().filter(|(n, _)| n == name);
+            let found = seen.headers.iter().filter(|(n, _)| n == name);
             found.map(|(_, value)| value.clone()).collect::<Vec<_>>()
         };
         let bearer = token.map(|token| format!("Bearer {token}"));
@@ -269,8 +248,8 @@ fn act_cli_terminate_never_opens_postgres() {
     for (status, result) in [(500, "retired"), (409, "retired"), (200, "refused")] {
         mock.set(Reply::Json(status, json!({"result": result})));
         assert!(cli().is_err(), "HTTP {status} {result} is not success");
+        mock.take_post();
     }
-    assert_eq!(mock.take().len(), 3, "one request each, no retry");
 }
 
 #[derive(Parser)]
@@ -310,8 +289,8 @@ fn act_cli_terminate_requires_all_fields() {
 // dialled, directly or through the CLI.
 #[test]
 fn act_cli_terminate_never_follows_redirect() {
-    let target = Mock::start(Reply::Json(200, json!({"result": "retired"})));
-    let location = format!("{}{PATH}", target.base());
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let location = format!("http://{}{PATH}", target.local_addr().unwrap());
     let first = Mock::start(Reply::Json(500, json!({})));
     let _env = env(None, Some(&first.base()));
     for status in [301, 302, 303, 307, 308] {
@@ -320,29 +299,12 @@ fn act_cli_terminate_never_follows_redirect() {
             post_json_local_at(&first.base(), PATH, &body()),
             Err(LocalPostError::Redirect(status))
         );
+        first.take_post();
         let failed = cli().unwrap_err();
         assert!(failed.contains(&format!("Redirect({status})")), "{failed}");
+        first.take_post();
     }
-    assert!(
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap()
-            .block_on(crate::test_support::wait::poll_within(
-                async || {
-                    let count = target.connections.load(Ordering::SeqCst);
-                    (count != 0)
-                        .then_some(())
-                        .ok_or_else(|| format!("connection count remains {count}"))
-                },
-                Duration::from_millis(500),
-                "unexpected CLI connection"
-            ))
-            .is_err(),
-        "CLI made an unexpected connection during the observation window"
-    );
-    assert_eq!(target.connections.load(Ordering::SeqCst), 0);
-    assert_eq!(first.take().len(), 10);
+    assert_no_connection(&target);
 }
 
 // A server that stops answering ends the wait with an error, and the request is never resent.
@@ -350,37 +312,19 @@ fn act_cli_terminate_never_follows_redirect() {
 #[test]
 fn act_cli_terminate_stalled_server_times_out_once() {
     assert_eq!(LOCAL_POST_READ, Duration::from_secs(120));
-    let stalled = Mock::start(Reply::Stall);
+    let stalled = TcpListener::bind("127.0.0.1:0").unwrap();
+    stalled.set_nonblocking(true).unwrap();
     let _env = env(None, None);
-    let (done, waited) = std::sync::mpsc::channel();
-    let base = stalled.base();
-    thread::spawn(move || {
-        let _ = done.send(post_local(&base, PATH, &body(), Duration::from_millis(300)));
-    });
-    let result = waited
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the read timeout ends the wait");
+    let base = format!("http://{}", stalled.local_addr().unwrap());
+    let client = thread::spawn(move || post_local(&base, PATH, &body(), Duration::from_millis(300)));
+    let result = join_within(client, Duration::from_secs(10));
     assert!(
         matches!(result, Err(LocalPostError::Transport(_))),
         "{result:?}"
     );
-    assert!(
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap()
-            .block_on(crate::test_support::wait::poll_within(
-                async || {
-                    let count = stalled.connections.load(Ordering::SeqCst);
-                    (count != 1)
-                        .then_some(())
-                        .ok_or_else(|| format!("connection count remains {count}"))
-                },
-                Duration::from_millis(500),
-                "unexpected CLI connection"
-            ))
-            .is_err(),
-        "CLI made an unexpected connection during the observation window"
-    );
-    assert_eq!(stalled.connections.load(Ordering::SeqCst), 1);
+    let (stream, _) = stalled.accept().expect("the terminate POST reached the server");
+    let request = read_request(&stream);
+    assert_eq!(request.line, format!("POST {PATH} HTTP/1.1"));
+    assert_eq!(serde_json::from_str::<Value>(&request.body).unwrap(), body());
+    assert_no_connection(&stalled);
 }

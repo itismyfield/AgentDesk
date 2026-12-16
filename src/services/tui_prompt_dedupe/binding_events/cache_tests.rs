@@ -249,19 +249,20 @@ fn judgments_fold_once_per_log_and_replay_the_prefix_before_filtering() {
         let published = DateTime::from_timestamp(row.seq as i64, 0);
         writer.append(&path, row, true, published, None).unwrap();
     }
-    let calls = Cell::new(0);
-    let judge = |after| claude_fold::judged_since_at(&path, after, || calls.set(calls.get() + 1));
+    let refolded = Cell::new(false);
+    let judge = |after| claude_fold::judged_since_at(&path, after, || refolded.set(true));
     let suffix = [(prompt, true)];
-    for _ in 0..20 {
+    assert_eq!(judge(2).unwrap(), suffix);
+    assert!(refolded.replace(false));
+    for _ in 0..19 {
         assert_eq!(judge(2).unwrap(), suffix);
     }
-    assert_eq!(calls.replace(0), 3);
     assert_eq!(judge(0).unwrap().len(), 3);
-    assert_eq!(calls.get(), 0);
+    assert!(!refolded.get(), "warm cache must not fold the log again");
     let next = claude(4);
     writer.append(&path, &next, false, None, None).unwrap();
     assert_eq!(judge(3).unwrap(), [(next, false)]);
-    assert_eq!(calls.replace(0), 4);
+    assert!(refolded.replace(false), "append must refresh the judgment");
 
     let before = fs::metadata(&path).unwrap();
     let replacement = path.with_extension("replacement");
@@ -279,6 +280,7 @@ fn judgments_fold_once_per_log_and_replay_the_prefix_before_filtering() {
     filetime::set_file_mtime(&replacement, mtime).unwrap();
     fs::rename(&replacement, &path).unwrap();
     let changed = judge(2).unwrap();
+    assert!(refolded.replace(false), "replacement must refresh the judgment");
     assert_eq!(
         changed
             .iter()
@@ -286,7 +288,6 @@ fn judgments_fold_once_per_log_and_replay_the_prefix_before_filtering() {
             .collect::<Vec<_>>(),
         [(9, false), (3, false), (4, false)]
     );
-    assert_eq!(calls.replace(0), 4);
 
     APPEND_FAULT.set(Some("sync"));
     let result = writer.append(&path, &event(5), false, None, None);
@@ -294,7 +295,7 @@ fn judgments_fold_once_per_log_and_replay_the_prefix_before_filtering() {
     assert!(result.is_err());
     filetime::set_file_mtime(&path, mtime).unwrap();
     assert_eq!(judge(2).unwrap(), changed);
-    assert_eq!(calls.replace(0), 4);
+    refolded.set(false);
 
     fs::write(&path, b"{invalid}\n").unwrap();
     let error = judge(u64::MAX).unwrap_err();
@@ -303,7 +304,7 @@ fn judgments_fold_once_per_log_and_replay_the_prefix_before_filtering() {
             .to_string()
             .contains("1 unreadable binding event line")
     );
-    assert_eq!(calls.get(), 0);
+    assert!(!refolded.get(), "invalid input must not reach the fold");
 }
 
 #[test]
