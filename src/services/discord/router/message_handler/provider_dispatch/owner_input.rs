@@ -230,13 +230,20 @@ pub(in crate::services::discord) fn owner_drive(
                 )
                 .await
             {
-                return settled.map_err(Failure::from);
+                return settled;
             }
             if crate::services::discord::router::intake_dispatch::writer_boot_held(
                 runtime.as_ref(),
                 &provider,
                 channel,
                 poise::serenity_prelude::MessageId::new(front.1.message_id),
+                || {
+                    Box::pin(async {
+                        front_origin(&mailbox, &front)
+                            .await
+                            .is_ok_and(InputOrigin::is_person)
+                    })
+                },
             )
             .await
             {
@@ -263,7 +270,7 @@ pub(in crate::services::discord) fn owner_drive(
                 )));
             }
             let granted = original.clone();
-            let grant = mailbox
+            let mut grant = mailbox
                 .v2_request(move |slot| {
                     Ok(slot
                         .as_ref()
@@ -282,6 +289,16 @@ pub(in crate::services::discord) fn owner_drive(
             let shared = runtime.as_ref();
             // A handoff's own hold and the first start after it settle below like any other result.
             let handoff = match origin {
+                _ if !synthetic
+                    && shared.is_some_and(|data| {
+                        data.channel_restart_recovery_pending(ChannelId::new(channel))
+                    }) =>
+                {
+                    Err(Failure::veto(NoKey::new(
+                        Cause::RestartRecovery,
+                        "restart_recovery",
+                    )))
+                }
                 InputOrigin::EffortContinue => Ok(false),
                 _ => {
                     claude_handoff::prepare(shared, &mailbox, &provider, channel, &front, start)
@@ -313,37 +330,15 @@ pub(in crate::services::discord) fn owner_drive(
                             Err(start_waiting())
                         }
                         Ok(true) => {
-                            let transition = runtime.as_ref().map(|shared| {
-                                shared
-                                    .session_transition_locks
-                                    .lock(ChannelId::new(channel))
-                                    .try_lock_owned()
-                            });
-                            if let Some(hold) = runtime
-                                .as_ref()
-                                .and_then(|shared| ingress::ingress_hold(shared, false))
-                            {
-                                let (cause, detail) = match hold {
-                                    ingress::Hold::RestartRecovery => {
-                                        (Cause::RestartRecovery, "restart_recovery")
-                                    }
-                                    _ => (Cause::Uploads, "upload_materialization_failed"),
-                                };
-                                Err(Failure::veto(NoKey::new(cause, detail)))
-                            } else if matches!(transition, Some(Err(_))) {
-                                Err(Failure::veto(NoKey::new(
-                                    Cause::SessionSwitch,
-                                    "session_transition_busy",
-                                )))
-                            } else {
-                                hand_busy(
-                                    (mailbox.clone(), pool),
-                                    provider.clone(),
-                                    (channel, front),
-                                    runtime.clone(),
-                                )
-                                .await
-                            }
+                            let (result, retried_grant) = owned_busy::handoff(
+                                (&mailbox, pool),
+                                &provider,
+                                (channel, front),
+                                runtime.as_ref(),
+                            )
+                            .await;
+                            grant = retried_grant.or(grant);
+                            result
                         }
                         Ok(false) => {
                             let (pool, kept) = (pool.as_ref(), kept.as_ref());
@@ -532,6 +527,9 @@ pub(in crate::services::discord) async fn hand_busy(
     )
     .await;
     match (answer.await, thread) {
+        (Ok(Err(refused)), Some(thread)) if owned_busy::transient_refusal(&refused) => {
+            thread.await.map_err(|error| error.to_string())?
+        }
         (Ok(settlement), _) => settlement,
         (Err(_), Some(thread)) => thread.await.map_err(|error| error.to_string())?,
         (Err(_), None) => Err(unobserved()),
@@ -688,13 +686,17 @@ impl OwnerTurn {
 
     /// The input finished locally with no provider turn: it leaves the queue and the drive goes on.
     pub(in crate::services::discord) async fn complete_locally(self) {
-        let claimed = (self.claim.front().clone(), self.claim.number());
-        let followers = self.claim.followers().len();
+        let claim = self.claim;
         let done = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            owner.complete_claimed_locally((&claimed.0, claimed.1), followers)
+            Ok(owner
+                .complete_claimed_locally((claim.front(), claim.number()), claim.followers().len()))
         });
-        let _ = self.settled.send(done.await.map_err(Failure::from));
+        let result = match done.await {
+            Ok(outcome) => outcome.map_err(Failure::from),
+            Err(error) => Err(error.into()),
+        };
+        let _ = self.settled.send(result);
     }
 
     /// A pane running a turn AgentDesk did not start takes the claimed front now, through the busy
@@ -1205,7 +1207,7 @@ async fn start_idle(
             .await?
             .is_some()
         {
-            return Err(Failure::before_key("owner_start_failed"));
+            return Err(Failure::start_failed());
         }
     }
     match (answer.await, started) {
@@ -1587,7 +1589,7 @@ impl Launch {
         let not_owned = || Failure::before_key("launch_not_owned");
         match (driven, pending) {
             (Err(detail), Some(probe)) => {
-                let cause = Cause::PendingRetry(std::mem::discriminant(&probe.0));
+                let cause = Cause::from(&probe.0);
                 (
                     Err(Failure::before_key(NoKey::new(cause, detail))),
                     Some(probe),
@@ -1743,8 +1745,15 @@ fn take_owned(
         })
         .unwrap_or_default();
     let fallback = registration.sources.clone();
+    let owned_person = front.is_some() && registration.origin.is_person();
     let result = run(turn, (route, declared), registration, front);
-    if busy && let Some(shared) = turn.shared {
+    if busy
+        && let Some(shared) = turn.shared
+        && !(owned_person
+            && result
+                .as_ref()
+                .is_err_and(|detail| owned_busy::transient_refusal(detail)))
+    {
         let note = super::super::busy_retry::note_busy_result;
         tokio::runtime::Handle::current().block_on(note(
             shared,

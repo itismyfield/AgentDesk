@@ -43,3 +43,24 @@ pub fn inventory(provider: &str, limit: usize) -> Result<Vec<BindingContext>, St
     contexts.sort_by(|a, b| a.execution_nonce.cmp(&b.execution_nonce));
     Ok(contexts)
 }
+
+pub fn verified_codex_execution_root(
+    channel: u64,
+    source: &Path,
+    (logical, nonce): (&str, &str),
+    started: DateTime<Utc>,
+) -> Option<PathBuf> {
+    let context = execution_context("codex", nonce).ok()?;
+    let root = context.provider_root?;
+    if context.channel_id != Some(channel)
+        || context.tmux_session != logical
+        || context.owner_runtime_root != current_runtime_owner()
+        || context.created_at > started
+        || !fs::canonicalize(source)
+            .ok()?
+            .starts_with(fs::canonicalize(&root).ok()?)
+    {
+        return None;
+    }
+    Some(root)
+}

@@ -205,10 +205,12 @@ mod a0_failure_signal_characterization_tests {
             LeaseOutcome::Unknown,
         ] {
             let cell = DeliveryLeaseCell::new(ChannelId::new(7));
-            let holder = LeaseHolder::Bridge { attempt_id: 1 };
-            assert!(cell.try_acquire(turn(), holder, 100, 200, 1_000));
+            let holder = LeaseHolder::Bridge;
+            let epoch = cell
+                .acquire(turn(), holder, 100, 200, u64::MAX)
+                .expect("lease");
             assert!(
-                cell.commit(holder, turn(), 100, 200, outcome),
+                cell.commit(epoch, outcome),
                 "identity-matched commit of {outcome:?} succeeds"
             );
             match cell.read() {
@@ -247,8 +249,8 @@ mod a0_failure_signal_characterization_tests {
     fn committed_outcome_of(outcome: LeaseOutcome) -> LeaseOutcome {
         let cell = DeliveryLeaseCell::new(ChannelId::new(7));
         let holder = LeaseHolder::Sink;
-        assert!(cell.try_acquire(turn(), holder, 0, 5, 1_000));
-        assert!(cell.commit(holder, turn(), 0, 5, outcome));
+        let epoch = cell.acquire(turn(), holder, 0, 5, u64::MAX).expect("lease");
+        assert!(cell.commit(epoch, outcome));
         match cell.read() {
             LeaseSnapshot::Committed { outcome, .. } => outcome,
             other => panic!("expected Committed, got {other:?}"),

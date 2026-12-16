@@ -380,7 +380,7 @@ The Rust regression `only_the_current_acp_prompt_error_step_fails_its_turn` (①
 | `Bind` | `producer.rs::launch_bound` verifies the approved nonce, pane and source before `bind_pg` compares the Pending row and commits Bound under the ownership gate. Prompt handoff requires a fresh read of that Bound execution. |
 | `Launch` / `Fail` / `Observe` | A failed bind leaves the hosted nonce Pending across boot. A live process or uncertain observation holds the channel. An empty location alone cannot prove absence. |
 | `RetirePending` / `NextLaunch` | Once absence is proven, a fair cleanup attempt releases the exact Pending row. A fair next request can launch after the unsent plan is staged. This release is independent of idle journal retirement. |
-| `SetupFailed` / `ExactTerminal` / `ExactExit` | A proven pre-handoff failure seals the failure plan without a provider record; never promote a lost accept acknowledgement to unsent. `agy_acp/relay/recorded_output.rs::recorded_prompt` requires the exact prompt and confirmed write for success. A durable seal without a response, or an exit plus verified relay disappearance, closes the exact admitted prompt as failed rather than retrying it. An exit in a still-draining stream is not an end. |
+| `SetupFailed` / `ExactTerminal` / `ReapAndSeal` | A proven pre-handoff failure seals the failure plan without a provider record; never promote a lost accept acknowledgement to unsent. `agy_acp/relay/recorded_output.rs::recorded_prompt` requires the exact prompt and confirmed write for success. A durable seal without a response, or an exit plus verified relay disappearance, closes the exact admitted prompt as failed rather than retrying it. An exit in a still-draining stream is not an end. |
 | `ControllerLost` / `Reattach` / `AskPermission` / `ReplyPermission` | `agy_delivery/recovery.rs::recover_custody` holds the turn's journal while reconnecting a verified live execution. `agy_acp/relay/recorded_turn.rs::recover_prompt` only acquires a vacant controller seat, replays unanswered request causes from the verified attachment barrier, keeps the original session and cancellation permission policy, and never resends the prompt. A controller disconnected during `After` releases its seat even when the provider is parked on permission. |
 | `StopPrompt` / `ForcePrompt` | `agy_acp/relay/recorded_turn.rs::watch_cancel` observes the existing token while the controller awaits a frontier. The private relay checks the same header and live prompt at the original controller epoch. Force starts the existing child termination path after the cancel's write result or the existing stop-poll interval; a stop request alone is not a terminal proof. |
 | `PrepareCard` / `SendCard` / `ConfirmCard` | `tui_o/writer/agy_delivery/live.rs::LiveReplay::advance` records an immutable handoff before Discord POST/edit. Unknown is reconciled against exact evidence, never automatically resent. |
@@ -419,3 +419,71 @@ the recorded terminal has confirmed its Discord output; it then releases
 the durable membership. `src/services/discord/recovery_engine/restart_notice.rs`
 leaves these recorded turns to boot custody instead of settling them as a
 pathless print interruption.
+
+
+### Recorded relay failure boundaries
+
+| Transition | Required evidence |
+|---|---|
+| `SpawnRejected` | The authenticated header exists and the definitive pre-spawn failure is sealed. A header alone is not terminal evidence. |
+| `StartupFailed` | The first setup request starts one 90-second deadline through model selection and binding. Before prompt acceptance, timeout or controller loss retires the relay, including after a fresh selector was returned. A rejected selector cannot be reused. |
+| `ResumeRejected` / `FreshSession` | A definitive refusal for the same resume request permits one fresh selection. Its context-loss notice belongs to the accepted turn's O plan. An ambiguous response never authorizes fallback. |
+| `EofOrExit` / `ReapAndSeal` | EOF and leader exit use the same owned-child teardown. Relay exit evidence follows group cleanup and the final stdout drain; O alone completes delivery. |
+| `StopPrompt` / `ExpireCancel` | The original durable soft-cancel acceptance starts a 15-second deadline. Controller replacement does not move it. Only the matching terminal disarms it. |
+| `BootObservedUnsent` / `BootPendingInherit` | Boot checks the same Pending execution, durable source and O reservation. An unplaced launch requires its binding context, 60 seconds of quiet, an authorized server witness and a pane census. A placed launch requires proof that its root ended. Live, ambiguous or admitted input stays held. |
+
+The updated recorded-preparation model treats each real-time deadline as an abstract transition. Once boot verifies that the execution ended, a later launch failure cannot replace that evidence with an unknown observation. TLC checked 16,865 distinct states with the base configuration and found no errors.
+
+### Queue completion with a waiting successor (#8339, c3)
+
+In [AgyAcpQueueCompletion](AgyAcpQueueCompletion.tla), a recorded execution
+cannot admit the next input until its predecessor is complete. The old judge
+could see a waiting input every time: `ScheduleWake → JudgeHead (held) →
+RetryWake → PersistHandoff → RefuseUnsettled` returns to the same state.
+A scheduled wake and an attempted kickoff are not durable receipts.
+
+| Queue policy | TLC 2.19 result | Evidence |
+|---|---|---|
+| [Before](AgyAcpQueueCompletionBefore.cfg) | RED, exit 13, 150 distinct states | `QueueWakeProgress` fails even with readable, aligned heads and no restart. |
+| [Skip the check](AgyAcpQueueCompletionSkip.cfg) | RED, exit 12, 53 distinct states before stop | `CompleteNeedsQueueEvidence` fails: the journal reaches Complete without a verdict. |
+| [Verify custody](AgyAcpQueueCompletion.cfg) | GREEN, exit 0, 150 distinct states | All three invariants and `QueueWakeProgress` hold, including acceptance of the waiting input. |
+| [Utility restart without actor read](AgyAcpQueueCompletionUtilityRestartBefore.cfg) | RED, exit 13, 48 distinct states | `QueueWakeProgress` fails: 97 generated, queue exhausted. |
+| [Utility restart with actor read](AgyAcpQueueCompletionUtilityRestart.cfg) | GREEN, exit 0, 56 distinct states | All three invariants and `QueueWakeProgress` hold: 123 generated, queue exhausted. |
+| [Cutover](AgyAcpCutoverQueueCompletion.cfg) | GREEN, exit 0, 24 distinct states | Drop and recorded membership remain exclusive. |
+
+`aligned` represents the actor mailbox and checked storage agreeing. With
+neither a reservation nor a marker, `judge_head` accepts a waiting head as
+`DurableHandoff` only when the trusted queue and actor have the same primary,
+ordered source generations and canonical payload. A one-sided head,
+unresolved injection or disagreement stays held. The verdict neither
+dequeues the input nor claims its execution. Only the existing dispatch
+path takes the head, writes the marker and starts the successor.
+
+Both Utility configurations allow crashes only while the predecessor's
+journal is `QueueDue`. They start with a waiting successor already known to
+the actor. A crash drops volatile agreement, reservation and wake, not the
+stored head. In the RED trace, ReopenAtStage → ScheduleWake → PersistHandoff →
+Crash → Stabilize → Boot → ReopenAtStage → ScheduleWake leaves disk readable
+but the mailbox unaligned. JudgeHead returns Held, and RetryWake →
+ScheduleWake repeats without a reservation or journal completion.
+
+A targeted replay restricting crashes to a still unreserved waiting head
+also reproduced the review sequence: Crash → Boot → Stabilize → ReopenAtStage
+→ ScheduleWake → JudgeHead (Held) → RetryWake. With the same property and
+invariants, TLC found the loop before the change (exit 13, 72 generated / 36
+distinct), but no violation after the actor read (exit 0, 60 / 30).
+
+In GREEN, the Utility ScheduleWake reads the stored queue into the actor
+before judging. Utility boot has no independent restore action or fairness
+assumption for one. The general configurations still model normal providers
+with a boot-time queue restore; Backstop itself never reads or aligns the
+queue. Readable storage and matching heads remain required. The model assumes
+storage eventually stabilizes and the existing wake, retry and dispatch paths
+run fairly.
+
+A separate crash after the journal reaches `Complete` is outside the Utility
+GREEN claim. A scratch model allowing that crash reached Complete → Crash →
+Stabilize → Boot → Backstop and then stalled on the waiting head (TLC exit 13,
+`QueueWakeProgress`, 152 generated / 72 distinct). The scoped checker matched
+all six committed-model configurations. These are model checks, not a live
+ACP run.

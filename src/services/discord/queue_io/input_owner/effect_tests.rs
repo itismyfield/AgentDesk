@@ -287,7 +287,13 @@ fn an_owned_paste_beside_an_unparkable_draft_notices_its_original_once() {
         }
         .leaf();
         let frame = busy_inject::frame("discord", "200", "ann", &nonce, "owned question");
-        assert_eq!(leaf(frame).unwrap(), Completion::Submitted, "{chip:?}");
+        let expected = match chip {
+            None => Completion::Submitted,
+            Some(_) => Completion::WriteUncertain("contaminated_submit".into()),
+        };
+        assert_eq!(leaf(frame).unwrap(), expected, "{chip:?}");
+        let captures = std::fs::read_to_string(dir.path().join("cap.n")).unwrap();
+        assert_eq!(captures.trim(), "1", "{chip:?}");
         let applied = std::fs::read_to_string(dir.path().join("applied")).unwrap();
         assert_eq!(applied.lines().collect::<Vec<_>>(), keys, "{chip:?}");
         let raised = raised.lock().unwrap();

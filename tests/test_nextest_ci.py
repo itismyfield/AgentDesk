@@ -11,9 +11,7 @@ import posixpath
 import random
 import re
 import sys
-import subprocess
 import hashlib
-import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest

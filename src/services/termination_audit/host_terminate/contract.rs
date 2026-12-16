@@ -3,11 +3,13 @@
 use std::borrow::Cow;
 
 #[cfg(unix)]
-use super::herdr_terminate::{HerdrCloseProof, HerdrTerminateResult, OperatorTerminateWarrant};
+use super::herdr_terminate::{
+    HerdrCloseProof, HerdrTerminateResult, OperatorTerminateWarrant, PlacedRecoveryWarrant,
+};
 #[cfg(unix)]
 use crate::services::codex::herdr_turn::ChangedOptions;
 #[cfg(unix)]
-use crate::services::session_host::{HerdrTarget, TerminationFence};
+use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::{HostKind, HostRefusal, HostedRuntimeLocator};
 
 /// Operation name carried by the `Unsupported` refusal.
@@ -33,14 +35,16 @@ pub struct ExpiredBound {
     pub(super) target: HerdrTarget,
 }
 
+#[cfg(unix)]
+pub(crate) enum HerdrTermination<'a> {
+    Checked(HerdrCloseProof<'a>, CloseAuthority),
+    PlacedRecovery(PlacedRecoveryWarrant<'a>),
+}
+
 pub(super) enum TerminateProof<'a> {
     Identity(Cow<'a, HostedRuntimeLocator>),
     #[cfg(unix)]
-    Operator(OperatorTerminateWarrant<'a>),
-    #[cfg(unix)]
-    Replacement(ChangedOptions, &'a TerminationFence),
-    #[cfg(unix)]
-    Expired(ExpiredBound, &'a TerminationFence),
+    Herdr(HerdrTermination<'a>),
 }
 
 impl HostTerminateWarrant<'_> {
@@ -48,9 +52,7 @@ impl HostTerminateWarrant<'_> {
         match &self.proof {
             TerminateProof::Identity(target) => target.host_kind,
             #[cfg(unix)]
-            TerminateProof::Operator(_)
-            | TerminateProof::Replacement(..)
-            | TerminateProof::Expired(..) => HostKind::Herdr,
+            TerminateProof::Herdr(_) => HostKind::Herdr,
         }
     }
 }
@@ -63,23 +65,16 @@ impl<'a> HostTerminateWarrant<'a> {
 
     pub(crate) fn from_operator(warrant: OperatorTerminateWarrant<'a>) -> Self {
         Self {
-            proof: TerminateProof::Operator(warrant),
+            proof: TerminateProof::Herdr(HerdrTermination::Checked(
+                warrant.into_proof(),
+                CloseAuthority::Operator,
+            )),
         }
     }
 
-    pub(crate) fn into_herdr(self) -> Option<(HerdrCloseProof<'a>, CloseAuthority)> {
+    pub(crate) fn into_herdr(self) -> Option<HerdrTermination<'a>> {
         match self.proof {
-            TerminateProof::Operator(warrant) => {
-                Some((warrant.into_proof(), CloseAuthority::Operator))
-            }
-            TerminateProof::Replacement(proof, fence) => Some((
-                HerdrCloseProof::Recorded(proof.target().clone(), Some(fence)),
-                CloseAuthority::Replacement(proof),
-            )),
-            TerminateProof::Expired(proof, fence) => Some((
-                HerdrCloseProof::Recorded(proof.target.clone(), Some(fence)),
-                CloseAuthority::Expired(proof),
-            )),
+            TerminateProof::Herdr(termination) => Some(termination),
             TerminateProof::Identity(_) => None,
         }
     }

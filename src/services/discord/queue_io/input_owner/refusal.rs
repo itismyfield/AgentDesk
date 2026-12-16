@@ -1,3 +1,6 @@
+use crate::domain::retry_wait::RetryCause;
+use crate::services::turn_orchestrator::queued_head::v2::BeforeEffect;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
     SessionSwitch,
@@ -6,6 +9,8 @@ pub enum Cause {
     Dialog,
     Modal,
     WriterBusy,
+    PhysicalWriterBusy,
+    SourceAuthorityBusy,
     FrontChanged,
     TurnChanged,
     TurnUnknown,
@@ -33,7 +38,11 @@ pub enum Cause {
     OutputNotReady,
     DeadBoundReobserve,
     DeadBoundRetry,
-    PendingRetry(std::mem::Discriminant<crate::domain::retry_wait::RetryCause>),
+    PendingUnplaced,
+    PendingUnstarted,
+    PendingUnproven,
+    OwnLaunchTimeout,
+    StartFailed,
     TargetChanged,
     RootRecoveryHeld,
     ClaudeHandoffHeld,
@@ -106,7 +115,32 @@ pub struct Failure {
     wire: String,
 }
 
+impl From<&RetryCause> for Cause {
+    fn from(wait: &RetryCause) -> Self {
+        match wait {
+            RetryCause::PendingUnplaced { .. } => Self::PendingUnplaced,
+            RetryCause::PendingUnstarted { .. } => Self::PendingUnstarted,
+            RetryCause::PendingUnproven { .. } => Self::PendingUnproven,
+            RetryCause::OwnLaunchTimeout { .. } => Self::OwnLaunchTimeout,
+            RetryCause::RootRecoveryHeld => Self::RootRecoveryHeld,
+            RetryCause::IdleUnobserved => Self::IdleUnobserved,
+        }
+    }
+}
+
 impl Failure {
+    pub fn start_failed() -> Self {
+        Self::veto(NoKey::new(Cause::StartFailed, "owner_start_failed"))
+    }
+
+    pub fn output_not_ready() -> Self {
+        Self::veto(NoKey::new(Cause::OutputNotReady, "output_not_ready"))
+    }
+
+    pub fn dead_bound_recovery(reason: &str) -> Self {
+        Self::veto(NoKey::new(Cause::DeadBoundReobserve, reason))
+    }
+
     pub fn before_key(detail: impl Into<NoKey>) -> Self {
         let detail = detail.into();
         if detail.as_str().strip_prefix("NotSent(\"").is_some() {
@@ -118,17 +152,15 @@ impl Failure {
         Self::veto(detail)
     }
 
-    pub fn before_effect(
-        refusal: crate::services::turn_orchestrator::queued_head::v2::BeforeEffect,
-    ) -> Self {
-        use crate::services::turn_orchestrator::queued_head::v2::BeforeEffect;
+    pub(in crate::services::discord) fn before_effect(refusal: BeforeEffect) -> Self {
         match refusal {
             BeforeEffect::FrontChanged => {
                 Self::veto(NoKey::new(Cause::FrontChanged, "front_not_granted"))
             }
-            BeforeEffect::WriterBusy => {
-                Self::veto(NoKey::new(Cause::WriterBusy, "physical writer busy"))
-            }
+            BeforeEffect::WriterBusy => Self::veto(NoKey::new(
+                Cause::PhysicalWriterBusy,
+                "physical writer busy",
+            )),
             BeforeEffect::Other(detail) => Self::before_key(detail),
         }
     }
@@ -153,6 +185,12 @@ impl Failure {
 
     pub fn as_str(&self) -> &str {
         &self.wire
+    }
+}
+
+impl From<BeforeEffect> for Failure {
+    fn from(refusal: BeforeEffect) -> Self {
+        Self::before_effect(refusal)
     }
 }
 

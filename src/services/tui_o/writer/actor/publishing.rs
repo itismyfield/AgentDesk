@@ -28,8 +28,7 @@ where
     B: BindingEvents,
 {
     let mut writer = writer.with_repost_stop(stop.clone());
-    let deriver =
-        fresh_resume::configured_deriver(writer.channel(), provider, writer.store().ledger());
+    let deriver = fresh_resume::configured_writer_deriver(&mut writer, provider);
     let mut sources = Sources::new(writer.channel(), provider, Arc::clone(&bindings))
         .with_suspension(writer.suspension.clone())
         .with_producer_absent(producer_absent)
@@ -124,6 +123,7 @@ where
         actor.writer.retry_cycle = Some(writer::local_retry::RetryCycle::default());
         match actor.rescope() {
             fresh_resume::Rescope::Changed => {
+                tick.native_changed();
                 actor.writer.wake_repost();
                 quiescent = false;
                 sources_resumed = false;
@@ -154,7 +154,15 @@ where
             && !owing.demand.wanted()
             && !actor.transitions.pending()
             && !actor.sources.reader_maintenance_due();
-        if !tick.needs_work(actor.writer.store(), provider, can_skip) {
+        #[cfg(unix)]
+        let before_sources = actor.sources.native_state();
+        #[cfg(unix)]
+        let native = _native.as_ref().map(|port| (port, before_sources));
+        #[cfg(not(unix))]
+        let native = None;
+        let (needs_work, _offer) =
+            tick.needs_work(actor.writer.store(), provider, can_skip, native);
+        if !needs_work {
             let serial = actor.writer.store().ledger().next_serial();
             actor.repost_if_ready().await;
             if actor.writer.store().ledger().next_serial() != serial {
@@ -164,11 +172,6 @@ where
             // Retention health advances on the observation even when output waits for input.
             if !actor.writer.is_stopped() && actor.sources_allowed() {
                 actor.sources.publish_reader_count(&mut actor.writer);
-            }
-            #[cfg(unix)]
-            if let Some(port) = &_native {
-                // Native registry revisions and reply anchors can change without a transcript write.
-                actor.sources.offer_native(port).await;
             }
             actor.publish_unsettled(&unsettled);
             continue;
@@ -205,6 +208,11 @@ where
                 Some(log) => actor.sources.resume(writer, deriver, log),
                 None => actor.sources.resume(writer, deriver, &mut actor.owed),
             };
+            if let Err(alarm @ WriterAlarm::BindingLogUnavailable { .. }) = restored {
+                actor.writer.alarm(alarm);
+                phase.finish_resume("waiting", actor.writer.store().ledger(), &actor.deriver);
+                continue;
+            }
             let restored = restored.and_then(|()| actor.sources.follow(&mut actor.writer));
             if let Err(alarm) = restored {
                 actor.writer.stop(alarm);
@@ -290,8 +298,15 @@ where
             next = Some(Duration::ZERO);
         }
         #[cfg(unix)]
-        if let Some(port) = &_native {
-            actor.sources.offer_native(port).await;
+        {
+            let (source_revision, _) = actor.sources.native_state();
+            if _offer.permits(source_revision != before_sources.0)
+                && !actor.writer.is_stopped()
+                && let Some(port) = &_native
+            {
+                actor.sources.offer_native(port).await;
+                tick.native_observed(source_revision);
+            }
         }
         actor.prepare_notices(&fresh).await;
         if !card_staged {

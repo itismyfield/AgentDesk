@@ -58,7 +58,6 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                     &request,
                     vec![],
                     ingress::IntakeSource::Live,
-                    false
                 )
                 .await,
                 Some(ingress::Intake::Accepted),
@@ -555,6 +554,15 @@ mod retired_selector {
             let _root = crate::config::TestRuntimeRootGuard::new();
             let seeded = seeded(&rig, EXACT, herdr::HostedState::Retired).await;
             let (id, record) = seeded.record().await;
+            sqlx::query("UPDATE sessions SET status = 'turn_active', active_dispatch_id = 'k06-clear-retired', tokens = 70 WHERE id = $1")
+                .bind(id).execute(&seeded.pool).await.unwrap();
+            sqlx::query(
+                "ALTER TABLE sessions ADD CONSTRAINT fixture_atomic_retired_clear CHECK (
+                    hosted_execution->>'state' IS DISTINCT FROM 'retired' OR claude_session_id IS NOT NULL
+                    OR (status = 'disconnected' AND active_dispatch_id IS NULL AND tokens = 0)
+                 )",
+            )
+            .execute(&seeded.pool).await.unwrap();
             let mut other_nonce = record.clone();
             other_nonce.execution_nonce = "another-execution".into();
             let mut other_owner = record.clone();
@@ -582,6 +590,10 @@ mod retired_selector {
             super::super::super::clear_teardown::note_retired_selector(exact, &mut report);
             assert!(report.failed.is_empty());
             assert_eq!(seeded.selected().await, None);
+            let state: (String, Option<String>, i64) = sqlx::query_as(
+                "SELECT status, active_dispatch_id, tokens FROM sessions WHERE id = $1",
+            ).bind(id).fetch_one(&seeded.pool).await.unwrap();
+            assert_eq!(state, ("disconnected".into(), None, 0));
             seeded.done().await;
         });
     }

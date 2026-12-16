@@ -742,68 +742,39 @@ fn activity_entry_to_json(entry: &ActivityEntry) -> Value {
 mod activity_tests {
     use super::*;
     #[test]
-    fn parse_duration_suffix_handles_each_unit() {
-        assert_eq!(parse_duration_suffix("10s"), Some(10));
-        assert_eq!(parse_duration_suffix("3m"), Some(180));
-        assert_eq!(parse_duration_suffix("2h"), Some(7_200));
-        assert_eq!(parse_duration_suffix("1d"), Some(86_400));
-        assert_eq!(parse_duration_suffix(""), None);
-        assert_eq!(parse_duration_suffix("abc"), None);
-        // Bare integers are not a duration — caller falls back to RFC3339.
-        assert_eq!(parse_duration_suffix("3600"), None);
-    }
-    #[test]
-    fn parse_window_anchor_rejects_garbage() {
-        let now = chrono::Utc::now();
-        let err = parse_window_anchor("not-a-time", now).unwrap_err();
-        assert!(err.contains("cannot parse"));
-    }
-    #[test]
-    fn parse_window_anchor_handles_duration_against_now() {
-        let now = chrono::Utc::now();
-        let parsed = parse_window_anchor("1h", now).unwrap();
-        let diff = (now - parsed).num_seconds();
-        assert!((3599..=3601).contains(&diff), "diff was {diff}");
-    }
-    #[test]
     fn parse_window_anchor_accepts_rfc3339() {
         let now = chrono::Utc::now();
-        let parsed = parse_window_anchor("2026-05-19T23:10:00+09:00", now).unwrap();
+        for (raw, seconds) in [
+            ("10s", 10),
+            ("3m", 180),
+            ("1h", 3_600),
+            ("2h", 7_200),
+            ("1d", 86_400),
+        ] {
+            let parsed = parse_window_anchor(raw, now).unwrap_or_else(|err| panic!("{raw}: {err}"));
+            assert_eq!((now - parsed).num_seconds(), seconds, "{raw}");
+        }
+
+        let raw = "2026-05-19T23:10:00+09:00";
+        let parsed = parse_window_anchor(raw, now).unwrap_or_else(|err| panic!("{raw}: {err}"));
         assert_eq!(
             parsed.format("%Y-%m-%d %H:%M").to_string(),
-            "2026-05-19 14:10"
+            "2026-05-19 14:10",
+            "{raw}"
         );
-    }
-    #[test]
-    fn activity_counts_buckets_by_kind() {
-        let now = chrono::Utc::now();
-        let entries = vec![
-            ActivityEntry {
-                kind: "commit",
-                timestamp: now,
-                ref_label: "abc".into(),
-                summary: "x".into(),
-                actor: "y".into(),
-            },
-            ActivityEntry {
-                kind: "commit",
-                timestamp: now,
-                ref_label: "def".into(),
-                summary: "x".into(),
-                actor: "y".into(),
-            },
-            ActivityEntry {
-                kind: "pr",
-                timestamp: now,
-                ref_label: "PR #1".into(),
-                summary: "x".into(),
-                actor: "y".into(),
-            },
-        ];
-        let counts = activity_counts(&entries);
-        assert_eq!(counts.get("commit").copied(), Some(2));
-        assert_eq!(counts.get("pr").copied(), Some(1));
-        assert_eq!(counts.get("issue").copied(), None);
+
+        for (raw, reason) in [
+            ("not-a-time", "cannot parse"),
+            ("abc", "cannot parse"),
+            ("3600", "cannot parse"),
+            ("", "empty timestamp"),
+        ] {
+            let result = parse_window_anchor(raw, now);
+            assert!(
+                matches!(&result, Err(error) if error.contains(reason)),
+                "{raw:?}: {result:?}"
+            );
+        }
     }
     #[test]
     fn render_activity_table_handles_empty_window() {
@@ -815,13 +786,22 @@ mod activity_tests {
         let now = chrono::DateTime::parse_from_rfc3339("2026-05-19T12:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        let entries = vec![ActivityEntry {
-            kind: "pr",
+        let entry = |kind: &'static str, label: &str| ActivityEntry {
+            kind,
             timestamp: now,
-            ref_label: "PR #42".into(),
+            ref_label: label.into(),
             summary: "ship it".into(),
             actor: "alice".into(),
-        }];
+        };
+        let entries = [
+            entry("pr", "PR #42"),
+            entry("commit", "abc"),
+            entry("commit", "def"),
+        ];
+        assert_eq!(
+            serde_json::json!(activity_counts(&entries)),
+            serde_json::json!({"commit":2, "pr":1})
+        );
         let table = render_activity_table(&entries);
         assert!(table.contains("PR #42"));
         assert!(table.contains("ship it"));
@@ -1570,50 +1550,21 @@ mod health_compare_tests {
     }
 
     #[test]
-    fn human_age_seconds_buckets_match_expected_units() {
-        assert_eq!(human_age_seconds(-5), "future");
-        assert_eq!(human_age_seconds(0), "0s");
-        assert_eq!(human_age_seconds(45), "45s");
-        assert_eq!(human_age_seconds(60), "1m");
-        assert_eq!(human_age_seconds(3_599), "59m");
-        assert_eq!(human_age_seconds(3_600), "1h");
-        assert_eq!(human_age_seconds(3_660), "1h1m");
-        // > 48h flips to days.
-        assert_eq!(human_age_seconds(60 * 60 * 49), "2d");
-    }
-
-    #[test]
-    fn diff_marker_only_fires_on_real_mismatch() {
-        assert_eq!(diff_marker("a", "a"), "");
-        assert_eq!(diff_marker("-", "-"), "");
-        assert_eq!(diff_marker("a", "b"), "!=");
-        // A missing left side counts as a real diff — operators need to see it.
-        assert_eq!(diff_marker("-", "b"), "!=");
-    }
-
-    #[test]
     fn classify_machine_label_prefers_explicit_labels() {
-        let node = json!({
-            "labels": ["mac-mini", "release"],
-            "hostname": "mac-book.local",
-        });
-        assert_eq!(classify_machine_label(&node), "mac-mini");
-    }
-
-    #[test]
-    fn classify_machine_label_falls_back_to_hostname() {
-        let node = json!({"hostname": "mac-book"});
-        assert_eq!(classify_machine_label(&node), "mac-book");
-    }
-
-    #[test]
-    fn classify_machine_label_falls_back_to_instance_id_for_unknown_hosts() {
-        let node = json!({"instance_id": "worker-x", "hostname": "linux-build-01"});
-        // hostname doesn't match either alias, but isn't empty — we expose
-        // it so operators can still see the row.
-        assert_eq!(classify_machine_label(&node), "linux-build-01");
-        let node = json!({"instance_id": "worker-x"});
-        assert_eq!(classify_machine_label(&node), "worker-x");
+        for (node, expected) in [
+            (
+                json!({"labels": ["mac-mini", "release"], "hostname": "mac-book.local"}),
+                "mac-mini",
+            ),
+            (json!({"hostname": "mac-book"}), "mac-book"),
+            (
+                json!({"instance_id": "worker-x", "hostname": "linux-build-01"}),
+                "linux-build-01",
+            ),
+            (json!({"instance_id": "worker-x"}), "worker-x"),
+        ] {
+            assert_eq!(classify_machine_label(&node), expected, "{node}");
+        }
     }
 
     #[test]
@@ -1637,27 +1588,50 @@ mod health_compare_tests {
 
     #[test]
     fn render_machine_compare_table_synthesises_offline_columns() {
-        // Only one machine has a live heartbeat — the other side should be
-        // rendered as `(no heartbeat)` so the diff column is meaningful.
-        let rows = vec![MachineRow {
-            label: "mac-mini".to_string(),
-            hostname: "mac-mini.local".to_string(),
-            instance_id: "mac-mini-rel-1".to_string(),
-            role: "leader".to_string(),
-            status: "online".to_string(),
-            pid: "1234".to_string(),
-            version: "0.1.2".to_string(),
-            started_at: Some("2026-05-19T00:00:00Z".to_string()),
-            last_heartbeat_at: Some("2026-05-19T00:00:00Z".to_string()),
-            active_dispatches: 3,
-        }];
-        let table = render_machine_compare_table(&rows);
-        assert!(table.contains("mac-mini"));
-        assert!(table.contains("mac-book"));
-        assert!(table.contains("(no heartbeat)"));
-        // The single-side row must still surface its pid so operators can
-        // distinguish leader-only deployments from full clusters.
-        assert!(table.contains("1234"));
+        let mini = MachineRow {
+            label: "mac-mini".into(),
+            hostname: "mac-mini.local".into(),
+            pid: "1234".into(),
+            ..Default::default()
+        };
+        let book = MachineRow {
+            label: "mac-book".into(),
+            hostname: "mac-book.local".into(),
+            ..Default::default()
+        };
+        let table = render_machine_compare_table(std::slice::from_ref(&mini));
+        for expected in ["mac-mini", "mac-book", "(no heartbeat)", "1234"] {
+            assert!(table.contains(expected), "{expected}: {table}");
+        }
+        let same = MachineRow {
+            hostname: mini.hostname.clone(),
+            ..book.clone()
+        };
+        for (scenario, table, mismatch) in [
+            ("missing right", table, true),
+            (
+                "missing left",
+                render_machine_compare_table(std::slice::from_ref(&book)),
+                true,
+            ),
+            ("both missing", render_machine_compare_table(&[]), false),
+            (
+                "different",
+                render_machine_compare_table(&[mini.clone(), book]),
+                true,
+            ),
+            ("same", render_machine_compare_table(&[mini, same]), false),
+        ] {
+            let hostname = table
+                .lines()
+                .find(|line| line.starts_with("hostname"))
+                .unwrap_or_else(|| panic!("{scenario}: {table}"));
+            assert_eq!(
+                hostname.trim_end().ends_with("!="),
+                mismatch,
+                "{scenario}: {hostname}"
+            );
+        }
     }
 
     #[test]

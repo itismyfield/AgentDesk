@@ -22,7 +22,6 @@ src/services/claude_tui/input/first_key_gate_tests.rs
 src/services/claude_tui/input/submission_tests.rs
 src/services/claude_tui/tui_relay.rs
 src/services/codex.rs
-src/services/codex/actual_submit_tests/source_io_tests.rs
 src/services/codex/startup_update_tests.rs
 src/services/codex_tmux_wrapper/reconnect_tests.rs
 src/services/codex_tui/host_input.rs
@@ -79,9 +78,6 @@ src/services/discord/tui_direct_pending_start/turn_retirement_tests.rs
 src/services/discord/tui_prompt_relay/relay_e2e/cancel_backstop_e2e_tests.rs
 src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs
 src/services/discord/tui_prompt_relay/relay_e2e/herdr_stop_activation_http_e2e_tests.rs
-src/services/discord/tui_prompt_relay/tests/native_pin_retry_tests.rs
-src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests.rs
-src/services/discord/tui_prompt_relay/tests/synthetic_terminal_ordering_tests.rs
 src/services/discord/turn_finalizer/episode.rs
 src/services/discord/turn_presence/activity/unbound/cross_runtime_owner_e2e_tests.rs
 src/services/discord/turn_presence/activity/unbound/herdr_chain_tests.rs

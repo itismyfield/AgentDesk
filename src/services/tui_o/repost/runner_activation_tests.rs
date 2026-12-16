@@ -78,6 +78,7 @@ impl Writer {
                 msg_id,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             },
         );
     }

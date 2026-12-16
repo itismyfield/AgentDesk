@@ -68,11 +68,6 @@ impl StopRig {
                 {"type":"tool_use","id":"external-tool","name":"Bash","input":{"command":"sleep 60"}}]},"apiBlockIndex":0}),
             );
         }
-        fs::write(
-            intake.renderer.join("record-path"),
-            intake.transcript.display().to_string(),
-        )
-        .unwrap();
         if !idle {
             fs::write(intake.renderer.join("queued-row"), "").unwrap();
         }

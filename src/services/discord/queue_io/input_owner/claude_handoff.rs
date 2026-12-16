@@ -391,7 +391,7 @@ fn retained(channel: Channel, front: &Front) -> Failure {
         front_id = front.1.message_id,
         "handoff hold budget spent; front retained"
     );
-    Failure::before_key("owner_start_failed")
+    Failure::start_failed()
 }
 /// A hold no later look of this journal clears by itself: counted and backed off.
 async fn spend(

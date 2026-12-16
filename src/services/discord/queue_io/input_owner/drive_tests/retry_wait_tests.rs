@@ -200,7 +200,7 @@ async fn pending_retry_replaces_the_output_not_ready_probe_for_the_same_front() 
                 let pending = RetryWaitCause::PendingUnproven {
                     nonce: "pending".into(),
                 };
-                let cause = Cause::PendingRetry(std::mem::discriminant(&pending));
+                let cause = Cause::from(&pending);
                 let wire = pending.refusal("new execution still needs evidence");
                 let now = wall_ms(channel);
                 let seq = actor
@@ -640,7 +640,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
         wake(drive.clone());
     }
     at(channel, start, 1_200_000).await;
-    assert_eq!(calls.lock().unwrap().len(), 2, "no stage twice");
+    assert_eq!(posts(&calls), [format!("{episode}:1")]);
+    assert_eq!(patches(&calls), [900]);
 
     // The first post is slow: its retries are skipped in flight and stage 2 waits for its answer.
     let channel = 7_272_792;
@@ -657,7 +658,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     let (drive, _mailbox) = waiting_drive(&registry, channel, start, notice).await;
     wake(drive.clone());
     at(channel, start, 30_100).await;
-    assert_eq!(posts(&calls).len(), 1);
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
     at(channel, start, 125_000).await;
     let first = format!("{start}:1");
     assert_eq!(
@@ -677,7 +678,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
         "edited right after the first answer"
     );
     at(channel, start, 1_200_000).await;
-    assert_eq!((posts(&calls).len(), patches(&calls).len()), (5, 1));
+    assert_eq!(posts(&calls), vec![first; 5]);
+    assert_eq!(patches(&calls), [901]);
 
     // A failed post and a failed edit are each sent again, the same request, at their retry due.
     let channel = 7_272_793;
@@ -689,7 +691,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     let (drive, _mailbox) = waiting_drive(&registry, channel, start, notice).await;
     wake(drive.clone());
     at(channel, start, 44_900).await;
-    assert_eq!(posts(&calls).len(), 1);
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
     at(channel, start, 45_100).await;
     assert_eq!(posts(&calls), vec![format!("{start}:1"); 2]);
     at(channel, start, 134_900).await;
@@ -697,7 +699,8 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     at(channel, start, 135_100).await;
     assert_eq!(patches(&calls), [902, 902]);
     at(channel, start, 1_200_000).await;
-    assert_eq!(calls.lock().unwrap().len(), 4);
+    assert_eq!(posts(&calls), vec![format!("{start}:1"); 2]);
+    assert_eq!(patches(&calls), [902, 902]);
 
     // A tick whose commit fails is tried again 5 s later, not at once for its past due.
     let channel = 7_272_794;
@@ -720,4 +723,53 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
     assert!(calls.lock().unwrap().is_empty(), "no retry before 5 s");
     at(channel, start, 35_100).await;
     assert_eq!(posts(&calls), [format!("{start}:1")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn i9101_dead_bound_recovery_replaces_the_output_readiness_probe() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_291_101;
+    let mailbox = owner(&registry, channel, 1).await;
+    let front = mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.hold_front(&front)?;
+            Ok(front)
+        })
+        .await
+        .unwrap();
+    let drive = Arc::new(Drive {
+        mailbox,
+        channel,
+        handoff: Arc::new(|_| unreachable!()),
+        settled: None,
+        notice: None,
+    });
+    let arm = |failure, screen| {
+        let episode = hold_once::Episode::of(&drive.mailbox, channel, &front, &failure);
+        let change = hold_once::record(channel, Some(episode));
+        held_watch::arm(channel, Box::new(move || screen));
+        held_watch::rewatch(
+            drive.clone(),
+            (front.1.message_id, front.1.queued_generation),
+            change == Change::Repeated,
+        );
+        change
+    };
+    let first = arm(Failure::output_not_ready(), Screen::Blocked);
+    let next = arm(
+        Failure::dead_bound_recovery("session transition busy"),
+        Screen::Unknown,
+    );
+    tokio::task::yield_now().await;
+    let look = held_watch::advance_to_next_look(channel).await;
+    held_watch::discard_for_test(&drive);
+    hold_once::record(channel, None);
+    assert_eq!(
+        (first, next, look.read),
+        (Change::First, Change::Changed, Some(Screen::Unknown))
+    );
 }

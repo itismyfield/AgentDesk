@@ -768,6 +768,7 @@ fn wake(
         });
     }
     if let Some((reason, _, since)) = presence.queue_held
+        && !matches!(reason, "restarted_herdr_row" | "restarted_herdr_row_unread")
         && now.duration_since(since) >= HELD_NOTICE_AFTER
         && !presence.held_noticed
         && presence.may_notice(now)
@@ -829,10 +830,6 @@ fn held_notice(reason: &str) -> String {
     let text = match reason {
         "legacy_tui_gate" => format!(
             "{} 진행 표시는 끝났지만 대기열이 Legacy TUI 판정에 막혀 있습니다.",
-            clock()
-        ),
-        "restarted_herdr_row" | "restarted_herdr_row_unread" => format!(
-            "{} 진행 표시는 끝났지만 대기열이 재시작 전 턴의 정리를 기다리고 있습니다.",
             clock()
         ),
         _ => format!("{} 대기열이 진행되지 않아 확인이 필요합니다.", clock()),

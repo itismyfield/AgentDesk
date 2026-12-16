@@ -79,7 +79,7 @@ async fn reserved_relay_reattach_completes_its_pinned_rebind() {
     );
     let before = std::fs::read(&row).unwrap();
     let _live = InjectedLivenessGuard::set(HostSessionRef::tmux(&tmux), HostLiveness::Live);
-    let mut health = snapshot();
+    let mut health = RelayHealthSnapshot::test_snapshot();
     health.provider = provider.as_str().to_string();
     health.channel_id = channel;
     let mut decision = plan_relay_recovery(

@@ -21,8 +21,8 @@ mod inventory;
 pub use herdr_resume::ResumeStart;
 #[cfg(unix)]
 pub use herdr_resume::current_transcript_pin;
-pub use inventory::inventory;
 use inventory::read_hook_context;
+pub use inventory::{inventory, verified_codex_execution_root};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingContext {
@@ -222,6 +222,10 @@ pub fn execution_context(provider: &str, nonce: &str) -> Result<BindingContext, 
         return Err(format!("context names execution {}", ctx.execution_nonce));
     }
     Ok(ctx)
+}
+
+fn current_runtime_owner() -> String {
+    session_host::current_tmux_owner_marker()
 }
 
 /// Execution `nonce`'s context when `env_path`, as a provider's environment holds it, is

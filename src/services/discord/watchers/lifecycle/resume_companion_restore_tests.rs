@@ -1162,9 +1162,13 @@ fn restart_gap_message_is_submitted_once(order: Ingress, channel: u64) {
             }
             Ingress::GatewayFirst => {
                 gateway_intake(&ctx, &data, channel, message).await;
+                assert_eq!(fixture.queue_depths().await, (1, 1));
                 catch_up().await;
             }
         }
+        assert_eq!(fixture.queue_depths().await, (1, 1), "{order:?}");
+        assert!(shared.channel_restart_recovery_pending(ChannelId::new(channel)));
+        assert!(install::pane_submits().is_empty());
         // The rest of the startup recovery in `recovery_flush.rs` order; kickoff awaits its turn.
         let boot = tokio::spawn({
             let (ctx, shared) = (ctx.clone(), shared.clone());
@@ -1174,11 +1178,22 @@ fn restart_gap_message_is_submitted_once(order: Ingress, channel: u64) {
                     &ctx.http, &shared, &codex,
                 )
                 .await;
+                assert!(
+                    !shared.channel_restart_recovery_pending(ChannelId::new(channel)),
+                    "{order:?}: the restored channel must open before the first kickoff"
+                );
+                assert!(
+                    !shared
+                        .restart
+                        .reconcile_done
+                        .load(std::sync::atomic::Ordering::Acquire)
+                );
                 restore_tmux_watchers(&ctx.http, &shared).await;
                 let kickoff =
                     crate::services::discord::queue_dispatch::kickoff::kickoff_idle_queues;
                 let first = kickoff(&ctx, &shared, "i7327-boot", &codex).await;
-                crate::services::discord::mark_reconcile_complete(&shared);
+                crate::services::discord::runtime_bootstrap::complete_active_reconcile(&shared)
+                    .await;
                 (first, kickoff(&ctx, &shared, "i7327-boot", &codex).await)
             }
         });

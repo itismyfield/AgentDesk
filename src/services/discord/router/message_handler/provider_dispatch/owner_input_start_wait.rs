@@ -20,9 +20,20 @@ pub(super) async fn checked_context(
         .v2_admission_context(front.1.clone(), ticket)
         .await
         .map_err(Failure::before_key)?;
-    if let Some(context) = kept.as_ref()
-        && let Some(reason) = routine_provider_mismatch(shared, channel, http, context).await
+    if let Some(context) = kept
+        .as_ref()
+        .filter(|context| context["origin"] == "routine")
     {
+        use super::super::super::turn_context::retired_dm_target;
+        let retired = retired_dm_target(context) || retired_dm_target(&context["metadata"]);
+        let reason = if retired {
+            Some("DM routine targets are retired".to_string())
+        } else {
+            routine_provider_mismatch(shared, channel, http, context).await
+        };
+        let Some(reason) = reason else {
+            return Ok(kept);
+        };
         let claim = super::claim_turn(mailbox, front.1.message_id, front)
             .await?
             .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
@@ -34,7 +45,11 @@ pub(super) async fn checked_context(
             )
             .await
             .map_err(Failure::before_key)?;
-        return Err(Failure::before_key("routine_provider_mismatch"));
+        return Err(Failure::before_key(if retired {
+            "routine_dm_retired"
+        } else {
+            "routine_provider_mismatch"
+        }));
     }
     Ok(kept)
 }

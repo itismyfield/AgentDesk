@@ -14,6 +14,9 @@ use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 
+pub const INCOMPLETE_RESPONSE_NOTICE: &str =
+    "⚠️ 응답을 끝까지 전달하지 못했습니다. 답을 받지 못했다면 요청을 다시 보내 주세요.";
+
 pub(crate) const DIR_NAME: &str = "o_restart_notices";
 static WRITE: Mutex<()> = Mutex::new(());
 const DIRECT_RESERVATION: &[u8] = b"direct-attempt";
@@ -23,9 +26,9 @@ const DIRECT_RESERVATION: &[u8] = b"direct-attempt";
 #[serde(deny_unknown_fields)]
 pub struct Intent {
     pub channel: u64,
-    pub provider: ShadowProvider,
-    pub turn_nonce: String,
-    pub born_generation: u64,
+    pub(crate) provider: ShadowProvider,
+    turn_nonce: String,
+    born_generation: u64,
 }
 
 impl Intent {

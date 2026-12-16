@@ -318,6 +318,36 @@
   },
   {
     "category": "ops",
+    "description": "Read-only device join guide for an authorized cluster operator. Full runtime only. Reports a single online hub and its configured, matching Tailnet origin, a nonsecret PostgreSQL target, and the runner-side trusted origin draft, or an availability status. Does not register a node or return setup credentials, secret references, or a database connection string.",
+    "example": {
+      "request": {},
+      "response": {
+        "status": "ready",
+        "hub_instance_id": "hub",
+        "hub_tailnet_origin": "https://hub.example-tailnet.ts.net",
+        "postgres": {
+          "host": "db.example-tailnet.ts.net",
+          "port": 5432,
+          "database": "agentdesk"
+        },
+        "trusted_forward_origin": "https://hub.example-tailnet.ts.net"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/cluster/join-instructions",
+    "subcategory": "cluster"
+  },
+  {
+    "category": "ops",
+    "description": "Authorized operator, empty POST. Recheck only the named registered online node; optional x-agentdesk-probe-boot fences a displayed boot. The request is bounded to 12 seconds; returns 503 for an offline node or 504 on timeout. Returns fresh per-provider CLI availability, sanitized version, credential presence and failure code without authorizing execution.",
+    "method": "POST",
+    "path": "/api/cluster/nodes/{id}/probe",
+    "subcategory": "cluster"
+  },
+  {
+    "category": "ops",
     "curl_example": "curl 'http://localhost:8787/api/cluster/machine-resources/history?instance_id=runner-example'",
     "description": "Protected machine telemetry history. Requires instance_id; optional from_ms/to_ms epoch milliseconds and limit (1-240, default 120). Defaults to the last 15 minutes, newest samples returned oldest first. Maximum query window is 90 days; samples are retained for 7 days by default. Unmeasured values remain null.",
     "error_example": {
@@ -2160,6 +2190,13 @@
     "subcategory": "cluster"
   },
   {
+    "category": "ops",
+    "description": "Node-to-node readiness recheck, protocol 2. Requires the expected owner, boot_id and request_id. Accepts loopback or configured Bearer proof, or an exact POST from a direct tailnet peer when no server token is configured. Returns instance and boot identity, echoed request ID and fresh provider evidence.",
+    "method": "POST",
+    "path": "/api/internal/node-probe/readiness",
+    "subcategory": "cluster"
+  },
+  {
     "category": "agents",
     "description": "Read central hard execution requirements. Constraints also apply to existing session owners.",
     "method": "GET",
@@ -3826,32 +3863,6 @@
     "description": "Get channel or thread info",
     "method": "GET",
     "path": "/api/discord/channels/{id}",
-    "subcategory": "discord"
-  },
-  {
-    "category": "integrations",
-    "description": "Register DM reply handler",
-    "example": {
-      "request": {
-        "body": {
-          "channel_id": "example-id-19d-03",
-          "context": {
-            "topic": "followup"
-          },
-          "source_agent": "family-counsel",
-          "ttl_seconds": 3600,
-          "user_id": "example-id-18d-02"
-        }
-      },
-      "response": {
-        "id": 42,
-        "ok": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "path": "/api/dm-reply/register",
     "subcategory": "discord"
   },
   {

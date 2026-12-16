@@ -83,6 +83,7 @@ use adk_discord::services::discord::reaction_lifecycle;
 use adk_discord::services::discord::readopted_mailbox_ledger;
 use adk_discord::services::discord::relay_coord;
 use adk_discord::services::discord::relay_health;
+use adk_engine::services::discord::health::relay_state::lease::LeaseToken;
 use adk_engine::services::discord::recovery_known_ids;
 pub(crate) mod relay_recovery;
 use adk_discord::services::discord::replace_outcome_policy;
@@ -288,7 +289,7 @@ pub(crate) use queue_io::input_owner::{
 #[cfg(all(test, unix))]
 pub(crate) use router::TurnKind;
 #[cfg(test)]
-pub(crate) use router::{checkpoint_waits_for_admission, execute_intake_turn_core};
+pub(crate) use router::execute_intake_turn_core;
 #[cfg(unix)]
 pub(crate) use session_relay_sink::run_session_bound_discord_relay_supervisor;
 pub(in crate::services::discord) use shared_state::{
@@ -372,10 +373,7 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxSnapshot, FinishTurnResult, load_pending_dispatch_markers, load_pending_queues,
     warn_legacy_pending_queue_files,
 };
-pub use discord_io::{
-    retry_failed_dm_notifications, send_file_to_channel, send_message_to_channel,
-    send_message_to_user,
-};
+pub use discord_io::{send_file_to_channel, send_message_to_channel, send_message_to_user};
 pub use settings::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
@@ -434,11 +432,11 @@ pub(crate) use tui_prompt_relay::rehydration::rehydrate_codex_tui_binding_for_te
 
 use session_runtime::{
     DiscordSession, RuntimeChannelBindingStatus, WorktreeInfo, auto_restore_session,
-    auto_restore_session_force, auto_restore_session_with_dm_hint, bootstrap_thread_session,
-    create_git_worktree, detect_worktree_conflict, provider_handles_channel,
-    rebind_channel_session, resolve_channel_category, resolve_is_dm_channel,
-    resolve_reusable_worktree, resolve_runtime_channel_binding_status, resolve_thread_parent,
-    synthetic_thread_channel_name, validate_live_channel_routing,
+    auto_restore_session_force, bootstrap_thread_session, create_git_worktree,
+    detect_worktree_conflict, provider_handles_channel, rebind_channel_session,
+    resolve_channel_category, resolve_is_dm_channel, resolve_reusable_worktree,
+    resolve_runtime_channel_binding_status, resolve_thread_parent, synthetic_thread_channel_name,
+    validate_live_channel_routing,
 };
 
 use adk_discord::services::discord::bot_settings_state;
@@ -501,6 +499,6 @@ pub(in crate::services::discord) use queue_dispatch::busy_followup_retry::requeu
 use queue_dispatch::kickoff::kickoff_idle_queue_channel;
 use queue_dispatch::kickoff::kickoff_idle_queues;
 
-use discord_io::{check_auth, check_owner, rate_limit_wait, try_handle_pending_dm_reply};
+use discord_io::{check_auth, check_owner, rate_limit_wait};
 
 pub(super) use adk_discord::services::discord::routine_presentation;

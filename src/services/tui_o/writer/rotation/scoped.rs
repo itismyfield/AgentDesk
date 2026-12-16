@@ -35,7 +35,6 @@ impl<B: BindingEvents> Sources<B> {
             && !self.log_alarmed
             && !self.clear_due
             && !self.codex_end_due
-            && !self.legacy_hops_unread
     }
 
     /// The actor checks quiescence before replacing readers; the shared selection stays monotone.
@@ -73,15 +72,11 @@ impl<B: BindingEvents> Sources<B> {
         if self.suspension.is_empty() {
             return Ok(());
         }
-        if store
-            .binding_checkpoint()
-            .map_err(halted("binding checkpoint"))?
-            .is_none()
-            && store.cursors().next().is_some()
-        {
+        let (rotation, checkpoint, _) = store.binding_snapshot().map_err(halted("rotation"))?;
+        if checkpoint.is_none() && store.cursors().next().is_some() {
             return Err(halt("scoped source store has no binding checkpoint"));
         }
-        for link in store.rotation().map_err(halted("rotation"))?.links.values() {
+        for link in rotation.links.values() {
             if self.suspension.contains(&link.source) {
                 if link.hot_candidate.is_some() {
                     return Err(halt("suspended source has an unresolved content boundary"));
@@ -99,22 +94,13 @@ impl<B: BindingEvents> Sources<B> {
         Ok(())
     }
 
-    /// Marks each unproven hop of the record's pane that it shows was left, durably before the
-    /// checkpoint passes the record.
-    pub(super) fn prove<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
-        &mut self,
-        writer: &mut ChannelWriter<P, L, A>,
-        event: &BindingEvent,
-    ) -> Result<(), WriterAlarm> {
+    pub(super) fn prove(&mut self, event: &BindingEvent) -> Vec<String> {
         let Some(session) = proving_session(event) else {
-            return Ok(());
+            return Vec::new();
         };
         let mut proved = Vec::new();
         for (key, next) in &mut self.rotation.successors {
-            let made = match (next.seq, next.tmux_session.as_deref()) {
-                (Some(seq), Some(tmux)) => Some((seq, tmux)),
-                _ => (self.legacy_hops.get(key)).map(|(seq, tmux)| (*seq, tmux.as_str())),
-            };
+            let made = next.seq.zip(next.tmux_session.as_deref());
             let old = self.readers.iter().find(|r| source_key(&r.source) == *key);
             let left = old.is_some_and(|old| self.names.session(&old.source) != session);
             let ours =
@@ -124,11 +110,6 @@ impl<B: BindingEvents> Sources<B> {
                 proved.push(key.clone());
             }
         }
-        if !proved.is_empty() {
-            let written = writer.store().write_rotation(&self.rotation);
-            written.map_err(halted("rotation"))?;
-            self.wake_proven(writer, proved)?;
-        }
-        Ok(())
+        proved
     }
 }

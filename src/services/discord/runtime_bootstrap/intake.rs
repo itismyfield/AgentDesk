@@ -11,7 +11,9 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
     super::owner_cleanup::spawn(shared, provider);
     let intake_routing =
         crate::services::cluster::intake_router_hook::effective_intake_routing_config();
-    if intake_routing.worker_consumer_should_spawn() {
+    if intake_routing.worker_consumer_should_spawn()
+        || crate::services::tui_o::cutover::intake_route::worker_required(provider.as_str())
+    {
         if let Some(pool_for_intake_worker) = shared.pg_pool.clone() {
             crate::services::cluster::node_registry::register_intake_worker_provider(
                 provider.as_str(),
@@ -87,7 +89,7 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
 /// The router's admission check and executor, handed to the worker this runtime starts.
 const INTAKE_TURN_PORT: crate::services::cluster::intake_worker::IntakeTurnPort<SharedData> =
     crate::services::cluster::intake_worker::IntakeTurnPort {
-        checkpoint_waits: crate::services::discord::router::checkpoint_waits_for_admission,
+        checkpoint_waits: |_| false,
         execute: execute_intake_turn,
         resolve_runtime: resolve_intake_runtime,
     };

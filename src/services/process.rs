@@ -1,3 +1,9 @@
+pub(crate) mod child_group;
+pub use child_group::ProcessGroupProbe;
+#[cfg(unix)]
+pub use child_group::process_group_probe;
+#[cfg(unix)]
+pub(crate) use child_group::unix_process_presence;
 pub mod reaping;
 pub mod stream_child;
 
@@ -134,13 +140,6 @@ pub struct ProcessIdentity {
 pub enum ProcessIdentityProbe {
     Same,
     GoneOrReused,
-    ProbeError,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessGroupProbe {
-    Live,
-    Gone,
     ProbeError,
 }
 
@@ -293,29 +292,6 @@ impl ProcessIdentity {
             macos_lstart_hash: None,
         }
     }
-}
-
-#[cfg(unix)]
-#[allow(unsafe_code)]
-fn unix_kill_zero_probe(target: libc::pid_t) -> ProcessGroupProbe {
-    if unsafe { libc::kill(target, 0) } == 0 {
-        return ProcessGroupProbe::Live;
-    }
-    match std::io::Error::last_os_error().raw_os_error() {
-        Some(libc::ESRCH) => ProcessGroupProbe::Gone,
-        Some(libc::EPERM) => ProcessGroupProbe::Live,
-        _ => ProcessGroupProbe::ProbeError,
-    }
-}
-
-#[cfg(unix)]
-pub(crate) fn unix_process_presence(pid: u32) -> ProcessGroupProbe {
-    unix_kill_zero_probe(pid as libc::pid_t)
-}
-
-#[cfg(unix)]
-pub fn process_group_probe(pgid: u32) -> ProcessGroupProbe {
-    unix_kill_zero_probe(-(pgid as libc::pid_t))
 }
 
 #[cfg(unix)]

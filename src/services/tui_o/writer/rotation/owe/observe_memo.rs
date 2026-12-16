@@ -4,7 +4,7 @@ use super::super::super::input_facts::native::{
     Barrier, Evidence, MembershipReceipt, Projection, Registration, registrations_fingerprint,
     terminal::RawWitness,
 };
-use crate::services::tui_o::shadow::{BindingOrigins, CapturedRecord};
+use crate::services::tui_o::shadow::CapturedRecord;
 use std::sync::{Arc, Mutex};
 
 pub(super) type Analyzed = Result<(Vec<Evidence>, Vec<Barrier>, Vec<MembershipReceipt>), String>;
@@ -38,11 +38,11 @@ struct Generation {
 pub(super) struct Stamp {
     pub(super) spelled: Option<Arc<[u8]>>,
     pub(super) fingerprint: String,
+    pub(super) registrations: Arc<[Registration]>,
 }
 
 #[derive(Default)]
 struct Memo {
-    origins: Option<(u64, BindingOrigins)>,
     kept: Option<(Key, Analyzed)>,
     stamped: [Option<(Generation, Stamp)>; 2],
     /// Inputs reduced through this seed, for the cost tests.
@@ -53,6 +53,7 @@ struct Memo {
 pub(super) struct Seed {
     projection: Result<Projection, String>,
     memo: Mutex<Memo>,
+    pub(super) origins: Mutex<Option<super::OriginMemo>>,
     pub(super) quiet: Option<super::QuietOffer>,
 }
 
@@ -61,16 +62,14 @@ impl Seed {
         Self {
             projection,
             memo: Mutex::default(),
+            origins: Mutex::default(),
             quiet: None,
         }
     }
 
     pub(super) fn invalidate_offer(&mut self) {
         self.quiet = None;
-        self.memo
-            .get_mut()
-            .unwrap_or_else(|e| e.into_inner())
-            .origins = None;
+        self.origins = Mutex::default();
     }
 
     pub(super) fn projection(&self) -> Result<&Projection, String> {
@@ -89,41 +88,43 @@ impl Seed {
 
     /// The stamp of `registrations`, computed once per registry generation of a channel's
     /// devices; a snapshot without revisions has no generation and is stamped every time.
-    pub(super) fn stamp<'a>(
+    pub(super) fn stamp_prepared(
         &self,
         used: Use,
         (revisions, channel, devices): (&[u64], u64, &[u64]),
-        registrations: impl FnOnce() -> &'a [Registration],
+        registrations: impl FnOnce() -> Vec<Registration>,
     ) -> Result<Stamp, String> {
-        let generation = (!revisions.is_empty()).then(|| Generation {
-            revisions: revisions.to_vec(),
-            channel,
-            devices: devices.to_vec(),
-        });
         let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
         let slot = &mut memo.stamped[used as usize];
-        if let Some(generation) = &generation
+        if !revisions.is_empty()
             && let Some((kept, stamp)) = slot
-            && kept == generation
+            && kept.revisions.as_slice() == revisions
+            && kept.channel == channel
+            && kept.devices.as_slice() == devices
         {
             return Ok(stamp.clone());
         }
         let registrations = registrations();
         let stamp = Stamp {
             spelled: (used == Use::Observed)
-                .then(|| spelled(registrations).map(Arc::from))
+                .then(|| spelled(&registrations).map(Arc::from))
                 .flatten(),
-            fingerprint: registrations_fingerprint(registrations)?,
+            fingerprint: registrations_fingerprint(&registrations)?,
+            registrations: registrations.into(),
         };
-        if let Some(generation) = generation {
-            *slot = Some((generation, stamp.clone()));
+        if !revisions.is_empty() {
+            *slot = Some((
+                Generation {
+                    revisions: revisions.to_vec(),
+                    channel,
+                    devices: devices.to_vec(),
+                },
+                stamp.clone(),
+            ));
         }
         Ok(stamp)
     }
 
-    /// The closed analysis and receipt candidates, reduced once per input: they are a function
-    /// of the prefix, every registration field in order (`spelled`, from [`Self::stamp`]) and the
-    /// whole raw witness.
     pub(super) fn analyzed<'a>(
         &self,
         registrations: impl FnOnce() -> &'a [Registration],
@@ -160,58 +161,10 @@ impl Seed {
         analyzed
     }
 
-    pub(super) fn origin<T>(
-        &self,
-        lookup: Lookup<'_>,
-        tail: impl Fn() -> u64,
-        fold: impl FnOnce(u64) -> Result<BindingOrigins, String>,
-        attach: impl FnOnce((String, String, u64)) -> T,
-    ) -> Result<T, String> {
-        let at = tail();
-        let missing = "native ticket binding is missing";
-        let project = |origins: &BindingOrigins| binding_identity(origins, lookup).map(attach);
-        let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((kept, origins)) = &memo.origins
-            && *kept == at
-        {
-            return project(origins).ok_or_else(|| missing.into());
-        }
-        memo.origins = None;
-        drop(memo);
-        let origins = fold(at)?;
-        let origin = project(&origins).ok_or(missing)?;
-        if at != u64::MAX && tail() == at {
-            self.memo.lock().unwrap_or_else(|e| e.into_inner()).origins = Some((at, origins));
-        }
-        Ok(origin)
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn reduced(&self) -> usize {
         self.memo.lock().unwrap_or_else(|e| e.into_inner()).reduced
     }
-}
-
-pub(super) enum Lookup<'a> {
-    First,
-    Ticket(&'a serde_json::Value),
-    Latest,
-}
-
-fn binding_identity(origins: &BindingOrigins, lookup: Lookup<'_>) -> Option<(String, String, u64)> {
-    fn pair(owned: &(String, String)) -> (&str, &str) {
-        (&owned.0, &owned.1)
-    }
-    let (owner, nonce) = match lookup {
-        Lookup::First => pair(origins.first.as_ref()?),
-        Lookup::Latest => pair(origins.latest.as_ref()?),
-        Lookup::Ticket(target) => (
-            target["owner"].as_str()?,
-            target["execution_nonce"].as_str()?,
-        ),
-    };
-    let seq = *origins.targets.get(owner)?.get(nonce)?;
-    Some((owner.to_owned(), nonce.to_owned(), seq))
 }
 
 /// Every field of every registration in order, as it is stored. Derived equality would fold

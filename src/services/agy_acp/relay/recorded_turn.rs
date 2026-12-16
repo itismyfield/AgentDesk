@@ -127,8 +127,8 @@ async fn drive(
         ResidentSetup::default()
     };
     driver.next_id = setup.last_id;
-    let (id, append, mut models) = if let Some(id) = setup.session {
-        (id, None, setup.models)
+    let (id, append, mut models, context_lost) = if let Some(id) = setup.session {
+        (id, None, setup.models, false)
     } else {
         let init = match setup.initialized {
             Some(init) => init,
@@ -136,27 +136,51 @@ async fn drive(
         };
         let capabilities = wire::parse_initialize(&init)?;
         let append = system.filter(|_| capabilities.system_prompt_append);
-        let (id, result) = if let Some(selector) = request.resume {
+        let resumed = if let Some(selector) = request.resume {
             if !session_files::is_native_session_id(selector) || !advertises_resume(&init) {
                 return Err("agy cannot resume the recorded selector".into());
             }
-            let result = driver
-                .call(
+            match driver
+                .call_reply(
                     "session/resume",
                     protocol::resume_session_params(selector, cwd, append),
                 )
-                .await?;
-            protocol::parse_resume(&result)?;
-            (selector.to_owned(), result)
+                .await?
+            {
+                Ok(result) => {
+                    protocol::parse_resume(&result)?;
+                    Some((selector.to_owned(), result))
+                }
+                Err(error)
+                    if error.exact
+                        && matches!(
+                            protocol::classify_error("session/resume", error.code),
+                            protocol::ErrorClass::SessionNotFound
+                                | protocol::ErrorClass::MethodNotFound
+                        ) =>
+                {
+                    None
+                }
+                Err(error) => return Err(rpc::rpc_message(&error, "session/resume")),
+            }
+        } else {
+            None
+        };
+        let (id, result, context_lost) = if let Some((id, result)) = resumed {
+            (id, result, false)
         } else {
             let result = driver
                 .call("session/new", wire::new_session_params(cwd, append))
                 .await?;
-            (wire::parse_session_id(&result)?, result)
+            let id = wire::parse_session_id(&result)?;
+            if request.resume == Some(id.as_str()) {
+                return Err("agy fresh session returned the rejected selector".into());
+            }
+            (id, result, request.resume.is_some())
         };
         let mut models = ModelOptions::default();
         models.update(&result);
-        (id, append, models)
+        (id, append, models, context_lost)
     };
     if !session_files::is_native_session_id(&id) {
         return Err("agy returned no durable native selector".into());
@@ -180,6 +204,13 @@ async fn drive(
         ),
         _ => request.prompt.to_owned(),
     };
+    if context_lost {
+        driver
+            .controller
+            .intent(output::context_loss_intent(request.key))
+            .await
+            .map_err(error)?;
+    }
     let prompt_id = driver.next_id + 1;
     let message = rpc::request(prompt_id, "session/prompt", wire::prompt_params(&id, &text));
     let admitted = driver
@@ -665,6 +696,16 @@ impl Driver<'_> {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_reply(method, params)
+            .await?
+            .map_err(|error| rpc::rpc_message(&error, method))
+    }
+
+    async fn call_reply(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Result<Value, rpc::RpcError>, String> {
         if cancel_requested(self.cancel) {
             return Err("agy cancelled during setup".into());
         }
@@ -690,7 +731,7 @@ impl Driver<'_> {
             }) = self.next().await?
                 && response == id
             {
-                return outcome.map_err(|error| rpc::rpc_message(&error, method));
+                return Ok(outcome);
             }
         }
     }
@@ -811,6 +852,7 @@ mod tests {
 
     #[derive(Default)]
     struct Observation {
+        refuse_bind: bool,
         bound: Option<String>,
         terminal: Option<String>,
         written: Option<std::sync::Arc<tokio::sync::Notify>>,
@@ -818,6 +860,9 @@ mod tests {
 
     impl RecordedObserver for Observation {
         async fn bind(&mut self, session: &str) -> Result<(), String> {
+            if self.refuse_bind {
+                return Err("fixture bind refused".into());
+            }
             self.bound = Some(session.into());
             Ok(())
         }
@@ -947,6 +992,217 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn confirmed_spawn_failure_releases_only_the_exact_unstarted_relay() {
+        let _runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        for failed in [false, true] {
+            let plan = TestRelay::plan();
+            let path = root.path().join("no-provider");
+            let provider = crate::services::agy_acp::Launch {
+                program: path.clone(),
+                resolution: None,
+                args: Vec::new(),
+                cwd: root.path().to_owned(),
+                env: Vec::new(),
+                unset_env: Vec::new(),
+            };
+            let launch = RelayLaunch::prepare(
+                &root.path().join("ar"),
+                plan,
+                &provider,
+                "fixture".into(),
+                &path,
+            )
+            .unwrap();
+            if failed {
+                let spec = launch.dir().parent().unwrap().join("spec.json");
+                let failure = await_within(super::super::serve(&spec), WAIT_CAP)
+                    .await
+                    .unwrap_err();
+                assert_eq!(failure.kind(), std::io::ErrorKind::NotFound);
+            } else {
+                drop(Relay::create(launch.dir(), launch.header().clone()).unwrap());
+            }
+            let owner = &launch.plan().owner;
+            let source = launch.cancel_source().unwrap();
+            let inactive = |node: &str| {
+                RelayLaunch::inactive(
+                    root.path().to_str().unwrap(),
+                    &launch.plan().nonce(),
+                    &owner.channel_id,
+                    node,
+                    Some(&source),
+                )
+                .unwrap()
+            };
+            assert_eq!(inactive(&owner.owner_node), failed);
+            assert!(!inactive("different-owner"));
+            if failed {
+                let mut prefix = Prefix::open(launch.dir(), launch.header()).unwrap();
+                let end = prefix.durable_end().unwrap();
+                while let Some(entry) = prefix.next_until(end).unwrap() {
+                    assert!(!matches!(
+                        entry.record,
+                        Record::Exit { .. } | Record::Accepted { .. }
+                    ));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_recorded_startup_retires_before_any_prompt() {
+        for mode in ["initialize", "session/new", "config", "refuse", "invalid"] {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let mut relay = TestRelay::scripted(
+                root.path(),
+                r#"
+                while IFS= read -r frame; do
+                  case "$frame" in
+                    *'"method":"initialize"'*)
+                      case "$1" in
+                        initialize) : > setup-received ;;
+                        refuse) printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"fixture refused"}}' ;;
+                        *) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}' ;;
+                      esac ;;
+                    *'"method":"session/new"'*)
+                      if [ "$1" = invalid ]; then
+                        printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
+                      elif [ "$1" = config ]; then
+                        printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","configOptions":[{"id":"model","type":"select","options":[{"value":"fixture"}]}]}}'
+                      else
+                        : > setup-received
+                      fi ;;
+                    *'"method":"session/set_config_option"'*) : > setup-received ;;
+                  esac
+                done
+            "#,
+                [mode.to_owned()],
+            );
+            let gate = OwnershipGate::default();
+            let epoch = gate.acquired();
+            let mut observation = Observation::default();
+            let mut started = Box::pin(prompt_recorded(
+                &relay.launch,
+                RecordedRequest {
+                    model: (mode == "config").then_some("fixture"),
+                    budget: Duration::from_secs(300),
+                    ..relay.request(None)
+                },
+                (&gate, epoch),
+                &mut observation,
+            ));
+            if matches!(mode, "initialize" | "session/new" | "config") {
+                let accepted = async {
+                    while !root.path().join("setup-received").exists() {
+                        tokio::task::yield_now().await;
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    early = &mut started => panic!("setup returned before the deadline: {early:?}"),
+                    _ = await_within(accepted, WAIT_CAP) => {}
+                }
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(89)).await;
+                tokio::select! {
+                    biased;
+                    early = &mut started => panic!("setup returned before 90 seconds: {early:?}"),
+                    _ = tokio::task::yield_now() => {}
+                }
+                tokio::time::advance(Duration::from_secs(1)).await;
+                tokio::time::resume();
+            }
+            let result = await_within(started, WAIT_CAP).await;
+            assert!(
+                matches!(result, Err(PromptFailure::Unsent(_))),
+                "{result:?}"
+            );
+            assert_eq!(relay.accepted("session/prompt"), 0);
+            assert!(observation.bound.is_none());
+            await_within(&mut relay.running, WAIT_CAP)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut prefix = Prefix::open(relay.launch.dir(), relay.launch.header()).unwrap();
+            let end = prefix.durable_end().unwrap();
+            assert!(crate::services::agy_acp::relay::sealed_quiet(prefix, end).unwrap());
+            assert!(
+                Controller::attach(relay.launch.dir(), relay.launch.header())
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_resume_refusal_starts_one_new_session_before_prompt_admission() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        for (code, version, fresh) in [
+            ("-32002", "2.0", true),
+            ("-32000", "2.0", false),
+            ("-32002", "1.0", false),
+        ] {
+            let directory = tempfile::tempdir_in(root.path()).unwrap();
+            let relay = TestRelay::scripted(
+                directory.path(),
+                r#"
+                while IFS= read -r frame; do
+                  case "$frame" in
+                    *'"method":"initialize"'*)
+                      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}' ;;
+                    *'"method":"session/resume"'*)
+                      printf '{"jsonrpc":"%s","id":2,"error":{"code":%s,"message":"fixture rejected"}}\n' "$2" "$1" ;;
+                    *'"method":"session/new"'*)
+                      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}}' ;;
+                    *'"method":"session/prompt"'*)
+                      printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}' ;;
+                  esac
+                done
+            "#,
+                [code.to_owned(), version.to_owned()],
+            );
+            let gate = OwnershipGate::default();
+            let epoch = gate.acquired();
+            let mut observation = Observation::default();
+            let result = await_within(
+                prompt_recorded(
+                    &relay.launch,
+                    RecordedRequest {
+                        resume: Some("01234567-1234-4123-8123-0123456789ab"),
+                        ..relay.request(None)
+                    },
+                    (&gate, epoch),
+                    &mut observation,
+                ),
+                WAIT_CAP,
+            )
+            .await;
+            assert_eq!(relay.accepted("session/resume"), 1);
+            assert_eq!(relay.accepted("session/new"), usize::from(fresh));
+            assert_eq!(relay.accepted("session/prompt"), usize::from(fresh));
+            let recovered =
+                output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
+                    .unwrap();
+            if fresh {
+                result.unwrap();
+                assert_eq!(
+                    observation.bound.as_deref(),
+                    Some("7c9e6679-7425-40de-944b-e07fc1f90ae7")
+                );
+                assert!(recovered.unwrap().context_lost);
+            } else {
+                assert!(
+                    matches!(result, Err(PromptFailure::Unsent(_))),
+                    "{result:?}"
+                );
+                assert!(observation.bound.is_none());
+                assert!(recovered.is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn setup_refusal_or_pre_cancel_never_hands_off_a_recorded_prompt() {
         await_within(
             async {
@@ -983,49 +1239,80 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_first_session_setup_can_continue_without_reinitializing_the_live_relay() {
-        await_within(async {
+    async fn failed_fresh_setup_fences_the_rejected_selector_on_reattach() {
+        let old = "01234567-1234-4123-8123-0123456789ab";
+        let new = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        for (selector, failure) in [
+            (old, "rejected selector"),
+            (new, "bind refused"),
+            (new, "config refused"),
+        ] {
             let root = tempfile::tempdir_in("/tmp").unwrap();
-            let mut relay = TestRelay::scripted(root.path(),
-                    r#"attempts=0
+            let mut relay = TestRelay::scripted(
+                root.path(),
+                r#"
 while IFS= read -r frame; do
   case "$frame" in
     *'"method":"initialize"'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}' ;;
-    *'"method":"session/new"'*)
-      attempts=$((attempts+1))
-      if [ "$attempts" -eq 1 ]; then
-        printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"fixture setup refused"}}'
-      else
-        printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}}'
-      fi ;;
     *'"method":"session/resume"'*)
-      printf '%s
-' '{"jsonrpc":"2.0","id":3,"result":{}}' ;;
-    *'"method":"session/prompt"'*)
-      printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}' ;;
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32002,"message":"fixture rejected"}}' ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"%s","configOptions":[{"id":"model","type":"select","options":[{"value":"fixture"}]}]}}\n' "$1" ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"config refused"}}' ;;
   esac
 done"#,
-                [],);
+                [selector.to_owned()],
+            );
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
-            let mut seen = Observation::default();
-            let first = prompt_recorded(&relay.launch, relay.request(None), (&gate, epoch), &mut seen).await;
-            assert!(matches!(first, Err(PromptFailure::Unsent(_))));
-            assert_eq!(relay.accepted("session/prompt"), 0);
-            relay.launch.command.clear();
-            let next = RecordedRequest {
-                key: TurnKey { id: NonZeroU64::new(20).unwrap(), nonce: Uuid::new_v4(), ..relay.key },
-                resume: Some("7c9e6679-7425-40de-944b-e07fc1f90ae7"),
+            let mut seen = Observation {
+                refuse_bind: failure == "bind refused",
+                ..Observation::default()
+            };
+            let first = RecordedRequest {
+                resume: Some(old),
+                model: (failure == "config refused").then_some("fixture"),
                 ..relay.request(None)
             };
-            prompt_recorded(&relay.launch, next, (&gate, epoch), &mut seen).await.unwrap();
-            assert!(seen.bound.is_some());
-            assert_eq!(relay.accepted("initialize"), 1);
+            let result = await_within(
+                prompt_recorded(&relay.launch, first, (&gate, epoch), &mut seen),
+                WAIT_CAP,
+            )
+            .await;
+            assert!(
+                matches!(&result, Err(PromptFailure::Unsent(why)) if why.contains(failure)),
+                "{result:?}"
+            );
+            relay.launch.command.clear();
+            let next = RecordedRequest {
+                key: TurnKey {
+                    id: NonZeroU64::new(20).unwrap(),
+                    nonce: Uuid::new_v4(),
+                    ..relay.key
+                },
+                resume: Some(old),
+                ..relay.request(None)
+            };
+            let retry = await_within(
+                prompt_recorded(
+                    &relay.launch,
+                    next,
+                    (&gate, epoch),
+                    &mut Observation::default(),
+                ),
+                WAIT_CAP,
+            )
+            .await;
+            assert!(matches!(retry, Err(PromptFailure::Unsent(_))));
+            await_within(&mut relay.running, WAIT_CAP)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(relay.accepted("session/new"), 1);
-            assert_eq!(relay.accepted("session/resume"), 1);
-            assert_eq!(relay.accepted("session/prompt"), 1);
-        }, WAIT_CAP).await;
+            assert_eq!(relay.accepted("session/prompt"), 0);
+        }
     }
 
     #[tokio::test]

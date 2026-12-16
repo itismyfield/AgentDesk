@@ -243,7 +243,7 @@ impl Rig {
         let interaction: serenity::CommandInteraction = serde_json::from_value(json!({
             "id": interaction_id.to_string(), "application_id": discord_mock::BOT_ID.to_string(),
             "data": {"id": "7678002", "name": root_name, "type": 1, "resolved": {}, "options": raw_options},
-            "guild_id": null, "channel": self.payload, "channel_id": discord_mock::CHANNEL_ID.to_string(),
+            "guild_id": "96326000999", "channel": self.payload, "channel_id": discord_mock::CHANNEL_ID.to_string(),
             "member": null, "user": user, "token": "fixture-token", "version": 1,
             "app_permissions": null, "locale": "en-US", "guild_locale": null,
             "entitlements": [], "context": null, "attachment_size_limit": 8388608

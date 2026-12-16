@@ -175,6 +175,330 @@ fn rehydrate(rig: &Rig, session: &str) {
     crate::services::claude_tui::readiness::test_support::pre_source(&rig.name, &rig.transcript());
 }
 
+#[tokio::test(start_paused = true)]
+async fn busy_front_reobserves_only_proven_transients_within_one_call() {
+    use crate::services::discord::queue_io::input_owner::admission::Admission;
+    use crate::services::discord::queue_io::input_owner::drive::claim_turn;
+    use crate::services::discord::shared_state::test_rest::recording_mock;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    for (offset, (refusal, retry)) in [
+        (
+            Failure::veto(NoKey::new(Cause::WriterBusy, "LockContended")),
+            true,
+        ),
+        (
+            Failure::veto(NoKey::new(
+                Cause::SourceAuthorityBusy,
+                "busy_target_identity_unavailable: source_authority_busy",
+            )),
+            true,
+        ),
+        (
+            Failure::veto(NoKey::new(Cause::TurnChanged, "TurnChanged")),
+            true,
+        ),
+        (Failure::from(r#"WriteUncertain("TurnChanged")"#), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let channel = 100_000_009_284_210 + offset as u64;
+        let id = ChannelId::new(channel);
+        let message = channel + 10;
+        let mailbox = shared.mailbox(id);
+        let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+            .unwrap()
+            .join(format!("fast-{channel}.json"));
+        mailbox
+            .v2_adopt(path, shared.token_hash.clone())
+            .await
+            .unwrap();
+        let original: PendingQueueItem = serde_json::from_value(serde_json::json!({
+            "channel_id": channel, "message_id": message, "author_id": 7, "queued_generation": 1,
+            "source_message_ids": [message], "text": "busy original", "queue_notice_claimed": false
+        }))
+        .unwrap();
+        assert!(matches!(
+            admit(&mailbox, &original, AdmissionTicket::new()).await,
+            Admission::Accepted(_)
+        ));
+        let front = mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().unwrap();
+                let front = owner.front().unwrap();
+                assert!(owner.grant_front(&front)?);
+                Ok(front)
+            })
+            .await
+            .unwrap();
+        let (log, _rest) = recording_mock(message + 10, channel).await;
+        let started = tokio::time::Instant::now();
+        let mut attempts = 0;
+        let (result, regrant) = owned_busy::retry_front(&mailbox, front.clone(), |front| {
+            attempts += 1;
+            let first = attempts == 1;
+            let queue = mailbox.clone();
+            let refusal = refusal.clone();
+            async move {
+                assert_eq!(front.1.message_id, message);
+                if first {
+                    queue
+                        .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                        .await?;
+                    return Err(refusal);
+                }
+                let claim = claim_turn(&queue, message, &front).await?.unwrap();
+                queue
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().unwrap();
+                        Ok(owner.complete_claimed_locally(
+                            (claim.front(), claim.number()),
+                            claim.followers().len(),
+                        ))
+                    })
+                    .await?
+                    .map_err(Failure::from)
+            }
+        })
+        .await;
+        assert_eq!(result.is_ok(), retry);
+        assert_eq!(regrant.is_some(), retry);
+        assert_eq!(attempts, 1 + usize::from(retry));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        if retry {
+            super::super::held_effects::settle(
+                (&shared, &ProviderKind::Claude),
+                &mailbox,
+                channel,
+                &front,
+                &result,
+            )
+            .await;
+        }
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .all(|(method, _)| method != "POST")
+        );
+        let remaining = mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().front()))
+            .await
+            .unwrap();
+        assert_eq!(
+            remaining.as_ref().map(|(_, item)| item.message_id),
+            (!retry).then_some(message)
+        );
+    }
+}
+
+#[test]
+fn busy_owner_with_no_recovery_row_does_not_wait_for_another_channel() {
+    busy_restart_case(7_272_817, false, false);
+}
+
+#[test]
+fn busy_owner_pastes_one_attachment_without_a_queue_notice() {
+    busy_restart_case(7_273_217, false, true);
+}
+
+#[test]
+fn busy_owner_keeps_the_front_while_its_channel_recovers() {
+    busy_restart_case(7_272_911, true, false);
+}
+
+fn busy_restart_case(channel: u64, recovering: bool, one_upload: bool) {
+    use super::super::root_recovery_probe::{SETTLEMENT_PROBES, SettlementProbe};
+    use crate::services::discord::queue_dispatch::persistence_context;
+    use crate::services::discord::router::message_handler::{owner_recover, owner_wake};
+    use crate::services::discord::shared_state::RestartWork;
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::test_support::wait::recv_within;
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let rig = rig(
+        &format!("oi-hold-{channel}"),
+        channel,
+        "normal",
+        view("", false),
+        BUSY,
+    );
+    let id = ChannelId::new(channel);
+    let mock = discord_mock::DiscordMockState::new();
+    let mut shared = {
+        let _runtime = rig.runtime.enter();
+        crate::services::discord::make_shared_data_for_tests()
+    };
+    let runtime = Arc::get_mut(&mut shared).unwrap();
+    runtime.mailboxes = rig._registry.clone();
+    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    fs::write(generation, "7").unwrap();
+    runtime.restart.current_generation = 7;
+    let candidate = if recovering {
+        id
+    } else {
+        ChannelId::new(channel + 100)
+    };
+    runtime.register_restart_recovery([
+        (candidate, RestartWork::History),
+        (candidate, RestartWork::Queue),
+    ]);
+    assert!(!runtime.catch_up_scan_in_progress.contains_key(&candidate));
+    assert!(runtime.channel_restart_recovery_pending(candidate));
+    runtime
+        .restart
+        .reconcile_done
+        .store(false, Ordering::Release);
+
+    mock.allow_channel(channel);
+    let server = rig.runtime.block_on(async {
+        let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
+        let context = discord_mock::serenity_context(proxy, gateway).await;
+        assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
+        server.abort_handle()
+    });
+
+    let mut item = rig.original.clone();
+    if one_upload {
+        let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
+            &ProviderKind::Claude,
+            "input-owner-dispatch",
+            None,
+        );
+        let cancelled = rig.runtime.block_on(
+            rig.mailbox
+                .cancel_queued_primary_message(MessageId::new(item.message_id), persistence),
+        );
+        assert!(cancelled.removed.is_some());
+        item.message_id += 10;
+        item.source_message_ids = vec![item.message_id];
+        item.pending_uploads = vec!["[File uploaded] one.txt".into()];
+        assert!(matches!(
+            rig.runtime
+                .block_on(admit(&rig.mailbox, &item, AdmissionTicket::new())),
+            crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+        ));
+    }
+    running_row(&rig, &rig.name);
+    let row = crate::services::discord::inflight::load_inflight_state_read_only(
+        &ProviderKind::Claude,
+        channel,
+    )
+    .unwrap();
+    assert_eq!(row.born_generation, shared.restart.current_generation);
+    rig.runtime.block_on(rig.mailbox.restore_active_turn(
+        Arc::new(CancelToken::new()),
+        UserId::new(9),
+        MessageId::new(1),
+    ));
+
+    let count_pastes = || {
+        rig.events()
+            .iter()
+            .filter(|event| *event == "paste")
+            .count()
+    };
+    let no_queue_notice = || {
+        let texts = mock.written_texts();
+        assert_eq!(mock.local_note_posts.load(Ordering::SeqCst), 0, "{texts:?}");
+        assert!(
+            !texts.iter().any(|text| text.contains("큐에 들어갔습니다")),
+            "{texts:?}"
+        );
+    };
+    let wait =
+        |passes: &std::sync::mpsc::Receiver<()>| recv_within(passes, Duration::from_secs(20));
+    if recovering {
+        let provider = &ProviderKind::Claude;
+        let persistence = persistence_context(&shared, provider, id);
+        let (path, namespace) =
+            crate::services::turn_orchestrator::v2_queue(&persistence, id).unwrap();
+        rig.runtime.block_on(async {
+            rig.mailbox.v2_adopt(path, namespace).await.unwrap();
+            assert!(matches!(
+                admit(&rig.mailbox, &rig.original, rig.ticket.clone()).await,
+                crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+            ));
+        });
+        let (settled, passes) = std::sync::mpsc::channel();
+        let created = Arc::new(AtomicUsize::new(0));
+        let probes = SETTLEMENT_PROBES.get_or_init(Default::default);
+        assert!(
+            probes
+                .lock()
+                .unwrap()
+                .insert(
+                    channel,
+                    SettlementProbe {
+                        settled,
+                        created: created.clone(),
+                    }
+                )
+                .is_none()
+        );
+        rig.runtime.block_on(owner_recover(&shared, id));
+        wait(&passes);
+        assert!(rig.events().is_empty());
+        no_queue_notice();
+        let snapshot = rig.snapshot();
+        assert_eq!(snapshot["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            snapshot["items"][0]["message_id"].as_u64(),
+            Some(item.message_id)
+        );
+        assert!(snapshot["head_injection"].is_null());
+        assert_eq!(snapshot["retained_inputs"], json!([]));
+        let before = created.load(Ordering::SeqCst);
+        rig.runtime.block_on(async {
+            shared.finish_restart_work(id, RestartWork::History);
+            assert!(shared.channel_restart_recovery_pending(id));
+            assert_eq!(created.load(Ordering::SeqCst), before);
+            shared.finish_restart_work(id, RestartWork::Queue);
+            assert!(!shared.channel_restart_recovery_pending(id));
+        });
+        wait(&passes);
+        assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
+        assert!(rig.runtime.block_on(rig.mailbox.has_active_turn()).unwrap());
+        assert!(rig.snapshot()["items"].as_array().unwrap().is_empty());
+        assert_eq!(count_pastes(), 1);
+        rig.runtime.block_on(async {
+            rig.mailbox
+                .finish_turn(persistence_context(&shared, provider, id))
+                .await;
+            owner_wake(&shared, id);
+        });
+        wait(&passes);
+        probes.lock().unwrap().remove(&channel);
+    } else {
+        let idle: Handoff = Arc::new(|_| Box::pin(async { Err("unexpected idle start".into()) }));
+        let (drive, passes) = metadata_hold::observe_pass(owner_drive(
+            (rig.mailbox.clone(), None),
+            (ProviderKind::Claude, channel),
+            idle,
+            Some(shared.clone()),
+        ));
+        for _ in 0..2 {
+            rig.wake(&drive);
+            wait(&passes);
+        }
+        assert!(shared.channel_restart_recovery_pending(candidate));
+        assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
+    }
+    assert_eq!(count_pastes(), 1);
+    no_queue_notice();
+    if one_upload {
+        let pasted = fs::read_to_string(rig.renderer.join("body")).unwrap();
+        assert_eq!(pasted.matches("one.txt").count(), 1);
+        assert!(pasted.contains(item.text.as_str()));
+    }
+    assert!(mock.unhandled.lock().unwrap().is_empty());
+    server.abort();
+}
+
 /// A Discord turn on the rig's pane for `front`, resuming `session` from a dir without its transcript;
 /// `driver` stands in for the provider's driver when the turn launches.
 fn idle_turn(

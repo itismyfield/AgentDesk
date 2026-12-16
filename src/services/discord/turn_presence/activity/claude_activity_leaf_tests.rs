@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::claude_tui::activity::{self as collector, Foreground};
 use crate::services::session_host;
-use axum::http::HeaderMap;
 
 impl Rig {
     fn raw(
@@ -12,29 +11,14 @@ impl Rig {
         child: bool,
         continuing: bool,
     ) {
-        let mut headers = HeaderMap::new();
-        let envelope = context::HookBindingEnvelope {
-            context: context::CapturedContext::Captured(ctx.clone().into()),
-            observed: context::ObservedHookProcess::default(),
-        };
-        headers.insert(
-            context::BINDING_HEADER,
-            envelope.encode().unwrap().parse().unwrap(),
-        );
-        headers.insert(
-            "x-agentdesk-relay-published-at",
-            Utc::now().to_rfc3339().parse().unwrap(),
-        );
         let mut payload = json!({"session_id":self.ctx.expected_native_session_id,"transcript_path":self.path,
             "tool_use_id":id,"tool_name":"Bash"});
         if child {
             payload["agent_id"] = json!("child-a");
         }
-        collector::note_hook(
-            true,
-            &headers,
-            "claude",
-            &hook_server::HookEventKind::from_path(kind),
+        collector::deliver_hook_with_context_for_tests(
+            ctx.clone(),
+            hook_server::HookEventKind::from_path(kind),
             &payload,
             continuing,
         );
