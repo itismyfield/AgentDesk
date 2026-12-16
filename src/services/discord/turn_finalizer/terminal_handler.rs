@@ -941,7 +941,10 @@ impl SharedData {
         let id = current.current_msg_id;
         if provider != &ProviderKind::Claude
             || current.provider != provider.as_str()
-            || current.hosted_execution_nonce.as_deref().is_none_or(str::is_empty)
+            || current
+                .hosted_execution_nonce
+                .as_deref()
+                .is_none_or(str::is_empty)
             || current.anchorless_turn_mode
             || current.terminal_delivery_completed()
             || !crate::services::tui_input::input_key::is_discord_key(id)
@@ -956,7 +959,10 @@ impl SharedData {
         *anchor = Some(id);
         self.enqueue_native_placeholder(current.channel_id, id)
             && super::super::busy_followup_retry_store::release_notice_if_matches(
-                provider, current.channel_id, current, Some(id),
+                provider,
+                current.channel_id,
+                current,
+                Some(id),
             )
     }
 
@@ -968,9 +974,10 @@ impl SharedData {
     ) -> (super::super::inflight::GuardedClearOutcome, &'static str) {
         use super::super::inflight::GuardedClearOutcome;
         let mut anchor = None;
-        let (cleared, detail) = GuardedClearOutcome::retire_native_snapshot(
-            provider, row, committed, |current| self.stage_native_placeholder(provider, current, &mut anchor),
-        );
+        let (cleared, detail) =
+            GuardedClearOutcome::retire_native_snapshot(provider, row, committed, |current| {
+                self.stage_native_placeholder(provider, current, &mut anchor)
+            });
         if cleared == GuardedClearOutcome::Cleared
             && let Some(id) = anchor
         {

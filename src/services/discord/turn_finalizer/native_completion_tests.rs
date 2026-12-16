@@ -601,7 +601,11 @@ async fn native_completion_retires_only_its_unconfirmed_placeholder() {
         let provider = ProviderKind::Claude;
         if matches!(case, "delayed" | "bound" | "rebound") {
             row.busy_followup_retry_user_msg_id = retry_id;
-            let id = if case == "rebound" { anchor + 1 } else { anchor };
+            let id = if case == "rebound" {
+                anchor + 1
+            } else {
+                anchor
+            };
             retries::bind_notice_if_absent(&provider, channel, retry_id, id).unwrap();
             if case != "delayed" {
                 retries::record_busy_retry(&provider, channel, retry_id, id).unwrap();
@@ -615,8 +619,17 @@ async fn native_completion_retires_only_its_unconfirmed_placeholder() {
             retries::fail_saves_for_tests(false);
             assert_eq!(outcome, inflight::GuardedClearOutcome::IoError);
             assert_eq!(on_disk(channel).unwrap().current_msg_id, anchor);
-            assert!(orphans::is_queued(&provider, &shared.token_hash, channel, anchor));
-            assert!(retries::load(&provider, channel, retry_id).unwrap().notice_bound);
+            assert!(orphans::is_queued(
+                &provider,
+                &shared.token_hash,
+                channel,
+                anchor
+            ));
+            assert!(
+                retries::load(&provider, channel, retry_id)
+                    .unwrap()
+                    .notice_bound
+            );
         }
         assert!(!crate::services::tui_o::turn_mode::transcript_turns(
             channel
@@ -646,7 +659,14 @@ async fn native_completion_retires_only_its_unconfirmed_placeholder() {
             let budget = retries::load(&provider, channel, retry_id).unwrap();
             assert_eq!(budget.busy_retry_count, 1);
             assert_eq!(budget.notice_bound, case == "rebound");
-            assert_eq!(budget.notice_message_id, if case == "rebound" { anchor + 1 } else { anchor });
+            assert_eq!(
+                budget.notice_message_id,
+                if case == "rebound" {
+                    anchor + 1
+                } else {
+                    anchor
+                }
+            );
         }
         if case == "delayed" {
             assert!(retries::load(&provider, channel, retry_id).is_none());

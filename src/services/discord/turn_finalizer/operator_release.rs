@@ -509,13 +509,26 @@ impl SharedData {
     ) -> inflight::GuardedClearOutcome {
         let expected = inflight::InflightTurnIdentity::from_state(row);
         #[cfg(unix)]
-        if provider == &ProviderKind::Claude && row.hosted_execution_nonce.as_deref().is_some_and(|nonce| !nonce.is_empty()) {
-            if row.channel_id != channel.get() || row.turn_nonce.as_deref() != nonce || expected.is_unnameable() {
+        if provider == &ProviderKind::Claude
+            && row
+                .hosted_execution_nonce
+                .as_deref()
+                .is_some_and(|nonce| !nonce.is_empty())
+        {
+            if row.channel_id != channel.get()
+                || row.turn_nonce.as_deref() != nonce
+                || expected.is_unnameable()
+            {
                 return inflight::GuardedClearOutcome::UserMsgMismatch;
             }
             return self.retire_native_row(provider, row, false).0;
         }
-        inflight::clear_inflight_state_for_captured_episode(provider, channel.get(), &expected, nonce)
+        inflight::clear_inflight_state_for_captured_episode(
+            provider,
+            channel.get(),
+            &expected,
+            nonce,
+        )
     }
 }
 
@@ -640,7 +653,10 @@ impl OperatorRelease {
     ) -> inflight::GuardedClearOutcome {
         match row {
             Some(row) => shared.retire_captured_row(
-                provider, key.channel_id, row, Some(&self.request.expected.turn_nonce),
+                provider,
+                key.channel_id,
+                row,
+                Some(&self.request.expected.turn_nonce),
             ),
             // #5951 P2-3 — a row appearing between the rowless check and the
             // CAS is THIS episode's late projection (a stream tick persist),
@@ -691,7 +707,14 @@ impl OperatorRelease {
                             (key.user_msg_id, &nonce),
                             expected.as_ref(),
                             &receipt,
-                            |current| current.channel_id == key.channel_id.get() && shared.stage_native_placeholder(&provider, current, &mut anchor),
+                            |current| {
+                                current.channel_id == key.channel_id.get()
+                                    && shared.stage_native_placeholder(
+                                        &provider,
+                                        current,
+                                        &mut anchor,
+                                    )
+                            },
                         )?;
                         if let Some(id) = anchor {
                             shared.retry_native_placeholder(key.channel_id.get(), id);

@@ -693,11 +693,8 @@ async fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     replacement.hosted_execution_nonce = Some("successor-execution".into());
     let bytes = serde_json::to_vec(&replacement).unwrap();
     std::fs::write(&path, &bytes).unwrap();
-    let (outcome, reason) = b2b_shared(None).retire_native_row(
-        &ProviderKind::Claude,
-        &captured,
-        false,
-    );
+    let (outcome, reason) =
+        b2b_shared(None).retire_native_row(&ProviderKind::Claude, &captured, false);
     assert_eq!(outcome, inflight::GuardedClearOutcome::UserMsgMismatch);
     assert_eq!(reason, "native_runtime_changed");
     assert_eq!(std::fs::read(path).unwrap(), bytes);
@@ -1648,9 +1645,14 @@ async fn control_case(kind: &str) {
         )
         .is_none()
     );
-    assert!(crate::services::discord::status_panel_orphan_store::is_queued(
-        &ProviderKind::Claude, &shared.token_hash, row.channel_id, row.current_msg_id,
-    ));
+    assert!(
+        crate::services::discord::status_panel_orphan_store::is_queued(
+            &ProviderKind::Claude,
+            &shared.token_hash,
+            row.channel_id,
+            row.current_msg_id,
+        )
+    );
     assert_eq!(
         shared
             .restart
@@ -3841,9 +3843,14 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
         )
         .is_none()
     );
-    assert!(crate::services::discord::status_panel_orphan_store::is_queued(
-        &ProviderKind::Claude, &shared.token_hash, row.channel_id, row.current_msg_id,
-    ));
+    assert!(
+        crate::services::discord::status_panel_orphan_store::is_queued(
+            &ProviderKind::Claude,
+            &shared.token_hash,
+            row.channel_id,
+            row.current_msg_id,
+        )
+    );
     assert!(
         f.history
             .native_settlement("native-fixture", &f.ticket)
@@ -3886,9 +3893,14 @@ async fn native_8148_barrier_released_token_retries_exact_row_without_finalize_p
     let mut row = b2b_row(&f);
     row.current_msg_id = key.channel_id.get() + 50;
     crate::services::discord::inflight::save_inflight_state(&row).unwrap();
-    let queued = || crate::services::discord::status_panel_orphan_store::is_queued(
-        &ProviderKind::Claude, &shared.token_hash, row.channel_id, row.current_msg_id,
-    );
+    let queued = || {
+        crate::services::discord::status_panel_orphan_store::is_queued(
+            &ProviderKind::Claude,
+            &shared.token_hash,
+            row.channel_id,
+            row.current_msg_id,
+        )
+    };
     supply_register(&f, &shared, key, Some(actor.clone())).await;
     barrier_receipt(&f);
     let capture = SupplyCapture::new(&f, &runtime.path().join("abstain-retry-store"), true);

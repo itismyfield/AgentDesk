@@ -594,7 +594,12 @@ pub fn release_notice_if_matches(
 ) -> bool {
     let user_msg_id = inflight_state.effective_busy_followup_retry_user_msg_id();
     let Ok(state) = locked_root().and_then(|(root, _guard)| {
-        refused(read_source_in_root(&root, provider, channel_id, user_msg_id))
+        refused(read_source_in_root(
+            &root,
+            provider,
+            channel_id,
+            user_msg_id,
+        ))
     }) else {
         return false;
     };

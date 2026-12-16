@@ -152,7 +152,8 @@ pub(super) async fn claim_episode(
         && let Some(row) = row
         && receipt.record_before_clear(shared, row).await
     {
-        let outcome = shared.retire_captured_row(provider, key.channel_id, row, row.turn_nonce.as_deref());
+        let outcome =
+            shared.retire_captured_row(provider, key.channel_id, row, row.turn_nonce.as_deref());
         row_cleared = outcome == super::super::inflight::GuardedClearOutcome::Cleared;
         if !matches!(
             outcome,

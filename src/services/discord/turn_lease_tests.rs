@@ -1256,9 +1256,14 @@ async fn native_8148_control_operator_release_uses_exact_native_custody() {
     assert!(
         inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).is_none()
     );
-    assert!(crate::services::discord::status_panel_orphan_store::is_queued(
-        &ProviderKind::Claude, &shared.token_hash, channel.get(), row.current_msg_id,
-    ));
+    assert!(
+        crate::services::discord::status_panel_orphan_store::is_queued(
+            &ProviderKind::Claude,
+            &shared.token_hash,
+            channel.get(),
+            row.current_msg_id,
+        )
+    );
     assert_eq!(
         release_on(&shared, &ProviderKind::Claude, channel, request)
             .await

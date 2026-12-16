@@ -184,7 +184,9 @@ impl RestoredInput {
                     {
                         return Err("boot abstain receipt pending".into());
                     }
-                    if !super::super::terminal_handler::NativeCleanup::retire_row(shared, &row, false) {
+                    if !super::super::terminal_handler::NativeCleanup::retire_row(
+                        shared, &row, false,
+                    ) {
                         return Err("boot abstain row CAS deferred".into());
                     }
                 } else {

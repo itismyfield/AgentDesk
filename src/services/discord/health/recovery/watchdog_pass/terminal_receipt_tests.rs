@@ -525,9 +525,15 @@ async fn completed_idle_row_releases_front(channel: u64, o_owned: bool, native: 
     assert_eq!(resumed, Ok(next));
     let successor = fx.row().expect("the successor owns the inflight row");
     assert_eq!(successor.user_msg_id, next);
-    assert_eq!(discord::status_panel_orphan_store::is_queued(
-        &PROVIDER, &fx.shared.token_hash, channel.get(), completed.current_msg_id,
-    ),native);
+    assert_eq!(
+        discord::status_panel_orphan_store::is_queued(
+            &PROVIDER,
+            &fx.shared.token_hash,
+            channel.get(),
+            completed.current_msg_id,
+        ),
+        native
+    );
     let queue = mailbox
         .v2_request(|slot| slot.as_ref().unwrap().json())
         .await
