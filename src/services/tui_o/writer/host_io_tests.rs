@@ -1,4 +1,5 @@
 //! Gateway IO fixtures for the real writer host.
+pub use super::missing::read_missing_producer;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::binding::{

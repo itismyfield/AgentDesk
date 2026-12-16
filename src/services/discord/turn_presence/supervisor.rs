@@ -915,7 +915,10 @@ impl Effects for LiveEffects {
     }
 
     async fn read(&self, channel: u64) -> Reading {
-        reading_now(&self.shared, &self.provider, ChannelId::new(channel)).await
+        let read = reading_now(&self.shared, &self.provider, ChannelId::new(channel));
+        crate::logging::pg_census::PRESENCE_READER
+            .scope("turn_presence.supervisor", read)
+            .await
     }
 
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool) {
