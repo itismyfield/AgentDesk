@@ -131,7 +131,7 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
         Err(settings::BotChannelRoutingGuardFailure::ProviderMismatch),
         "thread name must not override its parent provider"
     );
-    settings.allowed_channel_ids = vec![42001];
+    settings.allowed_channel_ids = vec![42001, 42003];
     assert_eq!(
         validate(&http, 42001, &ProviderKind::Claude, &settings).await,
         Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed),
@@ -139,7 +139,27 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
     );
     assert_eq!(
         validate(&http, 42003, &ProviderKind::Codex, &settings).await,
-        Ok(())
+        Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+    );
+    assert_eq!(
+        session_runtime::validate_rest_channel_routing_with_parent(
+            &http,
+            &ProviderKind::Codex,
+            &settings,
+            ChannelId::new(42003),
+            Some(false),
+        )
+        .await,
+        Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+    );
+    assert_eq!(
+        session_runtime::resolve_runtime_channel_binding_status(
+            &http,
+            &ProviderKind::Codex,
+            ChannelId::new(42003),
+        )
+        .await,
+        session_runtime::RuntimeChannelBindingStatus::Unowned
     );
     assert!(count.total.load(Ordering::SeqCst) > 0);
     server.abort();
@@ -235,7 +255,11 @@ async fn rest_queue_routing_reads_each_channel_once_without_category_fetches() {
                 None,
             )
             .await,
-            Ok(()),
+            if channel == 42003 {
+                Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+            } else {
+                Ok(())
+            },
             "routing channel {channel} with its parent's policy for threads"
         );
         assert_eq!(
@@ -306,6 +330,12 @@ async fn rest_queue_routing_failed_lookup_uses_one_consistent_failure_snapshot()
             ),
             "failed reads must preserve the configured unknown-channel and DM policy"
         );
+        if hint == Some(true) {
+            assert_eq!(
+                failed,
+                Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+            );
+        }
         assert_eq!(partial_count.for_channel(42002), 1);
         assert_eq!(failed_count.for_channel(42002), 1);
         partial_server.abort();

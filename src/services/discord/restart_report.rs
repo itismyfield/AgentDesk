@@ -429,7 +429,7 @@ pub(super) async fn flush_restart_reports(
             let channel = serenity::ChannelId::new(report.channel_id);
             let is_dm = matches!(
                 channel.to_channel(http.as_ref()).await,
-                Ok(serenity::model::channel::Channel::Private(_))
+                Ok(serenity::Channel::Private(private)) if private.id == channel
             );
             let settings = shared.settings.read().await;
             match super::settings::validate_bot_channel_routing(
@@ -445,7 +445,7 @@ pub(super) async fn flush_restart_reports(
                         .filter(|id| *id != 0)
                         .map(|id| (channel, serenity::MessageId::new(id)));
                 }
-                Err(reason) if reason.is_expected_cross_bot_skip() => continue,
+                Err(reason) if !is_dm && reason.is_expected_cross_bot_skip() => continue,
                 Err(reason) => tracing::warn!(
                     provider = %provider.as_str(), channel_id = report.channel_id, %reason,
                     "restart report is not routed to this bot"

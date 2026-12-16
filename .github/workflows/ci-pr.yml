@@ -429,6 +429,7 @@ jobs:
               - 'src/services/discord/sidecar_interaction.rs'
               - 'src/services/discord/stall_recovery.rs'
               - 'src/services/discord/startup_reclaim.rs'
+              - 'src/services/discord/status_panel_orphan_store.rs'
               - 'src/services/discord/status_panel_orphan_store_tests.rs'
               - 'src/services/discord/status_panel_singleton_store.rs'
               - 'src/services/discord/task_notification_delivery/**'
@@ -1311,7 +1312,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 25f7d35ce819d737fa318dc88412b61d4d38863756fdea4dcbef6ecbd54a2497
+          pin scripts/check-ci-runner-hardening.sh 7e5fadfd25c2293f295f3e07af10a5ad942c4a21f8a0c6e50a42f69827bc30ef
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

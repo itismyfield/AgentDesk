@@ -106,7 +106,7 @@ impl<B: BindingEvents> Sources<B> {
             }
             (None, Some(logged)) => self
                 .names
-                .start(writer.store(), logged)?
+                .start(writer.store(), logged, self.native.is_some())?
                 .map(|seq| self.seed_rotation(writer.store(), &logged.1, seq, false))
                 .transpose()?,
             _ => None,
@@ -140,9 +140,12 @@ impl<B: BindingEvents> Sources<B> {
         for cursor in cursors {
             let key = self.owe_key(&cursor.source);
             let source = (&cursor.source, key.as_str());
-            self.sync_parent(&key, deriver.restart_projection(), |parent| {
-                consumed.get(&source_key(parent)).cloned()
-            });
+            self.sync_parent(
+                writer.store(),
+                &key,
+                deriver.restart_projection(),
+                |parent| consumed.get(&source_key(parent)).cloned(),
+            );
             if let Some(SourceLink {
                 boundary: Boundary::Pending { .. },
                 ..
@@ -152,11 +155,19 @@ impl<B: BindingEvents> Sources<B> {
                 self.raised.push(WriterAlarm::BoundaryPending { source });
             }
             let missing_now = || renumbered::source_missing(&cursor.source);
-            let reopened = add_elapsed(&mut replay.costs.source_open_verify, || {
-                self.reopen_native(&cursor)
+            let retired_path = cursor.retired && self.native.is_none();
+            let reopened = (!retired_path).then(|| {
+                replay.costs.source_opens += 1;
+                let reopened = add_elapsed(&mut replay.costs.source_open_verify, || {
+                    self.reopen_native(&cursor)
+                });
+                if reopened.is_ok() {
+                    replay.costs.source_prefix_bytes += cursor.captured_through;
+                }
+                reopened
             });
-            let capture = match reopened {
-                Ok(capture) => Some(capture),
+            let capture = match reopened.transpose() {
+                Ok(capture) => capture,
                 Err(Reopen::Unread(_)) if cursor.retired => None,
                 Err(Reopen::Unread(error))
                     if (self.reader_config.is_some()
@@ -195,7 +206,7 @@ impl<B: BindingEvents> Sources<B> {
             if cursor.retired {
                 reader.retired_watch = Some(if self.reader_config.is_some() {
                     RetiredWatch::Path
-                } else if reader.capture.is_some() {
+                } else if retired_path || reader.capture.is_some() {
                     RetiredWatch::PathUntil(now + RETIRED_WATCH)
                 } else {
                     RetiredWatch::Expired
@@ -207,12 +218,15 @@ impl<B: BindingEvents> Sources<B> {
                 .get(&key)
                 .and_then(|next| next.drain_to)
                 .filter(|end| cursor.captured_through < *end);
-            // A retired reader is never captured again, so its prefix-only end is judged here.
-            let ended = (reader.capture.as_ref()).is_none_or(|capture| {
-                add_elapsed(&mut replay.costs.source_open_verify, || {
-                    capture.file_len().ok() == Some(cursor.captured_through)
+            let mut ended = if retired_path {
+                false
+            } else {
+                (reader.capture.as_ref()).is_none_or(|capture| {
+                    add_elapsed(&mut replay.costs.source_open_verify, || {
+                        capture.file_len().ok() == Some(cursor.captured_through)
+                    })
                 })
-            });
+            };
             if self.reader_config.is_some() && !cursor.retired {
                 reader.observation = writer
                     .store()
@@ -221,18 +235,22 @@ impl<B: BindingEvents> Sources<B> {
                 reader.persisted_at = reader.observation.as_ref().map(|w| w.observed_at);
                 if ended && let Some(capture) = reader.capture.as_ref() {
                     let fp = add_elapsed(&mut replay.costs.source_open_verify, || {
-                        capture.verify_eof(cursor.captured_through, &cursor.prefix_hash)
+                        capture.reopened_eof(cursor.captured_through, &cursor.prefix_hash)
                     })
                     .map_err(|e| halt(format!("restore EOF: {e}")))?;
-                    let checked_at = check_clock();
-                    self.observe_clock(checked_at)?;
-                    if fp.modified > checked_at {
-                        return Err(halt(format!(
-                            "source mtime is in the future: source={} modified={:?} sampled_at={wall_now:?} checked_at={checked_at:?} replay_elapsed_ms={}",
-                            cursor.source.path.display(),
-                            fp.modified,
-                            replay.elapsed().as_millis()
-                        )));
+                    if let Some(fp) = fp {
+                        let checked_at = check_clock();
+                        self.observe_clock(checked_at)?;
+                        if fp.modified > checked_at {
+                            return Err(halt(format!(
+                                "source mtime is in the future: source={} modified={:?} sampled_at={wall_now:?} checked_at={checked_at:?} replay_elapsed_ms={}",
+                                cursor.source.path.display(),
+                                fp.modified,
+                                replay.elapsed().as_millis()
+                            )));
+                        }
+                    } else {
+                        ended = false;
                     }
                 }
             }
@@ -297,18 +315,13 @@ impl<B: BindingEvents> Sources<B> {
                     })
                 })
             {
-                let (fingerprint, current) =
-                    add_elapsed(&mut replay.costs.source_open_verify, || {
-                        capture
-                            .verify_eof(cursor.captured_through, &cursor.prefix_hash)
-                            .map(|fingerprint| {
-                                (fingerprint, Fingerprint::path(&reader.source).ok())
-                            })
-                    })
-                    .map_err(|e| halt(format!("restore validation: {e}")))?;
-                if current.as_ref() != Some(&fingerprint) {
-                    return Err(halt("source changed during restore"));
-                }
+                let Some(fingerprint) = add_elapsed(&mut replay.costs.source_open_verify, || {
+                    capture.reopened_eof(cursor.captured_through, &cursor.prefix_hash)
+                })
+                .map_err(|e| halt(format!("restore validation: {e}")))?
+                else {
+                    continue;
+                };
                 let witness = witness(&cursor, fingerprint, wall_now);
                 writer
                     .store()
@@ -331,6 +344,11 @@ impl<B: BindingEvents> Sources<B> {
         }
         self.reconcile_boundary_pending(writer);
         self.replayed = owed.finish_replay(writer.store().ledger());
+        self.backfill_replayed(
+            writer.store(),
+            deriver,
+            std::mem::take(&mut replay.backfill),
+        )?;
         #[cfg(any(test, feature = "test-support"))]
         {
             self.replayed.order_links_checked = _order_work.links_checked;
@@ -372,8 +390,9 @@ impl<B: BindingEvents> Sources<B> {
             if let Some(watch) = reader.retired_watch {
                 if self.readers[index].watch_growth(watch, writer.store(), now) {
                     let source = self.readers[index].source.clone();
-                    self.unretire(writer, &source)?;
-                    transition::regrowth_alarm(writer, source);
+                    if self.unretire(writer, &source)? {
+                        transition::regrowth_alarm(writer, source);
+                    }
                 }
                 continue;
             }

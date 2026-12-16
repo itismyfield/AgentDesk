@@ -17,6 +17,7 @@ SHARED_SOURCES = (Path("scripts/ci/script_check_timing.sh"), Path("scripts/ci/sc
 REGISTRATION = re.compile(r'if run_check ([a-z][a-z0-9]*) "([^"$`\\]*)"; then')
 SPLIT_INVENTORY = (
     ('guards', 'Large file guard'),
+    ('guards', 'Giant script line caps (#9110)'),
     ('guards', 'shellcheck scripts'),
     ('guards', 'User feature map static check'),
     ('guards', 'Rust dependency advisories'),
@@ -119,6 +120,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Dashboard response parser ratchet (#9108)'),
     ('contracts', 'Dashboard Rust response contracts (#9108)'),
     ('guards', 'dashboard build/test'),
+    ('contracts3', 'Prompt correction evaluation runner tests'),
     ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 

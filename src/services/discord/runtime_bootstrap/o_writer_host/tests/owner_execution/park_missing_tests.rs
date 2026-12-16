@@ -412,6 +412,7 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
                     msg_id: 9000,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 })
                 .unwrap();
         }

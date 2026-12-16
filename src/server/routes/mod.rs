@@ -5,8 +5,6 @@ mod agents_crud;
 mod agents_input_result;
 mod agents_setup;
 mod agents_turn_deliver;
-#[cfg(all(test, unix))]
-pub(crate) use agents_turn_deliver::{DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
 mod agents_turn_target;
 pub mod analytics;
 #[cfg(test)]
@@ -24,7 +22,6 @@ mod decisions_tests;
 mod desktop_handoff;
 pub mod discord;
 pub mod dispatched_sessions;
-pub mod dm_reply;
 pub mod docs;
 mod domains;
 pub(crate) mod e2e_control;
