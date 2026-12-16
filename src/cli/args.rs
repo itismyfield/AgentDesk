@@ -1155,6 +1155,7 @@ mod tests {
 
     #[test]
     fn send_to_agent_requires_expect_reply() {
+        run_isolated_cli_child();
         let result = Cli::try_parse_from([
             "agentdesk",
             "send-to-agent",
@@ -1169,57 +1170,59 @@ mod tests {
             panic!("send-to-agent without --expect-reply should fail");
         };
 
-        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
-    }
-
-    #[test]
-    fn send_to_agent_parses_expect_reply_true() {
-        let (_server, base, requests) = isolated_api("full");
-        assert_cli_success(invoke(
-            &base,
-            "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply true",
-        ));
-        let post = requests.try_recv().unwrap();
-        assert_eq!(post["path"], "/api/agents/b%2Fc/message");
         assert_eq!(
-            post["body"],
-            serde_json::json!({
-                "from_agent_id":"a","message":"hi","channel_kind":"cc","prefix":true,"expect_reply":true
-            })
+            error.kind(),
+            ErrorKind::MissingRequiredArgument,
+            "missing --expect-reply"
         );
-        assert!(requests.try_recv().is_err());
-    }
 
-    #[test]
-    fn send_to_agent_parses_expect_reply_false() {
-        let (_server, base, requests) = isolated_api("full");
-        assert_cli_success(invoke(
-            &base,
-            "agentdesk send-to-agent --from a --to b --message hi --expect-reply false --start-turn --no-prefix --channel-kind cdx",
-        ));
-        let post = requests.try_recv().unwrap();
-        assert_eq!(post["path"], "/api/agents/b/handoff");
-        assert_eq!(
-            post["body"],
-            serde_json::json!({
-                "from_agent_id":"a","prompt":"hi","channel_kind":"cdx","prefix":false,"expect_reply":false,"source":"cli:send-to-agent"
-            })
-        );
-        assert!(requests.try_recv().is_err());
+        for (command, path, body) in [
+            (
+                "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply true",
+                "/api/agents/b%2Fc/message",
+                serde_json::json!({
+                    "from_agent_id":"a","message":"hi","channel_kind":"cc","prefix":true,"expect_reply":true
+                }),
+            ),
+            (
+                "agentdesk send-to-agent --from a --to b --message hi --expect-reply false --start-turn --no-prefix --channel-kind cdx",
+                "/api/agents/b/handoff",
+                serde_json::json!({
+                    "from_agent_id":"a","prompt":"hi","channel_kind":"cdx","prefix":false,"expect_reply":false,"source":"cli:send-to-agent"
+                }),
+            ),
+        ] {
+            let (_server, base, requests) = isolated_api("full");
+            eprintln!("case: {command}");
+            assert_cli_success(invoke(&base, command));
+            let post = requests
+                .try_recv()
+                .unwrap_or_else(|err| panic!("{command}: {err}"));
+            assert_eq!(post["path"], path, "{command}");
+            assert_eq!(post["body"], body, "{command}");
+            assert!(requests.try_recv().is_err(), "{command}");
+        }
     }
 
     #[test]
     fn config_set_parses_json_value() {
-        let cli = Cli::try_parse_from(["agentdesk", "config", "set", r#"{"a":1}"#])
-            .expect("config set <JSON> parses");
-
-        assert!(matches!(
-            cli.command,
-            Some(Commands::Config {
-                action: ConfigAction::Set { json },
-            }) if json == r#"{"a":1}"#
-        ));
-        assert!(!cli.json);
+        let value = r#"{"a":1}"#;
+        for (suffix, json_flag) in [(None, false), (Some("--json"), true)] {
+            let cli = Cli::try_parse_from(
+                ["agentdesk", "config", "set", value]
+                    .into_iter()
+                    .chain(suffix),
+            )
+            .unwrap_or_else(|err| panic!("config set ({suffix:?}): {err}"));
+            assert!(
+                matches!(
+                    cli.command,
+                    Some(Commands::Config { action: ConfigAction::Set { json } }) if json == value
+                ),
+                "{suffix:?}"
+            );
+            assert_eq!(cli.json, json_flag, "{suffix:?}");
+        }
     }
 
     #[test]
@@ -1241,20 +1244,6 @@ mod tests {
     }
 
     #[test]
-    fn config_set_parses_json_value_with_global_json() {
-        let cli = Cli::try_parse_from(["agentdesk", "config", "set", r#"{"a":1}"#, "--json"])
-            .expect("config set <JSON> --json parses");
-
-        assert!(matches!(
-            cli.command,
-            Some(Commands::Config {
-                action: ConfigAction::Set { json },
-            }) if json == r#"{"a":1}"#
-        ));
-        assert!(cli.json);
-    }
-
-    #[test]
     fn provider_cli_status_coexists_with_global_json() {
         // provider-cli status carries its own nested `json`; the global flag
         // must coexist without a clap arg-id conflict (clap builds this arg
@@ -1266,36 +1255,21 @@ mod tests {
     }
 
     #[test]
-    fn global_json_defaults_false() {
-        let cli = Cli::try_parse_from(["agentdesk", "status"]).expect("status parses");
-        assert!(!cli.json);
-        assert!(matches!(cli.command, Some(Commands::Status)));
-    }
-
-    #[test]
     fn global_json_accepted_after_subcommand() {
-        let cli =
-            Cli::try_parse_from(["agentdesk", "status", "--json"]).expect("status --json parses");
-        assert!(cli.json);
-    }
-
-    #[test]
-    fn global_json_accepted_before_subcommand() {
-        let cli =
-            Cli::try_parse_from(["agentdesk", "--json", "status"]).expect("--json status parses");
-        assert!(cli.json);
-    }
-
-    #[test]
-    fn global_json_unifies_previously_local_json_commands() {
-        // These commands used to declare their own `--json`; the flag is now
-        // the single global one. Both positions must still parse.
-        let health =
-            Cli::try_parse_from(["agentdesk", "health", "--json"]).expect("health --json parses");
-        assert!(health.json);
-        let diag = Cli::try_parse_from(["agentdesk", "--json", "diag", "chan-1"])
-            .expect("--json diag parses");
-        assert!(diag.json);
+        for (args, expected) in [
+            (&["status"][..], false),
+            (&["status", "--json"][..], true),
+            (&["--json", "status"][..], true),
+            (&["health", "--json"][..], true),
+            (&["--json", "diag", "chan-1"][..], true),
+        ] {
+            let cli = Cli::try_parse_from(std::iter::once("agentdesk").chain(args.iter().copied()))
+                .unwrap_or_else(|err| panic!("{args:?}: {err}"));
+            assert_eq!(cli.json, expected, "{args:?}");
+            if !expected {
+                assert!(matches!(cli.command, Some(Commands::Status)), "{args:?}");
+            }
+        }
     }
 
     #[test]
@@ -1313,103 +1287,59 @@ mod tests {
 
     #[test]
     fn discord_thread_create_parses_optional_forum_starter_message() {
-        let cli = Cli::try_parse_from([
-            "agentdesk",
-            "discord",
-            "thread-create",
-            "--parent-channel-id",
-            "123",
-            "--name",
-            "release-notes",
-            "--message",
-            "Initial forum post",
-        ])
-        .expect("thread-create --message parses");
-
-        match cli.command.expect("subcommand") {
-            Commands::Discord {
+        for (name, args, expected_message, expected_tags) in [
+            (
+                "release-notes",
+                &["--message", "Initial forum post"][..],
+                Some("Initial forum post"),
+                &[][..],
+            ),
+            (
+                "forum-post",
+                &["--starter-message", "Starter"][..],
+                Some("Starter"),
+                &[][..],
+            ),
+            ("text-thread", &[][..], None, &[][..]),
+            (
+                "tagged-post",
+                &["--message", "Starter", "--tag-id", "41", "--tag-id", "42"][..],
+                Some("Starter"),
+                &[41_u64, 42][..],
+            ),
+        ] {
+            let cli = Cli::try_parse_from(
+                [
+                    "agentdesk",
+                    "discord",
+                    "thread-create",
+                    "--parent-channel-id",
+                    "123",
+                    "--name",
+                    name,
+                ]
+                .into_iter()
+                .chain(args.iter().copied()),
+            )
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+            let Some(Commands::Discord {
                 action:
                     DiscordAction::ThreadCreate {
                         parent_channel_id,
-                        name,
+                        name: parsed_name,
                         message,
                         tag_ids,
                         auto_archive_minutes,
                     },
-            } => {
-                assert_eq!(parent_channel_id, "123");
-                assert_eq!(name, "release-notes");
-                assert_eq!(message.as_deref(), Some("Initial forum post"));
-                assert!(tag_ids.is_empty());
-                assert_eq!(auto_archive_minutes, 1440);
-            }
-            _ => panic!("unexpected command"),
-        }
-    }
-
-    #[test]
-    fn discord_thread_create_accepts_starter_message_alias_and_text_omission() {
-        let alias = Cli::try_parse_from([
-            "agentdesk",
-            "discord",
-            "thread-create",
-            "--parent-channel-id",
-            "123",
-            "--name",
-            "forum-post",
-            "--starter-message",
-            "Starter",
-        ])
-        .expect("thread-create --starter-message parses");
-        let omitted = Cli::try_parse_from([
-            "agentdesk",
-            "discord",
-            "thread-create",
-            "--parent-channel-id",
-            "123",
-            "--name",
-            "text-thread",
-        ])
-        .expect("text thread without starter message parses");
-
-        match alias.command.expect("alias subcommand") {
-            Commands::Discord {
-                action: DiscordAction::ThreadCreate { message, .. },
-            } => assert_eq!(message.as_deref(), Some("Starter")),
-            _ => panic!("unexpected alias command"),
-        }
-        match omitted.command.expect("omitted subcommand") {
-            Commands::Discord {
-                action: DiscordAction::ThreadCreate { message, .. },
-            } => assert!(message.is_none()),
-            _ => panic!("unexpected omitted command"),
-        }
-    }
-
-    #[test]
-    fn discord_thread_create_parses_repeatable_tag_ids_and_rejects_invalid_ids() {
-        let cli = Cli::try_parse_from([
-            "agentdesk",
-            "discord",
-            "thread-create",
-            "--parent-channel-id",
-            "123",
-            "--name",
-            "tagged-post",
-            "--message",
-            "Starter",
-            "--tag-id",
-            "41",
-            "--tag-id",
-            "42",
-        ])
-        .expect("repeatable --tag-id parses");
-
-        match cli.command.expect("subcommand") {
-            Commands::Discord {
-                action: DiscordAction::ThreadCreate { tag_ids, .. },
-            } => assert_eq!(tag_ids, vec![41, 42]),
-            _ => panic!("unexpected command"),
+            }) = cli.command
+            else {
+                panic!("{name}: unexpected command");
+            };
+            assert_eq!(parent_channel_id, "123", "{name}");
+            assert_eq!(parsed_name, name, "{name}");
+            assert_eq!(message.as_deref(), expected_message, "{name}");
+            assert_eq!(tag_ids.as_slice(), expected_tags, "{name}");
+            assert_eq!(auto_archive_minutes, 1440, "{name}");
         }
 
         assert!(
@@ -1424,7 +1354,8 @@ mod tests {
                 "--tag-id",
                 "not-a-snowflake",
             ])
-            .is_err()
+            .is_err(),
+            "not-a-snowflake"
         );
     }
 }

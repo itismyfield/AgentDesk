@@ -295,8 +295,9 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
             axum::Json(json!({"id":"8117001"}))
         }
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (base, server) =
+        crate::services::discord::test_fixtures::discord_http::serve_recording_rest(app).await;
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
     let _api = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
         "AGENTDESK_DISCORD_API_BASE_URL",
         std::ffi::OsStr::new(&base),
@@ -304,9 +305,6 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
     let token = crate::runtime_layout::credential_token_path(root.path(), "notify");
     std::fs::create_dir_all(token.parent().unwrap()).unwrap();
     std::fs::write(token, "fixture-token").unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let store = store(&pool);

@@ -957,6 +957,154 @@ fn on_disk(channel: u64) -> Option<inflight::InflightTurnState> {
     inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel)
 }
 
+#[tokio::test]
+async fn native_completion_retires_only_its_unconfirmed_placeholder() {
+    use crate::services::discord::busy_followup_retry_store as retries;
+    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+    use crate::services::discord::{shared_state::test_rest, status_panel_orphan_store as orphans};
+    use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
+
+    use crate::services::discord::turn_finalizer::native_effects::stage_projection_for_tests;
+    use crate::services::turn_orchestrator::native_settlement::EffectConfirmation;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let root = TestRuntimeRootGuard::new();
+    let base = root.path().canonicalize().unwrap();
+    let spinner = "⠋ 계속 처리 중";
+    for (offset, (case, author, body, deletes)) in [
+        ("delayed", 42, spinner, 2),
+        ("direct", 42, spinner, 1),
+        ("bound", 42, spinner, 1),
+        ("rebound", 42, spinner, 1),
+        ("result", 42, "final answer", 0),
+        ("other", 43, spinner, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let shared = b2b_shared(None);
+        let channel = 1_430_000_000_000_009_432 + offset as u64 * 10;
+        let f = Fixture::at(
+            root.path().join(format!("runtime/{case}.json")),
+            channel,
+            true,
+        );
+        let anchor = channel + 2;
+        let deny_once = AtomicBool::new(case == "delayed");
+        let discord = MockDiscord::start_with(Arc::new(move |method, path| {
+            if method.as_str() == "DELETE" && deny_once.swap(false, Ordering::SeqCst) {
+                return Some((403, json!({"code":50013,"message":"Missing Permissions"})));
+            }
+            if method.as_str() != "GET" {
+                return None;
+            }
+            if path.ends_with("/users/@me") {
+                return Some((200, json!({"id":"42","username":"bot","discriminator":"0001","avatar":null,"bot":true})));
+            }
+            path.ends_with(&format!("/channels/{channel}/messages/{anchor}")).then(|| {
+                (200, message_json(anchor, channel, author, body, "2026-10-02T00:00:00+00:00"))
+            })
+        })).await;
+        let _http = (case != "delayed").then(|| test_rest::install(discord.http.clone()));
+        let mut row = b2b_row(&f);
+        row.current_msg_id = anchor;
+        let retry_id = channel + 6;
+        let provider = ProviderKind::Claude;
+        if matches!(case, "delayed" | "bound" | "rebound") {
+            row.busy_followup_retry_user_msg_id = retry_id;
+            let id = if case == "rebound" {
+                anchor + 1
+            } else {
+                anchor
+            };
+            retries::bind_notice_if_absent(&provider, channel, retry_id, id).unwrap();
+            if case != "delayed" {
+                retries::record_busy_retry(&provider, channel, retry_id, id).unwrap();
+            }
+        }
+        inflight::save_inflight_state(&row).unwrap();
+        if case == "bound" {
+            let captured = on_disk(channel).unwrap();
+            retries::fail_saves_for_tests(true);
+            let (outcome, _) = shared.retire_native_row(&provider, &captured, false);
+            retries::fail_saves_for_tests(false);
+            assert_eq!(outcome, inflight::GuardedClearOutcome::IoError);
+            assert_eq!(on_disk(channel).unwrap().current_msg_id, anchor);
+            assert!(orphans::is_queued(
+                &provider,
+                &shared.token_hash,
+                channel,
+                anchor
+            ));
+            assert!(
+                retries::load(&provider, channel, retry_id)
+                    .unwrap()
+                    .notice_bound
+            );
+        }
+        assert!(!crate::services::tui_o::turn_mode::transcript_turns(
+            channel
+        ));
+        let effect = blake3::hash(&channel.to_le_bytes());
+        let retire = || stage_projection_for_tests(&shared, &base, &row, effect).unwrap();
+        assert_eq!(retire(), EffectConfirmation::ProjectionRetired);
+        assert!(on_disk(channel).is_none());
+        assert_eq!(retire(), EffectConfirmation::ProjectionRetired);
+        let queued =
+            |id| orphans::is_queued(&ProviderKind::Claude, &shared.token_hash, channel, id);
+        assert!(!queued(row.user_msg_id));
+        if matches!(case, "bound" | "rebound") {
+            let budget = retries::load(&provider, channel, retry_id).unwrap();
+            assert_eq!(budget.busy_retry_count, 1);
+            assert_eq!(budget.notice_bound, case == "rebound");
+            assert_eq!(
+                budget.notice_message_id,
+                if case == "rebound" {
+                    anchor + 1
+                } else {
+                    anchor
+                }
+            );
+        }
+        if case == "delayed" {
+            assert!(retries::load(&provider, channel, retry_id).is_none());
+            assert!(queued(anchor));
+            let mut successor = row.clone();
+            successor.turn_nonce = Some("successor".into());
+            successor.user_msg_id += 10;
+            inflight::save_inflight_state(&successor).unwrap();
+            let drain = || orphans::drain(&discord.http, &shared, &provider, &shared.token_hash);
+            assert_eq!(drain().await, 0);
+            assert!(queued(anchor));
+            assert!(discord.calls_for(channel).is_empty());
+            successor.current_msg_id = anchor + 10;
+            inflight::save_inflight_state(&successor).unwrap();
+            assert_eq!(drain().await, 0);
+            assert!(queued(anchor));
+            assert_eq!(drain().await, 1);
+        } else {
+            poll_within(
+                async || (!queued(anchor)).then_some(()).ok_or_else(|| case.into()),
+                WAIT_CAP,
+                "native placeholder retirement",
+            )
+            .await
+            .unwrap();
+        }
+        assert!(!queued(anchor));
+        assert_eq!(
+            discord
+                .calls_for(channel)
+                .iter()
+                .filter(|call| call.starts_with("DELETE")
+                    && call.ends_with(&format!("/messages/{anchor}")))
+                .count(),
+            deletes,
+            "{case}"
+        );
+    }
+}
+
 fn proof(f: &Fixture, body: Option<&str>, disposition: Disposition) -> Evidence {
     proof_in(f, NS, body, disposition)
 }

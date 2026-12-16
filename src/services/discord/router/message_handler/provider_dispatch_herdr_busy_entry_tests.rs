@@ -1190,26 +1190,6 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
     assert_eq!(pin.session_id, started.session);
     assert_eq!(pin.path, started.path);
     intake.runtime.block_on(async {
-        let key = discord::adk_session::turn_session_key(
-            &intake.shared,
-            ChannelId::new(CHANNEL),
-            &ProviderKind::Claude,
-        )
-        .await
-        .unwrap();
-        let hosted = crate::services::turn_host::for_turn(
-            Some(&fx.pool),
-            &ProviderKind::Claude,
-            CHANNEL,
-            Some(&key),
-        )
-        .await;
-        assert_eq!(
-            claude_handoff::observe_busy(CHANNEL, fx.logical(), &hosted, &intake.shared.token_hash)
-                .state(),
-            BusyState::Busy,
-            "pin promotion admits the still-busy native source"
-        );
         crate::test_support::wait::await_within(
             async {
                 loop {

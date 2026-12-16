@@ -250,7 +250,7 @@ singleton 운영에서는 paired 분모가 0이므로 결과는 INCOMPLETE이며
 |---|---|---|---|
 | AC1 | raw 이벤트마다 정확히 1회, 모든 early return 앞에서 제출 | `ingress_shadow_keeps_*_byte_identical`(case별 `submitted == 이벤트 수`), `an_event_is_described_by_its_own_channel_and_ids` | early_return_before_ingress |
 | AC2 | off면 queue·pool·sampler·observe 0, `begin` 미호출 | `only_the_switch_with_listed_channels_starts_an_observer`, compat off 실행 | disabled_still_observes |
-| AC3 | off/on(응답·timeout·full·closed)의 효과 순서·bytes·횟수·결과 동일, 응답 observer는 관측 완료 양수 | `ingress_shadow_keeps_{live_messages,attachment_messages,components,poise_commands}_byte_identical`, `ingress_shadow_keeps_a_pending_dm_reply_byte_identical_pg` | shadow_controls_dispatch, hook_removed |
+| AC3 | off/on(응답·timeout·full·closed)의 효과 순서·bytes·횟수·결과 동일, 응답 observer는 관측 완료 양수 | `ingress_shadow_keeps_{live_messages,attachment_messages,components,poise_commands}_byte_identical` (the historical DM-reply hook and its fixture were retired) | shadow_controls_dispatch, hook_removed |
 | AC4 | 기대 payload가 비어 있지 않고 off/on이 정확히 같음 | 같은 시험 | drop_payload_byte |
 | AC5 | Poise 허용·거절, `/help` initial callback 1·follow-up 1 | 같은 시험(`HelpAllowed`, `HelpRefused`) | skip_initial_callback |
 | AC6 | 표본 key만 다른 `(codex, CH+1)`·`(claude, CH)`는 `LocalSampleMismatch` | `own_worker_row_holds_without_an_open_unexpired_local_lease` | sample_key_check_removed |

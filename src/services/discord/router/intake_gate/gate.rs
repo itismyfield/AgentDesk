@@ -142,26 +142,7 @@ pub(super) async fn parent_owns_message(
     owns
 }
 
-/// Runs after authorization, before the busy queue and attachment branches.
-pub(super) async fn consumes_before_intake(
-    data: &Data,
-    message: &serenity::Message,
-    text: &str,
-) -> bool {
-    if !text.is_empty() {
-        let reply = message
-            .guild_id
-            .is_none()
-            .then(|| crate::logging::intake_stage::Span::start(message.id.get(), "dm_reply"));
-        let consumed = try_handle_pending_dm_reply(data.shared.pg_pool.as_ref(), message).await;
-        if let Some(reply) = reply {
-            reply.finish(if consumed { "consumed" } else { "not_consumed" });
-        }
-        if consumed {
-            return true;
-        }
-    }
-    let channel = message.channel_id.get();
+pub(super) fn left_for_remote_writer(data: &Data, channel: u64) -> bool {
     let Some(remote) = crate::services::tui_o::cutover::intake_route::unread_writer(
         data.provider.as_str(),
         channel,
@@ -242,14 +223,12 @@ pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity
 pub(super) fn should_skip_for_missing_required_mention(
     settings: &DiscordBotSettings,
     effective_channel_id: serenity::ChannelId,
-    is_dm: bool,
     content: &str,
     bot_user_id: serenity::UserId,
 ) -> bool {
-    !is_dm
-        && settings
-            .require_mention_channel_ids
-            .contains(&effective_channel_id.get())
+    settings
+        .require_mention_channel_ids
+        .contains(&effective_channel_id.get())
         && !content_has_explicit_user_mention(content, bot_user_id)
 }
 

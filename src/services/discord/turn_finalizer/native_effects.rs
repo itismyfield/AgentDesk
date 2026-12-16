@@ -556,7 +556,8 @@ impl<'a> NativeEffectPorts<'a> {
             }
             Step::Projection => {
                 let (base, effect) = projection()?;
-                tokio::task::spawn_blocking(move || stage_projection(&base, &row, effect))
+                let shared = Arc::clone(self.shared);
+                tokio::task::spawn_blocking(move || stage_projection(&shared, &base, &row, effect))
                     .await
                     .map_err(|error| error.to_string())?
             }
@@ -807,19 +808,22 @@ fn flush(base: &Path, path: &Path) -> Result<(), String> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn stage_projection_for_tests(
+    shared: &Arc<SharedData>,
     base: &Path,
     expected: &InflightTurnState,
     effect: blake3::Hash,
 ) -> Result<EffectConfirmation, String> {
-    stage_projection(base, expected, effect)
+    stage_projection(shared, base, expected, effect)
 }
 
 fn stage_projection(
+    shared: &Arc<SharedData>,
     base: &Path,
     expected: &InflightTurnState,
     effect: blake3::Hash,
 ) -> Result<EffectConfirmation, String> {
-    with_paths(base, expected, effect, |provider, path, retired| {
+    let mut anchor = None;
+    let result = with_paths(base, expected, effect, |provider, path, retired| {
         let ((row, file), staged) = match read(path) {
             Ok(row) => (row, false),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -855,6 +859,9 @@ fn stage_projection(
             {
                 return Err("native projection retirement name already exists".into());
             }
+            if !shared.stage_native_placeholder(provider, &row, &mut anchor) {
+                return Err("native placeholder retirement deferred".into());
+            }
             inflight::log_inflight_remove(
                 provider,
                 row.channel_id,
@@ -867,7 +874,11 @@ fn stage_projection(
         flush(base, path)?;
         inflight::row_removed::removed(path, Some(InflightEpisodePin::from_state(&row)));
         Ok(EffectConfirmation::ProjectionRetired)
-    })
+    })?;
+    if let Some(id) = anchor {
+        shared.retry_native_placeholder(expected.channel_id, id);
+    }
+    Ok(result)
 }
 
 fn discard_projection(

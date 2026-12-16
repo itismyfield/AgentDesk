@@ -10,14 +10,18 @@ pub struct SnapshotClearDetail {
 }
 
 impl GuardedClearOutcome {
-    pub fn for_completed_delivery(provider: &ProviderKind, snapshot: &InflightTurnState) -> Self {
-        let Some(nonce) = snapshot.hosted_execution_nonce.as_deref() else {
-            return Self::for_snapshot_with_detail(provider, snapshot).0;
+    #[cfg(unix)]
+    pub(in crate::services::discord) fn retire_native_snapshot(
+        provider: &ProviderKind,
+        snapshot: &InflightTurnState,
+        settled: bool,
+        before_remove: impl FnOnce(&InflightTurnState) -> bool,
+    ) -> (Self, SnapshotClearDetail) {
+        let nonce = snapshot.hosted_execution_nonce.as_deref();
+        let matches = |row: &InflightTurnState| {
+            nonce.is_some_and(|n| !n.is_empty()) && row.hosted_execution_nonce.as_deref() == nonce
         };
-        Self::checked(provider, snapshot, true, |current| {
-            !nonce.is_empty() && current.hosted_execution_nonce.as_deref() == Some(nonce)
-        })
-        .0
+        Self::checked(provider, snapshot, settled, matches, before_remove)
     }
 
     pub(in crate::services::discord) fn for_downtime(
@@ -25,19 +29,19 @@ impl GuardedClearOutcome {
         snapshot: &InflightTurnState,
         accepts: impl FnOnce(&InflightTurnState) -> bool,
     ) -> Self {
-        Self::checked(provider, snapshot, true, |current| {
-            current.restart_generation == snapshot.restart_generation
-                && current.restart_attempt == snapshot.restart_attempt
-                && accepts(current)
-        })
-        .0
+        let matches = |row: &InflightTurnState| {
+            row.restart_generation == snapshot.restart_generation
+                && row.restart_attempt == snapshot.restart_attempt
+                && accepts(row)
+        };
+        Self::checked(provider, snapshot, true, matches, |_| true).0
     }
 
     pub(in crate::services::discord) fn for_snapshot_with_detail(
         provider: &ProviderKind,
         snapshot: &InflightTurnState,
     ) -> (Self, SnapshotClearDetail) {
-        Self::checked(provider, snapshot, false, |_| true)
+        Self::checked(provider, snapshot, false, |_| true, |_| true)
     }
 
     fn checked(
@@ -45,6 +49,7 @@ impl GuardedClearOutcome {
         snapshot: &InflightTurnState,
         settled: bool,
         matches: impl FnOnce(&InflightTurnState) -> bool,
+        before_remove: impl FnOnce(&InflightTurnState) -> bool,
     ) -> (Self, SnapshotClearDetail) {
         let Some(root) = inflight_runtime_root() else {
             return (Self::Missing, detail("no_runtime_root", None));
@@ -59,7 +64,7 @@ impl GuardedClearOutcome {
                 snapshot.effective_finalizer_turn_id(),
                 Some(&InflightEpisodePin::from_state(snapshot)),
             ),
-            (settled, matches),
+            (settled, matches, before_remove),
         )
     }
 }
@@ -149,6 +154,7 @@ pub(super) fn clear_if_matches_generation_and_episode_in_root(
     expected_generation: (&str, u64),
     expected_episode: Option<&super::super::InflightEpisodePin>,
 ) -> (GuardedClearOutcome, SnapshotClearDetail) {
+    let accept = |_: &InflightTurnState| true;
     clear_snapshot_checked(
         root,
         provider,
@@ -156,7 +162,7 @@ pub(super) fn clear_if_matches_generation_and_episode_in_root(
         expected,
         expected_generation,
         (expected_finalizer_turn_id, expected_episode),
-        (false, |_: &InflightTurnState| true),
+        (false, accept, accept),
     )
 }
 
@@ -167,10 +173,14 @@ fn clear_snapshot_checked(
     expected: &InflightTurnIdentity,
     expected_generation: (&str, u64),
     expected_pin: (u64, Option<&super::super::InflightEpisodePin>),
-    runtime: (bool, impl FnOnce(&InflightTurnState) -> bool),
+    runtime: (
+        bool,
+        impl FnOnce(&InflightTurnState) -> bool,
+        impl FnOnce(&InflightTurnState) -> bool,
+    ),
 ) -> (GuardedClearOutcome, SnapshotClearDetail) {
-    let (receipt_committed, runtime_matches) = runtime;
-    let (expected_updated_at, expected_save_generation) = expected_generation;
+    use GuardedClearOutcome::{PlannedRestartSkipped, RebindOriginSkipped, UserMsgMismatch};
+    let (receipt_committed, runtime_matches, before_remove) = runtime;
     let (expected_finalizer_turn_id, expected_episode) = expected_pin;
     let path = inflight_state_path(root, provider, channel_id);
     let Ok(_lock) = lock_inflight_state_path(&path) else {
@@ -187,40 +197,30 @@ fn clear_snapshot_checked(
         Ok(state) => state,
         Err(reason) => return (GuardedClearOutcome::Missing, detail(reason, None)),
     };
-    let observed = Some(state.save_generation);
+    let report = |outcome, why| (outcome, detail(why, Some(state.save_generation)));
     if state.restart_mode.is_some() && !(receipt_committed && state.prior_drain_restart()) {
-        return (
-            GuardedClearOutcome::PlannedRestartSkipped,
-            detail("planned_restart", observed),
-        );
+        return report(PlannedRestartSkipped, "planned_restart");
     }
     if state.rebind_origin {
-        return (
-            GuardedClearOutcome::RebindOriginSkipped,
-            detail("rebind_origin", observed),
-        );
+        return report(RebindOriginSkipped, "rebind_origin");
     }
-    let mismatch = if !runtime_matches(&state) {
-        Some("native_runtime_changed")
-    } else if expected_episode.is_some_and(|episode| !episode.matches_state(&state)) {
-        Some("episode_pin_changed")
-    } else if expected_finalizer_turn_id == 0
+    if !runtime_matches(&state) {
+        return report(UserMsgMismatch, "native_runtime_changed");
+    }
+    if expected_episode.is_some_and(|episode| !episode.matches_state(&state)) {
+        return report(UserMsgMismatch, "episode_pin_changed");
+    }
+    if expected_finalizer_turn_id == 0
         || !state.matches_finalizer_turn_id(expected_finalizer_turn_id)
         || !expected.matches_state(&state)
     {
-        Some("identity_changed")
-    } else if state.updated_at != expected_updated_at
-        || state.save_generation != expected_save_generation
-    {
-        Some("snapshot_version_changed")
-    } else {
-        None
-    };
-    if let Some(reason) = mismatch {
-        return (
-            GuardedClearOutcome::UserMsgMismatch,
-            detail(reason, observed),
-        );
+        return report(UserMsgMismatch, "identity_changed");
+    }
+    if (state.updated_at.as_str(), state.save_generation) != expected_generation {
+        return report(UserMsgMismatch, "snapshot_version_changed");
+    }
+    if !before_remove(&state) {
+        return report(GuardedClearOutcome::IoError, "retirement_failed");
     }
     log_inflight_remove(
         provider,
@@ -230,10 +230,8 @@ fn clear_snapshot_checked(
         &path,
     );
     match super::remove_row(&path) {
-        Ok(GuardedClearOutcome::Cleared) => {
-            (GuardedClearOutcome::Cleared, detail("cleared", observed))
-        }
-        Ok(outcome) => (outcome, detail("not_found", observed)),
+        Ok(GuardedClearOutcome::Cleared) => report(GuardedClearOutcome::Cleared, "cleared"),
+        Ok(outcome) => report(outcome, "not_found"),
         Err(error) => {
             tracing::warn!(
                 provider = %provider.as_str(),
@@ -243,10 +241,7 @@ fn clear_snapshot_checked(
                 error = %error,
                 "inflight generation-guarded clear remove_file failed; treating as IoError so sweeper retries"
             );
-            (
-                GuardedClearOutcome::IoError,
-                detail("remove_failed", observed),
-            )
+            report(GuardedClearOutcome::IoError, "remove_failed")
         }
     }
 }

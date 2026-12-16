@@ -326,12 +326,14 @@ mod attachment_tests {
                 "fixture must reach the save failure status"
             );
         }
-        let calls = api.take();
-        assert_eq!(calls.len(), 1, "one attachment result POST: {calls:?}");
+        let mut writes = api.take();
+        writes.retain(|call| !call.starts_with("GET "));
+        let [post] = writes.as_slice() else {
+            panic!("expected one attachment result POST: {writes:?}");
+        };
         let prefix = format!("POST /api/v10/channels/{}/messages ", channel.get());
         let body: serde_json::Value = serde_json::from_str(
-            calls[0]
-                .strip_prefix(&prefix)
+            post.strip_prefix(&prefix)
                 .expect("actual attachment status POST"),
         )
         .unwrap();

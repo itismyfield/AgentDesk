@@ -2,9 +2,9 @@
 //! Configuration and orchestration administration is composed separately.
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
-    channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, dm_reply, health_api,
-    hooks, monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api,
-    queued_inputs_api, termination_events, transcript_rotation, turn_lease,
+    channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, health_api, hooks,
+    monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
+    termination_events, transcript_rotation, turn_lease,
 };
 use axum::{
     Router,
@@ -163,7 +163,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(transcript_rotation::submit).get(transcript_rotation::status),
             )
             .route("/sessions", get(agents_crud::list_sessions))
-            .route("/dm-reply/register", post(dm_reply::register_handler))
             .route("/hook/reset-status", post(hooks::reset_status))
             .route("/hook/skill-usage", post(hooks::skill_usage))
             .route(

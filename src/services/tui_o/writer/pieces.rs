@@ -21,6 +21,7 @@ use crate::services::tui_o::shadow::{
     CapturedRecord, IDENTITY_VERSION, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey,
     UnitKind,
 };
+use crate::services::tui_o::store::ledger::SettledCoord;
 use crate::services::tui_turn_state::TuiTurnState;
 
 pub use crate::services::tui_o::store::ledger::exclusion_reason::{
@@ -74,6 +75,18 @@ pub(crate) struct OwedWork {
         Option<crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin>,
 }
 
+type OwedCoordKey = (UnitKey, Option<u32>);
+
+pub(super) fn owed_coord_key(item: &Derived) -> Option<(&UnitKey, Option<u32>)> {
+    match item {
+        Derived::Piece(piece) | Derived::Image(piece, _) => {
+            Some((&piece.unit_key, Some(piece.index)))
+        }
+        Derived::Excluded { unit_key, .. } => Some((unit_key, None)),
+        Derived::Blocked { .. } | Derived::SkipResumeChrome { .. } => None,
+    }
+}
+
 #[derive(Default)]
 struct UserUploads {
     turn: Option<String>,
@@ -101,6 +114,7 @@ pub struct UnitDeriver {
     source: Option<SourceId>,
     classifier_prompts: HashMap<Option<SourceId>, String>,
     user_uploads: UserUploads,
+    owed_coords: Option<HashMap<OwedCoordKey, Option<SettledCoord>>>,
 }
 
 impl UnitDeriver {
@@ -130,6 +144,7 @@ impl UnitDeriver {
             source: None,
             classifier_prompts: HashMap::new(),
             user_uploads: UserUploads::default(),
+            owed_coords: None,
         }
     }
 
@@ -266,6 +281,45 @@ impl UnitDeriver {
         &mut self.restart
     }
 
+    pub(super) fn track_owed_coords(&mut self) {
+        self.owed_coords.get_or_insert_with(HashMap::new);
+    }
+
+    pub(super) fn owed_coord(&self, item: &Derived) -> Option<SettledCoord> {
+        let (key, index) = owed_coord_key(item)?;
+        self.owed_coords
+            .as_ref()?
+            .get(&(key.clone(), index))?
+            .clone()
+    }
+
+    pub(super) fn forget_owed_coord(&mut self, item: &Derived) {
+        if let Some((key, index)) = owed_coord_key(item)
+            && let Some(coords) = &mut self.owed_coords
+        {
+            coords.remove(&(key.clone(), index));
+        }
+    }
+
+    pub(super) fn retain_owed_coords<'a>(&mut self, items: impl IntoIterator<Item = &'a Derived>) {
+        if let Some(coords) = &mut self.owed_coords {
+            let pending: HashSet<_> = items.into_iter().filter_map(owed_coord_key).collect();
+            coords.retain(|(key, index), _| pending.contains(&(key, *index)));
+        }
+    }
+
+    pub(super) fn remap_owed_coords(&mut self, from: &SourceId, to: &SourceId) {
+        if let Some(coords) = &mut self.owed_coords {
+            for coord in coords
+                .values_mut()
+                .flatten()
+                .filter(|coord| &coord.source == from)
+            {
+                coord.source.clone_from(to);
+            }
+        }
+    }
+
     pub(super) fn derive_owed(
         &mut self,
         (source, key): (&SourceId, &str),
@@ -297,10 +351,24 @@ impl UnitDeriver {
         let binding_origin = || notice_origin().ok();
         let derived =
             self.derive_parsed(record, version, (logical_session, binding_origin), parsed);
-        match origin {
+        let derived = match origin {
             Some(origin) => self.scope(derived, source, record, origin),
             None => derived,
+        };
+        if let Some(coords) = &mut self.owed_coords {
+            for (key, index) in derived.iter().filter_map(owed_coord_key) {
+                let coord = SettledCoord::new(source.clone(), record.start..record.end);
+                coords
+                    .entry((key.clone(), index))
+                    .and_modify(|prior| {
+                        if prior.as_ref() != Some(&coord) {
+                            *prior = None;
+                        }
+                    })
+                    .or_insert(Some(coord));
+            }
         }
+        derived
     }
 
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
@@ -370,6 +438,15 @@ impl UnitDeriver {
         self.derive_parsed(record, identity_version, (logical_session, || None), parsed)
     }
 
+    fn unit_key(&self, native_key: String, kind: UnitKind) -> UnitKey {
+        UnitKey {
+            channel_id: self.channel,
+            provider: self.provider,
+            native_key,
+            kind,
+        }
+    }
+
     fn classify_record(
         &self,
         record: &CapturedRecord,
@@ -429,13 +506,7 @@ impl UnitDeriver {
         for fact in facts {
             match fact {
                 RecordFact::Unit(native_key, kind, content) => {
-                    let (channel_id, provider) = (self.channel, self.provider);
-                    let unit_key = UnitKey {
-                        channel_id,
-                        provider,
-                        native_key,
-                        kind,
-                    };
+                    let unit_key = self.unit_key(native_key, kind);
                     let meta = (kind == UnitKind::Tool).then(|| tools.next()).flatten();
                     if track_uploads
                         && !self.user_uploads.hashes.is_empty()
@@ -474,7 +545,7 @@ impl UnitDeriver {
                     if self.provider == ShadowProvider::Codex && codex_async_question(&value) {
                         continue;
                     }
-                    let (channel_id, provider) = (self.channel, self.provider);
+                    let unit_key = self.unit_key(native_key, kind);
                     let body = self.source.as_ref().map(|source| {
                         let body = (self.provider == ShadowProvider::Codex
                             && kind == UnitKind::Body)
@@ -487,15 +558,7 @@ impl UnitDeriver {
                             });
                         (source, body)
                     });
-                    self.seals.announce(
-                        UnitKey {
-                            channel_id,
-                            provider,
-                            native_key,
-                            kind,
-                        },
-                        body,
-                    );
+                    self.seals.announce(unit_key, body);
                 }
                 boundary @ (RecordFact::Prompt(..)
                 | RecordFact::TurnStart(..)
@@ -621,24 +684,13 @@ impl UnitDeriver {
 
     /// Whether a unit with this native key was already derived or announced here.
     pub fn knows(&self, native_key: &str, kind: UnitKind) -> bool {
-        let (channel_id, provider, native_key) = (self.channel, self.provider, native_key.into());
-        self.seals.knows(&UnitKey {
-            channel_id,
-            provider,
-            native_key,
-            kind,
-        })
+        self.seals.knows(&self.unit_key(native_key.into(), kind))
     }
 
     /// Whether a unit with this native key was already derived here.
     pub fn sealed(&self, native_key: &str, kind: UnitKind) -> bool {
-        let (channel_id, provider, native_key) = (self.channel, self.provider, native_key.into());
-        self.seals.is_sealed(&UnitKey {
-            channel_id,
-            provider,
-            native_key,
-            kind,
-        })
+        self.seals
+            .is_sealed(&self.unit_key(native_key.into(), kind))
     }
 
     /// An announced unit whose sealing record is still to come keeps its spool from GC.
@@ -656,6 +708,64 @@ impl UnitDeriver {
                 .summary
                 .as_ref()
                 .is_some_and(|run| run.has_pending_projection_probe())
+    }
+
+    pub(super) fn notice_can_owe(&self, record: &CapturedRecord) -> bool {
+        self.notices.enabled() && needs_origin(record)
+    }
+
+    pub(super) fn independent_replay_tail(
+        (channel_id, provider): (u64, ShadowProvider),
+        record: &CapturedRecord,
+        version: u32,
+        ledger: &crate::services::tui_o::store::ledger::LedgerState,
+    ) -> bool {
+        let Ok(value) = serde_json::from_slice(&record.line) else {
+            return false;
+        };
+        classify_with_version(provider, &value, version)
+            .into_iter()
+            .all(|fact| {
+                let (RecordFact::Unit(native_key, kind, _)
+                | RecordFact::Announced(native_key, kind)) = fact
+                else {
+                    return true;
+                };
+                let key = UnitKey {
+                    channel_id,
+                    provider,
+                    native_key,
+                    kind,
+                };
+                ledger.excluded(&key).is_none() && ledger.latest_piece(&key, 0).is_none()
+            })
+    }
+
+    pub(super) fn replay_projection(&self) -> u8 {
+        u8::from(self.notices.enabled())
+            | (u8::from(self.cards.is_some()) << 1)
+            | (u8::from(self.summary.is_some()) << 2)
+            | (u8::from(self.committed_tool_results.is_some()) << 3)
+    }
+
+    pub(super) fn ready_to_certify(&self, source: &SourceId) -> bool {
+        !self.has_unsealed()
+            && self.tool_card_debt() == 0
+            && self
+                .summary
+                .as_ref()
+                .is_none_or(|run| !run.needs_source_history(&source.path))
+            && self.upload_input_source().is_none()
+            && !self.classifier_prompts.contains_key(&Some(source.clone()))
+            && !self.restart.needs_source_history(source)
+    }
+
+    pub(super) fn replay_closed_at(&self, key: &str, through: u64) -> bool {
+        self.restart.closed_at(key, through)
+    }
+
+    pub(super) fn requires_source_history(&self, source: &SourceId) -> bool {
+        self.restart.needs_source_history(source)
     }
 
     pub(super) fn has_pending_parked_projection(&self, path: &std::path::Path) -> bool {

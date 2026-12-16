@@ -32,6 +32,7 @@ pub(super) fn image_attempt(piece: &PieceWork) -> LedgerEntry {
     LedgerEntry::Excluded {
         unit_key: piece.unit_key.clone(),
         reason: "image_attempted".into(),
+        settled_coord: None,
     }
 }
 
@@ -41,6 +42,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         piece: &PieceWork,
         attachment: &ImageAttachment,
         admission: Option<Admission<'_>>,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
         let ledger = self.store.ledger();
         if attachment.already_uploaded || ledger.excluded(&piece.unit_key).is_some() {
@@ -51,8 +53,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 .record(image_attempt(piece))
                 .map_or_else(|step| step, |()| Step::Done);
         }
-        self.send_prepared(piece, admission, None, None, Some(attachment))
-            .await
+        self.send_prepared(
+            piece,
+            admission,
+            None,
+            None,
+            Some(attachment),
+            settled_coord,
+        )
+        .await
     }
 
     pub(super) fn close_open_image(&mut self) -> Result<(), Step> {
@@ -71,7 +80,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         Ok(())
     }
 
-    pub(super) fn record_image_outcome(&mut self, serial: u64, outcome: PostOutcome) -> Step {
+    pub(super) fn record_image_outcome(
+        &mut self,
+        serial: u64,
+        outcome: PostOutcome,
+        settled_coord: Option<SettledCoord>,
+    ) -> Step {
         let bot_id = self.port.bot_id();
         let reason = match outcome {
             PostOutcome::Created(message) if message.author_id == bot_id => {
@@ -88,6 +102,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     serial,
                     msg_id: message.id,
                     confirmation,
+                    settled_coord,
                 };
                 return self.record(entry).map_or_else(|step| step, |()| Step::Done);
             }
@@ -190,6 +205,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         serial: u64,
         payload: &str,
         outcome: PostOutcome,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
         let entry = match outcome {
             PostOutcome::Created(message) if message.author_id == self.port.bot_id() => {
@@ -223,6 +239,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                                 })
                         })
                         .flatten(),
+                    settled_coord,
                 }
             }
             PostOutcome::Withheld(reason) => {
@@ -255,7 +272,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             }
             PostOutcome::Created(_) | PostOutcome::Uncertain(_) => {
                 return self
-                    .settle_open()
+                    .settle_open_at(settled_coord.map(|coord| (serial, coord)))
                     .await
                     .map_or_else(|step| step, |()| Step::Done);
             }

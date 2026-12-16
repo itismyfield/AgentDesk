@@ -343,3 +343,60 @@ pub fn withdrawal_notice_expired(message_id: u64, now_ms: i64) -> bool {
 #[cfg(unix)]
 #[path = "native_supply.rs"]
 pub mod native_supply;
+
+#[cfg(unix)]
+impl SharedData {
+    pub(super) fn stage_native_placeholder(
+        &self,
+        provider: &ProviderKind,
+        current: &super::super::inflight::InflightTurnState,
+        anchor: &mut Option<u64>,
+    ) -> bool {
+        let id = current.current_msg_id;
+        if provider != &ProviderKind::Claude
+            || current.provider != provider.as_str()
+            || current
+                .hosted_execution_nonce
+                .as_deref()
+                .is_none_or(str::is_empty)
+            || current.anchorless_turn_mode
+            || current.terminal_delivery_completed()
+            || !crate::services::tui_input::input_key::is_discord_key(id)
+            || current.user_msg_id == id
+            || current.source_message_ids.contains(&id)
+            || current.injected_prompt_message_id == Some(id)
+            || current.status_message_id == Some(id)
+            || current.stop_notice_message_id == Some(id)
+        {
+            return true;
+        }
+        *anchor = Some(id);
+        self.enqueue_native_placeholder(current.channel_id, id)
+            && super::super::busy_followup_retry_store::release_notice_if_matches(
+                provider,
+                current.channel_id,
+                current,
+                Some(id),
+            )
+    }
+
+    pub fn retire_native_row(
+        self: &Arc<Self>,
+        provider: &ProviderKind,
+        row: &super::super::inflight::InflightTurnState,
+        committed: bool,
+    ) -> (super::super::inflight::GuardedClearOutcome, &'static str) {
+        use super::super::inflight::GuardedClearOutcome;
+        let mut anchor = None;
+        let (cleared, detail) =
+            GuardedClearOutcome::retire_native_snapshot(provider, row, committed, |current| {
+                self.stage_native_placeholder(provider, current, &mut anchor)
+            });
+        if cleared == GuardedClearOutcome::Cleared
+            && let Some(id) = anchor
+        {
+            self.retry_native_placeholder(row.channel_id, id);
+        }
+        (cleared, detail.reason)
+    }
+}

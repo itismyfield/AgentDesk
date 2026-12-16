@@ -122,7 +122,11 @@ pub(super) async fn clear(
             return None;
         }
         let source_guard = shared.acquire_relay_frontier_mutation(channel, current)?;
-        let outcome = GuardedClearOutcome::for_completed_delivery(provider, &row);
+        let outcome = if row.hosted_execution_nonce.is_some() {
+            shared.retire_native_row(provider, &row, true).0
+        } else {
+            inflight::clear_inflight_state_for_snapshot(provider, &row)
+        };
         if outcome != GuardedClearOutcome::Cleared {
             return None;
         }

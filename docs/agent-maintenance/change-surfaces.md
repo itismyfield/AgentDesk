@@ -2434,6 +2434,9 @@ reintroducing bespoke clamp expressions.
 - Newly crossing `1000` production lines produces a warning with file and raw
   delta. Owner, keep reason, deadline and decomposition issue remain advisory;
   no registration or split is required to pass CI.
+- For tracked Shell and Python files under `scripts/`, the giant-script guard
+  enforces the raw line caps in `scripts/giant_file_registry.toml`. A script
+  at 1,000 lines or more needs a cap, and growth past that cap fails CI.
 
 
 
@@ -2484,6 +2487,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/routines/agent_executor.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
+- `src/services/tui_o/writer/host.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`

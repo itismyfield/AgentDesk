@@ -174,6 +174,7 @@ mod snapshot_reader_tests;
 fn agy_imessage_writer(
     provider: &ProviderKind,
     destination: u64,
+    logical_channel: u64,
 ) -> Option<crate::services::imsg_reply::agy_input::WriterGate> {
     use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
     use crate::services::tui_o::{cutover, ownership, writer::agy_delivery::idle_scan_complete};
@@ -181,9 +182,9 @@ fn agy_imessage_writer(
     if !crate::services::agy_acp::plan::allows_input(enabled, provider, true, false) {
         return None;
     }
+    crate::services::turn_host::recorded_endpoint(destination, logical_channel)?;
     let ready = || {
         let target = cutover::boot_snapshot()?.agy_target(destination)?;
-        crate::services::turn_host::recorded_endpoint(destination, target.logical_channel())?;
         let root = crate::config::runtime_root()?;
         if !idle_scan_complete(&root) {
             return None;

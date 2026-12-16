@@ -134,8 +134,8 @@ async fn b2b_active(f: &Fixture, shared: &Arc<SharedData>) -> (TurnKey, Arc<Canc
     (key, actor)
 }
 
-#[test]
-fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
+#[tokio::test]
+async fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     use crate::services::discord::inflight;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::at(runtime.path().join("runtime/frames.json"), 8148964, true);
@@ -150,17 +150,21 @@ fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     let bytes = serde_json::to_vec(&replacement).unwrap();
     std::fs::write(&path, &bytes).unwrap();
     let root = runtime.path().canonicalize().unwrap();
+    let shared = b2b_shared(None);
+    let (outcome, reason) = shared.retire_native_row(&ProviderKind::Claude, &captured, false);
+    assert_eq!(outcome, inflight::GuardedClearOutcome::UserMsgMismatch);
+    assert_eq!(reason, "native_runtime_changed");
     let effect = blake3::hash(b"fixture captured projection effect");
     let result =
         crate::services::discord::turn_finalizer::native_effects::stage_projection_for_tests(
-            &root, &captured, effect,
+            &shared, &root, &captured, effect,
         );
     assert!(matches!(result, Err(reason) if reason == "native_runtime_changed"));
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
 
-#[test]
-fn native_projection_retires_after_heartbeat_and_replays_its_retirement() {
+#[tokio::test]
+async fn native_projection_retires_after_heartbeat_and_replays_its_retirement() {
     use crate::services::discord::{inflight, turn_finalizer::native_effects};
     use crate::services::turn_orchestrator::native_settlement::EffectConfirmation;
 
@@ -177,9 +181,10 @@ fn native_projection_retires_after_heartbeat_and_replays_its_retirement() {
     heartbeat.updated_at = "2026-01-01T00:00:01Z".into();
     std::fs::write(&path, serde_json::to_vec(&heartbeat).unwrap()).unwrap();
     let root = runtime.path().canonicalize().unwrap();
+    let shared = b2b_shared(None);
     let effect = blake3::hash(b"heartbeat projection effect");
     for _ in 0..2 {
-        let result = native_effects::stage_projection_for_tests(&root, &captured, effect);
+        let result = native_effects::stage_projection_for_tests(&shared, &root, &captured, effect);
         assert!(matches!(result, Ok(EffectConfirmation::ProjectionRetired)));
         assert!(!path.exists());
     }

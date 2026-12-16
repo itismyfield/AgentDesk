@@ -25,7 +25,8 @@ use crate::services::tui_o::repost::send::{DispatchReport, WireOutcome};
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{
-    LedgerEntry, LedgerState, LocalRetryMark, PieceDisposition, PieceOutcome, PieceRecord, Unsent,
+    LedgerEntry, LedgerState, LocalRetryMark, PieceDisposition, PieceOutcome, PieceRecord,
+    SettledCoord, Unsent,
 };
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::EpisodePermissionRecord;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin;
@@ -369,6 +370,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             .collect()
     }
 
+    pub(super) fn has_native_reply_anchors(&self) -> bool {
+        self.reply_anchors.is_some()
+    }
+
     pub fn channel(&self) -> u64 {
         self.channel
     }
@@ -453,7 +458,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     }
 
     pub async fn deliver(&mut self, item: &Derived) -> Step {
-        self.deliver_admitted(item, None).await
+        self.deliver_admitted(item, None, None).await
     }
 
     /// As [`Self::deliver`]; a piece with an admission posts only while its exact permit holds.
@@ -461,6 +466,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         &mut self,
         item: &Derived,
         admission: Option<Admission<'_>>,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
         if self.is_stopped() {
             return Step::Stopped;
@@ -469,7 +475,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return step;
         }
         if let Derived::Piece(piece) = item
-            && let Some(step) = self.exclude_tool_result(&piece.unit_key)
+            && let Some(step) = self.exclude_tool_result_at(&piece.unit_key, settled_coord.as_ref())
         {
             return step;
         }
@@ -507,12 +513,18 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             }
             Derived::Excluded { unit_key, reason } => {
                 let (unit_key, reason) = (unit_key.clone(), reason.clone());
-                self.record(LedgerEntry::Excluded { unit_key, reason })
-                    .map_or_else(|step| step, |()| Step::Done)
+                self.record(LedgerEntry::Excluded {
+                    unit_key,
+                    reason,
+                    settled_coord,
+                })
+                .map_or_else(|step| step, |()| Step::Done)
             }
-            Derived::Piece(piece) => self.deliver_piece(piece, admission).await,
+            Derived::Piece(piece) => {
+                Box::pin(self.deliver_piece(piece, admission, settled_coord)).await
+            }
             Derived::Image(piece, attachment) => {
-                self.deliver_image(piece, attachment, admission).await
+                Box::pin(self.deliver_image(piece, attachment, admission, settled_coord)).await
             }
         }
     }
@@ -524,8 +536,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         admission: Option<Admission<'_>>,
         local_retry: Option<LocalRetryMark>,
         approved: Option<u64>,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
-        self.send_prepared(piece, admission, local_retry, approved, None)
+        self.send_prepared(piece, admission, local_retry, approved, None, settled_coord)
             .await
     }
 
@@ -536,8 +549,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         local_retry: Option<LocalRetryMark>,
         approved: Option<u64>,
         attachment: Option<&ImageAttachment>,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
-        if let Some(step) = self.exclude_tool_result(&piece.unit_key) {
+        if let Some(step) = self.exclude_tool_result_at(&piece.unit_key, settled_coord.as_ref()) {
             return step;
         }
         let reply_to = match self.reply_for(piece).await {
@@ -568,7 +582,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 {
                     return Err(Refusal::Later);
                 }
-                super::input_notices::admission::admit_notice(piece, store, Some(owners), native, |store| {
+                super::input_notices::admission::admit_notice(piece, store, Some(owners), native, settled_coord.as_ref(), |store| {
                     // The exact permit is checked first and its lock held through the first poll.
                     let mut start = || {
                         let prepared = || LedgerEntry::Prepared {
@@ -715,9 +729,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             }
         };
         let step = if attachment.is_some() {
-            self.record_image_outcome(serial, outcome)
+            self.record_image_outcome(serial, outcome, settled_coord)
         } else {
-            self.record_outcome(serial, &piece.payload, outcome).await
+            self.record_outcome(serial, &piece.payload, outcome, settled_coord)
+                .await
         };
         drop(held);
         step
@@ -725,6 +740,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 
     /// Settles the one `Prepared` without a result, if any, before anything else is posted.
     pub(super) async fn settle_open(&mut self) -> Result<(), Step> {
+        self.settle_open_at(None).await
+    }
+
+    async fn settle_open_at(&mut self, current: Option<(u64, SettledCoord)>) -> Result<(), Step> {
         let ledger = self.store.ledger();
         let Some((serial, open)) = ledger.unresolved() else {
             return Ok(());
@@ -785,6 +804,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     msg_id,
                     tool_card_members: open.tool_card_members.clone(),
                     confirmation: None,
+                    settled_coord: current
+                        .filter(|(current, _)| *current == serial)
+                        .map(|(_, coord)| coord),
                 },
                 None,
             ),
@@ -943,7 +965,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
                 return;
             }
             let payload = open.payload.clone();
-            self.record_outcome(serial, &payload, outcome).await;
+            self.record_outcome(serial, &payload, outcome, None).await;
         }
     }
 }
