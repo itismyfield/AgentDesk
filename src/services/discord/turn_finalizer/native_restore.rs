@@ -344,7 +344,9 @@ impl RestoredInput {
                         // retries this debt once the receipt can commit.
                         return Ok(());
                     };
-                    if !super::super::terminal_handler::NativeCleanup::retire_row(shared, &row, committed) {
+                    if !super::super::terminal_handler::NativeCleanup::retire_row(
+                        shared, &row, committed,
+                    ) {
                         return Err("native boot row CAS deferred".into());
                     }
                 }

@@ -26,13 +26,19 @@ impl GuardedClearOutcome {
         receipt_committed: bool,
         before_remove: impl FnOnce(&InflightTurnState) -> bool,
     ) -> (Self, SnapshotClearDetail) {
-        Self::checked(provider, snapshot, receipt_committed, |current| {
-            snapshot
-                .hosted_execution_nonce
-                .as_ref()
-                .is_some_and(|nonce| !nonce.is_empty())
-                && current.hosted_execution_nonce == snapshot.hosted_execution_nonce
-        }, before_remove)
+        Self::checked(
+            provider,
+            snapshot,
+            receipt_committed,
+            |current| {
+                snapshot
+                    .hosted_execution_nonce
+                    .as_ref()
+                    .is_some_and(|nonce| !nonce.is_empty())
+                    && current.hosted_execution_nonce == snapshot.hosted_execution_nonce
+            },
+            before_remove,
+        )
     }
 
     pub(in crate::services::discord) fn for_downtime(
@@ -40,11 +46,17 @@ impl GuardedClearOutcome {
         snapshot: &InflightTurnState,
         accepts: impl FnOnce(&InflightTurnState) -> bool,
     ) -> Self {
-        Self::checked(provider, snapshot, true, |current| {
-            current.restart_generation == snapshot.restart_generation
-                && current.restart_attempt == snapshot.restart_attempt
-                && accepts(current)
-        }, |_| true)
+        Self::checked(
+            provider,
+            snapshot,
+            true,
+            |current| {
+                current.restart_generation == snapshot.restart_generation
+                    && current.restart_attempt == snapshot.restart_attempt
+                    && accepts(current)
+            },
+            |_| true,
+        )
         .0
     }
 
@@ -268,7 +280,11 @@ pub(super) fn clear_if_matches_generation_and_episode_in_root(
         expected,
         expected_generation,
         (expected_finalizer_turn_id, expected_episode),
-        (false, |_: &InflightTurnState| true, |_: &InflightTurnState| true),
+        (
+            false,
+            |_: &InflightTurnState| true,
+            |_: &InflightTurnState| true,
+        ),
     )
 }
 
@@ -279,7 +295,11 @@ fn clear_snapshot_checked(
     expected: &InflightTurnIdentity,
     expected_generation: (&str, u64),
     expected_pin: (u64, Option<&super::super::InflightEpisodePin>),
-    runtime: (bool, impl FnOnce(&InflightTurnState) -> bool, impl FnOnce(&InflightTurnState) -> bool),
+    runtime: (
+        bool,
+        impl FnOnce(&InflightTurnState) -> bool,
+        impl FnOnce(&InflightTurnState) -> bool,
+    ),
 ) -> (GuardedClearOutcome, SnapshotClearDetail) {
     let (receipt_committed, runtime_matches, before_remove) = runtime;
     let (expected_updated_at, expected_save_generation) = expected_generation;
@@ -335,7 +355,10 @@ fn clear_snapshot_checked(
         );
     }
     if !before_remove(&state) {
-        return (GuardedClearOutcome::IoError, detail("retirement_failed", observed));
+        return (
+            GuardedClearOutcome::IoError,
+            detail("retirement_failed", observed),
+        );
     }
     log_inflight_remove(
         provider,

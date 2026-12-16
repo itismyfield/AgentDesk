@@ -569,7 +569,11 @@ async fn native_completion_retires_only_its_unconfirmed_placeholder() {
     {
         let shared = b2b_shared(None);
         let channel = 1_430_000_000_000_009_432 + offset as u64 * 10;
-        let f = Fixture::at(root.path().join(format!("runtime/{case}.json")), channel, true);
+        let f = Fixture::at(
+            root.path().join(format!("runtime/{case}.json")),
+            channel,
+            true,
+        );
         let anchor = channel + 2;
         let deny_once = AtomicBool::new(case == "delayed");
         let discord = MockDiscord::start_with(Arc::new(move |method, path| {
@@ -587,28 +591,34 @@ async fn native_completion_retires_only_its_unconfirmed_placeholder() {
             })
         })).await;
         let _http = (case != "delayed").then(|| test_rest::install(discord.http.clone()));
-    let (key, actor) = b2b_active(&f, &shared).await;
-    let mut row = b2b_row(&f);
-    row.current_msg_id = anchor;
-    inflight::save_inflight_state(&row).unwrap();
-    assert!(!crate::services::tui_o::turn_mode::transcript_turns(channel));
-    let prepared = NativePrepared::capture(
-        &f.history, NS, f.ticket.clone(), key, Some(actor), &shared,
-    )
-    .await
-    .unwrap();
-    let batch = b2b_batch(&f);
-    let target = &f.ticket.source.as_ref().unwrap().target;
-    prepared.any_key(&f.history).unwrap();
-    let cleanup = prepared
-        .admit(&batch, &batch, 0, target, &f.history, &shared)
-        .await
-        .unwrap();
-    assert!(b2b_submit(&shared, cleanup.clone(), &f.history).await.unwrap());
-    assert!(on_disk(channel).is_none() && cleanup_complete(&f));
-    assert!(b2b_submit(&shared, cleanup, &f.history).await.unwrap());
-    let queued = |id| orphans::is_queued(&ProviderKind::Claude, &shared.token_hash, channel, id);
-    assert!(!queued(row.user_msg_id));
+        let (key, actor) = b2b_active(&f, &shared).await;
+        let mut row = b2b_row(&f);
+        row.current_msg_id = anchor;
+        inflight::save_inflight_state(&row).unwrap();
+        assert!(!crate::services::tui_o::turn_mode::transcript_turns(
+            channel
+        ));
+        let prepared =
+            NativePrepared::capture(&f.history, NS, f.ticket.clone(), key, Some(actor), &shared)
+                .await
+                .unwrap();
+        let batch = b2b_batch(&f);
+        let target = &f.ticket.source.as_ref().unwrap().target;
+        prepared.any_key(&f.history).unwrap();
+        let cleanup = prepared
+            .admit(&batch, &batch, 0, target, &f.history, &shared)
+            .await
+            .unwrap();
+        assert!(
+            b2b_submit(&shared, cleanup.clone(), &f.history)
+                .await
+                .unwrap()
+        );
+        assert!(on_disk(channel).is_none() && cleanup_complete(&f));
+        assert!(b2b_submit(&shared, cleanup, &f.history).await.unwrap());
+        let queued =
+            |id| orphans::is_queued(&ProviderKind::Claude, &shared.token_hash, channel, id);
+        assert!(!queued(row.user_msg_id));
         if case == "delayed" {
             assert!(queued(anchor));
             let mut successor = row.clone();
@@ -626,12 +636,25 @@ async fn native_completion_retires_only_its_unconfirmed_placeholder() {
             assert!(queued(anchor));
             assert_eq!(drain().await, 1);
         } else {
-            poll_within(async || {
-                (!queued(anchor)).then_some(()).ok_or_else(|| case.into())
-            }, WAIT_CAP, "native placeholder retirement").await.unwrap();
+            poll_within(
+                async || (!queued(anchor)).then_some(()).ok_or_else(|| case.into()),
+                WAIT_CAP,
+                "native placeholder retirement",
+            )
+            .await
+            .unwrap();
         }
         assert!(!queued(anchor));
-        assert_eq!(discord.calls_for(channel).iter().filter(|call| call.starts_with("DELETE") && call.ends_with(&format!("/messages/{anchor}"))).count(), deletes, "{case}");
+        assert_eq!(
+            discord
+                .calls_for(channel)
+                .iter()
+                .filter(|call| call.starts_with("DELETE")
+                    && call.ends_with(&format!("/messages/{anchor}")))
+                .count(),
+            deletes,
+            "{case}"
+        );
     }
 }
 

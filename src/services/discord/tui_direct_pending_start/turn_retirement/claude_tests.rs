@@ -45,7 +45,18 @@ fn claude_takeover_keeps_transcript_idle_while_legacy_is_unfinished() {
         Confirmation::Retry("the taken execution has not ended".into())
     );
     let mut row = inflight::InflightTurnState::new(
-        ProviderKind::Claude, channel, None, 1, 7, 8, "hi".into(), None, None, None, None, 0,
+        ProviderKind::Claude,
+        channel,
+        None,
+        1,
+        7,
+        8,
+        "hi".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
     );
     inflight::save_inflight_state(&row).unwrap();
     finish_prompt(&takeover);
@@ -68,7 +79,12 @@ fn claude_takeover_keeps_transcript_idle_while_legacy_is_unfinished() {
     assert_eq!(confirm(), Confirmation::Confirmed);
     let _confirmed = TestConfirmation::confirmed(channel);
     assert_eq!(
-        store().unwrap().takeover_end(channel).unwrap().unwrap().basis,
+        store()
+            .unwrap()
+            .takeover_end(channel)
+            .unwrap()
+            .unwrap()
+            .basis,
         "transcript_idle"
     );
 }

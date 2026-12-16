@@ -20,7 +20,7 @@ fn enqueue_pending_bind_in_root(
     panel_msg_id: u64,
     turn_identity: Option<InflightTurnIdentity>,
 ) {
-    upsert_entry_in_root(
+    let _ = upsert_entry_in_root(
         root,
         provider,
         token_hash,

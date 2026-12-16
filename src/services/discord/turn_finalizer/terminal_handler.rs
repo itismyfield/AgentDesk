@@ -757,10 +757,13 @@ impl NativeCleanup {
         row: &super::super::inflight::InflightTurnState,
         committed: bool,
     ) -> bool {
-        use super::super::{inflight::GuardedClearOutcome, status_panel_orphan_store as orphans};
+        use super::super::inflight::GuardedClearOutcome;
         let mut anchor = None;
         let (cleared, detail) = GuardedClearOutcome::retire_native_snapshot(
-            &ProviderKind::Claude, row, committed, |current| {
+            &ProviderKind::Claude,
+            row,
+            committed,
+            |current| {
                 let id = current.current_msg_id;
                 if current.anchorless_turn_mode
                     || current.terminal_delivery_completed()
@@ -774,21 +777,18 @@ impl NativeCleanup {
                     return true;
                 }
                 anchor = Some(id);
-                orphans::enqueue_native_placeholder(&shared.token_hash, current.channel_id, id)
+                shared.enqueue_native_placeholder(current.channel_id, id)
             },
         );
         if cleared == GuardedClearOutcome::Cleared
             && let Some(id) = anchor
-            && let Some(http) = shared.serenity_http_or_token_fallback()
         {
-            let channel = row.channel_id;
-            let shared = shared.clone();
-            tokio::spawn(async move {
-                orphans::drain_one(&http, &shared, &ProviderKind::Claude, &shared.token_hash, channel, id).await;
-            });
+            shared.retry_native_placeholder(row.channel_id, id);
         }
-        matches!((cleared, detail.reason),
-            (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found"))
+        matches!(
+            (cleared, detail.reason),
+            (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
+        )
     }
 
     pub async fn drive(
