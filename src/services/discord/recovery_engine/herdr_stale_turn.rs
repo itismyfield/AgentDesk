@@ -48,6 +48,13 @@ pub async fn release_if_idle(
     Some(release(shared, provider, channel, row).await.is_some())
 }
 
+fn outside_closed_scope(row: &inflight::InflightTurnState) -> bool {
+    row.long_running_placeholder_active
+        || row.restart_mode.is_some()
+        || row.rebind_origin
+        || row.herdr_before_start_stop.is_some()
+}
+
 async fn bound(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -74,10 +81,7 @@ async fn bound(
         || row.runtime_kind_unknown_on_disk
         || row.turn_source != inflight::TurnSource::Managed
         || !inflight::row_is_current_generation(row, generation)
-        || row.long_running_placeholder_active
-        || row.restart_mode.is_some()
-        || row.rebind_origin
-        || row.herdr_before_start_stop.is_some()
+        || outside_closed_scope(row)
         || id == 0
         || nonce != saved.turn_nonce
         || row.hosted_execution_nonce.as_deref() != Some(&start.execution_nonce)
@@ -289,6 +293,9 @@ impl SharedData {
             if row.herdr_turn_start.is_some()
                 && turn_finalizer::native_prepare::holds_row(self, &row).await
             {
+                if outside_closed_scope(&row) {
+                    return Ok(None);
+                }
                 return collect(self, channel, row)
                     .await
                     .ok_or_else(|| "closed episode unproved".into());
