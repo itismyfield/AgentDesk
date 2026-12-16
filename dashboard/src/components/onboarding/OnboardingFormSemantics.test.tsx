@@ -57,6 +57,10 @@ function renderStep1(tr = english): HTMLDivElement {
 }
 
 describe("onboarding form semantics", () => {
+  it("names the required provider and communication bots in the English introduction", () => {
+    expect(renderStep1().querySelector("h2 + p")?.textContent).toContain("(Provider + Communication)");
+  });
+
   it("offers only registered providers, never the retired Gemini", () => {
     for (const tr of [english, korean]) {
       const step = renderStep1(tr);

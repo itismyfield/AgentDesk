@@ -533,9 +533,7 @@ pub struct CompleteBody {
     pub token: String,
     pub announce_token: Option<String>,
     pub notify_token: Option<String>,
-    #[serde(alias = "command_token_2")]
     pub provider_token_2: Option<String>,
-    #[serde(alias = "command_provider_2")]
     pub provider_provider_2: Option<String>,
     #[serde(default)]
     pub guild_id: String,

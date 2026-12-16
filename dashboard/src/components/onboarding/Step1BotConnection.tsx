@@ -101,7 +101,7 @@ export function Step1BotConnection({
         <p className="mt-1 text-xs leading-5" style={{ color: "var(--th-text-muted)" }}>
           {tr(
             "AgentDesk는 Discord 봇을 통해 AI 에이전트를 운영합니다. 각 봇의 역할이 다르므로 최소 2개(프로바이더 봇 + 통신 봇)가 필요합니다.",
-            "AgentDesk runs AI agents through Discord bots. You need at least 2 bots (Command + Communication).",
+            "AgentDesk runs AI agents through Discord bots. You need at least 2 bots (Provider + Communication).",
           )}
         </p>
       </div>
