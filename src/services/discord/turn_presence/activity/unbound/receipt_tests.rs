@@ -286,16 +286,7 @@ async fn routine_receipt_survives_reset_and_starts_one_provider_turn_pg() {
         let run = claimed.run_id.clone();
         let mut turn = ProviderTurn::arm(thread, parent);
         let outcome = executor
-            .start_agent_run(
-                &store,
-                claimed,
-                "brief".into(),
-                None,
-                None,
-                None,
-                None,
-                false,
-            )
+            .start_agent_run(&store, claimed, "brief".into(), None, None, None, false)
             .await
             .unwrap();
         assert_eq!(outcome.status, "running", "{outcome:?}");
@@ -384,7 +375,6 @@ async fn routine_receipt_survives_reset_and_starts_one_provider_turn_pg() {
             &store,
             claimed,
             "process brief".into(),
-            None,
             None,
             None,
             None,
@@ -577,7 +567,6 @@ async fn routine_receipt_survives_reset_and_starts_one_provider_turn_pg() {
             &store,
             claimed,
             "already processed routine receipt".into(),
-            None,
             None,
             None,
             None,

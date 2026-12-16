@@ -76,7 +76,6 @@
 pub(crate) use adk_engine::ui;
 pub(crate) use adk_runtime::config;
 pub(crate) use adk_runtime::config_live_reload;
-pub(crate) use adk_runtime::credential;
 pub(crate) use adk_runtime::db;
 pub(crate) use adk_runtime::domain;
 pub(crate) use adk_runtime::logging;
@@ -92,12 +91,10 @@ pub use adk_runtime::config::test_env::panic_probe as test_env_panic_probe;
 mod enum_label_macros;
 
 pub mod services {
-    pub(crate) use adk_engine::services::agent_channels;
     pub(crate) use adk_engine::services::agents;
     pub(crate) use adk_engine::services::api_friction;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::discord_config_audit;
-    pub(crate) use adk_engine::services::discord_dm_reply_store;
     pub(crate) use adk_engine::services::dispatched_sessions;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::hang_forensics;
@@ -387,10 +384,7 @@ pub mod services {
             LeaseOutcome, LeaseSnapshot, lease_now_ms,
         };
         use discord_io::rate_limit_wait;
-        pub use discord_io::{
-            retry_failed_dm_notifications, send_file_to_channel, send_message_to_channel,
-            send_message_to_user,
-        };
+        pub use discord_io::{send_file_to_channel, send_message_to_channel, send_message_to_user};
         use formatting::{
             format_for_discord, format_tool_input, send_long_message_raw, truncate_str,
         };
