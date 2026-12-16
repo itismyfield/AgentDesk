@@ -40,10 +40,6 @@ impl Shared {
 }
 
 impl HerdrTransport for Shared {
-    fn supports_session_snapshot(&self) -> bool {
-        self.transport.supports_session_snapshot()
-    }
-
     fn call(&self, call: &HerdrCall) -> (HerdrOutcome, Witnessed) {
         if let Some(witness) = &self.witness {
             let outcome = self.transport.call_with_witness(call, witness);

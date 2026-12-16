@@ -931,25 +931,17 @@ impl HerdrPaneView {
             next_id: &self.next_id,
             pane: &self.pane,
         };
-        if self.transport.supports_session_snapshot() {
-            let call = next_call(&self.next_id, HerdrRequest::SessionSnapshot {});
-            let (outcome, answered) = self.transport.call(&call);
-            match answered.as_ref() {
-                Ok(answered) if answered != witness => return Err(WitnessChanged::Snapshot),
-                Err(why) => return Ok(unreadable(why)),
-                _ => {}
-            }
-            match contract::snapshot_observation(&call, outcome, &self.pane).presence() {
-                HostPresence::Present => {}
-                HostPresence::Missing => return Ok(PaneReading::Missing),
-                other => return Ok(unreadable(&other)),
-            }
-        } else {
-            match self.transport.hello() {
-                Ok(hello) if &hello.witness != witness => return Err(WitnessChanged::Snapshot),
-                Ok(hello) if hello.protocol == super::herdr::model::HERDR_PROTOCOL => {}
-                other => return Ok(unreadable(&other)),
-            }
+        let call = next_call(&self.next_id, HerdrRequest::SessionSnapshot {});
+        let (outcome, answered) = self.transport.call(&call);
+        match answered.as_ref() {
+            Ok(answered) if answered != witness => return Err(WitnessChanged::Snapshot),
+            Err(why) => return Ok(unreadable(why)),
+            _ => {}
+        }
+        match contract::snapshot_observation(&call, outcome, &self.pane).presence() {
+            HostPresence::Present => {}
+            HostPresence::Missing => return Ok(PaneReading::Missing),
+            other => return Ok(unreadable(&other)),
         }
         let (read, answered) = reads.processes();
         match answered.as_ref() {

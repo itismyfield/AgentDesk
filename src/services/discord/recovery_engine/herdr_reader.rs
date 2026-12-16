@@ -804,9 +804,6 @@ pub async fn first_input_hold(
     if SessionTransitionLease::borrow(shared.as_ref(), channel, &held).is_err() {
         return Some(FirstInputHold::Reconnect);
     }
-    if !crate::services::provider_hosting::provider_tui_hosting_driver_available(provider) {
-        return (!scope.current()).then_some(FirstInputHold::Reconnect);
-    }
     if let Some(ready) = scope.ready(record) {
         return (!thread_host::runs_herdr(channel.get())
             && !scope.publish(pool, &row, record, ready).await)

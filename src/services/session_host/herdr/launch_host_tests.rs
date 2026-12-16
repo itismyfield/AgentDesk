@@ -919,6 +919,8 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
     write_instance_owner(&baseline);
     let pair_before_input = Arc::new(AtomicBool::new(false));
     {
+        let protocol = Arc::new(AtomicU32::new(22));
+        let snapshot_protocol = protocol.clone();
         let observed = pair_before_input.clone();
         let owner_path = owner_path.clone();
         let server_cwd = cwd.clone();
@@ -926,6 +928,11 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
             instance.herdr.socket.clone(),
             std::process::id(),
             Box::new(move |request, _| match request["method"].as_str() {
+                Some("session.snapshot") => json!({"type":"session_snapshot","snapshot":{
+                    "version":"0.9.5","protocol":snapshot_protocol.load(Ordering::SeqCst),"panes":[{
+                        "pane_id":"w1:p1","workspace_id":"w1","tab_id":"w1:t1","revision":0
+                    }]
+                }}),
                 Some("pane.process_info") => process_info(json!(10), Some(&[20])),
                 Some("workspace.create") => json!({"type":"workspace_created", "root_pane":{
                     "pane_id":"w1:p1","workspace_id":"w1","tab_id":"w1:t1","revision":0,"cwd":server_cwd
@@ -1024,20 +1031,19 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
             let os = FakeOs::launched(env_naming(&context(&request.nonce)));
             let view = registry.view(&stored).unwrap().with_os(Arc::new(os));
             let before = server.methods().len();
-            assert!(matches!(view.read_execution(), PaneReading::Present {
+            let reading = view.read_execution();
+            assert!(matches!(&reading, PaneReading::Present {
                 provider: PaneProvider::Execution(process), root,
-            } if process.pid == 20 && root.pid == 10));
+            } if process.pid == 20 && root.pid == 10), "{reading:?}");
             let calls = server.methods();
-            assert_eq!(calls[before], "ping");
+            assert_eq!(calls[before], "session.snapshot");
             assert!(
                 calls[before + 1..]
                     .iter()
                     .all(|method| method == "pane.process_info")
             );
-            let pong = server.pong.lock().unwrap().clone();
-            server.pong.lock().unwrap()["protocol"] = json!(21);
+            protocol.store(21, Ordering::SeqCst);
             assert!(matches!(view.read_execution(), PaneReading::Unreadable(_)));
-            *server.pong.lock().unwrap() = pong;
         }
         for target in [Some("unowned:pane"), None] {
             let configured = HerdrEndpoint::new(
@@ -1110,6 +1116,12 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
                 .admitted_witness()
                 .is_none()
         );
+        let snapshot = host.call(HerdrRequest::SessionSnapshot {});
+        let transport = &host.endpoint(&instance_launch(&server)).unwrap().1;
+        assert!(matches!(
+            transport.call(&snapshot).0,
+            Err(contract::HerdrTransportError::NotSent(_))
+        ));
         assert!(server.methods().is_empty(), "mismatched identity sent RPC");
         if wrong_pid {
             assert_eq!(

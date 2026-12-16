@@ -233,10 +233,6 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
 }
 
 impl<F: HerdrFraming> HerdrTransport for HerdrSocketTransport<F> {
-    fn supports_session_snapshot(&self) -> bool {
-        !test_instance::requested()
-    }
-
     fn call(&self, call: &HerdrCall) -> (HerdrOutcome, Witnessed) {
         if !call.request.is_read_only() {
             let error = "a mutation needs a verified server witness".to_string();

@@ -145,116 +145,6 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
     server.abort();
 }
 
-fn queued_request() -> Intervention {
-    Intervention {
-        author_id: UserId::new(42010),
-        author_is_bot: false,
-        message_id: MessageId::new(42011),
-        queued_generation: 1,
-        source_message_ids: vec![MessageId::new(42011)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: "preserve this queued request".into(),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn recorded_completion_with_bound_host_kicks_off_the_next_turn_once_pg() {
-    use crate::db::dispatched_sessions::hosted_execution::{
-        HostedLookup, HostedState,
-        test_support::{owner, record},
-    };
-    use crate::services::cluster::intake_turn::IntakeExecution;
-    use crate::services::discord::recovery_engine::{
-        herdr_attach::HerdrSourceAttach, herdr_reader::first_input_waits,
-        host_reconcile::reconcile_hosted,
-    };
-    use crate::services::discord::shared_state::QueuedRun;
-
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = ChannelId::new(42003);
-    let provider = ProviderKind::Antigravity;
-    let hosts = move || {
-        crate::config::session_hosts::force_for_test(
-            Some("test-node"),
-            &[(channel.get(), "test-node")],
-        )
-    };
-    let _hosts = hosts();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(move || std::mem::forget(hosts()))
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-    let mut owner = owner(&channel.to_string());
-    owner.provider = provider.as_str().to_owned();
-    owner.logical_key = provider.build_tmux_session_name("queue-agy");
-    owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
-    let mut row = record(&owner, "0123456789abcdef0123456789abcdef", HostedState::Bound);
-    row.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
-    row.source_ref.initial_source = Some("relay.jsonl".into());
-    let at = row.location.as_mut().unwrap();
-    at.endpoint_config_key = "test-node-endpoint".into();
-    at.socket_addr = "/adk/herdr/agentdesk.sock".into();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, $5, 'idle', 'discord_channel', $2, $3, $4)")
-        .bind(&owner.logical_key)
-        .bind(&owner.discord_token_hash)
-        .bind(&owner.channel_id)
-        .bind(serde_json::to_value(&row).unwrap())
-        .bind(provider.as_str())
-        .execute(&pool).await.unwrap();
-    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let data = Arc::get_mut(&mut shared).unwrap();
-    Arc::get_mut(&mut data.engine).unwrap().provider = provider.clone();
-    data.settings.get_mut().provider = provider.clone();
-    data.token_hash = owner.discord_token_hash;
-    data.restart.current_generation = 1;
-    data.router_ports.queued_head_ready = |_, _| false;
-    data.router_ports.attach_restarted_herdr_source = |_, seen, _, reader| Box::pin(async move {
-        HerdrSourceAttach::Refused(reconcile_hosted(&HostedLookup::Found(seen.clone()), reader))
-    });
-    data.router_ports.promote_readiness_blocked = |_, _, _| Box::pin(async { false });
-    data.router_ports.admit_and_finish_queued = |_, admission, _| Box::pin(async move {
-        assert_eq!(admission.intervention.message_id.get(), 42011);
-        assert!(admission.dispatch_lease.is_some());
-        QueuedRun::Finished(Ok(IntakeExecution::Executed))
-    });
-    let lock = shared.session_transition_locks.lock(channel).lock_owned().await;
-    assert!(first_input_waits(&shared, &provider, channel).await);
-    drop(lock);
-    let next = queued_request();
-    let first = MessageId::new(42009);
-    assert!(mailbox_try_start_turn(
-        &shared, channel, Arc::new(CancelToken::new()), next.author_id, first,
-    ).await);
-    assert!(mailbox_finish_turn_if_matches(&shared, &provider, channel, first)
-        .await.removed_token.is_some());
-    shared.mailbox(channel).replace_queue(
-        vec![next], queue_persistence_context(&shared, &provider, channel),
-    ).await;
-    let (http, _, server) = mock_discord().await;
-    let deps = IntakeDeps {
-        http: &http, cache: None, ctx_for_chained_dispatch: None, shared: &shared, token: "queue-test",
-    };
-    assert!(kickoff_idle_queue_channel(&deps, &provider, channel).await.started);
-    assert!(!kickoff_idle_queue_channel(&deps, &provider, channel).await.started);
-    server.abort();
-    drop(shared);
-    pool.close().await;
-    db.drop().await;
-    });
-}
-
 #[tokio::test]
 async fn rest_queue_rejected_by_changed_policy_keeps_durable_head_and_lease_free() {
     let root = tempfile::tempdir().unwrap();
@@ -271,7 +161,22 @@ async fn rest_queue_rejected_by_changed_policy_keeps_durable_head_and_lease_free
     transport.http = http;
     let channel = ChannelId::new(42002);
     let provider = ProviderKind::Claude;
-    let head = queued_request();
+    let head = Intervention {
+        author_id: UserId::new(42010),
+        author_is_bot: false,
+        message_id: MessageId::new(42011),
+        queued_generation: 1,
+        source_message_ids: vec![MessageId::new(42011)],
+        source_message_queued_generations: Vec::new(),
+        source_text_segments: Vec::new(),
+        text: "preserve this queued request".into(),
+        mode: InterventionMode::Soft,
+        created_at: Instant::now(),
+        reply_context: None,
+        has_reply_boundary: false,
+        merge_consecutive: false,
+        pending_uploads: Vec::new(),
+    };
     shared
         .mailbox(channel)
         .replace_queue(
