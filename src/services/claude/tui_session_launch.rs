@@ -788,11 +788,12 @@ fi
         let system_prompt = "keep this\nexec rm -rf /tmp/never";
         // What Herdr hands every process in the pane (same set through 0.9.5), launch command included.
         const PANE_ID: &str = "w1:p1";
-        const PANE_ENV: [&str; 7] = [
+        const PANE_ENV: [&str; 8] = [
             "HERDR_ENV",
             "HERDR_PANE_ID",
             "HERDR_BIN_PATH",
             "HERDR_SOCKET_PATH",
+            "HERDR_SESSION",
             "HERDR_TAB_ID",
             "HERDR_WORKSPACE_ID",
             "HERDR_CONFIG_PATH",
@@ -910,6 +911,7 @@ fi
                 PANE_ID,
                 "pane-HERDR_BIN_PATH",
                 "/overlay/herdr.sock",
+                "pane-HERDR_SESSION",
                 "pane-HERDR_TAB_ID",
                 "pane-HERDR_WORKSPACE_ID",
                 "pane-HERDR_CONFIG_PATH"

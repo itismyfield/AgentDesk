@@ -473,6 +473,7 @@ pub(super) async fn handle_text_message(
             &provider,
             channel_id,
             fast_mode_channel_id,
+            Some((intake_runtime_transition.guard(), None)),
         )
         .await;
         let prompt_prep_started = std::time::Instant::now();
