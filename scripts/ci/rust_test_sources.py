@@ -112,13 +112,9 @@ def rust_tokens(text, *, extended=False):
             if literal:
                 index = literal.end()
                 continue
-        if extended and text.startswith("r#", index):
-            raw_ident = IDENT.match(text, index + 2)
-            if raw_ident:
-                tokens.append(RustToken(raw_ident.group(), line, "ident", index))
-                index = raw_ident.end()
-                continue
-        ident = IDENT.match(text, index)
+        raw_ident = (IDENT.match(text, index + 2)
+                     if extended and text.startswith("r#", index) else None)
+        ident = raw_ident or IDENT.match(text, index)
         if ident:
             tokens.append(RustToken(ident.group(), line, "ident", index))
             index = ident.end()
