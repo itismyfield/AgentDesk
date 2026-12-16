@@ -587,6 +587,37 @@ class AgyRotation(CellFixture):
                 row = self.latest()["occurrences"][0]
                 self.assertEqual((row["functional_status"], row["timeout"]), (functional, elapsed == 240))
 
+    def test_up_rejection_survives_in_deploy_result_and_e66_occurrence(self):
+        config = instance.load_config(self.config)
+        binary = config["worktree"] / "target/debug/agentdesk"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"bin")
+        config["admission"].write_text('{"kind": "admission"}')
+        detail = "resource capacity differs from its declared bound"
+
+        def rejected(argv, *, stdout, **kwargs):
+            stdout.write(b'{"status":"HOLD"}\n')
+            stdout.write(json.dumps({"status": "REJECTED", "reason": detail}).encode() + b"\nexit 2\n")
+            child = mock.Mock(stdin=io.StringIO())
+            child.poll.return_value = 2
+            return contextlib.nullcontext(child)
+
+        with mock.patch.object(Path, "home", return_value=self.root):
+            result = instance.live_run(config, "u1", HEAD, mock.Mock(), popen=rejected)
+        self.deploys.return_value = result
+        self.reply(driver.report(result, config, "r1"))
+        with mock.patch("time.time", return_value=100):
+            instance.enqueue(self.config, "deploy-rejected", HEAD)
+        self.tick(100)
+
+        deploy = read_json(config["state_dir"] / "results/deploy-rejected.json", {})
+        row = self.latest()["occurrences"][0]
+        expected = f"up_exited:REJECTED:{detail}"
+        self.assertEqual((deploy["reasons"]["instance"], row["reason"]), ([expected], expected))
+        self.assertEqual(read_json(Path(row["driver_report_path"]), {})["reason"], expected)
+        self.assertEqual((deploy["status"], deploy["transmissions"]), ("FAIL", 0))
+        self.assertEqual((row["status"], row["transmissions"], row["request_time"]["requests"]), ("UNEVALUABLE", 0, 0))
+
     def test_e66_start_deadline_reason_survives_in_the_occurrence(self):
         config = instance.load_config(self.config)
         binary = config["worktree"] / "target/debug/agentdesk"
