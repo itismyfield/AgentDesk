@@ -464,10 +464,19 @@ impl SourceCapture {
         Ok(after.len)
     }
 
-    fn reopened_stamps(&self, through: u64) -> io::Result<(Fingerprint, Fingerprint)> {
+    fn reopened_stamp(&self, through: u64, eof_hash: Option<&str>) -> io::Result<Fingerprint> {
         let invalid =
             || io::Error::new(io::ErrorKind::InvalidData, "source changed during restore");
         let fd = self.fingerprint()?;
+        if let Some(before) = &self.verified_open
+            && &fd != before
+            && fd.len <= before.len
+        {
+            let hash = eof_hash.ok_or_else(invalid)?;
+            if before.len != through || self.verify_eof(through, hash)? != fd {
+                return Err(invalid());
+            }
+        }
         let path = Fingerprint::path(&self.source).map_err(|_| invalid())?;
         if fd.len < through
             || path.len < fd.len
@@ -475,18 +484,14 @@ impl SourceCapture {
             || self.captured_through != through
             || (fd.dev, fd.ino) != self.opened
             || (path.dev, path.ino) != self.opened
-            || self
-                .verified_open
-                .as_ref()
-                .is_some_and(|before| &fd != before && fd.len <= before.len)
         {
             return Err(invalid());
         }
-        Ok((fd, path))
+        Ok(path)
     }
 
     pub(crate) fn reopened_len(&self, through: u64) -> io::Result<u64> {
-        self.reopened_stamps(through).map(|(_, path)| path.len)
+        self.reopened_stamp(through, None).map(|path| path.len)
     }
 
     pub(crate) fn reopened_eof(&self, through: u64, hash: &str) -> io::Result<Option<Fingerprint>> {
@@ -495,14 +500,14 @@ impl SourceCapture {
         if self.read_through() != through || self.prefix_hash() != hash {
             return Err(invalid());
         }
-        let (fd, path) = self.reopened_stamps(through)?;
+        let path = self.reopened_stamp(through, Some(hash))?;
         if path.len > through {
             return Ok(None);
         }
-        if Some(&fd) != self.verified_open.as_ref() || path != fd {
+        if self.verified_open.is_none() {
             return Err(invalid());
         }
-        Ok(Some(fd))
+        Ok(Some(path))
     }
 
     /// Checks the retained FD even when its pathname has been unlinked.

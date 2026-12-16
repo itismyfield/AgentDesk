@@ -522,8 +522,11 @@ impl<B: BindingEvents> Sources<B> {
         let cursor = writer.store().cursor(&new).cloned();
         if cursor.is_none() && !self.rotation.links.contains_key(&key) {
             let store = writer.store();
-            let parent =
-                parent_hint.filter(|parent| **parent != new && store.cursor(parent).is_some());
+            let parent = parent_hint.filter(|parent| {
+                !matches!(cause, BindingCause::Clear | BindingCause::Startup)
+                    && **parent != new
+                    && store.cursor(parent).is_some()
+            });
             let log = self.bindings.binding_events_since(self.channel, 0);
             let attached = |source: &SourceId| store.cursor(source).is_some();
             let unread = past_bind::unread_before(log.as_deref().ok(), event.seq, &new, attached);
