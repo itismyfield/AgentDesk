@@ -17,21 +17,6 @@ use crate::services::session_forwarding::loopback_seam;
 const ORIGIN: &str = "origin-node";
 const THIRD: &str = "UPDATE sessions SET instance_id = 'third-node' WHERE session_key = $1";
 
-/// The rig for test `name` in its own child, on a current-thread runtime so every probe runs.
-fn rig_forward(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
-        return None;
-    }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, false);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    Some((rig, runtime))
-}
-
 /// One request as the owner's socket read it off the wire, and what the owner's router answered.
 #[derive(Debug, Clone)]
 struct Received {
@@ -363,7 +348,8 @@ const E08_ROWS: [&str; 6] = [
 // headers. The owner's selection read binds the execution; the origin only relays the answer.
 #[test]
 fn e08_non_owner_real_forward_once_pg() {
-    let Some((rig, runtime)) = rig_forward("e08_non_owner_real_forward_once_pg") else {
+    let name = "e08_non_owner_real_forward_once_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
