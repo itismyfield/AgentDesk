@@ -247,7 +247,7 @@ class Census(unittest.TestCase):
         )
         resolve = root.index("letroute=adk_thread::resolve(shared,channel_id,queued);letchannel_id=route.target;", body)
         binding = root.index(
-            "letSome(mutresolved_role_binding)=adk_thread::turn_binding(deps,route,final_thread_parent.as_ref(),"
+            "letSome(resolved_role_binding)=adk_thread::turn_binding(deps,route,final_thread_parent.as_ref(),"
             "(original_channel_id,&mutpending_uploads,taken),).awaitelse{"
             "returnpre_admission_control::handled_locally(owner).await;};",
             body,

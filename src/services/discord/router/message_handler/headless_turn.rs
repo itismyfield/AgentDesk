@@ -1,5 +1,6 @@
 use super::super::super::mailbox_finish::unwind_unstarted_turn;
 use super::provider_dispatch::producer_panic;
+use super::turn_context::retired_dm_target;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::live_bridge::register_without_requeue as register_headless_original;
@@ -57,6 +58,11 @@ async fn start_reserved_headless_turn_admitted(
     // A prepared delivery retains later host changes under its existing input owner.
     prepared_herdr: bool,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
+    if is_dm_hint == Some(true) || metadata.as_ref().is_some_and(retired_dm_target) {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            "DM turn targets are retired".into(),
+        ));
+    }
     let prompt = prompt.trim();
     if prompt.is_empty() {
         return Err(HeadlessTurnStartError::Internal(
@@ -206,7 +212,6 @@ async fn start_reserved_headless_turn_admitted(
         (shared, channel_id, &provider),
         (metadata.as_ref(), result_thread.is_some()),
         tmux_session_label.as_deref(),
-        is_dm_hint,
         || {
             resolve_headless_workspace(
                 channel_id,
@@ -258,7 +263,6 @@ async fn start_reserved_headless_turn_admitted(
     .await?;
     let mailbox_scope = process_mailbox::ProcessMailboxScope::of(
         isolated_run.as_ref().is_some_and(|run| run.takes_primary),
-        is_dm_hint == Some(true),
         early_thread_parent.is_some(),
     );
     let process_mailbox = process_mailbox::capture(
