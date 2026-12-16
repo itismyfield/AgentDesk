@@ -27,7 +27,7 @@ pub enum ReconcileClearOutcome {
 
 /// The generation fence is fail-open for legacy rows (`born_generation == 0`).
 pub fn row_is_current_generation(state: &InflightTurnState, current_generation: u64) -> bool {
-    state.born_generation != 0 && state.born_generation == current_generation
+    state.born_in_generation(current_generation)
 }
 
 /// Which population a row that the fence ALLOWED belongs to (#5462 S5 §7.2-2).

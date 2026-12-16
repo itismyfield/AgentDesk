@@ -16,7 +16,7 @@ DEPLOY_END = "\n_clean_release_build_cache_after_staging\n"
 # Shell files deploy-release.sh sources, copied verbatim into the dry repo.
 HELPERS = ("lib/deploy_allow_degraded.sh", "lib/deploy_preexisting_degraded.sh",
            "lib/deploy_peer_verdict.sh", "lib/deploy_runtime_guide.sh", "lib/dashboard_build_commit.sh",
-           "lib/deploy_routines.sh")
+           "lib/deploy_routines.sh", "e2e/post_deploy_smoke.sh", "e2e/post_deploy_smoke_log.sh")
 DEFAULTS = """
 ADK_DEFAULT_PORT=1
 setup_sccache_env() { return 1; }
@@ -40,6 +40,13 @@ mv stat strings sleep id lsof chflags ruby psql cksum install pgrep pkill
 basename ln wc hostname cmp""".split()
 
 
+def copy_helpers(repo: Path, scripts: Path) -> None:
+    for helper in HELPERS:
+        target = scripts / helper
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(repo / "scripts" / helper, target)
+
+
 def prepare(root: Path, repo: Path, script: str) -> dict[str, str]:
     """Copy reviewed shell inputs; replace only the deploy tail and dependencies."""
     source = (repo / "scripts" / script).read_text()
@@ -47,15 +54,14 @@ def prepare(root: Path, repo: Path, script: str) -> dict[str, str]:
         if source.count(DEPLOY_END) != 1:
             raise ValueError("dry boundary: expected one deploy cleanup completion")
         source = source.split(DEPLOY_END)[0] + DEPLOY_END
-    for name in ("bin", "home", "tmp", "repo/scripts/lib", "repo/skills", "repo/policies",
+    for name in ("bin", "home", "tmp", "repo/scripts", "repo/skills", "repo/policies",
                  "repo/dashboard/dist", "release/bin", "target"):
         (root / name).mkdir(parents=True)
     scripts = root / "repo/scripts"
     (scripts / script).write_text(source + '\nprintf complete > "$DRY_ROOT/completed"\n')
     (scripts / "_defaults.sh").write_text(DEFAULTS)
     shutil.copyfile(repo / "scripts/release_source.py", scripts / "release_source.py")
-    for helper in HELPERS:
-        (scripts / helper).write_text((repo / "scripts" / helper).read_text())
+    copy_helpers(repo, scripts)
     (root / "shell-env").write_text(SHELL_ENV)
     (root / "repo/dashboard/dist/index.html").write_text("dry dashboard")
     token_source = (repo / "scripts/build_token.py").read_text()

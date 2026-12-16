@@ -323,9 +323,8 @@ fn set_phase(ledger: &mut HeadLedger, phase: HeadPhase) {
     }
 }
 
-fn is_head(head: &PersistedHeadInjection, item: &Intervention, channel_id: ChannelId) -> bool {
-    let payload = |item: &PendingQueueItem| {
-        let mut item = item.clone();
+fn same_queue_payload(a: PendingQueueItem, b: PendingQueueItem) -> bool {
+    let payload = |mut item: PendingQueueItem| {
         item.queue_notice_claimed = None;
         // Restoring queue age may fill absent source clocks; clocks are not frozen payload.
         for source in &mut item.source_message_queued_generations {
@@ -333,9 +332,12 @@ fn is_head(head: &PersistedHeadInjection, item: &Intervention, channel_id: Chann
         }
         serde_json::to_value(item).ok()
     };
-    let same = |a: &PendingQueueItem, b: &PendingQueueItem| payload(a) == payload(b);
+    payload(a).is_some_and(|value| Some(value) == payload(b))
+}
+
+fn is_head(head: &PersistedHeadInjection, item: &Intervention, channel_id: ChannelId) -> bool {
     QueueIdentity::of(item) == head.identity
-        && same(&canonical_item(item, channel_id), &head.original)
+        && same_queue_payload(canonical_item(item, channel_id), head.original.clone())
 }
 
 /// Runs before every queue write: submitted sources leave every item and a reserved head must

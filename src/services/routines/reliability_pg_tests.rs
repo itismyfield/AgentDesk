@@ -7,10 +7,10 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::routine_ports::{
     build_routine_agent_executor, build_routine_discord_logger,
 };
-use crate::services::discord::health::{HealthRegistry, register_bot_auth_for_tests};
 use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_log::routine_thread_delivery_bot;
@@ -114,7 +114,7 @@ async fn agent_start_before_provider_registers_defers_then_fails_after_window_pg
     );
 
     let outcome = executor
-        .start_agent_run(&store, claimed, "run".into(), None, None, None, None, false)
+        .start_agent_run(&store, claimed, "run".into(), None, None, None, false)
         .await
         .unwrap();
     assert_eq!(outcome.status, "deferred", "{outcome:?}");
@@ -136,65 +136,49 @@ async fn agent_start_before_provider_registers_defers_then_fails_after_window_pg
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn dm_agent_start_before_runtime_is_ready_defers_then_fails_after_window_pg() {
+async fn retired_targets_are_closed_before_retry_or_fallback_pg() {
+    use crate::services::routines::agent_executor::owner_hook_tests::STARTS;
+
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     insert_boot_agent(&pool).await;
     let store = store(&pool);
-    let claimed = claim_boot_agent_run(&store).await;
-    let run_id = claimed.run_id.clone();
-    // Registered for the agent's channel but with no Discord client yet: the DM reservation
-    // reports a runtime that is not ready.
-    let registry = Arc::new(HealthRegistry::new());
-    register_bot_auth_for_tests(&registry, "claude", 6551001, None, Vec::new(), false).await;
-    let executor = build_routine_agent_executor(Arc::new(pool.clone()), Some(registry), 60);
-
-    let outcome = executor
-        .start_agent_run(
-            &store,
-            claimed,
-            "run".into(),
-            Some("4242".into()),
-            None,
-            None,
-            None,
-            false,
+    let executor = build_routine_agent_executor(Arc::new(pool.clone()), None, 60);
+    for (index, (mut result, turn, legacy)) in [
+        (json!({"status":"deferred","dm_user_id":"4242"}),None,false),
+        (json!({"status":"started","is_dm":true}),Some("private-turn"),false),
+        (json!({"status":"input_pending","owner_input":{"context":{"metadata":{"delivery_bot":"dm"}}}}),Some("pending-turn"),false),
+        (json!({"status":"retry_scheduled"}),None,true),
+    ].into_iter().enumerate() {
+        let mut definition = new_routine(&format!("private-{index}"), Some("boot-agent"), Some("6551001"));
+        definition.max_retries = Some(3);
+        let routine = store.attach_routine(definition).await.unwrap();
+        let claimed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+        result["prompt"] = json!("private-payload");
+        sqlx::query(
+            "UPDATE routine_runs SET action = 'agent', result_json = $2, turn_id = $3,
+             next_retry_at = CASE WHEN $3::text IS NULL THEN NOW() - INTERVAL '1 second' END,
+             run_spec = CASE WHEN $4 THEN run_spec - 'channel_targets_only' ELSE run_spec END
+             WHERE id = $1",
         )
+        .bind(&claimed.run_id)
+        .bind(result)
+        .bind(turn)
+        .bind(legacy)
+        .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(outcome.status, "deferred", "{outcome:?}");
-    let (status, retry_count, result) = run_row(&pool, &run_id).await;
-    let result = result.expect("deferred result");
-    assert_eq!((status.as_str(), retry_count), ("running", 0));
-    assert_eq!(result["deferred_reason"], "provider_not_ready");
-    assert_eq!(result["dm_user_id"], "4242");
-    assert!(
-        result["error"]
-            .as_str()
-            .is_some_and(|error| error.contains("DM turn for boot-agent and user 4242")),
-        "{result}"
-    );
-
-    // The re-attempt inside the window reserves the DM again and stays deferred.
-    retry_deferred_start(&pool, &run_id, Utc::now() - Duration::minutes(1)).await;
-    let outcomes = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
-    assert_eq!(outcomes[0].status, "deferred", "{outcomes:?}");
-    let (_, retry_count, result) = run_row(&pool, &run_id).await;
-    let result = result.expect("deferred result");
-    assert_eq!(
-        (retry_count, &result["dm_user_id"]),
-        (0, &Value::from("4242"))
-    );
-
-    // Once the window has passed the same error fails the run.
-    retry_deferred_start(&pool, &run_id, Utc::now() - Duration::minutes(11)).await;
-    let outcomes = executor.poll_agent_runs(&store, 10, false).await.unwrap();
-    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
-    assert_eq!(outcomes[0].status, "failed", "{outcomes:?}");
-    let (status, _, _) = run_row(&pool, &run_id).await;
-    assert_eq!(status, "failed");
-
+        let outcomes = STARTS.scope(Default::default(), executor.poll_agent_runs(&store, 10, false)).await.unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].status, "failed");
+        assert_eq!(outcomes[0].error.as_deref(), Some("routine delivery target retired or unverified"));
+        let (status, retry_count, result) = run_row(&pool, &claimed.run_id).await;
+        assert_eq!((status.as_str(),retry_count),("failed",0));
+        assert_eq!(result, outcomes[0].result_json);
+        let saved = result.unwrap().to_string();
+        assert!(!saved.contains("private-payload") && !saved.contains("4242"));
+        assert!(store.list_running_agent_runs(10).await.unwrap().is_empty());
+    }
     pool.close().await;
     db.drop().await;
 }

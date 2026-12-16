@@ -54,7 +54,6 @@ impl IsolatedRoutineProcess {
         (shared, channel_id, provider): (&Arc<SharedData>, ChannelId, &ProviderKind),
         (metadata, visible): (Option<&serde_json::Value>, bool),
         tmux_session_label: Option<&str>,
-        is_dm_hint: Option<bool>,
         workspace: impl FnOnce() -> Option<String>,
     ) -> Result<Option<Self>, HeadlessTurnStartError> {
         let marked = marked_headless(metadata);
@@ -71,8 +70,8 @@ impl IsolatedRoutineProcess {
         if !routine_metadata::routine_process_turn(metadata) {
             return Err(refused("it is not a fresh process attempt"));
         }
-        if is_dm_hint == Some(true) || routine_metadata_agent_id(metadata).is_none() {
-            return Err(refused("it needs its agent and a channel that is no DM"));
+        if routine_metadata_agent_id(metadata).is_none() {
+            return Err(refused("it needs its agent"));
         }
         let label = tmux_session_label.map(str::trim).unwrap_or_default();
         let per_run = match label {
