@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
-pub const READABLE_VERSIONS: [u32; 4] = [1, 2, 3, 4];
+pub const READABLE_VERSIONS: [u32; 5] = [1, 2, 3, 4, 5];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -71,6 +71,7 @@ pub(crate) struct PlanStamp<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Stage {
     Footer,
+    #[serde(rename = "Inflight")]
     Settle,
     Release,
     Queue,
@@ -168,7 +169,7 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=4) && self.receipts.is_empty()
+                matches!(self.version, 2..=5) && self.receipts.is_empty()
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
@@ -204,7 +205,7 @@ impl State {
         let mut positions = std::collections::HashSet::new();
         let mut messages = std::collections::HashSet::new();
         let mut bot = None;
-        self.version == 4
+        matches!(self.version, 4 | 5)
             && !live.execution_nonce.is_nil()
             && live.cards.len() <= 4096
             && live.cards.iter().all(|card| {
@@ -238,7 +239,9 @@ impl State {
     pub(in super::super) fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
         let fingerprint = match (self.version, &self.recorded) {
             (1 | 2, None) if plan.version == 3 => plan.legacy_fingerprint,
-            (3 | 4, Some(source)) if source == plan.recorded && self.version == plan.version => {
+            (3..=5, Some(source))
+                if source == plan.recorded && (self.version == 3) == (plan.version == 3) =>
+            {
                 plan.fingerprint
             }
             _ => return Err(damage("agy delivery version or source mismatch")),
@@ -302,7 +305,7 @@ impl<'a> Journal<'a> {
 
     #[cfg(unix)]
     pub(crate) fn open_recorded(root: &Path, plan: PlanStamp<'_>) -> Result<Self, StoreError> {
-        if plan.version != 4 {
+        if plan.version != 5 {
             return Err(damage("recorded agy replay requires a recorded plan"));
         }
         let dir = recorded_dir(root, plan.key.destination.get(), false)?
@@ -397,7 +400,7 @@ impl<'a> Journal<'a> {
             return Err(damage("agy activity recovery requires its reservation"));
         }
         let state = saved.unwrap_or_else(|| State {
-            version: 4,
+            version: 5,
             key: lease.key,
             revision: lease.revision,
             fingerprint: [0; 32],
@@ -453,7 +456,7 @@ impl<'a> Journal<'a> {
             .live
             .as_ref()
             .is_none_or(|live| live.origin != plan.recorded.output_origin)
-            || plan.version != 4
+            || plan.version != 5
             || self.state.key != plan.key
         {
             return Err(damage("agy seal differs from admitted live source"));

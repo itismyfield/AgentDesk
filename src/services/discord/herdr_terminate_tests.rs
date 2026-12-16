@@ -203,3 +203,43 @@ fn m2_natural_a_then_b_late_settlement_preserves_b() {
             assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
         });
 }
+
+// TEST_INTENT: an operator can end a live recorded ACP turn, which has no inflight row, and a delivery record of another turn never lets one be captured.
+#[test]
+fn recorded_acp_turn_is_captured_from_its_own_delivery_record() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let shared = super::super::make_shared_data_for_tests();
+            let channel = ChannelId::new(8_339_001);
+            let nonce = "10000000-0000-4000-8000-000000000001";
+            let token = Arc::new(CancelToken::from_persisted_turn_nonce(Some(nonce.into())));
+            let mailbox = shared.mailbox(channel);
+            let started = mailbox.try_start_turn(
+                token,
+                poise::serenity_prelude::UserId::new(7),
+                poise::serenity_prelude::MessageId::new(51),
+            );
+            assert!(started.await);
+            let dir = root.path().join("o_store/8339001/agy-delivery");
+            std::fs::create_dir_all(&dir).unwrap();
+            let reserve = |nonce: &str| {
+                let record = serde_json::json!({
+                    "version": 5, "key": {"destination": 8_339_001, "id": 51, "nonce": nonce},
+                    "revision": 1, "fingerprint": vec![0_u8; 32], "last_seq": 0, "receipts": [],
+                    "footer": null, "attempt": null, "ended": null,
+                    "live": {"execution_nonce": nonce, "origin": null, "cards": []},
+                });
+                std::fs::write(dir.join("51.json"), record.to_string()).unwrap();
+            };
+            let capture = || capture_turn(&shared, &ProviderKind::Antigravity, channel);
+            reserve("20000000-0000-4000-8000-000000000002");
+            assert!(capture().await.is_err());
+            reserve(nonce);
+            let captured = capture().await.unwrap().unwrap();
+            assert_eq!(captured.nonce(), Some(nonce));
+        });
+}

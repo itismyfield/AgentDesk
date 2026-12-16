@@ -333,7 +333,7 @@ def acp_delivery(root, run, name, *, stage="Complete", terminal=None, destinatio
         body = "\n".join(judge.long_lines(run)) if name == "L" else f"AGY-{run}-{name}"
         terminal = {"Done": {"conversation": "00000000-0000-4000-8000-000000000001", "body": body}}
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"version": 4, "key": {"destination": destination, "id": int(message),
+    path.write_text(json.dumps({"version": 5, "key": {"destination": destination, "id": int(message),
                                                       "nonce": str(uuid.UUID(int=int(message)))},
                                 "ended": stage, "recorded": {"terminal": terminal}}))
 

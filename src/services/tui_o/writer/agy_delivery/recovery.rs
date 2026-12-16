@@ -230,7 +230,7 @@ pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreErr
 
 pub fn custody_open(channel: u64) -> bool {
     crate::config::runtime_root()
-        .is_some_and(|root| unfinished(&root, channel).is_ok_and(|turns| !turns.is_empty()))
+        .is_some_and(|root| !unfinished(&root, channel).is_ok_and(|turns| turns.is_empty()))
 }
 
 pub(super) fn seal_unbound(

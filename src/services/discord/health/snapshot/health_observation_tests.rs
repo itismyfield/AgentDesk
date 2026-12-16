@@ -519,3 +519,38 @@ fn health_snapshot_reconfirm_does_not_confirm_a_replaced_episode() {
         "a replaced episode must not be confirmed"
     );
 }
+
+// TEST_INTENT: a live recorded ACP turn, whose only durable owner is its delivery record, is never reported as an orphaned token that recovery may take over.
+#[cfg(unix)]
+#[test]
+fn health_snapshot_recorded_acp_turn_is_not_an_orphan_token() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let main = main_runtime();
+    let registry = HealthRegistry::new();
+    let agy = main.block_on(provider(&registry, "antigravity"));
+    let (recorded, control) = (channel(8_339_000_000, 3), channel(8_339_000_000, 4));
+    let dir = root
+        .path()
+        .join("o_store")
+        .join(recorded.to_string())
+        .join("agy-delivery");
+    std::fs::create_dir_all(&dir).unwrap();
+    let nonce = "10000000-0000-4000-8000-000000000001";
+    let record = serde_json::json!({
+        "version": 5, "key": {"destination": recorded.get(), "id": 11, "nonce": nonce},
+        "revision": 1, "fingerprint": vec![0_u8; 32], "last_seq": 0, "receipts": [],
+        "footer": null, "attempt": null, "ended": null,
+        "live": {"execution_nonce": nonce, "origin": null, "cards": []},
+    });
+    std::fs::write(dir.join("11.json"), record.to_string()).unwrap();
+    let json = main.block_on(async {
+        for channel in [recorded, control] {
+            nameless_turn(&agy, channel).await;
+        }
+        detail(&registry).await.0
+    });
+    let state =
+        |channel| mailbox(&json, "antigravity", channel).unwrap()["relay_stall_state"].clone();
+    assert_eq!(state(control), "orphan_pending_token");
+    assert_eq!(state(recorded), "active_foreground_stream");
+}

@@ -84,6 +84,15 @@ pub async fn observe_turn(
     use uuid::Uuid;
 
     let channel_id = ChannelId::from(NonZeroU64::new(channel).ok_or("agy destination is missing")?);
+    let root = crate::config::runtime_root().ok_or("agy runtime root is unavailable")?;
+    let read = || async {
+        let root = root.clone();
+        tokio::task::spawn_blocking(move || unfinished(&root, channel))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| format!("agy recorded custody unreadable: {error:?}"))
+    };
+    let before = read().await?;
     let mailbox = shared.mailbox_peek(channel_id);
     let snapshot = match &mailbox {
         Some(mailbox) => Some(
@@ -102,11 +111,7 @@ pub async fn observe_turn(
     if !same_actor {
         return Err("agy recorded mailbox changed during recovery".into());
     }
-    let root = crate::config::runtime_root().ok_or("agy runtime root is unavailable")?;
-    let open = tokio::task::spawn_blocking(move || unfinished(&root, channel))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("agy recorded custody unreadable: {error:?}"))?;
+    let open = read().await?;
     let parse = |value: Option<&str>| {
         value
             .and_then(|value| Uuid::parse_str(value).ok())
@@ -140,7 +145,9 @@ pub async fn observe_turn(
             restarted: false,
         }));
     }
-    let mut unsealed = open.into_iter().filter(|turn| !turn.sealed);
+    let mut unsealed = open
+        .into_iter()
+        .filter(|turn| !turn.sealed && before.contains(turn));
     let Some(turn) = unsealed.next() else {
         return Ok(None);
     };

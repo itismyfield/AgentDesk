@@ -1330,7 +1330,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
     drop(replay);
     let path = fixture.dir().join("100.json");
     let first: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(first["version"], 4);
+    assert_eq!(first["version"], 5);
     assert_eq!(first["recorded"]["footer"], footer);
     let state = serde_json::from_value::<State>(first.clone()).unwrap();
     let restored = state.restore_plan().unwrap();

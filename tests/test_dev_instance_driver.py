@@ -479,7 +479,7 @@ class AgyRecordedObservationTests(unittest.TestCase):
         self.human = profile["human_user"]
         self.state = self.root / "o_store" / str(self.channel) / "agy-delivery" / f"{self.original}.json"
         self.state.parent.mkdir(parents=True)
-        self.row = {"version": 4, "key": {"id": self.original, "destination": self.channel, "nonce": self.proof["nonce"]},
+        self.row = {"version": 5, "key": {"id": self.original, "destination": self.channel, "nonce": self.proof["nonce"]},
                     "live": {"execution_nonce": self.proof["execution"], "cards": []}, "ended": None}
         self.state.write_text(json.dumps(self.row))
 
@@ -615,7 +615,7 @@ class AgyRecordedObservationTests(unittest.TestCase):
         self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
         self.prefix()
         self.assertTrue(pending(self.manifest, self.proof, after_stop=True))
-        fixture_json(self.root, self.state.relative_to(self.root), {**self.row, "ended": "Settle"})
+        fixture_json(self.root, self.state.relative_to(self.root), {**self.row, "ended": "Inflight"})
         self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
 
     def test_private_test_relay_socket_is_not_a_wildcard_cleanup_authorization(self):
