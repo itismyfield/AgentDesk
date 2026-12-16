@@ -1,11 +1,11 @@
 use super::*;
 #[cfg(unix)]
-use std::{ffi::OsString, os::unix::fs::MetadataExt};
-#[cfg(unix)]
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, Ordering},
 };
+#[cfg(unix)]
+use std::{ffi::OsString, os::unix::fs::MetadataExt};
 
 #[cfg(unix)]
 struct Observed {

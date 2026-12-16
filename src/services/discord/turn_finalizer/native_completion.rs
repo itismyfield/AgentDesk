@@ -15,7 +15,10 @@ use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::Settlement;
 use crate::services::tui_o::writer::input_facts::native::Evidence;
-use crate::services::tui_o::{shadow::{ShadowProvider, capture::MAX_PARTIAL_BYTES}, writer::pieces::UnitDeriver};
+use crate::services::tui_o::{
+    shadow::{ShadowProvider, capture::MAX_PARTIAL_BYTES},
+    writer::pieces::UnitDeriver,
+};
 use crate::services::turn_orchestrator::native_settlement::{Attempt, AttemptId, ReceiptKind};
 use adk_runtime::services::provider::CancelToken;
 use poise::serenity_prelude::MessageId;

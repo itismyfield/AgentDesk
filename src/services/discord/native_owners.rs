@@ -214,7 +214,9 @@ impl<C, R> ChannelOwners<C, R> {
                 let capture = SourceCapture::open(source, through)?;
                 let digest = capture.prefix_hash();
                 if capture.verify_eof(through, &digest)?.dev != binding.file[0] {
-                    return Err(std::io::Error::other("native source device differs from binding"));
+                    return Err(std::io::Error::other(
+                        "native source device differs from binding",
+                    ));
                 }
                 Ok(SourceSeal {
                     binding,

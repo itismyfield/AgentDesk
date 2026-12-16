@@ -112,7 +112,9 @@ pub(super) fn obligation(floor: &Floor, attempt: &Attempt) -> Obligation {
             if phase
                 .source()
                 .is_none_or(|source| floor.covers(source.ordinal))
-                && live.is_none_or(|live| live.receipts.is_empty() && live.absorbed_membership.is_none()) =>
+                && live.is_none_or(|live| {
+                    live.receipts.is_empty() && live.absorbed_membership.is_none()
+                }) =>
         {
             Obligation::Compressible
         }
@@ -448,24 +450,38 @@ fn sealed_ordinals(
     for attempt in state.attempts.values() {
         if let Some(handle) = attempt.phase.source() {
             if &handle.source == source {
-                if obligation(&state.floor, attempt) == Obligation::Debt || handle.range[1] > through {
+                if obligation(&state.floor, attempt) == Obligation::Debt
+                    || handle.range[1] > through
+                {
                     return Err(Refusal::SourceLive);
                 }
                 closed.push(handle.ordinal);
             }
         } else if attempt.phase.unresolved()
-            && attempt.attribution.as_ref().is_none_or(|attr| match &attr.key.attempt.source {
-                AttemptSource::PreSource { expected_session_id, expected_transcript, .. } => {
-                    let target = &attr.key.attempt.target;
-                    (target.owner == binding.logical && target.execution_nonce == binding.nonce)
-                        || expected_session_id.as_ref() == Some(&binding.session)
-                        || expected_transcript.as_ref() == Some(&source.path)
-                }
-                AttemptSource::Existing { session_id, transcript, file, .. } => {
-                    session_id == &binding.session
-                        && (transcript == &source.path || *file == binding.file)
-                }
-            })
+            && attempt
+                .attribution
+                .as_ref()
+                .is_none_or(|attr| match &attr.key.attempt.source {
+                    AttemptSource::PreSource {
+                        expected_session_id,
+                        expected_transcript,
+                        ..
+                    } => {
+                        let target = &attr.key.attempt.target;
+                        (target.owner == binding.logical && target.execution_nonce == binding.nonce)
+                            || expected_session_id.as_ref() == Some(&binding.session)
+                            || expected_transcript.as_ref() == Some(&source.path)
+                    }
+                    AttemptSource::Existing {
+                        session_id,
+                        transcript,
+                        file,
+                        ..
+                    } => {
+                        session_id == &binding.session
+                            && (transcript == &source.path || *file == binding.file)
+                    }
+                })
         {
             return Err(Refusal::SourceLive);
         }

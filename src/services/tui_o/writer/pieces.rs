@@ -562,7 +562,10 @@ impl UnitDeriver {
         }
     }
 
-    pub fn classifier_target_for_record<'a>(&mut self, row: &'a serde_json::Value) -> Option<&'a str> {
+    pub fn classifier_target_for_record<'a>(
+        &mut self,
+        row: &'a serde_json::Value,
+    ) -> Option<&'a str> {
         if self.provider != ShadowProvider::Claude {
             return None;
         }
@@ -578,7 +581,8 @@ impl UnitDeriver {
         if claude_turn_end(row) {
             self.classifier_prompts.remove(source);
         } else if let Some(prompt) = TuiTurnState::claude_prompt_id(row) {
-            self.classifier_prompts.insert(source.clone(), prompt.into());
+            self.classifier_prompts
+                .insert(source.clone(), prompt.into());
         }
         let target = TuiTurnState::claude_classifier_target(row, session)?;
         (self.classifier_prompts.get(source)?.as_str() == target).then(|| {

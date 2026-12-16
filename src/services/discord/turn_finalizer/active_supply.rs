@@ -321,15 +321,8 @@ impl Port {
         let (command, mut capture, captured) = tokio::task::spawn_blocking({
             let id = id.clone();
             move || {
-                let (command, capture) = capture_evidence(
-                    &captured,
-                    &id,
-                    &proof,
-                    row,
-                    None,
-                    transcript_version,
-                    true,
-                )?;
+                let (command, capture) =
+                    capture_evidence(&captured, &id, &proof, row, None, transcript_version, true)?;
                 Ok::<_, String>((command, capture, captured))
             }
         })

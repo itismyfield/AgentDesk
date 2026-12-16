@@ -162,7 +162,11 @@ mod work_dispatch {
         );
         let opening = member.len() as u64;
         let between = if case == "large" {
-            format!("{}\n", json!({"type":"progress","detail":"x".repeat(1 << 20)})).repeat(17)
+            format!(
+                "{}\n",
+                json!({"type":"progress","detail":"x".repeat(1 << 20)})
+            )
+            .repeat(17)
         } else {
             String::new()
         };

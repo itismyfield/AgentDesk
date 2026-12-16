@@ -62,7 +62,9 @@ struct CapturedProof {
     classifier_view: Option<serde_json::Value>,
 }
 
-pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Result<serde_json::Value> {
+pub(super) fn capture_effect_row(
+    mut row: InflightTurnState,
+) -> serde_json::Result<serde_json::Value> {
     row.full_response = String::new();
     serde_json::to_value(row)
 }
