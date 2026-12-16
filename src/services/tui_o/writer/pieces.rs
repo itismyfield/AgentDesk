@@ -77,13 +77,13 @@ pub(crate) struct OwedWork {
 
 type OwedCoordKey = (UnitKey, Option<u32>);
 
-fn owed_coord_key(item: &Derived) -> Option<(&UnitKey, Option<u32>)> {
+pub(super) fn owed_coord_key(item: &Derived) -> Option<(&UnitKey, Option<u32>)> {
     match item {
         Derived::Piece(piece) | Derived::Image(piece, _) => {
             Some((&piece.unit_key, Some(piece.index)))
         }
         Derived::Excluded { unit_key, .. } => Some((unit_key, None)),
-        Derived::Blocked { .. } => None,
+        Derived::Blocked { .. } | Derived::SkipResumeChrome { .. } => None,
     }
 }
 

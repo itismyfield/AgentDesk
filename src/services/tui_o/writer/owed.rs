@@ -284,11 +284,7 @@ fn demote(work: &mut [OwedWork], outcome: Reevaluation) -> Reevaluation {
 }
 
 fn unit_key(derived: &Derived) -> Option<&UnitKey> {
-    match derived {
-        Derived::Piece(piece) | Derived::Image(piece, _) => Some(&piece.unit_key),
-        Derived::Excluded { unit_key, .. } => Some(unit_key),
-        Derived::Blocked { .. } | Derived::SkipResumeChrome { .. } => None,
-    }
+    super::pieces::owed_coord_key(derived).map(|(key, _)| key)
 }
 
 pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
