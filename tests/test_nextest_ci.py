@@ -578,6 +578,20 @@ class Plan(Fixture):
             self.assertEqual(cfg["test-groups"], base["test-groups"])
             self.assertEqual([o for o in cfg["profile"]["ci"]["overrides"] if "test-group" in o], group)
 
+    def test_unknown_group_filter_warns_and_only_unassigned_tests_default_to_serial(self):
+        base = BASE_CONFIG.split("[[profile.ci.overrides]]", 1)[0]
+        self.write("future.toml", base +
+                   "[test-groups.free]\nmax-threads = 4\n"
+                   "[[profile.ci.overrides]]\nfilter = 'test(=long)'\ntest-group = 'free'\n"
+                   "[[profile.ci.overrides]]\nfilter = 'package(=agentdesk)'\ntest-group = 'shared-fixture'\n")
+        times = {"long": 60, "a": 20, "b": 20, "c": 20}
+        report = junit([(n, "", s) for n, s in times.items()])
+        plan, err = self.plan(list(times), workers=2, timings=[report], base="future.toml")
+        self.assertIsNotNone(plan, err)
+        self.assertRegex(err, r"\A::warning::[^\n]+\n\Z")
+        serial = [sum(times[n] for _, n in w["tests"] if n != "long") for w in plan["workers"]]
+        self.assertEqual(sorted(serial), [20, 40])
+
     def test_base_config_may_not_carry_retries(self):
         self.write("bad.toml", BASE_CONFIG + '\n[[profile.ci.overrides]]\nfilter = "all()"\nretries = 2\n')
         plan, err = self.plan(self.NAMES, base="bad.toml")
@@ -1296,7 +1310,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
                     "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
                     "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/workspace_deps.py",
-                    "scripts/ci/pg_self_exec.py",
+                    "scripts/ci/pg_self_exec.py", "scripts/ci/nextest_base_config.py",
                     "scripts/ci/nextest-retry-policy.toml"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, self.repo / rel)
