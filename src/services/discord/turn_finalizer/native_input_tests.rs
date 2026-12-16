@@ -5235,6 +5235,99 @@ mod native_closed_lease {
         db.drop().await;
     }
 
+    fn proved_input(
+        root: &std::path::Path,
+        channel: u64,
+        namespace: &str,
+    ) -> (Fixture, inflight::InflightTurnState, serde_json::Value) {
+        let f = Fixture::at_namespace(
+            root.join("injected_frames.json"),
+            channel,
+            channel + 1,
+            true,
+            json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+            namespace,
+        );
+        let row = b2b_row(&f);
+        let source = f.ticket.source.as_ref().unwrap();
+        let proof = json!({"row":row,"file":source.file,"start":source.offset,"end":std::fs::metadata(&source.transcript).unwrap().len()});
+        f.history.note_native_any_key(namespace, &f.ticket).unwrap();
+        let revision = f
+            .history
+            .native_classification_revision_for_channel(channel)
+            .unwrap();
+        f.history
+            .try_prove_closed_episode(namespace, &f.ticket, &proof, revision)
+            .unwrap();
+        (f, row, proof)
+    }
+
+    #[tokio::test]
+    async fn acked_boot_input_is_ready_after_sibling_history_busy_pg() {
+        use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::hook_tests::HOLD_SETTLEMENT_LOCK;
+        use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
+
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().join("runtime");
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut shared = b2b_shared(Some(pool.clone()));
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 2;
+        let namespace = format!("claude/{}", shared.token_hash);
+        let channel = 9_284_052;
+        let (a, _, _) = proved_input(&root, channel, &namespace);
+        let b = Fixture::at_namespace(
+            root.join("injected_frames.json"),
+            channel + 2,
+            channel + 3,
+            true,
+            json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-2"}),
+            &namespace,
+        );
+        b.history
+            .note_native_any_key(&namespace, &b.ticket)
+            .unwrap();
+        let first = BootInputs::prepare(&root, 2).unwrap();
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(root.join("injected_frames.lock"))
+            .unwrap();
+        let error = HOLD_SETTLEMENT_LOCK
+            .scope(lock, first.restore(&shared))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "native control history busy");
+        assert!(
+            a.history
+                .native_settlement(&namespace, &a.ticket)
+                .unwrap()
+                .closed_episode_acked()
+        );
+        BootInputs::prepare(&root, 2)
+            .unwrap()
+            .restore(&shared)
+            .await
+            .unwrap();
+        poll_within(
+            async || {
+                boot_ready(&shared, ChannelId::new(channel))
+                    .await
+                    .then_some(())
+                    .ok_or_else(|| "acked channel held".into())
+            },
+            WAIT_CAP,
+            "closed input after partial native boot restore",
+        )
+        .await
+        .unwrap();
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn proved_before_crash_resumes_without_an_actor_and_reopening_acked_input_pg() {
         let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -5247,27 +5340,8 @@ mod native_closed_lease {
             .restart
             .current_generation = 2;
         let namespace = format!("claude/{}", shared.token_hash);
-        let f = Fixture::at_namespace(
-            runtime.path().join("runtime/injected_frames.json"),
-            channel,
-            channel + 1,
-            true,
-            json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
-            &namespace,
-        );
-        let row = b2b_row(&f);
-        let source = f.ticket.source.as_ref().unwrap();
-        let proof = json!({"row":row,"file":source.file,"start":source.offset,"end":std::fs::metadata(&source.transcript).unwrap().len()});
-        f.history
-            .note_native_any_key(&namespace, &f.ticket)
-            .unwrap();
-        let revision = f
-            .history
-            .native_classification_revision_for_channel(channel)
-            .unwrap();
-        f.history
-            .try_prove_closed_episode(&namespace, &f.ticket, &proof, revision)
-            .unwrap();
+        let root = runtime.path().join("runtime");
+        let (f, row, proof) = proved_input(&root, channel, &namespace);
         assert!(
             f.history
                 .native_classification_for_channel(channel)
@@ -5276,7 +5350,6 @@ mod native_closed_lease {
         );
         let placeholder = channel + 10;
         advance_closed_placeholder(channel, placeholder);
-        let root = runtime.path().join("runtime");
         let id = ChannelId::new(channel);
         restore_with_locked_receipt(&shared, BootInputs::prepare(&root, 2).unwrap(), &row).await;
         let settlement = f.history.native_settlement(&namespace, &f.ticket).unwrap();
