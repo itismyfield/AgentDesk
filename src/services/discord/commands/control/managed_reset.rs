@@ -60,7 +60,8 @@ pub(in crate::services::discord) fn reset_managed_process_session(session_name: 
     if crate::services::tui_prompt_dedupe::codex_verified_requires_proof(session_name) {
         return false;
     }
-    end_managed_process_session(session_name).reset
+    let ended = end_managed_process_session(session_name);
+    ended.reset && !ended.tmux_unconfirmed
 }
 
 /// What ending a managed session did: whether anything ended, and whether a tmux session that

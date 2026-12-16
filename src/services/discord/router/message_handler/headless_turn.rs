@@ -435,6 +435,7 @@ async fn start_reserved_headless_turn_admitted(
                 &mut session_id,
                 &mut memento_context_loaded,
                 &mut session_strategy_reason,
+                (&session_transition_guard, Some(&cancel_token)),
             )
             .await;
     }

@@ -615,10 +615,12 @@ def _run(allowlist):
             pass
     yield Finding("module_layers", "info", "src", None, result["summary"], result["extra"])
     for warning in result["warnings"]:
-        yield Finding("module_layers", "warn", "src", None, warning["message"], warning)
+        yield Finding("module_layers", "warn", warning.get("file", "src"), None, warning["message"], warning)
     for error in result["errors"]:
         yield Finding("module_layers", "error", error.get("file", "src"), None, error["message"], error)
 
 
-CHECK = CheckSpec(key="module_layers", title="Module dependency coverage", description="Canonical module graph and layer debt ratchet",
+CHECK = CheckSpec(key="module_layers", title="Module dependency coverage",
+                  description="Layer debt ratchet: warn on hub growth, public API growth and new giants; "
+                              "block new cycles and unresolved public globs",
                   hard_gate=True, runner=_run)

@@ -53,7 +53,7 @@
 | thread_gc DB 행·child store 은퇴 | occupancy+tmux owner/probe+조건부 delete | Bound/unknown은 hosted SQL 보호 | thread 자신의 exact row만 delete | 현재 tmux ProbeFailed/hosted predicate로 보호 | 같은 GC 성공 증거로 child store 은퇴 요청; O 부채 정산·writer 종료 뒤 논리 은퇴, 물리 삭제0 | O-a 계약/O-b lifecycle, H2/H3 host 적응 | `S=dispatched_sessions/hosted_cleanup/thread_gc.rs:13,54,63`, `src/db/dispatched_sessions/thread_gc.rs:80`, `migrations/postgres/0131_sessions_hosted_execution.sql:7` |
 | 배포·외부 artifact·자동 롤백 | 기존 writer/ledger/spool 가드 | 동일 | 옛 바이너리는 child init을 등록 오류로 봄 | 동일 전체 boot 중단 위험 | child 첫 init 전 floor, 대상 binary capability가 true일 때만 downgrade/교체 허용 | #8118 O-a 가드/O-b capability·floor 활성 | `src/cli/build_info.rs:7`, `scripts/deploy-release.sh:1016,1050,1067,1240,2771`; floor 뒤 O-a/old target 거절 |
 | CLI guard·auth login·agent 수정·dispatched output | marker/row 가드 후 tmux IO | guard 거절 또는 host_unsupported | key/name 기반 | actual child 증거 의존 | 사용자 행위의 host-neutral operation 또는 기존 거절 보존 | #8128 D/R2·#8118 H3 | #8119 해당 조각 뒤. `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전), `R=provider_auth_profiles.rs:511`, `R=agents_crud.rs:1037`, `S=dispatched_sessions/output.rs:171` |
-| 배포 스모크 초기화 | cell reset 실행 | configured Herdr reset skip | 시나리오 범위에 따라 미실행 | 동일 | 같은 전제의 reset과 시나리오 양 host 실행 | #8120 (#8128 추적) | `scripts/deploy-release.sh:4514` headless E-1 N/A도 #8125 후 제거. 이 레그는 실행 안 함 |
+| 배포 스모크 초기화 | cell reset 실행 | configured Herdr reset skip | 시나리오 범위에 따라 미실행 | 동일 | 같은 전제의 reset과 시나리오 양 host 실행 | #8120 (#8128 추적) | `scripts/e2e/post_deploy_smoke.sh`의 `_post_deploy_smoke_check_relay_round_trip` headless E-1 N/A도 #8125 후 제거. 이 레그는 실행 안 함 |
 | `!herdr consent retry/return` | 해당 없음 | 사용자 Herdr 서버 동의/복귀 | 정책 부모·실행 child 구별 필요 | 현재 직접 endpoint | 동의 capability는 endpoint 정책에서 읽고 target은 child | #8118 H3, #8128 추적 | 사용자 소유 Herdr 동의는 불가피한 차이 (§5). `D=router/herdr_consent.rs:34`, `herdr_consent/return_input.rs:14` |
 | `/pwd`·`/system-prompt`·`/skill`·`/sidecar`·`/tool-call`·`/usage`·`/node`·`/adk`·`/help`·`/allowall`·`/cancel-queued` | 일반 handler | 직접 host 분기 없음 | 일반 handler | 일반 handler | 동일 계약 실물은 #8120에서 확인 | #8128 추적·#8123 | host 분기가 없다는 조사이지 E2E 통과 아님. `/adk` 진단 backend literal은 위 D에 포함 |
 | 옛 `!shell`·`!start`·`!sessions`·`!machine-flip`·`!down`·`!meeting`·`!metrics`·`!receipt` | 폐지/교체 안내 | 동일 | 동일 | 동일 | **재구현하지 않음: 이미 main 충족** | #8128 전수 완료 항목 | `D=commands/command_policy.rs:80,88,90,91,92,93,96,99`, `text_commands.rs:76` |
@@ -285,7 +285,7 @@ r2 처분은 코디네이터 지시로 확정되어 추가 제품 결정은 없�
 
 ## 부록 A — 네 패턴 원시 전수 검색
 
-다음은 조사 SHA에서 실행한 `git grep -n -E 'herdr_endpoint\(|herdr_configured_for_tui_launch|admin_host_guard|executor_not_wired' -- '*.rs'` 전체다. 정의·import·inline/file 시험·문자열까지 보존한 누락 점검용으로, A production baseline이 아니다. 원시 로그는 레인 `logs/host-call-census.txt`에 보존한다. 전체 tracked 검색에서는 금지 설정 파일을 제외했고 `scripts/deploy-release.sh:4514`의 headless N/A 및 `tests/test_deploy_smoke_turn_scenarios_6561.sh:82` fixture도 포함됐다.
+다음은 조사 SHA에서 실행한 `git grep -n -E 'herdr_endpoint\(|herdr_configured_for_tui_launch|admin_host_guard|executor_not_wired' -- '*.rs'` 전체다. 정의·import·inline/file 시험·문자열까지 보존한 누락 점검용으로, A production baseline이 아니다. 원시 로그는 레인 `logs/host-call-census.txt`에 보존한다. 전체 tracked 검색에서는 금지 설정 파일을 제외했고 `scripts/e2e/post_deploy_smoke.sh`의 `_post_deploy_smoke_check_relay_round_trip`의 headless N/A 및 `tests/test_deploy_smoke_turn_scenarios_6561.sh`의 `e1_herdr` fixture도 포함됐다.
 
 ```text
 src/cli/utils.rs (kill_agentdesk_tmux_sessions_local):        let refusal = crate::services::discord::admin_host_guard::marker_refusal;
@@ -531,7 +531,7 @@ src/config/session_hosts_tests.rs:94:    assert!(boot.channels().is_empty());
  src/config/writer_channels_tests.rs:128:        boot.channels().iter().copied().collect::<Vec<_>>(),
  src/config/writer_channels_tests.rs:233:    let channels: Vec<u64> = boot.channels().iter().copied().collect();
 src/db/dispatched_sessions.rs:1457:    .bind(crate::config::session_hosts::configured_channel_ids())
-src/db/dispatched_sessions.rs:1491:        .bind(crate::config::session_hosts::configured_channel_ids())
+src/db/dispatched_sessions.rs (clear_session_id_by_key_pg):        .bind(crate::config::session_hosts::configured_channel_ids())
 src/server/routes/health_api/runtime_profile.rs:20:            let channels: Vec<String> = boot.channels().keys().map(u64::to_string).collect();
 src/server/routes/health_api/runtime_profile.rs:61:        with_boot(|boot| match boot {
 src/server/routes/health_api/runtime_profile.rs:143:        live.session_hosts = with_boot(|b| b.unwrap().config().clone());

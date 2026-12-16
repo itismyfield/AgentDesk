@@ -55,7 +55,6 @@ pub enum Step {
     LeaseBusy,
     /// The gateway is not Owned; retry this item once ownership returns.
     NoGateway,
-    /// The channel stays stopped until an operator acts; its alarm is raised.
     Stopped,
     /// The exact episode permit refused the piece before its `Prepared`; it stays owed.
     Withheld,
@@ -420,7 +419,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 io,
                 unsent,
             });
-            self.alarms.raise(self.channel, alarm);
+            use adk_failure_policy::{Failure, resolve};
+            let _ = resolve(Failure::IntegrityUnproved, |_| {
+                self.alarms.raise(self.channel, alarm)
+            });
         }
         Step::Stopped
     }
@@ -473,6 +475,26 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return Step::LeaseBusy;
         }
         match item {
+            Derived::SkipResumeChrome { at } => {
+                use adk_failure_policy::{Disposition, Failure, resolve};
+                let disposition = resolve(Failure::IsolatedItem, |alarm| {
+                    tracing::warn!(
+                        channel = self.channel,
+                        at,
+                        ?alarm,
+                        "[tui_o] unplaced synthetic resume chrome skipped"
+                    );
+                    self.alarms
+                        .raise(self.channel, WriterAlarm::ResumeChromeSkipped { at: *at });
+                });
+                if disposition == Disposition::SkipAndWarn {
+                    Step::Done
+                } else {
+                    self.stop(WriterAlarm::SchemaBlocked {
+                        reason: format!("unplaced synthetic row at {at}"),
+                    })
+                }
+            }
             Derived::Blocked { reason } => self.stop(WriterAlarm::SchemaBlocked {
                 reason: reason.clone(),
             }),

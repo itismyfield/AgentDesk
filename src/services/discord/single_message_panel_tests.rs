@@ -2024,11 +2024,9 @@ fn reclaim_tail_footer_matches_when_footer_is_last_section() {
     // as the message's final section. Must reclaim, body preserved verbatim.
     let body = "여기 실제 응답 본문입니다.\n\n두 번째 문단도 보존되어야 합니다.";
     let frozen = format!("{body}\n\nTasks\n└ Bash 백그라운드 실행 ⠧");
-    assert!(super::text_has_frozen_spinner_footer(&frozen));
-    let out = super::reclaim_finalize_text(&frozen, &ProviderKind::Claude)
-        .expect("real tail footer must reclaim");
-    assert!(out.starts_with(body), "body must be preserved verbatim");
-    assert!(out.contains(super::STARTUP_RECLAIM_STOP_MARKER));
+    assert!(super::reclaim_finalize_text(&frozen).is_some());
+    let out = super::reclaim_finalize_text(&frozen).expect("real tail footer must reclaim");
+    assert_eq!(out, body, "no extra notice line");
     assert!(!out.contains('⠧'), "spinner must be gone");
 }
 
@@ -2039,9 +2037,8 @@ fn reclaim_tail_footer_ignores_mid_body_footer_quote() {
         "상태 라인 예시:\n\n⠧ 진행 중 — claude (<t:1700000000:R>)\n\n뒤따르는 실제 본문 산문.",
         "여기 패널 예시를 인용합니다:\n\nTasks\n└ Bash 실행 중 ⠧\n…\n\n그리고 이것은 인용 뒤에 오는 실제 본문 산문입니다.",
     ] {
-        assert!(!super::text_has_frozen_spinner_footer(quoted), "{quoted}");
         assert_eq!(
-            super::reclaim_finalize_text(quoted, &ProviderKind::Claude),
+            super::reclaim_finalize_text(quoted),
             None,
             "mid-body footer quote must never be stripped: {quoted}"
         );
@@ -2053,11 +2050,8 @@ fn reclaim_tail_footer_ignores_completed_tail_footer() {
     // A completed tail footer (terminal ✓ marks, no live spinner) must not
     // be reclaimed even though it IS the message's last section.
     let done = "완료된 응답 본문.\n\nTasks\n└ Bash 백그라운드 실행 ✓";
-    assert!(!super::text_has_frozen_spinner_footer(done));
-    assert_eq!(
-        super::reclaim_finalize_text(done, &ProviderKind::Claude),
-        None
-    );
+    assert!(super::reclaim_finalize_text(done).is_none());
+    assert_eq!(super::reclaim_finalize_text(done), None);
 }
 
 #[test]
@@ -2075,13 +2069,11 @@ fn reclaim_tail_footer_matches_clamped_frozen_tail_with_truncation_marker() {
     let clamped_footer = "Tasks\n└ Bash 백그라운드 실행 … ⠧\n…";
     let frozen = format!("{body}\n\n{clamped_footer}");
     assert!(
-        super::text_has_frozen_spinner_footer(&frozen),
+        super::reclaim_finalize_text(&frozen).is_some(),
         "clamped frozen tail (footer prefix + `…` marker) must be detected"
     );
-    let out = super::reclaim_finalize_text(&frozen, &ProviderKind::Claude)
-        .expect("clamped frozen tail must reclaim");
-    assert!(out.starts_with(body), "body must be preserved verbatim");
-    assert!(out.contains(super::STARTUP_RECLAIM_STOP_MARKER));
+    let out = super::reclaim_finalize_text(&frozen).expect("clamped frozen tail must reclaim");
+    assert_eq!(out, body, "no extra notice line");
     assert!(!out.contains('⠧'), "frozen spinner must be gone");
     assert!(
         !out.contains('…'),
@@ -2100,18 +2092,17 @@ fn reclaim_tail_footer_matches_frozen_panel_when_body_ends_with_bare_marker() {
     let body = "본문이 여기서 끝납니다.\n…";
     let frozen = format!("{body}\n\nTasks\n└ Bash 실행 중 ⠧");
     assert!(
-        super::text_has_frozen_spinner_footer(&frozen),
+        super::reclaim_finalize_text(&frozen).is_some(),
         "frozen footer must be detected even when the body ends with a bare `…`"
     );
-    let out = super::reclaim_finalize_text(&frozen, &ProviderKind::Claude)
-        .expect("frozen footer below a body `…` must reclaim");
+    let out =
+        super::reclaim_finalize_text(&frozen).expect("frozen footer below a body `…` must reclaim");
     assert!(
         out.starts_with(body),
         "body (including its `…` line) preserved"
     );
     assert!(out.contains('…'), "the body's own `…` line must survive");
     assert!(!out.contains('⠧'), "frozen spinner must be gone");
-    assert!(out.contains(super::STARTUP_RECLAIM_STOP_MARKER));
 }
 
 #[test]
@@ -2121,9 +2112,9 @@ fn reclaim_tail_footer_matches_clamped_streaming_status_with_marker() {
     // by the marker must also reclaim.
     let body = "스트리밍 본문 텍스트.";
     let frozen = format!("{body}\n\n⠧ 진행 중 — claude (<t:1700000000:R>)\n…");
-    assert!(super::text_has_frozen_spinner_footer(&frozen));
-    let out = super::reclaim_finalize_text(&frozen, &ProviderKind::Claude)
-        .expect("clamped frozen streaming tail must reclaim");
+    assert!(super::reclaim_finalize_text(&frozen).is_some());
+    let out =
+        super::reclaim_finalize_text(&frozen).expect("clamped frozen streaming tail must reclaim");
     assert!(out.starts_with(body), "body preserved verbatim");
     assert!(!out.contains('⠧'));
     assert!(!out.contains('…'), "marker stripped with footer");
@@ -2136,13 +2127,10 @@ fn reclaim_tail_footer_ignores_bare_truncation_marker_without_footer() {
     // prose, which fails `opens_footer`. The body is never touched.
     let prose = "그냥 평범한 본문 산문입니다. 패널 푸터가 없습니다.\n…";
     assert!(
-        !super::text_has_frozen_spinner_footer(prose),
+        super::reclaim_finalize_text(prose).is_none(),
         "a lone `…` after prose must not anchor a footer"
     );
-    assert_eq!(
-        super::reclaim_finalize_text(prose, &ProviderKind::Claude),
-        None
-    );
+    assert_eq!(super::reclaim_finalize_text(prose), None);
 }
 
 fn panel_flag(raw: Option<&str>) -> bool {

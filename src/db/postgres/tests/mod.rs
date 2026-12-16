@@ -449,6 +449,7 @@ pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Con
         department: Some("platform".to_string()),
         avatar_emoji: Some(":gear:".to_string()),
         preferred_intake_node_labels: None,
+        o_home: None,
         memory_group: None,
     }];
     config

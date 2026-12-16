@@ -20,7 +20,7 @@ fn aborted(row: &inflight::InflightTurnState) -> String {
 async fn assert_silent(run: &Run) {
     let ended = wait(Duration::from_secs(30), || run.durable().is_none()).await;
     assert!(ended, "the row ends: {:?}", run.texts());
-    let marker = interrupted_recovery_message(&run.row, "");
+    let marker = interrupted_recovery_message("");
     let texts = run.texts();
     let written = |text: &str| texts.iter().any(|t| t.contains(text));
     assert!(
@@ -151,7 +151,7 @@ fn a_queue_hold_ends_a_relayed_restarted_turn_before_the_next_input_pg() {
             );
             assert!(t_input <= t_clear + Duration::from_secs(15));
             let texts = run.texts();
-            let marker = interrupted_recovery_message(&run.row, "");
+            let marker = interrupted_recovery_message("");
             assert!(
                 !texts
                     .iter()
@@ -430,6 +430,8 @@ fn live_row_end_retries_settlement_without_reposting_after_a_save_pg() {
             row.restart_mode = None;
             row.current_msg_id = 0;
             row.hosted_execution_nonce = Some(herdr::EXECUTION.into());
+            let dispatch = "k06-herdr-captured-dispatch";
+            row.dispatch_id = Some(dispatch.into());
             inflight::save_inflight_state(&row).unwrap();
             let token = Arc::new(CancelToken::from_persisted_turn_nonce(
                 row.turn_nonce.clone(),
@@ -487,6 +489,26 @@ fn live_row_end_retries_settlement_without_reposting_after_a_save_pg() {
                 observed.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async {})
             });
+            sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
+                .bind(dispatch)
+                .execute(&run.pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE sessions SET status = 'turn_active', active_turn_nonce = 'prior-turn', active_dispatch_id = $2 WHERE session_key = $1")
+                .bind(&run.key)
+                .bind(dispatch)
+                .execute(&run.pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "ALTER TABLE sessions ADD CONSTRAINT fixture_atomic_retirement CHECK (
+                    hosted_execution->>'state' IS DISTINCT FROM 'retired'
+                    OR (status = 'disconnected' AND active_dispatch_id IS NULL)
+                 )",
+            )
+            .execute(&run.pool)
+            .await
+            .unwrap();
             rig.restore_shell();
             for (pass, save_again) in [(1, false), (2, true)] {
                 if save_again {
@@ -516,6 +538,13 @@ fn live_row_end_retries_settlement_without_reposting_after_a_save_pg() {
                 run.hosted().await,
                 Some((herdr::HostedState::Retired, herdr::EXECUTION.to_owned()))
             );
+            let dispatch_status: String =
+                sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $1")
+                    .bind(dispatch)
+                    .fetch_one(&run.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(dispatch_status, "dispatched");
             drop(settle_hook);
             run.close().await;
         },

@@ -79,7 +79,7 @@ pub struct View {
     pub(crate) candidate: Candidate,
     pub(crate) retained: Option<Arc<OwnerPermit>>,
     pub(crate) temporary: bool,
-    pub(crate) remote_owner: Option<String>,
+    pub(crate) remote_owner: Option<(String, bool)>,
 }
 
 impl View {
@@ -104,7 +104,7 @@ impl View {
 pub struct ReadError {
     pub reason: String,
     pub temporary: bool,
-    pub(crate) remote_owner: Option<String>,
+    pub(crate) remote_owner: Option<(String, bool)>,
 }
 impl ReadError {
     pub fn temporary(reason: impl ToString) -> Self {
@@ -132,6 +132,7 @@ impl ReadError {
 }
 
 /// None denotes an unmanaged channel; errors must install a held view, never Legacy.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn read(
     pool: &PgPool,
     provider: &str,
@@ -174,20 +175,21 @@ pub async fn read_observation_on(
         .execute(&mut *tx)
         .await
         .map_err(ReadError::postgres)?;
-    let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)")
-        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_one(&mut *tx).await.map_err(ReadError::postgres)?;
-    if !managed {
-        return Ok(None);
-    }
+    let managed: Option<bool> = sqlx::query_scalar("SELECT (routing_plan #>> '{home_proof,o_home}') IS NOT NULL FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL ORDER BY id DESC LIMIT 1")
+        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     let owner: Option<(String, i64)> = sqlx::query_as("SELECT owner_instance_id,generation FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active'")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
+    if managed.is_none() && owner.as_ref().is_none_or(|(executor, _)| executor == local) {
+        return Ok(None);
+    }
     let (executor, generation) = owner
         .ok_or_else(|| ReadError::identity("managed channel has no active execution owner"))?;
     if executor != local {
         return Err(ReadError {
             reason: format!("channel execution owner is {executor}"),
             temporary: false,
-            remote_owner: (!executor.trim().is_empty()).then_some(executor),
+            remote_owner: (!executor.trim().is_empty())
+                .then_some((executor, managed.unwrap_or(true))),
         });
     }
     let binding: Option<Value> = sqlx::query_scalar("SELECT r.replay_preserved #> '{projection,binding}' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.owner_instance_id=$3 AND d.owner_generation=$4 AND r.replay_preserved #> '{projection,binding}' IS NOT NULL ORDER BY d.id DESC LIMIT 1")

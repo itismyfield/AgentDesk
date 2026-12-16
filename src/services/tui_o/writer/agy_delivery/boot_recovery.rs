@@ -4,6 +4,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedState, http_force::herdr_execution,
 };
 use crate::services::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::tui_o::channel_policy::BootChannels;
 use serde_json::Value;
 use std::collections::HashMap;
 #[cfg(unix)]
@@ -318,6 +320,22 @@ pub struct RecoveryTurn {
 }
 
 #[cfg(unix)]
+async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
+    if snapshot.agy_target(channel).is_some() {
+        return true;
+    }
+    if channel == 0 || snapshot.configured_binding(channel) {
+        return false;
+    }
+    let Some(lookup) =
+        crate::services::tui_o::cutover::channel_lookup(ProviderKind::Antigravity.as_str())
+    else {
+        return false;
+    };
+    matches!(lookup(channel).await, Ok(Some(read)) if read.id.get()==channel && snapshot.record_agy_thread(&read))
+}
+
+#[cfg(unix)]
 pub async fn recover_pending<P, O>(
     scope: RecoveryScope<'_>,
     connect: impl Future<Output = Option<P>> + Send,
@@ -343,9 +361,10 @@ pub async fn recover_pending<P, O>(
     if published(inflight_root, provider).is_none_or(|boot| boot.failed) {
         return;
     }
-    if cutover::boot_snapshot().is_none_or(|snapshot| {
-        snapshot.site() != &crate::services::tui_o::channel_policy::Site::Home
-    }) {
+    let Some(snapshot) = cutover::boot_snapshot() else {
+        return;
+    };
+    if !snapshot.agy_home() {
         return;
     }
     let gate = ownership::gate(provider.as_str());
@@ -371,7 +390,9 @@ pub async fn recover_pending<P, O>(
         let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
             continue;
         };
-        if super::idle_clear(root, channel, nonce) {
+        if super::idle_clear(root, channel, nonce)
+            || !selected_destination(&snapshot, channel).await
+        {
             continue;
         }
         let scope_root = root.to_owned();
@@ -478,6 +499,7 @@ pub async fn recover_pending<P, O>(
         {
             if let Err(error) = finish_unbound(
                 &scope,
+                &snapshot,
                 (&gate, epoch),
                 (channel, node),
                 (&observe, &permit),
@@ -504,7 +526,7 @@ pub async fn recover_pending<P, O>(
                 continue;
             }
         };
-        if plans.is_empty() {
+        if plans.is_empty() || !selected_destination(&snapshot, channel).await {
             continue;
         }
         let conflict = sqlx::query_scalar::<_, bool>(
@@ -559,6 +581,7 @@ pub async fn recover_pending<P, O>(
 #[cfg(unix)]
 async fn finish_unbound<O>(
     scope: &RecoveryScope<'_>,
+    snapshot: &BootChannels,
     (gate, epoch): (&Arc<crate::services::tui_o::ownership::OwnershipGate>, u64),
     (channel, node): (u64, &str),
     (observe, permit): (
@@ -579,6 +602,9 @@ where
     else {
         return Ok(());
     };
+    if !selected_destination(snapshot, channel).await {
+        return Ok(());
+    }
     let mut resolved_source = None;
     loop {
         let mut tx = scope

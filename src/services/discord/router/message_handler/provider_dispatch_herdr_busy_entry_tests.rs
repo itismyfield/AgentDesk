@@ -258,21 +258,19 @@ impl Intake {
             ExpectedPin::Verified,
             Arc::default(),
             (false, Some((parent, cache_name))),
-            None,
+            Default::default(),
         )
     }
 
     fn with_expected_pin(fx: &Fixture, started: &Started, expected: ExpectedPin) -> Self {
-        Self::with_output_gate(fx, started, expected, Arc::default())
-    }
-
-    fn with_output_gate(
-        fx: &Fixture,
-        started: &Started,
-        expected: ExpectedPin,
-        output_gate: Arc<http_start::OutputGate>,
-    ) -> Self {
-        Self::with_launch(fx, started, expected, output_gate, (false, None), None)
+        Self::with_launch(
+            fx,
+            started,
+            expected,
+            Arc::default(),
+            (false, None),
+            Default::default(),
+        )
     }
 
     fn with_launch(
@@ -281,7 +279,7 @@ impl Intake {
         expected: ExpectedPin,
         output_gate: Arc<http_start::OutputGate>,
         (launch, thread): (bool, Option<(u64, bool)>),
-        writer_runtime: Option<tokio::runtime::Runtime>,
+        (writer_runtime, posts): (Option<tokio::runtime::Runtime>, Arc<Posts>),
     ) -> Self {
         let generation = discord::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
@@ -459,7 +457,7 @@ impl Intake {
                 session_key(&fx.owner)
             };
             let source = source_id_for(&started.session, &started.path).unwrap();
-            let io = TestHost::new([(CHANNEL, source)]);
+            let io = TestHost::with_posts([(CHANNEL, source)], posts);
             io.sessions
                 .lock()
                 .unwrap()
@@ -645,6 +643,34 @@ mod late_tests;
 #[path = "provider_dispatch_herdr_busy_running_tests.rs"]
 mod running_tests;
 use running_tests::ready_writer;
+
+fn busy_submit_receipt(
+    transcript: PathBuf,
+    session: String,
+) -> impl FnMut(&Value) + Send + 'static {
+    let mut pasted = None;
+    move |params| {
+        if let Some(text) = params["text"].as_str() {
+            pasted = Some(
+                text.strip_prefix("\u{1b}[200~")
+                    .and_then(|text| text.strip_suffix("\u{1b}[201~"))
+                    .expect("the busy input uses a bracketed paste")
+                    .to_owned(),
+            );
+        } else if params["keys"] == json!(["enter"]) {
+            append(
+                &transcript,
+                &[json!({
+                    "type": "queue-operation",
+                    "operation": "enqueue",
+                    "content": pasted.take().expect("Enter follows the observed paste"),
+                    "sessionId": session,
+                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                })],
+            );
+        }
+    }
+}
 
 #[test]
 fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
@@ -1034,13 +1060,15 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
     let seen = heads.clone();
     let mailbox = intake.mailbox.clone();
     let runtime = intake.runtime.handle().clone();
-    fx.rig.on_send(move |_| {
+    let mut receipt = busy_submit_receipt(started.path.clone(), started.session.clone());
+    fx.rig.on_send(move |params| {
         let snapshot = runtime
             .block_on(mailbox.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json()))
             .unwrap();
         seen.lock()
             .unwrap()
             .push(snapshot["head_injection"].clone());
+        receipt(params);
     });
     struct ObserveDrive(Option<Arc<dyn Fn() + Send + Sync>>);
     impl Drop for ObserveDrive {
