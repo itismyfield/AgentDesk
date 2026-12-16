@@ -1,3 +1,5 @@
+mod deploy_gate_tests;
+
 use super::{
     AGENTDESK_REQUIRE_PG_ENV, AdvisoryLockLease, POSTGRES_MIGRATOR,
     STARTUP_PG_ACQUIRE_TIMEOUT_SECS, bootstrap_pool_settings, checksum_hex,
@@ -675,10 +677,7 @@ async fn deploy_gate_constraint_serializes_concurrent_legacy_writer() {
     .await
     .expect("seed uncommitted legacy writer row");
 
-    crate::db::test_postgres_db::commit_blocking_writer(&pool, &mut writer, async |connection| {
-        apply_deploy_gate_constraint(connection).await
-    })
-    .await;
+    deploy_gate_tests::commit_blocking_writer(&pool, &mut writer).await;
 
     let error = sqlx::query(
         "INSERT INTO auto_queue_entries (id, run_id, status, phase_gate_kind)
