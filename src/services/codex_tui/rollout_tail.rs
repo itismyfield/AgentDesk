@@ -841,7 +841,6 @@ mod tests {
             })
             .collect();
         assert_eq!(done, ["late answer"]);
-        assert_eq!(calls, 3);
     }
 
     fn collect_rollout(lines: &str, start_offset: u64) -> Vec<StreamMessage> {

@@ -630,25 +630,27 @@ mod verified_watcher_claim_tests {
 mod verified_commit_order_tests {
     #[test]
     fn actual_commit_helper_publishes_before_claim_and_failed_publish_claims_nothing() {
-        for (verified, registered, expected) in [
-            (true, true, vec!["register", "claim"]),
-            (true, false, vec!["register"]),
-            (false, true, vec!["claim", "register"]),
-            (false, false, vec!["claim", "register"]),
+        for (verified, registered, expected_claim) in [
+            (true, true, Some(true)),
+            (true, false, None),
+            (false, true, Some(false)),
+            (false, false, Some(false)),
         ] {
-            let calls = std::cell::RefCell::new(Vec::new());
+            let published = std::cell::Cell::new(false);
+            let publication_at_claim = std::cell::Cell::new(None);
             let result = super::commit_registration(
                 verified,
                 || {
-                    calls.borrow_mut().push("claim");
+                    publication_at_claim.set(Some(published.get()));
                     true
                 },
                 || {
-                    calls.borrow_mut().push("register");
+                    published.set(registered);
                     registered
                 },
             );
-            assert_eq!(*calls.borrow(), expected);
+            assert_eq!(publication_at_claim.get(), expected_claim);
+            assert_eq!(published.get(), registered);
             assert_eq!(result, !verified || registered);
         }
     }

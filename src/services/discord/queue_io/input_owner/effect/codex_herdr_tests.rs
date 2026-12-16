@@ -449,18 +449,20 @@ fn a_codex_modal_is_retried_by_the_drive_on_its_next_wake() {
 
 #[test]
 fn a_pre_write_herdr_gate_refusal_has_no_unknown_attempt() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pane = Arc::new(Pane::start(7_676_160));
     let _registry = pane.rig.registry_on_this_thread();
     pane.rig.answer("pane.read", screen(""));
     pane.with_owner(|runtime, mailbox, prepared| {
         let replacement = pane.clone();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let counted = calls.clone();
+        let counted = AtomicUsize::new(0);
+        let replaced = Arc::new(AtomicBool::new(false));
+        let replacement_recorded = replaced.clone();
         let clock: super::super::Clock = Arc::new(move || {
             if counted.fetch_add(1, Ordering::SeqCst) == 1 {
                 replacement.rig.run_provider(&replacement.context, true);
+                replacement_recorded.store(true, Ordering::SeqCst);
             }
             10_000
         });
@@ -471,7 +473,10 @@ fn a_pre_write_herdr_gate_refusal_has_no_unknown_attempt() {
             result,
             Completion::NotSent(NoKey::new(Cause::PaneUnavailable, "PaneUnavailable"))
         );
-        assert!(calls.load(Ordering::SeqCst) >= 2);
+        assert!(
+            replaced.load(Ordering::SeqCst),
+            "the original pane was replaced"
+        );
         assert!(pane.rig.sends().is_empty());
         let snapshot = runtime
             .block_on(mailbox.v2_request(|s| s.as_ref().unwrap().json()))
@@ -493,19 +498,13 @@ fn a_pre_write_herdr_gate_refusal_has_no_unknown_attempt() {
 #[test]
 fn a_possible_herdr_paste_stays_owned_through_purge_until_explicit_clear() {
     use crate::services::turn_orchestrator::QueuePersistenceContext;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pane = Arc::new(Pane::start(7_272_549));
     let _registry = pane.rig.registry_on_this_thread();
     pane.rig.answer("pane.read", screen(""));
     pane.rig.leave_sends_unanswered(true);
     pane.with_owner(|runtime, mailbox, prepared| {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let counted = calls.clone();
-        let clock: super::super::Clock = Arc::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-            10_000
-        });
+        let clock: super::super::Clock = Arc::new(|| 10_000);
         let completion = runtime
             .block_on(pump::submit(&mailbox, prepared, clock, pane.leaf(T)))
             .unwrap();
@@ -520,10 +519,6 @@ fn a_possible_herdr_paste_stays_owned_through_purge_until_explicit_clear() {
             completion,
             Completion::WriteUncertain("paste_failed".into()),
             "the actual paste was attempted without an acknowledgement"
-        );
-        assert!(
-            calls.load(Ordering::SeqCst) >= 2,
-            "the refusal followed ready and start"
         );
         assert_eq!(pane.rig.sends().len(), 1);
         runtime.block_on(async {

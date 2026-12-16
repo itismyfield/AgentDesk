@@ -242,7 +242,15 @@ impl SupervisedWorkerRegistry {
                     return Ok(None);
                 };
                 self.register_leader_tokio(spec, move || {
-                    crate::services::agents::delegation::result_card_loop(pool.as_ref().clone())
+                    use crate::services::discord::pg_wakeup::{self, Topic};
+
+                    let wakeups =
+                        pg_wakeup::subscribe(&pool, Topic::DelegationResult).into_stream();
+                    crate::services::agents::delegation::result_card_loop_with_wakeup(
+                        pool.as_ref().clone(),
+                        wakeups,
+                        pg_wakeup::FALLBACK,
+                    )
                 });
                 Ok(None)
             }
