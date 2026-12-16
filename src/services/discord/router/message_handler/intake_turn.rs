@@ -934,7 +934,7 @@ pub(super) async fn handle_text_message(
                 session.and_then(|s| s.channel_name.as_deref()),
                 session.and_then(|s| s.category_name.as_deref()),
                 &provider,
-                is_dm_channel && channel_id == original_channel_id,
+                false,
                 final_thread_parent.is_some(),
             )
         };
