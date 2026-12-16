@@ -377,7 +377,7 @@ export function useOnboardingDraftLifecycle({
     return () => {
       cancelled = true;
     };
-  }, [applyDraft, initialDraftRef, isKo, setDraftSyncReady, suppressNextServerDraftSyncRef]);
+  }, [applyDraft, initialDraftRef, isKo, setDraftSyncReady, setProviderBots, suppressNextServerDraftSyncRef]);
 
   useEffect(() => {
     if (!draftSyncReady || completionChecklist) return;

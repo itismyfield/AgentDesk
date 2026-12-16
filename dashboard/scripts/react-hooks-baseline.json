@@ -42,7 +42,6 @@
   "[\"components/campaigns/useServerCampaignReads.ts\",\"useServerCampaignReads\",\"exhaustive-deps\",\"useEffect\",\"events.read\"]": 1,
   "[\"components/dashboard/RoutinesTimelineWidget.tsx\",\"RoutinesTimelineWidget\",\"exhaustive-deps\",\"useMemo\",\"m\"]": 1,
   "[\"components/onboarding/useOnboardingDraftLifecycle.ts\",\"useOnboardingDraftLifecycle\",\"exhaustive-deps\",\"useEffect\",\"setAnnounceToken\"]": 1,
-  "[\"components/onboarding/useOnboardingDraftLifecycle.ts\",\"useOnboardingDraftLifecycle\",\"exhaustive-deps\",\"useEffect\",\"setCommandBots\"]": 1,
   "[\"components/onboarding/useOnboardingDraftLifecycle.ts\",\"useOnboardingDraftLifecycle\",\"exhaustive-deps\",\"useEffect\",\"setError\"]": 1,
   "[\"components/onboarding/useOnboardingDraftLifecycle.ts\",\"useOnboardingDraftLifecycle\",\"exhaustive-deps\",\"useEffect\",\"setHasExistingSetup\"]": 1,
   "[\"components/onboarding/useOnboardingDraftLifecycle.ts\",\"useOnboardingDraftLifecycle\",\"exhaustive-deps\",\"useEffect\",\"setNotifyToken\"]": 1,
