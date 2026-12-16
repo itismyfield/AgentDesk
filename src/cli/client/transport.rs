@@ -134,7 +134,7 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
             && url.query().is_none()
             && url.fragment().is_none()
     }) {
-        return Err("loopback Full server origin required".into());
+        return Err("invalid loopback Full server URL".into());
     }
     let failure = |error| match error {
         LocalPostError::NotLoopback => "loopback Full server required",

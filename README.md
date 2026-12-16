@@ -459,9 +459,11 @@ server. Pass `--expect-reply true` or `--expect-reply false`. With `--start-turn
 it posts to `/api/agents/{id}/handoff` instead, without an announcement.
 Both modes honor `--channel-kind` and `--no-prefix`.
 
-`agentdesk force-kill --session-key <KEY> [--retry]` requires the same server
-and preserves Herdr executions. All three commands exit with status 1 when
-the server cannot be reached.
+`agentdesk force-kill --session-key <KEY>` posts to
+`/api/sessions/{key}/force-kill` on the same server and preserves Herdr executions.
+
+If the server is unreachable, all three commands print one error line to
+stderr and exit with status 1. None falls back to direct database or Discord access.
 
 Use the same HTTP API for agent records from the CLI:
 

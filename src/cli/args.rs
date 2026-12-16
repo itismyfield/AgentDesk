@@ -690,6 +690,7 @@ mod tests {
             "agentdesk send --target channel:123 --content offline",
             "agentdesk send-to-agent --from a --to b --message hi --expect-reply true",
             "agentdesk send-to-agent --from a --to b --message hi --expect-reply false --start-turn",
+            "agentdesk --json force-kill --session-key host:fixture",
         ] {
             let error = cli_error(invoke(&base, command));
             assert_eq!(error.lines().count(), 1, "{command}: {error}");
@@ -699,7 +700,8 @@ mod tests {
 
     #[test]
     fn force_kill_loopback_requires_full_and_encodes_session_as_one_segment() {
-        let args = "agentdesk --json force-kill --session-key codex/h/host:fixture";
+        run_isolated_cli_child();
+        let args = "agentdesk --json force-kill --session-key codex/h/host:fixture?x=y#z%";
         let (_runner, base, requests) = isolated_api("runner");
         assert_eq!(
             cli_error(invoke(&base, args)),
@@ -709,13 +711,16 @@ mod tests {
         let (_old, base, _requests) = isolated_api("old");
         cli_error(invoke(&base, args));
         let (_full, base, requests) = isolated_api("full");
+        let error = cli_error(invoke(&base, "agentdesk force-kill --session-key .."));
+        assert!(error.contains("loopback Full server"), "{error}");
+        assert!(requests.try_recv().is_err());
         assert_cli_success(invoke(&base, args));
         let post = requests.try_recv().unwrap();
         assert_eq!(rejected, post);
         assert_eq!(post["media"], "application/vnd.agentdesk.force-kill.v1");
         assert_eq!(
             post["path"],
-            "/api/sessions/codex%2Fh%2Fhost%3Afixture/force-kill"
+            "/api/sessions/codex%2Fh%2Fhost%3Afixture%3Fx%3Dy%23z%25/force-kill"
         );
         assert_eq!(
             post["body"],
