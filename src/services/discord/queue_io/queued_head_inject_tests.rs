@@ -67,14 +67,8 @@ impl Fixture {
     }
 
     async fn seed_queue(fixture: Self) -> Self {
-        let channel = fixture.channel;
         // The real route must enqueue H, rather than inject it on arrival, and schedule nothing.
-        let transition = fixture
-            .shared
-            .session_transition_locks
-            .lock(channel)
-            .lock_owned()
-            .await;
+        let transition = fixture.hold_transition().await;
         queue_io::with_post_enqueue_idle_queue_kick_suppressed(async {
             fixture.enqueue("status?").await;
             fixture.enqueue("distinct tail B").await;
@@ -435,40 +429,21 @@ impl Fixture {
             .unwrap()
     }
 
+    async fn hold_transition(&self) -> crate::utils::SessionTransitionGuard {
+        self.shared
+            .session_transition_locks
+            .lock(self.channel)
+            .lock_owned()
+            .await
+    }
+
     async fn kick(&self) {
-        let deps = router::IntakeDeps {
-            http: &self.http,
-            cache: None,
-            ctx_for_chained_dispatch: None,
-            shared: &self.shared,
-            token: "s2b-test-token",
-        };
-        // This is the production KICKOFF function, not a direct helper or actor claim.
-        let _ = queue_dispatch::kickoff::kickoff_idle_queue_channel(
-            &deps,
-            &ProviderKind::Claude,
-            self.channel,
-        )
-        .await;
+        run_kick(&self.shared, &self.http, self.channel).await;
     }
 
     fn spawn_kick(&self) -> tokio::task::JoinHandle<()> {
         let (shared, http, channel) = (self.shared.clone(), self.http.clone(), self.channel);
-        tokio::spawn(async move {
-            let deps = router::IntakeDeps {
-                http: &http,
-                cache: None,
-                ctx_for_chained_dispatch: None,
-                shared: &shared,
-                token: "s2b-test-token",
-            };
-            let _ = queue_dispatch::kickoff::kickoff_idle_queue_channel(
-                &deps,
-                &ProviderKind::Claude,
-                channel,
-            )
-            .await;
-        })
+        tokio::spawn(async move { run_kick(&shared, &http, channel).await })
     }
 
     async fn assert_unknown_barrier(&self, before: Value) {
@@ -522,6 +497,19 @@ impl Fixture {
         assert_eq!(row.user_msg_id, self.holder_message.get());
         assert_eq!(row.turn_source, TurnSource::Managed);
     }
+}
+
+async fn run_kick(shared: &Arc<SharedData>, http: &Arc<serenity::Http>, channel: ChannelId) {
+    let deps = router::IntakeDeps {
+        http,
+        cache: None,
+        ctx_for_chained_dispatch: None,
+        shared,
+        token: "s2b-test-token",
+    };
+    let _ =
+        queue_dispatch::kickoff::kickoff_idle_queue_channel(&deps, &ProviderKind::Claude, channel)
+            .await;
 }
 
 fn payloads(mut items: Value) -> Value {
@@ -589,12 +577,7 @@ async fn kickoff_reuses_channel_routing_lookup_before_queued_head_attempt_pg() {
             assert!(!router::queued_head_inject_covers(fixture.channel, None));
             assert!(router::queued_head_inject_covers(fixture.channel, parent));
         }
-        let transition = fixture
-            .shared
-            .session_transition_locks
-            .lock(fixture.channel)
-            .lock_owned()
-            .await;
+        let transition = fixture.hold_transition().await;
         // System heads isolate routing reads; a user head also reads its author-name context.
         let delivered = queue_io::with_post_enqueue_idle_queue_kick_suppressed(
             fixture.deliver_as("lookup budget", author),
@@ -643,12 +626,7 @@ async fn s2b_a_head_whose_author_is_not_named_stays_queued_pg() {
         let fixture = Fixture::build(channel, "all").await;
         let _gate = router::busy_inject_support::open_gate(channel);
         fixture.answer_names(lookup, 300);
-        let transition = fixture
-            .shared
-            .session_transition_locks
-            .lock(fixture.channel)
-            .lock_owned()
-            .await;
+        let transition = fixture.hold_transition().await;
         if discord_message {
             // A message author 200 sent, as live intake queues it; the API names 300 as its writer.
             let id = MessageId::new(1_500_000_000_000_000_000 + channel);
@@ -786,12 +764,7 @@ async fn s2b_a_received_queued_head_lets_the_same_body_be_injected_again_pg() {
         "a settled head already has its exact receipt in the frame ledger"
     );
     assert!(fixture.disk()["head_injection"].is_null());
-    let transition = fixture
-        .shared
-        .session_transition_locks
-        .lock(fixture.channel)
-        .lock_owned()
-        .await;
+    let transition = fixture.hold_transition().await;
     queue_io::with_post_enqueue_idle_queue_kick_suppressed(fixture.enqueue("status?")).await;
     drop(transition);
     for _ in 0..2 {
@@ -1016,29 +989,6 @@ async fn s2b_reserved_owner_panic_keeps_unknown_and_never_retries_the_executor_p
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn s2b_acknowledged_input_with_a_failed_consume_commit_keeps_unknown_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = Fixture::new(6_813_411, "all").await;
-    let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    let before = payloads(items(fixture.disk()));
-    let (after_effect, resume) = inject_hook::park_queued(fixture.channel.get(), "after_effect");
-    let caller = fixture.spawn_kick();
-    reached(&after_effect).await;
-    assert_eq!(fixture.disk()["head_injection"]["phase"], "may_have_sent");
-    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
-    assert!(fixture.pane.transcript_recorded_the_paste());
-    crate::services::turn_orchestrator::test_support::fail_queue_saves(fixture.channel, 1);
-    resume.notify_one();
-    caller.await.unwrap();
-    assert_eq!(
-        crate::services::turn_orchestrator::test_support::queue_save_faults(fixture.channel, true),
-        0
-    );
-    fixture.assert_unknown_barrier(before).await;
-    fixture.assert_holder_kept().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn s2b_reserved_and_may_owners_detect_same_path_binding_replacement_before_pane_io_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     for (channel, phase, field) in [
@@ -1076,7 +1026,11 @@ async fn s2b_reserved_and_may_owners_detect_same_path_binding_replacement_before
 #[tokio::test(flavor = "current_thread")]
 async fn s2b_acknowledged_owner_keeps_unknown_when_same_path_binding_changes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    for (channel, field) in [(6_813_418, "session_id"), (6_813_419, "input_fifo_path")] {
+    for (channel, field) in [
+        (6_813_418, Some("session_id")),
+        (6_813_419, Some("input_fifo_path")),
+        (6_813_411, None),
+    ] {
         let fixture = Fixture::new(channel, "all").await;
         let _gate = router::busy_inject_support::open_gate(channel);
         let before = payloads(items(fixture.disk()));
@@ -1086,9 +1040,22 @@ async fn s2b_acknowledged_owner_keeps_unknown_when_same_path_binding_changes_pg(
         assert_eq!(fixture.disk()["head_injection"]["phase"], "may_have_sent");
         assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys"]);
         assert!(fixture.pane.transcript_recorded_the_paste());
-        replace_same_path_binding(&fixture, field);
+        if let Some(field) = field {
+            replace_same_path_binding(&fixture, field);
+        } else {
+            crate::services::turn_orchestrator::test_support::fail_queue_saves(fixture.channel, 1);
+        }
         resume.notify_one();
         caller.await.unwrap();
+        if field.is_none() {
+            assert_eq!(
+                crate::services::turn_orchestrator::test_support::queue_save_faults(
+                    fixture.channel,
+                    true
+                ),
+                0
+            );
+        }
         fixture.assert_unknown_barrier(before).await;
         fixture.assert_holder_kept().await;
     }
@@ -1384,12 +1351,9 @@ async fn unread_idle_composer_consumes_the_queued_head_without_notice_pg() {
 mod owner_entry;
 #[tokio::test(flavor = "current_thread")]
 async fn queued_busy_injection_marks_committed_source_observed_pg() {
-    queued_busy_injection_marks_committed_source(true).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn queued_busy_injection_marks_committed_source_unobserved_pg() {
-    queued_busy_injection_marks_committed_source(false).await;
+    for observed in [true, false] {
+        queued_busy_injection_marks_committed_source(observed).await;
+    }
 }
 
 async fn queued_busy_injection_marks_committed_source(observed: bool) {

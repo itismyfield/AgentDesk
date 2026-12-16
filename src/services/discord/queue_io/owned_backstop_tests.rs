@@ -7,6 +7,9 @@ use crate::services::discord::queue_io::cancel_backstop_test_support;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::{IdleQueueKickoffChannelOutcome, SharedData};
 use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::{
+    ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem,
+};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
@@ -29,7 +32,7 @@ fn kicks(channel: ChannelId) -> (Arc<AtomicUsize>, impl Drop) {
 }
 
 /// Whether the drive granted a front, even if its handoff has already settled.
-async fn granted(mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle) -> bool {
+async fn granted(mailbox: &ChannelMailboxHandle) -> bool {
     let read = mailbox.v2_request(|slot| {
         Ok(slot
             .as_ref()
@@ -38,10 +41,7 @@ async fn granted(mailbox: &crate::services::turn_orchestrator::ChannelMailboxHan
     read.await.unwrap()
 }
 
-async fn expect_grant(
-    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
-    what: &str,
-) {
+async fn expect_grant(mailbox: &ChannelMailboxHandle, what: &str) {
     crate::test_support::wait::poll_within(
         async || {
             granted(mailbox)
@@ -56,6 +56,54 @@ async fn expect_grant(
     .unwrap();
 }
 
+fn owned_file(channel: ChannelId) -> std::path::PathBuf {
+    crate::services::discord::runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join(format!("claude/owned-backstop/{channel}.json"))
+}
+
+async fn admit_front(mailbox: &ChannelMailboxHandle, channel: ChannelId, message: u64) {
+    let original: PendingQueueItem =
+        serde_json::from_value(serde_json::json!({"author_id":7,"message_id":message,
+            "channel_id":channel.get(),"source_message_ids":[message],"queued_generation":1,
+            "text":"owned front"}))
+        .unwrap();
+    assert!(matches!(
+        admit(mailbox, &original, AdmissionTicket::new()).await,
+        crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+    ));
+}
+
+async fn backlog(shared: &SharedData, provider: &ProviderKind, channel: ChannelId, message: u64) {
+    let context =
+        crate::services::discord::queue_dispatch::persistence_context(shared, provider, channel);
+    shared
+        .mailbox(channel)
+        .replace_queue(
+            vec![ChannelMailboxRegistry::queued_for_test(message)],
+            context,
+        )
+        .await;
+}
+
+async fn adopt_then_wake(
+    shared: Arc<SharedData>,
+    provider: ProviderKind,
+    channel: ChannelId,
+    message: u64,
+) {
+    let mailbox = shared.mailbox(channel);
+    let context =
+        crate::services::discord::queue_dispatch::persistence_context(&shared, &provider, channel);
+    mailbox.replace_queue(Vec::new(), context).await;
+    mailbox
+        .v2_ensure(owned_file(channel), "owned-backstop".into())
+        .await
+        .unwrap();
+    admit_front(&mailbox, channel, message).await;
+    schedule_deferred_idle_queue_kickoff(shared, provider, channel, "after_owner");
+}
+
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn no_backstop_schedules_or_fires_a_kick_at_an_owned_queue() {
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
@@ -65,22 +113,11 @@ async fn no_backstop_schedules_or_fires_a_kick_at_an_owned_queue() {
     let completion = cancel_backstop_test_support::KickoffCompletion::install(owned);
     let (owned_kicks, hook) = kicks(owned);
     let mailbox = shared.mailbox(owned);
-    let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let file = dir.join("claude/owned-backstop/7676201.json");
     mailbox
-        .v2_adopt(file, "owned-backstop".into())
+        .v2_adopt(owned_file(owned), "owned-backstop".into())
         .await
         .unwrap();
-    let original: crate::services::turn_orchestrator::PendingQueueItem =
-        serde_json::from_value(serde_json::json!({"author_id":7,"message_id":76_762_011,
-            "channel_id":owned.get(),"source_message_ids":[76_762_011],"queued_generation":1,
-            "text":"owned front"}))
-        .unwrap();
-    let admitted = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    assert!(matches!(
-        admitted,
-        crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
-    ));
+    admit_front(&mailbox, owned, 76_762_011).await;
     schedule_deferred_idle_queue_kickoff_immediate(
         shared.clone(),
         provider.clone(),
@@ -114,14 +151,7 @@ async fn a_schedule_coalesced_during_the_slow_cycles_kick_wakes_the_new_owner() 
     let channel = ChannelId::new(7_676_204);
     let completion = cancel_backstop_test_support::KickoffCompletion::install(channel);
     let provider = ProviderKind::Claude;
-    let persistence = crate::services::discord::queue_dispatch::persistence_context;
-    let queued =
-        crate::services::turn_orchestrator::ChannelMailboxRegistry::queued_for_test(76_762_040);
-    let context = persistence(&shared, &provider, channel);
-    shared
-        .mailbox(channel)
-        .replace_queue(vec![queued], context)
-        .await;
+    backlog(&shared, &provider, channel, 76_762_040).await;
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let hook = Arc::new(move |shared: Arc<SharedData>, provider, at, _| {
@@ -131,23 +161,7 @@ async fn a_schedule_coalesced_during_the_slow_cycles_kick_wakes_the_new_owner() 
                 return None;
             }
             seen.fetch_add(1, Ordering::SeqCst);
-            let mailbox = shared.mailbox(at);
-            mailbox
-                .replace_queue(Vec::new(), persistence(&shared, &provider, at))
-                .await;
-            let dir = crate::services::discord::runtime_store::discord_pending_queue_root();
-            let file = dir.unwrap().join("claude/owned-backstop/7676204.json");
-            mailbox
-                .v2_ensure(file, "owned-backstop".into())
-                .await
-                .unwrap();
-            let original: crate::services::turn_orchestrator::PendingQueueItem =
-                serde_json::from_value(serde_json::json!({"author_id":7,"message_id":76_762_041,
-                    "channel_id":at.get(),"source_message_ids":[76_762_041],
-                    "queued_generation":1,"text":"owned front"}))
-                .unwrap();
-            let _ = admit(&mailbox, &original, AdmissionTicket::new()).await;
-            schedule_deferred_idle_queue_kickoff(shared.clone(), provider, at, "after_owner");
+            adopt_then_wake(shared, provider, at, 76_762_041).await;
             Some(IdleQueueKickoffChannelOutcome::default())
         }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
     });
@@ -176,14 +190,7 @@ async fn a_coalesced_request_is_acknowledged_only_after_its_own_evaluation() {
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(7_676_206);
     let provider = ProviderKind::Claude;
-    let waiting =
-        crate::services::turn_orchestrator::ChannelMailboxRegistry::queued_for_test(76_762_060);
-    let context =
-        crate::services::discord::queue_dispatch::persistence_context(&shared, &provider, channel);
-    shared
-        .mailbox(channel)
-        .replace_queue(vec![waiting], context)
-        .await;
+    backlog(&shared, &provider, channel, 76_762_060).await;
     let completion = cancel_backstop_test_support::KickoffCompletion::install(channel);
     let (entered, mut entries) = tokio::sync::mpsc::unbounded_channel();
     let (first, first_release) = tokio::sync::oneshot::channel();

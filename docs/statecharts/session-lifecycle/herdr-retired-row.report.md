@@ -11,9 +11,9 @@ read the owned row as gone) is split from `lost` (the writer released); the rule
 ## Actions and code
 | Action | Code |
 |---|---|
-| Retire | `herdr_terminate.rs` `retire_confirmed` via `queue.rs` force cancel or `herdr_row_end_live.rs` |
+| Retire | Force cancel retires the execution first. In `end_live`, `retire_with_turn` can also disconnect the proven ended actor in the same CAS; an already-retired execution can arrive without a row disconnect. |
 | ForcePostlude | `cancel_effects.rs` `herdr_force_steps` → `hosted_execution/http_force.rs` `disconnect_retired_pg` |
-| LiveEnd | `herdr_row_end_live.rs` `end_live`: (After) `disconnect_ended`, then `settle_captured`, then cancel the reader. The model takes these as one step and does not check their order; the live end PG test asserts the row is `disconnected` while the captured token is still held just before settlement |
+| LiveEnd | `herdr_row_end_live.rs` `end_live`: disconnect an already-retired row before `settle_captured`, then cancel the captured reader. Neither close uses stored `active_turn_nonce` as authority. The live end PG fixture pins the stale-nonce case and the atomic retire/disconnect before settlement. |
 | Heartbeat | `turn_bridge/stream_tick.rs` 30 s `working` hook; a force cancel settles the reader mutely (`turn_finalizer/finalize.rs` keeps the token uncancelled), so it keeps posting until `ReaderStops` ends it once `lost` |
 | NextPreflight / ToolUse | the next tick's preflight releases a writer the dirty flush did not; `stream_loop/tool_arms.rs` tool-use mark and background child registration (`session_activity.rs`) |
 | (lost) | the force cancel clears the reader's inflight row; a live row end settles and clears it; the reader's guarded save then reads `RowAbsent`/`SuccessorOwned` (`stream_tick/runtime.rs`) |
@@ -23,7 +23,15 @@ read the owned row as gone) is split from `lost` (the writer released); the rule
 | Restart | the reader dies with the process; the removed inflight row is not restored |
 | PresenceStale | `turn_presence/activity.rs` open transcript quiet for `STALE_OPEN_AFTER` → `unknown` |
 
-## Results (statechart, plain TLC)
+The live path starts with either the captured turn's stored nonce (`1`) or a prior nonce
+(`0`) left by a start without `turn_start_nonce`. A later owned turn is `2`. The close in this
+model assumes the transition and captured actor evidence is valid, the execution row matches, the
+dispatch is absent or matches, and replay does not hold the row. The SQL and PG fixtures check those
+write guards; the model abstracts them out.
+
+## Historical results (prior model, plain TLC)
+
+The stale-nonce and atomic-retirement updates above were not rerun locally.
 | cfg | Breaks | Holds |
 |---|---|---|
 | Before (force) | LostReaderNeverWrites, NoRevival, EndedTurnNotSelectable, RowSettles | NewTurnNotRefused, NewTurnRowNotOverwritten, PresenceLeavesBusy |
