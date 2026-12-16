@@ -2237,7 +2237,7 @@ adk-engine services::qwen::* | removed | #8466 C: The Qwen CLI runtime and sessi
 adk-engine services::qwen_tmux_wrapper::* | removed | #8466 C: The Qwen managed tmux wrapper is retired
 adk-engine services::retrospectives::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::review_decision::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
-adk-engine services::routines::agent_executor::tests::fresh_dm_probe_transcript_completion_promotes_pending_delivery_marker | removed | #9109: The named operator job fixture is replaced by the generic delivery checkpoint contract test confirmed_delivery_rejects_nested_checkpoint_replacements.
+adk-engine services::routines::agent_executor::tests::fresh_dm_probe_transcript_completion_promotes_pending_delivery_marker | removed | #8813: A new DM probe no longer starts; the supported non-DM completion contracts remain.
 adk-engine services::routines::agent_executor::tests::pending_checkpoint_finalizes_family_profile_probe_after_confirmed_delivery | removed | #9109: The named operator job fixture is replaced by the generic delivery checkpoint contract test pending_checkpoint_uses_routine_replacement_after_confirmed_delivery.
 adk-engine services::routines::agent_executor::tests::pending_checkpoint_keeps_family_profile_marker_for_no_reply_completion | removed | #9109: The named operator job fixture is replaced by the generic delivery checkpoint contract test pending_checkpoint_keeps_replacement_pending_without_assistant_delivery.
 adk-engine services::routines::execution_mode::tests::create_refuses_every_explicit_mode_until_its_runtime_exists | removed | #8216 F2: Script and Headless now run, so create_refuses_explicit_modes_without_a_runtime covers the modes still refused
