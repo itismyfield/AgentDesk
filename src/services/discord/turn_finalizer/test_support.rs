@@ -62,3 +62,51 @@ pub async fn replay_closed_proof(
         .settle_closed(&fixture.history, namespace, &fixture.ticket, proof)
         .await
 }
+
+#[cfg(unix)]
+pub async fn restore_with_locked_receipt(
+    shared: &std::sync::Arc<super::SharedData>,
+    plan: super::native_prepare::BootInputs,
+    row: &super::super::inflight::InflightTurnState,
+) {
+    use super::ChannelId;
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    let pool = shared.pg_pool.as_ref().unwrap();
+    let channel = ChannelId::new(row.channel_id);
+    let other = ChannelId::new(row.channel_id + 1);
+    let turn = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
+    let mut carried = row.clone();
+    carried.provider = "codex".into();
+    super::super::receipt_settle::carry_retry_origins(Some(pool), &carried).await;
+    plan.restore(shared).await.unwrap();
+    let actor = &shared.turn_finalizer;
+    assert!(!actor.native_boot_ready(channel).await);
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("UPDATE turns SET provider = 'claude' WHERE turn_id = $1")
+        .bind(turn)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    await_within(
+        async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+            assert!(actor.native_boot_ready(other).await);
+            assert!(!actor.native_boot_ready(channel).await);
+            lock.commit().await.unwrap();
+            while !actor.native_boot_ready(channel).await {
+                tokio::task::yield_now().await;
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+}

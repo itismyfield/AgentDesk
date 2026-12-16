@@ -468,7 +468,7 @@ async fn collect(
     let execution = execution.clone();
     let idle = tokio::task::spawn_blocking(move || {
         target
-            .idle_cleanup_proven(&execution, 0)
+            .closed_episode_process_idle(&execution)
             .then(|| activity::observe(&execution.owner.logical_key))
     })
     .await

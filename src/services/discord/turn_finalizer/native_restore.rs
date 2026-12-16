@@ -21,6 +21,7 @@ pub struct RestoredInput {
     record: RestoredRecord,
     row: Option<InflightTurnState>,
     key: TurnKey,
+    pub(in crate::services::discord::turn_finalizer) retry_closed: bool,
     pub(in crate::services::discord::turn_finalizer) settled: bool,
 }
 
@@ -58,6 +59,7 @@ impl RestoredInput {
         )?;
         let input = Self {
             settled: false,
+            retry_closed: false,
             record,
             row,
             key,
@@ -111,6 +113,7 @@ impl RestoredInput {
             row: self.row.clone(),
             key: self.key,
             settled: self.settled,
+            retry_closed: self.retry_closed,
         };
         current.proof()?;
         Ok(current)
@@ -121,23 +124,23 @@ impl RestoredInput {
         shared: &Arc<SharedData>,
     ) -> Result<bool, String> {
         let history = Registry::runtime()?;
-        let current = self.refreshed(&history)?;
+        let mut current = if self.retry_closed {
+            self.clone()
+        } else {
+            self.refreshed(&history)?
+        };
         if !current.prepare_completion(shared, &history).await? {
             return Ok(false);
         }
+        if self.retry_closed {
+            let settled = current.settled;
+            if settled {
+                BootInputs::send(vec![current], RestoreStep::Settle, shared).await?;
+            }
+            return Ok(settled);
+        }
+        BootInputs::send(vec![current.clone()], RestoreStep::Settle, shared).await?;
         let (namespace, ticket) = current.identity();
-        let (ack, rx) = oneshot::channel();
-        shared
-            .turn_finalizer
-            .tx
-            .send(FinalizeMsg::NativeBoot {
-                inputs: vec![current.clone()],
-                step: RestoreStep::Settle,
-                shared: shared.clone(),
-                ack,
-            })
-            .map_err(|_| "native boot cleanup actor unavailable")?;
-        rx.await.map_err(|_| "native boot cleanup reply lost")??;
         Ok(history
             .native_settlement(namespace, ticket)?
             .cleanup_complete)
@@ -219,11 +222,19 @@ impl RestoredInput {
 
     /// Record a proven result before Settle can remove its row.
     async fn prepare_completion(
-        &self,
+        &mut self,
         shared: &Arc<SharedData>,
         history: &Registry,
     ) -> Result<bool, String> {
-        if self.record.settlement.closed_episode_proof().is_some() {
+        if let Some(proof) = self.record.settlement.closed_episode_proof() {
+            let (namespace, ticket) = self.identity();
+            self.settled = shared
+                .settle_closed(history, namespace, ticket, proof)
+                .await
+                .inspect_err(
+                    |error| tracing::warn!(%error, "closed episode boot acknowledgement deferred"),
+                )
+                .is_ok();
             return Ok(true);
         }
         let (namespace, ticket) = self.identity();
@@ -286,18 +297,9 @@ impl RestoredInput {
         self.record.settlement = history
             .try_native_settlement(&self.record.namespace, &self.record.settlement.ticket)?;
         self.proof()?;
-        if let Some(proof) = self.record.settlement.closed_episode_proof() {
-            if !self.record.settlement.closed_episode_acked() {
-                let (namespace, ticket) = self.identity();
-                shared
-                    .settle_closed(history, namespace, ticket, proof)
-                    .await?;
-                self.record.settlement = history.try_native_settlement(namespace, ticket)?;
-            }
-            if self.record.settlement.closed_episode_acked() {
-                self.preserve_terminal(history).await?;
-                self.settled = true;
-            }
+        if self.record.settlement.closed_episode_proof().is_some() {
+            self.settled &= self.record.settlement.closed_episode_acked();
+            self.retry_closed = !self.settled;
             return Ok(());
         }
         let Some(outcome) = self.record.settlement.outcome.clone() else {
@@ -499,23 +501,21 @@ impl BootInputs {
             .iter()
             .map(|input| input.refreshed(&history))
             .collect::<Result<Vec<_>, _>>()?;
-        self.send(inputs.clone(), RestoreStep::Register, shared)
-            .await?;
+        Self::send(inputs.clone(), RestoreStep::Register, shared).await?;
         // A result saved later must pass through its own recording attempt.
         let mut ready = Vec::new();
-        for input in &inputs {
+        for mut input in inputs {
             if input.prepare_completion(shared, &history).await? {
-                ready.push(input.clone());
+                ready.push(input);
             }
         }
         if !ready.is_empty() {
-            self.send(ready, RestoreStep::Settle, shared).await?;
+            Self::send(ready, RestoreStep::Settle, shared).await?;
         }
         Ok(())
     }
 
     async fn send(
-        &self,
         inputs: Vec<RestoredInput>,
         step: RestoreStep,
         shared: &Arc<SharedData>,
@@ -596,6 +596,8 @@ pub(super) async fn restore(
         };
         if let Err(error) = result {
             if input.record.settlement.closed_episode_proof().is_some() {
+                input.settled = false;
+                input.retry_closed = true;
                 tracing::warn!(%error, "closed episode boot acknowledgement deferred");
             } else {
                 failure.get_or_insert(error);
@@ -737,25 +739,6 @@ impl SharedData {
         let record = history.try_native_boot_record(namespace, ticket)?;
         inflight::persist_native_boot_record_off_worker(root, record).await?;
         Ok(wake && idle().await && current_row()?.is_none())
-    }
-
-    pub(in crate::services::discord::turn_finalizer) async fn reconcile_closed_boot(
-        self: &Arc<Self>,
-        ledger: &mut HashMap<LedgerKey, LedgerEntry>,
-    ) {
-        let pending: Vec<_> = ledger
-            .values()
-            .flat_map(|entry| entry.native_boot_inputs.values())
-            .filter(|input| {
-                !input.settled && input.record.settlement.closed_episode_proof().is_some()
-            })
-            .map(|input| (**input).clone())
-            .collect();
-        if !pending.is_empty()
-            && let Err(error) = restore(pending, RestoreStep::Settle, self, ledger).await
-        {
-            tracing::warn!(%error, "closed episode boot retry deferred");
-        }
     }
 }
 

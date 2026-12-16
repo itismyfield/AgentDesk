@@ -314,9 +314,6 @@ pub fn control_pending(entry: &LedgerEntry) -> bool {
 }
 
 pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
-    if entry.completion_admission.native_input != Some(false) || entry.native_inputs.is_empty() {
-        return;
-    }
     if control_pending(entry) {
         return;
     }
@@ -328,6 +325,26 @@ pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
     } else {
         None
     };
+    if entry.completion_admission.native_input != Some(false) {
+        return;
+    }
+    if entry.native_inputs.is_empty() {
+        if let Some(input) = entry
+            .native_boot_inputs
+            .values()
+            .find(|input| !input.settled && input.retry_closed)
+        {
+            let input = input.clone();
+            let shared = shared.clone();
+            entry.native_control = Some(tokio::spawn(async move {
+                if let Err(error) = input.settle_saved(&shared).await {
+                    tracing::warn!(%error, "closed episode boot retry deferred");
+                }
+                None
+            }));
+        }
+        return;
+    }
     let Some(wake) = completed else {
         let mut primaries = entry
             .native_inputs

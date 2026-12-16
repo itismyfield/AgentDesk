@@ -4967,7 +4967,7 @@ mod native_closed_lease {
         inflight,
         turn_finalizer::{
             native_prepare::{BootInputs, boot_ready},
-            test_support::{replay_closed_proof, take_native_orphans},
+            test_support::{replay_closed_proof, restore_with_locked_receipt, take_native_orphans},
         },
     };
     use serde_json::json;
@@ -5278,11 +5278,7 @@ mod native_closed_lease {
         advance_closed_placeholder(channel, placeholder);
         let root = runtime.path().join("runtime");
         let id = ChannelId::new(channel);
-        BootInputs::prepare(&root, 2)
-            .unwrap()
-            .restore(&shared)
-            .await
-            .unwrap();
+        restore_with_locked_receipt(&shared, BootInputs::prepare(&root, 2).unwrap(), &row).await;
         let settlement = f.history.native_settlement(&namespace, &f.ticket).unwrap();
         assert!(settlement.closed_episode_acked() && settlement.outcome.is_none());
         assert!(boot_ready(&shared, id).await);

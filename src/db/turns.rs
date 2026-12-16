@@ -328,14 +328,19 @@ async fn record_turn_receipt_checked(
                 FROM unnest(turns.consumed_origin_ids || EXCLUDED.consumed_origin_ids) AS origin
                 ORDER BY origin
             ),
+            started_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
+                THEN EXCLUDED.started_at ELSE turns.started_at END,
+            finished_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
+                THEN EXCLUDED.finished_at ELSE turns.finished_at END,
             terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
             terminal_confirmed_at =
                 COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)
          WHERE NOT $10::boolean OR (
             turns.session_key IS NOT DISTINCT FROM EXCLUDED.session_key
             AND turns.provider = EXCLUDED.provider AND turns.channel_id = EXCLUDED.channel_id
-            AND turns.started_at = EXCLUDED.started_at
-            AND (turns.terminal_outcome IS NULL OR turns.terminal_outcome = EXCLUDED.terminal_outcome)
+            AND (turns.terminal_outcome IS NULL OR (
+                turns.started_at = EXCLUDED.started_at AND turns.terminal_outcome = EXCLUDED.terminal_outcome
+            ))
          )
          RETURNING session_key, started_at, terminal_outcome",
     )

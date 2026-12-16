@@ -331,6 +331,12 @@ async fn native_turn_receipt_rejects_conflicting_identity_and_terminal_pg() {
         outcome: TerminalOutcome::Completed,
         confirmed_at: confirmed,
     });
+    let mut carried = original.clone();
+    carried.terminal_receipt = None;
+    carried.started_at = "2026-12-15T08:40:00Z".into();
+    carried.input_origin_ids = vec!["A-carried".into()];
+    carry_retry_origins(Some(&pool), &carried).await;
+    assert!(retry_owns(Some(&pool), &carried).await);
     let retry_time = confirmed + chrono::Duration::seconds(5);
     commit_native_receipt(
         &pool,
@@ -350,13 +356,16 @@ async fn native_turn_receipt_rejects_conflicting_identity_and_terminal_pg() {
     )
     .await
     .unwrap();
-    let stored_at: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT terminal_confirmed_at FROM turns WHERE turn_id = $1")
-            .bind(execution_key(&original).0)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(stored_at, confirmed);
+    let stored: (DateTime<Utc>, DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
+        "SELECT started_at, finished_at, terminal_confirmed_at FROM turns WHERE turn_id = $1",
+    )
+    .bind(execution_key(&original).0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let start = DateTime::parse_from_rfc3339(&original.started_at).unwrap();
+    assert_eq!(stored.0.timestamp_micros(), start.timestamp_micros());
+    assert_eq!((stored.1, stored.2), (confirmed, confirmed));
 
     for axis in ["session", "started", "terminal", "channel", "provider"] {
         let mut forged = original.clone();
@@ -381,6 +390,6 @@ async fn native_turn_receipt_rejects_conflicting_identity_and_terminal_pg() {
     }
     assert_eq!(
         receipt(&pool, &original).await,
-        Some((vec![ORIGIN.into()], "completed".into()))
+        Some((vec!["A-carried".into(), ORIGIN.into()], "completed".into()))
     );
 }

@@ -518,6 +518,9 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                     }
                     #[cfg(unix)]
                     msg @ (FinalizeMsg::NativeAbstain { .. } | FinalizeMsg::NativeRemember { .. } | FinalizeMsg::NativeInputs { .. } | FinalizeMsg::NativeRegister { .. } | FinalizeMsg::NativeKeyed { .. } | FinalizeMsg::NativeScope { .. } | FinalizeMsg::NativeSettled { .. } | FinalizeMsg::NativeBoot { .. } | FinalizeMsg::NativeBootReady { .. }) => {
+                        if let FinalizeMsg::NativeBoot { shared, .. } = &msg {
+                            cached_shared = Some(Arc::downgrade(shared));
+                        }
                         native_prepare::handle(msg, &mut ledger).await;
                     }
                     #[cfg(unix)]

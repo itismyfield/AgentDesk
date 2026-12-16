@@ -281,8 +281,6 @@ pub async fn reconcile(
 ) {
     let now = Instant::now();
     #[cfg(unix)]
-    shared.reconcile_closed_boot(ledger).await;
-    #[cfg(unix)]
     for entry in ledger.values_mut() {
         super::terminal_handler::native_policy::reconcile(entry, shared).await;
     }
