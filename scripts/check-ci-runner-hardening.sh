@@ -14,7 +14,7 @@ python3 scripts/ci/cargo_test_filters.py || error "main, nightly and Windows war
 readonly REQUIRED_CHECKS_JSON='["CI required"]'
 readonly REQUIRED_CHECK_MIRROR_SHA256="57c78a2ea1d5587ff1c74d5d25e2e32d25814198c5ee966e2297845c6230a30d"
 read -r WSL_RUST_BUILD_RUNNER <<'EXPR'
-${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || vars.ADK_CI_BUILD_RUNNER == 'gcp' && '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
+${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-24.04"]') }}
 EXPR
 readonly WSL_RUST_BUILD_RUNNER
 readonly RUNNER_MEMORY_STEPS_JSON='{
@@ -42,10 +42,10 @@ verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c5
 verify_helper_hash scripts/ci/main_script_check_shards.rb d41779daf39cec60d65e737f2e4c299c8c9e30ba3a44584b4d0fbf9eebcc11cd || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb ea7a308523f9b323501fb0da0f55317c388f2319ae53f64daa2aab367b78a8b2 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 6274c1fb4a3e2fb0d246f2c68ff61f5689842f9314f78164c2834f03c60135a6 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
-verify_helper_hash scripts/ci/runner-memory.sh f1339480543b174fb3e66ed2716a6428e659058af734211482f44ed72fc99d6d || exit 1
+verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
 if ! command -v ruby >/dev/null 2>&1; then
@@ -139,9 +139,7 @@ targets.each do |path, jobs_with_memory|
       errors << "#{path}: job #{job_id} must not contain runner memory observers" unless observer_steps.empty?
       next
     end
-    start = specs.fetch("Start runner memory sampler")
-    start = start.merge("env" => start["env"].merge("GCP_RUST_BUILD" => PrNextestWiring::GCP_BUILD)) if job_id == "rust_build" && path != nightly_path
-    expected = [start]
+    expected = [specs.fetch("Start runner memory sampler")]
     if %w[lint pg15_owner_proof].include?(job_id)
       saved, uploaded = specs.values_at("Save runner memory checkpoint", "Upload runner memory checkpoint")
       expected.concat([saved, uploaded])

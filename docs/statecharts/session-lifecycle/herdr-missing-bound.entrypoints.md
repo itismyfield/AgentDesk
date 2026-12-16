@@ -68,7 +68,7 @@ The search covered the five hosted-record mutation APIs, their callers, direct S
 | 58 | `src/services/discord/commands/control.rs:508`, `control/clear_teardown.rs:137` clear | `ControlAction(clear)` plus existing terminate projection | Explicit queue/session clear; separate existing terminate proof |
 | 59 | `src/services/discord/commands/control.rs:619`, `src/services/discord/commands/stop.rs:84` stop | `ControlAction(stop)` / `Boundary` projection | Existing native stop gate, not automatic Missing cleanup authority |
 | 60 | `src/services/discord/queue_io/input_owner/origin.rs:26` / `:30` origin | Human-input scope of `Input` | Discord/iMessage are person origins; HTTP/routine/effort continuation are internal origins |
-| 61 | `src/services/turn_orchestrator/queued_head/v2.rs:61` person context | Human-input scope of `Input` | Missing context is Discord; command-bot author flag is not separately checked by `OwnerTurn::early` |
+| 61 | `src/services/turn_orchestrator/queued_head/v2.rs:61` person context | Human-input scope of `Input` | Missing context is Discord; provider bot author flag is not separately checked by `OwnerTurn::early` |
 
 The adjacent-control cfgs project an already acknowledged explicit control to `ControlAction`; they do not verify the entire implementations of cancel/clear/stop/terminate. Launch Pending placement, return to tmux and legacy composer details likewise remain outside this small model. The entrypoint table explicitly distinguishes those projections from actions checked here.
 
