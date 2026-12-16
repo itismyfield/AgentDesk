@@ -192,7 +192,7 @@ async fn row_end_transition(
     provider: &ProviderKind,
     channel: ChannelId,
     cap: Duration,
-) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+) -> Option<crate::utils::SessionTransitionGuard> {
     let transition = shared.session_transition_locks.lock(channel).lock_owned();
     match tokio::time::timeout(cap, transition).await {
         Ok(guard) => Some(guard),
