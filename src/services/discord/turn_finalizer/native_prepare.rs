@@ -303,6 +303,19 @@ pub async fn holds_row(
         .unwrap_or(true)
 }
 
+pub(in crate::services::discord) fn try_pin_current_row(
+    channel: ChannelId,
+) -> Result<(impl Drop, super::super::inflight::InflightTurnState), String> {
+    use super::super::inflight;
+    let path =
+        super::terminal_handler::NativeCleanup::row_path(channel).ok_or("missing runtime")?;
+    let pin = inflight::try_lock_inflight_state_path(&path)?;
+    let current =
+        inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, channel.get())?
+            .ok_or("inflight row missing")?;
+    Ok((pin, current))
+}
+
 pub(in crate::services::discord) async fn closed_input(
     shared: &Arc<SharedData>,
     key: TurnKey,

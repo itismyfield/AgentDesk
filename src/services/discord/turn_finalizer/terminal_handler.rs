@@ -658,6 +658,12 @@ impl NativeCleanup {
             && row.hosted_execution_nonce.as_deref() == source.target["execution_nonce"].as_str()
     }
 
+    pub(super) fn row_path(channel: ChannelId) -> Option<std::path::PathBuf> {
+        use super::super::inflight::{inflight_runtime_root, inflight_state_path};
+        inflight_runtime_root()
+            .map(|root| inflight_state_path(&root, &ProviderKind::Claude, channel.get()))
+    }
+
     fn row_snapshot(
         &self,
         key: &TurnKey,
@@ -670,13 +676,7 @@ impl NativeCleanup {
             .source
             .as_ref()
             .ok_or("native source missing")?;
-        let root =
-            super::super::inflight::inflight_runtime_root().ok_or("native runtime root missing")?;
-        let path = super::super::inflight::inflight_state_path(
-            &root,
-            &ProviderKind::Claude,
-            key.channel_id.get(),
-        );
+        let path = Self::row_path(key.channel_id).ok_or("native runtime root missing")?;
         let row = match std::fs::read(&path) {
             Ok(raw) => {
                 let current: super::super::inflight::InflightTurnState =
@@ -757,11 +757,19 @@ impl NativeCleanup {
         row: &super::super::inflight::InflightTurnState,
         committed: bool,
     ) -> bool {
-        use super::super::inflight::GuardedClearOutcome;
-        matches!(
-            shared.retire_native_row(&ProviderKind::Claude, row, committed),
-            (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
-        )
+        Self::retire_row_result(shared, row, committed).is_ok()
+    }
+
+    pub(super) fn retire_row_result(
+        shared: &Arc<SharedData>,
+        row: &super::super::inflight::InflightTurnState,
+        committed: bool,
+    ) -> Result<(), &'static str> {
+        use super::super::inflight::GuardedClearOutcome::{Cleared, Missing};
+        match shared.retire_native_row(&ProviderKind::Claude, row, committed) {
+            (Cleared, _) | (Missing, "not_found") => Ok(()),
+            (_, reason) => Err(reason),
+        }
     }
 
     pub async fn drive(

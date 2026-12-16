@@ -322,21 +322,6 @@ impl SharedData {
     }
 }
 
-fn try_pin_current_row(
-    provider: &ProviderKind,
-    channel: u64,
-) -> Result<(impl Drop, inflight::InflightTurnState), String> {
-    let path = inflight::inflight_state_path(
-        &inflight::inflight_runtime_root().ok_or("missing runtime")?,
-        provider,
-        channel,
-    );
-    let pin = inflight::try_lock_inflight_state_path(&path)?;
-    let current = inflight::load_inflight_state_read_only_result(provider, channel)?
-        .ok_or("inflight row missing")?;
-    Ok((pin, current))
-}
-
 async fn collect(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -503,7 +488,7 @@ async fn collect(
     let proof = serde_json::json!({"row":row,"file":file,"start":opener,"end":end});
     let apply = Box::new(move || {
         let provider = &ProviderKind::Claude;
-        let (_pin, current) = try_pin_current_row(provider, channel.get())?;
+        let (_pin, current) = turn_finalizer::native_prepare::try_pin_current_row(channel)?;
         if current.save_generation != row.save_generation
             || current.updated_at != row.updated_at
             || current.output_path != row.output_path
