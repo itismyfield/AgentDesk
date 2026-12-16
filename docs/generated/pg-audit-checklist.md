@@ -61,11 +61,11 @@ Initial pass did not surface a clear production PG site still decoding raw `TIME
 | `src/services/api_friction.rs:189-273,715-849` | `hardened` | PG-only authority is now explicit: capture and pattern processing require a Postgres pool, ignore the legacy SQLite handle when one is passed, and fail fast instead of falling back to SQLite. |
 | `src/services/message_outbox.rs:141-190,236-277` | `hardened` | PG-only authority is now explicit in code comments: lifecycle/outbox rows must land in PG because the release worker drains PG exclusively; retired SQLite-era fallbacks are not live runtime paths. |
 | `src/services/retrospectives.rs:88-101,1137-1219` | `hardened` | PG-only authority is now explicit for `card_retrospectives`; historical SQLite mirror behavior is intentionally absent from the live control plane. |
-| `src/services/discord_dm_reply_store.rs:85-123,156-173,261-276` | `hardened` | Pending DM reply ownership is explicitly PostgreSQL-owned for register/read/consume paths; retired SQLite compatibility is not a live fallback. |
+| `pending_dm_replies` | `retired` | #8813 removes registration, consumption and retries and drops the PostgreSQL table. |
 | `src/db/auto_queue/claim.rs:118-160,316-390`; `src/db/auto_queue/slots.rs:98-122` | `hardened` | Slot rebind/release ownership is PG-only in the active implementation: the audit guard now requires the `*_pg` helpers and rejects old `TODO(#839)` ambiguity if legacy helper ranges return. |
 
 ## Later sub-PR guidance
 
 - Fix PRs for category 1 should start with `src/dispatch/dispatch_context.rs`, `src/services/api_friction.rs`, and `src/server/routes/pipeline.rs`, because they still encode stale `INT4` assumptions in PG code.
 - Fix PRs for categories 2 and 4 should prioritize places where malformed JSON or failed PG reads currently degrade to `Null`, stringified payloads, or `false`.
-- Category 5 follow-ups from the initial audit are closed in this checklist revision: `api_friction`, `message_outbox`, `retrospectives`, `discord_dm_reply_store`, and the targeted `auto_queue` helpers now carry explicit PG-authority / SQLite-compatibility decisions in code.
+- Category 5 follow-ups from the initial audit are closed in this checklist revision: `api_friction`, `message_outbox`, `retrospectives`, and the targeted `auto_queue` helpers now carry explicit PG-authority / SQLite-compatibility decisions in code.

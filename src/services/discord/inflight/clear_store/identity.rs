@@ -181,9 +181,7 @@ fn clear_inflight_state_if_matches_identity_turn_nonce_impl_in_root(
     {
         return ReconcileClearOutcome::Delegated(GuardedClearOutcome::UserMsgMismatch);
     }
-    if reconcile_current_generation
-        .is_some_and(|current| super::reconcile_gate::row_is_current_generation(&state, current))
-    {
+    if reconcile_current_generation.is_some_and(|current| state.born_in_generation(current)) {
         // The refusal reports the generation of THIS row — the one just read
         // under the lock — not the caller's snapshot (#5462 S5 r2).
         return ReconcileClearOutcome::LiveGenerationSkipped {
@@ -364,7 +362,7 @@ pub(in crate::services::discord) fn clear_admitted_restart_terminal(
             == Some(true);
     if nonce.is_empty()
         || fresh.turn_nonce.as_deref() != Some(nonce)
-        || super::reconcile_gate::row_is_current_generation(&fresh, current_generation)
+        || fresh.born_in_generation(current_generation)
         || other_kind
         || !(fresh.terminal_delivery_committed || o_owned || fresh.terminal_receipt.is_some())
         || fresh.save_generation != snapshot.save_generation
@@ -529,9 +527,7 @@ fn clear_rebind_origin_inflight_state_if_matches_identity_impl_in_root(
     let Ok(state) = serde_json::from_str::<InflightTurnState>(&data) else {
         return ReconcileClearOutcome::Delegated(GuardedClearOutcome::Missing);
     };
-    if reconcile_current_generation
-        .is_some_and(|current| super::reconcile_gate::row_is_current_generation(&state, current))
-    {
+    if reconcile_current_generation.is_some_and(|current| state.born_in_generation(current)) {
         // Same fresh-row reporting contract as the turn-nonce fence above.
         return ReconcileClearOutcome::LiveGenerationSkipped {
             fresh_born_generation: state.born_generation,
