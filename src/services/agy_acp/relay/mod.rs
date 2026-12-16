@@ -636,6 +636,19 @@ pub mod steering_tests {
     use super::{Controller, Header, Path, output};
     use crate::services::tui_o::store::agy_delivery::TurnKey;
 
+    pub fn enable() -> impl Drop {
+        use super::super::ENABLED;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                ENABLED.store(self.0, Relaxed);
+            }
+        }
+        Restore(ENABLED.swap(true, Relaxed))
+    }
+
     pub async fn seat(
         controller: &mut Controller,
         dir: &Path,

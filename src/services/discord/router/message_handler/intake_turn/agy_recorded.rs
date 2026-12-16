@@ -543,7 +543,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
     let gate = ownership::gate(provider.as_str());
     let gateway = gate.acquired();
     let _enabled = bot.map(|id| {
-        let enabled = payload_tests::enable_acp();
+        let enabled = steering_tests::enable();
         shared.restart.reconcile_done.store(true, Ordering::Release);
         crate::services::tui_o::writer::agy_delivery::record_custody_scan(
             root.path(),
