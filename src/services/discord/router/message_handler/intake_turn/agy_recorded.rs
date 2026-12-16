@@ -39,10 +39,17 @@ pub(super) async fn scope_admission<T>(turn: impl Future<Output = T>) -> T {
 }
 
 pub(super) fn capture_admission(
+    (resolved, provider): (&ProviderKind, &ProviderKind),
+    logical: ChannelId,
     turn: (ChannelId, MessageId),
     source: (Option<MessageId>, TurnKind, bool),
 ) {
-    INTAKE_ADMISSION.with(|slot| slot.set(Some(AdmissionInput { turn, source })));
+    if resolved == provider
+        && selected(provider, turn, source)
+        && recorded_endpoint(turn.0.get(), logical.get()).is_some()
+    {
+        INTAKE_ADMISSION.with(|slot| slot.set(Some(AdmissionInput { turn, source })));
+    }
 }
 
 pub(super) fn input_writer_ready(
@@ -52,7 +59,7 @@ pub(super) fn input_writer_ready(
     owner: Option<&super::OwnerTurn>,
 ) -> Option<bool> {
     let input = INTAKE_ADMISSION.try_with(Cell::take).ok().flatten()?;
-    (owner.is_none() && input.turn.0 == destination && selected(provider, input.turn, input.source))
+    (owner.is_none() && input.turn.0 == destination)
         .then(|| candidate(shared, provider, input.turn, input.source).is_some())
 }
 

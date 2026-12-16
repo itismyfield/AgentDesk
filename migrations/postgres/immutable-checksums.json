@@ -1140,6 +1140,11 @@
       "path": "migrations/postgres/0237_drop_pending_dm_replies.sql",
       "sha256": "2a98f049d66f34033a5066d58762914d7d58130412ad3ac8a7928e65d74030d0",
       "version": 237
+    },
+    {
+      "path": "migrations/postgres/0238_delegation_result_pg_wakeup.sql",
+      "sha256": "4d19f7655a3fc1aca82ae871a9865c9d56f25c9a2da6d75060d30f8b1a0e32ab",
+      "version": 238
     }
   ],
   "version": 1
