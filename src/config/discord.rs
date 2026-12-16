@@ -9,8 +9,13 @@ pub struct DiscordConfig {
     pub bots: std::collections::HashMap<String, BotConfig>,
     #[serde(default)]
     pub guild_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dm_default_agent: Option<String>,
+    #[serde(
+        default,
+        rename = "dm_default_agent",
+        deserialize_with = "ignore_retired_dm_agent",
+        skip_serializing
+    )]
+    pub retired_dm_agent: (),
     /// Additional channel or thread IDs whose messages may be read through the API.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub message_read_channel_ids: Vec<NonZeroU64>,
@@ -28,6 +33,22 @@ pub struct DiscordConfig {
     /// Channel IDs that receive secretary delegation guidance in their prompts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secretary_channels: Vec<String>,
+}
+
+fn ignore_retired_dm_agent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(), D::Error> {
+    static WARNING: std::sync::Once = std::sync::Once::new();
+    serde::de::IgnoredAny::deserialize(deserializer)?;
+    if tracing::enabled!(tracing::Level::WARN) {
+        WARNING.call_once(|| {
+            tracing::warn!(
+                key = "discord.dm_default_agent",
+                "retired DM setting ignored"
+            );
+        });
+    }
+    Ok(())
 }
 
 impl DiscordConfig {

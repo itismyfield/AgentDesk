@@ -451,6 +451,45 @@ fn u_inventory_execution_failures() {
 }
 
 #[test]
+fn pane_discovery_accepts_only_confirmed_server_absence() {
+    use super::super::list_sessions_with_pane_command;
+    use super::super::timeout_tests::{PathOverride, write_fake_tmux};
+    let root = tempfile::tempdir().unwrap();
+    let socket = root.path().join("discovery");
+    write_fake_tmux(
+        root.path(),
+        r#"test "$LC_ALL" = C || exit 2; cat "$0.stderr" >&2; exit 1"#,
+    );
+    let path_guard = PathOverride::prepend(root.path());
+    let selector = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "TMUX",
+        &OsString::from(format!("{},42,0", socket.display())),
+    );
+    let probe = |message: &str| {
+        std::fs::write(root.path().join("tmux.stderr"), message).unwrap();
+        list_sessions_with_pane_command()
+    };
+    let path = socket.display();
+    let missing = format!("error connecting to {path} (No such file or directory)");
+    let no_server = format!("no server running on {path}");
+    assert_eq!(probe(&missing), Ok(Vec::new()));
+    for message in [
+        format!("error connecting to {path} (Permission denied)"),
+        "no server running on /foreign".to_string(),
+        format!("{missing}\nwarning"),
+    ] {
+        assert!(probe(&message).is_err(), "{message}");
+    }
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    assert!(probe(&missing).is_err());
+    assert!(probe(&no_server).is_err());
+    drop(listener);
+    assert_eq!(probe(&no_server), Ok(Vec::new()));
+    drop(selector);
+    drop(path_guard);
+}
+
+#[test]
 fn u_inventory_no_server_control() {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let path = Path::new("/tmp/s0u-stale");

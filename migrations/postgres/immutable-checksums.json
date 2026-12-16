@@ -1137,9 +1137,14 @@
       "version": 236
     },
     {
-      "path": "migrations/postgres/0237_onboarding_provider_bot_keys.sql",
-      "sha256": "d3a496706262eaa46852310f64bc3b36f951be71c1c0c9fc9e33128c3318d90e",
+      "path": "migrations/postgres/0237_drop_pending_dm_replies.sql",
+      "sha256": "2a98f049d66f34033a5066d58762914d7d58130412ad3ac8a7928e65d74030d0",
       "version": 237
+    },
+    {
+      "path": "migrations/postgres/0239_onboarding_provider_bot_keys.sql",
+      "sha256": "d3a496706262eaa46852310f64bc3b36f951be71c1c0c9fc9e33128c3318d90e",
+      "version": 239
     }
   ],
   "version": 1

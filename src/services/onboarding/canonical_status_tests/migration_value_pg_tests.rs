@@ -211,7 +211,7 @@ async fn onboarding_moves_secondary_provider_metadata_pg() {
         .await
         .unwrap();
     let migration =
-        include_str!("../../../../migrations/postgres/0237_onboarding_provider_bot_keys.sql");
+        include_str!("../../../../migrations/postgres/0239_onboarding_provider_bot_keys.sql");
     for _ in 0..2 {
         sqlx::query(migration).execute(&pool).await.unwrap();
     }

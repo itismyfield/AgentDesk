@@ -753,6 +753,12 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             .collect(),
     );
     main.run(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pending_dm_replies (source_agent, user_id) VALUES ('legacy-agent', 'legacy-user')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('legacy-routine', 'legacy.js', 'Legacy')")
         .execute(&pool)
         .await
@@ -838,6 +844,10 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         assert!(row.2);
         assert_eq!(row.1.as_slice(), migration.checksum.as_ref());
     }
+    let dm_drop = (
+        237,
+        &["!table:pending_dm_replies", "!index:idx_pdr_user_status"][..],
+    );
     // Each later file creates, changes, or (with `!`) drops at least one schema object.
     let expected: &[(i64, &[&str])] = &[
         (
@@ -1180,8 +1190,9 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "trigger:routine_runs:adk_routine_run_wakeup",
             ],
         ),
+        dm_drop,
         (
-            237,
+            239,
             &[
                 "not_null_column:kv_meta.key",
                 "column:kv_meta.value",
@@ -1202,6 +1213,13 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later,
         "every later file needs its own schema check"
     );
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/postgres/0237_drop_pending_dm_replies.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_schema_objects(&pool, dm_drop.0, dm_drop.1).await;
     let legacy: (Option<String>, Option<serde_json::Value>) = sqlx::query_as(
         "SELECT routines.execution_node, routine_runs.run_spec
          FROM routines JOIN routine_runs ON routines.id = routine_runs.routine_id
@@ -1231,7 +1249,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     .unwrap();
     assert!(
         moved,
-        "0237 must rename both secondary keys without changing their values or expiry"
+        "0239 must rename both secondary keys without changing their values or expiry"
     );
 
     let previous = Migrator::with_migrations(

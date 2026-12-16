@@ -46,6 +46,11 @@ impl Host {
         Self::with_provider(channels, storage, ProviderKind::Claude).await
     }
 
+    fn channel_name(provider: &ProviderKind, channel: ChannelId) -> String {
+        let suffix = provider.registry_entry().unwrap().channel_suffix.unwrap();
+        format!("headless-fixture-{channel}{suffix}")
+    }
+
     async fn with_provider(channels: &[ChannelId], storage: bool, provider: ProviderKind) -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
         let _ = tracing_subscriber::fmt()
@@ -146,8 +151,8 @@ impl Host {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         crate::services::discord::internal_api::init(port, None);
         let mock = discord_mock::DiscordMockState::new();
-        for channel in channels {
-            mock.allow_channel(channel.get());
+        for &channel in channels {
+            mock.allow_guild_channel(channel.get(), &Self::channel_name(&provider, channel));
         }
         let (proxy, gateway, discord) = discord_mock::start(mock).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
@@ -183,11 +188,11 @@ impl Host {
             .set("test-token".into())
             .unwrap();
         for &channel in channels {
-            crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "")
+            let name = Self::channel_name(&provider, channel);
+            crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, &name)
                 .await;
             let mut core = shared.core.lock().await;
             let session = core.sessions.get_mut(&channel).unwrap();
-            session.channel_name = Some(format!("headless-fixture-{channel}"));
             session.current_path = Some(workspace.path().display().to_string());
         }
         registry
@@ -223,7 +228,7 @@ impl Host {
             "caller rendered original".into(),
             Some(source.into()),
             metadata,
-            Some(format!("headless-fixture-{channel}")),
+            Some(Self::channel_name(&self.shared.provider, channel)),
             None,
             reservation,
         )
@@ -319,8 +324,8 @@ impl Host {
 
     async fn close(mut self) {
         for &channel in &self.channels {
-            let name = ProviderKind::Claude
-                .build_tmux_session_name(&format!("headless-fixture-{channel}"));
+            let provider = &self.shared.provider;
+            let name = provider.build_tmux_session_name(&Self::channel_name(provider, channel));
             if let Some(handle) = crate::services::session_backend::remove_process_session(&name) {
                 crate::services::session_backend::terminate_process_handle(handle);
             }
