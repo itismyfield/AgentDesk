@@ -294,6 +294,8 @@ async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
         let capture = || {
             StoredExpiry::from_ids(
                 crate::db::dispatched_sessions::ProviderSessionIds {
+                    channel_id: None,
+                    instance_id: None,
                     resolved_session_key: logical.clone(),
                     claude_session_id: Some(native.clone()),
                     raw_provider_session_id: Some(uuid::Uuid::new_v4().to_string()),

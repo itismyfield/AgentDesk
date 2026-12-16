@@ -546,7 +546,7 @@ pub(super) async fn handle_text_message(
                         host_refusal::restore_expiry_uploads(shared, original_channel_id, pending_uploads).await;
                         drop(intake_runtime_transition);
                         owner.defer_before_submit(reason);
-                        return Ok(crate::services::discord::router::deferred_execution(channel_id));
+                        return Ok(IntakeExecution::Executed);
                     }
                     drop(intake_runtime_transition);
                     #[cfg(not(unix))]
@@ -558,7 +558,7 @@ pub(super) async fn handle_text_message(
                         has_reply_boundary, merge_consecutive, &pending_uploads, reply_to_user_message,
                         &None, None, preserve_on_cancel, race_loss::QueuedIntakeCause::SessionTransitionBusy,
                         route,
-                    ).await.map(|_| crate::services::discord::router::deferred_execution(channel_id));
+                    ).await.map(|_| IntakeExecution::Executed);
                 }
             }
         } else {
