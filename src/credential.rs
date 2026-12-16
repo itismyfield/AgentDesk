@@ -54,6 +54,14 @@ pub fn read_bot_token(name: &str) -> Option<String> {
     let root = agentdesk_root()?;
     let _ = crate::runtime_layout::ensure_credential_layout(&root);
     let path = crate::runtime_layout::credential_token_path(&root, name);
+    if std::fs::symlink_metadata(&path)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        && let Some((_, legacy)) = crate::config::DiscordConfig::PROVIDER_SLOTS
+            .into_iter()
+            .find(|(key, _)| *key == name)
+    {
+        return read_trimmed_token(&crate::runtime_layout::credential_token_path(&root, legacy));
+    }
     read_trimmed_token(&path)
 }
 
@@ -111,6 +119,26 @@ mod tests {
                 None => unsafe { std::env::remove_var(&self.key) },
             }
         }
+    }
+
+    #[test]
+    fn provider_token_fallback_is_limited_to_absent_files() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        crate::runtime_layout::ensure_credential_layout(root.path()).unwrap();
+        for (name, legacy) in [("provider", "command"), ("provider_2", "command_2")] {
+            fs::write(
+                crate::runtime_layout::credential_token_path(root.path(), legacy),
+                "earlier",
+            )
+            .unwrap();
+            assert_eq!(read_bot_token(name).as_deref(), Some("earlier"));
+            let target = crate::runtime_layout::credential_token_path(root.path(), name);
+            fs::write(&target, "").unwrap();
+            assert!(read_bot_token(name).is_none());
+            fs::write(&target, "current").unwrap();
+            assert_eq!(read_bot_token(name).as_deref(), Some("current"));
+        }
+        assert!(read_bot_token("announce").is_none());
     }
 
     #[test]
