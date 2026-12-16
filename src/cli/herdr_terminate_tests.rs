@@ -15,6 +15,7 @@ use super::{HerdrArgs, HerdrCommand, run};
 use crate::cli::client::{LOCAL_POST_READ, LocalPostError, post_json_local_at, post_local};
 use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::acquire_shared_test_env_lock;
+use crate::services::discord::test_fixtures::discord_http::is_port_discovery_probe;
 use crate::test_support::wait::join_within;
 
 const PATH: &str = "/api/herdr/terminate";
@@ -33,7 +34,6 @@ enum Reply {
     Redirect(u16, String),
 }
 
-/// A loopback HTTP server that records every connection and answers each with `reply`.
 struct Mock {
     addr: SocketAddr,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -73,16 +73,20 @@ impl Mock {
 
     fn take_post(&self) -> Seen {
         let requests = std::mem::take(&mut *self.seen.lock().unwrap());
-        let [request]: [Seen; 1] = requests
-            .try_into()
-            .expect("one terminate POST without retry");
-        assert_eq!(request.line, format!("POST {PATH} HTTP/1.1"));
-        assert_eq!(
-            serde_json::from_str::<Value>(&request.body).unwrap(),
-            body()
-        );
-        request
+        one_post(requests)
     }
+}
+
+fn one_post(requests: Vec<Seen>) -> Seen {
+    let [request]: [Seen; 1] = requests
+        .try_into()
+        .expect("one terminate POST without retry");
+    assert_eq!(request.line, format!("POST {PATH} HTTP/1.1"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&request.body).unwrap(),
+        body()
+    );
+    request
 }
 
 impl Drop for Mock {
@@ -92,7 +96,7 @@ impl Drop for Mock {
     }
 }
 
-fn read_request(stream: &TcpStream) -> Seen {
+fn read_request(mut stream: &TcpStream) -> Option<Seen> {
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -109,23 +113,39 @@ fn read_request(stream: &TcpStream) -> Seen {
         let (name, value) = header.split_once(':').unwrap_or((header.as_str(), ""));
         headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
     }
-    let length = headers
-        .iter()
-        .find(|(name, _)| name == "content-length")
-        .and_then(|(_, value)| value.parse().ok())
+    let header = |key: &str| {
+        headers
+            .iter()
+            .find_map(|(n, v)| (n == key).then_some(v.as_str()))
+    };
+    let length = header("content-length")
+        .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     let mut body = vec![0; length];
     let _ = reader.read_exact(&mut body);
+    let mut parts = line.split_ascii_whitespace();
+    if is_port_discovery_probe(
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+        header("authorization").is_some(),
+        header("user-agent").map(str::as_bytes),
+    ) {
+        let _ = stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return None;
+    }
     let body = String::from_utf8_lossy(&body).into_owned();
-    Seen {
+    Some(Seen {
         line: line.trim().to_string(),
         headers,
         body,
-    }
+    })
 }
 
 fn answer(mut stream: TcpStream, seen: &Mutex<Vec<Seen>>, reply: Reply) {
-    let request = read_request(&stream);
+    let Some(request) = read_request(&stream) else {
+        return;
+    };
     seen.lock().unwrap().push(request);
     let (status, extra, payload) = match reply {
         Reply::Json(status, value) => (status, String::new(), value.to_string()),
@@ -140,15 +160,13 @@ fn answer(mut stream: TcpStream, seen: &Mutex<Vec<Seen>>, reply: Reply) {
     let _ = stream.write_all(response.as_bytes());
 }
 
-/// This test's environment: the shared env lock, a config file (with `token`, a database
-/// nothing may open) and, when given, the API base the CLI resolves.
 struct Env {
-    _guards: Vec<TestEnvVarGuard>,
+    _config: TestEnvVarGuard,
     _root: tempfile::TempDir,
     _lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
 }
 
-fn env(token: Option<&str>, api: Option<&str>) -> Env {
+fn env(token: Option<&str>) -> Env {
     let lock = acquire_shared_test_env_lock();
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("config").join("agentdesk.yaml");
@@ -160,25 +178,18 @@ fn env(token: Option<&str>, api: Option<&str>) -> Env {
         "server:\n  port: 1\n{token}database:\n  enabled: true\n  host: 127.0.0.1\n  port: 1\n"
     );
     std::fs::write(&path, yaml).unwrap();
-    let mut guards = vec![TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &path,
-    )];
-    let api = api.map(std::ffi::OsStr::new);
-    guards.push(match api {
-        Some(api) => {
-            TestEnvVarGuard::set_value_after_shared_test_env_lock("AGENTDESK_API_URL", api)
-        }
-        None => TestEnvVarGuard::capture_after_shared_test_env_lock("AGENTDESK_API_URL"),
-    });
-    if api.is_none() {
-        unsafe { std::env::remove_var("AGENTDESK_API_URL") };
-    }
     Env {
-        _guards: guards,
+        _config: TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &path),
         _root: root,
         _lock: lock,
     }
+}
+
+fn api(base: &str) -> TestEnvVarGuard {
+    TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_API_URL",
+        std::ffi::OsStr::new(base),
+    )
 }
 
 fn body() -> Value {
@@ -196,18 +207,27 @@ fn cli() -> Result<(), String> {
     })
 }
 
-fn assert_no_connection(target: &TcpListener) {
+fn drain_requests(target: &TcpListener) -> Vec<Seen> {
     target.set_nonblocking(true).unwrap();
-    assert!(matches!(target.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    let mut requests = Vec::new();
+    loop {
+        match target.accept() {
+            Ok((stream, _)) => requests.extend(read_request(&stream)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return requests,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => panic!("accept: {e}"),
+        }
+    }
 }
 
 // A non-loopback base, or a name that merely looks loopback, is refused before any dial; the
 // CLI takes the same path from `AGENTDESK_API_URL`.
 #[test]
 fn act_cli_terminate_refuses_remote_api_url() {
+    let _env = env(None);
+    let _api = api("http://100.64.0.5:8791");
     let target = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = target.local_addr().unwrap().port();
-    let _env = env(None, Some("http://100.64.0.5:8791"));
     for base in [
         "http://100.64.0.5:9".to_string(),
         format!("http://127.0.0.1.nip.io:{port}"),
@@ -221,16 +241,17 @@ fn act_cli_terminate_refuses_remote_api_url() {
     }
     let refused = cli().unwrap_err();
     assert!(refused.contains("NotLoopback"), "{refused}");
-    assert_no_connection(&target);
+    assert!(drain_requests(&target).is_empty());
 }
 
 // The CLI sends one POST with the three fields, the configured Bearer and no Origin, and never
 // touches the database; only a 200 whose result is `retired` exits 0.
 #[test]
 fn act_cli_terminate_never_opens_postgres() {
-    let mock = Mock::start(Reply::Json(200, json!({"result": "retired"})));
     for token in [Some("tok-cl2"), None] {
-        let _env = env(token, Some(&mock.base()));
+        let _env = env(token);
+        let mock = Mock::start(Reply::Json(200, json!({"result": "retired"})));
+        let _api = api(&mock.base());
         assert_eq!(cli(), Ok(()), "token {token:?}");
         let seen = mock.take_post();
         let header = |name: &str| {
@@ -244,7 +265,9 @@ fn act_cli_terminate_never_opens_postgres() {
         );
         assert!(header("origin").is_empty());
     }
-    let _env = env(None, Some(&mock.base()));
+    let _env = env(None);
+    let mock = Mock::start(Reply::Json(500, json!({})));
+    let _api = api(&mock.base());
     for (status, result) in [(500, "retired"), (409, "retired"), (200, "refused")] {
         mock.set(Reply::Json(status, json!({"result": result})));
         assert!(cli().is_err(), "HTTP {status} {result} is not success");
@@ -289,10 +312,11 @@ fn act_cli_terminate_requires_all_fields() {
 // dialled, directly or through the CLI.
 #[test]
 fn act_cli_terminate_never_follows_redirect() {
+    let _env = env(None);
     let target = TcpListener::bind("127.0.0.1:0").unwrap();
     let location = format!("http://{}{PATH}", target.local_addr().unwrap());
     let first = Mock::start(Reply::Json(500, json!({})));
-    let _env = env(None, Some(&first.base()));
+    let _api = api(&first.base());
     for status in [301, 302, 303, 307, 308] {
         first.set(Reply::Redirect(status, location.clone()));
         assert_eq!(
@@ -304,7 +328,7 @@ fn act_cli_terminate_never_follows_redirect() {
         assert!(failed.contains(&format!("Redirect({status})")), "{failed}");
         first.take_post();
     }
-    assert_no_connection(&target);
+    assert!(drain_requests(&target).is_empty());
 }
 
 // A server that stops answering ends the wait with an error, and the request is never resent.
@@ -312,9 +336,9 @@ fn act_cli_terminate_never_follows_redirect() {
 #[test]
 fn act_cli_terminate_stalled_server_times_out_once() {
     assert_eq!(LOCAL_POST_READ, Duration::from_secs(120));
+    let _env = env(None);
+    let _api = TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_API_URL");
     let stalled = TcpListener::bind("127.0.0.1:0").unwrap();
-    stalled.set_nonblocking(true).unwrap();
-    let _env = env(None, None);
     let base = format!("http://{}", stalled.local_addr().unwrap());
     let client =
         thread::spawn(move || post_local(&base, PATH, &body(), Duration::from_millis(300)));
@@ -323,14 +347,5 @@ fn act_cli_terminate_stalled_server_times_out_once() {
         matches!(result, Err(LocalPostError::Transport(_))),
         "{result:?}"
     );
-    let (stream, _) = stalled
-        .accept()
-        .expect("the terminate POST reached the server");
-    let request = read_request(&stream);
-    assert_eq!(request.line, format!("POST {PATH} HTTP/1.1"));
-    assert_eq!(
-        serde_json::from_str::<Value>(&request.body).unwrap(),
-        body()
-    );
-    assert_no_connection(&stalled);
+    one_post(drain_requests(&stalled));
 }

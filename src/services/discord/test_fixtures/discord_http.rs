@@ -1,25 +1,27 @@
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
-use axum::http::{Method, StatusCode, Uri};
+use axum::http::{HeaderValue, Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use poise::serenity_prelude::{Http, HttpBuilder};
+
+const PROBE: &str = "Go-http-client/1.1";
+
+pub fn is_port_discovery_probe(method: &str, uri: &str, has_auth: bool, ua: Option<&[u8]>) -> bool {
+    method == "GET" && uri == "/" && !has_auth && ua == Some(PROBE.as_bytes())
+}
 
 pub async fn serve_recording_rest(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
     use axum::http::header;
     use axum::middleware::{Next, from_fn};
     use tower::ServiceExt;
 
-    const PROBE: &str = "Go-http-client/1.1";
     async fn discord_only(request: axum::extract::Request, next: Next) -> axum::response::Response {
-        if request.method() == Method::GET
-            && request.uri() == "/"
-            && !request.headers().contains_key(header::AUTHORIZATION)
-            && request
-                .headers()
-                .get(header::USER_AGENT)
-                .is_some_and(|value| value == PROBE)
-        {
+        let method = request.method().as_str();
+        let headers = request.headers();
+        let has_auth = headers.contains_key(header::AUTHORIZATION);
+        let ua = headers.get(header::USER_AGENT).map(HeaderValue::as_bytes);
+        if is_port_discovery_probe(method, &request.uri().to_string(), has_auth, ua) {
             return StatusCode::NOT_FOUND.into_response();
         }
         next.run(request).await
