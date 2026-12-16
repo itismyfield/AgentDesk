@@ -253,7 +253,9 @@ pub async fn for_observation(
     session_key: Option<&str>,
 ) -> TurnHost {
     let observation = (false, false, None);
-    resolve(pool, provider, channel_id, session_key, observation).await.0
+    resolve(pool, provider, channel_id, session_key, observation)
+        .await
+        .0
 }
 
 /// Whether the session strategy can report a cold resume. This observation grants no launch
