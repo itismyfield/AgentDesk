@@ -7,10 +7,10 @@ use crate::services::cluster::intake_router_hook::TransientIntake;
 
 mod input;
 pub use input::{
-    accepts_queued_input, classify_input_placement, classify_text_input_placement,
-    for_claimed_input, for_input_placement, fresh_input_refused, held_input_channels,
-    observe_input_placement, selected_codex_input, text_for_input_placement, transient_placement,
+    accepts_queued_input, classify_input_placement, for_claimed_input, for_input_placement,
+    fresh_input_refused, held_input_channels, observe_input_placement, transient_placement,
 };
+pub(crate) use input::{classify_text_input_placement, selected_codex_input};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntakeRoute {
@@ -40,8 +40,83 @@ pub(super) enum PlacementHold {
     Remote(RemoteWriter),
 }
 
-pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
+pub(crate) fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     super::test_override::with_channels(|snapshot| remote_in(snapshot?, provider, channel))
+}
+
+pub(crate) fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
+    super::with_boot_channels(|snapshot| {
+        let boot = snapshot?;
+        if boot.kind(channel)? != provider_kind(provider)? {
+            return None;
+        }
+        boot.configured_home(channel)
+    })
+}
+
+pub fn routed_home(provider: &str, channel: u64) -> Option<(u64, String)> {
+    let (policy, home, routed) = configured_home(provider, channel)?;
+    routed.then_some((policy, home))
+}
+
+pub(crate) fn dormant_routed_child(provider: &str, channel: u64, target: &str) -> bool {
+    configured_home(provider, channel)
+        .is_some_and(|(parent, home, _)| parent != channel && home == target)
+        && super::with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_dormant(channel)))
+}
+
+pub(crate) async fn routed_home_ready(
+    provider: &str,
+    channel: u64,
+    raw: &str,
+    parent: u64,
+    target: &str,
+    generation: Option<i64>,
+) -> bool {
+    if parent != channel
+        && super::record_thread_child_by_id(channel, parent)
+            .await
+            .is_err()
+    {
+        return false;
+    }
+    if !configured_home(provider, channel)
+        .is_some_and(|(policy, home, _)| parent == policy && home == target)
+    {
+        return false;
+    }
+    super::with_boot_channels(|snapshot| {
+        snapshot.is_some_and(|boot| {
+            if boot.child_dormant(channel) && boot.child_input_arrived(channel).is_err() {
+                return false;
+            }
+            boot.execution(channel)
+                .and_then(|view| view.permit.ok())
+                .is_some_and(|permit| {
+                    permit.executor == target
+                        && Some(permit.generation) == generation
+                        && permit.identity.provider() == provider
+                        && permit.identity.raw_channel_id() == raw
+                })
+        })
+    })
+}
+
+pub fn worker_required(provider: &str) -> bool {
+    super::with_boot_channels(|snapshot| {
+        snapshot.is_some_and(|boot| {
+            boot.channels().iter().any(|&channel| {
+                boot.kind(channel)
+                    .is_some_and(|kind| Some(kind) == provider_kind(provider))
+                    && boot.configured_id().is_some()
+                    && boot.site(channel) == &super::Site::Home
+            })
+        })
+    })
+}
+
+pub fn unread_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
+    remote_writer(provider, channel).filter(|_| routed_home(provider, channel).is_none())
 }
 
 pub(super) fn remote_in(
@@ -54,11 +129,11 @@ pub(super) fn remote_in(
     }
     if let Some(view) = snapshot.execution(channel) {
         return Some(RemoteWriter {
-            owner: view.remote_owner?,
+            owner: view.remote_owner?.0,
             detail: view.permit.err()?,
         });
     }
-    let super::Site::Foreign { home } = snapshot.site() else {
+    let super::Site::Foreign { home } = snapshot.site(channel) else {
         return None;
     };
     Some(RemoteWriter {
@@ -200,7 +275,7 @@ fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
     reserved
         && snapshot.child(channel).is_none()
         && snapshot.hosts_output(channel)
-        && matches!(snapshot.site(), super::Site::Home)
+        && matches!(snapshot.site(channel), super::Site::Home)
         && snapshot
             .kind(channel)
             .is_some_and(|kind| launch_awaits_o_writer(channel, kind))
@@ -284,7 +359,7 @@ fn writer_wait(provider: &str, channel: u64) -> Option<TransientIntake> {
     if let Some(view) = execution {
         if view.temporary
             && view.remote_owner.is_none()
-            && (view.verified().is_some() || matches!(snapshot.site(), super::Site::Home))
+            && (view.verified().is_some() || matches!(snapshot.site(channel), super::Site::Home))
         {
             return Some(TransientIntake::ExecutionRead);
         }
@@ -299,7 +374,7 @@ fn writer_wait(provider: &str, channel: u64) -> Option<TransientIntake> {
             Unknown => return Some(TransientIntake::ExecutionRead),
             _ => {}
         }
-    } else if !matches!(snapshot.site(), super::Site::Home) {
+    } else if !matches!(snapshot.site(channel), super::Site::Home) {
         return None;
     }
     if gateway == Unknown {

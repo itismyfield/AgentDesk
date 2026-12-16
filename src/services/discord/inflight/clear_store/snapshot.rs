@@ -23,12 +23,12 @@ impl GuardedClearOutcome {
     pub(in crate::services::discord) fn for_downtime(
         provider: &ProviderKind,
         snapshot: &InflightTurnState,
+        accepts: impl FnOnce(&InflightTurnState) -> bool,
     ) -> Self {
         Self::checked(provider, snapshot, true, |current| {
-            current
-                .resumable_downtime(crate::services::discord::runtime_store::process_generation())
-                && current.restart_generation == snapshot.restart_generation
+            current.restart_generation == snapshot.restart_generation
                 && current.restart_attempt == snapshot.restart_attempt
+                && accepts(current)
         })
         .0
     }

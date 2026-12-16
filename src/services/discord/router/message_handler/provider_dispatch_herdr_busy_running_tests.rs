@@ -186,7 +186,11 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
 
 impl Intake {
     pub(super) fn new(fx: &Fixture, started: &Started) -> Self {
-        Self::verified(fx, started, None)
+        Self::verified(fx, started, Default::default())
+    }
+
+    pub(super) fn with_posts(fx: &Fixture, started: &Started, posts: Arc<Posts>) -> Self {
+        Self::verified(fx, started, (None, posts))
     }
 
     pub(super) fn with_parked_writer(fx: &Fixture, started: &Started) -> Self {
@@ -195,13 +199,13 @@ impl Intake {
             .enable_all()
             .build()
             .unwrap();
-        Self::verified(fx, started, Some(writer_runtime))
+        Self::verified(fx, started, (Some(writer_runtime), Arc::default()))
     }
 
     fn verified(
         fx: &Fixture,
         started: &Started,
-        writer_runtime: Option<tokio::runtime::Runtime>,
+        writer: (Option<tokio::runtime::Runtime>, Arc<Posts>),
     ) -> Self {
         assert_eq!(
             started.hook(
@@ -218,7 +222,7 @@ impl Intake {
             ExpectedPin::Verified,
             Arc::default(),
             (false, None),
-            writer_runtime,
+            writer,
         )
     }
 }

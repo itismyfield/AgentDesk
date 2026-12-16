@@ -71,3 +71,57 @@ async fn selector_get_hides_fenced_ids_and_returns_the_new_id_after_release_pg()
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn o_home_move_starts_fresh_instead_of_resuming_the_previous_node_pg() {
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let key = "codex/discord_0123456789abcdef/fixture:AgentDesk-codex-home";
+    let selector = uuid::Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash,
+            channel_id, status, instance_id, claude_session_id, raw_provider_session_id)
+         VALUES ($1, 'codex', 'discord_channel', 'discord_0123456789abcdef',
+            '42', 'idle', 'gateway', $2, $2)",
+    )
+    .bind(key)
+    .bind(&selector)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for home in ["gateway", "worker"] {
+        let config = serde_json::from_value(json!({
+            "server": {},
+            "cluster": {"enabled": true, "instance_id": home, "gateway_preferred_instance_id": "gateway"},
+            "agents": [{"id": "one", "name": "One", "o_home": home,
+                "channels": {"codex": {"id": "42", "runtime": "tui"}}}],
+            "tui_o": {"writer": {"channels": [42]}}
+        })).unwrap();
+        let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let broadcast_tx = crate::eventbus::new_broadcast();
+        let state = AppState::<()> {
+            pg_pool: Some(pool.clone()),
+            config: Arc::new(config),
+            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+            broadcast_tx,
+            health_registry: None,
+            cluster_instance_id: Some(home.into()),
+        };
+        let params = Query(DeleteSessionQuery {
+            session_key: key.into(),
+            provider: Some("codex".into()),
+        });
+        let (_, Json(ids)) = get_claude_session_id(State(state), params).await.unwrap();
+        for field in ["session_id", "claude_session_id", "raw_provider_session_id"] {
+            assert_eq!(
+                ids[field].as_str(),
+                (home == "gateway").then_some(selector.as_str())
+            );
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}

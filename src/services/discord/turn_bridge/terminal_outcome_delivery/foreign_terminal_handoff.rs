@@ -692,8 +692,8 @@ pub(super) fn cancelled_terminal_response(
     banner: &crate::services::discord::session_banner::DiscordTurnSessionBanner<'_>,
 ) -> String {
     let remaining_response = response_portion_after_offset(full_response, response_sent_offset);
-    let response = if let Some(restart_mode) = restart_mode {
-        handoff_interrupted_message(restart_mode, remaining_response)
+    let response = if restart_mode.is_some() {
+        stale_inflight_message(remaining_response)
     } else if remaining_response.trim().is_empty() {
         "[Stopped]".to_string()
     } else {
