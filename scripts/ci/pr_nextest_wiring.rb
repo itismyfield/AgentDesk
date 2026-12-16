@@ -125,9 +125,8 @@ module PrNextestWiring
     }
   end
 
-  GCP_BUILD = "${{ runner.environment == 'self-hosted' && vars.ADK_CI_BUILD_RUNNER == 'gcp' }}"
   MAIN_JOB_SHA = {
-    "rust_build" => "a2051e570e597f4a2dd9515fb901841dc998ee71f1a23899483adb54225951df",
+    "rust_build" => "3b2738b7e0027db90aecb26b76ab3eb5b269db2311cfe5e63a430ff68e427c72",
     "rust_tests" => "f9b475c50d7e770ed55bd20af23f0acb1dba2e0e2c73544e5ef9df358dd1c253",
     "test_evidence" => "009428203ce04bb7158ec4497024ebeb5c27f3fb01006ad0538dc147d4dcd71f",
   }.freeze
@@ -147,7 +146,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "93e5da00f357b5ff1288a3c87b4eef316af0170a3520436da2576a2f6fbe8665",
+        "job_timeout_minutes" => 100, "job_sha256" => "e9b88ad91e1e966a6c8bf83b7dc4cad9b8ee0333ed3eca4ca48b297f63c29dff",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
