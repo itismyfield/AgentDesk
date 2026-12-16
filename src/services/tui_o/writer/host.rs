@@ -950,7 +950,7 @@ async fn publish(
 }
 
 /// Runs fixtures before actor startup and after an aborted actor leaves its reservation behind.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub async fn after_actor_abort_for_test<T, U>(
     channel: u64,
     before_start: impl std::future::Future<Output = T>,
