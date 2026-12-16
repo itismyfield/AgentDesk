@@ -12,8 +12,6 @@ pub(crate) mod body_check;
 
 use crate::services::tui_o::store::OStore;
 
-mod child_run;
-pub use child_run::LegacyRun;
 mod first_turn;
 pub use first_turn::{
     FirstAdmission, FirstPause, FirstProof, digest as first_prompt_digest,
@@ -30,7 +28,6 @@ pub enum Adoption {
     Committed,
     /// Store state is damaged or may be public unconfirmed: O keeps the output and holds it.
     Held,
-    /// Legacy keeps an ordinary channel for this process; a verified late child can retry at a boundary.
     Released,
     /// Legacy keeps the channel while its writer host waits for a turn to close and retries;
     /// only that host sets or leaves it, and a Legacy body does not.
@@ -127,11 +124,8 @@ pub struct TurnMark {
     pub(crate) order: u64,
 }
 
-/// A late reservation's floors from its first read: the deferred `baseline` (0 unless clean), and
-/// `takeover_after` with the Legacy sends read before it, the floor a takeover judges from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LateBoundary {
-    pub baseline: u64,
     #[cfg(any(test, feature = "test-support"))]
     pub takeover_after: u64,
     #[cfg(not(any(test, feature = "test-support")))]
@@ -151,7 +145,6 @@ pub struct Candidate {
     /// Fixed by the reservation's first host's first read and kept for every host that takes the
     /// reservation over.
     late_boundary: Arc<OnceLock<LateBoundary>>,
-    child_run: Arc<Mutex<child_run::RunState>>,
     turn_mark: Arc<Mutex<Option<TurnMark>>>,
     baseline_order: Arc<AtomicU64>,
     first_turn: tokio::sync::watch::Sender<Option<first_turn::FirstTurn>>,
@@ -207,7 +200,6 @@ impl Candidate {
             sends: Arc::default(),
             late_origin: false,
             late_boundary: Arc::default(),
-            child_run: Arc::default(),
             turn_mark: Arc::default(),
             baseline_order: Arc::default(),
             first_turn: tokio::sync::watch::channel(None).0,
@@ -300,16 +292,9 @@ impl Candidate {
         true
     }
 
-    /// The late reservation's binding boundary, once fixed.
-    pub fn late_boundary(&self) -> Option<LateBoundary> {
-        self.child_retry_boundary()
-            .or_else(|| self.late_boundary.get().copied())
-    }
-
     /// Fixes the boundary `judge` returns unless one is fixed already, and returns the fixed one.
     pub(crate) fn fix_late_boundary(&self, judge: impl FnOnce() -> LateBoundary) -> LateBoundary {
-        self.child_retry_boundary()
-            .unwrap_or_else(|| *self.late_boundary.get_or_init(judge))
+        *self.late_boundary.get_or_init(judge)
     }
 
     pub(crate) fn late_cleanup_guard(
@@ -321,7 +306,6 @@ impl Candidate {
             candidate: self.clone(),
             channel,
             runtime_root,
-            child_boundary: self.child_boundary_epoch(),
             keep: Arc::default(),
         })
     }
@@ -412,8 +396,6 @@ impl Candidate {
         }
     }
 
-    /// Why Legacy may post a routine process result here: O reads no process output, so a thread it
-    /// adopted, parked or may still adopt stays open. A pending one is not released by it.
     pub(in crate::services::tui_o) fn process_body_reason(
         &self,
         state: Adoption,
@@ -421,8 +403,7 @@ impl Candidate {
         let open = match state {
             Adoption::Committed => true,
             Adoption::Deferred => self.late_adopt_origin(),
-            Adoption::Released => self.child_parked_in(state),
-            Adoption::Pending | Adoption::Held => false,
+            Adoption::Released | Adoption::Pending | Adoption::Held => false,
         };
         open.then(|| state.claim_reason())
     }
@@ -571,7 +552,6 @@ impl Candidate {
 /// Owned by the sole claimed host before its future is spawned.
 pub(crate) struct LateReservationGuard {
     candidate: Candidate,
-    child_boundary: u64,
     channel: u64,
     runtime_root: Option<PathBuf>,
     /// Set before a stop whose successor host takes the reservation over, so this one keeps it.
@@ -593,9 +573,7 @@ impl Drop for LateReservationGuard {
             return;
         }
         let mut state = self.candidate.lock();
-        if !matches!(*state, Adoption::Pending | Adoption::Deferred)
-            || self.child_boundary != self.candidate.child_boundary_epoch()
-        {
+        if !matches!(*state, Adoption::Pending | Adoption::Deferred) {
             return;
         }
         let settled = self
@@ -614,6 +592,7 @@ impl Drop for LateReservationGuard {
 /// Where this node stands for the selected channels: only the O home hosts or adopts them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Site {
+    Unassigned,
     #[default]
     Home,
     Foreign {

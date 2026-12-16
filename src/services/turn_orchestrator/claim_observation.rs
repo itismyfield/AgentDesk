@@ -208,10 +208,22 @@ impl ChannelMailboxHandle {
         persistence: QueuePersistenceContext,
         observed: Option<ClaimObservation>,
     ) -> EnqueueInterventionResult {
+        self.enqueue_ordered(intervention, persistence, observed, false)
+            .await
+    }
+
+    pub async fn enqueue_ordered(
+        &self,
+        intervention: Intervention,
+        persistence: QueuePersistenceContext,
+        observed: Option<ClaimObservation>,
+        history: bool,
+    ) -> EnqueueInterventionResult {
         self.request(|reply| ChannelMailboxMsg::Enqueue {
             intervention,
             persistence,
             observed,
+            history,
             reply,
         })
         .await

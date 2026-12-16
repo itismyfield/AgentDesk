@@ -85,9 +85,6 @@ pub mod error;
 pub mod eventbus;
 pub mod intake_consent_authority;
 pub mod logging;
-pub mod phase_gate;
-pub mod pipeline;
-pub mod queue_contract;
 pub mod receipt;
 pub mod runtime_layout;
 pub mod utils;
@@ -109,6 +106,7 @@ pub mod services {
     pub mod codex;
     pub mod codex_tui;
     pub mod cswap;
+    pub mod dashboard_response;
     pub mod dcserver_singleton;
     pub mod discord_http;
     pub mod disk_monitor;
@@ -116,7 +114,6 @@ pub mod services {
     pub mod git;
     pub mod herdr_admission;
     pub mod herdr_launch;
-    pub mod legacy_body_census;
     pub mod mcp_config;
     pub mod memory;
     #[allow(dead_code)]
@@ -125,8 +122,6 @@ pub mod services {
     pub mod observability;
     pub mod org_catalog;
     pub mod pane_readiness;
-    pub mod pipeline_override;
-    pub mod pipeline_routes;
     pub mod platform;
     pub mod process;
     pub mod process_boot;
@@ -139,6 +134,7 @@ pub mod services {
     pub mod provider_hosting;
     pub mod provider_output_guard;
     pub mod provider_teardown;
+    pub mod provider_usage;
     pub mod release_source;
     pub mod resident_loops;
     #[allow(dead_code)]

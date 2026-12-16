@@ -51,6 +51,22 @@ async fn native_8148_p2_gc_keeps_boot_debt_after_an_unconfirmed_terminal_phase()
             .values()
             .all(|input| !input.settled)
     );
+    let known = Arc::clone(entry.native_boot_inputs.values().next().unwrap());
+    for _ in 0..2 {
+        let (ack, rx) = oneshot::channel();
+        super::super::handle(
+            FinalizeMsg::NativeInputs {
+                channel: key.channel_id,
+                ack,
+            },
+            &mut ledger,
+        )
+        .await;
+        let (live, restored) = await_within(rx, WAIT_CAP).await.unwrap();
+        assert!(live.is_empty());
+        assert_eq!(restored.len(), 1);
+        assert!(Arc::ptr_eq(&known, &restored[0]));
+    }
     let (ack, rx) = oneshot::channel();
     super::super::handle(
         FinalizeMsg::NativeBootReady {
@@ -167,6 +183,7 @@ async fn native_8148_control_not_sent_restores_original_without_native_boot_debt
 async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
     use crate::services::claude_tui::owner_input::{force_pre_key_hold_for_test, vetoed};
     use crate::services::discord::queue_io::input_owner::effect::{Completion, run};
+    use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
     use crate::services::tui_input::human_frame::history::v2::native::{Episode, Ticket};
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, QueuePersistenceContext, v2_queue,
@@ -235,11 +252,11 @@ async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
             Arc::new(|| 1_000),
             Box::new(|_| {
                 vetoed("Modal");
-                Ok(Completion::Held("Modal".into()))
+                Ok(Completion::Held(NoKey::new(Cause::Modal, "Modal")))
             })
         )
         .await,
-        Ok(Completion::NotSent("Modal".into()))
+        Ok(Completion::NotSent(NoKey::new(Cause::Modal, "Modal")))
     );
     // The native record is still the pre-settlement copy when boot loads it.
     assert!(
@@ -266,5 +283,51 @@ async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
             .unwrap()
             .extra["not_sent"],
         true
+    );
+}
+
+#[test]
+fn a_current_generation_boot_record_holds_only_its_own_channel() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().join("runtime");
+    let path = root.join("injected_frames.json");
+    let kept = Fixture::at(path.clone(), 81489955, true);
+    let neighbor = Fixture::at(path, 81489956, false);
+    for f in [&kept, &neighbor] {
+        f.history
+            .note_native_any_key("native-fixture", &f.ticket)
+            .unwrap();
+    }
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let capture = tracing::subscriber::set_default(subscriber);
+    let plan = BootInputs::prepare(&root, 1).unwrap();
+    assert!(plan.held.contains_key(&kept.ticket.channel_id));
+    assert_eq!(
+        plan.inputs
+            .iter()
+            .map(|input| input.key.channel_id.get())
+            .collect::<Vec<_>>(),
+        [neighbor.ticket.channel_id]
+    );
+    assert!(
+        !kept
+            .history
+            .native_settlement("native-fixture", &kept.ticket)
+            .unwrap()
+            .cleanup_complete
+    );
+    drop(capture);
+    let evidence = std::fs::read_to_string(log.path()).unwrap();
+    assert!(evidence.contains("IsolatedItemSkipped"), "{evidence}");
+    assert!(
+        evidence.contains(&kept.ticket.channel_id.to_string()),
+        "{evidence}"
     );
 }

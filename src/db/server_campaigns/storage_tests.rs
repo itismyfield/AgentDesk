@@ -753,6 +753,12 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             .collect(),
     );
     main.run(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pending_dm_replies (source_agent, user_id) VALUES ('legacy-agent', 'legacy-user')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('legacy-routine', 'legacy.js', 'Legacy')")
         .execute(&pool)
         .await
@@ -761,6 +767,27 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         .execute(&pool)
         .await
         .unwrap();
+    let legacy_layer: i64 = sqlx::query_scalar(
+        "WITH manifest AS (
+             INSERT INTO prompt_manifests (turn_id, channel_id)
+             VALUES ('legacy-byte-count', '42') RETURNING id
+         )
+         INSERT INTO prompt_manifest_layers
+             (manifest_id, layer_name, enabled, chars, content_sha256, content_visibility, full_content)
+         SELECT id, 'body', TRUE, 2, 'hash', 'adk_provided', '한글' FROM manifest
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value, expires_at) VALUES
+         ('onboarding_command_provider_2', 'codex', NULL),
+         ('onboarding_command_token_2', 'legacy-fixture', '2040-01-01 00:00:00+00')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let before = sqlx::query_as::<_, MigrationRow>(RECORDS)
         .fetch_all(&pool)
         .await
@@ -817,6 +844,10 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         assert!(row.2);
         assert_eq!(row.1.as_slice(), migration.checksum.as_ref());
     }
+    let dm_drop = (
+        237,
+        &["!table:pending_dm_replies", "!index:idx_pdr_user_status"][..],
+    );
     // Each later file creates, changes, or (with `!`) drops at least one schema object.
     let expected: &[(i64, &[&str])] = &[
         (
@@ -1115,16 +1146,65 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         (
             230,
             &[
-                "!table:scheduled_external_delivery_outbox",
-                "!table:scheduled_message_deliveries",
-                "!table:scheduled_messages",
-                "!table:scheduled_message_context_snapshots",
-                "!function:agentdesk_scrub_terminal_scheduled_provider_targets",
-                "!function:agentdesk_assert_scheduled_discord_mention_consumer_v1_ready",
-                "!function:agentdesk_require_scheduled_discord_mention_consumer_v1",
-                "!function:agentdesk_require_scheduled_image_consumer_v1",
                 "function:agentdesk_require_outbox_image_consumer_v1",
                 "trigger:message_outbox:trg_outbox_image_consumer_v1",
+            ],
+        ),
+        (
+            232,
+            &[
+                "table:release_note_assets",
+                "index:release_note_assets_period_end_idx",
+            ],
+        ),
+        (233, &["constraint:campaigns_node_plans"]),
+        (
+            234,
+            &[
+                "table:agy_acp_steering",
+                "column:agy_acp_steering.channel_id",
+                "column:agy_acp_steering.message_id",
+                "column:agy_acp_steering.turn_id",
+                "column:agy_acp_steering.turn_nonce",
+                "column:agy_acp_steering.execution_nonce",
+                "column:agy_acp_steering.relay_log",
+                "column:agy_acp_steering.original",
+                "validated_constraint:public.agy_acp_steering:agy_acp_steering_pkey",
+                "index:agy_acp_steering_episode",
+            ],
+        ),
+        (
+            235,
+            &["not_null_column:prompt_manifest_layers.original_bytes"],
+        ),
+        (
+            236,
+            &[
+                "function:adk_notify_outbox",
+                "trigger:message_outbox:adk_outbox_wakeup",
+                "function:adk_notify_cluster_intake",
+                "trigger:intake_outbox:adk_cluster_intake_wakeup",
+                "function:adk_notify_routine_due",
+                "trigger:routines:adk_routine_due_wakeup",
+                "function:adk_notify_routine_run",
+                "trigger:routine_runs:adk_routine_run_wakeup",
+            ],
+        ),
+        dm_drop,
+        (
+            238,
+            &[
+                "function:adk_notify_delegation_result",
+                "trigger:turns:adk_delegation_result_wakeup",
+                "trigger:kv_meta:adk_delegation_route_wakeup",
+            ],
+        ),
+        (
+            239,
+            &[
+                "not_null_column:kv_meta.key",
+                "column:kv_meta.value",
+                "column:kv_meta.expires_at",
             ],
         ),
     ];
@@ -1141,6 +1221,13 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later,
         "every later file needs its own schema check"
     );
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/postgres/0237_drop_pending_dm_replies.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_schema_objects(&pool, dm_drop.0, dm_drop.1).await;
     let legacy: (Option<String>, Option<serde_json::Value>) = sqlx::query_as(
         "SELECT routines.execution_node, routine_runs.run_spec
          FROM routines JOIN routine_runs ON routines.id = routine_runs.routine_id
@@ -1150,6 +1237,28 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     .await
     .unwrap();
     assert_eq!(legacy, (None, None));
+    let bytes: i64 =
+        sqlx::query_scalar("SELECT original_bytes FROM prompt_manifest_layers WHERE id=$1")
+            .bind(legacy_layer)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(bytes, 6);
+    let moved: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM kv_meta WHERE key = 'onboarding_provider_provider_2'
+                        AND value = 'codex' AND expires_at IS NULL)
+            AND EXISTS (SELECT 1 FROM kv_meta WHERE key = 'onboarding_provider_token_2'
+                        AND value = 'legacy-fixture' AND expires_at = '2040-01-01 00:00:00+00')
+            AND NOT EXISTS (SELECT 1 FROM kv_meta WHERE key IN
+                            ('onboarding_command_provider_2', 'onboarding_command_token_2'))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        moved,
+        "0239 must rename both secondary keys without changing their values or expiry"
+    );
 
     let previous = Migrator::with_migrations(
         embedded
@@ -1183,6 +1292,11 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
             "table" => "SELECT to_regclass($1) IS NOT NULL",
             "column" => {
                 "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=split_part($1,'.',1) AND column_name=split_part($1,'.',2))"
+            }
+            "not_null_column" => {
+                "SELECT EXISTS(SELECT 1 FROM information_schema.columns
+                   WHERE table_schema='public' AND table_name=split_part($1,'.',1)
+                     AND column_name=split_part($1,'.',2) AND is_nullable='NO')"
             }
             "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
             "validated_constraint" => {

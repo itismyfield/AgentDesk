@@ -1,47 +1,32 @@
 //! The real managed host follows committed binding notices and a frozen first source.
 
-use super::late_host::{Legacy, closed, seed};
+use super::late_host::{closed, seed};
 use super::*;
-use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget,
 };
 use crate::services::tui_o::writer::host::{FencedFacts, ManagedWriterHandle, start_managed};
-use std::sync::atomic::AtomicU64;
-use std::time::Duration;
 use tokio::sync::watch;
 
 struct Log {
-    on_read: Mutex<Option<Box<dyn FnMut() -> bool + Send>>>,
-    channel: u64,
     events: Mutex<Vec<BindingEvent>>,
     history: Mutex<Option<Vec<BindingEvent>>>,
-    notice: Option<watch::Sender<u64>>,
-    reads: AtomicUsize,
-    order: Mutex<Vec<&'static str>>,
+    notice: watch::Sender<u64>,
 }
 
 impl Log {
-    fn new(closed: bool) -> Arc<Self> {
-        Self::for_channel(closed, CHANNEL)
-    }
-    fn for_channel(closed: bool, channel: u64) -> Arc<Self> {
+    fn new() -> Arc<Self> {
         Arc::new(Self {
-            on_read: Mutex::default(),
-            channel,
             events: Mutex::default(),
             history: Mutex::default(),
-            notice: (!closed).then(|| watch::channel(0).0),
-            reads: AtomicUsize::new(0),
-            order: Mutex::default(),
+            notice: watch::channel(0).0,
         })
     }
+
     fn replace(&self, events: Vec<BindingEvent>) {
         let seq = events.last().map_or(0, |event| event.seq);
         *self.events.lock().unwrap() = events;
-        if let Some(notice) = &self.notice {
-            notice.send_replace(seq);
-        }
+        self.notice.send_replace(seq);
     }
 }
 
@@ -52,15 +37,7 @@ impl BindingEvents for Log {
     }
 
     fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-        assert_eq!(channel, self.channel);
-        self.order.lock().unwrap().push("read");
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        let callback = self.on_read.lock().unwrap().take();
-        if let Some(mut callback) = callback {
-            if !callback() {
-                *self.on_read.lock().unwrap() = Some(callback);
-            }
-        }
+        assert_eq!(channel, CHANNEL);
         Ok(self
             .events
             .lock()
@@ -70,21 +47,16 @@ impl BindingEvents for Log {
             .cloned()
             .collect())
     }
+
     fn subscribe(&self, channel: u64) -> watch::Receiver<u64> {
-        assert_eq!(channel, self.channel);
-        self.order.lock().unwrap().push("subscribe");
-        self.notice
-            .as_ref()
-            .map_or_else(|| watch::channel(0).1, watch::Sender::subscribe)
+        assert_eq!(channel, CHANNEL);
+        self.notice.subscribe()
     }
 }
 
 struct Io {
     base: Arc<TestIo>,
     log: Arc<Log>,
-    other: Option<Arc<Log>>,
-    /// Runs once as the next custody is read, before it is returned.
-    on_custody: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl HostIo for Io {
@@ -102,11 +74,8 @@ impl HostIo for Io {
         self.base.alarms()
     }
     fn bindings(&self, channel: u64, _: ShadowProvider) -> Arc<Log> {
-        if channel == CHANNEL {
-            self.log.clone()
-        } else {
-            self.other.as_ref().unwrap().clone()
-        }
+        assert_eq!(channel, CHANNEL);
+        self.log.clone()
     }
     fn activation_facts(
         &self,
@@ -123,16 +92,10 @@ impl HostIo for Io {
         self.base.intake_fence(channel, provider)
     }
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-        if let Some(hook) = self.on_custody.lock().unwrap().take() {
-            hook();
-        }
         self.base.local_custody(channel, provider)
     }
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.base.legacy()
-    }
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.base.legacy_busy(channel)
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+        self.base.intake_busy(channel)
     }
     fn relaying(&self, channel: u64) -> bool {
         self.base.relaying(channel)
@@ -189,36 +152,25 @@ struct Fixture {
     harness: Harness,
     path: PathBuf,
     io: Arc<Io>,
-    legacy: Arc<Legacy>,
     ready: Arc<Readiness>,
-    old: Arc<Mutex<Vec<String>>>,
     _boot: test_override::ChannelsGuard,
 }
 
 impl Fixture {
-    fn new(closed_notice: bool) -> Self {
+    fn new() -> Self {
         let (harness, path) = fresh(|_| Vec::new());
         harness.gate.acquired();
         let boot = seed(&harness, false);
         let base = TestIo::over(&harness);
         base.late_enabled.store(true, Ordering::SeqCst);
-        let legacy = Arc::new(Legacy {
-            path: path.clone(),
-            frontier: AtomicU64::new(0),
-        });
-        *base.legacy.lock().unwrap() = Some(legacy.clone());
         Self {
             harness,
             path,
             io: Arc::new(Io {
                 base,
-                log: Log::new(closed_notice),
-                other: None,
-                on_custody: Mutex::default(),
+                log: Log::new(),
             }),
-            legacy,
             ready: Arc::default(),
-            old: Arc::default(),
             _boot: boot,
         }
     }
@@ -239,12 +191,6 @@ impl Fixture {
     }
 }
 
-async fn spin() {
-    for _ in 0..100 {
-        tokio::task::yield_now().await;
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn codex_policy_hidden_source_never_seals_an_empty_binding_prefix() {
     if !test_override::isolated_binding_case(concat!(
@@ -254,7 +200,7 @@ async fn codex_policy_hidden_source_never_seals_an_empty_binding_prefix() {
         return;
     }
     for during_fence in [false, true] {
-        let f = Fixture::new(false);
+        let f = Fixture::new();
         let candidate =
             test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
         let mut source = bound(1, source_id_for("s1", &f.path).unwrap());
@@ -298,8 +244,7 @@ async fn late_adopt_rotation_at_the_stalled_commit_keeps_the_reservation() {
     )) {
         return;
     }
-    let f = Fixture::new(false);
-    f.io.base.busy.store(true, Ordering::SeqCst);
+    let f = Fixture::new();
     append(&f.path, &[row("old", "old answer"), closed()].concat());
     let first = bound(1, source_id_for("s1", &f.path).unwrap());
     f.io.log.replace(vec![first.clone()]);
@@ -307,12 +252,14 @@ async fn late_adopt_rotation_at_the_stalled_commit_keeps_the_reservation() {
     std::fs::write(&next, b"").unwrap();
     let second = bound(2, source_id_for("s2", &next).unwrap());
     let log = f.io.log.clone();
+    let io = f.io.base.clone();
     test_hook::set(CHANNEL, Step::BeforeLock, move || {
         log.replace(vec![first, second]);
+        io.busy.store(true, Ordering::SeqCst);
         Ok(())
     });
     let handle = f.start();
-    tokio::time::sleep(Duration::from_secs(41 * 60)).await;
+    polls(3).await;
     assert_eq!(f.io.log.events.lock().unwrap().len(), 2);
     assert_eq!(adoption(CHANNEL), Adoption::Deferred);
     assert!(f.io.base.alarms.released().is_empty());
@@ -321,66 +268,168 @@ async fn late_adopt_rotation_at_the_stalled_commit_keeps_the_reservation() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn late_adopt_binding_legacy_send_while_the_boundary_reads_custody_keeps_the_whole_history() {
+async fn late_adopt_rotated_closed_sources_commit_at_eof() {
+    use crate::services::tui_o::writer::late_adopt;
+    use std::time::Duration;
+
     if !test_override::isolated_binding_case(concat!(
         module_path!(),
-        "::late_adopt_binding_legacy_send_while_the_boundary_reads_custody_keeps_the_whole_history"
+        "::late_adopt_rotated_closed_sources_commit_at_eof"
     )) {
         return;
     }
-    let f = Fixture::new(false);
-    let mut sources = Vec::new();
-    for name in ["first", "second"] {
-        let path = f.harness._runtime.path().join(format!("{name}.jsonl"));
-        std::fs::write(
-            &path,
-            [row(name, "delivered before a restart"), closed()].concat(),
-        )
-        .unwrap();
-        sources.push(source_id_for(name, &path).unwrap());
+    for newest in [2, 3] {
+        let f = Fixture::new();
+        let candidate =
+            test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
+        f.io.base.busy.store(true, Ordering::SeqCst);
+        append(&f.path, &[row("old", "old answer"), closed()].concat());
+        let mut events = vec![bound(1, source_id_for("s1", &f.path).unwrap())];
+        f.io.log.replace(events.clone());
+
+        let activation = late_adopt::activate(
+            &*f.io,
+            CHANNEL,
+            ShadowProvider::Claude,
+            &f.harness.store,
+            &*f.io.log,
+            &candidate,
+            &f.harness.gate,
+        );
+        tokio::pin!(activation);
+        assert!(futures::poll!(activation.as_mut()).is_pending());
+        assert_eq!(
+            candidate.late_adoption_reason(),
+            Some("no unique transcript bound since the floor")
+        );
+
+        let transcript = |seq| root(&f.harness).join(format!("rotated-{seq}.jsonl"));
+        for seq in 2..=newest {
+            let path = transcript(seq);
+            let session = format!("s{seq}");
+            let mut answer: serde_json::Value =
+                serde_json::from_slice(&row("rotated", "already relayed")).unwrap();
+            answer["sessionId"] = serde_json::json!(&session);
+            std::fs::write(&path, format!("{answer}\n")).unwrap();
+            if seq < newest {
+                append(&path, &closed());
+            }
+            events.push(bound(seq, source_id_for(&session, &path).unwrap()));
+            f.io.log.replace(events.clone());
+            assert!(futures::poll!(activation.as_mut()).is_pending());
+        }
+        assert_eq!(candidate.peek(), Adoption::Deferred);
+        assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
+
+        f.io.base.busy.store(false, Ordering::SeqCst);
+        f.io.log.notice.send_replace(newest);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), activation.as_mut())
+                .await
+                .is_err()
+        );
+        assert_eq!(candidate.peek(), Adoption::Deferred);
+        assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
+
+        let current = transcript(newest);
+        append(&current, &closed());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(6), activation)
+                .await
+                .expect("a closed rotated source must commit on the next retry")
+        );
+        assert_eq!(candidate.peek(), Adoption::Committed);
+        let init = f.harness.store.read_init(CHANNEL).unwrap().unwrap();
+        assert_eq!(
+            init.sources[0].source_id,
+            source_id_for(&format!("s{newest}"), &current).unwrap()
+        );
+        assert_eq!(
+            init.sources[0].delivery_start,
+            std::fs::metadata(&current).unwrap().len()
+        );
+        assert!(f.io.base.alarms.0.lock().unwrap().is_empty());
     }
-    append(&f.path, &row("binding-old", "old delivered payload"));
-    append(&f.path, &closed());
-    let end = std::fs::metadata(&f.path).unwrap().len();
-    f.legacy.frontier.store(end, Ordering::SeqCst);
-    sources.push(source_id_for("s1", &f.path).unwrap());
-    let events = (sources.iter().enumerate())
-        .map(|(index, source)| bound(index as u64 + 1, source.clone()))
-        .collect();
-    f.io.log.replace(events);
-    // A Legacy body completes between the boundary's first look at its sends and its custody read.
-    *f.io.on_custody.lock().unwrap() = Some(Box::new(|| {
-        let claim = Some(BodyClaim::new(CHANNEL, Some(ClaudeTui)));
-        let sent = futures::executor::block_on(claim_then_send(claim, || async {}));
-        assert_eq!(sent.unwrap(), BodySend::Sent(()));
-    }));
-    let handle = f.start();
-    for _ in 0..10 {
-        tokio::time::advance(Duration::from_secs(5)).await;
-        spin().await;
-    }
-    test_override::with_channels(|boot| {
-        assert_eq!(boot.unwrap().candidate(CHANNEL).unwrap().sends(), (1, 1))
-    });
-    assert_eq!(adoption(CHANNEL), Adoption::Released);
-    let (rotated, first) = (sources[1].path.display(), sources[0].path.display());
-    let expected = format!(
-        "source {rotated} was bound while the adoption waited (seq 2; baseline {first}@1; boundary 0;"
-    );
-    let released = f.io.base.alarms.released();
-    assert!(
-        released
-            .iter()
-            .any(|(_, detail)| detail.contains(&expected)),
-        "{released:?}"
-    );
-    assert!(!init_path(&f.harness, CHANNEL).exists());
-    assert!(f.harness.port.posts().is_empty());
-    handle.stop_and_join().await.unwrap();
 }
 
-#[path = "late_adopt_child_boundary_tests.rs"]
-mod child_boundaries;
+#[tokio::test(start_paused = true)]
+async fn late_eof_final_and_held_refusals_stop_before_retry_wait() {
+    use crate::services::tui_o::store::{ERA_FILE, STORE_DIR_NAME, fault};
+    use crate::services::tui_o::writer::activation::test_hook::{self, Step};
+    use crate::services::tui_o::writer::late_adopt;
+    use std::time::Duration;
 
-#[path = "late_adopt_childheld_tests.rs"]
-mod childheld;
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_eof_final_and_held_refusals_stop_before_retry_wait"
+    )) {
+        return;
+    }
+    for held in [true, false] {
+        let f = Fixture::new();
+        let candidate =
+            test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
+        append(&f.path, &[row("old", "old answer"), closed()].concat());
+        let mut first = bound(1, source_id_for("s1", &f.path).unwrap());
+        let era = root(&f.harness).join(STORE_DIR_NAME).join(ERA_FILE);
+        let failure = held.then(|| {
+            fault::plant(
+                &era,
+                fault::Step::Write,
+                std::io::ErrorKind::StorageFull,
+                Some(1),
+            )
+        });
+        if !held {
+            let other = root(&f.harness).join("named.jsonl");
+            std::fs::write(&other, b"").unwrap();
+            let BindingRecord::Bound { parent_hint, .. } = &mut first.record else {
+                unreachable!()
+            };
+            *parent_hint = Some(source_id_for("named", &other).unwrap());
+            test_hook::set(CHANNEL, Step::AfterFence, move || {
+                append(
+                    &other,
+                    &row("grew", "a named-only source is no longer empty"),
+                );
+                Ok(())
+            });
+        }
+        f.io.log.replace(vec![first]);
+        let activation = late_adopt::activate(
+            &*f.io,
+            CHANNEL,
+            ShadowProvider::Claude,
+            &f.harness.store,
+            &*f.io.log,
+            &candidate,
+            &f.harness.gate,
+        );
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(1), activation)
+                .await
+                .expect("terminal refusal must return before the five-second wake")
+        );
+        assert_eq!(
+            candidate.peek(),
+            if held {
+                Adoption::Held
+            } else {
+                Adoption::Released
+            }
+        );
+        assert!(f.harness.store.read_era().unwrap().is_none());
+        assert_eq!(f.harness.store.read_init(CHANNEL).unwrap().is_some(), held);
+        let alarms = f.io.base.alarms.0.lock().unwrap();
+        match (held, alarms.as_slice()) {
+            (true, [(CHANNEL, WriterAlarm::Halted { detail })]) => {
+                assert!(detail.contains("first activation: init:"), "{detail}");
+            }
+            (false, [(CHANNEL, WriterAlarm::Released { detail })]) => {
+                assert!(detail.contains("already holds"), "{detail}");
+            }
+            _ => panic!("unexpected terminal alarms: {alarms:?}"),
+        }
+        drop(failure);
+    }
+}

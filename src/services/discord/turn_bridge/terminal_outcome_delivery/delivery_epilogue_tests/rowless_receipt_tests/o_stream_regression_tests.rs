@@ -442,6 +442,7 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
                     use std::os::unix::fs::MetadataExt;
                     let metadata = std::fs::metadata(&path).unwrap();
                     StreamMessage::CodexTuiTerminalDone {
+                    error: None,
                     result: if control == "nonprefix" {
                         "replacement 답".into()
                     } else {
@@ -465,7 +466,6 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
                         },
                     ),
                     kind: crate::services::agent_protocol::NativeTerminalKind::Completed,
-                    error: None,
                 }
                 } else {
                     StreamMessage::Done { result, session_id }

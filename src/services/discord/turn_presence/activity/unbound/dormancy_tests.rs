@@ -2,54 +2,14 @@ use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_presence::activity::unbound::dormancy_hook_test_support::{
     Site, Trace,
 };
-use crate::services::discord::turn_presence::activity::unbound::{
-    live::fixture_tests::Rig, observe_candidates,
-};
+use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::{
     health::{self as turn_deliver, HealthRegistry},
     queue_io::human_input::HumanInputRequest,
     turn_presence::{activity, supervisor},
 };
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::shadow::ShadowProvider;
 use poise::serenity_prelude::ChannelId;
-
-#[tokio::test(flavor = "current_thread")]
-async fn activation_candidates_counter_crosses_the_blocking_worker() {
-    const CHANNEL: u64 = 69_181_997;
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = tempfile::tempdir().unwrap();
-    let observer = Trace::new(CHANNEL);
-    let ports = activity::LivePorts {
-        root: Some(root.path().to_owned()),
-    };
-    let candidates = tokio::task::spawn_blocking(move || {
-        ports.scoped(|| {
-            use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
-            let log = ChannelBindingLog::new(CHANNEL, ShadowProvider::Claude);
-            observe_candidates(
-                CHANNEL,
-                &ProviderKind::Claude,
-                Some("worker-positive"),
-                &[],
-                &log.binding_events_since(CHANNEL, 0)?,
-                &crate::services::discord::inflight::load_inflight_state_read_only_result(
-                    &ProviderKind::Claude,
-                    CHANNEL,
-                ),
-            )
-        })
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(candidates.current.is_some());
-    assert_eq!(
-        observer.calls(Site::Collect),
-        1,
-        "worker collection was invisible to its positive counter"
-    );
-}
 
 #[tokio::test(flavor = "current_thread")]
 async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {

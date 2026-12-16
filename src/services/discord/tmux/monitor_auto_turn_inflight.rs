@@ -23,12 +23,12 @@ pub(super) async fn ensure_monitor_auto_turn_inflight(
         return None;
     }
 
-    let channel_name = parse_provider_and_channel_from_tmux_name(tmux_session_name)
-        .map(|(_, channel_name)| channel_name);
+    let parsed = parse_provider_and_channel_from_tmux_name(tmux_session_name);
+    let channel_name = parsed.map_or_else(|| tmux_session_name.to_owned(), |(_, name)| name);
     let mut synthetic = inflight::InflightTurnState::new(
         provider.clone(),
         channel_id.get(),
-        channel_name,
+        Some(channel_name),
         0,
         0,
         0,

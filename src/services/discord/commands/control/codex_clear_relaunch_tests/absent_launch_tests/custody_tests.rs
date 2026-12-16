@@ -59,6 +59,7 @@ pub(in crate::services::discord) async fn admitted_terminal(
     inflight::save_inflight_state(&local).unwrap();
     let expected = InflightTurnIdentity::from_state(&local);
     let frame = StreamMessage::CodexTuiTerminalDone {
+        error: None,
         result: response.into(),
         session_id: Some(NATIVE_ID.into()),
         rollout_path: path.display().to_string(),
@@ -76,7 +77,6 @@ pub(in crate::services::discord) async fn admitted_terminal(
             actor: Arc::downgrade(&actor),
         }),
         kind: NativeTerminalKind::Completed,
-        error: None,
     };
     let mut baseline = local.clone();
     let (_, range, terminal, _) = local

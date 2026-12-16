@@ -163,21 +163,6 @@ fn plan_submit_bytes(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     Ok(actions)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn send_followup_prompt(
-    session_name: &str,
-    prompt: &str,
-    cancel_token: Option<&CancelToken>,
-) -> Result<(), String> {
-    send_prompt_with_readiness(
-        session_name,
-        prompt,
-        PromptReadinessKind::Followup,
-        cancel_token,
-    )
-    .map_err(SubmissionError::into_legacy)
-}
-
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
     error.starts_with(PROMPT_READY_TIMEOUT_ERROR_PREFIX)
 }
@@ -455,7 +440,10 @@ pub(super) fn prompt_marker_confirms_prompt_ready(
 ) -> bool {
     snapshot.prompt_marker_detected
         && !snapshot.prompt_draft_detected
-        && snapshot_allows_prompt_readiness(snapshot)
+        && (!snapshot.capture_available
+            || !crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(
+                &snapshot.pane_tail,
+            ))
 }
 
 /// A live, captured pane whose marker passes the follow-up send's draft and busy vetoes.
@@ -463,17 +451,6 @@ pub fn final_prompt_ready(snapshot: &PromptReadinessSnapshot) -> bool {
     snapshot.tmux_pane_alive
         && snapshot.capture_available
         && prompt_marker_confirms_prompt_ready(PromptReadinessKind::Followup, snapshot)
-}
-
-/// Draft and live busy evidence veto this shared renderer used by adjacent UI paths. An
-/// MCP auth banner is no veto; the submit's own receipt window settles a dropped prompt unconfirmed.
-fn snapshot_allows_prompt_readiness(snapshot: &PromptReadinessSnapshot) -> bool {
-    !snapshot.prompt_draft_detected
-        && !crate::services::claude_tui::prompt_readiness::pane_has_foreground_busy_evidence(
-            &snapshot.pane_tail,
-            snapshot.capture_available,
-            None,
-        )
 }
 
 /// Whether a readiness timeout considers clearing a stranded follow-up composer draft

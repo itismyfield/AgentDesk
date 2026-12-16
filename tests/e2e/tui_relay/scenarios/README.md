@@ -67,7 +67,7 @@ The handwritten feature rows also carry `needs_live` and `test_names`.
 `needs_live: true` means the complete user-visible contract still needs live
 execution evidence, including when supporting unit tests already exist.
 `test_names` references existing definitions as
-`<path.py>::Class.test_method` or `<path.rs>::test_fn`. A declaration
+a relative Python file with `::Class.test_method` or a relative Rust file with `::test_fn`. A declaration
 establishes a source link only: it neither runs that test nor records PASS,
 execution count, current-head freshness, or provider/Discord contact. Empty
 lists remain valid when no matching implementation test has been identified;
@@ -233,9 +233,9 @@ does not establish live coverage.
 
 ## Automatic post-deploy smoke is a subset
 
-After `DEPLOY_OK`, the `smoke-disposition region` in
-[`scripts/deploy-release.sh`](../../../../scripts/deploy-release.sh)
-automatically calls `_run_post_deploy_functional_smoke`. Its default `full` scope
+After `DEPLOY_OK`, [`scripts/deploy-release.sh`](../../../../scripts/deploy-release.sh)
+runs the `smoke-disposition region` in [`post_deploy_smoke.sh`](../../../../scripts/e2e/post_deploy_smoke.sh).
+It calls `_run_post_deploy_functional_smoke`. Its default `full` scope
 conditionally selects these live specifications:
 
 | Scenario | Operational check and selection | Source function |
@@ -247,6 +247,18 @@ conditionally selects these live specifications:
 
 Defaults are declared by `POST_DEPLOY_SMOKE_SCOPE`, `POST_DEPLOY_SMOKE_RELAY_CELL`
 and `POST_DEPLOY_SMOKE_CODEX_TURNS_CELL` in the deploy script's initialization.
+To override the defaults, set these variables before deployment:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL` | `claude-tui` | Selects the E-1 relay cell and, for a Claude cell, E-50 (60 seconds per prompt turn). |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL` | `codex-tui` | Selects the E-51 cell. An unconfigured cell is skipped. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S` | 150 | Caps the entire E-51 run, including `!clear`, in seconds. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S` | 600 | Bounds the wait for startup recovery in seconds. A timeout records a coverage gap, not a failure. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES` | 500 | Limits the [post-restart log sample](../../../../scripts/e2e/post_deploy_smoke_log.sh) to this many recent lines. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_WARN_LIMIT` | 5 | Triggers a finding at this many fail-closed WARN lines in the sample. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE` | `off` | Failures write a local draft. Only `confirmed` also requests live issue creation for a confirmed regression. |
+
 In `_run_post_deploy_functional_smoke`, `AGENTDESK_POST_DEPLOY_SMOKE_SCOPE=api` or
 unconfirmed startup recovery leaves all four **not evaluated**.
 `_post_deploy_smoke_check_relay_round_trip` records `relay E-1=skipped` for standby,

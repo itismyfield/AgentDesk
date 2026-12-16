@@ -32,12 +32,24 @@ fn final_boot_boundary_rejects_retired_before_installing_mirrors() {
 #[test]
 fn runtime_audit_load_preserves_removed_runtime_cause() {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    for legacy in [false, true] {
+    for explicit in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let path = if legacy {
-            crate::runtime_layout::legacy_config_file_path(dir.path())
+        let path = if explicit {
+            dir.path().join("config.yaml")
         } else {
             crate::runtime_layout::config_file_path(dir.path())
+        };
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            dir.path(),
+        );
+        let _config = if explicit {
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_CONFIG",
+                &path,
+            )
+        } else {
+            crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG")
         };
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         write_config(&path, &fixture(Some("claude-e"), false, "claude"));

@@ -1,5 +1,6 @@
 import type { CompanySettings } from "../types";
 import type { ConfigEditValue, ConfigEntry } from "../components/settings/SettingsModel";
+import { dashboardHealthDetailSchema, publicHealthResponseSchema } from "./generated/dashboardResponses";
 import { healthDetailBlocked, noteHealthDetailError } from "./healthDetailAccess";
 import { request } from "./httpClient";
 
@@ -101,7 +102,7 @@ export interface OnboardingConnectionStatus {
   completed?: boolean;
   guild_id?: string | null;
   owner_id?: string | null;
-  bot_providers?: { command?: string | null; command2?: string | null };
+  bot_providers?: { provider?: string | null; provider2?: string | null };
 }
 
 export async function getOnboardingConnectionStatus(): Promise<OnboardingConnectionStatus> {
@@ -129,13 +130,6 @@ export interface HealthProviderStatus {
   last_turn_at: string | null;
 }
 
-export interface HealthDispatchOutboxStats {
-  pending: number;
-  retrying: number;
-  permanent_failures: number;
-  oldest_pending_age: number;
-}
-
 export interface HealthResponse {
   status: "healthy" | "degraded" | "unhealthy" | string;
   version?: string;
@@ -150,16 +144,10 @@ export interface HealthResponse {
   providers?: HealthProviderStatus[];
   db?: boolean;
   dashboard?: boolean;
-  outbox_age?: number;
-  dispatch_outbox?: HealthDispatchOutboxStats;
   /** Set when only the public summary came back, so detail-only fields are absent, not zero. */
   publicOnly?: "forbidden" | "failed";
 }
 
-// #2050 P3 finding 18 — normalize optional fields so consumers don't have
-// to defensively `??` everything. Adds default `providers: []` /
-// `degraded_reasons: []` / `dispatch_outbox` zero shape so UI render paths
-// can rely on consistent typing under transient server omissions.
 function normalizeHealth(raw: unknown): HealthResponse {
   const source = (raw ?? {}) as Partial<HealthResponse>;
   return {
@@ -173,18 +161,11 @@ function normalizeHealth(raw: unknown): HealthResponse {
     watcher_count: source.watcher_count,
     recovery_duration: source.recovery_duration,
     degraded_reasons: Array.isArray(source.degraded_reasons)
-      ? source.degraded_reasons
+      ? source.degraded_reasons.filter((reason) => typeof reason === "string")
       : [],
     providers: Array.isArray(source.providers) ? source.providers : [],
     db: source.db,
     dashboard: source.dashboard,
-    outbox_age: source.outbox_age,
-    dispatch_outbox: source.dispatch_outbox ?? {
-      pending: 0,
-      retrying: 0,
-      permanent_failures: 0,
-      oldest_pending_age: 0,
-    },
   };
 }
 
@@ -193,18 +174,27 @@ export async function getHealthDetail(): Promise<HealthResponse> {
   let publicOnly: HealthResponse["publicOnly"] = "forbidden";
   if (!healthDetailBlocked()) {
     try {
-      return normalizeHealth(await request<unknown>("/api/health/detail", { suppressErrorToast: true }));
+      return normalizeHealth(await request(
+        "/api/health/detail", { suppressErrorToast: true }, dashboardHealthDetailSchema,
+      ));
     } catch (error) {
       if (noteHealthDetailError(error) === "failed") publicOnly = "failed";
     }
   }
-  return { ...normalizeHealth(await request<unknown>("/api/health")), publicOnly };
+  return {
+    ...normalizeHealth(await request("/api/health", undefined, publicHealthResponseSchema)),
+    publicOnly,
+  };
 }
 
 /** Server build version from the public health summary, or null when it is unavailable. */
 export async function getServerVersion(): Promise<string | null> {
-  const health = await request<{ version?: unknown }>("/api/health", { suppressErrorToast: true });
-  return typeof health?.version === "string" && health.version ? health.version : null;
+  const health = await request(
+    "/api/health",
+    { suppressErrorToast: true },
+    publicHealthResponseSchema,
+  );
+  return health.version || null;
 }
 
 export interface PromptManifestRetentionStatus {
@@ -228,19 +218,4 @@ export interface PromptManifestRetentionStatus {
 export async function getPromptManifestRetention(): Promise<PromptManifestRetentionStatus> {
   return request("/api/prompt-manifest/retention");
 }
-
-// ── Dispatches ──
-
-export async function createDispatch(body: {
-  kanban_card_id: string;
-  to_agent_id: string;
-  title: string;
-  dispatch_type?: string;
-}): Promise<{ dispatch: Record<string, unknown> }> {
-  return request("/api/dispatches", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-}
-
 // ── Stats ──

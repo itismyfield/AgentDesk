@@ -206,7 +206,7 @@ impl Pane {
                 serenity::ChannelId::new(self.channel),
                 (Some(&self.name), None),
                 guard,
-                &epoch,
+                (&epoch, false),
                 &mut report,
             )
             .await;
@@ -480,8 +480,8 @@ fn a_binding_that_moves_during_clear_cannot_be_recorded_as_the_captured_end() {
 fn refused_dispatch(channel: Option<u64>, pane: Option<&str>) -> Result<(), String> {
     use crate::services::codex::{CommandStreamingRequest, execute_command_streaming_with_launch};
 
-    let (sender, _receiver) = std::sync::mpsc::channel();
-    execute_command_streaming_with_launch(
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let result = execute_command_streaming_with_launch(
         CommandStreamingRequest {
             prompt: "not sent",
             session_id: None,
@@ -502,7 +502,9 @@ fn refused_dispatch(channel: Option<u64>, pane: Option<&str>) -> Result<(), Stri
             force_fresh_provider_session: false,
         },
         |_| Err("fixture launch refused".into()),
-    )
+    );
+    drop(receiver);
+    result
 }
 
 #[test]

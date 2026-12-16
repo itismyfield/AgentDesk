@@ -218,3 +218,48 @@ async fn archive_boot_retires_posted_source_after_replaying_a_retired_rendered_q
         assert!(h.alarms.taken().is_empty());
     }
 }
+
+#[tokio::test]
+async fn restored_retired_sources_wait_for_a_proven_growing_prefix_in_both_reader_policies() {
+    let initial = codex_body("before", "already captured");
+    let tail = codex_body("after", "captured after regrowth");
+    for (readers, missing) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (h, path, source, bindings) = fixture(&initial);
+        let mut writer = h.writer();
+        writer.store().set_retired(&source, true).unwrap();
+        let aside = path.with_extension("aside");
+        if missing {
+            std::fs::rename(&path, &aside).unwrap();
+        } else {
+            std::fs::write(&path, vec![b'x'; initial.len() + tail.len()]).unwrap();
+        }
+        let mut reader = sources(bindings, readers, false);
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+        let mut owed = VecDeque::new();
+        reader.resume(&mut writer, &mut deriver, &mut owed).unwrap();
+        assert!(writer.store().cursor(&source).unwrap().retired);
+        if missing {
+            std::fs::rename(&aside, &path).unwrap();
+        } else {
+            assert!(reader.tend(&mut writer).is_err());
+            assert!(writer.store().cursor(&source).unwrap().retired);
+            std::fs::write(&path, &initial).unwrap();
+        }
+        append(&path, &tail);
+        reader.tend(&mut writer).unwrap();
+        assert!(!writer.store().cursor(&source).unwrap().retired);
+        reader
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        assert_eq!(
+            writer.store().cursor(&source).unwrap().captured_through,
+            (initial.len() + tail.len()) as u64
+        );
+        assert_eq!(
+            h.alarms.taken().iter().filter(|alarm| {
+                matches!(alarm, WriterAlarm::RetiredSourceGrew { source: resumed, .. } if resumed == &source)
+            }).count(),
+            1
+        );
+    }
+}

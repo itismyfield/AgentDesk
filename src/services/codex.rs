@@ -5,7 +5,7 @@ use crate::services::{process::reaping::CommandReapExt, session_host};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use effort::from_env as codex_reasoning_effort_from_env;
 mod direct_reader;
-#[cfg(all(unix, any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 pub use command_streaming::execute_command_streaming_with_launch;
 pub use command_streaming::{CommandStreamingRequest, execute_command_streaming_observed};
 #[cfg(unix)]
@@ -783,7 +783,6 @@ pub fn execute_command_streaming(
     system_prompt: Option<&str>,
     allowed_tools: Option<&[String]>,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
-    effort: Option<&str>,
     tmux_session_name: Option<&str>,
     teardown: Option<&TeardownClearance>,
     report_channel_id: Option<u64>,
@@ -809,7 +808,7 @@ pub fn execute_command_streaming(
             report_provider,
             model,
             fast_mode_enabled,
-            effort,
+            effort: None,
             goals_enabled,
             compact_token_limit,
             force_fresh_provider_session,
@@ -1612,7 +1611,6 @@ mod tui_hosting_tests {
             None,
             "/missing/codex-managed-refusal",
             tx,
-            None,
             None,
             None,
             None,

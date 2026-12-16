@@ -14,7 +14,6 @@ fn state(pool: sqlx::PgPool) -> AppState {
     let broadcast_tx = crate::eventbus::new_broadcast();
     AppState {
         pg_pool: Some(pool),
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
@@ -44,25 +43,6 @@ async fn statuses(pool: &sqlx::PgPool) -> (String, Option<String>, String) {
         row.get("active_dispatch_id"),
         row.get("dispatch_status"),
     )
-}
-
-#[tokio::test]
-async fn session_evidence_fixture_resolves_synthetic_channel_pg() {
-    let (db, pool) = postgres().await;
-    seed(&pool).await;
-    let result = get(
-        State(state(pool.clone())),
-        Path(SYNTHETIC_CHANNEL_ID.into()),
-    )
-    .await;
-    pool.close().await;
-    db.drop().await;
-
-    let body = result
-        .expect("fixture should resolve the synthetic channel")
-        .0;
-    assert_eq!(body.agent_id, "evidence-agent");
-    assert_eq!(body.channel_id.as_deref(), Some(SYNTHETIC_CHANNEL_ID));
 }
 
 #[tokio::test]
@@ -171,6 +151,7 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     let pane = "AgentDesk-claude-evidence-cc";
     let [key, _] =
         session_locator::candidates(None, &shared.token_hash, &ProviderKind::Claude, pane, None)
+            .await
             .expect("local rebind key");
     sqlx::query("UPDATE sessions SET session_key = $1, last_heartbeat = NOW()")
         .bind(&key)

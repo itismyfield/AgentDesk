@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed kanban.rs src/engine/mod.rs -->
 # Policy Hook Chain Execution
 
 ```plantuml

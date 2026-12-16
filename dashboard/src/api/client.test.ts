@@ -4,45 +4,14 @@ import { join, relative, sep } from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import unparsedRequestBaseline from "./unparsedRequestBaseline.json";
 
 import {
-  assignKanbanIssue,
-  getDispatchDeliveryEvents,
   getSkillRanking,
   onApiError,
   readCachedGet,
-  redispatchKanbanCard,
   request,
-  retryKanbanCard,
 } from "./client";
-
-const card = {
-  id: "card-1",
-  title: "Contract card",
-  description: null,
-  status: "requested",
-  github_repo: "itismyfield/AgentDesk",
-  owner_agent_id: null,
-  requester_agent_id: null,
-  assignee_agent_id: "agent-1",
-  parent_card_id: null,
-  latest_dispatch_id: null,
-  sort_order: 0,
-  priority: "medium",
-  depth: 0,
-  blocked_reason: null,
-  review_notes: null,
-  github_issue_number: 1733,
-  github_issue_url: "https://github.com/itismyfield/AgentDesk/issues/1733",
-  metadata_json: null,
-  pipeline_stage_id: null,
-  review_status: null,
-  created_at: "2026-07-17T00:00:00Z",
-  updated_at: "2026-07-17T00:00:00Z",
-  started_at: null,
-  requested_at: null,
-  completed_at: null,
-};
 
 function mockJsonResponse(body: unknown): Response {
   return {
@@ -64,24 +33,6 @@ afterEach(() => {
   onApiError(null);
   vi.unstubAllGlobals();
 });
-
-const unparsedRequestBaseline = {
-  files: {
-    "agentActivity.ts": 15,
-    "analytics.ts": 1,
-    "clusterNodes.ts": 1,
-    "communication.ts": 3,
-    "httpClient.ts": 1,
-    "kanban.ts": 21,
-    "pipelineConfig.ts": 6,
-    "providers.ts": 5,
-    "routines.ts": 5,
-    "sessionOfficeAgents.ts": 8,
-    "settingsRuntime.ts": 14,
-    "stats.ts": 3,
-  },
-  total: 83,
-};
 
 type RequestValue = "Request" | "Other" | "Unresolved";
 type Path = readonly string[];
@@ -291,6 +242,29 @@ function requestResolver(checker: ts.TypeChecker, target: ts.Symbol, sources: ts
   return (callee: ts.Expression) => follow(callee, [], []);
 }
 
+function hasResponseParser(checker: ts.TypeChecker, parser: ts.Expression): boolean {
+  if (
+    ts.isParenthesizedExpression(parser) ||
+    ts.isAsExpression(parser) ||
+    ts.isTypeAssertionExpression(parser) ||
+    ts.isNonNullExpression(parser) ||
+    ts.isSatisfiesExpression(parser)
+  ) {
+    return hasResponseParser(checker, parser.expression);
+  }
+  const callableParse = (type: ts.Type): boolean => {
+    if (type.isUnion()) return type.types.every(callableParse);
+    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) return false;
+    return type.getCallSignatures().length > 0;
+  };
+  const hasParse = (type: ts.Type): boolean => {
+    if (type.isUnion()) return type.types.every(hasParse);
+    const member = type.getProperty("parse");
+    return member !== undefined && callableParse(checker.getTypeOfSymbolAtLocation(member, parser));
+  };
+  return hasParse(checker.getTypeAtLocation(parser));
+}
+
 function unparsedRequestChanges(
   root: string,
   baseline: { files: Record<string, number>; total: number },
@@ -333,10 +307,7 @@ function unparsedRequestChanges(
     const visit = (node: ts.Node) => {
       if (ts.isCallExpression(node)) {
         const parser = node.arguments[2];
-        if (
-          !parser ||
-          checker.getTypeAtLocation(parser).flags === ts.TypeFlags.Undefined
-        ) {
+        if (!parser || !hasResponseParser(checker, parser)) {
           const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
           const value = requestValue(node.expression);
           if (value === "Unresolved") {
@@ -446,7 +417,7 @@ describe("runtime response parsing", () => {
         let changing = request;
         export function replace() { changing = other; }
         export function parsed() { changing("/parsed", {}, { parse: String }); }
-        export function forward(parser: unknown) { changing("/forward", {}, parser); }
+        export function forward(parser: { parse(value: unknown): string }) { changing("/forward", {}, parser); }
         let plain = request;
         plain("/plain");
         const handlers = { other, request };
@@ -481,7 +452,7 @@ describe("runtime response parsing", () => {
         );
         api.send("/explicit", {}, undefined);
         api.send("/parsed", undefined, { parse: String });
-        function forward(parser: unknown) { return load("/forward", {}, parser); }
+        function forward(parser: { parse(value: unknown): string }) { return load("/forward", {}, parser); }
         function request(url: string) {}
         request("/local");
         api.requestWithErrorBody();
@@ -504,6 +475,22 @@ describe("runtime response parsing", () => {
         "nested/new.ts:4,8,17 current=3 allowed=0",
         "total current=23 allowed=3",
       ]);
+      writeFileSync(join(root, "invalidParsers.ts"), `
+        import { request } from "./httpClient";
+        declare const loose: any;
+        declare const absent: { parse(value: unknown): string } | undefined;
+        declare const optional: { parse?(value: unknown): string };
+        request("/null", {}, null);
+        request("/unsafe", {}, loose);
+        request("/possibly-absent", {}, absent);
+        request("/not-callable", {}, { parse: 0 });
+        request("/optional-method", {}, optional);
+        request("/parsed", {}, absent ?? { parse: String });
+        request("/lying-cast", {}, undefined as unknown as { parse(value: unknown): string });
+      `);
+      expect(unparsedRequestChanges(root, previous)).toContain(
+        "invalidParsers.ts:6,7,8,9,10,12 current=6 allowed=0",
+      );
       writeFileSync(join(root, "capture.ts"), `
         import { request } from "./httpClient";
         let send = request;
@@ -577,180 +564,5 @@ describe("global API error reporting", () => {
     ).rejects.toThrow("slow");
 
     expect(listener).not.toHaveBeenCalled();
-  });
-});
-
-describe("kanban dispatch mutation responses", () => {
-  it("rejects assign issue responses missing stable transition fields", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        mockJsonResponse({
-          card,
-          assignment: { ok: true, agent_id: "agent-1" },
-          transition: {
-            attempted: true,
-            ok: true,
-            target_status: "requested",
-            next_action: "none_required",
-          },
-        }),
-      ),
-    );
-
-    await expect(
-      assignKanbanIssue({
-        github_repo: "itismyfield/AgentDesk",
-        github_issue_number: 1733,
-        title: "Contract card",
-        assignee_agent_id: "agent-1",
-      }),
-    ).rejects.toThrow(/transition[\s\S]*error/);
-  });
-
-  it("returns the full retry contract without changing server timestamps", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      mockJsonResponse({
-        card,
-        new_dispatch_id: "dispatch-new",
-        cancelled_dispatch_id: null,
-        next_action: "none_required",
-      }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    const result = await retryKanbanCard("card-1", { request_now: true });
-
-    expect(result.card.id).toBe("card-1");
-    expect(result.card.created_at).toBe(card.created_at);
-    expect(typeof result.card.created_at).toBe("string");
-    expect(result.new_dispatch_id).toBe("dispatch-new");
-    expect(result.cancelled_dispatch_id).toBeNull();
-    expect(result.next_action).toBe("none_required");
-  });
-
-  it.each(["failed", "cancelled"])(
-    "accepts the %s server status and preserves PostgreSQL timestamps",
-    async (status) => {
-      const postgresTimestamp = "2026-07-17 00:00:00.123456+00";
-      vi.stubGlobal(
-        "fetch",
-        vi.fn().mockResolvedValue(
-          mockJsonResponse({
-            card: {
-              ...card,
-              status,
-              created_at: postgresTimestamp,
-              updated_at: postgresTimestamp,
-            },
-            new_dispatch_id: null,
-            cancelled_dispatch_id: "dispatch-old",
-            next_action: "none_required",
-          }),
-        ),
-      );
-
-      const result = await retryKanbanCard("card-1");
-
-      expect(result.card.status).toBe(status);
-      expect(result.card.created_at).toBe(postgresTimestamp);
-      expect(typeof result.card.created_at).toBe("string");
-    },
-  );
-
-  it.each([
-    { label: "custom", priority: "critical_path" },
-    { label: "empty", priority: "" },
-    { label: "whitespace-only", priority: "   " },
-  ])("accepts and preserves $label server priority strings", async ({ priority }) => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        mockJsonResponse({
-          card: { ...card, priority },
-          new_dispatch_id: null,
-          cancelled_dispatch_id: null,
-          next_action: "none_required",
-        }),
-      ),
-    );
-
-    const result = await retryKanbanCard("card-1");
-
-    expect(result.card.priority).toBe(priority);
-  });
-
-  it("rejects retry responses with malformed Kanban cards", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        mockJsonResponse({
-          card: { ...card, status: "Unexpected status" },
-          new_dispatch_id: "dispatch-new",
-          cancelled_dispatch_id: null,
-          next_action: "none_required",
-        }),
-      ),
-    );
-
-    await expect(retryKanbanCard("card-1")).rejects.toThrow(/card[\s\S]*status/);
-  });
-
-  it("rejects redispatch responses that omit required contract fields", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        mockJsonResponse({
-          card,
-          new_dispatch_id: "dispatch-new",
-          cancelled_dispatch_id: "dispatch-old",
-        }),
-      ),
-    );
-
-    await expect(redispatchKanbanCard("card-1")).rejects.toThrow(
-      /next_action/,
-    );
-  });
-});
-
-describe("dispatch delivery events", () => {
-  it("requests the read-only dispatch events endpoint", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      mockJsonResponse({
-        dispatch_id: "dispatch-1",
-        events: [
-          {
-            id: 1,
-            dispatch_id: "dispatch-1",
-            correlation_id: "dispatch:dispatch-1",
-            semantic_event_id: "dispatch:dispatch-1:notify",
-            operation: "send",
-            target_kind: "channel",
-            target_channel_id: "1500000000000000000",
-            target_thread_id: null,
-            status: "sent",
-            attempt: 1,
-            message_id: "1500000000000000001",
-            messages_json: [],
-            fallback_kind: null,
-            error: null,
-            result_json: { status: "success" },
-            reserved_until: null,
-            created_at: "2026-05-06T08:00:00Z",
-            updated_at: "2026-05-06T08:00:01Z",
-          },
-        ],
-      }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    const result = await getDispatchDeliveryEvents("dispatch/needs encode");
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/dispatches/dispatch%2Fneeds%20encode/events",
-      expect.objectContaining({ credentials: "include" }),
-    );
-    expect(result.events[0].status).toBe("sent");
   });
 });

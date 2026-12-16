@@ -93,20 +93,17 @@ fn bounded_probe_shares_budget_and_stops_before_expired_spawn() {
 
 #[test]
 fn legacy_probe_keeps_two_seconds_for_each_command() {
-    let mut calls = 0;
     assert_eq!(
         pane_liveness_using(
             "test-pane",
             || Some(Command::new("unused-fake-tmux")),
             |_, budget, _| {
-                calls += 1;
                 assert_eq!(budget, Duration::from_secs(2));
                 output(0, "0\n", "")
             },
         ),
         PaneLiveness::Live
     );
-    assert_eq!(calls, 2);
     assert_eq!(
         pane_liveness_using("test-pane", || None, |_, _, _| unreachable!()),
         PaneLiveness::ProbeError

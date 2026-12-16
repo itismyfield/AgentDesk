@@ -20,7 +20,6 @@ export function useLegacyCampaigns() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshedAt, setRefreshedAt] = useState<number | null>(null);
-  const [checkedRead, setCheckedRead] = useState<number | null>(null);
   const mounted = useRef(true);
   const listRequest = useRef(0);
   const detailRequest = useRef(0);
@@ -45,11 +44,11 @@ export function useLegacyCampaigns() {
     const id = ++listRequest.current;
     if (!quiet) setLoading(true);
     try {
-      const { campaigns: values, live: nextLive, read } = await getCampaigns();
+      const { campaigns: values, live: nextLive } = await getCampaigns();
       if (!mounted.current || id !== listRequest.current) return;
       setLive(nextLive);
       setCampaigns((current) => newest(current, values));
-      setError(null); setRefreshedAt(Date.now()); setCheckedRead(read);
+      setError(null); setRefreshedAt(Date.now());
     } catch (cause) {
       if (mounted.current && id === listRequest.current) setError(cause instanceof Error ? cause.message : "Unable to load campaigns");
     } finally { if (mounted.current && id === listRequest.current) setLoading(false); }
@@ -58,11 +57,11 @@ export function useLegacyCampaigns() {
   const refreshCampaign = useCallback(async (campaignId: string) => {
     const id = ++detailRequest.current;
     try {
-      const { campaign, live: nodeLive, read } = await getCampaignDetail(campaignId);
+      const { campaign, live: nodeLive } = await getCampaignDetail(campaignId);
       if (!mounted.current || id !== detailRequest.current) return;
       setLive((current) => ({ ...current, [campaignId]: nodeLive }));
       setCampaigns((current) => current.map((value) => value.id === campaignId ? newest([value], [campaign])[0] : value));
-      setError(null); setRefreshedAt(Date.now()); setCheckedRead(read);
+      setError(null); setRefreshedAt(Date.now());
     } catch (cause) {
       if (mounted.current && id === detailRequest.current) setError(cause instanceof Error ? cause.message : "Unable to load campaigns");
     }
@@ -87,5 +86,5 @@ export function useLegacyCampaigns() {
     setCampaigns((current) => current.filter((value) => value.id !== campaignId));
   }, []);
 
-  return { campaigns, live, loading, error, refreshedAt, checkedRead, refresh, refreshCampaign, onSaved, onDeleted };
+  return { campaigns, live, loading, error, refreshedAt, refresh, refreshCampaign, onSaved, onDeleted };
 }

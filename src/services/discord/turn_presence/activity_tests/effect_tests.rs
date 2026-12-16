@@ -1,5 +1,6 @@
 use super::*;
-use crate::services::discord::{mailbox_snapshot, mailbox_take_next_automatic_intervention};
+use crate::services::discord::mailbox_snapshot;
+use crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
 

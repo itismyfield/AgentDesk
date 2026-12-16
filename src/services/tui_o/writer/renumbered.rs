@@ -101,6 +101,24 @@ pub(super) fn first_named(mut events: Vec<BindingEvent>) -> Vec<BindingEvent> {
     events
 }
 
+pub(super) fn source_missing(source: &SourceId) -> bool {
+    matches!(
+        Fingerprint::path(source),
+        Err((SourceAnomalyKind::Missing, _))
+    )
+}
+
+pub(super) fn halt_if_missing(source: &SourceId, detail: impl Into<String>) -> WriterAlarm {
+    if source_missing(source) {
+        WriterAlarm::HaltedMissingSource {
+            source: source.clone(),
+            detail: detail.into(),
+        }
+    } else {
+        halted(detail)
+    }
+}
+
 /// Why a stored source did not reopen: changed bytes halt even a retired source.
 pub(super) enum Reopen {
     Changed,
@@ -108,29 +126,19 @@ pub(super) enum Reopen {
 }
 
 impl Reopen {
-    pub(super) fn halt(self) -> WriterAlarm {
+    pub(super) fn halt_at(self, source: &SourceId) -> WriterAlarm {
         match self {
             Self::Changed => halted("source bytes before the cursor changed"),
-            Self::Unread(error) => halted(format!("source reopen: {error}")),
+            Self::Unread(error) => Self::unread_at(error, source, "source reopen"),
         }
     }
 
-    /// Names a reopen that found `source`'s path gone as Missing, so its host can wait for it.
-    pub(super) fn halt_at(self, source: &SourceId) -> WriterAlarm {
-        match self {
-            Self::Unread(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && matches!(
-                        Fingerprint::path(source),
-                        Err((SourceAnomalyKind::Missing, _))
-                    ) =>
-            {
-                WriterAlarm::HaltedMissingSource {
-                    source: source.clone(),
-                    detail: format!("source reopen: {error}"),
-                }
-            }
-            failed => failed.halt(),
+    pub(super) fn unread_at(error: std::io::Error, source: &SourceId, stage: &str) -> WriterAlarm {
+        let detail = format!("{stage}: {error}");
+        if error.kind() == std::io::ErrorKind::NotFound {
+            halt_if_missing(source, detail)
+        } else {
+            halted(detail)
         }
     }
 }
@@ -321,17 +329,14 @@ impl Names {
         Ok(())
     }
 
-    /// Where a resume or seed starts: the checkpoint, else the last bind of an attached source,
-    /// whose name an empty session leaves compatible must still read as stored to be taken.
     pub(super) fn start(
         &self,
         store: &ChannelStore,
         (raw, named): &Logged,
-        checkpoint: Option<u64>,
+        native: bool,
     ) -> Result<Option<u64>, WriterAlarm> {
-        let floor = store.init().binding_floor(checkpoint);
-        if floor.is_some() {
-            return Ok(floor);
+        if let Some(floor) = store.init().binding_floor(None) {
+            return Ok(Some(floor));
         }
         // An init with no source binds every source later, so the whole log is still ahead.
         if store.init().sources.is_empty() {
@@ -356,6 +361,9 @@ impl Names {
             .and_then(bound_source);
         let stored = source.map(|source| self.stored(store, source)).transpose();
         if let Some((cursor, true)) = stored.map_err(halted)?.flatten() {
+            if cursor.retired && !native {
+                return Err(halted("retired baseline alias has no verified checkpoint"));
+            }
             reopen(cursor).map_err(|failed| failed.halt_at(&cursor.source))?;
         }
         Ok(Some(seq))

@@ -33,9 +33,7 @@
 //! 3. **Bottom-anchored composer frame.** The Codex TUI
 //!    composer renders at the *bottom* of the pane. We require that
 //!    a composer-edge line (mostly Unicode box-drawing chars) appear
-//!    within the last [`COMPOSER_EDGE_BOTTOM_WINDOW`] non-empty lines
 //!    AND that a footer-hint line (`Esc to interrupt`, `Ctrl+J newline`,
-//!    or similar) appear within [`FOOTER_HINT_BOTTOM_WINDOW`] of the
 //!    pane bottom. Bottom-anchoring kills the false positive where a
 //!    model-rendered table several screens up still has glyphs in
 //!    the scan tail.
@@ -47,7 +45,6 @@
 //!    beneath it.
 //!
 //! 5. **Adjacency.** The footer hint and the composer edge must
-//!    co-occur within [`COMPOSER_FOOTER_ADJACENCY_LINES`] of each
 //!    other. A copied UI frame in assistant prose will not satisfy
 //!    this because it lacks the live footer underneath, and a real
 //!    footer never lives more than a few rows below the composer.
@@ -85,14 +82,10 @@
 //! (caller emits `Done`).
 
 use std::collections::HashSet;
-#[cfg(test)]
-use std::process::Output;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::host_input;
-#[cfg(test)]
-use super::host_input::{TuiActionExecutor, run_actions_with_executor};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HostKey;
 pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
@@ -105,54 +98,46 @@ use tokio::sync::Notify;
 // about a visible, still-stranded composer draft without ever double-submitting.
 const DEFAULT_LITERAL_CHUNK_CHARS: usize = 1800;
 
-mod composer_content;
+pub(crate) mod composer_content;
 mod composer_lock;
 pub mod submission;
 pub use submission::owned_preserved_plan;
 #[cfg(any(test, feature = "test-support"))]
 pub use submission::{draft_notice_event_for_test, enqueue_draft_notice_for_test};
 pub use submission::{
-    notify_owned_draft, owned_prompt_plan, prompt_submission_fits_pane, submission_busy_in_pane,
-    submission_draft_in_pane, submission_modal_in_pane, submission_readiness_from_ansi_pane,
+    notify_owned_draft, owned_prompt_plan, prompt_submission_fits_pane,
+    submission_readiness_from_ansi_pane,
 };
 use submission::{prompt_readiness_snapshot_with_pane, submission_snapshot_with_pane};
-mod composer_status;
+pub(super) mod composer_status;
 mod herdr_cancel;
 pub use herdr_cancel::herdr_turn_in_progress;
 mod inline_banner;
-pub use composer_content::ComposerContent;
-use composer_content::boxed_composer_body;
+pub(crate) use composer_content::active_composer_visible_prompt_draft_in_pane;
+#[cfg(unix)]
+pub(crate) use composer_content::pane_has_codex_active_turn_in_pane;
+pub use composer_content::{
+    ComposerContent, active_composer_content_in_pane, submission_busy_in_pane,
+    submission_draft_in_pane, submission_modal_in_pane,
+};
+use composer_content::{
+    composer_ready, pane_has_codex_prompt_draft, pane_has_dim_composer,
+    recent_codex_active_turn_marker, recent_has_codex_compact_composer,
+};
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
 use composer_lock::with_composer_mutation_lock;
-use composer_status::line_is_codex_fast_context_status;
-pub(crate) use inline_banner::pane_has_blocking_action_menu;
+pub(crate) use composer_status::pane_shows_codex_interactive_modal;
+use composer_status::{
+    SCAN_ROWS as PROMPT_READY_SCAN_LINES,
+    pane_has_interactive_modal as pane_has_codex_interactive_modal_in_pane,
+};
 
 const PROMPT_SUBMIT_INITIAL_SETTLE: Duration = Duration::from_millis(150);
 const PROMPT_SUBMIT_DRAFT_RECHECK_SETTLE: Duration = Duration::from_millis(250);
 const PROMPT_READY_CAPTURE_SCROLLBACK: i32 = -80;
 const PROMPT_READY_DEBUG_TAIL_LINES: usize = 24;
 const PROMPT_READY_DEBUG_TAIL_BYTES: usize = 4096;
-
-/// Number of trailing non-empty lines scanned for *any* part of the
-/// composer pattern. Sets the outer search window.
-const PROMPT_READY_SCAN_LINES: usize = 14;
-/// A composer-edge line must appear within this many trailing non-empty
-/// lines (counted from pane bottom). Bottom-anchoring rejects stale
-/// composer frames scrolled deep into history.
-const COMPOSER_EDGE_BOTTOM_WINDOW: usize = 6;
-/// A footer hint must appear within this many trailing non-empty lines.
-/// Codex TUI prints `Esc to interrupt` etc. immediately under the
-/// composer; in practice it sits in the last 1–3 visible rows.
-const FOOTER_HINT_BOTTOM_WINDOW: usize = 5;
-/// Compact Codex prompt (`› ...`) must be very near the pane bottom.
-/// Composer edge and footer hint must co-occur within this many lines
-/// of each other so a screenshot of the TUI in assistant prose cannot
-/// pair with a real footer further down the buffer.
-///
-/// Kept strictly tighter than [`COMPOSER_EDGE_BOTTOM_WINDOW`] so the
-/// adjacency gate is not redundant with the bottom-anchor windows.
-const COMPOSER_FOOTER_ADJACENCY_LINES: usize = 3;
 
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub const FOLLOWUP_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(45);
@@ -492,12 +477,10 @@ pub fn prompt_readiness_snapshot(session_name: &str) -> PromptReadinessSnapshot 
 
 pub(crate) fn prompt_readiness_from_ansi_pane(pane_with_escapes: &str) -> (bool, bool, String) {
     let pane = strip_ansi_escape_sequences(pane_with_escapes);
-    let composer_marker_detected = pane_looks_ready_for_codex_prompt_with_ansi(pane_with_escapes);
-    let dim_placeholder_detected = pane_has_dim_legacy_codex_prompt_in_pane(pane_with_escapes);
-    let prompt_draft_detected = !dim_placeholder_detected && pane_has_codex_prompt_draft(&pane);
+    let dim = pane_has_dim_composer(pane_with_escapes, &pane);
     (
-        composer_marker_detected,
-        prompt_draft_detected,
+        composer_ready(&pane, dim),
+        !dim && pane_has_codex_prompt_draft(&pane),
         prompt_ready_debug_tail(&pane),
     )
 }
@@ -960,25 +943,6 @@ fn active_composer_visible_prompt_draft(snapshot: &PromptReadinessSnapshot) -> O
     active_composer_visible_prompt_draft_in_pane(&snapshot.pane_tail)
 }
 
-pub(crate) fn active_composer_visible_prompt_draft_in_pane(pane: &str) -> Option<&str> {
-    let recent: Vec<&str> = pane
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .rev()
-        .take(PROMPT_READY_SCAN_LINES)
-        .collect();
-
-    if recent_has_codex_compact_composer(&recent) {
-        return recent
-            .get(1)
-            .and_then(|line| codex_visible_prompt_draft_text(line));
-    }
-    boxed_composer_body(&recent)?
-        .iter()
-        .find_map(|line| codex_composer_body_draft_text(line))
-}
-
 fn clear_cancelled_partial_prompt_draft(
     session_name: &str,
     expected_prompt: &str,
@@ -1045,61 +1009,9 @@ fn snapshot_allows_warm_followup_submit(snapshot: &PromptReadinessSnapshot) -> b
         && snapshot.capture_available
         && snapshot.composer_marker_detected
         && !snapshot.prompt_draft_detected
-        && !CODEX_STARTUP_UPDATE_MODAL_MARKERS
+        && !composer_status::CODEX_STARTUP_UPDATE_MODAL_MARKERS
             .iter()
             .any(|marker| snapshot.pane_tail.to_ascii_lowercase().contains(marker))
-}
-
-const CODEX_STARTUP_UPDATE_MODAL_MARKERS: &[&str] = &[
-    "update available",
-    "update now (runs",
-    "skip until next version",
-];
-
-const CODEX_INTERACTIVE_MODAL_MARKERS: &[&str] = &[
-    "approval required",
-    "allow command",
-    "allow this action",
-    "confirm to continue",
-    "do you trust",
-    "trust this folder",
-    "sign in",
-    "log in",
-    "authentication required",
-    CODEX_STARTUP_UPDATE_MODAL_MARKERS[0],
-    CODEX_STARTUP_UPDATE_MODAL_MARKERS[1],
-    CODEX_STARTUP_UPDATE_MODAL_MARKERS[2],
-];
-
-/// Reads the compact composer only after ruling out a running turn and a modal.
-pub fn active_composer_content_in_pane(pane: &str) -> ComposerContent {
-    let plain = strip_ansi_escape_sequences(pane);
-    if pane_has_codex_active_turn_in_pane(&plain)
-        || pane_has_codex_interactive_modal_in_pane(&plain)
-    {
-        return ComposerContent::Unread;
-    }
-    composer_content::compact_content(pane, &plain)
-}
-
-fn pane_has_codex_interactive_modal_in_pane(pane: &str) -> bool {
-    composer_status::pane_has_interactive_modal(pane)
-}
-
-/// Whether the bottom of a pane names a Codex modal (sign-in, trust, approval, update): a screen
-/// that waits on a person rather than one that turns ready by itself.
-pub(crate) fn pane_shows_codex_interactive_modal(pane: &str) -> bool {
-    pane.lines()
-        .rev()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .take(PROMPT_READY_SCAN_LINES)
-        .any(|line| {
-            let lower = line.to_ascii_lowercase();
-            CODEX_INTERACTIVE_MODAL_MARKERS
-                .iter()
-                .any(|marker| lower.contains(marker))
-        })
 }
 
 /// Submit one Discord follow-up to an already-live Codex composer.
@@ -1132,13 +1044,13 @@ pub(crate) fn admit_codex_prompt_under_lock(
     let (mut final_snapshot, mut before) = submission_snapshot_with_pane(session_name);
     if dismiss
         && snapshot_allows_guarded_submission(&final_snapshot)
-        && inline_banner::pane_has_dismissible_action_banner(&final_snapshot.pane_tail)
+        && composer_status::pane_has_dismissible_action_banner(&final_snapshot.pane_tail)
     {
         let _ = inline_banner::dismiss_action_banner_once(session_name);
         (final_snapshot, before) = submission_snapshot_with_pane(session_name);
     }
     if !snapshot_allows_guarded_submission(&final_snapshot)
-        || inline_banner::pane_has_dismissible_action_banner(&final_snapshot.pane_tail)
+        || composer_status::pane_has_dismissible_action_banner(&final_snapshot.pane_tail)
     {
         return Err("Codex TUI warm follow-up final pane snapshot rejected submit".to_string());
     }
@@ -1155,8 +1067,11 @@ pub fn admit_owned_codex_prompt(
     plan_prompt_submit(prompt).map_err(Err)?;
     let command = crate::services::platform::binary_resolver::runtime_command("tmux")
         .map_err(|_| Ok(Veto::PaneUnavailable))?;
-    let pane = super::busy_inject::Pane::with_program(session_name, command.get_program().into())
-        .map_err(|_| Ok(Veto::PaneUnavailable))?;
+    let pane = crate::services::session_host::BusyTarget::with_program(
+        session_name,
+        command.get_program().into(),
+    )
+    .map_err(|_| Ok(Veto::PaneUnavailable))?;
     let capture = super::busy_inject::owned_composer_capture(&pane).map_err(Ok)?;
     Ok((owned_prompt_plan(prompt).map_err(Err)?, capture))
 }
@@ -1268,92 +1183,8 @@ pub(super) fn submit_codex_followup_prompt_under_lock(
     }
 }
 
-/// Pane-capture classifier: returns true when the recent tail looks
-/// like the Codex composer waiting for input.
-///
-/// Four independent gates, all required:
-///
-/// 1. **Bottom-anchored footer hint** — a footer phrase line within
-///    the last [`FOOTER_HINT_BOTTOM_WINDOW`] non-empty lines.
-/// 2. **Bottom-anchored composer edge** — a mostly box-drawing line
-///    within the last [`COMPOSER_EDGE_BOTTOM_WINDOW`] non-empty lines.
-/// 3. **Footer-below-edge ordering** — the footer must sit *below*
-///    the composer edge in the pane, matching the Codex TUI layout
-///    (the composer is drawn first, the hint row underneath).
-/// 4. **Tight adjacency** — the composer edge and the footer hint
-///    co-occur within [`COMPOSER_FOOTER_ADJACENCY_LINES`] of each
-///    other, which is strictly smaller than either bottom window.
-///
-/// These together reject:
-/// - stale composer frames scrolled deep into pane history;
-/// - assistant prose that happens to mention `Esc to interrupt`;
-/// - assistant output rendering a box-drawing table separately from
-///   the live footer;
-/// - a screenshot of a Codex TUI frame quoted inside model output;
-/// - any bottom-of-pane snippet where a box-drawing line and a
-///   footer phrase appear together but in the wrong order or with
-///   visible status output between them.
 pub fn pane_looks_ready_for_codex_prompt(pane: &str) -> bool {
-    // recent[0] is the bottom-most non-empty line; index increases
-    // moving upward (away from the live composer).
-    let recent: Vec<&str> = pane
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .rev()
-        .take(PROMPT_READY_SCAN_LINES)
-        .collect();
-    if recent.is_empty()
-        || recent_has_codex_active_turn(&recent)
-        || pane_has_codex_interactive_modal_in_pane(pane)
-    {
-        return false;
-    }
-    if recent_has_codex_compact_prompt(&recent) {
-        return true;
-    }
-
-    let footer_idx = recent
-        .iter()
-        .take(FOOTER_HINT_BOTTOM_WINDOW)
-        .position(|line| line_is_codex_footer_hint(line));
-    let edge_idx = recent
-        .iter()
-        .take(COMPOSER_EDGE_BOTTOM_WINDOW)
-        .position(|line| line_is_codex_composer_edge(line));
-
-    let (Some(f), Some(e)) = (footer_idx, edge_idx) else {
-        return false;
-    };
-    // Footer must be at or below the composer edge in pane coords.
-    // Because we indexed from the bottom (recent[0] = bottom-most),
-    // "below the edge" means a smaller index.
-    if f > e {
-        return false;
-    }
-    // Strict adjacency: composer and footer must be within a few rows
-    // of each other. This is the actual gate — the bottom windows are
-    // just outer search bounds.
-    e - f <= COMPOSER_FOOTER_ADJACENCY_LINES
-}
-
-fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {
-    // ANSI-preserving tmux capture lets us distinguish Codex's dim placeholder
-    // suggestions from real user drafts in the compact prompt.
-    let plain = strip_ansi_escape_sequences(pane);
-    if pane_has_codex_active_turn_in_pane(&plain)
-        || pane_has_codex_interactive_modal_in_pane(&plain)
-    {
-        return false;
-    }
-    if pane_has_dim_legacy_codex_prompt_in_pane(pane) {
-        return true;
-    }
-    pane_looks_ready_for_codex_prompt(&plain)
-}
-
-pub(crate) fn pane_has_codex_active_turn_in_pane(pane: &str) -> bool {
-    recent_codex_active_turn_marker(pane).is_some()
+    composer_ready(pane, false)
 }
 
 const CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS: std::time::Duration = std::time::Duration::from_secs(90);
@@ -1409,7 +1240,7 @@ impl CodexPaneBusySignalTracker {
             self.last_marker_changed_at = None;
             return CodexPaneBusySignal::Idle;
         };
-        let marker = normalize_codex_active_turn_marker(&marker);
+        let marker = normalize_codex_active_turn_marker(marker);
 
         if self.last_marker.as_deref() != Some(marker.as_str()) {
             self.last_marker = Some(marker);
@@ -1426,21 +1257,6 @@ impl CodexPaneBusySignalTracker {
             CodexPaneBusySignal::Expired
         }
     }
-}
-
-fn recent_codex_active_turn_marker(pane: &str) -> Option<String> {
-    let recent: Vec<&str> = pane
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .rev()
-        .take(PROMPT_READY_SCAN_LINES)
-        .collect();
-    recent
-        .iter()
-        .take(6)
-        .find(|line| line_is_codex_active_turn_marker(line))
-        .map(|line| line.trim().to_string())
 }
 
 fn normalize_codex_active_turn_marker(marker: &str) -> String {
@@ -1483,171 +1299,6 @@ fn codex_elapsed_time_component(candidate: &str) -> bool {
         rest = after_suffix.trim_start();
     }
     components > 0 && rest.is_empty()
-}
-
-fn pane_has_dim_legacy_codex_prompt_in_pane(pane: &str) -> bool {
-    composer_status::pane_has_dim_composer(pane)
-}
-
-fn line_is_legacy_codex_prompt(line: &str) -> bool {
-    let trimmed = line.trim();
-    let Some(rest) = trimmed.strip_prefix('›') else {
-        return false;
-    };
-    rest.trim().is_empty()
-}
-
-fn recent_has_codex_active_turn(recent_bottom_up: &[&str]) -> bool {
-    const ACTIVE_TURN_BOTTOM_WINDOW: usize = 6;
-
-    recent_bottom_up
-        .iter()
-        .take(ACTIVE_TURN_BOTTOM_WINDOW)
-        .any(|line| line_is_codex_active_turn_marker(line))
-}
-
-fn line_is_codex_active_turn_marker(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    (trimmed.starts_with('•') || trimmed.starts_with('◦'))
-        && (trimmed.contains("esc to interrupt") || trimmed.contains("Esc to interrupt"))
-}
-
-fn recent_has_codex_compact_prompt(recent: &[&str]) -> bool {
-    composer_status::compact_composer_prompt(recent)
-        .is_some_and(|prompt| line_is_legacy_codex_prompt(recent[prompt]))
-}
-
-fn recent_has_codex_compact_composer(recent: &[&str]) -> bool {
-    composer_status::compact_composer_prompt(recent).is_some()
-}
-
-fn pane_has_codex_prompt_draft(pane: &str) -> bool {
-    active_composer_visible_prompt_draft_in_pane(pane).is_some()
-        || pane
-            .lines()
-            .rev()
-            .map(str::trim_end)
-            .find(|line| !line.trim().is_empty())
-            .and_then(codex_visible_prompt_draft_text)
-            .is_some()
-}
-
-fn codex_visible_prompt_draft_text(line: &str) -> Option<&str> {
-    let trimmed = line.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{00a0}');
-    if let Some(rest) = trimmed.strip_prefix('›') {
-        let text = rest.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{00a0}');
-        return (!text.is_empty()).then_some(text);
-    }
-    codex_composer_body_draft_text(line)
-}
-
-fn line_is_codex_compact_prompt_marker(line: &str) -> bool {
-    let trimmed = line.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{00a0}');
-    trimmed == "›" || trimmed.starts_with("› ")
-}
-
-fn line_is_codex_compact_status_line(line: &str) -> bool {
-    let trimmed = line.trim();
-    let parts: Vec<&str> = trimmed.split('·').map(str::trim).collect();
-    if parts.len() < 2 || !parts[0].starts_with("gpt-") {
-        return false;
-    }
-    let has_effort = parts.iter().any(|part| {
-        part.split_whitespace().any(|word| {
-            matches!(
-                word,
-                "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-            )
-        })
-    });
-    let has_path = parts
-        .iter()
-        .skip(1)
-        .any(|part| part.starts_with("~/") || part.starts_with('/'));
-    has_effort && has_path
-}
-
-fn codex_composer_body_draft_text(line: &str) -> Option<&str> {
-    let trimmed = line.trim();
-    if !(trimmed.starts_with('│') && trimmed.ends_with('│')) {
-        return None;
-    }
-    let inner = trimmed
-        .trim_matches('│')
-        .trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{00a0}');
-    let Some(cursor_index) = inner.rfind('▌') else {
-        return None;
-    };
-    let before_cursor =
-        inner[..cursor_index].trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{00a0}');
-    if before_cursor.is_empty() || codex_composer_placeholder_text(before_cursor) {
-        None
-    } else {
-        Some(before_cursor)
-    }
-}
-
-fn codex_composer_placeholder_text(text: &str) -> bool {
-    matches!(
-        text.trim().to_ascii_lowercase().as_str(),
-        "send a message"
-            | "send a message..."
-            | "send a message…"
-            | "type / for commands"
-            | "type a message"
-            | "message"
-    )
-}
-
-/// Codex TUI footer hints printed below the composer box. Matching any
-/// substring is sufficient; we keep the set narrow on purpose so model
-/// output containing these phrases verbatim is unlikely.
-const CODEX_TUI_FOOTER_HINTS: &[&str] = &[
-    "Esc to interrupt",
-    "esc to interrupt",
-    "Ctrl+J newline",
-    "Ctrl+J for newline",
-    "ctrl+j newline",
-    "send ⏎",
-    "⏎ send",
-    "↵ send",
-];
-
-fn line_is_codex_footer_hint(line: &str) -> bool {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    CODEX_TUI_FOOTER_HINTS
-        .iter()
-        .any(|hint| trimmed.contains(hint))
-}
-
-/// A composer-edge line is "mostly" Unicode box-drawing characters
-/// (the rounded input box top/bottom rules). We require at least
-/// [`COMPOSER_EDGE_MIN_GLYPHS`] box glyphs and that they dominate the
-/// line so a single stray glyph in prose cannot match.
-const COMPOSER_EDGE_MIN_GLYPHS: usize = 8;
-
-fn line_is_codex_composer_edge(line: &str) -> bool {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let total = trimmed.chars().count();
-    if total < COMPOSER_EDGE_MIN_GLYPHS {
-        return false;
-    }
-    let box_glyphs = trimmed
-        .chars()
-        .filter(|ch| is_box_drawing_char(*ch))
-        .count();
-    box_glyphs >= COMPOSER_EDGE_MIN_GLYPHS && box_glyphs * 2 >= total
-}
-
-fn is_box_drawing_char(ch: char) -> bool {
-    // U+2500..U+257F Box Drawing block (covers ─ │ ╭ ╮ ╰ ╯ ┌ ┐ ┘ └ etc.)
-    matches!(ch as u32, 0x2500..=0x257F)
 }
 
 fn log_prompt_ready_timeout(
@@ -1707,11 +1358,10 @@ fn validate_prompt_not_empty(input: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use std::os::unix::process::ExitStatusExt;
-    #[cfg(windows)]
-    use std::os::windows::process::ExitStatusExt;
-    use std::sync::atomic::Ordering;
+
+    fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {
+        prompt_readiness_from_ansi_pane(pane).0
+    }
 
     #[test]
     fn followup_timeout_falls_back_to_default_without_live_config() {
@@ -1727,75 +1377,6 @@ mod tests {
             PromptReadinessKind::PostTurnHandoff.timeout().as_millis(),
             200
         );
-    }
-
-    #[cfg(unix)]
-    fn successful_exit_status() -> std::process::ExitStatus {
-        std::process::ExitStatus::from_raw(0)
-    }
-
-    #[cfg(windows)]
-    fn successful_exit_status() -> std::process::ExitStatus {
-        std::process::ExitStatus::from_raw(0)
-    }
-
-    fn successful_tmux_output() -> Output {
-        Output {
-            status: successful_exit_status(),
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        }
-    }
-
-    #[derive(Default)]
-    struct RecordingExecutor {
-        calls: Vec<String>,
-        cancel_after_calls: Option<usize>,
-        cancel_token: Option<Arc<CancelToken>>,
-    }
-
-    impl RecordingExecutor {
-        fn maybe_cancel(&self) {
-            if self
-                .cancel_after_calls
-                .is_some_and(|cancel_after| self.calls.len() >= cancel_after)
-            {
-                if let Some(token) = &self.cancel_token {
-                    token.cancelled.store(true, Ordering::Relaxed);
-                }
-            }
-        }
-    }
-
-    impl TuiActionExecutor for RecordingExecutor {
-        fn send_literal(&mut self, _session_name: &str, text: &str) -> Result<Output, String> {
-            self.calls.push(format!("literal:{text}"));
-            self.maybe_cancel();
-            Ok(successful_tmux_output())
-        }
-
-        fn load_buffer(&mut self, _buffer_name: &str, text: &str) -> Result<Output, String> {
-            self.calls.push(format!("load-buffer:{text}"));
-            self.maybe_cancel();
-            Ok(successful_tmux_output())
-        }
-
-        fn paste_buffer(
-            &mut self,
-            _session_name: &str,
-            _buffer_name: &str,
-            _delete: bool,
-        ) -> Result<Output, String> {
-            self.calls.push("paste-buffer".to_string());
-            self.maybe_cancel();
-            Ok(successful_tmux_output())
-        }
-
-        fn send_keys(&mut self, _session_name: &str, keys: &[&str]) -> Result<Output, String> {
-            self.calls.push(format!("keys:{}", keys.join("+")));
-            self.maybe_cancel();
-            Ok(successful_tmux_output())
-        }
     }
 
     // ------------------------------------------------------------------
@@ -1854,26 +1435,27 @@ mod tests {
     #[test]
     fn run_actions_stops_between_literal_chunks_when_token_flips() {
         let token = Arc::new(CancelToken::new());
-        let mut executor = RecordingExecutor {
-            cancel_after_calls: Some(1),
-            cancel_token: Some(token.clone()),
-            ..RecordingExecutor::default()
-        };
-
-        let error = run_actions_with_executor(
-            "agentdesk-codex-tui-input-test",
+        let guard = host_input::spy::SpyGuard::install(host_input::spy::SpyState {
+            cancel_after_send: Some((0, token.clone())),
+            ..host_input::spy::SpyState::default()
+        });
+        let run = host_input::run_plan(
+            &host_input::InputTarget::legacy_tmux("agentdesk-codex-tui-input-test"),
+            &host_input::LegacyTmuxGate,
             &[
                 TuiInputAction::Literal("first".to_string()),
                 TuiInputAction::Literal("second".to_string()),
                 TuiInputAction::Enter,
             ],
             Some(&token),
-            &mut executor,
-        )
-        .expect_err("cancelled token must stop before next literal chunk");
-
+            host_input::Protocol::Codex,
+        );
+        assert_eq!(run.run, host_input::InputRun::Cancelled { confirmed: 1 });
+        assert!(run.composer_mutated && !run.enter_attempted);
+        let error = host_input::legacy_result(run.run)
+            .expect_err("cancelled token must stop before next literal chunk");
         assert_eq!(error, PROMPT_READY_CANCELLED_ERROR);
-        assert_eq!(executor.calls, vec!["literal:first"]);
+        assert_eq!(guard.calls(), ["literal:first"]);
     }
 
     #[test]
@@ -2071,9 +1653,9 @@ The documentation example ends with:
         let plain = strip_ansi_escape_sequences(pane);
         let (marker, draft, _) = prompt_readiness_from_ansi_pane(pane);
 
-        assert!(pane_looks_ready_for_codex_prompt_with_ansi(pane));
-        assert!(pane_has_codex_prompt_draft(&plain));
         assert!(marker);
+        assert!(pane_has_codex_prompt_draft(&plain));
+        assert!(pane_looks_ready_for_codex_prompt_with_ansi(pane));
         assert!(!draft);
     }
 

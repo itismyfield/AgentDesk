@@ -104,9 +104,7 @@ mod tests {
         for key in retired.iter().chain(&retained) {
             upsert_kv_meta(&pool, key, "7").await.unwrap();
         }
-        let mut config = Config::default();
-        config.review.max_rounds = Some(7);
-        config.kanban.manager_channel_id = Some("1234567890123456789".into());
+        let config = Config::default();
         for _ in 0..2 {
             startup_reseed(&pool, &config).await.unwrap();
             for key in retired {

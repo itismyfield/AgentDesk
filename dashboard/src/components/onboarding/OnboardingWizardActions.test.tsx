@@ -29,7 +29,7 @@ async function render(overrides: Partial<Args> = {}) {
   const noop = () => undefined;
   const args: Args = {
     agents: [], announceToken: "  test-announce\n", channelAssignments: [],
-    commandBots: [
+    providerBots: [
       { provider: "claude", token: " test-command ", botInfo: null },
       { provider: "codex", token: "\ttest-command-2\n", botInfo: null },
     ],
@@ -37,7 +37,7 @@ async function render(overrides: Partial<Args> = {}) {
     customName: "", customNameEn: "", hasExistingSetup: false, notifyToken: " test-notify ",
     onComplete: vi.fn(), ownerId: "", primaryProvider: "claude", selectedGuild: "test-guild",
     selectedTemplate: null, setAgents: noop, setAnnounceBotInfo: noop,
-    setChannelAssignments: noop, setCheckingProviders: noop, setCommandBots: noop,
+    setChannelAssignments: noop, setCheckingProviders: noop, setProviderBots: noop,
     setCompleting: noop, setCompletionChecklist: noop, setCustomDesc: noop,
     setCustomDescEn: noop, setCustomName: noop, setCustomNameEn: noop,
     setDraftNoticeVisible: noop, setError: vi.fn(), setExpandedAgent: noop,
@@ -82,16 +82,16 @@ it("uses the same normalized tokens for validation, channel lookup and completio
     .toEqual(["test-command", "test-command-2", "test-announce", "test-notify"]);
   expect(payloads("/api/onboarding/channels")).toEqual([{ token: "test-announce" }]);
   expect(payloads("/api/onboarding/complete")[0]).toMatchObject({
-    token: "test-command", command_token_2: "test-command-2",
+    token: "test-command", provider_token_2: "test-command-2", provider_provider_2: "codex",
     announce_token: "test-announce", notify_token: "test-notify",
   });
 });
 
-it("rejects whitespace-only required command tokens without sending a request", async () => {
-  const args = await render({ commandBots: [{ provider: "claude", token: " \n\t", botInfo: null }] });
+it("rejects whitespace-only required provider tokens without sending a request", async () => {
+  const args = await render({ providerBots: [{ provider: "claude", token: " \n\t", botInfo: null }] });
   await act(async () => { await actions.validateStep1(); });
   expect(fetchMock).not.toHaveBeenCalled();
-  expect(args.setError).toHaveBeenLastCalledWith("Enter token for Command Bot 1.");
+  expect(args.setError).toHaveBeenLastCalledWith("Enter token for Provider Bot 1.");
 });
 
 it("treats a whitespace-only optional token as absent", async () => {
@@ -101,7 +101,7 @@ it("treats a whitespace-only optional token as absent", async () => {
   expect(payloads("/api/onboarding/complete")[0].notify_token).toBeNull();
 });
 
-it("rejects an empty communication token and uses the command token for channel lookup", async () => {
+it("rejects an empty communication token and uses the provider token for channel lookup", async () => {
   const args = await render({ announceToken: " \n" });
   await act(async () => { await actions.validateStep1(); await actions.fetchChannels(); });
   expect(payloads("/api/onboarding/validate-token")).toHaveLength(2);

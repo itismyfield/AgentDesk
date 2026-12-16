@@ -21,7 +21,7 @@ pub enum Inventory {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Namespace {
+pub(super) struct Namespace {
     program: OsString,
     executable: Option<(u64, u64, i64, i64, i64, i64)>,
     path: Option<OsString>,
@@ -34,7 +34,7 @@ struct Namespace {
     explicit: Option<PathBuf>,
 }
 impl Namespace {
-    fn capture(command: &Command, explicit: Option<PathBuf>) -> Self {
+    pub(super) fn capture(command: &Command, explicit: Option<PathBuf>) -> Self {
         let effective = |name: &str| {
             command
                 .get_envs()
@@ -84,6 +84,9 @@ impl Namespace {
             && self.runtime_path
                 == crate::services::platform::binary_resolver::prepared_runtime_path()
                     .map(OsString::from)
+    }
+    pub(super) fn absence(&self, output: &Output) -> Option<EmptyReason> {
+        classify_socket_failure(output, self, filesystem)
     }
     fn matches(&self, path: &Path) -> bool {
         if !path.is_absolute() {
@@ -347,10 +350,7 @@ pub(super) fn missing_socket(output: &Output) -> bool {
         return false;
     };
     let context = Namespace::capture(&command, None);
-    matches!(
-        classify_socket_failure(output, &context, filesystem),
-        Some(EmptyReason::MissingSocket(_))
-    )
+    matches!(context.absence(output), Some(EmptyReason::MissingSocket(_)))
 }
 
 fn classify_socket_failure(

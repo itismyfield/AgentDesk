@@ -124,7 +124,7 @@ pub fn codex_hook_config_overrides(config: &HookBundleConfig) -> Vec<String> {
 /// The hook bundle alone, as the fixtures that need no launch setting write it.
 #[cfg(test)]
 pub fn write_claude_hook_settings(path: &Path, config: &HookBundleConfig) -> Result<(), String> {
-    write_claude_launch_settings(path, config, None, None)
+    write_claude_launch_settings(path, config, None, None, None)
 }
 
 fn hook_relay_command(config: &HookBundleConfig, event: &str) -> String {
@@ -772,6 +772,11 @@ mod tests {
         assert_eq!(hooks["PreToolUse"][0]["matcher"], "*");
         assert_eq!(hooks["PostToolUse"][0]["matcher"], "*");
         assert!(hooks["Stop"][0]["matcher"].is_null());
+        let command = hooks["Stop"][0]["hooks"][0]["command"].as_str().unwrap();
+
+        assert!(command.starts_with("'/tmp/Agent Desk/agentdesk' claude-hook-relay"));
+        assert!(command.contains("--event Stop"));
+        assert!(command.contains("--session-id 01234567-89ab-cdef-0123-456789abcdef"));
     }
 
     #[test]
@@ -807,16 +812,6 @@ mod tests {
         assert!(settings.contains("codex-hook-relay"));
         assert!(settings.contains("--provider codex"));
         assert!(settings.contains("\"/config.toml:stop:0:0\"={trusted_hash=\"sha256:"));
-    }
-
-    #[test]
-    fn codex_session_start_emits_three_separate_matcher_groups() {
-        // Issue #2210 item 3: pin the matcher contract.
-        // SessionStart must expose three distinct hook entries (one per literal
-        // trigger). Each gets its own trusted_hash slot keyed by matcher index.
-        let mut config = sample_config();
-        config.provider = "codex".to_string();
-        let settings = render_codex_hook_config_override(&config);
 
         let session_start_block = settings
             .split("SessionStart=[")
@@ -832,7 +827,6 @@ mod tests {
              {session_start_block}"
         );
 
-        // Each matcher group has its own state slot, indexed 0..=2.
         for matcher_index in 0..3 {
             let needle = format!(
                 "\"/config.toml:session_start:{matcher_index}:0\"={{trusted_hash=\"sha256:"
@@ -842,18 +836,6 @@ mod tests {
                 "missing state slot for matcher_index={matcher_index}: {settings}"
             );
         }
-    }
-
-    #[test]
-    fn hook_command_shell_quotes_executable_with_spaces() {
-        let settings = render_claude_hook_settings(&sample_config());
-        let command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap();
-
-        assert!(command.starts_with("'/tmp/Agent Desk/agentdesk' claude-hook-relay"));
-        assert!(command.contains("--event Stop"));
-        assert!(command.contains("--session-id 01234567-89ab-cdef-0123-456789abcdef"));
     }
 
     // U-19 #2647: For the Codex provider, changing the AgentDesk executable

@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
+use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind, StreamMessage};
 use crate::services::discord::inflight::store::persist_under_lock_with_snapshot;
 use crate::services::discord::outbound::delivery_record::ExactJsonlSourceIdentity;
 use crate::services::discord::turn_stop::{tmux_generation_file_mtime_ns, tmux_runtime_paths};
@@ -27,6 +27,9 @@ pub struct TuiTerminalRange {
     parked: Option<Box<ParkedProof>>,
 }
 pub type CodexRange = TuiTerminalRange;
+
+#[derive(Debug)]
+struct TerminalRowUnverified;
 
 fn nonempty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
@@ -77,6 +80,7 @@ impl InflightTurnState {
         message: StreamMessage,
     ) -> (StreamMessage, Option<CodexRange>, bool) {
         let StreamMessage::CodexTuiTerminalDone {
+            error,
             result,
             session_id,
             rollout_path,
@@ -86,14 +90,16 @@ impl InflightTurnState {
             complete_record_end,
             captured_source: None,
             kind,
-            ..
         } = message
         else {
             return (message, None, false);
         };
-        let done = StreamMessage::Done {
-            result: result.clone(),
-            session_id: session_id.clone(),
+        let done = match &error {
+            Some(error) => error.clone().into(),
+            None => StreamMessage::Done {
+                result: result.clone(),
+                session_id: session_id.clone(),
+            },
         };
         let Some(root) = inflight_runtime_root() else {
             return (done, None, true);
@@ -103,7 +109,7 @@ impl InflightTurnState {
             (self, persisted_baseline),
             expected,
             can_deliver_directly,
-            (&result, session_id.as_deref(), &rollout_path),
+            (&result, session_id.as_deref(), &rollout_path, error),
             (&tmux_session_name, &turn_nonce),
             (source_start, complete_record_end),
         );
@@ -115,12 +121,12 @@ fn admit_codex_terminal_range_in_root(
     states: (&mut InflightTurnState, &mut InflightTurnState),
     expected: &InflightTurnIdentity,
     can_deliver_directly: bool,
-    frame: (&str, Option<&str>, &str),
+    frame: (&str, Option<&str>, &str, Option<CodexTurnError>),
     authority: (&str, &str),
     range: (u64, u64),
 ) -> Result<CodexRange, GuardedSaveOutcome> {
     let (local, baseline) = states;
-    let (result, session, rollout) = frame;
+    let (result, session, rollout, error) = frame;
     let (tmux, nonce) = authority;
     let (start, end) = range;
     let session = nonempty(session).ok_or(GuardedSaveOutcome::Unnameable)?;
@@ -138,7 +144,7 @@ fn admit_codex_terminal_range_in_root(
     }
     let path = inflight_state_path(root, &ProviderKind::Codex, local.channel_id);
     let _lock = lock_inflight_state_path(&path).map_err(|_| GuardedSaveOutcome::IoError)?;
-    let fresh = read_inflight_state_for_guarded_write(
+    let mut fresh = read_inflight_state_for_guarded_write(
         &path,
         &ProviderKind::Codex,
         local.channel_id,
@@ -160,6 +166,7 @@ fn admit_codex_terminal_range_in_root(
     }
     let (canonical, generation) =
         captured_terminal_admission::legacy_source(&fresh, rollout, tmux, session, (start, end))?;
+    fresh.tui_terminal_error = error;
     persist_terminal_range(
         root,
         &path,
@@ -270,6 +277,9 @@ fn persist_terminal_range(
     local.session_id.clone_from(&persisted.session_id);
     local.tui_terminal_source_file_identity = persisted.tui_terminal_source_file_identity;
     local.tui_terminal_generation_mtime_ns = persisted.tui_terminal_generation_mtime_ns;
+    local
+        .tui_terminal_error
+        .clone_from(&persisted.tui_terminal_error);
     local.last_offset = persisted.last_offset;
     local.save_generation = persisted.save_generation;
     #[cfg(any(test, feature = "test-support"))]
@@ -444,7 +454,7 @@ impl TuiTerminalRange {
         &self,
         local: &InflightTurnState,
         validate: impl FnOnce(&InflightTurnState) -> T,
-    ) -> Result<T, ()> {
+    ) -> Result<T, TerminalRowUnverified> {
         let source = &self.source;
         let (start, _) = source.range;
         if source.delivery_channel_id != local.channel_id
@@ -454,19 +464,19 @@ impl TuiTerminalRange {
             || local.rebind_origin
             || local.terminal_delivery_committed
         {
-            return Err(());
+            return Err(TerminalRowUnverified);
         }
-        let root = inflight_runtime_root().ok_or(())?;
+        let root = inflight_runtime_root().ok_or(TerminalRowUnverified)?;
         let provider = ProviderKind::from_str_or_unsupported(&source.provider);
         let runtime = if provider == ProviderKind::Claude {
             RuntimeHandoffKind::ClaudeTui
         } else if provider == ProviderKind::Codex {
             RuntimeHandoffKind::CodexTui
         } else {
-            return Err(());
+            return Err(TerminalRowUnverified);
         };
         let path = inflight_state_path(&root, &provider, local.channel_id);
-        let _lock = lock_inflight_state_path(&path).map_err(|_| ())?;
+        let _lock = lock_inflight_state_path(&path).map_err(|_| TerminalRowUnverified)?;
         let fresh = read_inflight_state_for_guarded_write(
             &path,
             &provider,
@@ -474,7 +484,7 @@ impl TuiTerminalRange {
             &self.identity,
             "terminal_delivery::codex_terminal_range",
         )
-        .map_err(|_| ())?;
+        .map_err(|_| TerminalRowUnverified)?;
         if !self.identity.matches_state(&fresh)
             || fresh.provider_kind() != Some(provider.clone())
             || fresh.runtime_kind != Some(runtime)
@@ -489,7 +499,7 @@ impl TuiTerminalRange {
             || tmux_generation_file_mtime_ns(&source.tmux_session_name)
                 != source.generation_mtime_ns
         {
-            return Err(());
+            return Err(TerminalRowUnverified);
         }
         Ok(validate(&fresh))
     }
@@ -504,7 +514,10 @@ impl TuiTerminalRange {
                         == Some(self.source.generation_mtime_ns)))
     }
 
-    pub fn revalidated_source(&self, local: &InflightTurnState) -> Result<Option<CodexRange>, ()> {
+    pub fn revalidated_source(
+        &self,
+        local: &InflightTurnState,
+    ) -> Result<Option<CodexRange>, impl std::fmt::Debug + use<>> {
         self.with_revalidated_row(local, |fresh| {
             let source = &self.source;
             let (start, end) = source.range;
@@ -793,6 +806,7 @@ mod tests {
             let expected = InflightTurnIdentity::from_state(&local);
             let mut baseline = local.clone();
             let frame = |nonce: &str| StreamMessage::CodexTuiTerminalDone {
+                error: None,
                 captured_source: None,
                 result: "answer".into(),
                 session_id: Some("raw-session".into()),
@@ -802,7 +816,6 @@ mod tests {
                 source_start: start,
                 complete_record_end: end,
                 kind: NativeTerminalKind::Completed,
-                error: None,
             };
             let rejected = local.admit_codex_tui_terminal_frame(
                 &mut baseline,
@@ -828,7 +841,7 @@ mod tests {
             assert_eq!(source.source.delivery_channel_id, local.channel_id);
             persisted.set_relay_owner_kind(RelayOwnerKind::Watcher);
             save_inflight_state_in_root(&root, &persisted).unwrap();
-            assert!(matches!(latch.revalidated_source(&local), Err(())));
+            assert!(latch.revalidated_source(&local).is_err());
         }
     }
 
@@ -998,6 +1011,7 @@ impl InflightTurnState {
             kind,
         }
         | StreamMessage::CodexTuiTerminalDone {
+            error: _,
             result,
             session_id,
             rollout_path: transcript_path,
@@ -1013,7 +1027,6 @@ impl InflightTurnState {
                     actor,
                 }),
             kind,
-            ..
         }) = message
         else {
             let admitted = captured_terminal_admission::admit_uncaptured_terminal(
@@ -1156,7 +1169,13 @@ impl InflightTurnState {
         .map_err(|_| GuardedSaveOutcome::IoError)?;
         *self = local;
         *baseline = persisted;
-        admitted.map(|kind| (done, None, true, Some(kind)))
+        admitted.map(|kind| {
+            let message = self
+                .tui_terminal_error
+                .clone()
+                .map_or(done, StreamMessage::from);
+            (message, None, true, Some(kind))
+        })
     }
 }
 

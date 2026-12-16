@@ -30,6 +30,7 @@ test-support = [
 [dependencies]
 adk-base = { path = "../adk-base" }
 adk-engine = { path = "../adk-engine" }
+adk-failure-policy = { path = "../adk-failure-policy" }
 adk-runtime = { path = "../adk-runtime" }
 adk-store = { path = "../adk-store" }
 adk-test-support = { path = "../adk-test-support", optional = true }
@@ -77,6 +78,7 @@ adk-runtime = { path = "../adk-runtime", features = ["test-support"] }
 adk-test-support = { path = "../adk-test-support" }
 axum = { version = "0.8", features = ["ws", "macros"] }
 filetime = "0.2"
+proptest = { version = "1.11", default-features = false, features = ["std"] }
 rquickjs = { version = "0.9", features = ["bindgen", "classes", "properties", "parallel"] }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

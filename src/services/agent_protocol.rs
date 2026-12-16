@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::OnceLock;
 
+pub(crate) mod claude_record;
+
 /// Reference list of known Claude Code tools.
 ///
 /// No longer used for CLI gating — the Claude CLI is invoked without `--allowed-tools`
@@ -48,7 +50,7 @@ enum_labels!(
 );
 
 impl TaskNotificationKind {
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub fn from_label(value: &str) -> Option<Self> {
         match value {
             "subagent" => Some(Self::Subagent),
             "background" => Some(Self::Background),
@@ -71,7 +73,7 @@ enum_labels!(
 );
 
 impl RuntimeHandoffKind {
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub fn from_label(value: &str) -> Option<Self> {
         match value.trim() {
             "legacy_tmux_wrapper" => Some(Self::LegacyTmuxWrapper),
             "claude_tui" => Some(Self::ClaudeTui),
@@ -237,6 +239,7 @@ pub enum StreamMessage {
     },
     /// Codex TUI completion with one cancel-fenced raw rollout witness.
     CodexTuiTerminalDone {
+        error: Option<CodexTurnError>,
         result: String,
         session_id: Option<String>,
         rollout_path: String,
@@ -246,7 +249,6 @@ pub enum StreamMessage {
         complete_record_end: u64,
         captured_source: Option<CapturedTuiTerminalSource>,
         kind: NativeTerminalKind,
-        error: Option<CodexTurnError>,
     },
     /// Claude terminal read from the captured file descriptor and actor.
     ClaudeTuiTerminalDone {

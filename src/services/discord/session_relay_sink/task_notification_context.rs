@@ -20,7 +20,6 @@ use super::super::task_notification_delivery::{
 };
 use crate::services::agent_protocol::{RuntimeHandoffKind, TaskNotificationKind};
 use crate::services::cluster::stream_relay::RelaySinkError;
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::{BodyClaim, BodySite, claim_then_send_at};
 use serenity::model::id::{ChannelId, MessageId};
@@ -89,30 +88,25 @@ pub(super) async fn ensure_task_context_card(
             ),
     );
     let transport = DiscordTaskCardTransport::new(shared.clone());
-    let outcome = BodySource::inherited()
-        .observe(
-            BodySite::SessionTaskResponse,
-            BodyOffer::NonBody,
-            Box::pin(confirm_task_context_card(
-                Some(shared),
-                &clients,
-                &transport,
-                &shared.ui.placeholder_live_events,
-                channel_id,
-                provider.as_str(),
-                session_name,
-                Some(context),
-            )),
-        )
-        .await
-        .map_err(|error| match error {
-            CardEnsureError::Permanent(error) => RelaySinkError::Permanent(format!(
-                "task-notification card permanently rejected before response delivery: {error}"
-            )),
-            error => RelaySinkError::Transient(format!(
-                "task-notification card must be confirmed before response delivery: {error}"
-            )),
-        })?;
+    let outcome = Box::pin(confirm_task_context_card(
+        Some(shared),
+        &clients,
+        &transport,
+        &shared.ui.placeholder_live_events,
+        channel_id,
+        provider.as_str(),
+        session_name,
+        Some(context),
+    ))
+    .await
+    .map_err(|error| match error {
+        CardEnsureError::Permanent(error) => RelaySinkError::Permanent(format!(
+            "task-notification card permanently rejected before response delivery: {error}"
+        )),
+        error => RelaySinkError::Transient(format!(
+            "task-notification card must be confirmed before response delivery: {error}"
+        )),
+    })?;
 
     let Some(outcome) = outcome else {
         return Ok(None);
@@ -383,26 +377,21 @@ impl super::SessionBoundDiscordRelaySink {
         RelaySinkError,
     > {
         if super::super::formatting::split_message(relay_text).len() == 1 {
-            let receipt = BodySource::inherited()
-                .observe(
-                    BodySite::SessionTaskResponse,
-                    BodyOffer::Body,
-                    Box::pin(
-                        super::super::formatting::send_single_message_returning_receipt(
-                            http, channel, relay_text, shared, reference,
-                        ),
-                    ),
-                )
-                .await
-                .map_err(|error| RelaySinkError::Transient(error.to_string()))?;
+            let receipt = Box::pin(
+                super::super::formatting::send_single_message_returning_receipt(
+                    http, channel, relay_text, shared, reference,
+                ),
+            )
+            .await
+            .map_err(|error| RelaySinkError::Transient(error.to_string()))?;
             let message_id = MessageId::new(receipt.message_id.parse().map_err(|error| {
                 RelaySinkError::Transient(format!("invalid Discord receipt message id: {error}"))
             })?);
             Ok((vec![message_id], Some(receipt)))
         } else {
-            BodySource::inherited().observe(BodySite::SessionTaskResponse, BodyOffer::Body, Box::pin(super::super::formatting::send_long_message_raw_with_reference_returning_message_ids(
+            Box::pin(super::super::formatting::send_long_message_raw_with_reference_returning_message_ids(
                 http, channel, relay_text, shared, reference,
-            )))
+            ))
 .await
             .map(|ids| (ids, None))
             .map_err(|error| RelaySinkError::Transient(error.to_string()))
@@ -423,7 +412,6 @@ impl super::SessionBoundDiscordRelaySink {
         sink_lease_guard: Option<&super::SinkDeliveryLeaseGuard>,
         sink_delivery_ctx: super::delivery_frontier::SinkDeliveryCtx<'_>,
         body_claim: BodyClaim<'_>,
-        census_source: BodySource,
     ) -> Result<super::SessionRelayDeliveryOutcome, RelaySinkError> {
         let channel = ChannelId::new(channel_id);
         // #4911 R10 (P1-5): a NewMessage route reached WITHOUT a task card is a
@@ -515,9 +503,9 @@ impl super::SessionBoundDiscordRelaySink {
                 &response_transport,
                 body_claim,
             )
-            .observing(census_source.clone(), BodySite::SessionTaskResponse);
+            .at_site(BodySite::SessionTaskResponse);
             let sent =
-                census_source.clone().observe(BodySite::SessionTaskResponse, BodyOffer::Body, Box::pin(super::super::task_notification_delivery::send_task_response_chunks_with_card_repair(
+                Box::pin(super::super::task_notification_delivery::send_task_response_chunks_with_card_repair(
                     shared.pg_pool.as_ref(),
                     &clients,
                     &card_transport,
@@ -525,7 +513,7 @@ impl super::SessionBoundDiscordRelaySink {
                     &event,
                     response_claim,
                     relay_text,
-                )))
+                ))
 .await;
             let (_messages, rebound) =
                 super::claimed_body_send(claimed.settle(sent))?.map_err(|error| {
@@ -585,20 +573,10 @@ impl super::SessionBoundDiscordRelaySink {
                 Ok(message_ids)
             };
             let message_ids = super::claimed_body_send(
-                census_source
-                    .observe(
-                        BodySite::SessionTaskResponse,
-                        BodyOffer::body(!relay_text.trim().is_empty()),
-                        Box::pin(async {
-                            claim_then_send_at(
-                                BodySite::SessionTaskResponse,
-                                Some(body_claim),
-                                send,
-                            )
-                            .await
-                        }),
-                    )
-                    .await,
+                Box::pin(async {
+                    claim_then_send_at(BodySite::SessionTaskResponse, Some(body_claim), send).await
+                })
+                .await,
             )??;
             plain_body_anchor_msg_id = message_ids.last().map(|message_id| message_id.get());
             plain_body_posted = true;
@@ -735,7 +713,7 @@ pub(in crate::services::discord) async fn confirm_task_context_card<T: TaskCardT
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     use poise::serenity_prelude as serenity;
@@ -754,9 +732,25 @@ mod tests {
     }
 
     struct OrderedTransport {
-        fail: AtomicBool,
+        fail: bool,
         next_id: AtomicU64,
-        events: Arc<Mutex<Vec<String>>>,
+        events: Mutex<Vec<String>>,
+    }
+
+    impl OrderedTransport {
+        fn new(fail: bool, first_id: u64) -> Self {
+            Self {
+                fail,
+                next_id: AtomicU64::new(first_id),
+                events: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn assert_single_card_post(&self) {
+            let events = self.events.lock().expect("event log");
+            assert_eq!(events.len(), 1);
+            assert!(events[0].starts_with("card:adktn"));
+        }
     }
 
     impl TaskCardTransport for OrderedTransport {
@@ -771,7 +765,7 @@ mod tests {
                 .lock()
                 .expect("event log")
                 .push(format!("card:{nonce}"));
-            if self.fail.load(Ordering::Acquire) {
+            if self.fail {
                 return Err(TaskCardTransportError::Transient("503".to_string()));
             }
             Ok(self.next_id.fetch_add(1, Ordering::AcqRel))
@@ -813,50 +807,31 @@ mod tests {
 
     #[tokio::test]
     async fn card_is_confirmed_before_referenced_answer_is_allowed() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let transport = OrderedTransport {
-            fail: AtomicBool::new(false),
-            next_id: AtomicU64::new(40_550),
-            events: events.clone(),
-        };
-        let context = context("sink-order");
+        let transport = OrderedTransport::new(false, 40_550);
+        let channel = ChannelId::new(4_055);
         let outcome = confirm_task_context_card(
             None,
             &clients(),
             &transport,
             &PlaceholderLiveEvents::default(),
-            4_055,
+            channel.get(),
             "claude",
             "AgentDesk-claude-4055",
-            Some(&context),
+            Some(&context("sink-order")),
         )
         .await
         .expect("card gate")
         .expect("task card");
-        events
-            .lock()
-            .expect("event log")
-            .push(format!("answer:reference={}", outcome.message_id));
-
-        let recorded = events.lock().expect("event log");
-        assert_eq!(recorded.len(), 2);
-        assert!(recorded[0].starts_with("card:adktn"));
+        transport.assert_single_card_post();
         assert_eq!(
-            recorded[1],
-            format!("answer:reference={}", outcome.message_id)
+            answer_reference(channel, Some(MessageId::new(outcome.message_id)), None),
+            Some((channel, MessageId::new(40_550))),
         );
     }
 
     #[tokio::test]
     async fn transient_card_failure_blocks_answer_and_frontier() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let transport = OrderedTransport {
-            fail: AtomicBool::new(true),
-            next_id: AtomicU64::new(40_560),
-            events: events.clone(),
-        };
-        let context = context("sink-transient");
-        let mut frontier_advanced = false;
+        let transport = OrderedTransport::new(true, 40_560);
         let result = confirm_task_context_card(
             None,
             &clients(),
@@ -865,22 +840,14 @@ mod tests {
             4_056,
             "claude",
             "AgentDesk-claude-4056",
-            Some(&context),
+            Some(&context("sink-transient")),
         )
         .await;
-        if result.is_ok() {
-            events.lock().expect("event log").push("answer".to_string());
-            frontier_advanced = true;
-        }
-        assert!(result.is_err());
-        assert!(!frontier_advanced);
         assert!(
-            events
-                .lock()
-                .expect("event log")
-                .iter()
-                .all(|event| event != "answer")
+            result.is_err(),
+            "a failed transport must not give the response a card"
         );
+        transport.assert_single_card_post();
     }
 
     #[tokio::test]
@@ -901,11 +868,7 @@ mod tests {
             relay_generation_mtime_ns: None,
             relay_source_stamp: None,
         };
-        let transport = OrderedTransport {
-            fail: AtomicBool::new(false),
-            next_id: AtomicU64::new(4_055_902),
-            events: Arc::new(Mutex::new(Vec::new())),
-        };
+        let transport = OrderedTransport::new(false, 4_055_902);
         let card = confirm_task_context_card(
             None,
             &clients(),

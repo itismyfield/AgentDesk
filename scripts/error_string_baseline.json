@@ -1,30 +1,12 @@
 {
-  "src/cli/direct.rs": {
-    "contains": 1
-  },
   "src/cli/doctor/orchestrator/health_snapshot.rs": {
     "contains": 1
   },
   "src/cli/doctor/orchestrator/runtime_checks.rs": {
     "contains": 3
   },
-  "src/dispatch/dispatch_create.rs": {
-    "contains": 1
-  },
-  "src/engine/ops/exec_ops.rs": {
-    "contains": 1
-  },
-  "src/engine/ops/review_automation_ops.rs": {
-    "contains": 1
-  },
   "src/logging/intake_timing.rs": {
     "contains": 3,
-    "starts_with": 1
-  },
-  "src/server/routes/dispatches/crud.rs": {
-    "contains": 1
-  },
-  "src/server/routes/escalation.rs": {
     "starts_with": 1
   },
   "src/server/routes/provider_auth_profiles.rs": {
@@ -32,20 +14,6 @@
   },
   "src/server/routes/routines/responses.rs": {
     "contains": 5
-  },
-  "src/services/auto_queue/control_routes.rs": {
-    "==": 5,
-    "contains": 1,
-    "starts_with": 4
-  },
-  "src/services/auto_queue/order_routes.rs": {
-    "contains": 1
-  },
-  "src/services/auto_queue/slot_routes.rs": {
-    "contains": 2
-  },
-  "src/services/auto_queue/view_admin_routes.rs": {
-    "contains": 6
   },
   "src/services/claude/herdr_turn/handoff.rs": {
     "starts_with": 1
@@ -91,42 +59,13 @@
   "src/services/discord/placeholder_controller.rs": {
     "contains": 7
   },
-  "src/services/discord/queue_io/input_owner/drive.rs": {
-    "==": 1,
-    "starts_with": 1
-  },
-  "src/services/discord/queue_io/input_owner/effect.rs": {
-    "starts_with": 4
-  },
   "src/services/discord/queue_io/input_owner/hold_bound.rs": {
     "==": 1,
     "contains": 1
   },
-  "src/services/discord/queue_io/input_owner/hold_once.rs": {
-    "==": 1
-  },
-  "src/services/discord/queue_io/input_owner/ingress.rs": {
-    "contains": 23,
-    "starts_with": 1
-  },
   "src/services/discord/recovery_engine/producer_resume.rs": {
     "==": 1,
     "starts_with": 1
-  },
-  "src/services/discord/router/message_handler/busy_retry.rs": {
-    "starts_with": 1
-  },
-  "src/services/discord/router/message_handler/provider_dispatch/owner_input.rs": {
-    "==": 5
-  },
-  "src/services/discord/router/message_handler/provider_dispatch/owner_input/held_effects.rs": {
-    "starts_with": 1
-  },
-  "src/services/discord/router/message_handler/provider_dispatch/owner_input/preclaim_wait.rs": {
-    "==": 1
-  },
-  "src/services/discord/router/message_handler/provider_dispatch/start_failure.rs": {
-    "starts_with": 3
   },
   "src/services/discord/turn_bridge/recovery_text.rs": {
     "contains": 2
@@ -147,12 +86,6 @@
   },
   "src/services/discord/turn_finalizer/native_prepare.rs": {
     "==": 1
-  },
-  "src/services/discord_config_audit.rs": {
-    "contains": 2
-  },
-  "src/services/dispatches/outbox_queue.rs": {
-    "contains": 1
   },
   "src/services/git/repo_resolver.rs": {
     "starts_with": 1
@@ -178,9 +111,6 @@
   },
   "src/services/stream_json_cli/runner.rs": {
     "contains": 1
-  },
-  "src/services/tmux_diagnostics.rs": {
-    "contains": 6
   },
   "src/services/tui_o/writer/actor/fresh_resume.rs": {
     "==": 1

@@ -8,7 +8,7 @@ interface Threshold {
 }
 
 export interface SignalCard {
-  key: "deferred_hooks" | "outbox_age" | "pending_queue" | "active_watchers" | "recovery_seconds";
+  key: "deferred_hooks" | "pending_queue" | "active_watchers" | "recovery_seconds";
   label: string;
   value: string;
   rawValue: number;
@@ -33,7 +33,6 @@ export const WS_REFRESH_DEBOUNCE_MS = 800;
 
 export const SIGNAL_THRESHOLDS: Record<SignalCard["key"], Threshold> = {
   deferred_hooks: { warning: 1, danger: 3 },
-  outbox_age: { warning: 30, danger: 60 },
   pending_queue: { warning: 1, danger: 3 },
   active_watchers: { warning: 4, danger: 8 },
   recovery_seconds: { warning: 180, danger: 600 },
@@ -164,11 +163,6 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
     const recovering = detail.match(/^recovering_channels:(\d+)$/);
     if (recovering) return tr(`${name} 채널 ${recovering[1]}개 복구 중`, `${name} recovering ${recovering[1]} channels`);
   }
-  const outbox = reason.match(/^dispatch_outbox_oldest_pending_age:(\d+)$/);
-  if (outbox) {
-    const age = formatDurationCompact(Number(outbox[1]), isKo);
-    return tr(`전달 대기 ${age}째`, `Dispatch outbox waiting ${age}`);
-  }
   if (reason === "db_unavailable") return tr("데이터베이스 연결 안 됨", "Database unavailable");
   if (reason === "no_providers_registered") return tr("등록된 프로바이더 없음", "No providers registered");
   const relay = reason.match(/^relay_verdict_unknown_([a-z]+)_\d+$/);
@@ -194,7 +188,6 @@ export function publicOnlyHealthNote(health: HealthResponse | null | undefined, 
 export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCard[] {
   if (data.publicOnly) return [];
   const deferredHooks = data.deferred_hooks ?? 0;
-  const outboxAge = data.outbox_age ?? data.dispatch_outbox?.oldest_pending_age ?? 0;
   const pendingQueue = data.queue_depth ?? 0;
   const activeWatchers = data.watcher_count ?? 0;
   const recoverySeconds = data.recovery_duration ?? 0;
@@ -212,16 +205,6 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
       note: isKo
         ? `후처리 대기 ${formatNumber(deferredHooks)}건`
         : `${formatNumber(deferredHooks)} waiting for post-processing`,
-    },
-    {
-      key: "outbox_age",
-      label: isKo ? "전달 지연" : "Outbox age",
-      value: formatDurationCompact(outboxAge, isKo),
-      rawValue: outboxAge,
-      severity: resolveSeverity(outboxAge, SIGNAL_THRESHOLDS.outbox_age),
-      note: isKo
-        ? `대기 ${formatNumber(data.dispatch_outbox?.pending ?? 0)} · 재시도 ${formatNumber(data.dispatch_outbox?.retrying ?? 0)}`
-        : `pending ${formatNumber(data.dispatch_outbox?.pending ?? 0)} · retry ${formatNumber(data.dispatch_outbox?.retrying ?? 0)}`,
     },
     {
       key: "pending_queue",
@@ -266,12 +249,11 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
 }
 
 // Metric rows already cover these reasons, so they are only listed when no metric row fired.
-const METRIC_REASON = /^(provider:|dispatch_outbox_)/;
+const METRIC_REASON = /^provider:/;
 
 export function buildBottlenecks(data: HealthResponse, isKo: boolean): BottleneckRow[] {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   const rows: BottleneckRow[] = [];
-  const outboxAge = data.outbox_age ?? data.dispatch_outbox?.oldest_pending_age ?? 0;
   const disconnectedProviders = (data.providers ?? []).filter((provider) => !provider.connected).length;
   const restartPendingProviders = (data.providers ?? []).filter((provider) => provider.restart_pending).length;
   const providerQueueDepth = (data.providers ?? []).reduce(
@@ -291,7 +273,6 @@ export function buildBottlenecks(data: HealthResponse, isKo: boolean): Bottlenec
   };
 
   addMetricBottleneck("deferred_hooks", data.deferred_hooks ?? 0, tr("후처리 대기", "Deferred hooks"), tr("턴이 끝난 뒤 처리할 작업이 쌓였어요.", "Post-turn work is backing up."));
-  addMetricBottleneck("outbox_age", outboxAge, tr("전달 지연", "Outbox age"), tr("가장 오래 기다린 전달 항목의 대기 시간(초)이에요.", "Age in seconds of the oldest undelivered item."));
   addMetricBottleneck("pending_queue", data.queue_depth ?? 0, tr("처리 대기", "Pending queue"), tr("아직 시작하지 못한 요청이에요.", "Requests not started yet."));
   addMetricBottleneck("recovery_seconds", data.recovery_duration ?? 0, tr("복구 시간", "Recovery"), tr("재시작 뒤 이전 작업을 되살리는 데 오래 걸렸어요.", "Restoring work after restart took long."));
   addMetricBottleneck("active_watchers", data.watcher_count ?? 0, tr("감시 중", "Active watchers"), tr("동시에 지켜보는 세션이 많아요.", "Many sessions are being watched at once."));

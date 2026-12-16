@@ -1,7 +1,7 @@
 import { MoreHorizontal, Moon, Palette, Sun, X, type LucideIcon } from "lucide-react";
 import type { CSSProperties, Dispatch, RefObject, SetStateAction } from "react";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
-import { CountBadge, Desc, RowButton } from "../components/common/KitPrimitives";
+import { Desc, RowButton } from "../components/common/KitPrimitives";
 import { IconButton } from "../kit/free/icon-button-clean";
 import { Separator } from "../kit/free/separator-clean";
 import type { AppRouteEntry, AppRouteId } from "./routes";
@@ -21,7 +21,6 @@ interface AppMobileNavigationProps {
   navigateToRoute: (path: string, options?: { agentsTab?: AgentManagerTab }) => void;
   primaryRoutes: AppRouteEntry[];
   resolvedTheme: Exclude<ThemePreference, "auto">;
-  routeBadge: (routeId: AppRouteId) => number | undefined;
   setMoreOpen: Dispatch<SetStateAction<boolean>>;
   setShowTweaksPanel: Dispatch<SetStateAction<boolean>>;
   toggleShellTheme: () => void;
@@ -31,20 +30,6 @@ interface AppMobileNavigationProps {
 
 const TAB_CLASS =
   "relative flex min-h-11 min-w-0 flex-col items-center justify-center gap-[3px] px-1 text-[var(--fg-muted)] transition-colors data-[active]:text-[var(--accent-fg)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]";
-
-const MOBILE_TAB_BADGE_STYLE = {
-  "--h": "16px",
-  padding: "0 4px",
-  fontSize: "10px",
-  fontWeight: 600,
-  boxShadow: "0 0 0 2px var(--bg-1)",
-} as CSSProperties;
-
-const MORE_BADGE_STYLE = {
-  fontSize: "11px",
-  fontWeight: 600,
-  paddingInline: "6px",
-} as CSSProperties;
 
 const SHEET_SEPARATOR_STYLE = {
   "--ui-sepc-line": "var(--line-soft)",
@@ -62,11 +47,6 @@ const CLOSE_ICON_BUTTON_STYLE = {
   "--ui-icbc-focus": "var(--accent)",
 } as CSSProperties;
 
-function badgeAriaSuffix(isKo: boolean, badge: number | undefined): string {
-  if (!badge || badge <= 0) return "";
-  return isKo ? `, 확인할 일 ${badge}건` : `, ${badge} need attention`;
-}
-
 export function AppMobileNavigation({
   activeRouteId,
   bottomSheetZIndex,
@@ -79,7 +59,6 @@ export function AppMobileNavigation({
   navigateToRoute,
   primaryRoutes,
   resolvedTheme,
-  routeBadge,
   setMoreOpen,
   setShowTweaksPanel,
   toggleShellTheme,
@@ -87,7 +66,6 @@ export function AppMobileNavigation({
   tabbarZIndex,
 }: AppMobileNavigationProps) {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
-  const moreBadge = moreRoutes.reduce((sum, route) => sum + (routeBadge(route.id) ?? 0), 0);
   const autoFocusRouteId =
     moreRoutes.find((route) => route.id === currentRouteId)?.id ?? moreRoutes[0]?.id;
   const themeLabel =
@@ -104,7 +82,6 @@ export function AppMobileNavigation({
         {primaryRoutes.map((route) => {
           const Icon = iconForRoute(route.id);
           const isActive = activeRouteId === route.id;
-          const badge = routeBadge(route.id);
           const label = isKo ? route.labelKo : route.labelEn;
           return (
             <button
@@ -112,18 +89,13 @@ export function AppMobileNavigation({
               type="button"
               data-testid={`app-mobile-tab-${route.id}`}
               data-active={isActive || undefined}
-              aria-label={label + badgeAriaSuffix(isKo, badge)}
+              aria-label={label}
               aria-current={isActive ? "page" : undefined}
               onClick={() => navigateToRoute(route.path, route.id === "agents" ? { agentsTab: "agents" } : undefined)}
               className={TAB_CLASS}
             >
               <Icon size={20} aria-hidden />
               <span className="max-w-full truncate text-[11px] leading-4">{label}</span>
-              {badge !== undefined && badge > 0 && (
-                <span className="pointer-events-none absolute top-1 left-[calc(50%+2px)] flex" aria-hidden>
-                  <CountBadge count={badge} max={9} tone="warn" style={MOBILE_TAB_BADGE_STYLE} />
-                </span>
-              )}
             </button>
           );
         })}
@@ -134,17 +106,12 @@ export function AppMobileNavigation({
           aria-haspopup="dialog"
           aria-expanded={moreOpen}
           aria-controls={moreOpen ? "app-mobile-more-menu" : undefined}
-          aria-label={tr("더 보기", "More") + badgeAriaSuffix(isKo, moreBadge)}
+          aria-label={tr("더 보기", "More")}
           onClick={() => setMoreOpen((prev) => !prev)}
           className={TAB_CLASS}
         >
           <MoreHorizontal size={20} aria-hidden />
           <span className="max-w-full truncate text-[11px] leading-4">{tr("더 보기", "More")}</span>
-          {moreBadge > 0 && (
-            <span className="pointer-events-none absolute top-1 left-[calc(50%+2px)] flex" aria-hidden>
-              <CountBadge count={moreBadge} max={9} tone="warn" style={MOBILE_TAB_BADGE_STYLE} />
-            </span>
-          )}
         </button>
       </nav>
 
@@ -189,7 +156,6 @@ export function AppMobileNavigation({
             <div>
               {moreRoutes.map((route) => {
                 const Icon = iconForRoute(route.id);
-                const badge = routeBadge(route.id);
                 const label = isKo ? route.labelKo : route.labelEn;
                 const isCurrent = currentRouteId === route.id;
                 return (
@@ -198,7 +164,7 @@ export function AppMobileNavigation({
                     data-testid={`app-mobile-more-${route.id}`}
                     data-autofocus={route.id === autoFocusRouteId ? "" : undefined}
                     selected={isCurrent}
-                    aria-label={label + badgeAriaSuffix(isKo, badge)}
+                    aria-label={label}
                     aria-current={isCurrent ? "page" : undefined}
                     onClick={() =>
                       navigateToRoute(route.path, route.id === "agents" ? { agentsTab: "agents" } : undefined)
@@ -211,9 +177,6 @@ export function AppMobileNavigation({
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-2 text-sm leading-5 font-medium text-[var(--fg)]">
                         {label}
-                        {badge !== undefined && badge > 0 && (
-                          <CountBadge count={badge} tone="warn" style={MORE_BADGE_STYLE} />
-                        )}
                       </span>
                       <Desc className="mt-0.5 block">
                         {isKo ? route.descriptionKo : route.descriptionEn}

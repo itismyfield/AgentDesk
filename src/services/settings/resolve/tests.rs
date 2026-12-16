@@ -54,7 +54,7 @@ fn assert_table<T: Copy + PartialEq + std::fmt::Debug + Serialize>(
             let runtime_config = blob(key, case, json!(kv), json!(key.default));
             let (value, source) = expected[row][column];
             assert_eq!(
-                resolve(key, runtime_config.as_ref(), Some(config)),
+                resolve_with_kv(key, key.kv_override(runtime_config.as_ref()), Some(config)),
                 Resolved { value, source },
                 "{} yaml={} {case}",
                 key.kv_key,
@@ -150,43 +150,14 @@ fn runtime_settings_keep_precedence_for_every_layer_combination() {
             ],
         ],
     );
-    // Any persisted value outranks YAML here, including a seeded default.
-    assert_table(
-        &MAX_ENTRY_RETRIES,
-        7,
-        5,
-        |config, value| config.runtime.max_entry_retries = Some(value),
-        [
-            [
-                (3, D),
-                (3, D),
-                (7, K),
-                (7, K),
-                (3, K),
-                (3, K),
-                (3, D),
-                (3, D),
-            ],
-            [
-                (5, Y),
-                (5, Y),
-                (7, K),
-                (7, K),
-                (3, K),
-                (3, K),
-                (5, Y),
-                (5, Y),
-            ],
-        ],
-    );
 }
 
 #[test]
 fn missing_yaml_snapshot_falls_back_to_the_default() {
     assert_eq!(
-        resolve(&MAX_ENTRY_RETRIES, None, None),
+        resolve_with_kv(&RATE_LIMIT_STALE_SEC, None, None),
         Resolved {
-            value: 3,
+            value: 600,
             source: D
         }
     );
@@ -208,41 +179,14 @@ type RowCase<'a> = (
     SettingSource,
 );
 
-/// Row keys: a parsable row, else YAML, else the default (Claude: the generic value), floored.
 #[test]
 fn row_settings_resolve_row_then_yaml_then_default() {
     let mut yaml = Config::default();
-    yaml.runtime.requested_timeout_min = Some(30);
     yaml.runtime.context_compact_percent = Some(70);
     let mut claude_yaml = Config::default();
     claude_yaml.runtime.context_compact_percent_claude = Some(50);
-    let (requested, stale) = (&REQUESTED_TIMEOUT_MIN, &IN_PROGRESS_STALE_MIN);
     let (generic, claude) = (&CONTEXT_COMPACT_PERCENT, &CONTEXT_COMPACT_PERCENT_CLAUDE);
-    let cases: [RowCase; 14] = [
-        (
-            requested,
-            &[("requested_timeout_min", " 20 ")],
-            Some(&yaml),
-            20,
-            K,
-        ),
-        (
-            requested,
-            &[("requested_timeout_min", "0")],
-            Some(&yaml),
-            1,
-            K,
-        ),
-        (
-            requested,
-            &[("requested_timeout_min", "7.5")],
-            Some(&yaml),
-            30,
-            Y,
-        ),
-        (requested, &[], Some(&yaml), 30, Y),
-        (requested, &[], None, 45, D),
-        (stale, &[("in_progress_stale_min", "-5")], None, 120, D),
+    let cases: [RowCase; 8] = [
         (
             generic,
             &[("context_compact_percent", "0")],
@@ -315,13 +259,8 @@ fn row<T: Copy + PartialEq + std::fmt::Display>(
         row_key: false,
         yaml_field,
         default: format!("`{}`", key.default),
-        rule: match key.authority {
-            KvAuthority::AnyValue => "it has the expected JSON type",
-            KvAuthority::ExplicitOrNonDefault => {
-                "it is listed in `__runtimeConfigExplicitKeys` or differs from the default"
-            }
-        },
-        yaml_is_read: resolve(key, None, Some(&config)).source == Y,
+        rule: "it is listed in `__runtimeConfigExplicitKeys` or differs from the default",
+        yaml_is_read: resolve_with_kv(key, None, Some(&config)).source == Y,
     }
 }
 
@@ -335,15 +274,12 @@ fn row_key(key: &RowSetting, yaml_field: &'static str, yaml_sample: &str) -> Key
             Some(parent) => format!("the `{}` value", parent.kv_key),
             None => format!("`{}`", key.default),
         },
-        rule: match key.floor {
-            0 => "it parses as a non-negative integer",
-            _ => "it parses as a non-negative integer; every layer is raised to at least 1",
-        },
+        rule: "it parses as a non-negative integer",
         yaml_is_read: resolve_row(key, &HashMap::new(), Some(&config)).source == Y,
     }
 }
 
-fn key_rows() -> [KeyRow; 10] {
+fn key_rows() -> [KeyRow; 7] {
     [
         row(
             &DISPATCH_GATE_ENABLED,
@@ -356,17 +292,6 @@ fn key_rows() -> [KeyRow; 10] {
             "90",
         ),
         row(&RATE_LIMIT_STALE_SEC, "runtime.rate_limit_stale_sec", "900"),
-        row(&MAX_ENTRY_RETRIES, "runtime.max_entry_retries", "5"),
-        row_key(
-            &REQUESTED_TIMEOUT_MIN,
-            "runtime.requested_timeout_min",
-            "30",
-        ),
-        row_key(
-            &IN_PROGRESS_STALE_MIN,
-            "runtime.in_progress_stale_min",
-            "90",
-        ),
         row_key(
             &CONTEXT_COMPACT_PERCENT,
             "runtime.context_compact_percent",
@@ -409,7 +334,7 @@ fn render_precedence_table() -> String {
         "{DOC_BEGIN}\n\
          <!-- Generated from the key table in src/services/settings/resolve; regenerate: \
          ADK_WRITE_SETTINGS_PRECEDENCE_DOC=1 cargo test --lib services::settings::resolve:: -->\n\n\
-         Rust readers and policy `agentdesk.config.get` resolve these keys with \
+         Rust readers resolve these keys with \
          `settings::resolve`: the persisted value when it outranks YAML, else the node's YAML \
          snapshot, else the default. An unreadable kv layer falls through to YAML and the \
          default.\n\n\

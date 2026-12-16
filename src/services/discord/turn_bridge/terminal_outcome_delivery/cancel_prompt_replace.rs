@@ -6,7 +6,6 @@ use super::foreign_terminal_handoff::cancelled_terminal_response;
 use super::*;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::discord::session_banner::DiscordTurnSessionBanner;
 use crate::services::tui_o::cutover::{BodySend, BodySite, claim_then_send_at};
 
@@ -98,7 +97,7 @@ pub(super) async fn handle_cancel_prompt_replace(
         let cancel_source = cancel_token.cancel_source().unwrap_or_else(||
             turn_stop::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON.to_string());
         preserve_inflight_for_cleanup_retry |= settle_cancelled_episode_work(
-            &shared_owned, dispatch_id.as_deref(), &cancel_source,
+           &shared_owned,
             &mut active_background_child_session_ids,
         ).await;
         if pending_long_running_open_after_state_save.take().is_some() {
@@ -236,8 +235,7 @@ pub(super) async fn handle_cancel_prompt_replace(
                 current_msg_id,
                 inflight_state.tmux_session_name.as_deref(),
                 BodySend::flatten(
-                    BodySource::from_state(inflight_state).observe(BodySite::BridgeCancelled,
-                    BodyOffer::body(carries_body), claim_then_send_at(BodySite::BridgeCancelled, body_claim, || {
+                    Box::pin(claim_then_send_at(BodySite::BridgeCancelled, body_claim, || {
                         gateway.replace_message_with_outcome(channel_id, current_msg_id, &terminal_response)
                     }))
                     .await,
@@ -349,8 +347,7 @@ pub(super) async fn handle_cancel_prompt_replace(
                     channel_id,
                     current_msg_id,
                     inflight_state.tmux_session_name.as_deref(),
-                    BodySource::from_state(inflight_state).observe(BodySite::BridgeCancelled, BodyOffer::NonBody,
-                        gateway.replace_message_with_outcome(channel_id, current_msg_id, &display_response))
+                    Box::pin(gateway.replace_message_with_outcome(channel_id, current_msg_id, &display_response))
                         .await,
                     dispatch_id.as_deref(),
                     adk_session_key.as_deref(),
@@ -428,25 +425,11 @@ pub(super) async fn handle_cancel_prompt_replace(
 /// A delivery receipt settles transport, not cancellation of this episode's work.
 pub(super) async fn settle_cancelled_episode_work(
     shared: &Arc<SharedData>,
-    dispatch_id: Option<&str>,
-    cancel_source: &str,
     children: &mut Vec<i64>,
 ) -> bool {
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return dispatch_id.is_some() || !children.is_empty();
+        return !children.is_empty();
     };
     close_all_tracked_background_children(Some(pool), children, "aborted", "cancel cleanup").await;
-    if let Some(dispatch_id) = dispatch_id
-        && let Err(error) = crate::dispatch::cancel_dispatch_and_reset_auto_queue_on_pg(
-            pool,
-            dispatch_id,
-            Some(cancel_source),
-        )
-        .await
-    {
-        tracing::warn!(event = "dispatch_cancel_pg_failed", dispatch_id, cancel_source, %error,
-            "preserving inflight for cancelled episode cleanup retry");
-        return true;
-    }
     !children.is_empty()
 }

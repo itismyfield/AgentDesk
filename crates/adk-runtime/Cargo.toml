@@ -19,6 +19,7 @@ test-support = ["dep:adk-test-support", "dep:filetime", "dep:tower", "tokio/test
 
 [dependencies]
 adk-base = { path = "../adk-base" }
+adk-failure-policy = { path = "../adk-failure-policy" }
 adk-store = { path = "../adk-store" }
 adk-test-support = { path = "../adk-test-support", optional = true }
 filetime = { version = "0.2", optional = true }
@@ -77,5 +78,6 @@ adk-base = { path = "../adk-base", features = ["test-support"] }
 adk-test-support = { path = "../adk-test-support" }
 filetime = "0.2"
 plist = "1.8"
+proptest = { version = "1.11", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

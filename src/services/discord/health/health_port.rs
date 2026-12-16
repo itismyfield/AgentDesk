@@ -9,19 +9,16 @@ pub mod owner_input;
 mod queue_cancel;
 mod resume_runtime;
 mod routine_process;
-mod slot_reset;
 mod stale_sweep;
-pub use headless_turn::{
-    HeadlessDmTurnStart, HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
-};
+pub use headless_turn::{HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart};
 pub use queue_cancel::FinishCancelledMailboxResult;
 pub use queue_cancel::QueueCancelPort;
+#[cfg(unix)]
+pub use resume_runtime::{
+    HostedResumeError, HostedResumeFuture, HostedResumeRequest, HostedResumeResult,
+};
 pub use resume_runtime::{ResumePorts, ResumeRuntimePort};
 pub use routine_process::RoutineProcessPort;
-pub use slot_reset::{
-    ManagedResetPort, SlotResetOutcome, SlotResetVerdict, SlotRowGuard, SlotRuntimeHealth,
-    slot_runtime_health,
-};
 pub use stale_sweep::{AxisBSite, StaleSweepPort, stale_sweep_port};
 
 pub use crate::services::runtime_registry::{

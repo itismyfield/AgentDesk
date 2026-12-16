@@ -14,6 +14,7 @@ diff edit and should carry justification — it is not the normal path.
 
 from __future__ import annotations
 
+import argparse
 import re
 import subprocess
 import sys
@@ -33,7 +34,7 @@ from pathlib import Path
 # Both are test-only and cannot deadlock a live task. Justified, reviewable raise.
 # -2: pruning duplicate relay tests removed two test-only allow sites.
 # -1 (#8709): retiring the tmux health probe removed its call-site witness test.
-BASELINE = 36  # Maximum number of allowed await_holding_lock sites.
+BASELINE = 33  # Maximum number of allowed await_holding_lock sites.
 
 ALLOW_LITERAL = "clippy::await_holding_lock"
 ALLOW_RE = re.compile(r"#\[allow\([^)]*\bclippy::await_holding_lock\b")
@@ -93,7 +94,7 @@ def count_allows(repo_root: Path) -> tuple[int, list[str]]:
     return total, locations
 
 
-def main() -> int:
+def main(*, require_exact: bool = False) -> int:
     repo_root = Path(__file__).resolve().parent.parent
     current, locations = count_allows(repo_root)
 
@@ -113,11 +114,15 @@ def main() -> int:
         return 1
 
     if current < BASELINE:
-        print(
-            f"NOTE: {current} allow sites is below the baseline of {BASELINE}. "
+        detail = (
+            f"{current} allow sites is below the baseline of {BASELINE}. "
             f"Lower BASELINE to {current} in scripts/check_await_holding_lock_ratchet.py "
             "to lock in the win."
         )
+        if require_exact:
+            print(f"FAIL: {detail}", file=sys.stderr)
+            return 1
+        print(f"NOTE: {detail}")
         return 0
 
     print(f"OK: {current} `#[allow(clippy::await_holding_lock)]` sites (baseline {BASELINE}).")
@@ -125,4 +130,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-exact", action="store_true")
+    raise SystemExit(main(require_exact=parser.parse_args().require_exact))

@@ -134,10 +134,7 @@ async fn unverified_thread_cold_resume_starts_fresh() {
                 session_id: &mut session,
                 memento_context_loaded: &mut memento,
                 reason: &mut reason,
-                force_fresh: false,
                 cleared: false,
-                reset: false,
-                recreate: false,
                 session_key: None,
                 tmux: pane.map(|_| TMUX),
             };

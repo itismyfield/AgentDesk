@@ -31,7 +31,7 @@ fn db_slow_http_response_resets_watchdog_streak() {
     main.block_on(async {
         let db = Db::start(Duration::ZERO, 4).await;
         let addr = serve(&db.pool, registry.clone()).await;
-        for (stalled_query, http_status) in [("FROM dispatch_outbox", 200), ("SELECT 1", 503)] {
+        for (stalled_query, http_status) in [("FROM kv_meta", 200), ("SELECT 1", 503)] {
             db.proxy.stall(stalled_query);
             let (status, body, _) = http_get(addr, "/api/health").await;
             assert_eq!(status, http_status, "{body}");

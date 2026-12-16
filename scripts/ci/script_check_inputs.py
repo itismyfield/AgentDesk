@@ -108,15 +108,11 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "crates/**",
         *RUST_SCAN_INPUTS,
     ),
-    "TUI O writer census: Legacy send sites and cutover gates": (
-        "scripts/check_tui_o_writer_census.py",
-        "scripts/tui_o_body_probes.json",
-        "tests/fixtures/legacy_body_census_evidence.json",
-        "tests/test_check_tui_o_writer_census.py",
-        "tests/test_tui_o_body_probes_7651.py",
+    "TUI O activation and retired panel boot wiring": (
+        "scripts/check_tui_o_admission.py",
+        "tests/test_check_tui_o_admission.py",
         "scripts/check_p5925_activation.py",
         "tests/test_check_p5925_activation.py",
-        "tests/test_terminal_notice_census.py",
         "tests/test_retired_panel_boot_wiring.py",
         *RUST_SCAN_INPUTS,
     ),
@@ -144,12 +140,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/ci/workspace_deps.py",
         "tests/test_intake_outbox_done_writer_call_sites.py",
         "tests/test_rust_lex.py",
-        *RUST_SCAN_INPUTS,
-    ),
-    "Run-owner raw owner-write allowlist": (
-        "scripts/check_run_owner_raw_writer_call_sites.py",
-        "tests/test_check_run_owner_raw_writer_call_sites.py",
-        "policies/**",
         *RUST_SCAN_INPUTS,
     ),
     "Rust test source wiring and PG classification": (

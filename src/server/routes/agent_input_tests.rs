@@ -14,12 +14,8 @@ use tower::ServiceExt;
 
 fn state(root: &std::path::Path) -> AppState {
     let mut config = crate::config::Config::default();
-    config.policies.dir = root.join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = root.join("data");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: None,
         broadcast_tx: crate::eventbus::new_broadcast(),
@@ -82,7 +78,11 @@ async fn existing_agent_ids_reach_lookup_and_new_duplicate_ids_stay_validated() 
         let response = agents_crud::get_agent(State(state.clone()), Path(id.to_string()))
             .await
             .into_response();
-        assert_eq!(response.status(), StatusCode::OK, "get {id}");
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "get {id}"
+        );
         let body = serde_json::from_value(serde_json::json!({"prompt_content": "test"})).unwrap();
         let response =
             agents_crud::update_agent(State(state.clone()), Path(id.to_string()), Json(body))
@@ -394,7 +394,6 @@ fn app() -> Router {
     let mut config = Config::default();
     config.server.auth_token = Some("decision-api-server-fixture".into());
     let state = AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: None,
         broadcast_tx: crate::eventbus::new_broadcast(),
@@ -434,7 +433,7 @@ async fn provider(headers: HeaderMap, Json(body): Json<Value>) -> (StatusCode, J
     let question = &body["questions"]["q"];
     let text = body["input"][0]["text"].as_str().unwrap();
     let key = headers["x-goog-api-key"].to_str().unwrap();
-    assert_eq!(body["model"], "gemini-decision-1");
+    assert_eq!(body["model"], "gemini-decision-2");
     assert!(question["instructions"].as_str().is_some());
     if let Ok(status) = text.parse::<u16>() {
         if key == PRIMARY {

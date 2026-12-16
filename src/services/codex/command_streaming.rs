@@ -25,22 +25,33 @@ pub fn execute_command_streaming_observed(
     request: CommandStreamingRequest<'_>,
     observation: Option<&InflightObs>,
 ) -> Result<(), String> {
-    execute_command_streaming_with_launch(request, |request| launch(request, observation))
+    with_dispatch_attempt(request, |request| execute_observed(request, observation))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn execute_command_streaming_with_launch<'a>(
     request: CommandStreamingRequest<'a>,
     launch: impl FnOnce(CommandStreamingRequest<'a>) -> Result<(), String>,
 ) -> Result<(), String> {
+    with_dispatch_attempt(request, launch)
+}
+
+fn with_dispatch_attempt<'a>(
+    request: CommandStreamingRequest<'a>,
+    launch: impl FnOnce(CommandStreamingRequest<'a>) -> Result<(), String>,
+) -> Result<(), String> {
     #[cfg(unix)]
-    let _end_attempt = crate::services::codex_tui::execution_end::attempt::begin(
+    let attempt = crate::services::codex_tui::execution_end::attempt::begin(
         request.report_channel_id,
         request.tmux_session_name,
     );
-    launch(request)
+    let result = launch(request);
+    #[cfg(unix)]
+    drop(attempt);
+    result
 }
 
-fn launch(
+fn execute_observed(
     request: CommandStreamingRequest<'_>,
     observation: Option<&InflightObs>,
 ) -> Result<(), String> {

@@ -46,7 +46,7 @@ def plan(scenario, *, cell):
     if len(matches) != 1:
         raise ValueError("E-50 fresh checks require one T1 input")
     matches[0]["send_discord_prompt"] = profile["remember_prompt"]
-    clear = [i for i, step in enumerate(steps) if step.get("send_discord_prompt", "").startswith("!clear ")]
+    clear = [i for i, step in enumerate(steps) if step.get("send_discord_prompt", "").strip() == "!clear"]
     if len(clear) != 1:
         raise ValueError("E-50 fresh checks require one text !clear")
     steps.insert(clear[0], {"capture_provider_session": {"label": "before_clear"}})
