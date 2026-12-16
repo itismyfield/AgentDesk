@@ -44,7 +44,7 @@ async fn a_custody_notice_under_a_long_root_is_one_provider_bot_post() {
     )
     .await;
     let (posts, episode) = (client.posts.lock().unwrap().clone(), "e".repeat(64));
-    let kept = ["재시작으로 이 턴 출력 일부가", &episode, "보존 실패"];
+    let kept = ["이 턴 출력 일부가", &episode, "보존 실패"];
     assert_eq!(posts.len(), 1);
     assert!(kept.iter().all(|line| posts[0].contains(line)), "{posts:?}");
 }

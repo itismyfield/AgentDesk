@@ -180,9 +180,7 @@ pub async fn promote(
     // A planned switch proves its home before it may retire, transfer or admit anything.
     let plan = super::plan::read_on_tx(&mut tx, &id, delivery).await?;
     if let Some(plan) = plan.as_ref() {
-        if plan.target != target
-            || !super::snapshot::proof_holds_on_tx(&mut tx, &id, &plan.home_proof).await?
-        {
+        if plan.target != target || !plan.proof_holds_on_tx(&mut tx, &id).await? {
             return Ok(false);
         }
     }

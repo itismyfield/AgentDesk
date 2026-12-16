@@ -162,7 +162,7 @@ pub(super) async fn consumes_before_intake(
         }
     }
     let channel = message.channel_id.get();
-    let Some(remote) = crate::services::tui_o::cutover::intake_route::remote_writer(
+    let Some(remote) = crate::services::tui_o::cutover::intake_route::unread_writer(
         data.provider.as_str(),
         channel,
     ) else {

@@ -55,27 +55,26 @@ pub(super) fn settle(
 ) -> Settle {
     use crate::services::agent_protocol::NativeTerminalKind::Completed;
     match (o_owned, outcome) {
+        (true, _) if row.terminal_delivery_completed() => Settle::Silent,
+        (false, _) if row.terminal_delivery_completed() => Settle::Notice(String::new()),
         (true, Outcome::Terminal(_)) => Settle::Silent,
         // The input reached the provider and the latest turn closed; O relays what followed.
         (true, Outcome::Mixed { after_prompt: true }) if idle => Settle::Silent,
         (true, Outcome::NoTerminal) => match restart_intent(provider, row) {
             Some(intent) => Settle::Restart(intent),
-            None => Settle::Notice(interrupted_recovery_message(row, &row.full_response)),
+            None => Settle::Notice(state_extractors::interrupted_notice(row)),
         },
-        (false, Outcome::NoTerminal) => {
-            Settle::Notice(interrupted_recovery_message(row, &row.full_response))
-        }
         (true, _) => Settle::Neutral(NEUTRAL_NOTICE.to_string()),
         (false, Outcome::Terminal(terminal)) if terminal.kind == Completed => {
             Settle::Notice(match turn_body(Some(terminal.clone())) {
                 Some(body) => {
                     super::super::formatting::format_for_discord_with_provider(&body, provider)
                 }
-                None => super::super::completion_delivery::RECOVERED_WITHOUT_TEXT.to_string(),
+                None => String::new(),
             })
         }
-        (false, Outcome::Terminal(_)) => {
-            Settle::Notice(interrupted_recovery_message(row, &row.full_response))
+        (false, Outcome::Terminal(_) | Outcome::NoTerminal) => {
+            Settle::Notice(state_extractors::interrupted_notice(row))
         }
         (false, Outcome::Mixed { .. } | Outcome::Unknown) => {
             if restart_notice::confirmed_provider(provider, row).is_some() {
