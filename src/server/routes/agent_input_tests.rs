@@ -433,7 +433,7 @@ async fn provider(headers: HeaderMap, Json(body): Json<Value>) -> (StatusCode, J
     let question = &body["questions"]["q"];
     let text = body["input"][0]["text"].as_str().unwrap();
     let key = headers["x-goog-api-key"].to_str().unwrap();
-    assert_eq!(body["model"], "gemini-decision-1");
+    assert_eq!(body["model"], "gemini-decision-2");
     assert!(question["instructions"].as_str().is_some());
     if let Ok(status) = text.parse::<u16>() {
         if key == PRIMARY {
