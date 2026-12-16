@@ -31,10 +31,13 @@ pub(super) fn admission(
     turn: (ChannelId, MessageId),
     dispatch: bool,
 ) -> Option<bool> {
+    if dispatch {
+        return Some(true);
+    }
     (resolved == provider
         && selected(provider, false)
         && recorded_endpoint(turn.0.get(), logical.get()).is_some())
-    .then(|| dispatch || candidate(shared, provider, turn, false).is_some())
+    .then(|| candidate(shared, provider, turn, false).is_some())
 }
 
 pub(super) struct Candidate {
@@ -369,7 +372,9 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
         HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
         install_pending_pg, load_hosted_execution_pg, test_support,
     };
-    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output, steering_tests};
+    use crate::services::agy_acp::relay::{
+        Action, Controller, Direction, Header, Relay, output, steering_tests,
+    };
     use crate::services::discord::{
         increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
         queue_io::mailbox_try_start_turn_behind_queue as start_next,

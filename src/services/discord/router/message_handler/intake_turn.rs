@@ -88,7 +88,7 @@ pub(super) async fn handle_text_message(
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
         };
-        let agy_dispatch = crate::services::agy_acp::plan::separate_call(&settings_provider, user_text, false);
+        let agy_dispatch = |provider: &ProviderKind| crate::services::agy_acp::plan::separate_call(provider, user_text, false);
         #[cfg(unix)]
         let early_channel_name = shared
             .core
@@ -129,7 +129,7 @@ pub(super) async fn handle_text_message(
                 (&early_provider, &settings_provider),
                 early_thread_parent.as_ref().map_or(channel_id, |(parent, _)| *parent),
                 (channel_id, user_msg_id),
-                agy_dispatch,
+                agy_dispatch(&settings_provider),
             )
         };
         #[cfg(not(unix))]
@@ -431,6 +431,7 @@ pub(super) async fn handle_text_message(
         } else {
             provider
         };
+        let agy_dispatch = agy_dispatch(&provider);
 
         {
             let channel_name_for_isolation = {

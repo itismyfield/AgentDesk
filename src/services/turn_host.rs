@@ -190,14 +190,8 @@ pub async fn for_key(
     session_key: Option<&str>,
     channel_key: bool,
 ) -> TurnHost {
-    let (host, verified_bound) = resolve(
-        pool,
-        provider,
-        channel_id,
-        session_key,
-        (true, channel_key, None),
-    )
-    .await;
+    let execution = (true, channel_key, None);
+    let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
     if channel_key && *provider != ProviderKind::Antigravity {
         // Synchronous readers of a thread's current execution read this final judgement.
         thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
@@ -258,15 +252,8 @@ pub async fn for_observation(
     channel_id: u64,
     session_key: Option<&str>,
 ) -> TurnHost {
-    resolve(
-        pool,
-        provider,
-        channel_id,
-        session_key,
-        (false, false, None),
-    )
-    .await
-    .0
+    let observation = (false, false, None);
+    resolve(pool, provider, channel_id, session_key, observation).await.0
 }
 
 /// Whether the session strategy can report a cold resume. This observation grants no launch

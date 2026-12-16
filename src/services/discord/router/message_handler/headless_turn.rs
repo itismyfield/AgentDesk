@@ -171,9 +171,9 @@ async fn start_reserved_headless_turn_admitted(
         standing == admission::Standing::Apart,
     );
     let channel_key = headless_session_basis(kept, label).is_none();
+    let channel_input = channel_key && !separate;
     #[cfg(unix)]
-    let recorded_candidate =
-        replay_request.recorded_candidate(owner.is_none() && channel_key && !separate)?;
+    let recorded_candidate = replay_request.recorded_candidate(owner.is_none() && channel_input)?;
     #[cfg(unix)]
     let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
@@ -970,15 +970,7 @@ async fn start_reserved_headless_turn_admitted(
     );
     routine_metadata::mark_agy_routine(&mut provider_execution_context, source, metadata.as_ref());
     let host = crate::services::turn_host::for_key;
-    let existing = || {
-        host(
-            pool,
-            &provider,
-            channel_id.get(),
-            key,
-            channel_key && !separate,
-        )
-    };
+    let existing = || host(pool, &provider, channel_id.get(), key, channel_input);
     #[cfg(unix)]
     let recorded = match replay_request
         .recorded(

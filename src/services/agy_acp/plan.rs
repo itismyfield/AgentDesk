@@ -73,12 +73,14 @@ mod tests {
 
     #[test]
     fn channel_input_uses_acp_regardless_of_author_but_dispatch_does_not() {
+        use Driver::{Acp, Print};
+        use ProviderKind::{Antigravity, Claude};
         for (enabled, provider, text, apart, expected) in [
-            (true, ProviderKind::Antigravity, "channel", false, Driver::Acp),
-            (true, ProviderKind::Antigravity, "DISPATCH: task", false, Driver::Print),
-            (true, ProviderKind::Antigravity, "standalone", true, Driver::Print),
-            (false, ProviderKind::Antigravity, "channel", false, Driver::Print),
-            (true, ProviderKind::Claude, "channel", false, Driver::Print),
+            (true, Antigravity, "channel", false, Acp),
+            (true, Antigravity, "DISPATCH: task", false, Print),
+            (true, Antigravity, "standalone", true, Print),
+            (false, Antigravity, "channel", false, Print),
+            (true, Claude, "channel", false, Print),
         ] {
             let dispatch = separate_call(&provider, text, apart);
             let eligible = allows_input(enabled, &provider, dispatch);
