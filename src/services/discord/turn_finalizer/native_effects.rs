@@ -62,11 +62,16 @@ struct CapturedProof {
     classifier_view: Option<serde_json::Value>,
 }
 
+pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Result<serde_json::Value> {
+    row.full_response = String::new();
+    serde_json::to_value(row)
+}
+
 pub fn capture_evidence(
     owner: &Attempt,
     attempt: &AttemptId,
     evidence: &Evidence,
-    row: Option<&InflightTurnState>,
+    row: Option<InflightTurnState>,
     classifier: Option<[u64; 2]>,
     transcript_version: Option<crate::db::session_transcripts::NativeTranscriptRevision>,
     active: bool,
@@ -185,9 +190,11 @@ pub fn capture_evidence(
         classifier_view: None,
     };
     let confirmed_at = row
+        .as_ref()
         .and_then(|row| row.terminal_receipt.map(|stamp| stamp.confirmed_at))
         .unwrap_or_else(chrono::Utc::now);
     let origins = row
+        .as_ref()
         .and_then(|row| {
             row.provider_kind().map(|provider| {
                 receipt_settle::receipt_origins(row, &provider, terminal_outcome(disposition))
@@ -209,7 +216,7 @@ pub fn capture_evidence(
         command,
         EffectCapture {
             row: row
-                .map(serde_json::to_value)
+                .map(capture_effect_row)
                 .transpose()
                 .map_err(|error| error.to_string())?,
             origins,

@@ -60,7 +60,7 @@ mod work_dispatch {
     }
 
     pub(super) async fn classifier_refusal(fixture: &CompletionFixture) -> (usize, usize) {
-        for case in ["replaced", "observe"] {
+        for case in ["replaced", "observe", "large"] {
             assert_eq!(refusal_case(fixture, case).await, (1, 0), "{case}");
         }
         refusal_case(fixture, "original").await
@@ -88,6 +88,7 @@ mod work_dispatch {
             "reboot" => 30,
             "successor" => 40,
             "same-generation-successor" => 50,
+            "large" => 60,
             _ => 10 * (generation - 1 + u64::from(observe)),
         };
         let channel = 1_430_000_000_000_008_748 + offset;
@@ -160,17 +161,23 @@ mod work_dispatch {
             })
         );
         let opening = member.len() as u64;
-        let end = opening + refusal.len() as u64;
+        let between = if case == "large" {
+            format!("{}\n", json!({"type":"progress","detail":"x".repeat(1 << 20)})).repeat(17)
+        } else {
+            String::new()
+        };
+        let refusal_start = opening + between.len() as u64;
+        let end = refusal_start + refusal.len() as u64;
         std::fs::write(
             &f.ticket.source.as_ref().unwrap().transcript,
-            member + &refusal,
+            member + &between + &refusal,
         )
         .unwrap();
         let evidence = Evidence::completed_for_test(
             id.namespace.clone(),
             f.ticket.clone(),
             opening,
-            (opening, opening, end),
+            (opening, refusal_start, end),
             "own".into(),
             Disposition::Cancelled,
         );
@@ -204,13 +211,19 @@ mod work_dispatch {
                 store.settlement().attempt(&id).unwrap(),
                 &id,
                 &evidence,
-                (!observe).then_some(&row),
+                (!observe).then(|| row.clone()),
                 range,
                 None,
                 true,
             )
         };
-        assert!(capture(Some([opening + 1, end])).is_err());
+        assert!(capture(Some([refusal_start + 1, end])).is_err());
+        if case == "large" {
+            assert!(matches!(
+                capture(None).unwrap().1.reason,
+                EffectReason::ClassifierRefused { .. }
+            ));
+        }
         if case == "original" {
             let path = &f.ticket.source.as_ref().unwrap().transcript;
             let exact = std::fs::read_to_string(path).unwrap();
@@ -224,11 +237,11 @@ mod work_dispatch {
                 assert_ne!(foreign, exact);
                 assert_eq!(foreign.len(), exact.len());
                 std::fs::write(path, foreign).unwrap();
-                assert!(capture(Some([opening, end])).is_err());
+                assert!(capture(Some([refusal_start, end])).is_err());
             }
             std::fs::write(path, exact).unwrap();
         }
-        let (command, mut capture) = capture(Some([opening, end])).unwrap();
+        let (command, mut capture) = capture(Some([refusal_start, end])).unwrap();
         crate::services::discord::turn_finalizer::native_effects::pin_classifier_view_for_tests(
             &shared,
             &mut capture,
@@ -589,7 +602,7 @@ mod work_dispatch {
                 store.settlement().attempt(&attempt).unwrap(),
                 &attempt,
                 &evidence,
-                Some(&row),
+                Some(row.clone()),
                 None,
                 Some(version),
                 true,
@@ -918,7 +931,7 @@ impl CompletionFixture {
             store.settlement().attempt(id).unwrap(),
             id,
             &evidence,
-            Some(row),
+            Some(row.clone()),
             None,
             Some(revision),
             true,
@@ -1346,7 +1359,7 @@ async fn native_claude_tool_offsets_persist_pg() {
                 store.settlement().attempt(&id).unwrap(),
                 &id,
                 evidence,
-                Some(&row),
+                Some(row.clone()),
                 None,
                 Some(revision),
                 true,

@@ -84,19 +84,12 @@ pub fn when_channel_row_clears(
     held: impl FnOnce() -> bool,
 ) -> Option<tokio::sync::oneshot::Receiver<()>> {
     let path = inflight_state_path(&inflight_runtime_root()?, provider, channel);
+    let entry = row_key(&path).map(|key| CHANNEL_WAITS.entry(key));
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let Some(key) = row_key(&path) else {
-        if held() {
-            return None;
-        }
-        let _ = tx.send(());
-        return Some(rx);
-    };
-    let entry = CHANNEL_WAITS.entry(key);
     if held() {
-        entry.insert(tx);
+        entry?.insert(tx);
     } else {
-        if let dashmap::mapref::entry::Entry::Occupied(previous) = entry {
+        if let Some(dashmap::mapref::entry::Entry::Occupied(previous)) = entry {
             previous.remove();
         }
         let _ = tx.send(());

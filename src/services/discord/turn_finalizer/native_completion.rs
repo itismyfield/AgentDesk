@@ -15,10 +15,8 @@ use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::Settlement;
 use crate::services::tui_o::writer::input_facts::native::Evidence;
-use crate::services::tui_o::{
-    shadow::{CapturedRecord, ShadowProvider, UnitKind, capture::MAX_PARTIAL_BYTES},
-    writer::pieces::{Derived, UnitDeriver},
-};
+use crate::services::tui_o::shadow::{capture::MAX_PARTIAL_BYTES, identity::claude_turn_end};
+use crate::services::tui_turn_state::{TuiTurnState, claude_sidechain_record};
 use crate::services::turn_orchestrator::native_settlement::{Attempt, AttemptId, ReceiptKind};
 use adk_runtime::services::provider::CancelToken;
 use poise::serenity_prelude::MessageId;
@@ -160,13 +158,12 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
         .ok_or("native classifier range changed")?;
     let mut file = File::open(&source.transcript).map_err(|error| error.to_string())?;
     let stamp = capture_stamp(source, &file)?;
-    if stamp.len < end {
+    if [stamp.dev, stamp.ino] != source.file || stamp.len < end {
         return Err("native classifier range is not in the source".into());
     }
     file.seek(SeekFrom::Start(start))
         .map_err(|error| error.to_string())?;
-    let key = format!("{member}#safety_classifier");
-    let mut deriver = UnitDeriver::new(evidence.ticket.channel_id, ShadowProvider::Claude);
+    let mut current_member = false;
     let mut offset = start;
     let mut bytes = Vec::new();
     let mut reader = BufReader::new(&mut file).take(len);
@@ -197,24 +194,25 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
             {
                 return Ok(None);
             }
-            let record = CapturedRecord {
-                start: offset,
-                end: next,
-                line: line.to_vec(),
-            };
-            let piece = deriver.derive(&record).into_iter().any(|derived| {
-                matches!(derived, Derived::Piece(piece) if piece.unit_key.kind == UnitKind::Body && piece.unit_key.native_key == key)
-            });
-            let known =
-                value["type"] == "system" && value["subtype"] == "model_refusal_no_fallback";
+            if !claude_sidechain_record(&value) {
+                if claude_turn_end(&value) {
+                    current_member = false;
+                } else if let Some(prompt) = TuiTurnState::claude_prompt_id(&value) {
+                    current_member = prompt == member;
+                }
+            }
+            let refused = current_member
+                && TuiTurnState::claude_classifier_target(&value, Some(&source.session_id))
+                    == Some(member);
             if refusal == Some([offset, next])
-                || (refusal.is_none() && offset >= member_end && known && piece)
+                || (refusal.is_none() && offset >= member_end && refused)
             {
                 if capture_stamp(source, reader.get_ref().get_ref())? != stamp {
                     return Err("native classifier source changed".into());
                 }
-                return Ok((known && piece).then_some(key));
+                return Ok(refused.then(|| format!("{member}#safety_classifier")));
             }
+            current_member &= !refused;
         }
         offset = next;
     }

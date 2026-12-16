@@ -131,7 +131,9 @@ async fn settle_owned(
     let provider = row
         .provider_kind()
         .ok_or("native control provider unavailable")?;
-    let row_json = Some(serde_json::to_value(row).map_err(|error| error.to_string())?);
+    let row_json = Some(
+        super::native_effects::capture_effect_row(row.clone()).map_err(|error| error.to_string())?,
+    );
     let (control, reason, terminal) = match operator {
         Some(hold_bound_notice) => (
             Control::OperatorReleased {

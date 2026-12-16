@@ -1404,7 +1404,7 @@ async fn commit_fixture_effect(
         state.settlement().attempt(id).unwrap(),
         id,
         &evidence,
-        Some(row),
+        Some(row.clone()),
         None,
         revision,
         true,
@@ -1506,8 +1506,11 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
         )
         .await;
         let (key, actor) = b2b_active(&f, &shared).await;
-        let row = b2b_row(&f);
+        let mut row = b2b_row(&f);
         let large = (case == "large").then(|| "x".repeat(17 * 1024 * 1024));
+        if let Some(body) = &large {
+            row.full_response = body.clone();
+        }
         let disposition = if large.is_some() {
             Disposition::Executed
         } else {

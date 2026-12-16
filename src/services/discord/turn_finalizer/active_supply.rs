@@ -325,7 +325,7 @@ impl Port {
                     &captured,
                     &id,
                     &proof,
-                    row.as_ref(),
+                    row,
                     None,
                     transcript_version,
                     true,
@@ -428,7 +428,7 @@ impl Port {
                     })
                     .unwrap_or_default(),
                 row: row
-                    .map(serde_json::to_value)
+                    .map(super::native_effects::capture_effect_row)
                     .transpose()
                     .map_err(|error| error.to_string())?,
                 confirmed_at: chrono::Utc::now(),
