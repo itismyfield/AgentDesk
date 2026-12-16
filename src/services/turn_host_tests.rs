@@ -273,10 +273,15 @@ pub(crate) fn bound_on_forced_endpoint(channel: u64, node: &str) -> Option<Value
     let mut owner = owner(&channel.to_string());
     owner.owner_node = node.into();
     owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
-    let mut record = record(&owner, "nonce-bound", HostedState::Bound);
+    bound_for_owner(&owner)
+}
+
+fn bound_for_owner(owner: &HostedOwner) -> Option<Value> {
+    let mut record = record(owner, "nonce-bound", HostedState::Bound);
+    record.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
     let location = record.location.as_mut().unwrap();
-    location.execution_node = node.into();
-    location.endpoint_config_key = format!("{node}-endpoint");
+    location.execution_node = owner.owner_node.clone();
+    location.endpoint_config_key = format!("{}-endpoint", owner.owner_node);
     location.socket_addr = "/adk/herdr/agentdesk.sock".into();
     location.named_session = "agentdesk".into();
     Some(serde_json::to_value(record).unwrap())
@@ -284,16 +289,21 @@ pub(crate) fn bound_on_forced_endpoint(channel: u64, node: &str) -> Option<Value
 
 /// Seeds `channel`'s own row under the shared test key.
 pub(crate) async fn seed_channel(pool: &PgPool, channel: u64, raw: Option<Value>) {
+    seed_owned(pool, SESSION_KEY, &owner(&channel.to_string()), raw).await;
+}
+
+async fn seed_owned(pool: &PgPool, key: &str, owner: &HostedOwner, raw: Option<Value>) {
     sqlx::query(
         "INSERT INTO sessions (session_key, provider, status, identity_kind,
                                discord_token_hash, channel_id, hosted_execution)
-         VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4)
+         VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, $5)
          ON CONFLICT (session_key) DO UPDATE SET hosted_execution = EXCLUDED.hosted_execution,
                                                  channel_id = EXCLUDED.channel_id",
     )
-    .bind(SESSION_KEY)
-    .bind(&owner(&channel.to_string()).discord_token_hash)
-    .bind(channel.to_string())
+    .bind(key)
+    .bind(&owner.provider)
+    .bind(&owner.discord_token_hash)
+    .bind(&owner.channel_id)
     .bind(raw)
     .execute(pool)
     .await
@@ -437,6 +447,10 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
             for_turn(None, &agy, channel, Some(SESSION_KEY)).await,
             TurnHost::Tmux
         ));
+        assert!(matches!(
+            for_observation(None, &agy, channel, Some(SESSION_KEY)).await,
+            TurnHost::Tmux
+        ));
     }
 
     let on = |endpoint| ExecutionPlan::select(true, true, Some(relay(endpoint)));
@@ -461,8 +475,10 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
 async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_missing_or_legacy_row_pg()
  {
     use crate::services::agy_acp::plan::ExecutionPlan;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::session_host::thread_host::current_execution_cached;
 
+    let root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let other = CHANNEL + 1;
@@ -470,7 +486,6 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         Some("mac-mini"),
         &[(CHANNEL, "mac-mini"), (other, "mac-mini")],
     );
-    let root = tempfile::tempdir().unwrap();
     let _open = force_admission(Admission::new(
         true,
         Some(root.path().join("admission-off")),
@@ -509,6 +524,25 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         let host = for_planned_turn(Some(&pool), &plan, &agy, CHANNEL, Some(SESSION_KEY)).await;
         assert!(matches!(host, TurnHost::Herdr(herdr) if herdr.row.is_some() == legacy));
     }
+    let child = CHANNEL + 2;
+    let _child = force_relation_for_test(child, Relation::Child { parent: CHANNEL });
+    let key = "antigravity/discord_0123456789abcdef/mac-mini:AgentDesk-agy-hosted";
+    let owner = expected_owner(&agy, child, Some(key)).unwrap();
+    seed_owned(&pool, key, &owner, bound_for_owner(&owner)).await;
+    let judge = || for_turn(Some(&pool), &agy, child, Some(key));
+    assert!(matches!(judge().await, TurnHost::Tmux));
+    assert!(matches!(
+        for_observation(Some(&pool), &agy, child, Some(key)).await,
+        TurnHost::Tmux
+    ));
+    assert!(session_start_is_cold(&pool, &agy, CHANNEL, (Some(SESSION_KEY), None)).await);
+    let _mismatch = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-book")]);
+    assert_eq!(
+        refusal(judge().await),
+        HerdrRefusal::HostedHerdrUnconfigured {
+            state: Some(HostedState::Bound)
+        }
+    );
     pool.close().await;
     db.drop().await;
 }
