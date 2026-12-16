@@ -1397,6 +1397,9 @@ async fn commit_fixture_effect(
         true,
     )
     .unwrap();
+    if body.is_some_and(|body| body.len() > 1024 * 1024) {
+        assert!(serde_json::to_vec(&capture).unwrap().len() < 16 * 1024);
+    }
     state
         .publish_effect(id.clone(), command, capture)
         .await
@@ -1464,7 +1467,7 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
     use serenity::model::id::{MessageId, UserId};
     use std::sync::atomic::Ordering;
 
-    for (index, case) in ["persistence", "restart", "restored", "superseded"]
+    for (index, case) in ["persistence", "restart", "restored", "superseded", "later-release", "large"]
         .into_iter()
         .enumerate()
     {
@@ -1484,7 +1487,9 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
         .await;
         let (key, actor) = b2b_active(&f, &shared).await;
         let row = b2b_row(&f);
-        commit_fixture_effect(pool, &owner, &id, &f, &row, None, Disposition::Cancelled).await;
+        let large = (case == "large").then(|| "x".repeat(17 * 1024 * 1024));
+        let disposition = if large.is_some() { Disposition::Executed } else { Disposition::Cancelled };
+        commit_fixture_effect(pool, &owner, &id, &f, &row, large.as_deref(), disposition).await;
         assert_eq!(
             effect_step(&shared, &owner, &id).await.unwrap(),
             Some(EffectStep::TerminalReceipt)
@@ -1598,41 +1603,54 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             superseded
         );
         let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, key.channel_id);
-        if case == "persistence" {
+        if matches!(case, "persistence" | "later-release" | "large") {
             let waiting = channel + 2;
             enqueue_waiting(&shared, channel, waiting).await;
             let (queue, _) =
                 crate::services::turn_orchestrator::v2_queue(&persistence, key.channel_id).unwrap();
-            let fail = Watch::new(
-                &queue,
-                Plan {
+            let port = NativeEffectPorts::new(&shared);
+            if case != "large" {
+                let snapshot = root.join("runtime/native-settlement")
+                    .join(id.namespace.replace('/', "~")).join(format!("{channel}.json"));
+                let failure_path = if case == "persistence" { &queue } else { &snapshot };
+                let fail = Watch::new(failure_path, Plan {
                     fail: vec![Step::CreateTemp],
                     ..Default::default()
-                },
-            );
-            let port = NativeEffectPorts::new(&shared);
-            assert!(port.drive(&owner, &id).await.is_err());
-            assert_eq!(fail.count(Step::CreateTemp), 1);
-            assert!(actor.is_completion_cleanup());
-            assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
-            assert_eq!(
-                owner
-                    .lock()
-                    .await
-                    .claim_effect(&id)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .step(),
-                EffectStep::ReleaseLease
-            );
+                });
+                assert!(port.drive(&owner, &id).await.is_err());
+                assert_eq!(fail.count(Step::CreateTemp), 1);
+                let mailbox = shared.mailbox(key.channel_id);
+                if case == "persistence" {
+                    let active = mailbox.snapshot().await.cancel_token.unwrap();
+                    assert!(Arc::ptr_eq(&active, &actor));
+                    assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 1);
+                } else {
+                    assert!(actor.is_completion_cleanup());
+                    assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
+                    assert!(mailbox.snapshot().await.cancel_token.is_none());
+                    mailbox.restore_active_turn(
+                        Arc::new(CancelToken::from_persisted_turn_nonce(Some("later".into()))),
+                        UserId::new(8),
+                        MessageId::new(channel + 5),
+                    ).await;
+                    assert!(mailbox.finish_turn_if_matches_episode_started_before(
+                        MessageId::new(channel + 5),
+                        Some("later".into()),
+                        std::time::Instant::now(),
+                        persistence.clone(),
+                    ).await.removed_token.is_some());
+                }
+                assert_eq!(
+                    owner.lock().await.claim_effect(&id).await.unwrap().unwrap().step(),
+                    EffectStep::ReleaseLease
+                );
+            }
             assert_eq!(
                 waiting_originals(&shared, channel).await,
                 std::collections::BTreeSet::from([waiting])
             );
-            drop(fail);
             assert!(port.drive(&owner, &id).await.unwrap());
-            assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
+            assert_retired(&owner, &id, if case == "large" { settlement::Disposition::Executed } else { settlement::Disposition::Cancelled }).await;
             assert_eq!(
                 waiting_originals(&shared, channel).await,
                 std::collections::BTreeSet::from([waiting])

@@ -203,32 +203,47 @@ impl Owner {
         if expected.first() != Some(&key.identity) || key.attempt.nonce.trim().is_empty() {
             return Err("native completion original identity changed".into());
         }
+        if self.settled_native(key, expected)? {
+            return Ok(());
+        }
+        self.settle_inner(key, true, now, Some(expected))
+    }
+
+    #[cfg(unix)]
+    pub fn confirms_native_release(
+        &mut self,
+        namespace: &str,
+        key: &AttemptRef,
+        expected: &[QueueIdentity],
+    ) -> Result<bool, String> {
+        self.recover()?;
+        if self.snapshot.namespace.as_deref() != Some(namespace) {
+            return Err("native completion release namespace changed".into());
+        }
+        self.settled_native(key, expected)
+    }
+
+    fn settled_native(&self, key: &AttemptRef, expected: &[QueueIdentity]) -> Result<bool, String> {
         let stamped = self
             .snapshot
             .terminal_identities
             .iter()
             .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce));
-        if stamped.clone().next().is_some() {
-            if !stamped.map(|terminal| &terminal.identity).eq(expected) {
-                return Err("native completion durable original cohort changed".into());
-            }
-            if self
+        if stamped.clone().next().is_none() {
+            return Ok(false);
+        }
+        if expected.first() != Some(&key.identity)
+            || !stamped.map(|terminal| &terminal.identity).eq(expected)
+            || self
                 .snapshot
                 .head_injection
                 .iter()
-                .chain(
-                    self.snapshot
-                        .retained_inputs
-                        .iter()
-                        .map(|entry| &entry.input),
-                )
+                .chain(self.snapshot.retained_inputs.iter().map(|entry| &entry.input))
                 .any(|input| key.matches(input))
-            {
-                return Err("native completion original cohort still live".into());
-            }
-            return Ok(());
+        {
+            return Err("native completion durable original cohort changed".into());
         }
-        self.settle_inner(key, true, now, Some(expected))
+        Ok(true)
     }
 
     pub fn ack_native_terminal(

@@ -3,6 +3,8 @@ use std::time::Instant;
 use poise::serenity_prelude::MessageId;
 
 use super::*;
+#[cfg(unix)]
+use super::queued_head::{QueueIdentity, v2_types::AttemptRef};
 
 #[derive(Clone, Debug)]
 pub(super) enum TurnNonceGuard {
@@ -36,7 +38,7 @@ pub(super) fn turn_nonce_guard_matches(
 
 pub enum ReleaseCommit {
     #[cfg(unix)]
-    Native(Box<crate::services::turn_orchestrator::native_settlement::EffectClaim>),
+    Native(Box<(native_settlement::EffectClaim, AttemptRef, Vec<QueueIdentity>)>),
     HoldBound {
         notice_id: uuid::Uuid,
         apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
@@ -148,7 +150,8 @@ impl ChannelMailboxHandle {
     #[cfg(unix)]
     pub async fn finish_native_primary(
         &self,
-        claim: crate::services::turn_orchestrator::native_settlement::EffectClaim,
+        claim: native_settlement::EffectClaim,
+        (key, originals): (AttemptRef, Vec<QueueIdentity>),
         actor: Arc<CancelToken>,
         before: Instant,
         persistence: QueuePersistenceContext,
@@ -160,7 +163,7 @@ impl ChannelMailboxHandle {
             active_started_before: Some(before),
             turn_nonce_guard: TurnNonceGuard::exact(Some(episode.turn_nonce.clone())),
             preserve_queue: false,
-            commit: Some(ReleaseCommit::Native(Box::new(claim))),
+            commit: Some(ReleaseCommit::Native(Box::new((claim, key, originals)))),
             persistence,
         };
         Some(self.request_finish_if_matches(request).await)
@@ -306,25 +309,35 @@ pub(super) fn finish_turn_if_matches(
         return;
     }
     // Commit only after the actor owns the exact match. No other message can run before token removal.
-    let admit = || super::policy_close::permit_ordinary_release(state);
+    #[cfg(unix)]
+    let preserve_v1 = preserve_queue || matches!(&commit, Some(ReleaseCommit::Native(_)));
+    #[cfg(not(unix))]
+    let preserve_v1 = preserve_queue;
     let allowed = match commit {
         #[cfg(unix)]
-        Some(ReleaseCommit::Native(claim)) => (claim.step()
-            == super::native_settlement::EffectStep::ReleaseLease
-            && claim.channel() == channel_id.get()
-            && claim.episode().is_some_and(|episode| {
-                episode.user_message_id == expected_user_message_id.get()
+        Some(ReleaseCommit::Native(release)) => {
+            let (claim, key, originals) = *release;
+            if let Some(episode) = claim.episode().filter(|episode| {
+                claim.step() == native_settlement::EffectStep::ReleaseLease
+                    && claim.channel() == channel_id.get()
+                    && claim.attempt().key == key.attempt.nonce
+                    && key.identity.primary == expected_user_message_id.get()
+                    && episode.user_message_id == expected_user_message_id.get()
                     && turn_nonce_guard.named_nonce() == Some(episode.turn_nonce.as_str())
-                    && state.queued_head.holds_native_primary(
-                        expected_user_message_id,
-                        &episode.turn_nonce,
-                        Some((&claim.attempt().namespace, &claim.attempt().key)),
-                    )
-            }))
-        .then_some(())
-        .ok_or_else(|| "native lease release claim changed".into()),
-        Some(ReleaseCommit::HoldBound { apply, .. }) => admit().and_then(|()| apply()),
-        None => admit(),
+            }) {
+                state.queued_head.settle_native_release(
+                    expected_user_message_id,
+                    &episode.turn_nonce,
+                    &claim.attempt().namespace,
+                    &key,
+                    &originals,
+                )
+            } else {
+                Err("native lease release claim changed".into())
+            }
+        }
+        Some(ReleaseCommit::HoldBound { apply, .. }) => super::policy_close::permit_ordinary_release(state).and_then(|()| apply()),
+        None => super::policy_close::permit_ordinary_release(state),
     };
     if let Err(error) = allowed {
         reply(
@@ -345,19 +358,13 @@ pub(super) fn finish_turn_if_matches(
     let withdrawn = before_release.map_or_else(Vec::new, |step| step.withdraw());
     state.last_persistence = Some(persistence.clone());
     let finished_user_message_id = state.active_user_message_id;
-    let finished = finalize_turn_state(state, channel_id, Some(&persistence), preserve_queue);
+    let finished = finalize_turn_state(state, channel_id, Some(&persistence), preserve_v1);
     if finished.removed_token.is_some()
         && let Some(nonce) = turn_nonce_guard.named_nonce()
     {
         state
             .remint_fence
             .note_exact_release(expected_user_message_id, nonce);
-        #[cfg(unix)]
-        if finished.persistence_error.is_none() {
-            state
-                .remint_fence
-                .confirm_exact_release(expected_user_message_id, nonce);
-        }
     }
     reply(finished, withdrawn);
     if !preserve_queue && let Some(user_message_id) = finished_user_message_id {

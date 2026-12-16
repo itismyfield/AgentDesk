@@ -1,3 +1,4 @@
+use crate::services::turn_orchestrator::queued_head::{QueueIdentity, v2_types::AttemptRef};
 use super::SharedData;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::turn_orchestrator::native_settlement::{
@@ -163,16 +164,22 @@ async fn settle_owned(
         .map_err(|error| format!("{error:?}"))
 }
 
+pub(super) type OriginalGroup = (AttemptRef, Vec<QueueIdentity>);
+
 pub(super) async fn release_lease(
     shared: &std::sync::Arc<SharedData>,
     claim: &EffectClaim,
     row: &InflightTurnState,
+    original: &OriginalGroup,
 ) -> Result<EffectConfirmation, String> {
     let episode = claim.episode().ok_or("native release without a primary")?;
     use EffectConfirmation::{LeaseReleased, LeaseSuperseded};
     let channel = ChannelId::new(claim.channel());
     let previous = row.born_generation < shared.restart.current_generation;
-    let current = match shared.mailbox_peek(channel) {
+    let provider = row.provider_kind().ok_or("native lease provider missing")?;
+    let persistence = shared.queue_persistence_context(&provider, channel);
+    let mailbox = shared.mailbox_peek(channel);
+    let current = match mailbox.as_ref() {
         Some(mailbox) => mailbox
             .try_snapshot()
             .await
@@ -182,15 +189,18 @@ pub(super) async fn release_lease(
     let idle = current.active_turn_nonce.is_none() && current.active_user_message_id.is_none();
     let active = match current.cancel_token {
         None if idle && claim.superseded() => return Ok(LeaseSuperseded),
-        None if idle
-            && (previous
-                || shared.mailboxes.confirms_release(
-                    channel,
-                    MessageId::new(episode.user_message_id),
-                    &episode.turn_nonce,
-                )) =>
-        {
-            return Ok(LeaseReleased);
+        None if idle && previous => return Ok(LeaseReleased),
+        None if idle => {
+            let mailbox = mailbox.unwrap_or_else(|| shared.mailbox(channel));
+            mailbox.v2_ensure_channel(&persistence, channel).await?;
+            let (key, originals) = original.clone();
+            let namespace = claim.attempt().namespace.clone();
+            return mailbox.v2_request(move |slot| {
+                slot.as_mut().ok_or("native lease release queue not adopted")?
+                    .confirms_native_release(&namespace, &key, &originals)?
+                    .then_some(LeaseReleased)
+                    .ok_or_else(|| "native lease release unconfirmed".into())
+            }).await;
         }
         Some(active)
             if current.active_user_message_id.is_some()
@@ -207,36 +217,25 @@ pub(super) async fn release_lease(
     if current.active_user_message_id.map(|id| id.get()) != Some(episode.user_message_id) {
         return Err("native lease authority changed".into());
     }
-    let provider = row.provider_kind().ok_or("native lease provider missing")?;
-    let mailbox = shared.mailbox(channel);
-    let persistence = shared.queue_persistence_context(&provider, channel);
+    let mailbox = mailbox.ok_or("native lease mailbox unavailable")?;
     let result = mailbox
         .finish_native_primary(
             claim.clone(),
+            original.clone(),
             active,
             std::time::Instant::now(),
             persistence,
         )
         .await
         .ok_or("native lease release claim missing episode")?;
-    crate::services::discord::queue_exit::apply_queue_exit_feedback(
-        shared,
-        channel,
-        &result.queue_exit_events,
-    )
-    .await;
-    if result.removed_token.is_some() {
-        mailbox.recovery_done().mark_done();
+    if let Some(error) = result.persistence_error {
+        return Err(error);
     }
-    let removed = result
-        .removed_token
-        .ok_or("native lease release rejected")?;
+    let removed = result.removed_token.ok_or("native lease release rejected")?;
+    mailbox.recovery_done().mark_done();
     if claim.outcome().disposition != Disposition::OperatorReleased {
         removed.mark_completion_cleanup();
     }
     crate::services::discord::saturating_decrement_global_active(shared);
-    if result.persistence_error.is_some() {
-        return Err("native lease release persistence unconfirmed".into());
-    }
     Ok(LeaseReleased)
 }

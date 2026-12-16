@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     os::unix::fs::OpenOptionsExt,
     path::Path,
 };
@@ -9,6 +9,7 @@ use poise::serenity_prelude::MessageId;
 use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
+use super::native_control::OriginalGroup;
 use super::terminal_handler::native_supply::native_completion::{CompletionPayload, capture_stamp};
 use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData};
@@ -33,10 +34,12 @@ use crate::services::turn_orchestrator::native_settlement::{
     EffectConfirmation, EffectReason, EffectStep, Outcome, ReceiptKind,
 };
 
-type OriginalGroup = (
-    crate::services::turn_orchestrator::queued_head::v2_types::AttemptRef,
-    Vec<crate::services::turn_orchestrator::queued_head::QueueIdentity>,
-);
+fn original_group(input: &Attempt) -> Result<OriginalGroup, String> {
+    let attr = input.attribution.as_ref().ok_or("native effect original missing")?;
+    let originals = std::iter::once(attr.key.identity.clone())
+        .chain(attr.followers.iter().cloned()).collect();
+    Ok((attr.key.clone(), originals))
+}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn port_for_tests(
@@ -50,7 +53,7 @@ pub fn port_for_tests(
 #[derive(Serialize, Deserialize)]
 struct CapturedProof {
     evidence: Evidence,
-    transcript: Option<CompletionPayload>,
+    transcript_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transcript_version: Option<crate::db::session_transcripts::NativeTranscriptRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,7 +144,13 @@ pub fn capture_evidence(
         _ => None,
     };
     let detected = if supersedes.is_none() && (classifier.is_some() || active) {
-        classifier_refusal(owner, evidence, classifier)?
+        match classifier_refusal(owner, evidence, classifier) {
+            Err(error) if classifier.is_none() => {
+                tracing::warn!(channel_id = evidence.ticket.channel_id, %error, "native classifier scan unavailable");
+                None
+            }
+            result => result?,
+        }
     } else {
         None
     };
@@ -164,12 +173,12 @@ pub fn capture_evidence(
             }
         }
     };
-    let transcript = (disposition == Disposition::Executed && row.is_some())
-        .then(|| CompletionPayload::capture(evidence))
-        .transpose()?;
+    let transcript_digest = (disposition == Disposition::Executed && row.is_some())
+        .then(|| CompletionPayload::capture_digest(evidence))
+        .flatten();
     let proof = CapturedProof {
         evidence: evidence.clone(),
-        transcript,
+        transcript_digest,
         transcript_version,
         classifier_view: None,
     };
@@ -298,28 +307,29 @@ fn classifier_refusal(
     {
         return Ok(None);
     }
-    let len = end
-        .checked_sub(start)
-        .filter(|len| *len <= MAX_PARTIAL_BYTES as u64)
-        .ok_or("native classifier proof exceeds capture budget")?;
+    let len = end.checked_sub(start).ok_or("native classifier range changed")?;
     let mut file = File::open(&source.transcript).map_err(|error| error.to_string())?;
     let stamp = capture_stamp(source, &file)?;
+    if stamp.len < end {
+        return Err("native classifier range is not in the source".into());
+    }
     file.seek(SeekFrom::Start(start))
         .map_err(|error| error.to_string())?;
-    let mut raw = Vec::new();
-    (&mut file)
-        .take(len)
-        .read_to_end(&mut raw)
-        .map_err(|error| error.to_string())?;
-    if raw.len() as u64 != len || capture_stamp(source, &file)? != stamp {
-        return Err("native classifier source changed".into());
-    }
     let key = format!("{member}#safety_classifier");
     let mut deriver = UnitDeriver::new(evidence.ticket.channel_id, ShadowProvider::Claude);
     let mut offset = start;
-    for bytes in raw.split_inclusive(|byte| *byte == b'\n') {
-        let next = offset + bytes.len() as u64;
-        let line = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let mut bytes = Vec::new();
+    let mut reader = BufReader::new(&mut file).take(len);
+    while reader.limit() > 0 {
+        bytes.clear();
+        let count = reader.by_ref().take(MAX_PARTIAL_BYTES as u64 + 1)
+            .read_until(b'\n', &mut bytes)
+            .map_err(|error| error.to_string())?;
+        if count == 0 || count > MAX_PARTIAL_BYTES {
+            return Err("native classifier record unavailable".into());
+        }
+        let next = offset + count as u64;
+        let line = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
         if (offset == start && line.iter().all(u8::is_ascii_whitespace)) || !bytes.ends_with(b"\n")
         {
             return Ok(None);
@@ -348,6 +358,9 @@ fn classifier_refusal(
             if refusal == Some([offset, next])
                 || (refusal.is_none() && offset >= member_end && known && piece)
             {
+                if capture_stamp(source, reader.get_ref().get_ref())? != stamp {
+                    return Err("native classifier source changed".into());
+                }
                 return Ok((known && piece).then_some(key));
             }
         }
@@ -417,7 +430,8 @@ impl<'a> NativeEffectPorts<'a> {
             return Ok(None);
         };
         let step = claim.step();
-        let confirmation = self.run(store.runtime_base(), &claim, None).await?;
+        let original = original_group(store.settlement().attempt(id).ok_or("native effect attempt missing")?)?;
+        let confirmation = self.run(store.runtime_base(), &claim, None, &original).await?;
         let wake = (step == EffectStep::QueueEligible).then(|| {
             (
                 claim.channel(),
@@ -448,12 +462,7 @@ impl<'a> NativeEffectPorts<'a> {
                     .attribution
                     .as_ref()
                     .ok_or("native effect original missing")?;
-                let original = (
-                    attr.key.clone(),
-                    std::iter::once(attr.key.identity.clone())
-                        .chain(attr.followers.iter().cloned())
-                        .collect(),
-                );
+                let original = original_group(input)?;
                 let channel_id = owner.settlement().channel();
                 if !owner
                     .settlement()
@@ -498,7 +507,7 @@ impl<'a> NativeEffectPorts<'a> {
                     channel_id,
                 )
             };
-            let result = self.run(&base, &claim, Some(channel)).await?;
+            let result = self.run(&base, &claim, Some(channel), &original).await?;
             if matches!(
                 claim.step(),
                 EffectStep::ObserveAck | EffectStep::ReleaseLease
@@ -571,6 +580,7 @@ impl<'a> NativeEffectPorts<'a> {
         base: &std::path::Path,
         claim: &EffectClaim,
         owner: Option<&ChannelOwner>,
+        original: &OriginalGroup,
     ) -> Result<EffectConfirmation, String> {
         use EffectConfirmation as Confirm;
         use EffectStep as Step;
@@ -619,27 +629,17 @@ impl<'a> NativeEffectPorts<'a> {
                 .instrument(crate::logging::pg_census::path("native_completion.receipt"))
                 .await?;
                 if let Some(proof) = transcript {
-                    let transcript = proof
-                        .transcript
-                        .ok_or("uncaptured native completion transcript")?;
-                    transcript
-                        .persist_exact(
-                            self.shared,
-                            &row,
-                            owner.map(|value| (value, claim.attempt())),
-                            proof
-                                .transcript_version
-                                .as_ref()
-                                .ok_or("native transcript revision not captured")?,
-                            &proof
-                                .evidence
-                                .ticket
-                                .source
-                                .as_ref()
-                                .ok_or("native transcript source not captured")?
-                                .session_id,
-                        )
-                        .await?;
+                    let CapturedProof { evidence, transcript_digest, transcript_version, .. } = proof;
+                    let session = evidence.ticket.source.as_ref()
+                        .ok_or("native transcript source not captured")?.session_id.clone();
+                    let transcript = CompletionPayload::replay(evidence, transcript_digest).await;
+                    transcript.persist_exact(
+                        self.shared,
+                        &row,
+                        owner.map(|value| (value, claim.attempt())),
+                        transcript_version.as_ref().ok_or("native transcript revision not captured")?,
+                        &session,
+                    ).await?;
                 }
                 Ok(Confirm::Done)
             }
@@ -658,7 +658,7 @@ impl<'a> NativeEffectPorts<'a> {
                 .await
                 .map_err(|error| error.to_string())??;
                 let confirmation =
-                    super::native_control::release_lease(self.shared, claim, &row).await?;
+                    super::native_control::release_lease(self.shared, claim, &row, original).await?;
                 if claim.outcome().disposition == Disposition::OperatorReleased
                     && let Some(pool) = &self.shared.pg_pool
                     && let Some(session) = super::operator_release::release_session_key(

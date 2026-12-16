@@ -109,14 +109,14 @@ pub(in crate::services::discord::turn_finalizer) fn capture_stamp(
 fn read_run(
     evidence: &Evidence,
     source: &Source,
+    file: &std::fs::File,
 ) -> Result<(String, Vec<SessionTranscriptEvent>), String> {
     let (start, end) = evidence.range;
     let start = evidence
         .run
         .as_ref()
         .map_or(start, |run| run.start.max(start));
-    let file = std::fs::File::open(&source.transcript).map_err(|e| e.to_string())?;
-    if super::native_terminal::stamp(source, &file)?.len < end || start > end {
+    if start > end {
         return Err("native completion range is not in the source".into());
     }
     let mut file = BufReader::new(file);
@@ -130,39 +130,28 @@ fn read_run(
         }
         None => WatcherToolState::new(),
     };
-    let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(start))
         .map_err(|e| e.to_string())?;
-    file.take(end - start)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 != end - start {
-        return Err("native completion range read short".into());
-    }
-    let mut buffer = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-    // A raw closer is the file's unterminated last record.
-    if !buffer.ends_with('\n') {
-        buffer.push('\n');
-    }
+    let mut input = file.take(end - start);
     let mut state = crate::services::session_backend::StreamLineState::new();
     let mut body = String::new();
-    while !buffer.is_empty() {
-        let before = buffer.len();
-        process_watcher_lines(&mut buffer, &mut state, &mut body, &mut tools);
-        // A follower's prompt joined this same run; the run's answer continues past it.
-        if buffer.len() == before {
-            match buffer.find('\n') {
-                Some(end) => drop(buffer.drain(..=end)),
-                None => break,
-            }
+    let mut line = String::new();
+    while input.limit() > 0 {
+        line.clear();
+        if input.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Err("native completion range read short".into());
         }
+        if !line.ends_with('\n') {
+            line.push('\n');
+        }
+        process_watcher_lines(&mut line, &mut state, &mut body, &mut tools);
     }
     tools.attach_native_claude_tools(&source.transcript);
     Ok((body, tools.transcript_events))
 }
 
 fn read_opener_timestamp(
-    file: &mut BufReader<std::fs::File>,
+    file: &mut BufReader<&std::fs::File>,
     start: u64,
     end: u64,
 ) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -244,7 +233,7 @@ fn transcript_entry<'a>(
         }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize)]
 pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     body: String,
     events: Vec<SessionTranscriptEvent>,
@@ -260,16 +249,51 @@ impl CompletionPayload {
             .source
             .as_ref()
             .ok_or("missing native completion source")?;
-        if evidence.range.1.saturating_sub(evidence.range.0) > MAX_PARTIAL_BYTES as u64 {
+        let (start, end) = evidence.range;
+        let earliest = evidence.run.as_ref().map_or(start, |run| run.start.min(start));
+        if end.saturating_sub(earliest) > MAX_PARTIAL_BYTES as u64 {
             return Err("native completion exceeds capture budget".into());
         }
         let file = std::fs::File::open(&source.transcript).map_err(|error| error.to_string())?;
         let stamp = capture_stamp(source, &file)?;
-        let (body, events) = read_run(evidence, source)?;
+        if stamp.len < end {
+            return Err("native completion range is not in the source".into());
+        }
+        let (body, events) = read_run(evidence, source, &file)?;
         if capture_stamp(source, &file)? != stamp {
             return Err("native completion source changed during capture".into());
         }
         Ok(Self { body, events })
+    }
+
+    fn digest(&self) -> Result<String, String> {
+        let mut hash = blake3::Hasher::new();
+        serde_json::to_writer(&mut hash, self).map_err(|error| error.to_string())?;
+        Ok(hash.finalize().to_hex().to_string())
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn capture_digest(evidence: &Evidence) -> Option<String> {
+        Self::capture(evidence).and_then(|payload| payload.digest())
+            .map_err(|error| tracing::warn!(channel_id = evidence.ticket.channel_id, %error, "native completion transcript unavailable"))
+            .ok()
+    }
+
+    pub(in crate::services::discord::turn_finalizer) async fn replay(evidence: Evidence, digest: Option<String>) -> Self {
+        let Some(digest) = digest else { return Self::default(); };
+        let channel = evidence.ticket.channel_id;
+        match tokio::task::spawn_blocking(move || {
+            let transcript = Self::capture(&evidence)?;
+            if transcript.digest()? != digest {
+                return Err("native completion transcript changed".into());
+            }
+            Ok(transcript)
+        }).await.map_err(|error| error.to_string()).and_then(|result| result) {
+            Ok(transcript) => transcript,
+            Err(error) => {
+                tracing::warn!(channel_id = channel, %error, "native completion transcript omitted");
+                Self::default()
+            }
+        }
     }
 
     pub(in crate::services::discord::turn_finalizer) async fn persist_exact(
