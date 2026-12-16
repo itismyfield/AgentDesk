@@ -1,7 +1,7 @@
 //! Custody notice contracts: episodes come from the real boot custody pass, and each notice is a
 //! row in a real PostgreSQL message_outbox.
 
-use super::boot_reaper::{BootReapOnce, reap_inflight_rows_at_boot_with_guard};
+use super::boot_reaper::BootReapOnce;
 use super::custody_notice::retention::OWNER_HANDOFF;
 use super::custody_notice::{enqueue_custody_notices, notices};
 #[cfg(unix)]
@@ -9,6 +9,7 @@ use super::custody_notice_test_support::{NativeOutcome, native_attempt, seed_leg
 use super::custody_notice_test_support::{
     custody, episode_dirs, finish, harness, rows, snapshot, tui_direct,
 };
+use super::input_fence_reaper_tests::reap_inflight_rows_at_boot_with_guard;
 use super::nondestructive_loader_tests::{CLAUDE, Env, G, row};
 use super::*;
 use crate::services::message_outbox::delivery_bot_for_target_session;

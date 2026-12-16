@@ -1,10 +1,29 @@
+use super::ProviderKind;
 use super::boot_reaper::{
-    BootPreparation, BootReapOnce, reap_inflight_rows_after_preparation,
-    reap_inflight_rows_at_boot_with_guard,
+    BootPreparation, BootReapOnce, BootReapReport, prepare_before_reap, reap_boot_pass,
 };
 use super::custody_notice_test_support::episode_dirs;
 use super::nondestructive_loader_tests::{CLAUDE, Env, STALE, row};
 use crate::test_support::wait::{WAIT_CAP, await_within};
+use std::collections::BTreeSet;
+
+pub(super) async fn reap_inflight_rows_at_boot_with_guard(
+    guard: &BootReapOnce,
+    provider: &ProviderKind,
+    pg_pool: Option<sqlx::PgPool>,
+) -> BootReapReport {
+    let prepare = prepare_before_reap(provider, pg_pool.as_ref());
+    reap_inflight_rows_after_preparation(guard, provider, pg_pool.clone(), prepare).await
+}
+
+async fn reap_inflight_rows_after_preparation(
+    guard: &BootReapOnce,
+    provider: &ProviderKind,
+    pg_pool: Option<sqlx::PgPool>,
+    prepare: impl std::future::Future<Output = BootPreparation>,
+) -> BootReapReport {
+    reap_boot_pass(guard, provider, pg_pool, prepare, BTreeSet::new()).await
+}
 
 /// A caller held in preparation cannot reserve the pass, copy custody, or unlink the row.
 #[tokio::test]

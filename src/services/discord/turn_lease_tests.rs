@@ -369,7 +369,6 @@ async fn operator_release_cas_then_successor_keeps_new_turn_and_row() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
-            native_stall: None,
         };
         let finish = operator.claim(&shared, &PROVIDER, key).await.unwrap();
         let successor = seed(&shared, channel).await;
@@ -650,7 +649,6 @@ async fn restart_mode_row_still_refuses_operator_inspect_and_release() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
-            native_stall: None,
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
         assert!(mailbox.snapshot().await.cancel_token.is_some());
@@ -712,7 +710,6 @@ async fn rebind_origin_row_still_refuses_operator_inspect_and_release() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
-            native_stall: None,
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
         assert!(mailbox.snapshot().await.cancel_token.is_some());
@@ -781,7 +778,6 @@ async fn restart_mode_pinned_token_still_refuses_release_without_any_row() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
-            native_stall: None,
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
         assert!(mailbox.snapshot().await.cancel_token.is_some());
@@ -914,7 +910,6 @@ async fn claim_refuses_unbound_message_id_without_panic() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
-            native_stall: None,
         };
         assert!(operator.claim(&shared, &PROVIDER, key).await.is_none());
         assert!(mailbox.snapshot().await.cancel_token.is_some());
@@ -993,7 +988,6 @@ async fn operator_release_follow_up_never_latches_a_successor_recovery() {
             observed_before: Instant::now(),
             hold_bound_receipt: None,
             clear_outcome: Default::default(),
-            native_stall: None,
         };
         let claim = operator.claim(&shared, &PROVIDER, key);
         tokio::pin!(claim);
@@ -1144,16 +1138,17 @@ async fn operator_release_settles_after_caller_abort_without_home_fence() {
 #[cfg(unix)]
 #[tokio::test]
 async fn native_8148_control_operator_release_uses_exact_native_custody() {
-    use crate::services::discord::turn_finalizer::native_prepare::Handle;
-    use crate::services::tui_input::human_frame::history::v2::{
-        native::Disposition, native_support::Fixture,
-    };
+    use crate::services::discord::turn_finalizer::native_prepare::fixtures;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+    use crate::services::turn_orchestrator::native_settlement::Disposition;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     let runtime = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
     let f = Fixture::at(runtime.path().join("runtime/operator.json"), 81489710, true);
     let episode = f.ticket.owning_episode.as_ref().unwrap();
     let source = f.ticket.source.as_ref().unwrap();
-    let mut shared = super::super::make_shared_data_for_tests_with_storage(None);
+    let mut shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     Arc::get_mut(&mut shared)
         .unwrap()
         .restart
@@ -1198,22 +1193,8 @@ async fn native_8148_control_operator_release_uses_exact_native_custody() {
         crate::services::discord::inflight::RelayOwnerKind::None,
         &shared,
     );
-    let custody = await_within(
-        Handle::prepare(
-            &shared,
-            key,
-            Some(actor.clone()),
-            f.history.clone(),
-            "native-fixture".into(),
-            f.ticket.clone(),
-        ),
-        WAIT_CAP,
-    )
-    .await
-    .unwrap();
-    f.history
-        .note_native_any_key("native-fixture", &f.ticket)
-        .unwrap();
+    fixtures::activate(&shared, runtime.path());
+    let id = fixtures::keyed(&shared, &f.ticket, "operator-release").await;
     let expected = identity(&shared, &ProviderKind::Claude, channel)
         .await
         .unwrap()
@@ -1229,29 +1210,25 @@ async fn native_8148_control_operator_release_uses_exact_native_custody() {
     .await
     .unwrap();
     assert_eq!(result["released"], true);
-    assert_eq!(
-        f.history
-            .native_settlement("native-fixture", &f.ticket)
-            .unwrap()
-            .outcome
-            .as_ref()
-            .map(|o| &o.disposition),
-        Some(&Disposition::OperatorReleased)
-    );
-    await_within(
-        async {
-            while !f
-                .history
-                .native_settlement("native-fixture", &f.ticket)
-                .unwrap()
-                .cleanup_complete
-            {
-                tokio::task::yield_now().await;
-            }
-        },
-        WAIT_CAP,
-    )
-    .await;
+    let owner = shared
+        .restart
+        .native_channel_owners
+        .get()
+        .unwrap()
+        .existing(channel.get())
+        .await
+        .unwrap()
+        .unwrap();
+    let state = owner.lock().await;
+    let phase = &state.settlement().attempt(&id).unwrap().phase;
+    assert!(matches!(
+        phase,
+        crate::services::turn_orchestrator::native_settlement::AttemptPhase::Retired {
+            disposition: Disposition::OperatorReleased,
+            ..
+        }
+    ));
+    drop(state);
     assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
     assert!(
         inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).is_none()
@@ -1271,5 +1248,7 @@ async fn native_8148_control_operator_release_uses_exact_native_custody() {
         false
     );
     assert!(!actor.is_completion_cleanup());
-    drop(custody);
+    drop(shared);
+    pool.close().await;
+    db.drop().await;
 }

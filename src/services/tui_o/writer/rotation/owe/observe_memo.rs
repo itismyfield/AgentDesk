@@ -183,6 +183,7 @@ fn spelled(registrations: &[Registration]) -> Option<Vec<u8>> {
                 candidate,
                 not_sent,
                 barrier,
+                ..
             } = &**registration;
             (
                 namespace,

@@ -33,7 +33,11 @@ use crate::services::turn_orchestrator::policy_close::{Point, PolicyRetain, Poli
 
 use super::SharedData;
 
+#[cfg(unix)]
+pub mod active_supply;
 pub mod actor_state;
+#[cfg(unix)]
+pub mod native_control;
 #[cfg(unix)]
 pub mod native_effects;
 #[cfg(unix)]
@@ -330,9 +334,6 @@ pub enum PolicyCloseOutcome {
 pub struct TurnFinalizer {
     pub tx: mpsc::UnboundedSender<FinalizeMsg>,
     guarded_finish_residues: guarded_finish_residue::GuardedFinishResidues,
-    /// Channels held at native boot because their custody record was refused.
-    pub(in crate::services::discord) native_boot_held:
-        std::sync::Mutex<std::collections::BTreeSet<u64>>,
 }
 
 impl TurnFinalizer {
@@ -351,7 +352,6 @@ impl TurnFinalizer {
         Arc::new(Self {
             tx,
             guarded_finish_residues: Default::default(),
-            native_boot_held: Default::default(),
         })
     }
 
@@ -515,14 +515,6 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                 match msg {
                     msg @ FinalizeMsg::Start { .. } => {
                         actor_state::handle_start(msg, &mut ledger, &mut pending_admission, &mut cached_shared);
-                    }
-                    #[cfg(unix)]
-                    msg @ (FinalizeMsg::NativeAbstain { .. } | FinalizeMsg::NativeRemember { .. } | FinalizeMsg::NativeInputs { .. } | FinalizeMsg::NativeRegister { .. } | FinalizeMsg::NativeKeyed { .. } | FinalizeMsg::NativeScope { .. } | FinalizeMsg::NativeSettled { .. } | FinalizeMsg::NativeBoot { .. } | FinalizeMsg::NativeBootReady { .. }) => {
-                        native_prepare::handle(msg, &mut ledger).await;
-                    }
-                    #[cfg(unix)]
-                    FinalizeMsg::Native { work, history, shared, ack } => {
-                        actor_state::handle_native(*work, history, shared, ack, &mut ledger).await;
                     }
                     msg @ (FinalizeMsg::MailboxReleased { .. }
                     | FinalizeMsg::TerminalProjectionSettled { .. }

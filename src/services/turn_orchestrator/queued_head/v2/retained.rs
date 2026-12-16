@@ -1,4 +1,7 @@
 use super::*;
+use crate::db::turns::TerminalOutcome;
+#[cfg(unix)]
+use poise::serenity_prelude::MessageId;
 
 #[derive(PartialEq, Eq)]
 enum HeldWait {
@@ -6,8 +9,6 @@ enum HeldWait {
     Readiness,
     ConfirmedTurn,
 }
-use crate::db::turns::TerminalOutcome;
-
 impl Owner {
     /// Positive no-content ends this attempt; the original keeps its queue slot and receipt.
     /// Only the distinct successor may acquire a new effect permit.
@@ -66,7 +67,12 @@ impl Owner {
     /// retains without one, `None` while the head is reserved, bootstrapping or absent.
     fn head_due(&self) -> Option<u64> {
         let head = self.snapshot.head_injection.as_ref()?;
-        if head.phase == HeadPhase::Reserved {
+        if head.phase == HeadPhase::Reserved
+            || head
+                .payload
+                .as_ref()
+                .is_some_and(|payload| payload.attribution.get("native_intent").is_some())
+        {
             return None;
         }
         let bootstrapping = matches!(head.payload_window, Some(PayloadWindow::Bootstrap));
@@ -110,14 +116,178 @@ impl Owner {
         next.prune_readiness_holds();
         super::migration::anchor_terminals(&mut next, now);
         super::source_admission::expire_binds(&mut next, now);
-        next.terminal_identities
-            .retain(|terminal| now.saturating_sub(terminal.settled_at_ms) < 86_400_000);
+        next.terminal_identities.retain(|terminal| {
+            terminal.native_attempt.is_some()
+                || now.saturating_sub(terminal.settled_at_ms) < 86_400_000
+        });
         self.commit(next)?;
         self.project_slots();
         Ok(())
     }
 
     pub fn settle(&mut self, key: &AttemptRef, delivered: bool, now: u64) -> Result<(), String> {
+        self.settle_inner(key, delivered, now, None)
+    }
+
+    pub fn retain_native_custody(
+        &mut self,
+        key: &AttemptRef,
+        originals: &[QueueIdentity],
+    ) -> Result<(), String> {
+        self.recover()?;
+        if originals.first() != Some(&key.identity) || key.attempt.nonce.is_empty() {
+            return Err("native custody original identity changed".into());
+        }
+        if let Some(entry) = self
+            .snapshot
+            .retained_inputs
+            .iter()
+            .find(|entry| key.matches(&entry.input))
+        {
+            return (entry.native_held()
+                && entry
+                    .input
+                    .members()
+                    .map(sources::identity)
+                    .eq(originals.iter().cloned()))
+            .then_some(())
+            .ok_or_else(|| "native retained originals changed".into());
+        }
+        let stamped = self
+            .snapshot
+            .terminal_identities
+            .iter()
+            .filter(|entry| entry.native_attempt.as_deref() == Some(&key.attempt.nonce));
+        if stamped.clone().next().is_some() {
+            return stamped
+                .map(|entry| &entry.identity)
+                .eq(originals)
+                .then_some(())
+                .ok_or_else(|| "native settled originals changed".into());
+        }
+        let mut next = self.snapshot.clone();
+        let input = next
+            .head_injection
+            .take()
+            .filter(|input| {
+                key.matches(input)
+                    && input.phase != HeadPhase::Reserved
+                    && input
+                        .members()
+                        .map(sources::identity)
+                        .eq(originals.iter().cloned())
+            })
+            .ok_or("native held head or originals changed")?;
+        remove_members(&mut next, &input)?;
+        next.retained_inputs.push(RetainedInput {
+            input,
+            reason: RetainedReason::Unconfirmed,
+            disposition: Some(RetainedDisposition::NativeHeld),
+            notice: NoticeIntent {
+                kind: String::new(),
+                enqueued: false,
+            },
+        });
+        self.commit(next)?;
+        self.revoke_front();
+        Ok(())
+    }
+
+    pub fn settle_native(
+        &mut self,
+        key: &AttemptRef,
+        expected: &[QueueIdentity],
+        now: u64,
+    ) -> Result<(), String> {
+        self.recover()?;
+        if expected.first() != Some(&key.identity) || key.attempt.nonce.trim().is_empty() {
+            return Err("native completion original identity changed".into());
+        }
+        if self.settled_native(key, expected)? {
+            return Ok(());
+        }
+        self.settle_inner(key, true, now, Some(expected))
+    }
+
+    #[cfg(unix)]
+    pub fn confirms_native_release(
+        &mut self,
+        namespace: &str,
+        key: &AttemptRef,
+        expected: &[QueueIdentity],
+    ) -> Result<bool, String> {
+        self.recover()?;
+        if self.snapshot.namespace.as_deref() != Some(namespace) {
+            return Err("native completion release namespace changed".into());
+        }
+        self.settled_native(key, expected)
+    }
+
+    fn settled_native(&self, key: &AttemptRef, expected: &[QueueIdentity]) -> Result<bool, String> {
+        let stamped = self
+            .snapshot
+            .terminal_identities
+            .iter()
+            .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce));
+        if stamped.clone().next().is_none() {
+            return Ok(false);
+        }
+        if expected.first() != Some(&key.identity)
+            || !stamped.map(|terminal| &terminal.identity).eq(expected)
+            || self
+                .snapshot
+                .head_injection
+                .iter()
+                .chain(
+                    self.snapshot
+                        .retained_inputs
+                        .iter()
+                        .map(|entry| &entry.input),
+                )
+                .any(|input| key.matches(input))
+        {
+            return Err("native completion durable original cohort changed".into());
+        }
+        Ok(true)
+    }
+
+    pub fn ack_native_terminal(
+        &mut self,
+        key: &AttemptRef,
+        expected: &[QueueIdentity],
+    ) -> Result<(), String> {
+        self.recover()?;
+        let receipts = self
+            .snapshot
+            .terminal_identities
+            .iter()
+            .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce));
+        if receipts.clone().next().is_none() {
+            return Ok(());
+        }
+        if expected.first() != Some(&key.identity)
+            || !receipts.map(|terminal| &terminal.identity).eq(expected)
+        {
+            return Err("native completion original acknowledgement changed".into());
+        }
+        let mut next = self.snapshot.clone();
+        for terminal in next
+            .terminal_identities
+            .iter_mut()
+            .filter(|terminal| terminal.native_attempt.as_deref() == Some(&key.attempt.nonce))
+        {
+            terminal.native_attempt = None;
+        }
+        self.commit(next)
+    }
+
+    fn settle_inner(
+        &mut self,
+        key: &AttemptRef,
+        delivered: bool,
+        now: u64,
+        native: Option<&[QueueIdentity]>,
+    ) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         let active = next
             .head_injection
@@ -149,11 +319,15 @@ impl Owner {
                 let entry = next.retained_inputs.remove(at);
                 members.extend(entry.input.members().map(sources::identity));
             }
+            if native.is_some_and(|expected| expected != members.as_slice()) {
+                return Err("native completion original cohort changed".into());
+            }
             // A local submit settles the whole unit in this one transition.
             for identity in members {
                 next.terminal_identities.push(TerminalIdentity {
                     identity,
                     settled_at_ms: now,
+                    native_attempt: native.map(|_| key.attempt.nonce.clone()),
                 });
             }
         } else if active {
@@ -245,7 +419,12 @@ impl Owner {
                 }
             }
         }
-        if pre_key_hold {
+        if pre_key_hold
+            && head
+                .payload
+                .as_ref()
+                .is_none_or(|payload| payload.attribution.get("native_intent").is_none())
+        {
             next.remember_unkeyed_attempt(key);
         }
         // A wait behind a person's screen or a live turn is not timed: the episode ends here.
@@ -277,6 +456,84 @@ impl Owner {
             return self.refuse_not_sent(key, proof);
         }
         let reason = proof.into_reason(&serde_json::to_value(key).map_err(|e| e.to_string())?)?;
+        self.retain_known_not_sent(key, reason)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn recover_native_no_key(
+        &mut self,
+        key: &AttemptRef,
+        expected: &[QueueIdentity],
+        ticket: &crate::services::tui_input::human_frame::history::v2::native::Ticket,
+        reason: Option<String>,
+    ) -> Result<(), String> {
+        self.recover()?;
+        if expected.first() != Some(&key.identity)
+            || ticket.key != serde_json::to_value(key).map_err(|e| e.to_string())?
+        {
+            return Err("native no-key recovery identity changed".into());
+        }
+        if let Some(head) = self
+            .snapshot
+            .head_injection
+            .as_ref()
+            .filter(|head| key.matches(head))
+        {
+            if head.original.channel_id != Some(ticket.channel_id)
+                || !head
+                    .members()
+                    .map(sources::identity)
+                    .eq(expected.iter().cloned())
+            {
+                return Err("native no-key recovery original cohort changed".into());
+            }
+            if let Some(reason) = reason {
+                self.retain_known_not_sent(key, reason)?;
+            } else {
+                let mut next = self.snapshot.clone();
+                let released = next
+                    .head_injection
+                    .take()
+                    .ok_or("native pre-key reservation missing")?;
+                if !super::front_holds(&next.items, &released) {
+                    return Err("native pre-key reservation no longer holds its input".into());
+                }
+                next.rebind_queued(&released);
+                self.commit(next)?;
+            }
+        } else {
+            let queued = expected.iter().all(|identity| {
+                self.snapshot.items.iter().any(|item| {
+                    item.channel_id == Some(ticket.channel_id)
+                        && sources::identity(item) == *identity
+                })
+            });
+            let retained = self.snapshot.retained_inputs.iter().any(|entry| {
+                key.matches(&entry.input)
+                    && entry.input.original.channel_id == Some(ticket.channel_id)
+                    && matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))
+                    && entry
+                        .input
+                        .members()
+                        .map(sources::identity)
+                        .eq(expected.iter().cloned())
+            });
+            let refused = self.snapshot.refused_inputs.iter().any(|entry| {
+                entry.input == *key
+                    && entry
+                        .members
+                        .iter()
+                        .map(|member| &member.identity)
+                        .eq(expected)
+            });
+            if !(queued || retained || refused) {
+                return Err("native no-key original custody unresolved".into());
+            }
+        }
+        self.ack_source(ticket, None)
+    }
+
+    fn retain_known_not_sent(&mut self, key: &AttemptRef, reason: String) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         if !next.head_injection.as_ref().is_some_and(|h| key.matches(h)) {
             return Err("stale NotSent attempt".into());
@@ -377,6 +634,10 @@ impl Owner {
 }
 
 impl RetainedInput {
+    pub(crate) fn native_held(&self) -> bool {
+        matches!(&self.disposition, Some(RetainedDisposition::NativeHeld))
+    }
+
     /// An enqueued notice ends ownership for retry-required known/opaque unsent, disposition-free
     /// unconfirmed, or cleared disposition-free unconfirmed evidence; other inputs remain owed.
     pub(crate) fn owed_to_owner(&self) -> bool {
@@ -388,7 +649,7 @@ impl RetainedInput {
                     "retained_retry_required"
                 ) | (None, "unconfirmed")
             ) || (self.disposition.is_none()
-                && self.notice.kind == CLEARED_NOTICE
+                && self.notice.is_cleared()
                 && matches!(self.reason, RetainedReason::Unconfirmed))))
     }
 
@@ -396,7 +657,7 @@ impl RetainedInput {
     /// clear has answered it, so a later delivery or retry may still follow.
     pub fn holds_custody(&self, message: u64) -> bool {
         self.owed_to_owner()
-            && self.notice.kind != CLEARED_NOTICE
+            && !self.notice.is_cleared()
             && self.input.members().any(|item| {
                 item.message_id == message || item.source_message_ids.contains(&message)
             })
@@ -590,5 +851,3 @@ pub(super) fn remove_members(
     }
     Ok(())
 }
-
-pub(super) const CLEARED_NOTICE: &str = "cleared";

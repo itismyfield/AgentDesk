@@ -344,7 +344,15 @@ pub(in crate::services::discord) fn keep_marked(
 async fn native_held(shared: &SharedData, state: &InflightTurnState) -> bool {
     #[cfg(unix)]
     {
-        super::turn_finalizer::native_prepare::holds_row(shared, state).await
+        shared
+            .holds_native_projection(
+                &state.provider,
+                state.channel_id,
+                state.effective_finalizer_turn_id(),
+                state.born_generation,
+                state.turn_nonce.as_deref(),
+            )
+            .await
     }
     #[cfg(not(unix))]
     {
@@ -358,14 +366,14 @@ async fn settle_marked(shared: &SharedData, state: &InflightTurnState) -> bool {
     let (Some(stamp), Some(provider)) = (state.terminal_receipt, state.provider_kind()) else {
         return false;
     };
-    if !record(
-        shared.pg_pool.as_ref(),
-        state,
-        stamp.outcome,
-        stamp.confirmed_at,
-    )
-    .await
-        || native_held(shared, state).await
+    if native_held(shared, state).await
+        || !record(
+            shared.pg_pool.as_ref(),
+            state,
+            stamp.outcome,
+            stamp.confirmed_at,
+        )
+        .await
     {
         return false;
     }
@@ -407,6 +415,9 @@ pub async fn settle_boot(
     let mut kept = Vec::with_capacity(states.len());
     let mut watched = Vec::new();
     for state in states {
+        if native_held(shared, &state).await {
+            continue;
+        }
         if state.terminal_receipt.is_some() {
             settle_marked(shared, &state).await;
             continue;
@@ -414,10 +425,6 @@ pub async fn settle_boot(
         if state.terminal_delivery_completed() {
             let outcome = body_outcome(&state.full_response);
             record(pool, &state, outcome, Utc::now()).await;
-        }
-        // Ordinary restore can infer work from prompt text and clear its rows.
-        if native_held(shared, &state).await {
-            continue;
         }
         if state.user_msg_id != 0 && !state.agy_drain() {
             watched.push(state.clone());

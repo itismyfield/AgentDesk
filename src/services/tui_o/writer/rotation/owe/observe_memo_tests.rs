@@ -69,7 +69,6 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
         let snapshot = Snapshot {
             generation: 1,
             registrations: f.history.native_classification_registrations().unwrap(),
-            receipt_decision: None,
             registry_revisions: Vec::new(),
             has_open_barrier: false,
         };
@@ -142,11 +141,11 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
         binding_seq: 1,
         execution_nonce: "birth-1".into(),
     };
+    let revision = std::cell::Cell::new(1);
     let snapshot = || Snapshot {
         generation: 1,
         registrations: f.history.native_classification_registrations().unwrap(),
-        receipt_decision: None,
-        registry_revisions: vec![f.history.native_classification_revision().unwrap()],
+        registry_revisions: vec![revision.get()],
         has_open_barrier: false,
     };
     let observe = |devices: &[u64]| {
@@ -188,6 +187,7 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
     assert_eq!(cached.fingerprint, stamp.fingerprint);
 
     f.register("theirs", "their input");
+    revision.set(2);
     let hashed = fingerprints_on_thread();
     let written = observe(&[]);
     assert_eq!(observe(&[]), written);
@@ -252,7 +252,6 @@ async fn an_open_barrier_reuses_only_the_exact_live_source_and_binding_tail() {
                 Ok(Snapshot {
                     generation: 1,
                     registrations: Vec::new(),
-                    receipt_decision: None,
                     registry_revisions: vec![1],
                     has_open_barrier: true,
                 })

@@ -36,7 +36,6 @@ impl EvidencePort for Unregistered {
             Ok(Snapshot {
                 generation,
                 registrations,
-                receipt_decision: None,
                 registry_revisions: vec![revision],
                 has_open_barrier: false,
             })

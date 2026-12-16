@@ -35,12 +35,6 @@ fn finished_turn() -> LedgerEntry {
     let mut completion_admission = CompletionAdmission::new(CompletionAdmissionPlan::Immediate);
     completion_admission.note_mailbox_released();
     LedgerEntry {
-        #[cfg(unix)]
-        native_inputs: HashMap::new(),
-        #[cfg(unix)]
-        native_control: None,
-        #[cfg(unix)]
-        native_boot_inputs: HashMap::new(),
         recovery_lease: None,
         phase: Phase::Finalized,
         relay_owner: RelayOwnerKind::Watcher,
@@ -55,7 +49,6 @@ fn finished_turn() -> LedgerEntry {
         finalized_at: Some(Instant::now()),
         pending_policy_commit: None,
         exact_release_confirmed: false,
-        native_backstop_warned: false,
     }
 }
 

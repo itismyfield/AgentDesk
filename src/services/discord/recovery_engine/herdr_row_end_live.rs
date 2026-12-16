@@ -81,6 +81,7 @@ pub(super) async fn end_live(
     if record.owner != state.owner {
         return None;
     }
+    seal_ended_native(shared, provider, channel, &record.owner.logical_key, &nonce).await;
     log_exit(&state, &record, event);
     #[cfg(any(test, feature = "test-support"))]
     super::row_end_hook_tests::hook("live_after_end").await;

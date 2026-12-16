@@ -1,19 +1,36 @@
-//! Pre-key custody belongs to the finalizer actor; a leaf carries only its acknowledged handle.
 #[cfg(any(test, feature = "test-support"))]
 pub use super::terminal_handler::native_supply::source_binding::BindingRoot;
-pub use super::terminal_handler::native_supply::source_binding::{
-    pin_source, release_unkeyed_source,
-};
+pub(in crate::services::discord) use super::terminal_handler::native_supply::source_binding::pin_channel_source;
 use super::*;
-#[path = "native_restore.rs"]
-mod native_restore;
-use crate::services::tui_input::human_frame::history::v2::{Registry, native::Ticket};
-pub use native_restore::{BootInputs, boot_ready};
-pub(in crate::services::discord) use native_restore::{RestoreStep, RestoredInput};
+use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 
-// Producer, bridge and O host share this gate after custody and control consumers are installed.
-pub fn enabled() -> bool {
-    true
+pub async fn prepare_channel_input(
+    shared: &Arc<SharedData>,
+    key: TurnKey,
+    actor: Option<&Arc<CancelToken>>,
+    namespace: &str,
+    ticket: &Ticket,
+    owner: &crate::services::discord::native_owners::ChannelOwner,
+) -> Result<(), String> {
+    if let Some(actor) = actor {
+        let current = shared.mailbox(key.channel_id).snapshot().await;
+        if key.generation != shared.restart.current_generation
+            || current.active_user_message_id.map(|id| id.get()) != Some(key.user_msg_id)
+            || !key.matches_episode_nonce(current.active_turn_nonce.as_deref())
+            || !current
+                .cancel_token
+                .as_ref()
+                .is_some_and(|live| Arc::ptr_eq(live, actor))
+        {
+            return Err("native primary actor changed".into());
+        }
+    }
+    bind_hosted_row(shared, key, actor, ticket).await?;
+    pin_channel_source(shared, namespace, ticket, owner).await?;
+    if actor.is_some() {
+        verify_v4_primary_row(key, ticket, &shared.token_hash)?;
+    }
+    Ok(())
 }
 
 /// Installs the canonical physical identity before a primary's first key, under the row CAS.
@@ -141,351 +158,298 @@ pub(in crate::services::discord) async fn bind_hosted_row(
         .ok_or_else(|| format!("native hosted row CAS refused: {outcome:?}"))
 }
 
-const START_MISSING: &str = "native primary Start missing";
-
-pub struct Handle {
-    finalizer: Arc<TurnFinalizer>,
-    key: TurnKey,
-    input: String,
-    history: Registry,
-    shared: Arc<SharedData>,
-    finished: bool,
+fn verify_v4_primary_row(key: TurnKey, ticket: &Ticket, token_hash: &str) -> Result<(), String> {
+    use crate::services::discord::inflight;
+    let root = inflight::inflight_runtime_root().ok_or("native runtime root missing")?;
+    let path = inflight::inflight_state_path(&root, &ProviderKind::Claude, key.channel_id.get());
+    let _lock = inflight::try_lock_inflight_state_path(&path)?;
+    let row = inflight::load_inflight_state_read_only_result(
+        &ProviderKind::Claude,
+        key.channel_id.get(),
+    )?
+    .ok_or("native primary projection missing before first key")?;
+    let execution = ticket.key["attempt"]["target"]["execution_nonce"]
+        .as_str()
+        .filter(|nonce| !nonce.is_empty())
+        .ok_or("native primary execution missing before first key")?;
+    if row.provider != "claude"
+        || inflight::row_removed::projection_token(&row) != Some(token_hash)
+        || row.channel_id != key.channel_id.get()
+        || row.effective_finalizer_turn_id() != key.user_msg_id
+        || row.born_generation != key.generation
+        || !key.matches_episode_nonce(row.turn_nonce.as_deref())
+        || row.hosted_execution_nonce.as_deref() != Some(execution)
+        || row.rebind_origin
+        || row.restart_mode.is_some()
+    {
+        return Err("native primary projection changed before first key".into());
+    }
+    Ok(())
 }
 
-impl Handle {
-    pub async fn prepare(
-        shared: &Arc<SharedData>,
-        key: TurnKey,
-        actor: Option<Arc<CancelToken>>,
-        history: Registry,
-        namespace: String,
-        ticket: Ticket,
-    ) -> Result<Self, String> {
-        if let Err(error) = bind_hosted_row(shared, key, actor.as_ref(), &ticket).await {
-            history.native_not_sent(&namespace, &ticket).await?;
-            return Err(error);
-        }
-        // The bridge registers the primary's Start concurrently; a bounded wait covers that race.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let input = loop {
-            let (ack, rx) = oneshot::channel();
-            shared
-                .turn_finalizer
-                .tx
-                .send(FinalizeMsg::NativeRegister {
-                    key,
-                    actor: actor.clone(),
-                    history: history.clone(),
-                    namespace: namespace.clone(),
-                    ticket: Box::new(ticket.clone()),
-                    shared: shared.clone(),
-                    ack,
-                })
-                .map_err(|_| "native registration actor unavailable")?;
-            match rx
-                .await
-                .map_err(|_| "native registration acknowledgement lost")?
+pub async fn ingress_ready(shared: &SharedData, channel: ChannelId) -> bool {
+    if shared.provider != ProviderKind::Claude {
+        return true;
+    }
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return !crate::services::tui_o::writer::host::channel_accepts(channel.get());
+    };
+    match owners.existing(channel.get()).await {
+        Ok(Some(owner)) => !owner.lock().await.restart_holds_ingress(),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
+pub fn legacy_quiescent(
+    owned: &crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
+    base: &std::path::Path,
+    namespace: &str,
+) -> Result<(), crate::services::turn_orchestrator::native_settlement::StoreError> {
+    use crate::domain::provider::ProviderKind;
+    use crate::services::discord::inflight::native_activation_custody;
+    use crate::services::tui_input::human_frame::history::v2::native::{
+        Disposition, Settlement, legacy_activation_records,
+    };
+    use crate::services::tui_o::writer::host::process_readiness;
+    use crate::services::turn_orchestrator::native_settlement::boot::{
+        confirm_legacy_file, legacy_queue_quiescent,
+    };
+
+    use crate::services::turn_orchestrator::native_settlement::StoreError;
+
+    let base = base
+        .canonicalize()
+        .map_err(|error| StoreError::Unconfirmed(error.to_string()))?;
+    if !owned.covers(&base) || !namespace.starts_with("claude/") {
+        return Err(StoreError::Corrupt(
+            "legacy native settlement scope mismatch".into(),
+        ));
+    }
+    let history_path = base.join("runtime/injected_frames.json");
+    let history = match std::fs::symlink_metadata(&history_path) {
+        Ok(metadata) if metadata.is_file() => {
+            if history_path
+                .canonicalize()
+                .map_err(|error| StoreError::Unconfirmed(error.to_string()))?
+                != history_path
             {
-                Err(e) if e == START_MISSING && tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-                result => break result?,
+                return Err(StoreError::Corrupt(
+                    "legacy native history not owned".into(),
+                ));
             }
-        };
-        Ok(Self {
-            finalizer: shared.turn_finalizer.clone(),
-            key,
-            input,
-            history,
-            shared: shared.clone(),
-            finished: false,
-        })
-    }
-
-    fn witness(&self) -> Result<(), String> {
-        let keyed = crate::services::claude_tui::owner_input::key_attempted()
-            .ok_or("native key scope unavailable")?;
-        let (ack, rx) = oneshot::channel();
-        self.finalizer
-            .tx
-            .send(FinalizeMsg::NativeKeyed {
-                key: self.key,
-                input: self.input.clone(),
-                keyed,
-                history: self.history.clone(),
-                shared: self.shared.clone(),
-                ack,
-            })
-            .map_err(|_| "native key actor unavailable")?;
-        tokio::runtime::Handle::current()
-            .block_on(rx)
-            .map_err(|_| "native key acknowledgement lost")?
-    }
-
-    pub fn finish(mut self) -> Result<(), String> {
-        let result = self.witness();
-        self.finished = true;
-        result
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if !self.finished
-            && let Err(error) = self.witness()
-        {
-            tracing::error!(%error, "native key witness remains unconfirmed");
+            let history = legacy_activation_records(&history_path, "claude")
+                .map_err(StoreError::Reservation)?;
+            confirm_legacy_file(&base, &history_path)?;
+            history
         }
-    }
-}
-
-impl TurnFinalizer {
-    pub async fn native_settled(&self, key: TurnKey, actor: &CancelToken) -> Result<bool, String> {
-        let (ack, rx) = oneshot::channel();
-        self.tx
-            .send(FinalizeMsg::NativeSettled {
-                key,
-                actor: actor as *const CancelToken as usize,
-                ack,
-            })
-            .map_err(|_| "native settlement actor unavailable")?;
-        rx.await
-            .map_err(|_| "native settlement acknowledgement lost".into())
-    }
-
-    pub async fn native_scope(&self, key: TurnKey, actor: &CancelToken) -> Result<bool, String> {
-        let (ack, rx) = oneshot::channel();
-        self.tx
-            .send(FinalizeMsg::NativeScope {
-                key,
-                actor: Some(actor as *const CancelToken as usize),
-                ack,
-            })
-            .map_err(|_| "native scope actor unavailable")?;
-        rx.await
-            .map_err(|_| "native scope acknowledgement lost".into())
-    }
-
-    /// Whether native custody holds this exact turn, whichever actor drives it.
-    async fn native_holds(&self, key: TurnKey) -> Result<bool, String> {
-        let (ack, rx) = oneshot::channel();
-        self.tx
-            .send(FinalizeMsg::NativeScope {
-                key,
-                actor: None,
-                ack,
-            })
-            .map_err(|_| "native scope actor unavailable")?;
-        rx.await
-            .map_err(|_| "native scope acknowledgement lost".into())
-    }
-}
-
-/// A row native custody holds is recorded by the native completion alone; an unanswerable
-/// query counts as held so no other writer borrows its unscoped body.
-pub async fn holds_row(
-    shared: &SharedData,
-    row: &super::super::inflight::InflightTurnState,
-) -> bool {
-    if row.provider != ProviderKind::Claude.as_str() {
-        return false;
-    }
-    let key = TurnKey::new(
-        ChannelId::new(row.channel_id),
-        row.effective_finalizer_turn_id(),
-        row.born_generation,
-    )
-    .with_episode_nonce(row.turn_nonce.as_deref());
-    shared
-        .turn_finalizer
-        .native_holds(key)
-        .await
-        .unwrap_or(true)
-}
-
-pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntry>) {
-    match msg {
-        FinalizeMsg::NativeAbstain {
-            input,
-            finish,
-            shared,
-            ack,
-        } => {
-            let channel = input.ticket.channel_id;
-            let result = super::terminal_handler::native_supply::native_abstain::handle(
-                *input, finish, &shared, ledger,
-            );
-            if finish.is_some() && result == Ok(true) {
-                TurnFinalizer::reoffer_native(channel);
-            }
-            let _ = ack.send(result);
-        }
-        FinalizeMsg::NativeRemember { work, ack } => {
-            let _ = ack.send(super::terminal_handler::native_supply::remember(
-                ledger, &work,
+        Ok(_) => {
+            return Err(StoreError::Corrupt(
+                "legacy native history not a file".into(),
             ));
         }
-        FinalizeMsg::NativeInputs { channel, ack } => {
-            let (mut inputs, mut restored) = (Vec::new(), Vec::new());
-            for entry in ledger.values().filter(|e| e.turn_key.channel_id == channel) {
-                inputs.extend(entry.native_inputs.values().cloned());
-                restored.extend(entry.native_boot_inputs.values().cloned());
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
+    };
+    let custody = native_activation_custody(&base, &ProviderKind::Claude, |file| {
+        confirm_legacy_file(&base, file).map_err(LegacyCustodyError)
+    })
+    .map_err(|error| error.0)?;
+    let writer = process_readiness();
+    let complete = |saved: &Settlement| {
+        if saved.not_sent() {
+            return saved.outcome.is_none()
+                && !saved.cleanup_complete
+                && saved.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
+                && !saved.extra.contains_key("control_intent");
+        }
+        saved.cleanup_complete
+            && saved
+                .outcome
+                .as_ref()
+                .is_some_and(|outcome| match &outcome.disposition {
+                    Disposition::WithdrawnNotExecuted => saved.withdrawal_notice,
+                    Disposition::TransferredUnverified => false,
+                    _ => true,
+                })
+    };
+    let outstanding =
+        |channel| format!("legacy native settlement still owes work in channel {channel}");
+    let same_identity = |current: &Settlement, captured: &Settlement| {
+        let (exact, old) = (&current.ticket, &captured.ticket);
+        exact.channel_id == old.channel_id
+            && exact.key == old.key
+            && exact.owning_episode == old.owning_episode
+            && exact.extra == old.extra
+            && old
+                .source
+                .as_ref()
+                .is_none_or(|source| exact.source.as_ref() == Some(source))
+            && captured
+                .outcome
+                .as_ref()
+                .is_none_or(|outcome| current.outcome.as_ref() == Some(outcome))
+            && (!captured.not_sent() || current.not_sent())
+            && (captured.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
+                || !current.not_sent())
+    };
+    let mut exact = std::collections::BTreeMap::new();
+    let key = |scope: &str, saved: &Settlement| {
+        serde_json::to_string(&saved.ticket.key)
+            .map(|attempt| (scope.to_owned(), saved.ticket.channel_id, attempt))
+            .map_err(|error| StoreError::Corrupt(error.to_string()))
+    };
+    for record in &history {
+        let saved = &record.settlement;
+        let channel = saved.ticket.channel_id;
+        if writer.is_hosted(channel) {
+            return Err(StoreError::Unconfirmed(format!(
+                "legacy native writer still holds channel {channel}"
+            )));
+        }
+        if !complete(saved)
+            || exact
+                .insert(key(&record.namespace, saved)?, saved)
+                .is_some()
+        {
+            return Err(StoreError::Reservation(outstanding(channel)));
+        }
+    }
+    for record in custody.iter().filter(|row| complete(&row.settlement)) {
+        let saved = &record.settlement;
+        match exact.entry(key(&record.namespace, saved)?) {
+            std::collections::btree_map::Entry::Occupied(mut current) => {
+                if !same_identity(current.get(), saved) {
+                    if !same_identity(saved, current.get()) {
+                        return Err(StoreError::Reservation(outstanding(
+                            saved.ticket.channel_id,
+                        )));
+                    }
+                    current.insert(saved);
+                }
             }
-            let _ = ack.send((inputs, restored));
-        }
-        FinalizeMsg::NativeBoot {
-            inputs,
-            step,
-            shared,
-            ack,
-        } => {
-            let channels: std::collections::HashSet<_> = if matches!(step, RestoreStep::Register) {
-                inputs
-                    .iter()
-                    .map(|input| input.identity().1.channel_id)
-                    .collect()
-            } else {
-                Default::default()
-            };
-            let result = native_restore::restore(inputs, step, &shared, ledger).await;
-            for channel in channels {
-                TurnFinalizer::reoffer_native(channel);
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(saved);
             }
-            let _ = ack.send(result);
         }
-        FinalizeMsg::NativeBootReady { channel, ack } => {
-            let ready = ledger
-                .values()
-                .filter(|e| e.turn_key.channel_id == channel)
-                .all(|entry| entry.native_boot_inputs.values().all(|input| input.settled));
-            let _ = ack.send(ready);
+    }
+    for record in &custody {
+        let saved = &record.settlement;
+        let channel = saved.ticket.channel_id;
+        let captured = exact.get(&key(&record.namespace, saved)?);
+        if writer.is_hosted(channel) {
+            return Err(StoreError::Unconfirmed(format!(
+                "legacy native writer still holds channel {channel}"
+            )));
         }
-        FinalizeMsg::NativeRegister {
-            key,
-            actor,
-            history,
-            namespace,
-            ticket,
-            shared,
-            ack,
-        } => {
-            let result = async {
-                let id =
-                    serde_json::to_string(&(&namespace, &ticket.key)).map_err(|e| e.to_string())?;
-                let primary = ticket.owning_episode.is_some();
-                let prepared = super::terminal_handler::NativePrepared::capture(
-                    &history, &namespace, *ticket, key, actor, &shared,
-                )
-                .await?;
-                if primary && !ledger.contains_key(&key.exact_key()) {
-                    return Err(START_MISSING.into());
-                }
-                let entry = ledger.entry(key.exact_key()).or_insert_with(|| {
-                    LedgerEntry::registered(
-                        key,
-                        ProviderKind::Claude,
-                        RelayOwnerKind::None,
-                        None,
-                        CompletionAdmissionPlan::Immediate,
-                        None,
-                    )
-                });
-                if entry.phase == Phase::Finalized {
-                    return Err("native episode already finalized".into());
-                }
-                if entry
-                    .native_inputs
-                    .get(&id)
-                    .is_some_and(|existing| !existing.same_control_scope(&prepared))
-                {
-                    return Err("native control scope replaced".into());
-                }
-                prepared.install_control(&history, &shared).await?;
-                if let std::collections::hash_map::Entry::Vacant(slot) =
-                    entry.native_inputs.entry(id.clone())
-                {
-                    slot.insert(Arc::new(prepared));
-                    TurnFinalizer::reoffer_native(key.channel_id.get());
-                }
-                if primary {
-                    entry.completion_admission.native_input = Some(false);
-                }
-                Ok(id)
-            }
-            .await;
-            let _ = ack.send(result);
+        if !captured.is_some_and(|current| same_identity(current, saved)) {
+            return Err(StoreError::Reservation(outstanding(channel)));
         }
-        FinalizeMsg::NativeKeyed {
-            key,
-            input,
-            keyed,
-            history,
-            shared,
-            ack,
-        } => {
-            let result = async {
-                let entry = ledger
-                    .get_mut(&key.exact_key())
-                    .ok_or("native entry missing")?;
-                let prepared = entry
-                    .native_inputs
-                    .get(&input)
-                    .ok_or("native registration missing")?;
-                if keyed {
-                    #[cfg(any(test, feature = "test-support"))]
-                    super::terminal_handler::native_supply::source_binding::bind_before_key_witness()
-                        .await;
-                    return prepared.any_key(&history);
-                }
-                let removed = prepared.remove_control(&history, &shared).await;
-                if entry.native_inputs.remove(&input).is_some() {
-                    TurnFinalizer::reoffer_native(key.channel_id.get());
-                }
-                if entry.native_inputs.is_empty() {
-                    entry.completion_admission.native_input = None;
-                }
-                removed
-            }
-            .await;
-            let _ = ack.send(result);
-        }
-        FinalizeMsg::NativeSettled { key, actor, ack } => {
-            let settled = ledger.get(&key.exact_key()).is_some_and(|entry| {
-                entry.phase == Phase::Finalized
-                    && entry.completion_admission.native_input == Some(true)
-                    && !entry.native_debt_pending()
-                    && entry
-                        .native_inputs
-                        .values()
-                        .any(|input| input.owns_bridge(key, Some(actor)))
-            });
-            let _ = ack.send(settled);
-        }
-        FinalizeMsg::NativeScope { key, actor, ack } => {
-            let owned = ledger.get(&key.exact_key()).is_some_and(|entry| {
-                entry
-                    .native_inputs
-                    .values()
-                    .any(|input| input.owns_bridge(key, actor))
-                    || (actor.is_none()
-                        && entry
-                            .native_boot_inputs
-                            .values()
-                            .any(|input| input.identity().1.owning_episode.is_some()))
-            });
-            let _ = ack.send(owned);
-        }
-        _ => unreachable!("native custody dispatcher received another message"),
+    }
+    legacy_queue_quiescent(owned, &base, namespace, |channel| writer.is_hosted(channel))
+}
+
+struct LegacyCustodyError(crate::services::turn_orchestrator::native_settlement::StoreError);
+
+impl From<String> for LegacyCustodyError {
+    fn from(reason: String) -> Self {
+        Self(crate::services::turn_orchestrator::native_settlement::StoreError::Reservation(reason))
     }
 }
 
-pub(super) fn boot_pending(entry: &LedgerEntry) -> bool {
-    entry
-        .native_boot_inputs
-        .values()
-        .any(|input| !input.settled)
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures {
+    use super::*;
+    use crate::services::turn_orchestrator::native_settlement::{AttemptId, boot::ActivationRoot};
+    use crate::services::turn_orchestrator::{
+        PendingQueueItem, queued_head::v2_types::PreparedPayload,
+    };
+    use std::path::Path;
+
+    pub fn activate(shared: &SharedData, base: &Path) {
+        use crate::services::discord::shared_state::ChannelOwners;
+        let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(base).unwrap();
+        let namespace = format!("claude/{}", shared.token_hash);
+        let active = ActivationRoot::activate(&root, base, &namespace, || Ok(())).unwrap();
+        assert!(
+            shared
+                .restart
+                .native_channel_owners
+                .set(ChannelOwners::new(active).unwrap())
+                .is_ok()
+        );
+    }
+
+    pub async fn keyed(shared: &SharedData, ticket: &Ticket, nonce: &str) -> AttemptId {
+        use crate::services::tui_input::human_frame::history::v2::native::Intent;
+        use sha2::{Digest, Sha256};
+        let source = ticket.source.as_ref().unwrap();
+        let channel = ChannelId::new(ticket.channel_id);
+        let episode = ticket.owning_episode.clone().unwrap();
+        let identity = serde_json::json!({
+            "author_id": 7, "message_id": episode.user_message_id, "channel_id": ticket.channel_id,
+            "queued_generation": 1, "text": "한국어 원본 입력"
+        });
+        let original: PendingQueueItem = serde_json::from_value(identity).unwrap();
+        let attempt = serde_json::from_value(serde_json::json!({
+            "nonce": nonce, "provider": "claude", "target": source.target,
+            "source": {"kind": "existing", "session_id": source.session_id,
+                "transcript": source.transcript, "file": source.file, "offset": source.offset}
+        }))
+        .unwrap();
+        let mailbox = shared.mailbox(channel);
+        let persistence = crate::services::discord::queue_dispatch::persistence_context(
+            shared,
+            &ProviderKind::Claude,
+            channel,
+        );
+        mailbox
+            .v2_ensure_channel(&persistence, channel)
+            .await
+            .unwrap();
+        let item = original.clone();
+        let key = mailbox
+            .v2_request(move |slot| {
+                let slot = slot.as_mut().unwrap();
+                assert!(slot.enqueue(&item)?);
+                let digest = hex::encode(Sha256::digest(item.text.as_bytes()));
+                slot.reserve(
+                    attempt,
+                    PreparedPayload {
+                        frame: item.text,
+                        digest,
+                        attribution: Intent::Primary(episode).attribution(&[]),
+                        followers: Vec::new(),
+                    },
+                )
+            })
+            .await
+            .unwrap();
+        let owners = shared.restart.native_channel_owners.get().unwrap();
+        let owner = owners.channel(channel.get()).await.unwrap();
+        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let (id, permit) = owner
+            .lock()
+            .await
+            .prepare_first_key(&mailbox, &key, &original, now)
+            .await
+            .unwrap();
+        drop(permit.consume(&key).unwrap());
+        owners
+            .bind_source_for_tests(channel.get(), &id, source.clone(), 1)
+            .await
+            .unwrap();
+        mailbox
+            .v2_request(move |slot| {
+                slot.as_mut()
+                    .unwrap()
+                    .approve_native_first_key(&key, &|| now)
+            })
+            .await
+            .unwrap();
+        let mut store = owner.lock().await;
+        store.authorize_first_key(&id).await.unwrap();
+        store.retain_native_custody(&mailbox, &id).await.unwrap();
+        id
+    }
 }
-
-pub use super::terminal_handler::native_supply::port as supply_port;
-
-pub use native_restore::validate_record as validate_saved_record;

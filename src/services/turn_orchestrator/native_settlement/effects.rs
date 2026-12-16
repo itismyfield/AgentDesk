@@ -6,7 +6,12 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectReason {
     Outcome,
-    ClassifierRefused { notice_key: String },
+    ClassifierRefused {
+        notice_key: String,
+    },
+    OperatorReleased {
+        hold_bound_notice: Option<uuid::Uuid>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +46,11 @@ impl EffectCapture {
             }
             (None, None) if self.origins.is_empty() => {}
             _ => return Err(Refusal::EffectMismatch),
+        }
+        if matches!(&self.reason, EffectReason::OperatorReleased { .. })
+            && (outcome.disposition != Disposition::OperatorReleased || self.row.is_none())
+        {
+            return Err(Refusal::EffectMismatch);
         }
         if let EffectReason::ClassifierRefused { notice_key } = &self.reason
             && (attribution.key.attempt.provider != "claude"
@@ -234,6 +244,9 @@ impl ChannelSettlement {
                 Ok(true)
             }
             EffectEvent::Claim(attempt) => {
+                if !self.effect_ready(&attempt) {
+                    return Ok(false);
+                }
                 let debt = next
                     .effects
                     .get_mut(&attempt)
@@ -271,9 +284,11 @@ impl ChannelSettlement {
                             .is_some_and(|clear| clear.withholds_wake(id));
                         None
                     }
-                    (WithdrawalNotice | CloseRefusal, Done) => {
-                        debt.primary.then_some(TerminalReceipt)
-                    }
+                    (WithdrawalNotice | CloseRefusal, Done) => Some(if debt.primary {
+                        TerminalReceipt
+                    } else {
+                        ObserveAck
+                    }),
                     (TerminalReceipt, Done) => Some(Projection),
                     (Projection, ProjectionRetired | ProjectionSuperseded) => {
                         debt.superseded = confirmation == ProjectionSuperseded;
@@ -300,6 +315,9 @@ impl ChannelSettlement {
                 }
                 if done {
                     self.transition(next, id, &Command::AckCleanup, Origin::Effect)?;
+                    if let Some(clear) = next.clear.as_mut() {
+                        clear.finished_effects(id);
+                    }
                 }
                 Ok(true)
             }
@@ -327,6 +345,24 @@ impl ChannelSettlement {
         if saved != outcome || next.effects.contains_key(&attempt) {
             return Err(Refusal::EffectMismatch);
         }
+        let absorbed_membership = capture.proof.as_ref().and_then(|proof| {
+            let evidence = &proof["evidence"];
+            let (start, end) =
+                serde_json::from_value::<(u64, u64)>(evidence["absorbed_range"].clone()).ok()?;
+            let live = input.attribution.as_ref()?.live.as_ref()?;
+            let source = live.ticket.source.as_ref()?;
+            let closer = evidence["closer_range"].get(0)?.as_u64()?;
+            (evidence["namespace"] == attempt.namespace
+                && evidence["ticket"]["key"] == live.ticket.key
+                && matches!(
+                    outcome.disposition,
+                    Disposition::Executed | Disposition::Cancelled
+                )
+                && source.offset <= start
+                && start < end
+                && end <= closer)
+                .then_some((start, end))
+        });
         let first = match (&capture.reason, outcome.disposition, capture.row.is_some()) {
             (EffectReason::ClassifierRefused { .. }, _, _) => EffectStep::CloseRefusal,
             (_, Disposition::Withdrawn, _) if !withdrawal_notice_acked => {
@@ -335,6 +371,14 @@ impl ChannelSettlement {
             (_, _, true) => EffectStep::TerminalReceipt,
             _ => EffectStep::ObserveAck,
         };
+        if let Some(range) = absorbed_membership
+            && let Some(live) = next
+                .attempts
+                .get_mut(&attempt)
+                .and_then(|input| input.attribution.as_mut()?.live.as_mut())
+        {
+            live.absorbed_membership = Some(range);
+        }
         next.effects.insert(
             attempt,
             EffectDebt {
@@ -350,6 +394,15 @@ impl ChannelSettlement {
             },
         );
         Ok(())
+    }
+
+    pub fn effect_ready(&self, id: &AttemptId) -> bool {
+        !self.committed.clear.as_ref().is_some_and(|clear| {
+            clear.holds_cancel_effect(id)
+                && self.committed.attempts.get(id).is_some_and(|attempt| {
+                    matches!(attempt.phase.control(), Some(Control::Cancelled { .. }))
+                })
+        })
     }
 
     pub fn effect_claim(&self, id: &AttemptId) -> Option<EffectClaim> {
@@ -405,6 +458,15 @@ impl ChannelStore {
         };
         self.commit_event(SettlementEvent::Effect(event)).await?;
         Ok(())
+    }
+
+    pub async fn retire_effect(&mut self, attempt: &AttemptId) -> Result<(), StoreError> {
+        self.commit_event(SettlementEvent::Attempt {
+            attempt: attempt.clone(),
+            command: Command::Retire,
+        })
+        .await
+        .map(|_| ())
     }
 
     pub async fn claim_effect(

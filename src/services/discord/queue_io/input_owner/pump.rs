@@ -50,7 +50,7 @@ pub async fn submit_front(
     leaf: Leaf,
 ) -> Result<Completion, Failure> {
     let attribution = serde_json::json!({"sources": prepared.sources});
-    submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf).await
+    submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf, None).await
 }
 
 async fn submit_with_attribution(
@@ -60,11 +60,12 @@ async fn submit_with_attribution(
     attribution: serde_json::Value,
     clock: Clock,
     leaf: Leaf,
+    owner: Option<super::cold::NativeOwner>,
 ) -> Result<Completion, Failure> {
     let lane = lane(TargetKey::of(&prepared.attempt)?);
     let _writer = lane.lock().await;
     reserve(mailbox, claim, prepared, attribution).await?;
-    effect::run(mailbox, clock, leaf).await
+    effect::run_with_owner(mailbox, clock, leaf, owner).await
 }
 
 async fn reserve(
@@ -111,6 +112,7 @@ async fn reserve(
         .map_err(Failure::before_effect)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn submit_native_front(
     mailbox: &ChannelMailboxHandle,
     claim: Option<FrontClaim>,
@@ -120,7 +122,29 @@ pub async fn submit_native_front(
     leaf: Leaf,
 ) -> Result<Completion, Failure> {
     let attribution = intent.attribution(&prepared.sources);
-    submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf).await
+    submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf, None).await
+}
+
+pub async fn submit_channel_front(
+    mailbox: &ChannelMailboxHandle,
+    claim: Option<FrontClaim>,
+    prepared: PreparedPayload,
+    intent: crate::services::tui_input::human_frame::history::v2::native::Intent,
+    clock: Clock,
+    leaf: Leaf,
+    owner: Arc<crate::services::discord::native_owners::ChannelOwner>,
+) -> Result<Completion, Failure> {
+    let attribution = intent.attribution(&prepared.sources);
+    submit_with_attribution(
+        mailbox,
+        claim,
+        prepared,
+        attribution,
+        clock,
+        leaf,
+        Some(owner),
+    )
+    .await
 }
 
 #[cfg(test)]

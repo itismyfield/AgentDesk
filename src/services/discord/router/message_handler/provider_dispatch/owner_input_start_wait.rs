@@ -438,68 +438,42 @@ pub(super) mod tests {
     use crate::services::discord::recovery_engine::host_reconcile::{
         HostReconcile, reconcile_hosted,
     };
-    use crate::services::discord::turn_finalizer::native_prepare;
     use crate::services::session_host::herdr_socket_rig_tests as herdr;
     use crate::services::session_host::model::{HostPresence, HostSessionRef};
     use crate::services::session_host::test_support::InjectedPresenceGuard;
     use crate::services::session_host::{self, HerdrExecutionMatch};
-    use crate::services::tui_input::human_frame::history::v2::Registry;
-    use crate::services::tui_input::human_frame::history::v2::native;
-    use HostPresence::Missing;
-    use serde_json::json;
 
     pub(crate) struct Orphan {
         channel: u64,
         nonce: String,
         owner: String,
         token: String,
-        history: Registry,
-        records: Vec<(String, native::Ticket)>,
         rig: herdr::HerdrRig,
         pool: sqlx::PgPool,
     }
 
     impl Orphan {
-        fn with_host(
-            root: &std::path::Path,
-            channel: u64,
-            pool: &sqlx::PgPool,
-            rig: herdr::HerdrRig,
-        ) -> Self {
-            let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-            Self {
-                channel,
-                nonce: format!("{channel:032x}"),
-                owner: ProviderKind::Claude.build_tmux_session_name(&format!("orphan-{channel}")),
-                token: make(None).token_hash.clone(),
-                history: Registry::at(root.join("injected_frames.json")),
-                records: Vec::new(),
-                rig,
-                pool: pool.clone(),
-            }
-        }
-
         pub(crate) async fn install_bound(
             shared: &Shared,
             channel: ChannelId,
-            host: herdr::HerdrRig,
+            rig: herdr::HerdrRig,
         ) -> (Self, InjectedPresenceGuard) {
-            let root = crate::services::discord::runtime_store::runtime_root().unwrap();
-            let mut orphan =
-                Self::with_host(&root, channel.get(), shared.pg_pool.as_ref().unwrap(), host);
-            let (token, nonce) = (shared.token_hash.clone(), orphan.nonce.clone());
-            orphan.leave(&root, ("herdr", &token, &nonce));
+            let channel = channel.get();
+            let orphan = Self {
+                channel,
+                nonce: format!("{channel:032x}"),
+                owner: ProviderKind::Claude.build_tmux_session_name(&format!("orphan-{channel}")),
+                token: shared.token_hash.clone(),
+                rig,
+                pool: shared.pg_pool.as_ref().unwrap().clone(),
+            };
             orphan.seed().await;
-            orphan.mark("spawn_nonce", &nonce);
-            let session = InjectedPresenceGuard::set(HostSessionRef::tmux(&orphan.owner), Missing);
-            native_prepare::BootInputs::prepare_off_worker(root, shared.restart.current_generation)
-                .await
-                .unwrap()
-                .restore(shared)
-                .await
-                .unwrap();
-            assert!(!native_prepare::boot_ready(shared, channel).await);
-            (orphan, session)
+            orphan.mark("spawn_nonce", &orphan.nonce);
+            let guard = InjectedPresenceGuard::set(
+                HostSessionRef::tmux(&orphan.owner),
+                HostPresence::Missing,
+            );
+            (orphan, guard)
         }
 
         pub(crate) fn lose_pane(&self) {
@@ -510,62 +484,34 @@ pub(super) mod tests {
             self.rig.exists(herdr::PROVIDER, false);
         }
 
-        pub(crate) async fn assert_bound(&self) {
+        async fn bound_row(&self) -> rows::HostedObservation {
             let rows::HostedLookup::Found(row) = self.lookup().await else {
                 panic!("lost earlier row")
             };
-            assert!(matches!(row.record, rows::HostedRecord::Known(ref stored)
-                if stored.state == HostedState::Bound && stored.execution_nonce == self.nonce));
-            let (ns, ticket) = &self.records[0];
-            assert!(
-                !self
-                    .history
-                    .native_settlement(ns, ticket)
-                    .unwrap()
-                    .cleanup_complete
-            );
+            assert!(matches!(row.record, rows::HostedRecord::Known(ref record)
+                if record.state == HostedState::Bound && record.execution_nonce == self.nonce));
+            row
         }
 
-        fn leave(&mut self, root: &std::path::Path, execution: (&str, &str, &str)) {
-            self.leave_at(root, execution, (Some(1), &[Some(1)]));
+        pub(crate) async fn assert_bound(&self) {
+            self.bound_row().await;
         }
 
-        fn leave_at(
-            &mut self,
-            root: &std::path::Path,
-            (host, token, nonce): (&str, &str, &str),
-            (primary, sources): (Option<u64>, &[Option<u64>]),
-        ) {
-            use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
-            let id = self.channel * 10 + self.records.len() as u64;
-            let target =
-                json!({"host":host,"owner":self.owner,"root":"/orphan","execution_nonce":nonce});
-            let warm = root.join(format!("warm-{id}.json"));
-            let mut input = Fixture::at_target(warm, id, false, target).input;
-            let at = |mut facts: serde_json::Value, generation: Option<u64>| {
-                if let Some(generation) = generation {
-                    facts["queued_generation"] = json!(generation);
-                }
-                facts
+        pub(crate) async fn bound_source_target(&self) -> serde_json::Value {
+            let rows::HostedRecord::Known(record) = self.bound_row().await.record else {
+                unreachable!()
             };
-            let sources: Vec<_> = (id..)
-                .zip(sources)
-                .map(|(id, generation)| at(json!({"message_id":id}), *generation))
-                .collect();
-            input["identity"] = at(json!({"primary":id,"sources":sources}), primary);
-            let key = json!({"identity":input["identity"],"attempt":input["attempt"]});
-            let namespace = format!("claude/{token}");
-            self.history.prepare(&namespace, &input).unwrap();
-            let ticket = native::Ticket {
-                source: Some(self.history.source(&namespace, &key).unwrap()),
-                key,
-                channel_id: self.channel,
-                owning_episode: None,
-                extra: Default::default(),
-            };
-            self.history.prepare_native(&namespace, &ticket).unwrap();
-            self.records.push((namespace, ticket));
+            serde_json::json!({"host":"herdr","owner":record.owner.logical_key,
+                "root":record.owner.runtime_root,"execution_nonce":record.execution_nonce})
         }
+
+        pub(crate) async fn execution_ended(&self) -> bool {
+            crate::services::herdr_launch::retire::prove(&self.bound_row().await)
+                .await
+                .expect("exact earlier Herdr endpoint")
+                .ended
+        }
+
         fn mark(&self, kind: &str, value: &str) {
             let path = session_host::session_temp_path(&self.owner, kind);
             std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();

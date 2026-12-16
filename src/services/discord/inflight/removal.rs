@@ -817,12 +817,10 @@ fn load_inflight_probe_with_scope(
 pub mod boot_custody;
 use boot_custody::inflight_age_secs_for_path;
 pub use boot_custody::inflight_runtime_root;
+#[cfg(unix)]
+pub(in crate::services::discord) use boot_custody::native_activation_custody;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use boot_custody::persist_native_boot_record;
-#[cfg(unix)]
-pub(in crate::services::discord) use boot_custody::{
-    native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
-};
 pub(in crate::services::discord) mod boot_reaper;
 pub mod custody_notice;
 pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
@@ -991,6 +989,3 @@ pub(super) mod nondestructive_loader_tests {
         assert_eq!((second.already_ran, second.kept), (true, 7));
     }
 }
-
-#[cfg(all(test, unix))]
-mod native_input_tests;

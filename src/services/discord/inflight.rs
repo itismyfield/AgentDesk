@@ -138,17 +138,13 @@ pub use self::rebind_reap::{
 };
 pub mod removal;
 pub use removal::fence_custody_notice;
-#[cfg(all(test, unix))]
-use removal::persist_native_boot_record;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/removal/stale_read_test_support.rs"]
 pub mod stale_read_test_support;
+#[cfg(unix)]
+pub(in crate::services::discord) use removal::native_activation_custody;
 #[cfg(any(test, feature = "test-support"))]
 pub use removal::{invalidate_stale_generation_scoped, load_inflight_probe_scoped};
-#[cfg(unix)]
-pub(in crate::services::discord) use removal::{
-    native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
-};
 pub mod restart_mark;
 #[cfg(test)]
 pub(in crate::services::discord) use self::removal::custody_notice_text;
@@ -269,6 +265,8 @@ pub use self::clear_store::{
     refresh_inflight_last_offset_if_matches_identity,
     request_inflight_abandon_for_captured_episode, row_is_current_generation,
 };
+#[cfg(unix)]
+pub(in crate::services::discord) use self::clear_store::{rename_locked_row, unlink_locked_row};
 // `clear_*_in_root` seams reached by inflight-core in production (health recovery
 // engine): the clear child declares them `pub(in crate::services::discord)`.
 pub use self::clear_store::{
@@ -279,9 +277,10 @@ pub use self::clear_store::{
 use self::clear_store::normalize_response_sent_offset;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::clear_store::refresh_inflight_last_offset_if_matches_identity_in_root;
+pub(in crate::services::discord) use finalizer_identity::parse_inflight_state_content;
 use finalizer_identity::{
-    backfill_finalizer_turn_id_under_lock, parse_inflight_state_content,
-    parse_inflight_state_content_with_finalizer_backfill, read_inflight_state_content,
+    backfill_finalizer_turn_id_under_lock, parse_inflight_state_content_with_finalizer_backfill,
+    read_inflight_state_content,
 };
 use std::fs;
 use std::path::{Path, PathBuf};

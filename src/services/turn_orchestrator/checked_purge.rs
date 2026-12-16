@@ -29,7 +29,7 @@ pub(super) fn purge_queue(
             .as_ref()
             .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed))
     {
-        if super::policy_close::admit_control(&state, channel_id, false).is_err() {
+        if super::policy_close::permit_ordinary_release(&state).is_err() {
             let _ = reply.send(PurgeQueueResult {
                 queued_head_refused: true,
                 own_files_removed: Some(0),

@@ -415,7 +415,13 @@ mod tests {
         if let Ok(input) = std::env::var("ADK_ISOLATED_CLI_ARGS") {
             let args: Vec<String> = serde_json::from_str(&input).unwrap();
             let cli = Cli::try_parse_from(args).unwrap();
-            crate::cli::run::execute(cli.command.unwrap(), cli.json).unwrap();
+            crate::cli::run::execute(
+                cli.command.unwrap(),
+                cli.json,
+                #[cfg(unix)]
+                crate::services::discord::commands::control::native::clear_ports,
+            )
+            .unwrap();
             std::process::exit(0);
         }
     }

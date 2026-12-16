@@ -96,7 +96,15 @@ async fn release(
             .channel_binding(&channel)
             .is_some_and(|binding| binding.tmux_session_name != logical)
         || inflight::before_start_receipt_present(provider, channel.get())
-        || turn_finalizer::native_prepare::holds_row(shared, &row).await
+        || shared
+            .holds_native_projection(
+                &row.provider,
+                row.channel_id,
+                row.effective_finalizer_turn_id(),
+                row.born_generation,
+                row.turn_nonce.as_deref(),
+            )
+            .await
     {
         return None;
     }

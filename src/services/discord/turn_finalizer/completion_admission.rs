@@ -9,8 +9,6 @@ pub enum CompletionAdmissionPlan {
 
 #[derive(Clone, Copy, Debug)]
 pub struct CompletionAdmission {
-    #[cfg(unix)]
-    pub native_input: Option<bool>,
     pub(super) plan: CompletionAdmissionPlan,
     pub(super) mailbox_released: bool,
     pub operator_released: bool,
@@ -24,8 +22,6 @@ pub struct CompletionAdmission {
 impl CompletionAdmission {
     pub fn new(plan: CompletionAdmissionPlan) -> Self {
         Self {
-            #[cfg(unix)]
-            native_input: None,
             plan,
             mailbox_released: false,
             operator_released: false,
@@ -65,10 +61,6 @@ impl CompletionAdmission {
 
     /// Whether the next claim would publish; it changes nothing.
     pub(super) fn claimable(&self) -> bool {
-        #[cfg(unix)]
-        if let Some(settled) = self.native_input {
-            return settled && self.mailbox_released && !self.queue_eligible_published;
-        }
         let barrier_satisfied = self.mailbox_released
             && match self.plan {
                 CompletionAdmissionPlan::Immediate => true,

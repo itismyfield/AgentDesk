@@ -847,13 +847,13 @@ enum Wait {
 async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
     use crate::services::discord::receipt_settle::settle_marked_row;
     use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
-    use crate::services::discord::turn_finalizer::native_prepare::boot_ready;
+    use crate::services::discord::turn_finalizer::native_prepare::ingress_ready;
     use crate::services::discord::turn_presence::activity::{Activity, activity_now};
-    if !boot_ready(shared, channel).await {
+    if !ingress_ready(shared, channel).await {
         // An earlier execution may exit without retiring or changing its native input's ledger.
         let shared = shared.clone();
         let read = move || {
-            if tokio::runtime::Handle::current().block_on(boot_ready(&shared, channel)) {
+            if tokio::runtime::Handle::current().block_on(ingress_ready(&shared, channel)) {
                 Screen::Ready
             } else {
                 Screen::Unknown
@@ -1137,7 +1137,7 @@ async fn start_idle(
         refusal: refusal.clone(),
     };
     let now = (std::time::SystemTime::now(), std::time::Instant::now());
-    let join = crate::services::turn_orchestrator::pending_queue_persistence::joined_intervention;
+    let join = crate::services::turn_orchestrator::joined_intervention;
     let intervention = join(front.1, owner.claim.followers(), now);
     #[cfg(any(test, feature = "test-support"))]
     let owner = match root_recovery_probe::root_recovery_launch(channel, owner, &intervention.text)

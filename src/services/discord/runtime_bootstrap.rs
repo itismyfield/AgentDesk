@@ -91,6 +91,9 @@ struct GatewayLeaseTask {
 }
 
 pub(crate) struct RunBotContext {
+    #[cfg(unix)]
+    pub(crate) native_clear_ports:
+        fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
     pub(crate) replay_restart:
         Option<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
     pub(crate) global_active: Arc<std::sync::atomic::AtomicUsize>,
@@ -210,6 +213,8 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         tracing::error!("invalid Codex source mode; new Codex launches are refused");
     }
     let RunBotContext {
+        #[cfg(unix)]
+        native_clear_ports,
         replay_restart,
         global_active,
         global_finalizing,
@@ -366,7 +371,14 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     // passes here after the generation is allocated and before any mint surface.
     // Only the utility branch leaves earlier: it builds no runtime or mint surface. Its
     // doctor handles only health-registered runtimes, which register after their reaper.
-    if !queued_recovery::prepare_native_boot(&shared, &provider).await {
+    if !queued_recovery::prepare_native_boot(
+        &shared,
+        &provider,
+        #[cfg(unix)]
+        native_clear_ports,
+    )
+    .await
+    {
         return;
     }
     // Turn mode is fixed before the relay restores pending starts for the channels it confirms.

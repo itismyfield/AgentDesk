@@ -735,7 +735,6 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 }
             };
-            let receipt_decision = kept.receipt_decision.take();
             let has_open_barrier = kept.has_open_barrier;
             let Some(native) = self.native.as_ref() else {
                 continue;
@@ -800,9 +799,6 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                if receipt_decision.is_some_and(|decision| decision.holds(&observed, &origin)) {
-                    continue;
-                }
                 in_progress = true;
                 let Ok((current, _)) = port
                     .inner
