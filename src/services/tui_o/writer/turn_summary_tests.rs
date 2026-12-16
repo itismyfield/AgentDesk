@@ -94,6 +94,34 @@ fn codex_footer_uses_matching_rollout_settings_and_kst_end_date() {
 }
 
 #[test]
+fn settled_replay_preserves_codex_context_and_bodyless_turn_until_terminal_error() {
+    let source = crate::services::tui_o::shadow::SourceId {
+        session_id: "codex-summary".into(),
+        path: "/fixture/rollout.jsonl".into(),
+        dev: 1,
+        ino: 2,
+    };
+    let mut derive = enabled(ShadowProvider::Codex, inputs(None));
+    derive.enter_source(&source);
+    derive.derive(&record(json!({"type":"turn_context","payload":{
+        "turn_id":"ours","model":"gpt-6.2-sol"
+    }})));
+    let pending = derive.ready_to_certify(&source);
+    derive.derive(&event("task_started", Some("ours"), None));
+    let open = derive.ready_to_certify(&source);
+    assert!(!derive.has_pending_parked_projection(&source.path));
+    let work = derive.derive(&record(json!({"type":"event_msg","payload":{
+        "type":"task_complete","turn_id":"ours","error":{"message":"quota exceeded"},
+        "codex_error_info":"usage_limit_exceeded"
+    }})));
+    assert_eq!(pieces(&work)[0].unit_key.native_key, "ours#terminal_error");
+    assert_eq!(
+        [pending, open, derive.ready_to_certify(&source)],
+        [false, false, true]
+    );
+}
+
+#[test]
 fn bodyless_codex_quota_terminal_yields_only_its_own_guidance() {
     let fixture =
         include_str!("../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");

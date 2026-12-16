@@ -26,6 +26,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         &mut self,
         piece: &PieceWork,
         admission: Option<Admission<'_>>,
+        settled_coord: Option<SettledCoord>,
     ) -> Step {
         let ledger = self.store.ledger();
         if ledger.excluded(&piece.unit_key).is_some() {
@@ -80,6 +81,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     .record(LedgerEntry::Excluded {
                         unit_key: piece.unit_key.clone(),
                         reason: "tool_card_empty".into(),
+                        settled_coord,
                     })
                     .map_or_else(|step| step, |()| Step::Done);
             }
@@ -127,7 +129,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let local_retry =
             (approved.is_none() && admission.is_none() && retry_owner == OriginalGate::SendLocal)
                 .then_some(LocalRetryMark::Budget);
-        self.send_piece(&piece, admission, local_retry, approved)
+        self.send_piece(&piece, admission, local_retry, approved, settled_coord)
             .await
     }
 }

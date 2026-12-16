@@ -115,6 +115,7 @@ fn posted(state: &mut LedgerState, serial: u64, msg_id: u64) {
             serial,
             msg_id,
             confirmation,
+            settled_coord: None,
         },
     );
 }
