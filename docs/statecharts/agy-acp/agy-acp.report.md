@@ -433,3 +433,32 @@ pathless print interruption.
 | `BootObservedUnsent` / `BootPendingInherit` | Boot checks the same Pending execution, durable source and O reservation. An unplaced launch requires its binding context, 60 seconds of quiet, an authorized server witness and a pane census. A placed launch requires proof that its root ended. Live, ambiguous or admitted input stays held. |
 
 The updated recorded-preparation model treats each real-time deadline as an abstract transition. Once boot verifies that the execution ended, a later launch failure cannot replace that evidence with an unknown observation. TLC checked 16,865 distinct states with the base configuration and found no errors.
+
+### Queue completion with a waiting successor (#8339, c3)
+
+In [AgyAcpQueueCompletion](AgyAcpQueueCompletion.tla), a recorded execution
+cannot admit the next input until its predecessor is complete. The old judge
+could see a waiting input every time: `ScheduleWake → JudgeHead (held) →
+RetryWake → PersistHandoff → RefuseUnsettled` returns to the same state.
+A scheduled wake and an attempted kickoff are not durable receipts.
+
+| Queue policy | TLC 2.19 result | Evidence |
+|---|---|---|
+| [Before](AgyAcpQueueCompletionBefore.cfg) | RED, exit 13 | `QueueWakeProgress` fails even with readable, aligned heads and no restart. |
+| [Skip the check](AgyAcpQueueCompletionSkip.cfg) | RED, exit 12 | `CompleteNeedsQueueEvidence` fails: the journal reaches Complete without a verdict. |
+| [Verify custody](AgyAcpQueueCompletion.cfg) | GREEN, exit 0, 150 distinct states | All three invariants and `QueueWakeProgress` hold, including acceptance of the waiting input. |
+| [Cutover](AgyAcpCutoverQueueCompletion.cfg) | GREEN, exit 0, 24 distinct states | Drop and recorded membership remain exclusive. |
+
+`aligned` represents the mailbox and checked storage agreeing after restore.
+With neither a reservation nor a marker, `judge_head` accepts a waiting
+head as `DurableHandoff` only when the trusted queue and actor have the
+same primary, ordered source generations and canonical payload. A one-sided
+head, unresolved injection or disagreement stays held. The verdict neither
+dequeues the input nor claims its execution. Only the existing dispatch
+path takes the head, writes the marker and starts the successor.
+
+A crash drops the volatile agreement, reservation and wake, not the stored
+head. Progress assumes the existing restore, wake and backstop paths run
+fairly once storage stabilizes. No claim is made for an unrecoverable
+snapshot. The scoped checker matched all four configurations, including
+both expected counterexamples. These are model checks, not a live ACP run.
