@@ -562,7 +562,7 @@ impl UnitDeriver {
         }
     }
 
-    pub fn classifier_target_for_record<'a>(
+    pub fn classifier_target<'a>(
         &mut self,
         row: &'a serde_json::Value,
     ) -> Option<&'a str> {
@@ -592,7 +592,7 @@ impl UnitDeriver {
     }
 
     fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
-        let Some(target) = self.classifier_target_for_record(row) else {
+        let Some(target) = self.classifier_target(row) else {
             return Vec::new();
         };
         if version < crate::services::tui_o::shadow::SAFETY_CLASSIFIER_VERSION {

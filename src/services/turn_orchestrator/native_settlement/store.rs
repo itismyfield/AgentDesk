@@ -789,7 +789,7 @@ impl ChannelStore {
         self.settlement().committed.floor.routes.get(source)
     }
 
-    pub fn source_bindings(&self, nonce: &str) -> Vec<(SourceId, SourceBinding)> {
+    pub fn source_bindings(&self, logical: &str, nonce: &str) -> Vec<(SourceId, SourceBinding)> {
         self.settlement()
             .committed
             .floor
@@ -797,6 +797,7 @@ impl ChannelStore {
             .iter()
             .filter(|(_, route)| {
                 route.release.is_none() && route.seal.is_none() && route.binding.nonce == nonce
+                    && route.binding.logical == logical
             })
             .map(|(source, route)| (source.clone(), route.binding.clone()))
             .collect()

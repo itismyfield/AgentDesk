@@ -7,6 +7,7 @@ use std::{
 
 use poise::serenity_prelude::MessageId;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tracing::Instrument;
 
 use super::native_control::OriginalGroup;
@@ -59,12 +60,10 @@ struct CapturedProof {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transcript_version: Option<crate::db::session_transcripts::NativeTranscriptRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    classifier_view: Option<serde_json::Value>,
+    classifier_view: Option<Value>,
 }
 
-pub(super) fn capture_effect_row(
-    mut row: InflightTurnState,
-) -> serde_json::Result<serde_json::Value> {
+pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Result<Value> {
     row.full_response = String::new();
     serde_json::to_value(row)
 }

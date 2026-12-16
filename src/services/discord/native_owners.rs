@@ -197,15 +197,11 @@ impl<C, R> ChannelOwners<C, R> {
         let Some(owner) = self.existing(channel).await? else {
             return Ok(());
         };
-        let candidates = owner.lock().await.source_bindings(nonce);
-        for (id, binding) in candidates
-            .into_iter()
-            .filter(|(_, binding)| binding.logical == logical)
-        {
-            let path = std::path::PathBuf::from(&id.path);
+        let candidates = owner.lock().await.source_bindings(logical, nonce);
+        for (id, binding) in candidates {
             let source = crate::services::tui_o::shadow::SourceId {
                 session_id: binding.session.clone(),
-                path,
+                path: std::path::PathBuf::from(&id.path),
                 dev: binding.file[0],
                 ino: id.ino,
             };
@@ -214,9 +210,7 @@ impl<C, R> ChannelOwners<C, R> {
                 let capture = SourceCapture::open(source, through)?;
                 let digest = capture.prefix_hash();
                 if capture.verify_eof(through, &digest)?.dev != binding.file[0] {
-                    return Err(std::io::Error::other(
-                        "native source device differs from binding",
-                    ));
+                    return Err(std::io::Error::other("native source device changed"));
                 }
                 Ok(SourceSeal {
                     binding,

@@ -1,11 +1,9 @@
 use super::*;
 #[cfg(unix)]
-use std::sync::{
-    Arc, Mutex, OnceLock, Weak,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    ffi::OsString, os::unix::fs::MetadataExt,
+    sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicBool, Ordering}},
 };
-#[cfg(unix)]
-use std::{ffi::OsString, os::unix::fs::MetadataExt};
 
 #[cfg(unix)]
 struct Observed {
@@ -144,9 +142,8 @@ pub(super) fn claims_native_projection(
         return Ok(false);
     };
     let runtime = path
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
+        .ancestors()
+        .nth(3)
         .ok_or_else(|| std::io::Error::other("inflight runtime unavailable"))?
         .canonicalize()?;
     crate::services::turn_orchestrator::native_settlement::boot::claims_projection(

@@ -193,7 +193,7 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
             {
                 return Ok(None);
             }
-            let refused = deriver.classifier_target_for_record(&value) == Some(member);
+            let refused = deriver.classifier_target(&value) == Some(member);
             if refusal == Some([offset, next])
                 || (refusal.is_none() && offset >= member_end && refused)
             {
