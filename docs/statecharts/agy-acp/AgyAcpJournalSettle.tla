@@ -89,7 +89,7 @@ TypeOK ==
 
 NoDuplicatePost == posted <= 1
 
-CompleteIsSettled == stage = "Complete" => session = "idle" /\ ~mailbox /\ posted = 1
+CompleteIsSettled == stage = "Complete" => session = "idle" /\ ~mailbox /\ posted >= 1
 
 EventuallySettled == <>(stage = "Complete")
 
