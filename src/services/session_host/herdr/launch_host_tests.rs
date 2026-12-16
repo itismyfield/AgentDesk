@@ -1032,9 +1032,12 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
             let view = registry.view(&stored).unwrap().with_os(Arc::new(os));
             let before = server.methods().len();
             let reading = view.read_execution();
-            assert!(matches!(&reading, PaneReading::Present {
+            assert!(
+                matches!(&reading, PaneReading::Present {
                 provider: PaneProvider::Execution(process), root,
-            } if process.pid == 20 && root.pid == 10), "{reading:?}");
+            } if process.pid == 20 && root.pid == 10),
+                "{reading:?}"
+            );
             let calls = server.methods();
             assert_eq!(calls[before], "session.snapshot");
             assert!(
