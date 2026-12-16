@@ -439,11 +439,12 @@ fn migrated_env_path(env_name: &str) -> Option<std::path::PathBuf> {
     migrated_env_string_inner(env_name, &profile_env, 0).map(std::path::PathBuf::from)
 }
 
+const WORKSPACE_ROOT_ENV: &str = "AGENTDESK_WORKSPACE_ROOT";
 const MIGRATED_RESOLVER_ENV_KEYS: &[&str] = &[
     "HOME",
     "USERPROFILE",
     "AGENTDESK_ROOT_DIR",
-    "AGENTDESK_WORKSPACE_ROOT",
+    WORKSPACE_ROOT_ENV,
     "AGENTDESK_OBSIDIAN_AGENTS_SRC",
     "AGENTDESK_OBSIDIAN_SKILL_ROOT",
 ];
@@ -518,10 +519,8 @@ fn migrated_env_default_value(
         "AGENTDESK_ROOT_DIR" => migrated_env_path_string("HOME", profile_env, depth).map(|home| {
             path_to_string(std::path::PathBuf::from(home).join(".adk").join("release"))
         }),
-        "AGENTDESK_WORKSPACE_ROOT" => {
-            migrated_env_path_string("AGENTDESK_ROOT_DIR", profile_env, depth)
-                .map(|root| path_to_string(std::path::PathBuf::from(root).join("workspaces")))
-        }
+        WORKSPACE_ROOT_ENV => migrated_env_path_string("AGENTDESK_ROOT_DIR", profile_env, depth)
+            .map(|root| path_to_string(std::path::PathBuf::from(root).join("workspaces"))),
         _ => None,
     }
 }

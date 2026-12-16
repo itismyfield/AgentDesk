@@ -84,11 +84,13 @@ extract_identifier_from_title() {
 }
 
 ensure_label() {
-  local repo="$1"
-  local label="$2"
-  local color="$3"
-  local description="$4"
-  gh label create "$label" --repo "$repo" --color "$color" --description "$description" >/dev/null 2>&1 || true
+  local mode="$1" repo="$2" label="$3" color="$4" description="$5"
+  local -a cmd=(gh label create "$label" --repo "$repo" --color "$color" --description "$description")
+  if [[ "$mode" == nightly ]]; then
+    "${cmd[@]}" --force >/dev/null
+  else
+    "${cmd[@]}" >/dev/null 2>&1 || true
+  fi
 }
 
 file_has_exact_line() {
@@ -502,18 +504,20 @@ sync_issue_card_now() {
   fi
 }
 
-configured_ci_agent() {
-  local agent="${AGENTDESK_CI_TRIAGE_AGENT_ID:-}"
+create_ci_issue() {
+  local mode="$1" repo="$2" agent="${AGENTDESK_CI_TRIAGE_AGENT_ID:-}"
+  local -a labels=(--label ci-red)
+  shift 2
+  ensure_label "$mode" "$repo" ci-red B60205 "Main branch CI red triage issue"
   if [[ "$agent" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,43}$ ]]; then
-    printf '%s' "$agent"
+    ensure_label "$mode" "$repo" "agent:$agent" 1D76DB "Assigned to $agent"
+    labels+=(--label "agent:$agent")
   fi
+  gh issue create --repo "$repo" "$@" "${labels[@]}" >/dev/null
 }
 
 create_or_comment_issue() {
-  local repo="$1"
-  local identifier="$2"
-  local run_url="$3"
-  local head_sha="$4"
+  local repo="$1" identifier="$2" run_url="$3" head_sha="$4"
   local title number job_url log_path body
 
   title="$(identifier_title "$identifier")"
@@ -524,24 +528,11 @@ create_or_comment_issue() {
     return 0
   fi
 
-  ensure_label "$repo" "ci-red" "B60205" "Main branch CI red triage issue"
-  local agent
-  local -a labels=(--label ci-red)
-  agent="$(configured_ci_agent)"
-  if [[ -n "$agent" ]]; then
-    ensure_label "$repo" "agent:$agent" "1D76DB" "Assigned to $agent"
-    labels+=(--label "agent:$agent")
-  fi
-
   job_url="$(lookup_current_meta_field "$identifier" 4)"
   log_path="$(lookup_current_meta_field "$identifier" 5)"
   body="$(build_issue_body "$identifier" "$run_url" "$head_sha" "$job_url" "$log_path")"
 
-  gh issue create \
-    --repo "$repo" \
-    --title "$title" \
-    --body "$body" \
-    "${labels[@]}" >/dev/null
+  create_ci_issue main "$repo" --title "$title" --body "$body"
   sync_issue_card_now "$repo"
 }
 
@@ -769,16 +760,7 @@ nightly_triage() {
     printf '\nGitHub records the failure; AgentDesk immediate sync is best-effort.\n'
   } >"$TMP_DIR/nightly-body.md"
   if (( count == 0 )); then
-    # --force updates or creates known labels; errors are mandatory, unlike main's legacy helper.
-    gh label create ci-red --repo "$repo" --color B60205 --description 'Main branch CI red triage issue' --force >/dev/null
-    local agent
-    local -a labels=(--label ci-red)
-    agent="$(configured_ci_agent)"
-    if [[ -n "$agent" ]]; then
-      gh label create "agent:$agent" --repo "$repo" --color 1D76DB --description "Assigned to $agent" --force >/dev/null
-      labels+=(--label "agent:$agent")
-    fi
-    gh issue create --repo "$repo" --title "$title" --body-file "$TMP_DIR/nightly-body.md" "${labels[@]}" >/dev/null
+    create_ci_issue nightly "$repo" --title "$title" --body-file "$TMP_DIR/nightly-body.md"
   else
     if [[ "$state" == closed ]] && (( ! newer_green )); then
       gh issue reopen "$number" --repo "$repo" >/dev/null

@@ -124,9 +124,7 @@ sync_launchd_plist_environment_from_file() {
 }
 
 _apply_launchd_env_file_to_shell() {
-  local env_file="$1"
-  local raw_line parsed key value
-
+  local env_file="$1" raw_line parsed key value
   [ -f "$env_file" ] || return 0
 
   while IFS= read -r raw_line || [ -n "$raw_line" ]; do
