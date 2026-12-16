@@ -1,7 +1,7 @@
-use super::layer_rendering::workspace_has_agentdesk_docs_with;
-use super::manifest::prompt_manifest_profile;
+use poise::serenity_prelude::ChannelId;
+
 use super::runtime_guide::{Bindings, Rendered, render_section};
-use super::{ChannelId, PromptProfiles, SharedPromptProfile, UserRecord};
+use crate::services::discord::UserRecord;
 use crate::services::discord::response_sanitizer::PromptSection;
 use crate::services::provider::ProviderKind;
 
@@ -65,34 +65,16 @@ impl From<&str> for ChannelContext {
 }
 
 pub(super) struct ChannelVm<'a> {
-    context: ChannelContext,
-    participants: &'a [UserRecord],
-    current_path: &'a str,
-    id: ChannelId,
-    profiles: PromptProfiles,
+    pub(super) context: ChannelContext,
+    pub(super) participants: &'a [UserRecord],
+    pub(super) current_path: &'a str,
+    pub(super) id: ChannelId,
+    pub(super) profile: &'static str,
+    pub(super) headless: bool,
     pub(super) docs: bool,
 }
 
-impl<'a> ChannelVm<'a> {
-    pub(super) fn new(
-        context: ChannelContext,
-        participants: &'a [UserRecord],
-        current_path: &'a str,
-        id: ChannelId,
-        profiles: PromptProfiles,
-    ) -> Self {
-        Self {
-            context,
-            participants,
-            current_path,
-            id,
-            profiles,
-            docs: workspace_has_agentdesk_docs_with(current_path, |path| {
-                std::path::Path::new(path).exists()
-            }),
-        }
-    }
-
+impl ChannelVm<'_> {
     pub(super) fn render(&self) -> Option<Rendered> {
         let direct = self.context.kind == ChannelKind::Direct;
         let values = Bindings::default()
@@ -102,16 +84,10 @@ impl<'a> ChannelVm<'a> {
             .value("channel.category", self.context.category.clone())
             .value("current_path", Some(self.current_path.to_owned()))
             .value("provider", self.context.provider.clone())
-            .value(
-                "profile",
-                Some(prompt_manifest_profile(self.profiles.dispatch).to_owned()),
-            )
+            .value("profile", Some(self.profile.to_owned()))
             .flag("dm", direct)
             .flag("thread", self.context.kind == ChannelKind::Thread)
-            .flag(
-                "headless",
-                self.profiles.shared == SharedPromptProfile::Headless,
-            )
+            .flag("headless", self.headless)
             .flag("workspace.docs", self.docs)
             .rows(
                 "participants",

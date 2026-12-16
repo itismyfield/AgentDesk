@@ -208,14 +208,20 @@ pub fn build_system_prompt_with_manifest(
     // routed through the tracker because they are unique by construction
     // and don't benefit from a hash check.
     let mut dedupe_tracker = section_dedupe::PromptSectionTracker::new();
-    let channel = channel_vm::ChannelVm::new(
-        discord_context.into(),
-        channel_participants,
+    let docs = layer_rendering::workspace_has_agentdesk_docs_with(current_path, |path| {
+        std::path::Path::new(path).exists()
+    });
+    let profile_name = manifest::prompt_manifest_profile(profile);
+    let base = channel_vm::ChannelVm {
+        context: discord_context.into(),
+        participants: channel_participants,
         current_path,
-        channel_id,
-        profiles,
-    );
-    let base = channel.render();
+        id: channel_id,
+        profile: profile_name,
+        headless: shared_prompt_profile == SharedPromptProfile::Headless,
+        docs,
+    }
+    .render();
     let channel_key = channel_id.get().to_string();
     let prefix = crate::services::agent_recovery::fallback_prompt_prefix(&channel_key);
     let packet = if inspection || base.is_none() {
@@ -240,10 +246,7 @@ pub fn build_system_prompt_with_manifest(
         prompt_manifest_layers.push(prompt_manifest_layer(
             layer_name,
             &source,
-            Some(format!(
-                "profile={}",
-                manifest::prompt_manifest_profile(profile)
-            )),
+            Some(format!("profile={profile_name}")),
             PromptContentVisibility::UserDerived,
             &system_prompt_owned,
         ));
@@ -345,7 +348,7 @@ pub fn build_system_prompt_with_manifest(
                     layer.is_truncated = shared_prompt.truncated;
                     prompt_manifest_layers.push(layer);
                 }
-            } else if let Some(shared_rules) = shared_agent_rules_lookup(channel.docs) {
+            } else if let Some(shared_rules) = shared_agent_rules_lookup(docs) {
                 shared_rules.append_to(
                     &mut system_prompt_owned,
                     &mut prompt_manifest_layers,
@@ -500,7 +503,7 @@ pub fn build_system_prompt_with_manifest(
 
     if let Some(memory_guidance) = proactive_memory_guidance(
         memory_settings,
-        (current_path, channel.docs),
+        (current_path, docs),
         memory_scope_channel_id,
         role_binding,
         profile,
