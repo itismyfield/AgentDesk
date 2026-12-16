@@ -70,7 +70,7 @@ pub(super) fn promote_provider_bot(
     }
     if staged
         && (!same_credential(&source, &target).unwrap_or(false)
-            || fs::remove_file(&source).is_err())
+            || !remove_file_if_present(&source).unwrap_or(false))
     {
         tracing::warn!(legacy, "provider bot credential cleanup deferred");
     }
