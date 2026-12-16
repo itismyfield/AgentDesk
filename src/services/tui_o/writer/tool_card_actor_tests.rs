@@ -417,13 +417,18 @@ async fn card_post_precedes_edit(channel: u64, notice_first: bool) {
 
 #[tokio::test(start_paused = true)]
 async fn replay_edits_the_posted_card_once_for_two_late_results() {
+    use crate::services::tui_o::writer::actor::{Demand, Undelivered};
     use std::time::Duration;
-    use tokio::time::advance;
+    use tokio::time::{Instant, advance};
 
     let _live = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
-    let (harness, path, source) = switched_over_on(8_800_002, &[]);
+    let (harness, path, bindings) = live_card_fixture(8_800_002);
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("mac-mini"),
+        &[(harness.channel_id, "mac-mini")],
+    );
     let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_ROOT_DIR",
         harness._runtime.path(),
@@ -432,40 +437,52 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
         tui_o: Some(TuiOConfig::default()),
         ..crate::config::Config::default()
     });
-    let bindings = Arc::new(FakeBindings::new());
-    let mut binding = bound(
-        1,
-        None,
-        BindingTarget::Source(source),
-        BindingCause::Startup,
-        None,
-    );
-    binding.channel_id = harness.channel_id;
-    bindings.commit(binding);
+    let spawn = || {
+        super::drain_projection::spawn_owing(
+            harness.writer(),
+            bindings.clone(),
+            ShadowProvider::Claude,
+        )
+    };
+    let observed =
+        async |owed: &mut watch::Receiver<Option<Undelivered>>, demand: &Demand, drained: bool| {
+            let at = Instant::now();
+            let requested = demand.want();
+            let len = std::fs::metadata(&path).unwrap().len();
+            let captured = owed.wait_for(|value| {
+                value.as_ref().is_some_and(|state| {
+                    state.asked >= requested.asked()
+                        && state
+                            .captured
+                            .iter()
+                            .any(|(source, end)| source == &path && *end == len)
+                        && (!drained
+                            || (state.owed == 0
+                                && state.prepared == 0
+                                && state.posting == 0
+                                && state.verified_work == 0))
+                })
+            });
+            tokio::time::timeout(POLL_INTERVAL, captured)
+                .await
+                .expect("writer must publish the requested capture")
+                .unwrap();
+            assert_eq!(
+                Instant::now(),
+                at,
+                "observation must not extend a card window"
+            );
+        };
     for (key, name) in [("one", "Bash"), ("two", "Read")] {
-        append(
-            &path,
-            &native(serde_json::json!({
-                "type": "assistant", "uuid": key, "apiBlockIndex": 0,
-                "message": {"id": key, "content": [{"type": "tool_use", "id": key, "name": name, "input": {}}]},
-            })),
-        );
+        append(&path, &bare_tool(key, name));
     }
-    harness.gate.acquired();
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
-    tokio::task::yield_now().await;
-    for _ in 0..2 {
-        advance(Duration::from_secs(1)).await;
-        tokio::task::yield_now().await;
-    }
+    let (stop, task, mut owed, demand) = spawn();
+    observed(&mut owed, &demand, false).await;
+    advance(Duration::from_secs(2)).await;
+    observed(&mut owed, &demand, true).await;
     halt(stop, task).await;
     assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?\n-# ▸ Read  ?"]);
-    let key = UnitKey {
-        channel_id: harness.channel_id,
-        provider: ShadowProvider::Claude,
-        native_key: "two:0#card".into(),
-        kind: UnitKind::Tool,
-    };
+    let key = card_key(&harness, "two");
     let message = harness.channel().ledger().tool_card_message(&key).unwrap();
 
     let result = |id: &str, error: bool| {
@@ -474,31 +491,31 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
             "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": error, "content": "private"}]},
         }))
     };
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    let (stop, task, mut owed, demand) = spawn();
+    observed(&mut owed, &demand, true).await;
     let wake = || crate::services::tui_o::store::wake::wake(harness.channel_id);
-    tokio::task::yield_now().await;
     append(&path, &result("one", false));
     wake();
-    tokio::task::yield_now().await;
+    observed(&mut owed, &demand, false).await;
     advance(Duration::from_secs(1)).await;
     append(&path, &result("two", true));
     wake();
-    tokio::task::yield_now().await;
+    observed(&mut owed, &demand, false).await;
     assert!(harness.port.edits.lock().unwrap().is_empty());
     let debt =
         || crate::services::tui_o::writer::progress::read(harness.channel_id).map(|p| p.debt);
     assert!(debt().is_some_and(|debt| debt > 0), "{:?}", debt());
     advance(Duration::from_secs(1)).await;
-    polls(1).await;
+    observed(&mut owed, &demand, true).await;
     assert_eq!(debt(), Some(0));
     halt(stop, task).await;
     let expected = [(message.1, "-# ▸ Bash  ✓\n-# ▸ Read  ✗".to_owned())];
     assert_eq!(*harness.port.edits.lock().unwrap(), expected);
 
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
-    tokio::task::yield_now().await;
+    let (stop, task, mut owed, demand) = spawn();
+    observed(&mut owed, &demand, true).await;
     advance(Duration::from_secs(4)).await;
-    tokio::task::yield_now().await;
+    observed(&mut owed, &demand, true).await;
     halt(stop, task).await;
     assert_eq!(harness.port.posts().len(), 1);
     assert_eq!(*harness.port.edits.lock().unwrap(), expected);
