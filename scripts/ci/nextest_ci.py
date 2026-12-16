@@ -50,7 +50,6 @@ UNIFORM_WEIGHT = 1.0
 FALLBACK_PERCENTILE = 0.9
 ISSUE_RE = re.compile(r"^#\d+$")
 BUILD_OPTION_RE = re.compile(r"^[A-Z_][A-Z0-9_]*=[^\s]*$")
-DEFAULT_FILTER_LINE = 'default-filter = "all()"'
 POLICY_KEYS = {"scope", "binary-id", "test", "issue", "expires", "reason"}
 # CLI/env settings outrank the config file and would bypass the generated policy.
 FORBIDDEN_ENV = ("NEXTEST_RETRIES", "NEXTEST_TEST_THREADS", "NEXTEST_FLAKY_RESULT")
@@ -238,57 +237,6 @@ def weights_for(universe, timings):
                      "fallback_seconds": fallback}
 
 
-def _filter_ids(expr, ids):
-    tokens = re.findall(r"(binary_id|test)\(=([\w:.-]+)\)|test\(/([\w:()|^$.-]+)/\)|(not\b|\S)", expr)[::-1]
-    precedence = {"|": 1, "&": 2}
-
-    def parse(level=1):
-        field, exact, regex, op = tokens.pop()
-        if field:
-            index = 0 if field == "binary_id" else 1
-            selected = {t for t in ids if t[index] == exact}
-        elif regex:
-            search = re.compile(regex).search
-            selected = {t for t in ids if search(t[1])}
-        elif op == "not":
-            selected = ids - parse(3)
-        elif op == "(":
-            selected = parse()
-            if tokens.pop()[-1] != ")":
-                raise ValueError
-        else:
-            raise ValueError
-        while tokens and (priority := precedence.get(tokens[-1][-1], 0)) >= level:
-            operator = tokens.pop()[-1]
-            right = parse(priority + 1)
-            selected = selected & right if operator == "&" else selected | right
-        return selected
-
-    matches = parse()
-    if tokens:
-        raise ValueError
-    return matches
-
-
-def _serial_ids(cfg, universe):
-    pending, serial = set(universe), set()
-    for index, override in enumerate(cfg["profile"]["ci"].get("overrides", []), 1):
-        if "test-group" not in override:
-            continue
-        try:
-            if "platform" in override:
-                raise ValueError
-            matches = _filter_ids(override["filter"], pending)
-        except (IndexError, KeyError, TypeError, ValueError, re.error, RecursionError):
-            print(f"::warning::unsupported nextest group filter in CI override {index}; "
-                  f"treating {len(pending)} remaining tests as serial", file=sys.stderr)
-            return serial | pending
-        if cfg.get("test-groups", {}).get(override["test-group"], {}).get("max-threads") == 1:
-            serial.update(matches)
-        pending -= matches
-    return serial
-
-
 def lpt(weights, workers, serial=frozenset()):
     """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index."""
     if not 1 <= workers <= MAX_WORKERS:
@@ -363,22 +311,6 @@ def default_filter(tests):
     return _balanced_or(f"({_exact(b, sorted(n))})" for b, n in sorted(by_binary.items()))
 
 
-def _check_base_config(cfg):
-    ci = cfg.get("profile", {}).get("ci", {})
-    expected = {"default-filter": "all()", "retries": 0, "flaky-result": "fail",
-                "fail-fast": False, "test-threads": 4}
-    for key, value in expected.items():
-        if type(ci.get(key)) is not type(value) or ci.get(key) != value:
-            raise PlanError(f"base config profile.ci.{key} must be {value!r}, got {ci.get(key)!r}")
-    if cfg.get("profile", {}).get("default", {}).get("retries", 0) != 0:
-        raise PlanError("base config profile.default.retries must be 0")
-    for name, profile in cfg.get("profile", {}).items():
-        for override in profile.get("overrides", []):
-            if "retries" in override or "flaky-result" in override:
-                raise PlanError(f"base config profile.{name} overrides may not set retries; "
-                                "use the retry policy file")
-
-
 def _replace_ci_line(lines, old, new):
     """Swap the one `old` line inside [profile.ci]; the same key also appears under other profiles."""
     starts = [i for i, line in enumerate(lines) if line.strip() == "[profile.ci]"]
@@ -390,16 +322,6 @@ def _replace_ci_line(lines, old, new):
     if len(hits) != 1:
         raise PlanError(f"base config [profile.ci] must contain exactly one `{old}` line")
     lines[hits[0]] = new
-
-
-def base_config(base_text, universe):
-    cfg = tomllib.loads(base_text)
-    _check_base_config(cfg)
-    lines = base_text.splitlines()
-    hits = [i for i, line in enumerate(lines) if line.strip() == DEFAULT_FILTER_LINE]
-    if len(hits) != 1:
-        raise PlanError(f"base config must contain exactly one `{DEFAULT_FILTER_LINE}` line")
-    return (tuple(lines), hits[0]), _serial_ids(cfg, universe)
 
 
 def worker_config(base, tests, policy, mode="policy"):
@@ -473,6 +395,8 @@ def only_listed(universe, ignored, path):
 
 
 def cmd_plan(args):
+    from nextest_base_config import base_config
+
     if not (args.scope or "").strip():
         raise PlanError("plan identity needs scope")
     build = build_identity(args)
