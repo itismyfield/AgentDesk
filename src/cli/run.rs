@@ -66,13 +66,6 @@ fn json_cli_error_line(message: &str) -> String {
     serde_json::json!({ "error": message }).to_string()
 }
 
-/// Whether `command` has a JSON output path — either it always emits JSON
-/// (the JSON-only commands and every `direct::run_command` action, which print
-/// via `print_json`) or it accepts a `--json` toggle (the dual-mode commands).
-/// Text-only / operational commands return `false`, and [`execute`] rejects a
-/// global `--json` for them (#4372 r2) instead of silently emitting text with
-/// no machine-readable signal.
-///
 /// The match is intentionally exhaustive with **no wildcard**: adding a new
 /// `Commands` variant will fail to compile here until it is classified, so the
 /// flag's acceptance can never silently drift out of sync with its support.

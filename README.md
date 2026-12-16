@@ -444,9 +444,10 @@ agentdesk api GET /api/health                    # Call any API endpoint
 agentdesk deploy                                 # Build workspace + promote to release
 ```
 
-`agentdesk send` requires the local Full server. It uses the configured loopback
-port or a loopback `AGENTDESK_API_URL`. The default source is `system` and the
-default bot is `announce`. Each invocation gets a new delivery ID. To retry a
+`agentdesk send` posts to `/api/discord/send` on the local Full server. Use
+the configured loopback port or set `AGENTDESK_API_URL` to a loopback origin
+without a path, query or fragment. The default source is `system` and the default
+bot is `announce`. Each invocation gets a new delivery ID. To retry a
 specific operation, supply the same `--delivery-id <ID>` on the first attempt
 and every retry with the same payload. While the server process retains its
 receipts, retries skip confirmed chunks. Check delivery after a lost response

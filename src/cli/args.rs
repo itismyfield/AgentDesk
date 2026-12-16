@@ -58,7 +58,7 @@ pub(crate) enum Commands {
     Send(SendArgs),
     /// Send a trigger-capable agent handoff through the announce bot
     SendToAgent(SendToAgentArgs),
-    /// Read API documentation without HTTP server dependency
+    #[command(about = "Read the bundled API documentation locally")]
     Docs(DocsArgs),
     /// Inspect or explicitly release one turn lease while preserving its session
     TurnLease(super::turn_lease::TurnLeaseArgs),
@@ -74,7 +74,7 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: IntakeOutboxAction,
     },
-    /// Discord utility commands without HTTP server dependency
+    #[command(about = "Run standalone Discord utilities")]
     Discord {
         #[command(subcommand)]
         action: DiscordAction,
@@ -631,6 +631,12 @@ mod tests {
     #[test]
     fn send_loopback_preserves_source_bot_output_and_delivery_identity() {
         let (_server, base, requests) = isolated_api("full");
+        let error = cli_error(invoke(
+            &format!("{base}/unrelated?override="),
+            "agentdesk send --target channel:123 --content unposted",
+        ));
+        assert!(error.contains("loopback Full server"), "{error}");
+        assert!(requests.try_recv().is_err());
         let content = "가".repeat(2001);
         let send = |body: &str, flags: &[&str]| {
             let mut args = vec!["agentdesk", "send", "--target", "channel:123"];
@@ -642,14 +648,14 @@ mod tests {
         let first = requests.try_recv().unwrap();
         assert_eq!(first["path"], "/api/discord/send");
         assert_eq!(first["source_header"], false);
+        assert_eq!(first["media"], "application/json");
         let body = &first["body"];
         assert_eq!(body["target"], "channel:123");
         assert_eq!(body["content"], content);
         assert_eq!(body["source"], "system");
         assert_eq!(body["bot"], "announce");
-        for field in ["correlation_id", "semantic_event_id"] {
-            assert!(!body[field].as_str().unwrap().is_empty());
-        }
+        assert_eq!(body["correlation_id"], "cli:send");
+        assert!(!body["semantic_event_id"].as_str().unwrap().is_empty());
         assert_cli_success(send(
             &content,
             &["--json", "--source", "system", "--bot", "announce"],
