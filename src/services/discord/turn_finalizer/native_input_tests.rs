@@ -5235,6 +5235,39 @@ mod native_closed_lease {
         db.drop().await;
     }
 
+    #[tokio::test]
+    async fn native_placeholder_defers_to_legacy_but_missing_binding_stays_unproved() {
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let f = Fixture::at(
+            runtime.path().join("runtime/injected_frames.json"),
+            9_284_056,
+            true,
+        );
+        let shared = b2b_shared(None);
+        let (key, actor) = b2b_active(&f, &shared).await;
+        let mut row = b2b_row(&f);
+        supply_register(&f, &shared, key, Some(actor)).await;
+        row.runtime_kind = Some(row.runtime_kind_for_recovery());
+        row.session_key = Some("unbound-native-session".into());
+        row.herdr_turn_start = Some(
+            serde_json::from_value(json!({
+                "turn_nonce":row.turn_nonce, "execution_nonce":row.hosted_execution_nonce,
+                "source":row.output_path, "offset":0, "file":f.ticket.source.as_ref().unwrap().file
+            }))
+            .unwrap(),
+        );
+        let collect = async || {
+            shared
+                .collect_closed_episode_proof(&ProviderKind::Claude, key.channel_id)
+                .await
+        };
+        inflight::save_inflight_state(&row).unwrap();
+        assert!(collect().await.is_err());
+        row.long_running_placeholder_active = true;
+        inflight::save_inflight_state(&row).unwrap();
+        assert!(matches!(collect().await, Ok(None)));
+    }
+
     fn proved_input(
         root: &std::path::Path,
         channel: u64,
