@@ -19,6 +19,66 @@ mod missing_halt_tests;
 #[path = "../../../../herdr_terminate/missing_marker_turn_tests.rs"]
 mod missing_marker_turn_tests;
 
+#[tokio::test(flavor = "current_thread")]
+async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg() {
+    use crate::logging::pg_census::{path, test_access::statement_census};
+    use crate::services::discord::host_defer_gate::{
+        mirror_evict_admitted, with_mirror_timeout_summary,
+    };
+    use crate::services::discord::make_shared_data_for_tests_with_storage as make;
+    use crate::services::discord::turn_presence::activity::{
+        reading_now, unbound::live::fixture_tests::Rig,
+    };
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+    use tracing::Instrument as _;
+
+    let channel = 69_189_291;
+    let rig = Rig::new_on(make, channel, true, false).await;
+    let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
+    let worker = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, channel);
+    let io = test_host::over(rig.shared.clone(), Duration::ZERO, None);
+    let reading = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel).await;
+    let (dispatch, count) = statement_census();
+    let capture = tracing::dispatcher::set_default(&dispatch);
+    let publish = reading
+        .publish_if_current(|| ())
+        .instrument(path("turn_presence.unbound"));
+    assert!(publish.await.is_some());
+    assert!(count("turn_presence.publish.revalidate") > 0);
+    assert_eq!(count("turn_presence.supervisor"), 0);
+    assert_eq!(count("turn_presence.missing"), 0);
+
+    worker.tick().await;
+    let supervisor = count("turn_presence.supervisor");
+    assert!(supervisor > 0);
+    assert_eq!(count("turn_presence.missing"), 0);
+    let published = count("turn_presence.publish.revalidate");
+    let producer = host::test_io::read_missing_producer(&io, channel, ShadowProvider::Claude).await;
+    assert!(producer.is_some());
+    assert!(count("turn_presence.missing") > 0);
+    assert!(count("turn_presence.publish.revalidate") > published);
+    assert_eq!(count("turn_presence.supervisor"), supervisor);
+    assert_eq!(count("turn_presence.read"), 0);
+    assert_eq!(count("turn_presence.unbound"), 0);
+    assert_eq!(count("turn_presence.publish"), 0);
+    drop(capture);
+
+    let shared = rig.shared.clone();
+    let name = rig.name();
+    tokio::task::spawn_blocking(move || {
+        let _capture = tracing::dispatcher::set_default(&dispatch);
+        with_mirror_timeout_summary(&ProviderKind::Claude, || {
+            mirror_evict_admitted(&shared, &ProviderKind::Claude, &name, Some(channel));
+        });
+    })
+    .await
+    .unwrap();
+    assert!(count("host_defer.mirror.rehydrate") > 0);
+    assert_eq!(count("host_defer.mirror"), 0);
+    assert_eq!(count("turn_presence.rehydrate"), 0);
+}
+
 fn retained_bytes(root: &Path, channel: u64, source: &SourceId) -> BTreeMap<PathBuf, String> {
     let channel = root.join("o_store").join(channel.to_string());
     let key = source_key(source);
