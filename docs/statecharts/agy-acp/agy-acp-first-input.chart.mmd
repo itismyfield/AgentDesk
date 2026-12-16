@@ -1,0 +1,22 @@
+---
+title: "agy ACP: a settled turn does not leave the next queue head behind a transcript hold"
+---
+stateDiagram-v2
+  state "Prior turn Complete or Failed, queue head waiting" as queued
+  state "Prior custody unresolved" as custody
+  state "FirstInputHold" as hold
+  state "ProbeFailed: no attach or release" as refused
+  state "Queue head eligible" as ready
+  state "KICKOFF: admitted to start" as kickoff
+  state "Resident start: exact proof" as started
+
+  [*] --> queued
+  queued --> custody: exact prior owner still holds custody
+  custody --> queued: owner settles, backstop retries
+  queued --> hold: transcript source attach needed
+  hold --> ready: exact attach and publication
+  hold --> refused: attach refused
+  refused --> queued: idle_queue_backstop retries
+  queued --> ready: recorded output does not require transcript attach
+  ready --> kickoff: queue dispatch
+  kickoff --> started: recorded writer or transcript owner proves resident identity

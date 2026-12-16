@@ -926,6 +926,7 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
             instance.herdr.socket.clone(),
             std::process::id(),
             Box::new(move |request, _| match request["method"].as_str() {
+                Some("pane.process_info") => process_info(json!(10), Some(&[10])),
                 Some("workspace.create") => json!({"type":"workspace_created", "root_pane":{
                     "pane_id":"w1:p1","workspace_id":"w1","tab_id":"w1:t1","revision":0,"cwd":server_cwd
                 }}),
@@ -997,6 +998,36 @@ fn test_instance_socket_launch_records_owned_pair_before_input_and_fences_foreig
         );
         assert!(pair_before_input.load(Ordering::SeqCst));
         assert!(process_reads.load(Ordering::SeqCst) > 0);
+        {
+            use crate::db::dispatched_sessions::hosted_execution::{
+                HostedState,
+                test_support::{owner, record},
+            };
+            use crate::services::session_host::herdr::pane_probe::test_support::FakeOs;
+            use crate::services::session_host::{HerdrPaneView, PaneProvider, PaneReading};
+
+            let mut stored = record(&owner("1"), &request.nonce, HostedState::Bound);
+            stored.location = Some(HostedLocation {
+                host: "herdr".into(),
+                execution_node: endpoint.execution_node.clone(),
+                endpoint_config_key: endpoint.config_key.clone(),
+                socket_addr: endpoint.socket_addr.clone(),
+                named_session: endpoint.herdr_session.clone(),
+                pane_id: "w1:p1".into(),
+            });
+            let view = HerdrPaneView::new_for_test(
+                &host.endpoint(&endpoint).unwrap().0, transport.clone(), &stored,
+            ).unwrap().with_os(Arc::new(FakeOs::launched(vec![])));
+            let before = server.methods().len();
+            assert!(matches!(view.read_execution(), PaneReading::Present {
+                provider: PaneProvider::Exited, ..
+            }));
+            assert_eq!(&server.methods()[before..], ["ping", "pane.process_info"]);
+            let pong = server.pong.lock().unwrap().clone();
+            server.pong.lock().unwrap()["protocol"] = json!(21);
+            assert!(matches!(view.read_execution(), PaneReading::Unreadable(_)));
+            *server.pong.lock().unwrap() = pong;
+        }
         for target in [Some("unowned:pane"), None] {
             let configured = HerdrEndpoint::new(
                 &instance.instance_id,
