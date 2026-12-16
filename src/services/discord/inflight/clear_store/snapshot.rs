@@ -11,15 +11,6 @@ pub struct SnapshotClearDetail {
 
 impl GuardedClearOutcome {
     #[cfg(unix)]
-    pub fn for_native_snapshot_with_detail(
-        provider: &ProviderKind,
-        snapshot: &InflightTurnState,
-        receipt_committed: bool,
-    ) -> (Self, SnapshotClearDetail) {
-        Self::retire_native_snapshot(provider, snapshot, receipt_committed, |_| true)
-    }
-
-    #[cfg(unix)]
     pub(in crate::services::discord) fn retire_native_snapshot(
         provider: &ProviderKind,
         snapshot: &InflightTurnState,

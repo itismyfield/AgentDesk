@@ -499,10 +499,31 @@ async fn release_on_actor(
     }
 }
 
+impl SharedData {
+    pub(super) fn retire_captured_row(
+        self: &Arc<Self>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        row: &inflight::InflightTurnState,
+        nonce: Option<&str>,
+    ) -> inflight::GuardedClearOutcome {
+        let expected = inflight::InflightTurnIdentity::from_state(row);
+        #[cfg(unix)]
+        if provider == &ProviderKind::Claude && row.hosted_execution_nonce.as_deref().is_some_and(|nonce| !nonce.is_empty()) {
+            if row.channel_id != channel.get() || row.turn_nonce.as_deref() != nonce || expected.is_unnameable() {
+                return inflight::GuardedClearOutcome::UserMsgMismatch;
+            }
+            return self.retire_native_row(provider, row, false).0;
+        }
+        inflight::clear_inflight_state_for_captured_episode(provider, channel.get(), &expected, nonce)
+    }
+}
+
 impl OperatorRelease {
     /// Clear a projection that appeared after the rowless check ONLY while its
     /// nonce still names this episode; anything else belongs to a successor.
     pub fn clear_late_projection(
+        shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel_id: ChannelId,
         turn_nonce: &str,
@@ -510,12 +531,7 @@ impl OperatorRelease {
     ) -> inflight::GuardedClearOutcome {
         match read_inflight(provider, channel_id.get(), strict) {
             Ok(Some(row)) if row.turn_nonce.as_deref() == Some(turn_nonce) => {
-                inflight::clear_inflight_state_for_captured_episode(
-                    provider,
-                    channel_id.get(),
-                    &inflight::InflightTurnIdentity::from_state(&row),
-                    Some(turn_nonce),
-                )
+                shared.retire_captured_row(provider, channel_id, &row, Some(turn_nonce))
             }
             Ok(_) => inflight::GuardedClearOutcome::Missing,
             Err(_) => inflight::GuardedClearOutcome::IoError,
@@ -555,7 +571,7 @@ impl OperatorRelease {
         if strict && !is_current_actor(shared, key.channel_id, &handle) {
             return None;
         }
-        let commit = self.hold_bound_commit(provider, key, row.as_ref());
+        let commit = self.hold_bound_commit(shared, provider, key, row.as_ref());
         #[cfg(unix)]
         let commit = match &self.native_stall {
             Some(_) => {
@@ -601,7 +617,7 @@ impl OperatorRelease {
         let cleared = if let Some(outcome) = self.clear_outcome.get() {
             *outcome
         } else {
-            self.clear_projection(provider, key, row.as_ref(), strict)
+            self.clear_projection(shared, provider, key, row.as_ref(), strict)
         };
         let _ = self.clear_outcome.set(cleared);
         #[cfg(any(test, feature = "test-support"))]
@@ -616,17 +632,15 @@ impl OperatorRelease {
 
     fn clear_projection(
         &self,
+        shared: &Arc<SharedData>,
         provider: &ProviderKind,
         key: TurnKey,
         row: Option<&inflight::InflightTurnState>,
         strict: bool,
     ) -> inflight::GuardedClearOutcome {
         match row {
-            Some(row) => inflight::clear_inflight_state_for_captured_episode(
-                provider,
-                key.channel_id.get(),
-                &inflight::InflightTurnIdentity::from_state(row),
-                Some(&self.request.expected.turn_nonce),
+            Some(row) => shared.retire_captured_row(
+                provider, key.channel_id, row, Some(&self.request.expected.turn_nonce),
             ),
             // #5951 P2-3 — a row appearing between the rowless check and the
             // CAS is THIS episode's late projection (a stream tick persist),
@@ -634,6 +648,7 @@ impl OperatorRelease {
             // released the lease. Sweep it, but only while it still names this
             // episode, so a successor that did start keeps its own row.
             None => Self::clear_late_projection(
+                shared,
                 provider,
                 key.channel_id,
                 &self.request.expected.turn_nonce,
@@ -644,6 +659,7 @@ impl OperatorRelease {
 
     fn hold_bound_commit(
         &self,
+        shared: &Arc<SharedData>,
         provider: &ProviderKind,
         key: TurnKey,
         row: Option<&inflight::InflightTurnState>,
@@ -651,6 +667,7 @@ impl OperatorRelease {
         #[cfg(unix)]
         {
             let (receipt, notice_id) = self.hold_bound_receipt.clone()?;
+            let shared = shared.clone();
             let provider = provider.clone();
             let nonce = self.request.expected.turn_nonce.clone();
             let outcome = self.clear_outcome.clone();
@@ -667,13 +684,18 @@ impl OperatorRelease {
                                 "hold-bound commit interrupted after control admission".into()
                             );
                         }
+                        let mut anchor = None;
                         let cleared = inflight::clear_store::identity::commit_hold_bound_release(
                             &provider,
                             key.channel_id.get(),
                             (key.user_msg_id, &nonce),
                             expected.as_ref(),
                             &receipt,
+                            |current| current.channel_id == key.channel_id.get() && shared.stage_native_placeholder(&provider, current, &mut anchor),
                         )?;
+                        if let Some(id) = anchor {
+                            shared.retry_native_placeholder(key.channel_id.get(), id);
+                        }
                         let _ = outcome.set(cleared);
                         Ok(())
                     }),
@@ -682,7 +704,7 @@ impl OperatorRelease {
         }
         #[cfg(not(unix))]
         {
-            let _ = (provider, key, row);
+            let _ = (shared, provider, key, row);
             None
         }
     }

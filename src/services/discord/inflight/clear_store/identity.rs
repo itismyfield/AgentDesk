@@ -256,6 +256,7 @@ pub(in crate::services::discord) fn commit_hold_bound_release(
     (turn, nonce): (u64, &str),
     expected: Option<&InflightTurnIdentity>,
     pending: &std::path::Path,
+    before_remove: impl FnOnce(&InflightTurnState) -> bool,
 ) -> Result<GuardedClearOutcome, String> {
     use crate::services::discord::runtime_store::{self, durable_publish::sync_moved};
 
@@ -286,6 +287,9 @@ pub(in crate::services::discord) fn commit_hold_bound_release(
         || receipt_protected_path(&path)
     {
         return Err("inflight row no longer permits hold-bound release".into());
+    }
+    if !before_remove(&row) {
+        return Err("hold-bound placeholder retirement failed".into());
     }
     // Moving the guarded row both clears it and proves which pending notice committed.
     let proof = pending.with_extension("released");

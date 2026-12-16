@@ -678,8 +678,8 @@ async fn native_8148_2a_receipt_version_rejects_old_candidate_and_transaction() 
     );
 }
 
-#[test]
-fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
+#[tokio::test]
+async fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     use crate::services::discord::inflight;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::at(runtime.path().join("runtime/frames.json"), 8148964, true);
@@ -693,13 +693,13 @@ fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     replacement.hosted_execution_nonce = Some("successor-execution".into());
     let bytes = serde_json::to_vec(&replacement).unwrap();
     std::fs::write(&path, &bytes).unwrap();
-    let (outcome, detail) = inflight::GuardedClearOutcome::for_native_snapshot_with_detail(
+    let (outcome, reason) = b2b_shared(None).retire_native_row(
         &ProviderKind::Claude,
         &captured,
         false,
     );
     assert_eq!(outcome, inflight::GuardedClearOutcome::UserMsgMismatch);
-    assert_eq!(detail.reason, "native_runtime_changed");
+    assert_eq!(reason, "native_runtime_changed");
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
 
@@ -1489,7 +1489,9 @@ async fn control_case(kind: &str) {
     );
     let shared = b2b_shared(None);
     let (key, actor) = b2b_active(&f, &shared).await;
-    b2b_row(&f);
+    let mut row = b2b_row(&f);
+    row.current_msg_id = key.channel_id.get() + 50;
+    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     shared.turn_finalizer.register_start(
         key,
         ProviderKind::Claude,
@@ -1646,6 +1648,9 @@ async fn control_case(kind: &str) {
         )
         .is_none()
     );
+    assert!(crate::services::discord::status_panel_orphan_store::is_queued(
+        &ProviderKind::Claude, &shared.token_hash, row.channel_id, row.current_msg_id,
+    ));
     assert_eq!(
         shared
             .restart
@@ -3753,7 +3758,9 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
     .unwrap();
     let shared = b2b_shared(Some(pool.clone()));
     let (key, actor) = b2b_active(&f, &shared).await;
-    let row = b2b_row(&f);
+    let mut row = b2b_row(&f);
+    row.current_msg_id = key.channel_id.get() + 50;
+    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     supply_register(&f, &shared, key, Some(actor.clone())).await;
     shared
         .turn_finalizer
@@ -3834,6 +3841,9 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
         )
         .is_none()
     );
+    assert!(crate::services::discord::status_panel_orphan_store::is_queued(
+        &ProviderKind::Claude, &shared.token_hash, row.channel_id, row.current_msg_id,
+    ));
     assert!(
         f.history
             .native_settlement("native-fixture", &f.ticket)
@@ -3873,7 +3883,12 @@ async fn native_8148_barrier_released_token_retries_exact_row_without_finalize_p
     supply_rows(&f, false, false);
     let shared = b2b_shared(Some(pool.clone()));
     let (key, actor) = b2b_active(&f, &shared).await;
-    b2b_row(&f);
+    let mut row = b2b_row(&f);
+    row.current_msg_id = key.channel_id.get() + 50;
+    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
+    let queued = || crate::services::discord::status_panel_orphan_store::is_queued(
+        &ProviderKind::Claude, &shared.token_hash, row.channel_id, row.current_msg_id,
+    );
     supply_register(&f, &shared, key, Some(actor.clone())).await;
     barrier_receipt(&f);
     let capture = SupplyCapture::new(&f, &runtime.path().join("abstain-retry-store"), true);
@@ -3920,6 +3935,7 @@ async fn native_8148_barrier_released_token_retries_exact_row_without_finalize_p
     let mut capture = await_within(task, WAIT_CAP).await.unwrap();
     assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
     assert!(row_path.is_file());
+    assert!(!queued());
     assert!(
         !shared
             .turn_finalizer
@@ -3933,6 +3949,7 @@ async fn native_8148_barrier_released_token_retries_exact_row_without_finalize_p
     std::fs::remove_dir(&lock_path).unwrap();
     capture.poll(&shared).await;
     assert!(!row_path.exists());
+    assert!(queued());
     assert!(
         shared
             .turn_finalizer

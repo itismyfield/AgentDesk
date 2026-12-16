@@ -152,12 +152,7 @@ pub(super) async fn claim_episode(
         && let Some(row) = row
         && receipt.record_before_clear(shared, row).await
     {
-        let outcome = super::super::inflight::clear_inflight_state_for_captured_episode(
-            provider,
-            key.channel_id.get(),
-            &super::super::inflight::InflightTurnIdentity::from_state(row),
-            row.turn_nonce.as_deref(),
-        );
+        let outcome = shared.retire_captured_row(provider, key.channel_id, row, row.turn_nonce.as_deref());
         row_cleared = outcome == super::super::inflight::GuardedClearOutcome::Cleared;
         if !matches!(
             outcome,

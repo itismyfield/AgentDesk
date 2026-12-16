@@ -552,6 +552,7 @@ fn cleanup_complete(f: &Fixture) -> bool {
 
 #[tokio::test]
 async fn native_completion_retires_only_its_unconfirmed_placeholder() {
+    use crate::services::discord::busy_followup_retry_store as retries;
     use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
     use crate::services::discord::{shared_state::test_rest, status_panel_orphan_store as orphans};
     use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
@@ -561,6 +562,8 @@ async fn native_completion_retires_only_its_unconfirmed_placeholder() {
     for (offset, (case, author, body, deletes)) in [
         ("delayed", 42, spinner, 2),
         ("direct", 42, spinner, 1),
+        ("bound", 42, spinner, 1),
+        ("rebound", 42, spinner, 1),
         ("result", 42, "final answer", 0),
         ("other", 43, spinner, 0),
     ]
@@ -594,7 +597,27 @@ async fn native_completion_retires_only_its_unconfirmed_placeholder() {
         let (key, actor) = b2b_active(&f, &shared).await;
         let mut row = b2b_row(&f);
         row.current_msg_id = anchor;
+        let retry_id = channel + 6;
+        let provider = ProviderKind::Claude;
+        if matches!(case, "delayed" | "bound" | "rebound") {
+            row.busy_followup_retry_user_msg_id = retry_id;
+            let id = if case == "rebound" { anchor + 1 } else { anchor };
+            retries::bind_notice_if_absent(&provider, channel, retry_id, id).unwrap();
+            if case != "delayed" {
+                retries::record_busy_retry(&provider, channel, retry_id, id).unwrap();
+            }
+        }
         inflight::save_inflight_state(&row).unwrap();
+        if case == "bound" {
+            let captured = on_disk(channel).unwrap();
+            retries::fail_saves_for_tests(true);
+            let (outcome, _) = shared.retire_native_row(&provider, &captured, false);
+            retries::fail_saves_for_tests(false);
+            assert_eq!(outcome, inflight::GuardedClearOutcome::IoError);
+            assert_eq!(on_disk(channel).unwrap().current_msg_id, anchor);
+            assert!(orphans::is_queued(&provider, &shared.token_hash, channel, anchor));
+            assert!(retries::load(&provider, channel, retry_id).unwrap().notice_bound);
+        }
         assert!(!crate::services::tui_o::turn_mode::transcript_turns(
             channel
         ));
@@ -619,13 +642,19 @@ async fn native_completion_retires_only_its_unconfirmed_placeholder() {
         let queued =
             |id| orphans::is_queued(&ProviderKind::Claude, &shared.token_hash, channel, id);
         assert!(!queued(row.user_msg_id));
+        if matches!(case, "bound" | "rebound") {
+            let budget = retries::load(&provider, channel, retry_id).unwrap();
+            assert_eq!(budget.busy_retry_count, 1);
+            assert_eq!(budget.notice_bound, case == "rebound");
+            assert_eq!(budget.notice_message_id, if case == "rebound" { anchor + 1 } else { anchor });
+        }
         if case == "delayed" {
+            assert!(retries::load(&provider, channel, retry_id).is_none());
             assert!(queued(anchor));
             let mut successor = row.clone();
             successor.turn_nonce = Some("successor".into());
             successor.user_msg_id += 10;
             inflight::save_inflight_state(&successor).unwrap();
-            let provider = ProviderKind::Claude;
             let drain = || orphans::drain(&discord.http, &shared, &provider, &shared.token_hash);
             assert_eq!(drain().await, 0);
             assert!(queued(anchor));

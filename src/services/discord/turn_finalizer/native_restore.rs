@@ -1,6 +1,6 @@
 //! Boot custody proves cleanup authority without recreating a live actor or a monotonic cutoff.
 use super::*;
-use crate::services::discord::inflight::{self, GuardedClearOutcome, InflightTurnState};
+use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::recovery_engine::host_reconcile as host;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
@@ -184,16 +184,7 @@ impl RestoredInput {
                     {
                         return Err("boot abstain receipt pending".into());
                     }
-                    let (clear, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                        &ProviderKind::Claude,
-                        &row,
-                        false,
-                    );
-                    if !matches!(
-                        (clear, detail.reason),
-                        (GuardedClearOutcome::Cleared, _)
-                            | (GuardedClearOutcome::Missing, "not_found")
-                    ) {
+                    if !super::super::terminal_handler::NativeCleanup::retire_row(shared, &row, false) {
                         return Err("boot abstain row CAS deferred".into());
                     }
                 } else {

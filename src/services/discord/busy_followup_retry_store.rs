@@ -583,24 +583,31 @@ pub fn release_notice(
     channel_id: ChannelId,
     inflight_state: &dyn FollowupRetryRow,
 ) {
+    release_notice_if_matches(provider, channel_id.get(), inflight_state, None);
+}
+
+pub fn release_notice_if_matches(
+    provider: &ProviderKind,
+    channel_id: u64,
+    inflight_state: &dyn FollowupRetryRow,
+    expected: Option<u64>,
+) -> bool {
     let user_msg_id = inflight_state.effective_busy_followup_retry_user_msg_id();
-    let Some(state) = load(provider, channel_id.get(), user_msg_id) else {
-        return;
+    let Ok(state) = locked_root().and_then(|(root, _guard)| {
+        refused(read_source_in_root(&root, provider, channel_id, user_msg_id))
+    }) else {
+        return false;
     };
+    let Some(state) = state else {
+        return true;
+    };
+    if expected.is_some_and(|id| !state.notice_bound || state.notice_message_id != id) {
+        return true;
+    }
     if state.has_budget() {
-        let _ = unbind_notice_if_current(
-            provider,
-            channel_id.get(),
-            user_msg_id,
-            state.notice_message_id,
-        );
+        unbind_notice_if_current(provider, channel_id, user_msg_id, state.notice_message_id)
     } else {
-        let _ = clear_if_current(
-            provider,
-            channel_id.get(),
-            user_msg_id,
-            state.notice_message_id,
-        );
+        clear_if_current(provider, channel_id, user_msg_id, state.notice_message_id)
     }
 }
 

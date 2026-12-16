@@ -934,12 +934,12 @@ async fn late_projection_sweep_clears_only_this_episodes_row() {
         let request = seed(&shared, channel).await;
         let nonce = request.expected.turn_nonce.clone();
         assert_eq!(
-            OperatorRelease::clear_late_projection(&PROVIDER, channel, &nonce, false),
+            OperatorRelease::clear_late_projection(&shared, &PROVIDER, channel, &nonce, false),
             inflight::GuardedClearOutcome::Cleared
         );
         assert!(inflight::load_inflight_state_read_only(&PROVIDER, channel.get()).is_none());
         assert_eq!(
-            OperatorRelease::clear_late_projection(&PROVIDER, channel, &nonce, false),
+            OperatorRelease::clear_late_projection(&shared, &PROVIDER, channel, &nonce, false),
             inflight::GuardedClearOutcome::Missing,
             "no row at all is reported as Missing, not as a clear"
         );
@@ -960,7 +960,7 @@ async fn late_projection_sweep_clears_only_this_episodes_row() {
         successor.turn_nonce = Some(format!("{nonce}-successor"));
         inflight::save_inflight_state(&successor).unwrap();
         assert_eq!(
-            OperatorRelease::clear_late_projection(&PROVIDER, channel, &nonce, false),
+            OperatorRelease::clear_late_projection(&shared, &PROVIDER, channel, &nonce, false),
             inflight::GuardedClearOutcome::Missing
         );
         assert_eq!(
@@ -1178,7 +1178,7 @@ async fn native_8148_control_operator_release_uses_exact_native_custody() {
         None,
         7,
         episode.user_message_id,
-        episode.user_message_id,
+        channel.get() + 50,
         "native".into(),
         Some(source.session_id.clone()),
         None,
@@ -1256,6 +1256,9 @@ async fn native_8148_control_operator_release_uses_exact_native_custody() {
     assert!(
         inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).is_none()
     );
+    assert!(crate::services::discord::status_panel_orphan_store::is_queued(
+        &ProviderKind::Claude, &shared.token_hash, channel.get(), row.current_msg_id,
+    ));
     assert_eq!(
         release_on(&shared, &ProviderKind::Claude, channel, request)
             .await
