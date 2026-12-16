@@ -263,3 +263,184 @@ async fn restored_retired_sources_wait_for_a_proven_growing_prefix_in_both_reade
         );
     }
 }
+
+mod retired_native {
+    use super::super::super::native_memo::Unregistered;
+    use super::*;
+    use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
+    use crate::services::tui_o::writer::actor::native_input::{EvidencePort, NativePort, Snapshot};
+    use crate::services::tui_o::writer::input_facts::native::{
+        Observation,
+        tests::{
+            Fixture, close,
+            terminal_tests::{MARK, owned, stop, stored},
+        },
+    };
+    use crate::services::tui_o::writer::input_notices::NoticeOrigin;
+    use serde_json::json;
+
+    type Reply<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+
+    struct Debt(Registry, u64);
+
+    impl EvidencePort for Debt {
+        fn snapshot(&self, origin: NoticeOrigin) -> Reply<'_, Snapshot> {
+            Box::pin(async move {
+                let mut snapshot = Unregistered::default().snapshot(origin).await?;
+                let view = self.0.native_classification_for_channel(self.1)?;
+                snapshot.registrations = view.registrations;
+                snapshot.registry_revisions = vec![view.revision];
+                snapshot.has_open_barrier = view.has_open_barrier;
+                Ok(snapshot)
+            })
+        }
+
+        fn offer(
+            &self,
+            observed: Observation,
+            current: Observation,
+            index: usize,
+            origin: NoticeOrigin,
+        ) -> Reply<'_, bool> {
+            Box::pin(async move {
+                assert_eq!(observed, current);
+                assert_eq!(origin.record.source, current.binding.source);
+                let proof = &current.evidence[index];
+                let outcome = serde_json::from_value(json!({
+                    "disposition":proof.disposition, "range":proof.range, "native_proof":proof
+                }))
+                .unwrap();
+                self.0.record_native_outcome_at_stamp(
+                    &proof.namespace,
+                    &proof.ticket,
+                    &outcome,
+                    &current.registrations_fingerprint,
+                )
+            })
+        }
+
+        fn retry(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_snapshot_settles_only_authenticated_retired_membership_and_barriers() {
+        for barrier in [false, true] {
+            let f = Fixture::new();
+            let closer = if barrier { stop(json!(MARK)) } else { close() };
+            let ticket = owned(&f, closer);
+            if barrier {
+                stored(&f, &ticket, |_| {});
+            }
+            let channel = f.binding.channel_id;
+            let source = &f.binding.source;
+            let bytes = std::fs::read(&source.path).unwrap();
+            let h = Harness::build_channel(channel, |_| Vec::new());
+            let mut store = h.channel();
+            store.attach_source(source).unwrap();
+            let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+            let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+                panic!("expected native prefix")
+            };
+            store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+            store.set_retired(source, true).unwrap();
+            store.set_binding_checkpoint(1).unwrap();
+            drop((capture, store));
+            let bindings = Arc::new(FakeBindings::new());
+            let mut event = bound(
+                1,
+                None,
+                BindingTarget::Source(source.clone()),
+                BindingCause::Startup,
+                None,
+            );
+            event.channel_id = channel;
+            event.tmux_session = "fixture".into();
+            event.execution_nonce = "birth-1".into();
+            bindings.commit(event);
+            let mut sources =
+                Sources::new(channel, ShadowProvider::Claude, bindings).with_native_inputs(true);
+            let mut writer = h.writer();
+            let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
+            sources
+                .resume(&mut writer, &mut deriver, &mut VecDeque::new())
+                .unwrap();
+            sources
+                .offer_native(&NativePort {
+                    inner: Arc::new(Unregistered::default()),
+                })
+                .await;
+            let port = NativePort {
+                inner: Arc::new(Debt(f.history.clone(), channel)),
+            };
+            let outcome = || {
+                f.history
+                    .native_settlement("native-b1", &ticket)
+                    .unwrap()
+                    .outcome
+                    .map(|o| o.disposition)
+            };
+            std::fs::write(&source.path, vec![b'x'; bytes.len()]).unwrap();
+            sources.offer_native(&port).await;
+            assert_eq!(outcome(), None);
+            std::fs::write(&source.path, bytes).unwrap();
+            sources.offer_native(&port).await;
+            assert_eq!(
+                outcome(),
+                Some(if barrier {
+                    Disposition::Cancelled
+                } else {
+                    Disposition::Executed
+                })
+            );
+            assert!(writer.store().cursor(source).unwrap().retired);
+        }
+    }
+
+    #[tokio::test]
+    async fn native_retired_growth_rejects_a_changed_prefix_and_posts_a_verified_tail_once() {
+        for observed in [false, true] {
+            let prefix = row("old", "already present");
+            let (h, path, source) = switched_over(&prefix);
+            h.gate.acquired();
+            let mut writer = h.writer();
+            writer.store().set_retired(&source, true).unwrap();
+            writer.store().set_binding_checkpoint(1).unwrap();
+            let bindings = startup_log(&mut writer);
+            let mut sources =
+                Sources::new(CHANNEL, ShadowProvider::Claude, bindings).with_native_inputs(true);
+            if observed {
+                sources = sources.with_readers(ReaderConfig { dormant: true });
+            }
+            let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+            let mut owed = VecDeque::new();
+            sources
+                .resume(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            std::fs::write(&path, vec![b'x'; prefix.len() + 1]).unwrap();
+            assert!(matches!(
+                sources.tend(&mut writer),
+                Err(WriterAlarm::Halted { .. })
+            ));
+            assert!(writer.store().cursor(&source).unwrap().retired);
+            std::fs::write(&path, prefix).unwrap();
+            append(&path, &row("new", "one new tail"));
+            for _ in 0..2 {
+                sources.tend(&mut writer).unwrap();
+                sources
+                    .capture(&mut writer, &mut deriver, &mut owed)
+                    .unwrap();
+                while let Some(work) = owed.pop_front() {
+                    writer.deliver(&work).await;
+                }
+            }
+            let cursor = writer.store().cursor(&source).unwrap();
+            let fingerprint =
+                crate::services::tui_o::shadow::capture::Fingerprint::path(&source).unwrap();
+            assert!(!cursor.retired);
+            assert!(sources.notice_projection(cursor, &fingerprint).is_some());
+            assert_eq!(h.port.posts(), ["one new tail"]);
+        }
+    }
+}

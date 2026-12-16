@@ -288,11 +288,10 @@ impl<B: BindingEvents> Sources<B> {
         store: &ChannelStore,
         key: &str,
     ) -> bool {
-        self.native.is_none()
-            && self.lineage_parent(key).is_some_and(|parent| {
-                store.cursor(parent).is_some_and(|cursor| cursor.retired)
-                    && !self.lineage.contains_key(&source_key(parent))
-            })
+        self.lineage_parent(key).is_some_and(|parent| {
+            store.cursor(parent).is_some_and(|cursor| cursor.retired)
+                && !self.lineage.contains_key(&source_key(parent))
+        })
     }
 
     pub(super) fn sync_parent(
@@ -309,7 +308,7 @@ impl<B: BindingEvents> Sources<B> {
         let parent_key = source_key(&parent);
         let cached = self.lineage.remove(&parent_key);
         let through = consumed(&parent);
-        let retired = self.native.is_none() && store.cursor(&parent).is_some_and(|c| c.retired);
+        let retired = store.cursor(&parent).is_some_and(|c| c.retired);
         let synced = through.and_then(|(t, hash)| {
             let (t, hash) = projection.parent_prefix(&parent, t, hash)?;
             let cuts = projection.cuts(&parent, t);

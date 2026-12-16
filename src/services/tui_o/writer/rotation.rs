@@ -441,9 +441,7 @@ impl<B: BindingEvents> Sources<B> {
         let Some(logged) = self.read_log(writer, 0)? else {
             return Ok(None);
         };
-        let seq = self
-            .names
-            .start(writer.store(), &logged, self.native.is_some())?;
+        let seq = self.names.start(writer.store(), &logged)?;
         let seq =
             seq.ok_or_else(|| halt("no binding baseline: no event binds an attached source"))?;
         if self.seed_hops(writer, &logged.1, seq)?.is_none() {
@@ -827,8 +825,7 @@ impl<B: BindingEvents> Sources<B> {
             .iter()
             .filter(|reader| !reader.parked && !self.refined.contains(&reader.source))
             .filter(|reader| {
-                self.native.is_some()
-                    || reader.retired_watch.is_none()
+                reader.retired_watch.is_none()
                     || !self.rotation.links.values().any(|link| {
                         link.parent.as_ref() == Some(&reader.source)
                             || link
