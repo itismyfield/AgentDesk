@@ -1,7 +1,9 @@
 use super::super::o_delivery_progress::{Body, Proof};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::http_force::disconnect_retired_pg;
-use crate::services::discord::herdr_terminate::{TerminationResult, capture_turn, settle_captured};
+use crate::services::discord::herdr_terminate::{
+    TerminationResult, capture_turn, retire_with_turn, settle_captured,
+};
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_claude_interrupt::{
     HerdrInterruptState, HerdrTurnStart, herdr_turn,
@@ -58,6 +60,7 @@ pub(super) async fn end_live(
     let state = live_target(provider, &row, shared.restart.current_generation)?;
     let turn = capture_turn(shared, provider, channel).await.ok()??;
     if turn.nonce() != row.turn_nonce.as_deref()
+        || turn.dispatch_id != row.dispatch_id
         || !turn
             .token
             .herdr_interrupt_state()
@@ -142,6 +145,7 @@ pub(super) async fn end_live(
                 .cancel_token
                 .is_some_and(|active| Arc::ptr_eq(&active, &turn.token))
             && fresh.save_generation == row.save_generation
+            && fresh.dispatch_id == row.dispatch_id
             && own_start(&own, &fresh, &nonce).as_ref() == Some(&start)
             && current_nonce.as_deref() == Some(nonce.as_str())
             && o_owns_output(&fresh) == Some(writer)
@@ -187,8 +191,9 @@ pub(super) async fn end_live(
     same_turn()
         .await
         .or_else(|| keep(&row, "execution changed before settlement"))?;
+    let dispatch = row.dispatch_id.as_deref();
     if fresh_end {
-        let retired = retire_confirmed(pool, &observation, &record).await;
+        let retired = retire_with_turn(pool, &observation, &record, Some(dispatch)).await;
         retired
             .ok()
             .or_else(|| keep(&row, "the ended execution's retire did not land"))?;
@@ -196,7 +201,12 @@ pub(super) async fn end_live(
     if release_hold(&nonce) != HoldRelease::Released {
         return keep(&row, "retired, hold release incomplete");
     }
-    disconnect_ended(pool, &observation, &record).await;
+    if !fresh_end {
+        let id = observation.session_id();
+        if let Err(error) = disconnect_retired_pg(pool, id, &record, dispatch, true).await {
+            tracing::warn!(row_id = id, %error, "ended Herdr row disconnect failed");
+        }
+    }
     let token = turn.token.clone();
     let settled = settle_captured(shared, provider, Some(turn)).await;
     if settled != TerminationResult::Retired {
@@ -213,21 +223,6 @@ fn keep<T>(row: &InflightTurnState, why: &str) -> Option<T> {
     None
 }
 
-/// The row disconnects only while it still records this retired execution and no dispatch; the
-/// provider session id stays for a resume. A row that moved on is left as it is.
-async fn disconnect_ended(
-    pool: &sqlx::PgPool,
-    observation: &HostedObservation,
-    record: &HostedExecution,
-) {
-    let id = observation.session_id();
-    match disconnect_retired_pg(pool, id, record, None, true).await {
-        Ok(true) => {}
-        Ok(false) => tracing::info!(row_id = id, "ended Herdr row moved on; not disconnected"),
-        Err(error) => tracing::warn!(row_id = id, %error, "ended Herdr row disconnect failed"),
-    }
-}
-
 /// The pinned execution's end with whether this pass must still retire it (`false` once it is
 /// already retired); another execution, or an unconfirmed end, is `None`.
 async fn execution_gone(
@@ -237,15 +232,22 @@ async fn execution_gone(
     row: &InflightTurnState,
     nonce: &str,
 ) -> Option<(HostedObservation, HostedExecution, bool, &'static str)> {
-    let (found, record) = hosted_record(pool, token_hash, provider, row).await.ok()?;
+    let (found, record) = hosted_record(pool, token_hash, provider, row)
+        .await
+        .map_err(|reason| diagnostics::held(provider, row, reason))
+        .ok()?;
     if record.execution_nonce != nonce {
+        diagnostics::held(provider, row, "execution_unpinned");
         return None;
     }
     if record.state == HostedState::Retired {
         // A retire this pass or an earlier one made; the notice and settlement still follow.
         return Some((found, record, false, "execution_retired"));
     }
-    let target = herdr_endpoints().target(&record)?;
+    let target = herdr_endpoints().target(&record).or_else(|| {
+        diagnostics::held(provider, row, "endpoint_unavailable");
+        None
+    })?;
     let event = crate::services::discord::herdr_terminate::read_end(target, record.clone())
         .await
         .ok()?;
@@ -307,13 +309,16 @@ fn source_unread<T>(state: &HerdrInterruptState, token: &CancelToken) -> Option<
             Some(_) => "execution_ended_source_unread",
         };
         let (logical, nonce) = (&state.owner.logical_key, token.turn_nonce());
-        tracing::info!(
-            event = "herdr_turn_held",
-            logical,
-            turn_nonce = nonce,
-            hold_reason = reason,
-            "Herdr turn remains held"
-        );
+        resolve(Failure::IntegrityUnproved, |alarm| {
+            tracing::warn!(
+                event = "herdr_turn_held",
+                logical,
+                turn_nonce = nonce,
+                hold_reason = reason,
+                ?alarm,
+                "Herdr turn remains held"
+            )
+        });
     }
     None
 }

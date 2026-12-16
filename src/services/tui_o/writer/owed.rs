@@ -287,7 +287,7 @@ fn unit_key(derived: &Derived) -> Option<&UnitKey> {
     match derived {
         Derived::Piece(piece) | Derived::Image(piece, _) => Some(&piece.unit_key),
         Derived::Excluded { unit_key, .. } => Some(unit_key),
-        Derived::Blocked { .. } => None,
+        Derived::Blocked { .. } | Derived::SkipResumeChrome { .. } => None,
     }
 }
 
@@ -305,7 +305,7 @@ pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
             posted || ledger.excluded(&piece.unit_key).is_some()
         }
         Derived::Excluded { unit_key, .. } => ledger.excluded(unit_key).is_some(),
-        Derived::Blocked { .. } => false,
+        Derived::Blocked { .. } | Derived::SkipResumeChrome { .. } => false,
     }
 }
 
@@ -416,7 +416,9 @@ pub(crate) async fn deliver_owed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>
         }
         match step {
             Step::Done
-                if already_uploaded || acked(writer.store().ledger(), &log.work[at].derived) =>
+                if already_uploaded
+                    || matches!(log.work[at].derived, Derived::SkipResumeChrome { .. })
+                    || acked(writer.store().ledger(), &log.work[at].derived) =>
             {
                 if let Some(key) = card_key(&log.work[at].derived) {
                     log.card_members.remove(key);

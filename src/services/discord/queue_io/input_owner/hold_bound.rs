@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
+use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 use tokio::time::Instant;
 
 use super::queue_io::input_owner::{
@@ -23,6 +24,7 @@ pub(super) use released_notice::spawn_recovery as spawn_notice_recovery;
 const BOUND: Duration = Duration::from_secs(180);
 const LOOK: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(30);
+const RETRY_CAP: Duration = Duration::from_secs(600);
 
 struct Hold {
     mailbox: ChannelMailboxHandle,
@@ -236,6 +238,25 @@ pub(super) async fn check(drive: &Drive) {
         ingress::handoff_held(&shared, provider, id, &hold.front, notice).await;
         return;
     }
+    let elapsed = hold.since.elapsed();
+    if resolve(
+        Failure::Transient(RetryBudget::Time {
+            elapsed,
+            cap: RETRY_CAP,
+        }),
+        |alarm| {
+            tracing::warn!(
+                channel_id = channel,
+                message_id = hold.front.1.message_id,
+                held_ms = elapsed.as_millis() as u64,
+                ?alarm,
+                "input_hold_bound_retry_cap"
+            )
+        },
+    ) == Disposition::Halt
+    {
+        return;
+    }
     match release(&shared, channel, &hold).await {
         Ok((expected, witness)) => {
             finish(channel, &hold);
@@ -260,7 +281,7 @@ pub(super) async fn check(drive: &Drive) {
                 else {
                     return;
                 };
-                clock.due = Some(Instant::now() + RETRY);
+                clock.due = Some((Instant::now() + RETRY).min(hold.since + RETRY_CAP));
                 (
                     clock.declined.insert(reason),
                     waiting.filter(|_| !clock.waiting),
