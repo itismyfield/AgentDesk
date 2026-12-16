@@ -198,6 +198,25 @@ pub fn ensure_runtime_layout(root: &Path) -> Result<(), String> {
     migrate_legacy_skill_links(root)
 }
 
+pub fn migrate_provider_bots(root: &Path, path: &Path, discord: &mut crate::config::DiscordConfig) {
+    for (name, legacy) in crate::config::DiscordConfig::PROVIDER_SLOTS {
+        let rename = discord.bots.contains_key(legacy);
+        if (rename && discord.bots.contains_key(name))
+            || config_merge::promote_provider_bot(root, path, name, legacy, rename).is_err()
+        {
+            tracing::warn!(
+                name,
+                legacy,
+                "provider bot migration deferred; keeping existing slots"
+            );
+            continue;
+        }
+        if let Some(bot) = discord.bots.remove(legacy) {
+            discord.bots.insert(name.to_owned(), bot);
+        }
+    }
+}
+
 pub fn sync_managed_skills(root: &Path) -> Result<SkillSyncReport, String> {
     skill_sync::sync_managed_skills(root)
 }

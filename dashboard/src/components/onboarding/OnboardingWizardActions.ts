@@ -4,7 +4,7 @@ import {
   type AgentDef,
   type BotInfo,
   type ChannelAssignment,
-  type CommandBotEntry,
+  type ProviderBotEntry,
   type OnboardingResumeState,
   type ProviderStatus,
 } from "../onboardingDraft";
@@ -41,7 +41,7 @@ function postOnboarding<T>(path: string, body: unknown): Promise<T> {
 }
 
 export const ONBOARDING_INVITE_PERMISSIONS = {
-  command: (2048 + 65536 + 8192 + 17179869184 + 274877906944).toString(),
+  provider: (2048 + 65536 + 8192 + 17179869184 + 274877906944).toString(),
   announce: "8",
   notify: "2048",
 };
@@ -53,7 +53,7 @@ interface UseOnboardingWizardActionsArgs {
   agents: AgentDef[];
   announceToken: string;
   channelAssignments: ChannelAssignment[];
-  commandBots: CommandBotEntry[];
+  providerBots: ProviderBotEntry[];
   completionReady: boolean;
   confirmRerunOverwrite: boolean;
   customDesc: string;
@@ -71,7 +71,7 @@ interface UseOnboardingWizardActionsArgs {
   setAnnounceBotInfo: Setter<BotInfo | null>;
   setChannelAssignments: Setter<ChannelAssignment[]>;
   setCheckingProviders: Setter<boolean>;
-  setCommandBots: Setter<CommandBotEntry[]>;
+  setProviderBots: Setter<ProviderBotEntry[]>;
   setCompleting: Setter<boolean>;
   setCompletionChecklist: Setter<CompletionChecklistItem[] | null>;
   setCustomDesc: Setter<string>;
@@ -96,7 +96,7 @@ export function useOnboardingWizardActions({
   agents,
   announceToken,
   channelAssignments,
-  commandBots,
+  providerBots,
   completionReady,
   confirmRerunOverwrite,
   customDesc,
@@ -114,7 +114,7 @@ export function useOnboardingWizardActions({
   setAnnounceBotInfo,
   setChannelAssignments,
   setCheckingProviders,
-  setCommandBots,
+  setProviderBots,
   setCompleting,
   setCompletionChecklist,
   setCustomDesc,
@@ -142,19 +142,19 @@ export function useOnboardingWizardActions({
     setValidating(true);
     setError("");
     try {
-      for (let i = 0; i < commandBots.length; i += 1) {
-        const trimmedToken = commandBots[i].token?.trim() || "";
+      for (let i = 0; i < providerBots.length; i += 1) {
+        const trimmedToken = providerBots[i].token?.trim() || "";
         if (!trimmedToken) {
           setError(
             tr(
-              `실행 봇 ${i + 1}의 토큰을 입력하세요.`,
-              `Enter token for Command Bot ${i + 1}.`,
+              `프로바이더 봇 ${i + 1}의 토큰을 입력하세요.`,
+              `Enter token for Provider Bot ${i + 1}.`,
             ),
           );
           return;
         }
         const info = await validateBotToken(trimmedToken);
-        setCommandBots((prev) => {
+        setProviderBots((prev) => {
           const copy = [...prev];
           copy[i] = { ...copy[i], botInfo: info };
           return copy;
@@ -162,8 +162,8 @@ export function useOnboardingWizardActions({
         if (!info.valid) {
           setError(
             tr(
-              `실행 봇 ${i + 1} 토큰이 유효하지 않습니다.`,
-              `Command Bot ${i + 1} token is invalid.`,
+              `프로바이더 봇 ${i + 1} 토큰이 유효하지 않습니다.`,
+              `Provider Bot ${i + 1} token is invalid.`,
             ),
           );
           return;
@@ -197,10 +197,10 @@ export function useOnboardingWizardActions({
     }
   }, [
     announceToken,
-    commandBots,
+    providerBots,
     notifyToken,
     setAnnounceBotInfo,
-    setCommandBots,
+    setProviderBots,
     setError,
     setNotifyBotInfo,
     setValidating,
@@ -210,7 +210,7 @@ export function useOnboardingWizardActions({
 
   const checkProviders = useCallback(async () => {
     setCheckingProviders(true);
-    const providers = [...new Set(commandBots.map((bot) => bot.provider))];
+    const providers = [...new Set(providerBots.map((bot) => bot.provider))];
     const statuses: Record<string, ProviderStatus> = {};
     for (const provider of providers) {
       try {
@@ -221,10 +221,10 @@ export function useOnboardingWizardActions({
     }
     setProviderStatuses(statuses);
     setCheckingProviders(false);
-  }, [commandBots, setCheckingProviders, setProviderStatuses]);
+  }, [providerBots, setCheckingProviders, setProviderStatuses]);
 
   const fetchChannels = useCallback(async () => {
-    const token = announceToken.trim() || commandBots[0]?.token.trim();
+    const token = announceToken.trim() || providerBots[0]?.token.trim();
     if (!token) return;
     try {
       const data = await postOnboarding<{ guilds?: Guild[] }>("/api/onboarding/channels", { token });
@@ -233,7 +233,7 @@ export function useOnboardingWizardActions({
     } catch {
       setError(tr("채널 조회 실패", "Failed to fetch channels"));
     }
-  }, [announceToken, commandBots, setError, setGuilds, setSelectedGuild, tr]);
+  }, [announceToken, providerBots, setError, setGuilds, setSelectedGuild, tr]);
 
   const selectTemplate = useCallback(
     (key: string) => {
@@ -330,11 +330,11 @@ export function useOnboardingWizardActions({
     setError("");
     try {
       const data = await postOnboarding<OnboardingCompleteResponse>("/api/onboarding/complete", {
-        token: commandBots[0]?.token.trim() || "",
+        token: providerBots[0]?.token.trim() || "",
         announce_token: announceToken.trim() || null,
         notify_token: notifyToken.trim() || null,
-        command_token_2: commandBots.length > 1 ? commandBots[1].token.trim() || null : null,
-        command_provider_2: commandBots.length > 1 ? commandBots[1].provider : null,
+        provider_token_2: providerBots.length > 1 ? providerBots[1].token.trim() || null : null,
+        provider_provider_2: providerBots.length > 1 ? providerBots[1].provider : null,
         guild_id: selectedGuild,
         owner_id: ownerId || null,
         provider: primaryProvider,
@@ -375,7 +375,7 @@ export function useOnboardingWizardActions({
     agents,
     announceToken,
     channelAssignments,
-    commandBots,
+    providerBots,
     completionReady,
     confirmRerunOverwrite,
     hasExistingSetup,

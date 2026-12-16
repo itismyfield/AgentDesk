@@ -4,7 +4,7 @@ import {
   clearOnboardingDraft,
   type BotInfo,
   type ChannelAssignment,
-  type CommandBotEntry,
+  type ProviderBotEntry,
 } from "../onboardingDraft";
 import { providerLabel } from "./providerConfig";
 import {
@@ -37,7 +37,7 @@ interface Step5OwnerConfirmProps {
   btnPrimary: string;
   btnSecondary: string;
   channelAssignments: ChannelAssignment[];
-  commandBots: CommandBotEntry[];
+  providerBots: ProviderBotEntry[];
   completing: boolean;
   completionChecklist: CompletionChecklistItem[] | null;
   completionReady: boolean;
@@ -69,7 +69,7 @@ export function Step5OwnerConfirm({
   btnPrimary,
   btnSecondary,
   channelAssignments,
-  commandBots,
+  providerBots,
   completing,
   completionChecklist,
   completionReady,
@@ -153,9 +153,9 @@ export function Step5OwnerConfirm({
         </div>
         <div className="space-y-2 text-sm" style={{ color: "var(--th-text-primary)" }}>
           <div className="flex items-center gap-2">
-            <span style={{ color: "var(--th-text-muted)" }}>{tr("실행 봇", "Command")}</span>
+            <span style={{ color: "var(--th-text-muted)" }}>{tr("프로바이더 봇", "Provider Bot")}</span>
             <span>
-              {commandBots.map((bot) => `${providerLabel(bot.provider)}${bot.botInfo?.bot_name ? ` (${bot.botInfo.bot_name})` : ""}`).join(", ")}
+              {providerBots.map((bot) => `${providerLabel(bot.provider)}${bot.botInfo?.bot_name ? ` (${bot.botInfo.bot_name})` : ""}`).join(", ")}
             </span>
           </div>
           <div className="flex items-center gap-2">
