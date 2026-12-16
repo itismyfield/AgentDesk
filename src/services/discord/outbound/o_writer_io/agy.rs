@@ -431,18 +431,99 @@ pub mod projection {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::discord;
-    use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
     use crate::services::provider::CancelToken;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
-    use crate::services::tui_o::writer::agy_delivery::{Effect, Projection, TurnLease};
+    use crate::services::tui_o::writer::agy_delivery::{Projection, TurnLease};
     use poise::serenity_prelude::{MessageId, UserId};
     use std::sync::Arc;
-    use std::sync::atomic::Ordering;
 
+    #[tokio::test(start_paused = true)]
+    async fn agy_queue_settles_before_the_unreserved_next_turn_starts_once_across_restart() {
+        use crate::services::tui_o::writer::agy_delivery::QueueEvidence;
+        use crate::services::turn_orchestrator::{
+            ActiveTurnKind, ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
+            TurnAdmissionOrder, queued_head::root_test_support::{human, queue, root},
+        };
+
+        let _root = root();
+        for restart in [false, true] {
+            let channel = ChannelId::new(if restart { 8_339_304 } else { 8_339_303 });
+            let mut shared = discord::make_shared_data_for_tests();
+            Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+            let context = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
+            let live = ChannelMailboxRegistry::default().handle(channel);
+            let start = async |handle: &ChannelMailboxHandle, id| {
+                handle
+                    .try_start_turn_kinded_with_persistence(
+                        Arc::new(CancelToken::new()),
+                        UserId::new(7),
+                        MessageId::new(id),
+                        ActiveTurnKind::UserOrAgent,
+                        TurnAdmissionOrder::BehindQueue,
+                        context.clone(),
+                    )
+                    .await
+                    .started
+            };
+            let handed_off = async |handle: &ChannelMailboxHandle| {
+                matches!(
+                    handle.agy_queue_evidence(context.clone()).await,
+                    Ok(QueueEvidence::DurableHandoff)
+                )
+            };
+            assert!(start(&live, 303).await);
+            let nonce = live.snapshot().await.active_turn_nonce.unwrap();
+            let t4 = human(304, 7, "t4");
+            assert!(live.enqueue(t4, context.clone()).await.enqueued);
+            assert!(live.finish_turn(context.clone()).await.has_pending);
+            assert!(live.snapshot().await.pending_user_dispatch.is_none());
+            assert!(handed_off(&live).await);
+            assert_eq!(queue(&live).await, [(304, "t4".to_string())]);
+            let restored = if restart {
+                drop(live);
+                let fresh = shared.mailbox(channel);
+                assert!(fresh.agy_queue_evidence(context.clone()).await.is_err());
+                let lease = TurnLease {
+                    key: TurnKey {
+                        destination: channel.into(),
+                        id: MessageId::new(303).into(),
+                        nonce: nonce.parse().unwrap(),
+                    },
+                    revision: NonZeroU64::MIN,
+                };
+                let evidence = AgyProjection(shared).wake_queue(lease).await.unwrap();
+                assert!(matches!(evidence, QueueEvidence::DurableHandoff));
+                assert_eq!(queue(&fresh).await, [(304, "t4".to_string())]);
+                fresh
+            } else {
+                live
+            };
+            assert!(handed_off(&restored).await);
+            let take = restored.take_next_soft(context.clone()).await;
+            let head = take.intervention.unwrap();
+            assert_eq!(head.message_id.get(), 304);
+            assert_eq!(head.text, "t4");
+            assert!(take.dispatch_lease.is_some());
+            assert!(handed_off(&restored).await);
+            assert!(start(&restored, head.message_id.get()).await);
+            assert!(!start(&restored, head.message_id.get()).await);
+            assert!(matches!(
+                restored.agy_queue_evidence(context.clone()).await,
+                Ok(QueueEvidence::CheckedEmpty)
+            ));
+            assert!(!restored.finish_turn(context.clone()).await.has_pending);
+            let again = ChannelMailboxRegistry::default().handle(channel);
+            let empty = again.take_next_soft(context).await;
+            assert!(empty.persistence_error.is_none());
+            assert!(empty.intervention.is_none());
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn correlation_matches_trimmed_echo() {
         let payload = "  one\ntwo\n";
@@ -476,8 +557,13 @@ mod tests {
         assert!(!expected.matches(&message, 7, 9));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn agy_delivery_projects_one_release_and_preserves_the_next_episode() {
+        use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
+        use crate::services::tui_o::writer::agy_delivery::Effect;
+        use std::sync::atomic::Ordering;
+
         with_isolated_runtime_root(|| async {
             let shared = discord::make_shared_data_for_tests();
             let channel = ChannelId::new(827_403_001);

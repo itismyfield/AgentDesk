@@ -394,6 +394,16 @@ fn recorded_handoff_does_not_report_held_delivery_as_complete() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
+    recorded_sealed_exit(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_drain_restart_settles_delivery_and_admits_the_next_input_pg() {
+    recorded_sealed_exit(true).await;
+}
+
+#[cfg(test)]
+async fn recorded_sealed_exit(restart: bool) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
         install_pending_pg, load_hosted_execution_pg, test_support,
@@ -401,11 +411,13 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
     use crate::services::discord::{
         increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
+        queue_io::mailbox_try_start_turn_behind_queue as start_next,
+        runtime_store::{allocate_and_publish_process_generation_for_tests as boot, process_generation},
     };
     use crate::services::tui_o::{
         channel_policy::BootChannels,
         writer::agy_delivery::{
-            Evidence, LiveTransport, Piece, Post, Transport,
+            Evidence, LiveTransport, Piece, Post, Transport, idle_clear,
             boot_recovery::{self, RecoveryScope},
         },
     };
@@ -519,6 +531,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
 
     let witnessed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _outgoing = restart.then(|| boot(true));
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Antigravity;
@@ -550,10 +563,14 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     let snapshot = BootChannels::validate(&config).unwrap();
     assert!(snapshot.agy_target(channel.get()).is_some());
     let _selection = cutover::test_override::force_boot(snapshot);
-    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let fixture_shared = Arc::get_mut(&mut shared).unwrap();
-    fixture_shared.provider = provider.clone();
-    fixture_shared.restart.current_generation = 2;
+    let fixture = |generation| {
+        let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let data = Arc::get_mut(&mut shared).unwrap();
+        data.provider = provider.clone();
+        data.restart.current_generation = generation;
+        shared
+    };
+    let mut shared = fixture(if restart { process_generation() } else { 2 });
     let gate = ownership::gate(provider.as_str());
     gate.acquired();
 
@@ -636,6 +653,10 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
             cause, output::prompt_action(turn), Direction::Request, Some(1.into()),
             json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId": execution}}),
         )).await.unwrap();
+        if restart {
+            use crate::domain::lifecycle::InflightRestartMode::DrainRestart;
+            assert_eq!(inflight::mark_all_inflight_states_restart_mode(&provider, DrainRestart), 1);
+        }
         let cause = controller.intent(json!({"kind":"complete_fixture"})).await.unwrap().start;
         if let Err(error) = controller.accept(send(
             cause, "fixture-complete".into(), Direction::Notification, None,
@@ -646,10 +667,18 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         running.await.unwrap().unwrap();
     }, WAIT_CAP).await;
 
+    let _replacement = restart.then(|| boot(true));
+    if restart {
+        assert!(shared.restart.current_generation < process_generation());
+        shared = fixture(process_generation());
+    }
     let inflight_root = inflight::inflight_runtime_root().unwrap();
     boot_recovery::discover_before_reap(inflight_root.clone(), Some(&pool), &provider)
         .await
         .unwrap();
+    if restart {
+        assert!(!idle_clear(root.path(), channel.get(), execution));
+    }
     let sink = Sink::default();
     let leases = ChannelLeases::from_shared(shared.clone());
     let projection = AgyProjection(shared.clone());
@@ -699,15 +728,20 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
             .unwrap()
             .is_none()
     );
-    assert!(
-        shared
-            .mailbox(channel)
-            .snapshot()
-            .await
-            .cancel_token
-            .is_none()
-    );
+    let settled = shared.mailbox(channel).snapshot().await;
+    assert!(settled.cancel_token.is_none());
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+
+    if restart {
+        assert!(idle_clear(root.path(), channel.get(), execution));
+        let next = MessageId::new(original.get() + 1);
+        let token = Arc::new(CancelToken::new());
+        assert!(start_next(&shared, channel, token, user, next, None).await);
+        gate.close();
+        pool.close().await;
+        db.drop().await;
+        return;
+    }
 
     for (offset, reserved) in [(20, false), (21, true)] {
         let id = original.get() + offset;
