@@ -69,7 +69,8 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
     use crate::services::session_host::test_support::InjectedPresenceGuard;
     use crate::services::session_host::{HostPresence, HostSessionRef};
 
-    let homes = crate::config::pin_runtime_host_for_test();
+    let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let homes = crate::config::test_env::pin_runtime_host_with_lock(lock);
     let cwd = homes.root.path().canonicalize().unwrap();
     let codex_home = std::env::var_os("CODEX_HOME")
         .map(std::path::PathBuf::from)

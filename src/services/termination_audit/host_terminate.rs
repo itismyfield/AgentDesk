@@ -97,7 +97,7 @@ impl CloseAuthority {
             _ => return None,
         };
         let target = crate::services::session_host::herdr_endpoints().target(record)?;
-        let proof = contract::ExpiredBound {
+        let proof = herdr_terminate::ExpiredBound {
             codex,
             target: target.clone(),
         };
@@ -147,6 +147,7 @@ pub mod herdr_terminate {
 
     mod contract;
 
+    pub(super) use contract::ExpiredBound;
     pub(crate) use contract::{HerdrCloseProof, PlacedRecoveryWarrant};
     pub use contract::{HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal};
 

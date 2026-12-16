@@ -10,6 +10,11 @@ pub struct OperatorTerminateWarrant<'a> {
     pub(super) proof: HerdrCloseProof<'a>,
 }
 
+pub struct ExpiredBound {
+    pub(in super::super) codex: bool,
+    pub(in super::super) target: HerdrTarget,
+}
+
 pub(crate) enum HerdrCloseProof<'a> {
     Recorded(HerdrTarget, Option<&'a TerminationFence>),
     Placed(Box<PlacedPendingClose>, &'a TerminationFence),

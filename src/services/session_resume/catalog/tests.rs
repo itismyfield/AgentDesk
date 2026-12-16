@@ -125,7 +125,8 @@ fn older_than_seven_days_is_excluded_before_lookup_or_copy_but_six_days_is_usabl
 #[tokio::test]
 async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary() {
     let f = Fixture::new();
-    let _runtime = crate::config::pin_runtime_host_for_test();
+    let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _runtime = crate::config::test_env::pin_runtime_host_with_lock(lock);
     let home = f.root.path().canonicalize().unwrap();
     let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
     let backup = home.join(".adk/profiles/codex/backup");

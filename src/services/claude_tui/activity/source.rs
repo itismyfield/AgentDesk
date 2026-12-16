@@ -8,6 +8,12 @@ use crate::services::{cluster::stream_relay::SourceFileIdentity, session_host};
 use chrono::{DateTime, Utc};
 use std::{fs, path::PathBuf};
 
+#[cfg(unix)]
+pub struct RecordedBinding<'a> {
+    pub context: &'a context::BindingContext,
+    pub pin: &'a binding_events::SourceId,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Source {
     pub session: String,
@@ -71,10 +77,8 @@ impl Source {
     }
 
     #[cfg(unix)]
-    pub(super) fn recorded(
-        ctx: &context::BindingContext,
-        expected: &binding_events::SourceId,
-    ) -> Option<Self> {
+    pub(super) fn recorded(binding: &RecordedBinding<'_>) -> Option<Self> {
+        let ctx = binding.context;
         let channel = ctx.channel_id?;
         let (pin, history) =
             binding_events::claude_history(channel, &ctx.tmux_session, Some(&ctx.execution_nonce))
@@ -84,7 +88,7 @@ impl Source {
         if !history.complete
             || history.awaiting.is_some()
             || visit.pin.as_ref() != Some(&pin)
-            || &pin != expected
+            || &pin != binding.pin
         {
             return None;
         }

@@ -4,12 +4,11 @@ use std::borrow::Cow;
 
 #[cfg(unix)]
 use super::herdr_terminate::{
-    HerdrCloseProof, HerdrTerminateResult, OperatorTerminateWarrant, PlacedRecoveryWarrant,
+    ExpiredBound, HerdrCloseProof, HerdrTerminateResult, OperatorTerminateWarrant,
+    PlacedRecoveryWarrant,
 };
 #[cfg(unix)]
 use crate::services::codex::herdr_turn::ChangedOptions;
-#[cfg(unix)]
-use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::{HostKind, HostRefusal, HostedRuntimeLocator};
 
 /// Operation name carried by the `Unsupported` refusal.
@@ -27,12 +26,6 @@ pub enum CloseAuthority {
     Replacement(ChangedOptions),
     #[cfg(unix)]
     Expired(ExpiredBound),
-}
-
-#[cfg(unix)]
-pub struct ExpiredBound {
-    pub(super) codex: bool,
-    pub(super) target: HerdrTarget,
 }
 
 #[cfg(unix)]

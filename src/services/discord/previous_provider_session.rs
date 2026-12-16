@@ -7,7 +7,6 @@ use poise::serenity_prelude::ChannelId;
 use super::{SharedData, session_locator};
 use crate::db::dispatched_sessions::{ProviderSessionIds, load_provider_session_ids_pg};
 use crate::db::session_transcripts::PreviousProviderSession;
-use crate::services::dispatched_sessions::selected_provider_resume_selector_for_provider as restored_selector;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{binding_context, hosted_source};
 #[cfg(unix)]
@@ -275,7 +274,7 @@ pub(in crate::services::discord) async fn expire_before_resume(
             else {
                 return Ok(false);
             };
-            let Some(id) = restored_selector(Some(provider.as_str()), &ids) else {
+            let Some(id) = selected_provider_session(Some(provider.as_str()), &ids, None) else {
                 return Ok(false);
             };
             id.to_owned()
@@ -578,7 +577,7 @@ impl ExpiryTurn {
 
     #[cfg(unix)]
     fn selector_matches(&self, ids: &ProviderSessionIds, live: bool) -> bool {
-        restored_selector(Some(self.provider.as_str()), ids) == Some(self.id.as_str())
+        selected_provider_session(Some(self.provider.as_str()), ids, None) == Some(self.id.as_str())
             && (!live
                 || ids.cwd.as_deref().is_none_or(|cwd| {
                     cwd == self.cwd
@@ -789,7 +788,7 @@ impl StoredExpiry {
         channel: ChannelId,
         logical: String,
     ) -> Option<Self> {
-        let native = restored_selector(Some(provider.as_str()), &ids)?.to_owned();
+        let native = selected_provider_session(Some(provider.as_str()), &ids, None)?.to_owned();
         Self::capture(provider, ids.cwd?, native, channel, logical).await
     }
 
@@ -929,7 +928,7 @@ fn recorded_idle(
     (logical, channel, nonce): (&str, u64, &str),
     foreground: ExpiryForeground<'_>,
 ) -> bool {
-    use crate::services::claude_tui::activity::processes::Descendants;
+    use crate::services::claude_tui::activity::{self, processes::Descendants};
     use crate::services::codex_tui::readiness::{self, Pane, Verdict};
     use crate::services::platform::tmux::PaneLiveness;
     let observe_source = || {
@@ -964,9 +963,10 @@ fn recorded_idle(
     let idle = match (evidence.path(), provider, foreground) {
         (None, _, ExpiryForeground::Tmux(observe)) => observe() == Descendants::NoneObserved,
         (None, _, ExpiryForeground::Herdr(_)) => true,
-        (_, ProviderKind::Claude, _) => {
-            crate::services::claude_tui::activity::recorded_idle(&context, &pin)
-        }
+        (_, ProviderKind::Claude, _) => activity::recorded_idle(activity::RecordedBinding {
+            context: &context,
+            pin: &pin,
+        }),
         (_, ProviderKind::Codex, foreground) => matches!(
             readiness::decide(
                 Pane {

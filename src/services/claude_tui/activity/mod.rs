@@ -13,13 +13,13 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
 pub(super) use hooks::observe_hook;
-#[cfg(unix)]
-pub use hooks::recorded_idle;
 #[cfg(any(test, feature = "test-support"))]
 pub use hooks::{
     bind_source_for_tests, deliver_hook_for_tests, deliver_hook_payload_for_tests,
     deliver_hook_with_context_for_tests,
 };
+#[cfg(unix)]
+pub use source::RecordedBinding;
 use source::{Source, Stamp};
 use std::{
     collections::HashMap,
@@ -421,8 +421,8 @@ pub fn observe(session: &str) -> Snapshot {
 }
 
 #[cfg(unix)]
-fn recorded_idle_from(observe: impl Fn() -> Option<Source>) -> bool {
-    let Some(source) = observe() else {
+pub fn recorded_idle(binding: RecordedBinding<'_>) -> bool {
+    let Some(source) = Source::recorded(&binding) else {
         return false;
     };
     let Some(stamp) = source.stamp() else {
@@ -473,7 +473,7 @@ fn recorded_idle_from(observe: impl Fn() -> Option<Source>) -> bool {
     let snapshot = make_snapshot(source.clone(), &entry, clock(&source.session), false);
     snapshot.foreground == Foreground::Idle
         && snapshot.background == Background::Clear
-        && observe().as_ref() == Some(&source)
+        && Source::recorded(&binding).as_ref() == Some(&source)
         && source.stamp().as_ref() == Some(&frame.stamp)
 }
 
