@@ -22,21 +22,29 @@ def structure(edges, *, routes=()):
 
 
 class StructureRatchet(unittest.TestCase):
+    def assertWarnings(self, base, head, *codes):
+        result = compare(base, head)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual([row["code"] for row in result["warnings"]], list(codes))
+        return result["warnings"]
+
     def test_acyclic_growth_is_not_a_cycle_but_substitution_is(self):
         existing = [("a", "b"), ("b", "a")]
         before = structure(existing)
-        self.assertEqual(compare(before, structure(existing + [("b", "out")])), [])
-        self.assertEqual(compare(before, structure([("a", "b")])), [])
+        self.assertWarnings(before, structure(existing + [("b", "out")]))
+        self.assertWarnings(before, structure([("a", "b")]))
         after = structure([("a", "out"), ("out", "a")])
         result = compare(before, after)
-        self.assertEqual([row["code"] for row in result], ["new-cyclic-dependency"])
-        self.assertIn("a -> src/lib.rs::crate::out", result[0]["message"])
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual([row["code"] for row in result["errors"]], ["new-cyclic-dependency"])
+        self.assertIn("a -> src/lib.rs::crate::out", result["errors"][0]["message"])
 
     def test_an_extra_cyclic_edge_fails_even_when_scc_size_stays_fixed(self):
         edges = [("a", "b"), ("b", "c"), ("c", "a")]
         before = structure(edges)
         result = compare(before, structure(edges + [("a", "c")]))
-        self.assertEqual([row["code"] for row in result], ["new-cyclic-dependency"])
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual([row["code"] for row in result["errors"]], ["new-cyclic-dependency"])
 
     def test_hub_measures_unique_disjoint_directions_and_only_two_hops(self):
         hub = "services::provider"
@@ -46,14 +54,12 @@ class StructureRatchet(unittest.TestCase):
         old = structure(pairs, routes=routes)
         self.assertEqual(old["hubs"][node(hub)], {"fan-in": 1, "two-hop-in": 2,
                                                 "fan-out": 1, "two-hop-out": 2})
-        self.assertEqual(compare(old, structure(pairs + [("far", "further")], routes=routes)), [])
-        self.assertEqual(compare(old, structure(pairs[:-1], routes=routes)), [])
+        self.assertWarnings(old, structure(pairs + [("far", "further")], routes=routes))
+        self.assertWarnings(old, structure(pairs[:-1], routes=routes))
         more = structure(pairs + [("first", "new"), ("extra", "caller")], routes=routes)
-        self.assertEqual({row["code"] for row in compare(old, more)}, {"hub-neighborhood-growth"})
-        self.assertEqual(len(compare(old, more)), 2)
+        self.assertWarnings(old, more, "hub-neighborhood-growth", "hub-neighborhood-growth")
         shortcut = structure([(hub, "second"), *pairs], routes=routes)
-        findings = compare(old, shortcut)
-        self.assertEqual([row["code"] for row in findings], ["hub-neighborhood-growth"])
+        findings = self.assertWarnings(old, shortcut, "hub-neighborhood-growth")
         self.assertIn("fan-out grew from 1 to 2", findings[0]["message"])
         self.assertIn("two-hop-out grew from 2 to 3", findings[0]["message"])
 
@@ -74,11 +80,11 @@ mod caller { fn call() { let value = crate::services::provider::Item; } }
             old = analyze(root, measure_structure=True)["structure"]
             self.assertEqual(old["hubs"][node("services::provider")]["fan-in"], 1)
             self.assertNotIn(node("tests"), old["public"])
-            self.assertEqual(compare(old, old), [])
+            self.assertWarnings(old, old)
             src.write_text(base.replace("pub struct Item;", "pub struct Item; pub struct Extra;"))
             grown = analyze(root, measure_structure=True)["structure"]
-            self.assertEqual([row["code"] for row in compare(old, grown)], ["public-surface-growth"])
-            self.assertEqual(compare(grown, old), [])
+            self.assertWarnings(old, grown, "public-surface-growth")
+            self.assertWarnings(grown, old)
 
     def test_real_named_module_and_type_aliases_cannot_hide_growth(self):
         base = '''
@@ -100,7 +106,7 @@ mod hidden {
             lib.write_text(base.replace("pub fn a() {}", "pub fn a() {} pub fn b() {}"))
             grown = analyze(root, measure_structure=True)["structure"]
             self.assertEqual(grown["public"]["src/lib.rs::crate"]["count"], 6)
-            self.assertEqual([row["code"] for row in compare(old, grown)], ["public-surface-growth"])
+            self.assertWarnings(old, grown, "public-surface-growth")
 
     def test_opaque_external_glob_cannot_switch_origin_under_same_alias(self):
         with TemporaryDirectory() as directory:
@@ -114,8 +120,9 @@ mod hidden {
             lib.write_text("use external_two as kit; pub use kit::*;")
             switched = analyze(root, measure_structure=True)["structure"]
             result = compare(old, switched)
-            self.assertEqual([row["code"] for row in result], ["unknown-public-glob"])
-            self.assertIn("external_two", result[0]["message"])
+            self.assertEqual(result["warnings"], [])
+            self.assertEqual([row["code"] for row in result["errors"]], ["unknown-public-glob"])
+            self.assertIn("external_two", result["errors"][0]["message"])
 
     def test_relative_config_import_does_not_grow_the_root_config_hub(self):
         text = """
@@ -135,11 +142,11 @@ mod outer {
             lib.write_text(text.replace("CALL", "config::effort::check();"))
             relative = analyze(root, measure_structure=True)["structure"]
             self.assertEqual(relative["hubs"][node("config")]["fan-in"], 0)
-            self.assertEqual(compare(base, relative), [])
+            self.assertWarnings(base, relative)
             lib.write_text(text.replace("CALL", "crate::config::effort::check();"))
             anchored = analyze(root, measure_structure=True)["structure"]
             self.assertEqual(anchored["hubs"][node("config")]["fan-in"], 1)
-            self.assertEqual([row["code"] for row in compare(base, anchored)], ["hub-neighborhood-growth"])
+            self.assertWarnings(base, anchored, "hub-neighborhood-growth")
 
     def test_new_giant_is_measured_by_production_reach_not_filename(self):
         with TemporaryDirectory() as directory:
@@ -157,13 +164,13 @@ mod outer {
             production.write_text(code(1000))
             boundary = analyze(root, measure_structure=True)["structure"]
             self.assertEqual(boundary["giants"], {"src/production_tests.rs": 1000})
-            self.assertEqual([finding["code"] for finding in compare(small, boundary)], ["new-giant-file"])
+            self.assertWarnings(small, boundary, "new-giant-file")
             production.write_text(code(1001))
             over = analyze(root, measure_structure=True)["structure"]
             self.assertEqual(over["giants"], {"src/production_tests.rs": 1001})
-            self.assertEqual([finding["code"] for finding in compare(small, over)], ["new-giant-file"])
-            self.assertEqual(compare(boundary, over), [])
-            self.assertEqual(compare(over, small), [])
+            self.assertWarnings(small, over, "new-giant-file")
+            self.assertWarnings(boundary, over)
+            self.assertWarnings(over, small)
 
     def test_public_reduction_cannot_pay_for_another_boundary_or_opaque_escape(self):
         old = structure([])
@@ -172,5 +179,6 @@ mod outer {
         head = structure([])
         head["public"] = {node("a"): {"count": 0, "opaque": ["replacement::*"]},
                           node("b"): {"count": 2, "opaque": []}}
-        self.assertEqual({row["code"] for row in compare(old, head)},
-                         {"public-surface-growth", "unknown-public-glob"})
+        result = compare(old, head)
+        self.assertEqual([row["code"] for row in result["warnings"]], ["public-surface-growth"])
+        self.assertEqual([row["code"] for row in result["errors"]], ["unknown-public-glob"])
