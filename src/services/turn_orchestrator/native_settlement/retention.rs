@@ -101,12 +101,8 @@ pub(super) enum Obligation {
 }
 
 pub(super) fn obligation(floor: &Floor, attempt: &Attempt) -> Obligation {
-    if attempt
-        .attribution
-        .as_ref()
-        .and_then(|a| a.live.as_ref())
-        .is_some_and(|live| live.queue_refusal.is_some() || live.source_grant.is_some())
-    {
+    let live = attempt.attribution.as_ref().and_then(|a| a.live.as_ref());
+    if live.is_some_and(|live| live.queue_refusal.is_some() || live.source_grant.is_some()) {
         return Obligation::Debt;
     }
     let phase = &attempt.phase;
@@ -115,7 +111,8 @@ pub(super) fn obligation(floor: &Floor, attempt: &Attempt) -> Obligation {
         AttemptPhase::Retired { .. }
             if phase
                 .source()
-                .is_none_or(|source| floor.covers(source.ordinal)) =>
+                .is_none_or(|source| floor.covers(source.ordinal))
+                && live.is_none_or(|live| live.receipts.is_empty() && live.absorbed_membership.is_none()) =>
         {
             Obligation::Compressible
         }

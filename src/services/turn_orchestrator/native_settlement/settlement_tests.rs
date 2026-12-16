@@ -391,6 +391,39 @@ fn durable_execution_seal_waits_for_retirement_before_reclaiming_provenance() {
 }
 
 #[test]
+fn closed_source_keeps_absorbed_input_ownership_for_a_lagging_notice_reader() {
+    let mut settlement = limited(0, 1);
+    durable(&mut settlement, targeted(plan_for("closed", 1, 3), "run")).unwrap();
+    settle_to_retired(&mut settlement, "closed", 3, 20);
+    let attr = settlement.committed.attempts.get_mut(&id("closed")).unwrap()
+        .attribution.as_mut().unwrap();
+    attr.live = Some(Box::new(phase::LiveRegistration {
+        ticket: crate::domain::human_input::native_source::Ticket {
+            key: serde_json::to_value(&attr.key).unwrap(),
+            channel_id: CHANNEL,
+            source: None,
+            owning_episode: None,
+            extra: Default::default(),
+        },
+        exact_frame_hash: String::new(),
+        frame_class_hash: String::new(),
+        receipts: Vec::new(),
+        absorbed_membership: Some((20, 21)),
+        queue_refusal: None,
+        source_grant: None,
+        planned_epoch: EPOCH,
+    }));
+    durable(&mut settlement, close(3)).unwrap();
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::Attempt(id("closed"))
+    );
+    let kept = settlement.attempt(&id("closed")).unwrap().attribution.as_ref().unwrap();
+    assert_eq!(kept.live.as_ref().unwrap().absorbed_membership, Some((20, 21)));
+    plan(&mut settlement, "successor", 2, 4).unwrap();
+}
+
+#[test]
 fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
     let mut settlement = limited(1, 4);
     for input in 1..5 {
