@@ -160,10 +160,12 @@ async fn an_unmapped_local_claude_row_returns_to_tmux_until_its_move_back_finish
         judge(ProviderKind::Claude).await,
         TurnHost::Return(_)
     ));
-    assert!(matches!(
-        refusal(judge(ProviderKind::Codex).await),
-        HerdrRefusal::HostedHerdrUnconfigured { .. }
-    ));
+    for provider in [ProviderKind::Codex, ProviderKind::Antigravity] {
+        assert!(matches!(
+            refusal(judge(provider).await),
+            HerdrRefusal::HostedHerdrUnconfigured { .. }
+        ));
+    }
     seed(&pool, recorded(HostedState::Pending)).await;
     assert!(matches!(
         refusal(judge(ProviderKind::Claude).await),
@@ -426,16 +428,16 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         for_planned_turn(None, &plan, &agy, channel, Some(SESSION_KEY)).await
     };
     let off = ExecutionPlan::select(false, true, Some(relay(endpoint.clone())));
-    assert_eq!(off.recorded, None);
-    let unsupported = HerdrRefusal::ProviderUnsupported {
-        provider: "antigravity".into(),
-    };
-    assert_eq!(refusal(judge(off.clone(), CHANNEL).await), unsupported);
-    assert_eq!(
-        refusal(for_turn(None, &agy, CHANNEL, Some(SESSION_KEY)).await),
-        unsupported
-    );
-    assert!(matches!(judge(off, 8).await, TurnHost::Tmux));
+    let bot = ExecutionPlan::select(true, false, Some(relay(endpoint.clone())));
+    for plan in [bot, off] {
+        assert!(matches!(judge(plan, CHANNEL).await, TurnHost::Tmux));
+    }
+    for channel in [CHANNEL, 8] {
+        assert!(matches!(
+            for_turn(None, &agy, channel, Some(SESSION_KEY)).await,
+            TurnHost::Tmux
+        ));
+    }
 
     let on = |endpoint| ExecutionPlan::select(true, true, Some(relay(endpoint)));
     let mut elsewhere = endpoint.clone();

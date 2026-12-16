@@ -1,6 +1,3 @@
-//! Which host runs a provider turn, judged once before spawn. A channel configured for Herdr, or
-//! one whose row still holds a Herdr execution, is never handed to tmux or the process driver.
-
 use sqlx::PgPool;
 
 use crate::config::session_hosts::{self, ChannelEndpoint};
@@ -353,6 +350,9 @@ async fn resolve(
     let facts = ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn);
     let preflight = facts.preflight(Some(provider));
     if let Some(ThreadLaunch::Herdr { endpoint, .. }) = preflight {
+        if execution && *provider == ProviderKind::Antigravity {
+            return (TurnHost::Tmux, false);
+        }
         let host = configured_turn(
             pool,
             provider,
