@@ -15,8 +15,7 @@ use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::Settlement;
 use crate::services::tui_o::writer::input_facts::native::Evidence;
-use crate::services::tui_o::shadow::{capture::MAX_PARTIAL_BYTES, identity::claude_turn_end};
-use crate::services::tui_turn_state::{TuiTurnState, claude_sidechain_record};
+use crate::services::tui_o::{shadow::{ShadowProvider, capture::MAX_PARTIAL_BYTES}, writer::pieces::UnitDeriver};
 use crate::services::turn_orchestrator::native_settlement::{Attempt, AttemptId, ReceiptKind};
 use adk_runtime::services::provider::CancelToken;
 use poise::serenity_prelude::MessageId;
@@ -160,7 +159,7 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     }
     file.seek(SeekFrom::Start(start))
         .map_err(|error| error.to_string())?;
-    let mut current_member = false;
+    let mut deriver = UnitDeriver::new(evidence.ticket.channel_id, ShadowProvider::Claude);
     let mut offset = start;
     let mut bytes = Vec::new();
     let mut reader = BufReader::new(file).take(end - start);
@@ -191,16 +190,7 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
             {
                 return Ok(None);
             }
-            if !claude_sidechain_record(&value) {
-                if claude_turn_end(&value) {
-                    current_member = false;
-                } else if let Some(prompt) = TuiTurnState::claude_prompt_id(&value) {
-                    current_member = prompt == member;
-                }
-            }
-            let refused = current_member
-                && TuiTurnState::claude_classifier_target(&value, Some(&source.session_id))
-                    == Some(member);
+            let refused = deriver.classifier_target_for_record(&value) == Some(member);
             if refusal == Some([offset, next])
                 || (refusal.is_none() && offset >= member_end && refused)
             {
@@ -209,7 +199,6 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
                 }
                 return Ok(refused.then(|| format!("{member}#safety_classifier")));
             }
-            current_member &= !refused;
         }
         offset = next;
     }
