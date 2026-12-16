@@ -201,6 +201,7 @@ struct Seen {
     idle: bool,
     outcome: Outcome,
     nonce: String,
+    logical: String,
     /// The live execution an E retires.
     retire: Option<(HostedObservation, HostedExecution)>,
 }
@@ -272,7 +273,7 @@ async fn settle_row(
     let mut cleanup_card = silent;
     if silent {
         diagnostics::phase(provider, channel.get(), "commit");
-        commit(pool, &seen).await?;
+        commit(shared, provider, channel, pool, &seen).await?;
     } else {
         let http = shared
             .serenity_http_or_token_fallback()
@@ -283,7 +284,7 @@ async fn settle_row(
             return Err("routed_false");
         }
         diagnostics::phase(provider, channel.get(), "commit");
-        commit(pool, &seen).await?;
+        commit(shared, provider, channel, pool, &seen).await?;
         diagnostics::phase(provider, channel.get(), "notice");
         let outcome = notice(&http, shared, provider, &row, settle).await;
         cleanup_card = outcome == RecoveryRelayOutcome::NoticeOnly;
@@ -479,6 +480,7 @@ async fn observe(
                         idle: true,
                         outcome,
                         nonce,
+                        logical,
                         retire: None,
                     });
                 }
@@ -496,6 +498,7 @@ async fn observe(
         idle: false,
         outcome,
         nonce,
+        logical,
         retire,
     })
 }
@@ -571,17 +574,42 @@ fn ended_read(
 }
 
 /// Retires an E's execution by CAS, then releases the execution's input hold.
-async fn commit(pool: &sqlx::PgPool, seen: &Seen) -> Result<(), Held> {
+async fn commit(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    pool: &sqlx::PgPool,
+    seen: &Seen,
+) -> Result<(), Held> {
     if let Some((observation, record)) = &seen.retire {
         #[cfg(any(test, feature = "test-support"))]
         row_end_hook_tests::hook("before_retire").await;
         let retired = retire_confirmed(pool, observation, record).await;
         retired.map_err(|_| "retire_cas_failed")?;
     }
+    if !seen.idle {
+        seal_ended_native(shared, provider, channel, &seen.logical, &seen.nonce).await;
+    }
     match release_hold(&seen.nonce) {
         HoldRelease::Released => Ok(()),
         HoldRelease::NotDurable(_) => Err("hold_not_durable"),
         HoldRelease::Kept(_) => Err("hold_kept"),
+    }
+}
+
+#[cfg(unix)]
+async fn seal_ended_native(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    logical: &str,
+    nonce: &str,
+) {
+    if *provider == ProviderKind::Claude
+        && let Some(owners) = shared.restart.native_channel_owners.get()
+        && let Err(error) = owners.seal_execution(channel.get(), logical, nonce).await
+    {
+        tracing::warn!(channel_id = channel.get(), %error, "native source closure remains unconfirmed");
     }
 }
 
