@@ -36,6 +36,9 @@ pub fn work_for_tests() -> (usize, bool) {
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     pub(super) fn rescope(&mut self) -> Rescope {
+        if self.verified.is_none() {
+            self.deriver.track_owed_coords();
+        }
         if self.sources.transition_provider()
             != crate::services::tui_o::shadow::ShadowProvider::Codex
         {
@@ -114,6 +117,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                         &mut self.writer,
                         crate::services::tui_o::shadow::ShadowProvider::Codex,
                     );
+                    if self.verified.is_none() {
+                        self.deriver.track_owed_coords();
+                    }
                 }
                 if changed {
                     Rescope::Changed
