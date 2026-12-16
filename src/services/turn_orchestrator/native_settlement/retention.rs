@@ -433,26 +433,47 @@ pub(super) fn close_sealed_route(state: &mut State, source: &SourceId) {
     else {
         return;
     };
-    let mut ordinals = vec![seal.binding.ordinal];
-    for attempt in state.attempts.values() {
-        if let Some(handle) = attempt
-            .phase
-            .source()
-            .filter(|handle| &handle.source == source)
-        {
-            if obligation(&state.floor, attempt) == Obligation::Debt
-                || handle.range[1] > seal.through
-            {
-                return;
-            }
-            ordinals.push(handle.ordinal);
-        } else if attempt.phase.source().is_none() && attempt.phase.unresolved() {
-            return;
+    if let Ok(ordinals) = sealed_ordinals(state, source, &seal.binding, seal.through) {
+        for ordinal in ordinals {
+            state.floor.close(ordinal);
         }
     }
-    for ordinal in ordinals {
-        state.floor.close(ordinal);
+}
+
+fn sealed_ordinals(
+    state: &State,
+    source: &SourceId,
+    binding: &SourceBinding,
+    through: u64,
+) -> Result<Vec<u64>, Refusal> {
+    use crate::services::turn_orchestrator::queued_head::v2_types::AttemptSource;
+    let mut closed = vec![binding.ordinal];
+    for attempt in state.attempts.values() {
+        if let Some(handle) = attempt.phase.source() {
+            if &handle.source == source {
+                if obligation(&state.floor, attempt) == Obligation::Debt || handle.range[1] > through {
+                    return Err(Refusal::SourceLive);
+                }
+                closed.push(handle.ordinal);
+            }
+        } else if attempt.phase.unresolved()
+            && attempt.attribution.as_ref().is_none_or(|attr| match &attr.key.attempt.source {
+                AttemptSource::PreSource { expected_session_id, expected_transcript, .. } => {
+                    let target = &attr.key.attempt.target;
+                    (target.owner == binding.logical && target.execution_nonce == binding.nonce)
+                        || expected_session_id.as_ref() == Some(&binding.session)
+                        || expected_transcript.as_ref() == Some(&source.path)
+                }
+                AttemptSource::Existing { session_id, transcript, file, .. } => {
+                    session_id == &binding.session
+                        && (transcript == &source.path || *file == binding.file)
+                }
+            })
+        {
+            return Err(Refusal::SourceLive);
+        }
     }
+    Ok(closed)
 }
 
 pub(super) fn closing_ordinals(
@@ -480,50 +501,7 @@ pub(super) fn closing_ordinals(
     {
         return Err(Refusal::ForeignSource);
     }
-    let mut closed = vec![route.binding.ordinal];
-    for attempt in state.attempts.values() {
-        if let Some(handle) = attempt
-            .phase
-            .source()
-            .filter(|handle| &handle.source == source)
-        {
-            if obligation(&state.floor, attempt) == Obligation::Debt
-                || handle.range[1] > release.through
-            {
-                return Err(Refusal::SourceLive);
-            }
-            closed.push(handle.ordinal);
-        } else if attempt.phase.source().is_none() && attempt.phase.unresolved() {
-            let proposed = attempt
-                .attribution
-                .as_ref()
-                .map(|attr| &attr.key.attempt.source);
-            use crate::services::turn_orchestrator::queued_head::v2_types::AttemptSource;
-            if match proposed {
-                Some(AttemptSource::PreSource {
-                    expected_session_id,
-                    expected_transcript,
-                    ..
-                }) => {
-                    expected_session_id.as_ref() == Some(&route.binding.session)
-                        || expected_transcript.as_ref() == Some(&source.path)
-                }
-                Some(AttemptSource::Existing {
-                    session_id,
-                    transcript,
-                    file,
-                    ..
-                }) => {
-                    session_id == &route.binding.session
-                        && (transcript == &source.path || *file == route.binding.file)
-                }
-                None => false,
-            } {
-                return Err(Refusal::SourceLive);
-            }
-        }
-    }
-    Ok(Some(closed))
+    sealed_ordinals(state, source, &route.binding, release.through).map(Some)
 }
 
 pub(super) fn release_route(

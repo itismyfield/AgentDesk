@@ -378,6 +378,7 @@ fn durable_execution_seal_waits_for_retirement_before_reclaiming_provenance() {
         settlement.provenance(&source(3), ReceiptKind::User, 20),
         Provenance::Attempt(id("closed"))
     );
+    durable(&mut settlement, targeted(plan_for("successor", 2, 4), "next-run")).unwrap();
     finish(&mut settlement, "closed", executed(20));
     assert_eq!(
         settlement.provenance(&source(3), ReceiptKind::User, 20),
