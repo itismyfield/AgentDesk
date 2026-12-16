@@ -536,18 +536,6 @@ impl EvidencePort for Port {
             })
     }
 
-    fn notice_registrations(
-        &self,
-        origin: &NoticeOrigin,
-    ) -> Result<Option<Vec<Registration>>, String> {
-        self.current_notice_registrations(origin)
-            .map(Some)
-            .map_err(|state| match state {
-                NoticeOwner::Busy => "native notice commit pending".into(),
-                _ => "native notice owner not recovered".into(),
-            })
-    }
-
     fn notice_owner(
         &self,
         origin: &NoticeOrigin,

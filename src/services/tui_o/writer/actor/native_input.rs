@@ -36,13 +36,6 @@ impl NativePort {
 
 #[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
-    fn notice_registrations(
-        &self,
-        _origin: &super::super::input_notices::NoticeOrigin,
-    ) -> Result<Option<Vec<super::super::input_facts::native::Registration>>, String> {
-        Ok(None)
-    }
-
     fn notice_owner(
         &self,
         _origin: &super::super::input_notices::NoticeOrigin,
