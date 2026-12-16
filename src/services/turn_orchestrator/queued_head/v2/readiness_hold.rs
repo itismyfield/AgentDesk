@@ -410,6 +410,32 @@ impl Owner {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) fn retain_host_retry_front(
+        &mut self,
+        front: &Front,
+        now: u64,
+    ) -> Result<(), String> {
+        if !self
+            .front()
+            .is_some_and(|current| is_front(&current, front))
+        {
+            return Err("host retry cap lost its unattempted front".into());
+        }
+        let member = refused::refused_member(&front.1);
+        let hold = ReadinessHold {
+            identity: member.identity,
+            fingerprint: member.fingerprint,
+            cause: "host_retry_cap".into(),
+            started_at_ms: now,
+            due_at_ms: now,
+            identity_held_at_ms: None,
+            cold_pane: None,
+            members: None,
+        };
+        self.retain_capped_front(&hold, now)
+    }
+
     /// At the cap, retains the front's unit unsent and commits the origin receipts and notice intents.
     /// Withdrawing its grant or claim prevents a late writer from reserving and sending a key.
     pub(super) fn retain_capped_front(
@@ -471,7 +497,9 @@ impl Owner {
         for item in &unit {
             next.handoff_input_left(&sources::identity(item));
         }
-        next.readiness_holds.retain(|hold| hold != expected);
+        next.readiness_holds.retain(|hold| {
+            hold.identity != expected.identity || hold.fingerprint != expected.fingerprint
+        });
         self.commit(next)?;
         self.revoke_front();
         self.granted = None;

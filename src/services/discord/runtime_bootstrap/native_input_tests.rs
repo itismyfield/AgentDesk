@@ -129,6 +129,48 @@ async fn refused_preparation_stops_is_visible_and_gives_up_its_slot() {
     boot_hold::release("claude");
 }
 
+#[tokio::test(start_paused = true)]
+async fn persistent_restore_hold_exhausts_budget_and_releases_only_its_boot_slot() {
+    let claude = barrier(3);
+    let (latch, sigterm) = watch::channel(false);
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let capture = tracing::subscriber::set_default(subscriber);
+    let began = tokio::time::Instant::now();
+    let mut calls = 0;
+    let ready = await_native_boot(
+        &ProviderKind::Claude,
+        &claude,
+        sigterm,
+        Duration::from_secs(5),
+        || {
+            calls += 1;
+            async { NativeBoot::RestoreHeld(BUSY.into()) }
+        },
+    )
+    .await;
+    drop(latch);
+    assert!(!ready);
+    assert_eq!(calls, 60);
+    assert_eq!(began.elapsed(), Duration::from_secs(300));
+    assert_eq!(remaining(&claude), 2);
+    assert!(!claude.restart.shutting_down.load(Ordering::Acquire));
+    assert_eq!(
+        claude_reasons(),
+        ["provider:claude:native_boot_restore_capped:native_control_history_busy"]
+    );
+    boot_hold::release("claude");
+    drop(capture);
+    let evidence = std::fs::read_to_string(log.path()).unwrap();
+    assert_eq!(evidence.matches("RetryCapReached").count(), 1, "{evidence}");
+}
+
 /// The retry sleep is an hour: only the signal can end it.
 #[tokio::test]
 async fn sigterm_during_the_retry_wait_stops_and_gives_up_the_slot_once() {

@@ -542,7 +542,17 @@ impl Owner {
         remove_members(&mut next, &input)?;
         input.phase = HeadPhase::Reserved;
         // No later look submits a permanent refusal, so its origin's execution has failed.
-        let permanent = permanent_no_key(&reason);
+        let permanent = permanent_no_key(&reason) && {
+            use adk_failure_policy::{Disposition, Failure, resolve};
+            resolve(Failure::IsolatedItem, |alarm| {
+                tracing::warn!(
+                    channel_id = ?input.original.channel_id,
+                    message_id = input.original.message_id,
+                    ?alarm,
+                    "input was proved not sent and will not be retried"
+                )
+            }) == Disposition::SkipAndWarn
+        };
         if permanent {
             next.owe_attempt(&input, TerminalOutcome::Failed, super::origin::now_ms());
         }
