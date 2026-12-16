@@ -34,11 +34,11 @@ fn only_the_exact_saved_discord_mailbox_claim_can_supply_the_input() {
     assert!(AgyForeground::from_claim(source, true, &state, &cancel).is_some());
     assert!(AgyForeground::from_claim(None, true, &state, &cancel).is_none());
     assert!(
-        AgyForeground::from_claim(Some(MessageId::new(MESSAGE + 1)), true, &state, &cancel,)
+        AgyForeground::from_claim(Some(MessageId::new(MESSAGE + 1)), true, &state, &cancel)
             .is_none()
     );
     assert!(AgyForeground::from_claim(source, false, &state, &cancel).is_none());
-    assert!(AgyForeground::from_claim(source, true, &state, &CancelToken::new(),).is_none());
+    assert!(AgyForeground::from_claim(source, true, &state, &CancelToken::new()).is_none());
 }
 
 #[cfg(unix)]

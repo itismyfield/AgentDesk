@@ -453,31 +453,6 @@ impl Controller {
         self.steering.then_some(self.epoch)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn steering_for_test(
-        &mut self,
-        dir: &Path,
-        header: &Header,
-        key: TurnKey,
-        gateway: u64,
-    ) -> impl Drop + use<> {
-        let mut end = self.frontier().await.unwrap();
-        while super::output::recorded_prompt(dir, header, key)
-            .unwrap()
-            .is_none()
-        {
-            end = self.after(end).await.unwrap();
-        }
-        super::super::recorded_steering::SteeringSeat::register(
-            dir,
-            header,
-            key,
-            self.steering_epoch().unwrap(),
-            gateway,
-            None,
-        )
-    }
-
     pub fn barrier(&self) -> Span {
         self.barrier
     }

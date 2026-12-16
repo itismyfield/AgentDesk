@@ -67,6 +67,3 @@ pub(super) fn note_outcome(message: u64, attempt: &InjectAttempt) {
     let outcome = format!("{attempt:?}");
     record(message, |seen| seen.outcomes.push(outcome));
 }
-
-#[cfg(all(test, unix))]
-pub(crate) use super::payload_tests::steer_bot;

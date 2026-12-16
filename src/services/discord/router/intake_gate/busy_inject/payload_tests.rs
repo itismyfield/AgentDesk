@@ -43,7 +43,7 @@ fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'
     }
 }
 
-pub(crate) async fn steer_bot(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
+pub(in crate::services::discord::router) async fn steer_bot(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let mock = discord_mock::DiscordMockState::new();
     mock.allow_guild_channel(channel.get(), "agy-fixture");

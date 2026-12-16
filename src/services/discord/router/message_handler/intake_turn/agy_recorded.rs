@@ -364,11 +364,12 @@ async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delive
 
 #[cfg(test)]
 async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
+    use super::super::intake_gate::busy_inject::payload_tests::steer_bot;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
         install_pending_pg, load_hosted_execution_pg, test_support,
     };
-    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
+    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output, steering_tests};
     use crate::services::discord::{
         increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
         queue_io::mailbox_try_start_turn_behind_queue as start_next,
@@ -386,7 +387,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::json;
-    use std::{process::Stdio, sync::Mutex, sync::atomic::Ordering};
+    use std::{sync::Mutex, sync::atomic::Ordering};
     use uuid::Uuid;
 
     #[derive(Clone, Default)]
@@ -537,7 +538,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
     let gate = ownership::gate(provider.as_str());
     let gateway = gate.acquired();
     let _enabled = bot.map(|id| {
-        let enabled = crate::services::agy_acp::plan::enable_for_test();
+        let enabled = steering_tests::enable();
         shared.restart.reconcile_done.store(true, Ordering::Release);
         crate::services::tui_o::writer::agy_delivery::record_custody_scan(
             root.path(),
@@ -613,21 +614,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
     )
     .unwrap();
     await_within(async {
-        let mut reply = if restart {
-            let update = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}});
-            let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":execution,"update":update}});
-            let done = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}});
-            format!("{chunk}\n{done}\n")
-        } else {
-            String::new()
-        };
-        if bot.is_some() {
-            let steered = json!({"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}});
-            reply.push_str(&format!("{steered}\n"));
-        }
-        let child = tokio::process::Command::new("/bin/sh")
-            .args(["-c", r#"IFS= read -r prompt && { [ -z "$2" ] || IFS= read -r steer; } && IFS= read -r seal && printf '%s' "$1""#, "fixture", &reply, if bot.is_some() {"steer"} else {""}])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let child = steering_tests::child(execution, restart);
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
         let cause = controller.intent(output::prompt_intent(turn)).await.unwrap().start;
@@ -641,8 +628,8 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
             json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId": execution}}),
         )).await.unwrap();
         if let Some(id) = bot {
-            let _seat = controller.steering_for_test(&relay_dir, &header, turn, gateway).await;
-            Box::pin(crate::services::discord::router::busy_inject_support::steer_bot(&shared, channel, id)).await;
+            let _seat = steering_tests::seat(&mut controller, &relay_dir, &header, turn, gateway).await;
+            Box::pin(steer_bot(&shared, channel, id)).await;
         }
         if restart {
             use crate::domain::lifecycle::InflightRestartMode::DrainRestart;
@@ -656,6 +643,9 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
             assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
         }
         running.await.unwrap().unwrap();
+        if let Some(id) = bot {
+            steering_tests::assert_steered(&relay_dir, &header, turn, id);
+        }
     }, WAIT_CAP).await;
 
     let _replacement = restart.then(|| boot(true));

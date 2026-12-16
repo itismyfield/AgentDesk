@@ -9,6 +9,8 @@ pub mod launch;
 mod normalization_tests;
 pub mod output;
 mod steering;
+#[cfg(any(test, feature = "test-support"))]
+pub mod steering_tests;
 mod transport;
 
 use std::collections::HashSet;

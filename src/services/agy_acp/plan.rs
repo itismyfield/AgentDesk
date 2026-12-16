@@ -67,18 +67,6 @@ impl ExecutionPlan {
     }
 }
 
-#[cfg(all(unix, any(test, feature = "test-support")))]
-pub fn enable_for_test() -> impl Drop {
-    use std::sync::atomic::Ordering::Relaxed;
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            super::ENABLED.store(self.0, Relaxed);
-        }
-    }
-    Restore(super::ENABLED.swap(true, Relaxed))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

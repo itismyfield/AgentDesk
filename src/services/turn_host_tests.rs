@@ -501,7 +501,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         execution_nonce: uuid::Uuid::new_v4(),
         witness: session_host::ServerWitness::for_test(1),
     };
-    let enabled = crate::services::agy_acp::plan::enable_for_test();
+    let enabled = crate::services::agy_acp::relay::steering_tests::enable();
     let bot = crate::services::agy_acp::plan::allows_input(true, &agy, false);
     let plan = ExecutionPlan::select(true, bot, Some(relay));
     assert_eq!(plan.driver, crate::services::agy_acp::plan::Driver::Acp);
