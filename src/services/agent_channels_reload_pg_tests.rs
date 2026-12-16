@@ -1,5 +1,5 @@
 //! A live default reload made while a binding query waits on its lock is what the query reads.
-use crate::services::agent_channels::resolve_agent_primary_channel_pg;
+use adk_engine::services::agent_channels::resolve_agent_primary_channel_pg;
 
 fn child(name: &str, marker: &str) -> bool {
     if std::env::var_os(marker).is_some() {

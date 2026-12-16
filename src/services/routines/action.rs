@@ -27,7 +27,6 @@ pub enum RoutineAction {
     },
     Agent {
         prompt: String,
-        dm_user_id: Option<String>,
         checkpoint: Option<Value>,
         last_result: Option<String>,
         next_due_at: Option<DateTime<Utc>>,
@@ -89,23 +88,13 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             })
         }
         "agent" => {
-            reject_unknown_keys(
-                obj,
-                &[
-                    "prompt",
-                    "dmUserId",
-                    "dm_user_id",
-                    "nextDueAt",
-                    "next_due_at",
-                ],
-            )?;
+            reject_unknown_keys(obj, &["prompt", "nextDueAt", "next_due_at"])?;
             let prompt = required_string(obj, "prompt")?;
             if prompt.trim().is_empty() {
                 bail!("RoutineAction.agent.prompt must not be empty");
             }
             Ok(RoutineAction::Agent {
                 prompt,
-                dm_user_id: optional_discord_snowflake_alias(obj, "dmUserId", "dm_user_id")?,
                 checkpoint: optional_value(obj, "checkpoint").map(without_engine_state),
                 last_result: optional_string_alias(obj, "lastResult", "last_result")?,
                 next_due_at: optional_datetime_alias(obj, "nextDueAt", "next_due_at")?,
@@ -115,6 +104,25 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             "unsupported RoutineAction.action '{other}'; expected complete, skip, pause, or agent"
         ),
     }
+}
+
+pub(super) fn retired_target(record: &Value) -> bool {
+    let private = |v: &Value| {
+        !v["dm_user_id"].is_null()
+            || !v["dmUserId"].is_null()
+            || (!v["is_dm"].is_null() && v["is_dm"] != false)
+            || v["delivery_bot"] == "dm"
+    };
+    let context = &record["owner_input"]["context"];
+    [
+        record,
+        &record["runner"],
+        &record["metadata"],
+        context,
+        &context["metadata"],
+    ]
+    .into_iter()
+    .any(private)
 }
 
 fn reject_unknown_keys(obj: &Map<String, Value>, specific: &[&str]) -> Result<()> {
@@ -158,22 +166,6 @@ fn optional_string_alias(
         Some(value) => Ok(Some(value)),
         None => optional_string(obj, alias),
     }
-}
-
-fn optional_discord_snowflake_alias(
-    obj: &Map<String, Value>,
-    primary: &str,
-    alias: &str,
-) -> Result<Option<String>> {
-    let value = optional_string_alias(obj, primary, alias)?;
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let trimmed = value.trim();
-    if trimmed.is_empty() || !trimmed.chars().all(|ch| ch.is_ascii_digit()) {
-        bail!("RoutineAction.{primary} must be a Discord snowflake string");
-    }
-    Ok(Some(trimmed.to_string()))
 }
 
 fn optional_string(obj: &Map<String, Value>, key: &str) -> Result<Option<String>> {
@@ -300,13 +292,11 @@ mod tests {
         match action {
             RoutineAction::Agent {
                 prompt,
-                dm_user_id,
                 checkpoint,
                 last_result,
                 next_due_at,
             } => {
                 assert_eq!(prompt, "summarize current queue");
-                assert_eq!(dm_user_id, None);
                 assert_eq!(checkpoint, Some(json!({"cursor": 3})));
                 assert_eq!(last_result, None);
                 assert!(next_due_at.is_some());
@@ -349,25 +339,17 @@ mod tests {
 
     #[test]
     fn validates_agent_dm_user_id_aliases() {
-        let action = RoutineAction::validate(json!({
-            "action": "agent",
-            "prompt": "ask in DM",
-            "dmUserId": "100000000000000001"
-        }))
-        .unwrap();
-        match action {
-            RoutineAction::Agent { dm_user_id, .. } => {
-                assert_eq!(dm_user_id.as_deref(), Some("100000000000000001"));
+        for alias in ["dmUserId", "dm_user_id"] {
+            for target in [json!("100000000000000001"), json!(false), Value::Null] {
+                let error = RoutineAction::validate(json!({
+                    "action": "agent", "prompt": "private", alias: target
+                }))
+                .unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    format!("unsupported RoutineAction field '{alias}'")
+                );
             }
-            other => panic!("unexpected action: {other:?}"),
         }
-
-        let err = RoutineAction::validate(json!({
-            "action": "agent",
-            "prompt": "ask in DM",
-            "dm_user_id": "not-a-snowflake"
-        }))
-        .unwrap_err();
-        assert!(err.to_string().contains("Discord snowflake"));
     }
 }
