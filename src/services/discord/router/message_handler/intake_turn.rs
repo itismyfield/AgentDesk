@@ -124,12 +124,12 @@ pub(super) async fn handle_text_message(
             {
                 snapshot.record_agy_thread(channel);
             }
-            if early_provider == settings_provider {
-                agy_recorded::capture_admission(
-                    (channel_id, user_msg_id),
-                    (discord_message, turn_kind, agy_person),
-                );
-            }
+            agy_recorded::capture_admission(
+                (&early_provider, &settings_provider),
+                early_thread_parent.as_ref().map_or(channel_id, |(parent, _)| *parent),
+                (channel_id, user_msg_id),
+                (discord_message, turn_kind, agy_person),
+            );
         }
         let inbound = (channel_id, channel_id, _queued_drain);
         let input = (preloaded_uploads, None);
