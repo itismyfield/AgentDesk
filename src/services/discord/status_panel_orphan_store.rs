@@ -152,8 +152,13 @@ fn upsert_entry_in_root(
         match (existing.kind, entry.kind) {
             (StatusPanelOrphanKind::SubagentCard, _) => {}
             (_, StatusPanelOrphanKind::SubagentCard) => *existing = entry,
-            (StatusPanelOrphanKind::NativePlaceholder, StatusPanelOrphanKind::NativePlaceholder) => return Ok(()),
-            (StatusPanelOrphanKind::NativePlaceholder, _) => return Err(PendingBindCheckError::DeleteQueued),
+            (
+                StatusPanelOrphanKind::NativePlaceholder,
+                StatusPanelOrphanKind::NativePlaceholder,
+            ) => return Ok(()),
+            (StatusPanelOrphanKind::NativePlaceholder, _) => {
+                return Err(PendingBindCheckError::DeleteQueued);
+            }
             (_, StatusPanelOrphanKind::NativePlaceholder) => *existing = entry,
             // A duplicate panel that failed to bind/delete must become an ordinary
             // stranded orphan immediately; otherwise the pending-bind live-panel
@@ -318,22 +323,45 @@ pub(in crate::services::discord) const INTAKE_ANCHOR: &str = "⠋ 계속 처리 
 
 #[cfg(unix)]
 impl super::SharedData {
-    pub(in crate::services::discord) fn enqueue_native_placeholder(&self, channel: u64, id: u64) -> bool {
+    pub(in crate::services::discord) fn enqueue_native_placeholder(
+        &self,
+        channel: u64,
+        id: u64,
+    ) -> bool {
         let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
             return false;
         };
         let mut entry = StatusPanelOrphanEntry::stranded(id);
         entry.kind = StatusPanelOrphanKind::NativePlaceholder;
-        upsert_entry_in_root(&root, &ProviderKind::Claude, &self.token_hash, channel, entry).is_ok()
+        upsert_entry_in_root(
+            &root,
+            &ProviderKind::Claude,
+            &self.token_hash,
+            channel,
+            entry,
+        )
+        .is_ok()
     }
 
-    pub(in crate::services::discord) fn retry_native_placeholder(self: &Arc<Self>, channel: u64, id: u64) {
+    pub(in crate::services::discord) fn retry_native_placeholder(
+        self: &Arc<Self>,
+        channel: u64,
+        id: u64,
+    ) {
         let Some(http) = self.serenity_http_or_token_fallback() else {
             return;
         };
         let shared = self.clone();
         tokio::spawn(async move {
-            drain_one(&http, &shared, &ProviderKind::Claude, &shared.token_hash, channel, id).await;
+            drain_one(
+                &http,
+                &shared,
+                &ProviderKind::Claude,
+                &shared.token_hash,
+                channel,
+                id,
+            )
+            .await;
         });
     }
 }
