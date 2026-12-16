@@ -175,16 +175,7 @@ impl Work {
         {
             return Err("abstain terminal receipt pending".into());
         }
-        let (result, detail) = inflight::GuardedClearOutcome::for_native_snapshot_with_detail(
-            &ProviderKind::Claude,
-            &row,
-            false,
-        );
-        if !matches!(
-            (result, detail.reason),
-            (inflight::GuardedClearOutcome::Cleared, _)
-                | (inflight::GuardedClearOutcome::Missing, "not_found")
-        ) {
+        if !NativeCleanup::retire_row(shared, &row, false) {
             return Err("abstain row retry deferred".into());
         }
         Ok(true)
