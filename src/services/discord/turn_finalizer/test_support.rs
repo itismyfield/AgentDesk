@@ -41,17 +41,6 @@ pub fn missing_tmux_fixture(tmp: &tempfile::TempDir) -> crate::config::TestEnvVa
     crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(tmp.path())
 }
 
-#[cfg(unix)]
-pub fn advance_closed_placeholder(channel: u64, message: u64) {
-    use super::super::inflight;
-    let read =
-        || inflight::load_inflight_state_read_only(&super::ProviderKind::Claude, channel).unwrap();
-    let mut row = read();
-    row.current_msg_id = message;
-    inflight::save_inflight_state(&row).unwrap();
-    assert!(read().save_generation > row.save_generation);
-}
-
 pub fn take_native_orphans(shared: &super::SharedData) -> Vec<(u64, u64)> {
     use super::super::status_panel_orphan_store as orphans;
     let provider = &super::ProviderKind::Claude;

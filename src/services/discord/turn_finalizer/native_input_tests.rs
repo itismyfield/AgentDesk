@@ -4967,11 +4967,20 @@ mod native_closed_lease {
         inflight,
         turn_finalizer::{
             native_prepare::{BootInputs, boot_ready},
-            test_support::{advance_closed_placeholder, replay_closed_proof, take_native_orphans},
+            test_support::{replay_closed_proof, take_native_orphans},
         },
     };
     use serde_json::json;
     use std::sync::atomic::Ordering;
+
+    fn advance_closed_placeholder(channel: u64, message: u64) {
+        let read =
+            || inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
+        let mut row = read();
+        row.current_msg_id = message;
+        inflight::save_inflight_state(&row).unwrap();
+        assert!(read().save_generation > row.save_generation);
+    }
 
     #[tokio::test]
     async fn closed_episode_live_retry_acks_once_after_receipt_row_clear_refusal_pg() {

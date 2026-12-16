@@ -663,7 +663,7 @@ impl SharedData {
         ticket: &Ticket,
         proof: &serde_json::Value,
     ) -> Result<bool, String> {
-        use super::super::super::{inflight::GuardedClearOutcome, receipt_settle, runtime_store};
+        use super::super::super::{receipt_settle, runtime_store};
         use crate::db::turns::TerminalOutcome;
         let settlement = history.try_native_settlement(namespace, ticket)?;
         if namespace.strip_prefix("claude/") != Some(self.token_hash.as_str())
@@ -724,14 +724,10 @@ impl SharedData {
                     {
                         return Err("closed episode projection identity changed".into());
                     }
-                    let (clear, reason) =
-                        self.retire_native_row(&ProviderKind::Claude, &current, true);
-                    if !matches!(
-                        (clear, reason),
-                        (GuardedClearOutcome::Cleared, _)
-                            | (GuardedClearOutcome::Missing, "not_found")
+                    if !super::super::terminal_handler::NativeCleanup::retire_row(
+                        self, &current, true,
                     ) {
-                        return Err(format!("closed episode projection retained: {reason}"));
+                        return Err("closed episode projection retained".into());
                     }
                 }
             }
