@@ -21,7 +21,6 @@ pub struct RestoredInput {
     record: RestoredRecord,
     row: Option<InflightTurnState>,
     key: TurnKey,
-    pub(in crate::services::discord::turn_finalizer) retry_closed: bool,
     pub(in crate::services::discord::turn_finalizer) settled: bool,
 }
 
@@ -59,7 +58,6 @@ impl RestoredInput {
         )?;
         let input = Self {
             settled: false,
-            retry_closed: false,
             record,
             row,
             key,
@@ -113,10 +111,13 @@ impl RestoredInput {
             row: self.row.clone(),
             key: self.key,
             settled: self.settled,
-            retry_closed: self.retry_closed,
         };
         current.proof()?;
         Ok(current)
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn pending_closed(&self) -> bool {
+        !self.settled && self.record.settlement.closed_episode_proof().is_some()
     }
 
     pub(in crate::services::discord::turn_finalizer) async fn settle_saved(
@@ -124,20 +125,9 @@ impl RestoredInput {
         shared: &Arc<SharedData>,
     ) -> Result<bool, String> {
         let history = Registry::runtime()?;
-        let mut current = if self.retry_closed {
-            self.clone()
-        } else {
-            self.refreshed(&history)?
-        };
+        let mut current = self.refreshed(&history)?;
         if !current.prepare_completion(shared, &history).await? {
             return Ok(false);
-        }
-        if self.retry_closed {
-            let settled = current.settled;
-            if settled {
-                BootInputs::send(vec![current], RestoreStep::Settle, shared).await?;
-            }
-            return Ok(settled);
         }
         BootInputs::send(vec![current.clone()], RestoreStep::Settle, shared).await?;
         let (namespace, ticket) = current.identity();
@@ -299,7 +289,6 @@ impl RestoredInput {
         self.proof()?;
         if self.record.settlement.closed_episode_proof().is_some() {
             self.settled &= self.record.settlement.closed_episode_acked();
-            self.retry_closed = !self.settled;
             return Ok(());
         }
         let Some(outcome) = self.record.settlement.outcome.clone() else {
@@ -597,7 +586,6 @@ pub(super) async fn restore(
         if let Err(error) = result {
             if input.record.settlement.closed_episode_proof().is_some() {
                 input.settled = false;
-                input.retry_closed = true;
                 tracing::warn!(%error, "closed episode boot acknowledgement deferred");
             } else {
                 failure.get_or_insert(error);
@@ -777,9 +765,7 @@ async fn unsettled_ended(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     };
     unsettled.retain(|input| !input.settled);
     if live.iter().any(|input| input.awaiting_closed_ack())
-        || unsettled
-            .iter()
-            .any(|input| input.record.settlement.closed_episode_proof().is_some())
+        || unsettled.iter().any(|input| input.pending_closed())
     {
         return false;
     }

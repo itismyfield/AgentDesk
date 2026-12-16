@@ -332,7 +332,7 @@ pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
         if let Some(input) = entry
             .native_boot_inputs
             .values()
-            .find(|input| !input.settled && input.retry_closed)
+            .find(|input| input.pending_closed())
         {
             let input = input.clone();
             let shared = shared.clone();
