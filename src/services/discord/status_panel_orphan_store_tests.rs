@@ -20,7 +20,7 @@ fn enqueue_pending_bind_in_root(
     panel_msg_id: u64,
     turn_identity: Option<InflightTurnIdentity>,
 ) {
-    upsert_entry_in_root(
+    let _ = upsert_entry_in_root(
         root,
         provider,
         token_hash,
@@ -604,7 +604,7 @@ fn drain_committed_delete_emits_relay_delete() {
     crate::services::observability::reset_for_tests();
 
     let ok: Result<(), serenity::Error> = Ok(());
-    emit_orphan_drain_delete(&ProviderKind::Codex, 4242, 9001, &ok);
+    emit_orphan_drain_delete(&ProviderKind::Codex, 4242, 9001, &ok, false);
 
     let events = crate::services::observability::events::recent(50);
     let event = events

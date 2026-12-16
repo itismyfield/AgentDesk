@@ -37,6 +37,7 @@ export type HomeLegacySummary = Omit<HomeLegacyCampaignSummary, "nodes"> & {
 export const CAMPAIGNS_PATH = "/campaigns";
 
 const join = (...parts: Array<string | null | undefined | false>) => parts.filter(Boolean).join(" · ");
+const DISPLAY_PROVIDERS = ["claude", "codex", "gemini", "copilot", "antigravity", "api"] as const;
 
 // ── Agents & Unlinked Sessions ──
 
@@ -218,7 +219,7 @@ export function buildHomeAgents(
         id: `dispatched:${session.id}`,
         name: title,
         name_ko: title,
-        cli_provider: session.provider,
+        cli_provider: DISPLAY_PROVIDERS.find((provider) => provider === session.provider),
         avatar_emoji: session.avatar_emoji || "📡",
         personality: null,
         status: working ? "working" : "idle",

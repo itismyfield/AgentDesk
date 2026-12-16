@@ -1,11 +1,4 @@
 //! #3089 A4 watcher terminal cutover to the unified turn-output controller.
-//!
-//! This sibling keeps the A4 controller helpers out of the frozen
-//! `tmux_watcher.rs` root. Long-chunk helpers live in `terminal_long_chunks.rs`;
-//! the shared heartbeat adapter lives in `controller_heartbeat.rs`.
-
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
-use crate::services::tui_o::cutover::BodySite;
 
 use std::sync::Arc;
 
@@ -17,10 +10,9 @@ use crate::services::discord::outbound::delivery_record as dr;
 use crate::services::discord::outbound::turn_output_controller as toc;
 use crate::services::discord::placeholder_controller::{PlaceholderKey, PlaceholderLifecycle};
 use crate::services::discord::turn_finalizer::TurnKey;
-use crate::services::discord::{DeliveryLeaseCell, LeaseHolder, SharedData, lease_now_ms};
+use crate::services::discord::{DeliveryLeaseCell, LeaseHolder, SharedData};
 use crate::services::provider::ProviderKind;
 
-use super::controller_heartbeat::WatcherPostHeartbeat;
 pub(in crate::services::discord) use super::terminal_delivery_types::WatcherShortReplaceResult;
 
 #[path = "committed_placeholder_cleanup.rs"]
@@ -196,10 +188,6 @@ pub(in crate::services::discord) async fn deliver_short_replace_via_controller<
     let delivery_mutation = std::sync::Mutex::new(None);
     let landed_stale = std::sync::atomic::AtomicBool::new(false);
     let holder = LeaseHolder::Watcher { instance_id };
-    // Reclaim an expired prior holder first, so a dead lease cannot make this acquire
-    // lose and skip a deliverable range.
-    cell.reclaim_if_expired(lease_now_ms());
-    let heartbeat = WatcherPostHeartbeat { cell: cell.clone() };
     // Identity-gated advance, inline before any post-send await: the controller calls it
     // only on confirmed transport, advancing to `end` and returning `true` (Delivered).
     let advance = |range: (u64, u64)| -> bool {
@@ -238,51 +226,39 @@ pub(in crate::services::discord) async fn deliver_short_replace_via_controller<
             end,
         )
     };
-    let outcome = BodySource::inherited()
-        .observe(
-            BodySite::WatcherShortController,
-            BodyOffer::Body,
-            toc::deliver_turn_output_with_fallback_revalidation(
-                gateway,
-                toc::TurnOutputCtx {
-                    turn,
-                    lease_key,
-                    owner: RelayOwnerKind::Watcher,
-                    holder,
-                    lease: &**cell,
+    let outcome = Box::pin(toc::deliver_turn_output_with_fallback_revalidation(
+        gateway,
+        toc::TurnOutputCtx {
+            turn,
+            lease_key,
+            owner: RelayOwnerKind::Watcher,
+            holder,
+            lease: &**cell,
+            channel_id,
+            placeholder_controller: &shared.ui.placeholder_controller,
+            placeholder: toc::PlaceholderSlot::Active {
+                message_id: msg_id,
+                key: PlaceholderKey {
+                    provider: provider.clone(),
                     channel_id,
-                    placeholder_controller: &shared.ui.placeholder_controller,
-                    placeholder: toc::PlaceholderSlot::Active {
-                        message_id: msg_id,
-                        key: PlaceholderKey {
-                            provider: provider.clone(),
-                            channel_id,
-                            message_id: msg_id,
-                        },
-                    },
-                    body: relay_text,
-                    send_range: (start, end),
-                    // `Replace { Active }` → non-terminal → `post_send_finalize` no-ops (no
-                    // placeholder transition), matching the legacy edit-in-place.
-                    plan: toc::OutputPlan::Replace {
-                        lifecycle: PlaceholderLifecycle::Active,
-                    },
-                    // #2757: the watcher NEVER deletes the original on edit-fail fallback
-                    // (the conditional-delete predicate is const-false). PreserveAlways is
-                    // byte-identical; `DeleteIfProvenStale` stays dormant.
-                    edit_fail_policy: toc::EditFailPlaceholderPolicy::PreserveAlways,
-                    fallback_commit_policy: toc::FallbackCommitPolicy::CommitOnFallback,
-                    // B2 (single-holder, §5.2): a lost acquire is another holder's range → do
-                    // NOT re-send. Mirrors the legacy `watcher_lease_b2_skip` arm.
-                    acquire_failure_mode: toc::AcquireFailureMode::Transient,
-                    advance: Some(&advance),
-                    heartbeat: Some(&heartbeat),
-                    body_claim,
+                    message_id: msg_id,
                 },
-                Some(&revalidate_after_edit_failure),
-            ),
-        )
-        .await;
+            },
+            body: relay_text,
+            send_range: (start, end),
+            plan: toc::OutputPlan::Replace {
+                lifecycle: PlaceholderLifecycle::Active,
+            },
+            edit_fail_policy: toc::EditFailPlaceholderPolicy::PreserveAlways,
+            fallback_commit_policy: toc::FallbackCommitPolicy::CommitOnFallback,
+            acquire_failure_mode: toc::AcquireFailureMode::Transient,
+            advance: Some(&advance),
+            heartbeat: Some(cell),
+            body_claim,
+        },
+        Some(&revalidate_after_edit_failure),
+    ))
+    .await;
 
     let outcome = match outcome {
         toc::RevalidatedDeliveryOutcome::Delivery(outcome) => outcome,
@@ -436,26 +412,25 @@ pub(in crate::services::discord) async fn apply_watcher_short_replace_controller
         provider.clone(),
         None,
     );
-    let result = watcher_body_source(inflight_before_relay, source_authority)
-        .scope(deliver_short_replace_via_controller(
-            &gateway,
-            shared,
-            provider,
-            channel_id,
-            tmux_session_name,
-            msg_id,
-            relay_text,
-            delivered_body,
-            cell,
-            turn,
-            lease_key,
-            instance_id,
-            source_authority,
-            range.0,
-            range.1,
-            body_claim,
-        ))
-        .await;
+    let result = Box::pin(deliver_short_replace_via_controller(
+        &gateway,
+        shared,
+        provider,
+        channel_id,
+        tmux_session_name,
+        msg_id,
+        relay_text,
+        delivered_body,
+        cell,
+        turn,
+        lease_key,
+        instance_id,
+        source_authority,
+        range.0,
+        range.1,
+        body_claim,
+    ))
+    .await;
     if let WatcherShortReplaceResult::AlreadyCommittedAfterEditFailure { edit_error } = result {
         committed_placeholder_cleanup::reconcile_already_committed_after_edit_failure(
             committed_placeholder_cleanup::CommittedEditFailureReconcileCtx {

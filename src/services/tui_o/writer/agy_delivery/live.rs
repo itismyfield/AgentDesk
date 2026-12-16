@@ -177,6 +177,11 @@ impl<'a> LiveReplay<'a> {
                 .map_or(true, |message| !prompt.steered.contains(&message))
         });
         let with_notice = |mut footer: String| {
+            if prompt.context_lost {
+                footer.push_str(
+                    "\n-# 이전 Antigravity 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
+                );
+            }
             if refused {
                 footer.push_str("\n-# ");
                 footer.push_str(STEERING_NOTICE);
@@ -402,7 +407,7 @@ impl<'a> LiveReplay<'a> {
                         posted,
                     )
                     .await
-                    .unwrap_or(Ok(Post::Unknown))?
+                    .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
                     {
                         Post::Created(message) => message,
                         Post::NotSent(reason) => {
@@ -411,10 +416,10 @@ impl<'a> LiveReplay<'a> {
                             })?;
                             return Ok(Progress::Held(reason));
                         }
-                        Post::Unknown => {
-                            return Ok(Progress::Held(
-                                "agy activity POST awaits confirmation".into(),
-                            ));
+                        Post::Unknown(reason) => {
+                            return Ok(Progress::Held(format!(
+                                "agy activity POST awaits confirmation: {reason}"
+                            )));
                         }
                     }
                 }
@@ -486,11 +491,11 @@ impl<'a> LiveReplay<'a> {
         {
             return Ok(None);
         }
-        let current = hash(&evidence.content);
-        if current == next.payload_hash {
+        let current = hash(evidence.content.trim_end());
+        if current == next.echo_hash() {
             return Ok(Some(message));
         }
-        if current != previous.payload_hash || attempt != Attempt::Prepared {
+        if current != previous.echo_hash() || attempt != Attempt::Prepared {
             return Ok(None);
         }
         let request = guarded(
@@ -508,7 +513,7 @@ impl<'a> LiveReplay<'a> {
             request,
         )
         .await
-        .unwrap_or(Ok(Post::Unknown))?
+        .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
         {
             Post::Created(id) if id == message => Ok(Some(message)),
             Post::NotSent(_) => {

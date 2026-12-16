@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::refusal::Attempt;
 
 pub(super) fn present_or_accepted(outcome: &MailboxEnqueueOutcome) -> bool {
     outcome.enqueued
@@ -172,7 +174,7 @@ pub(super) async fn note_unsent_front(
     provider: &ProviderKind,
     channel: ChannelId,
     originals: &[crate::services::turn_orchestrator::PendingQueueItem],
-    result: &Result<(), String>,
+    result: &Attempt,
 ) {
     note_busy_result_routed(shared, provider, channel, originals, &[], result, false).await;
 }
@@ -185,7 +187,7 @@ pub(super) async fn note_busy_result(
     channel: ChannelId,
     originals: &[crate::services::turn_orchestrator::PendingQueueItem],
     fallback: &[String],
-    result: &Result<(), String>,
+    result: &Attempt,
 ) {
     note_busy_result_routed(shared, provider, channel, originals, fallback, result, true).await;
 }
@@ -197,7 +199,7 @@ async fn note_busy_result_routed(
     channel: ChannelId,
     originals: &[crate::services::turn_orchestrator::PendingQueueItem],
     fallback: &[String],
-    result: &Result<(), String>,
+    result: &Attempt,
     resolve_missing_parent: bool,
 ) {
     use crate::services::discord::turn_view_reconciler::{
@@ -261,7 +263,7 @@ async fn note_busy_result_routed(
                         channel, parent,
                     ) =>
             {
-                if error.starts_with("NotSent(") {
+                if error.proof().no_key() {
                     let queued = shared
                         .mailbox(channel)
                         .v2_request(move |slot| {

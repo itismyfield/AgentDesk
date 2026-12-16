@@ -57,8 +57,14 @@ mod placeholder_tests {
             edit_intake_placeholder(http, shared, ChannelId::new(7), MessageId::new(99)).await;
         server.abort();
         let result = vec![format!("{post:?}"), format!("{}", patch.is_ok())];
-        let calls = calls.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        (result, calls)
+        let writes = calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(method, _, _)| method != "GET")
+            .cloned()
+            .collect();
+        (result, writes)
     }
 
     pub(super) fn runtime() -> tokio::runtime::Runtime {
@@ -78,15 +84,23 @@ mod placeholder_tests {
         );
         for fail in [false, true] {
             let (results, calls) = runtime().block_on(exercise(fail));
-            assert_eq!(calls.len(), 2);
-            assert_eq!(calls[0].0, "POST");
-            assert_eq!(calls[1].0, "PATCH");
+            let [
+                (post_method, post_path, post),
+                (patch_method, patch_path, patch),
+            ] = calls.as_slice()
+            else {
+                panic!("expected one placeholder POST and one PATCH: {calls:?}");
+            };
+            assert_eq!(post_method, "POST");
+            assert_eq!(post_path, "/api/v10/channels/7/messages");
+            assert_eq!(patch_method, "PATCH");
+            assert_eq!(patch_path, "/api/v10/channels/7/messages/99");
             assert_eq!(results[0].starts_with("Ok("), !fail, "{results:?}");
             assert_eq!(results[1], (!fail).to_string());
-            let post: serde_json::Value = serde_json::from_str(&calls[0].2).unwrap();
+            let post: serde_json::Value = serde_json::from_str(post).unwrap();
             assert_eq!(post["content"], "⠋ 계속 처리 중");
             assert_eq!(post["message_reference"]["message_id"], "8");
-            let patch: serde_json::Value = serde_json::from_str(&calls[1].2).unwrap();
+            let patch: serde_json::Value = serde_json::from_str(patch).unwrap();
             assert_eq!(patch["content"], "⠋ 계속 처리 중");
         }
     }

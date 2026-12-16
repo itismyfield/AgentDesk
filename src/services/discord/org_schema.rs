@@ -473,7 +473,7 @@ pub fn api_agent_identity(
     agent_id: &str,
     db_provider: Option<&str>,
     db_name: Option<&str>,
-) -> serde_json::Value {
+) -> agent_identity::AgentRuntimeIdentity {
     let schema = load_org_schema();
     let def = schema
         .as_ref()
@@ -492,7 +492,7 @@ pub fn api_agent_identity(
                     .map(|schema| provider_primary_profile(schema, Some(provider.as_str())))
                     .unwrap_or_else(|| "default".to_string())
             });
-    let identity = identity_from_parts(
+    identity_from_parts(
         agent_id,
         def.map(|def| def.display_name.clone())
             .or_else(|| db_name.map(str::to_string))
@@ -500,8 +500,7 @@ pub fn api_agent_identity(
         provider,
         def.and_then(|def| def.model.clone()),
         Some(&effective_profile),
-    );
-    agent_identity::identity_json(&identity)
+    )
 }
 
 pub fn org_schema_exists() -> bool {
@@ -619,6 +618,7 @@ pub fn lookup_suffix_provider(channel_name: &str) -> Option<ProviderKind> {
 mod tests {
     use super::*;
     use crate::services::agent_identity::identity_label;
+    use crate::services::dashboard_response::AgentIdentityResponse;
 
     #[test]
     fn predicted_launch_home_is_promised_only_when_every_launch_agent_reads_the_same_home() {
@@ -723,7 +723,7 @@ agents:
             def.auth_profile.as_deref(),
         );
         assert_eq!(identity_label(&identity), "coder · codex terra · default");
-        let json = agent_identity::identity_json(&identity);
+        let json = serde_json::to_value(AgentIdentityResponse::from(identity)).unwrap();
         assert_eq!(json["label"], "coder · codex terra · default");
         assert!(json.get("token").is_none());
     }

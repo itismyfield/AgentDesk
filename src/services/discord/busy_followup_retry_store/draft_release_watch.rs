@@ -22,7 +22,7 @@ pub fn idle_release_pending(channel: u64, session: &str) -> Option<bool> {
         return None;
     }
     let hint = match observed {
-        Err(()) => return Some(true),
+        Err(_) => return Some(true),
         Ok(None) => return None,
         Ok(Some(hint)) => hint,
     };

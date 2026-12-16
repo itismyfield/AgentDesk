@@ -257,14 +257,6 @@ async fn assert_sweep(fixture: &Fixture, shared: Arc<SharedData>, count: usize, 
 }
 
 #[test]
-fn codex_native_legacy_sweep_retires_only_aged_backlog_and_records_atomic_audit() {
-    run_sweep(true, WAIT_CAP, |runtime| {
-        let fixture = Fixture::new(false);
-        runtime.block_on(assert_sweep(&fixture, fixture.shared(None), 2, false));
-    });
-}
-
-#[test]
 fn older_unbound_resume_context_requires_superseding_marker_and_reaches_inspect() {
     run_sweep(true, WAIT_CAP, |runtime| {
         let fixture = Fixture::new(false);

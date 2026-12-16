@@ -6,11 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use super::plan::{Seal, Terminal};
 use super::*;
+use crate::domain::message_split::DISCORD_MSG_LIMIT;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::store::{Initialized, OEra, OStore, StoreConfig, fault};
 use crate::services::tui_o::writer::DeliveryLease;
 use crate::services::tui_o::writer::confirm::{HISTORY_PAGE, MAX_PAGES};
 use crate::test_support::wait::{WAIT_CAP, await_within};
+use proptest::prelude::*;
+use proptest::test_runner::{RngSeed, TestRunner};
 use uuid::Uuid;
 
 const fn id(value: u64) -> NonZeroU64 {
@@ -204,7 +207,7 @@ impl LiveTransport for Wire {
                 id: item.id,
                 channel: item.channel,
                 bot: item.bot,
-                content: item.content.clone(),
+                content: item.content.trim_end().to_owned(),
                 correlation: item.correlation.clone(),
             }))
     }
@@ -402,7 +405,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     );
     assert_eq!(prepared["recorded"]["output_origin"], json!(origin));
     assert_eq!(prepared["version"], 3);
-    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::Held(_)
@@ -560,12 +563,15 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     assert!(!root.join("o_store/o_era").exists());
     assert!(!root.join("o_store/7/init").exists());
     assert_eq!(live.queue(revision("thinking")).unwrap(), Progress::More);
-    *port.next.lock().unwrap() = Some(Post::Unknown);
+    *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
     ));
-    assert_eq!(live.queue(revision("final card")).unwrap(), Progress::More);
+    assert_eq!(
+        live.queue(revision("final card\n")).unwrap(),
+        Progress::More
+    );
     drop(live);
     assert!(LiveReplay::reserve_recorded(root, &gate, epoch, lease, execution, None).is_err());
     assert!(LiveReplay::open_recorded(root, &gate, epoch, lease, Uuid::new_v4(), None).is_err());
@@ -574,7 +580,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::More
     );
-    *port.next.lock().unwrap() = Some(Post::Unknown);
+    *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
@@ -677,31 +683,38 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         "tui_o":{"writer":{"channels":[7],"all_tui":false}}
     })).unwrap();
     let _home = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
-    let key = TurnKey {
-        destination: id(7),
-        id: id(100),
-        nonce: Uuid::new_v4(),
-    };
-    let lease = TurnLease {
-        key,
-        revision: id(1),
-    };
-    let execution = Uuid::new_v4();
-    let plan = Plan::record(
-        Seal {
+    let seal = |destination, message| {
+        let key = TurnKey {
+            destination: id(destination),
+            id: id(message),
+            nonce: Uuid::new_v4(),
+        };
+        let lease = TurnLease {
             key,
-            last_seq: 42,
-            terminal: Terminal::Failed,
-        },
-        None,
-        Some(super::plan::FAILED_FOOTER.into()),
-    )
-    .unwrap();
-    drop(LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, execution, None).unwrap());
-    Journal::live_recorded(root.path(), lease, execution, None, false)
-        .unwrap()
-        .seal(plan.stamp())
+            revision: id(1),
+        };
+        let execution = Uuid::new_v4();
+        let plan = Plan::record(
+            Seal {
+                key,
+                last_seq: 42,
+                terminal: Terminal::Failed,
+            },
+            None,
+            Some(super::plan::FAILED_FOOTER.into()),
+        )
         .unwrap();
+        drop(
+            LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, execution, None)
+                .unwrap(),
+        );
+        Journal::live_recorded(root.path(), lease, execution, None, false)
+            .unwrap()
+            .seal(plan.stamp())
+            .unwrap();
+        execution
+    };
+    let execution = seal(7, 100);
     let inflight = root.path().join("inflight-fixture");
     boot_recovery::discover_before_reap(inflight.clone(), Some(&pool), &provider)
         .await
@@ -725,6 +738,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             &Delivery,
             &effects,
             |_| std::future::ready(Ok(None)),
+            |_| Ok(None),
         )
     };
     sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id)
@@ -741,6 +755,50 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     assert_eq!(posts.load(Ordering::Relaxed), 1);
     assert_eq!(effects.0.load(Ordering::Relaxed), 2);
     assert!(idle_clear(root.path(), 7, execution));
+
+    let child = seal(55, 101);
+    let boot = |node: &str| {
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {"enabled":true,"instance_id":node,"gateway_preferred_instance_id":"gateway"},
+            "agents": [
+                {"id":"local","name":"Local","channels":{"antigravity":{"id":"50","runtime":"tui"}}}
+            ],
+            "tui_o":{"writer":{"channels":[50],"all_tui":false}}
+        })).unwrap();
+        cutover::test_override::force_boot(BootChannels::validate(&config).unwrap())
+    };
+    let lookups = cutover::test_override::force_channel_lookups();
+    let worker = boot("worker");
+    recover().await;
+    assert_eq!(posts.load(Ordering::Relaxed), 1);
+    cutover::install_channel_lookup(
+        provider.as_str(),
+        Arc::new(|channel| {
+            assert_eq!(channel, 55);
+            Box::pin(async {
+                Ok(Some(
+                    serde_json::from_value(serde_json::json!({
+                        "id":"55", "type":11, "parent_id":"50", "name":"thread"
+                    }))
+                    .unwrap(),
+                ))
+            })
+        }),
+    );
+    recover().await;
+    assert_eq!(posts.load(Ordering::Relaxed), 1);
+    assert_eq!(effects.0.load(Ordering::Relaxed), 2);
+    assert!(!idle_clear(root.path(), 55, child));
+    drop(worker);
+    let gateway = boot("gateway");
+    recover().await;
+    recover().await;
+    assert_eq!(posts.load(Ordering::Relaxed), 2);
+    assert_eq!(effects.0.load(Ordering::Relaxed), 4);
+    assert!(idle_clear(root.path(), 55, child));
+    drop(gateway);
+    drop(lookups);
     gate.close();
     pool.close().await;
     db.drop().await;
@@ -1360,6 +1418,54 @@ async fn restart_confirms_first_synthetic_turn_piece_in_busy_discord_history() {
 }
 
 #[tokio::test]
+async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(&format!("{}\n{}", "a".repeat(1939), "b".repeat(975)));
+    let piece = &plan.body[0];
+    assert!(piece.payload.ends_with('\n'));
+    assert_eq!(piece.payload_hash, hash(&piece.payload));
+    let wire = Wire::default();
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason.ends_with("missing ACK")
+    ));
+    assert!(matches!(
+        replay.journal.state().attempt,
+        Some(Attempt::HandedOffWithHistory { .. })
+    ));
+    assert_eq!(replay.journal.state().restore_plan().unwrap(), plan);
+    wire.messages.lock().unwrap()[0].content.insert(0, ' ');
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason == "agy receipt correlation conflict"
+    ));
+    assert!(replay.journal.state().receipts.is_empty());
+    wire.messages.lock().unwrap()[0].content = piece.payload.trim_end().to_owned();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert_eq!(replay.journal.state().receipts[0].message, id(1000));
+    assert_eq!(replay.confirmed_bytes(), 1940);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn exact_receipt_survives_more_than_1000_later_messages() {
     let mut fixture = Fixture::new();
     fixture.key.id = id(1 << 63);
@@ -1381,7 +1487,7 @@ async fn exact_receipt_survives_more_than_1000_later_messages() {
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
     );
-    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::Held(_)
@@ -1523,7 +1629,7 @@ async fn restart_confirms_later_piece_minted_below_prior_receipt_in_same_millise
     assert_eq!(replay.journal.state().receipts.len(), 1);
     let posted = id(millisecond | 3);
     *wire.minted.lock().unwrap() = Some(posted);
-    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::Held(_)
@@ -1542,4 +1648,641 @@ async fn restart_confirms_later_piece_minted_below_prior_receipt_in_same_millise
     assert_eq!(wire.calls.load(Ordering::Relaxed), 2);
     finish(&mut replay, &wire, &effects).await;
     assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
+}
+
+fn derive(body: &str) -> Plan {
+    let nonce = Uuid::from_u128(1);
+    let id = NonZeroU64::new(7).unwrap();
+    Plan::derive(
+        Seal {
+            key: TurnKey {
+                destination: id,
+                id,
+                nonce,
+            },
+            last_seq: 1,
+            terminal: Terminal::Done {
+                conversation: nonce,
+                body: body.into(),
+                sha256: hash(body),
+                split_version: 1,
+            },
+        },
+        None,
+    )
+    .unwrap()
+}
+
+fn without_display_fences<'a>(payload: &'a str, source: &str) -> Option<&'a str> {
+    [Some(payload), payload.strip_suffix("\n```")]
+        .into_iter()
+        .flatten()
+        .find_map(|candidate| {
+            let offset = candidate.len().checked_sub(source.len())?;
+            let (prefix, original) = candidate.split_at_checked(offset)?;
+            let reopen = prefix
+                .strip_prefix("```")
+                .and_then(|value| value.strip_suffix('\n'))
+                .is_some_and(|language| {
+                    !language.contains('\n')
+                        && language.encode_utf16().count() <= DISCORD_MSG_LIMIT / 4
+                });
+            (original == source && (prefix.is_empty() || reopen)).then_some(original)
+        })
+}
+
+#[test]
+fn o_writer_chunks_keep_utf8_ranges_and_every_original_byte() {
+    let scalar = prop_oneof![
+        any::<char>(),
+        Just('한'),
+        Just('🙂'),
+        Just('\n'),
+        Just('\r'),
+        Just('\t'),
+        Just('\0'),
+        Just('`'),
+        Just('。'),
+    ];
+    let cases = (
+        proptest::collection::vec(scalar, 0..=22),
+        1976usize..=2024,
+        1usize..=64,
+        prop_oneof![Just(None), (0usize..=525).prop_map(Some)],
+    );
+    TestRunner::new(ProptestConfig {
+        cases: 128,
+        rng_seed: RngSeed::Fixed(8803),
+        failure_persistence: None,
+        max_shrink_iters: 128,
+        ..Default::default()
+    })
+    .run(&cases, |(scalars, width, repeats, language)| {
+        let line = format!("{}\u{301}한글🙂\n", scalars.into_iter().collect::<String>());
+        let long = format!("{}한🙂", "가".repeat(width));
+        let middle = format!("{long}\n{}", line.repeat(repeats));
+        let body = match language {
+            Some(length) => format!("\n```rust{}\n{middle}\n```\n끝🙂\n ", "λ".repeat(length)),
+            None => format!("\n{middle}\n끝🙂\n "),
+        };
+        let plan = derive(&body);
+        prop_assert!(plan.body.len() >= 2);
+        prop_assert_eq!(&plan, &derive(&body));
+        let mut end = 0;
+        let mut restored = String::new();
+        for piece in &plan.body {
+            prop_assert_eq!(piece.source.start, end);
+            prop_assert!(piece.source.end > end);
+            prop_assert!(piece.payload.encode_utf16().count() <= DISCORD_MSG_LIMIT);
+            let source = body
+                .get(piece.source.clone())
+                .ok_or_else(|| TestCaseError::fail("source range crosses a UTF-8 boundary"))?;
+            let original = without_display_fences(&piece.payload, source).ok_or_else(|| {
+                TestCaseError::fail("delivery changed bytes outside display fence repair")
+            })?;
+            restored.push_str(original);
+            end = piece.source.end;
+        }
+        prop_assert_eq!(end, body.len());
+        prop_assert_eq!(restored, body);
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("seed=8803 {error}"));
+}
+
+mod pending {
+    use super::super::producer::{available, launch_bound, lookup};
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLookup, HostedOwner,
+        HostedRecord, HostedState, load_hosted_execution_pg, record_launch_evidence_pg,
+        test_support,
+    };
+    use crate::services::agy_acp::{self, plan::RecordedStdio, relay::launch::RelayLaunch};
+    use crate::services::discord::session_transition::{
+        SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
+    };
+    use crate::services::herdr_launch::unplaced::{ChannelPane, QUIET};
+    use crate::services::herdr_launch::{
+        EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint,
+        HerdrLaunchHost, OwnerPort, workspace_marker,
+    };
+    use crate::services::session_host::{
+        EvidenceGap, HerdrEndpoint, HerdrRegistry, HostKind, HostRecover, HostRecovery,
+        RestoreResume, RestoreUnverified, ServerWitness, SocketHerdrReader,
+        herdr_for_test::{
+            contract::{HerdrOutcome, HerdrTransport, ServerHello, Witnessed, WriteAdmission},
+            model::{HERDR_PROTOCOL, HerdrCall, HerdrRequest, HerdrResult},
+            pane_probe::{ProcessOs, start_text},
+            provenance::ProcessStart,
+        },
+        herdr_registry_for_test::force_for_test,
+        host_for,
+    };
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_prompt_dedupe::binding_context::context_path;
+    use poise::serenity_prelude::ChannelId;
+    use serde_json::json;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
+    use tokio::sync::Notify;
+    use uuid::Uuid;
+
+    struct Host {
+        first: HerdrCreateOutcome,
+        revoke_during_bind: Option<Arc<OwnershipGate>>,
+        creates: AtomicUsize,
+        reads: AtomicUsize,
+    }
+
+    impl HerdrLaunchHost for Host {
+        fn mode(&self, _: &HerdrLaunchEndpoint) -> crate::config::session_hosts::EndpointMode {
+            crate::config::session_hosts::EndpointMode::LegacyDedicated
+        }
+
+        fn restore_resume(&self, _: &HerdrLaunchEndpoint) -> RestoreResume {
+            RestoreResume::Off {
+                witness: ServerWitness::for_test(1),
+            }
+        }
+
+        fn create(&self, _: &HerdrCreateRequest) -> HerdrCreateOutcome {
+            if self.creates.fetch_add(1, SeqCst) == 0 {
+                return self.first.clone();
+            }
+            HerdrCreateOutcome::Created {
+                pane_id: "w2:p1".into(),
+            }
+        }
+
+        fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
+            if let Some(gate) = &self.revoke_during_bind {
+                gate.acquired();
+            }
+            let mut evidence = test_support::expected(&probe.execution_nonce, 100);
+            evidence.binding_provider = probe.provider.clone();
+            Ok(evidence)
+        }
+
+        fn unplaced_witness(
+            &self,
+            _: &HerdrLaunchEndpoint,
+            _: &str,
+        ) -> Result<ServerWitness, String> {
+            Ok(ServerWitness::for_test(1))
+        }
+
+        fn channel_panes(
+            &self,
+            _: &HerdrLaunchEndpoint,
+            _: &str,
+            _: &ServerWitness,
+        ) -> Result<Vec<ChannelPane>, String> {
+            self.reads.fetch_add(1, SeqCst);
+            Ok(Vec::new())
+        }
+    }
+
+    struct Transition {
+        locks: SessionTransitionLocks,
+        token: String,
+    }
+
+    impl SessionTransitionHost for Transition {
+        fn transition_locks(&self) -> &SessionTransitionLocks {
+            &self.locks
+        }
+
+        fn transition_token_hash(&self) -> &str {
+            &self.token
+        }
+    }
+
+    type WriteRevocation = (Arc<OwnershipGate>, Arc<Notify>);
+
+    struct PlacedShell {
+        reads: AtomicUsize,
+        label: Mutex<String>,
+        witness: ServerWitness,
+        started: SystemTime,
+        pane: AtomicBool,
+        child: AtomicBool,
+        root: AtomicBool,
+        closes: AtomicUsize,
+        close_root_reads: Mutex<Option<usize>>,
+        provider: AtomicBool,
+        provider_context: Mutex<Option<String>>,
+        revoke_at_write: Mutex<Option<WriteRevocation>>,
+    }
+
+    impl HerdrTransport for PlacedShell {
+        fn call(&self, call: &HerdrCall) -> (HerdrOutcome, Witnessed) {
+            self.reads.fetch_add(1, SeqCst);
+            let result = match &call.request {
+                HerdrRequest::SessionSnapshot {} => {
+                    let (panes, workspaces) = if self.pane.load(SeqCst) {
+                        (
+                            json!([{"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "t1", "revision": 0}]),
+                            json!([{"workspace_id": "w1", "label": self.label.lock().unwrap().as_str(), "pane_count": 1, "tab_count": 1}]),
+                        )
+                    } else {
+                        (json!([]), json!([]))
+                    };
+                    json!({"type": "session_snapshot", "snapshot": {"version": "0.9.3",
+                        "protocol": HERDR_PROTOCOL, "panes": panes, "workspaces": workspaces}})
+                }
+                HerdrRequest::PaneProcessInfo { pane_id } => {
+                    let foreground = if self.provider.load(SeqCst) { 124 } else { 123 };
+                    json!({"type": "pane_process_info", "process_info": {"pane_id": pane_id,
+                        "shell_pid": 123, "foreground_processes": [{"pid": foreground}]}})
+                }
+                other => panic!("unexpected pane read {other:?}"),
+            };
+            (
+                Ok(serde_json::from_value(json!({"id": call.id, "result": result})).unwrap()),
+                Ok(self.witness.clone()),
+            )
+        }
+
+        fn call_with_witness(&self, call: &HerdrCall, witness: &ServerWitness) -> HerdrOutcome {
+            assert_eq!(witness, &self.witness);
+            let expected =
+                crate::services::session_host::herdr_gate::close_call(&Default::default(), "w1:p1");
+            assert_eq!(call.request, expected.request);
+            assert!(!self.child.load(SeqCst));
+            assert!(self.pane.swap(false, SeqCst));
+            self.closes.fetch_add(1, SeqCst);
+            Ok(
+                crate::services::session_host::herdr_for_test::model::HerdrReply {
+                    id: call.id.clone(),
+                    body: Ok(HerdrResult::Ok),
+                },
+            )
+        }
+
+        fn call_with_admission(
+            &self,
+            call: &HerdrCall,
+            expected: &ServerWitness,
+            admission: Option<&WriteAdmission>,
+        ) -> HerdrOutcome {
+            let Some(admit) = admission else {
+                return self.call_with_witness(call, expected);
+            };
+            let revoked = self.revoke_at_write.lock().unwrap().take();
+            if let Some((gate, _)) = &revoked {
+                gate.acquired();
+            }
+            let mut reply = None;
+            let result = admit(Box::new(|| {
+                reply = Some(self.call_with_witness(call, expected));
+                Ok(())
+            }));
+            if let Some((_, completed)) = revoked {
+                completed.notify_one();
+            }
+            result?;
+            reply.unwrap()
+        }
+
+        fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
+            Ok(ServerHello {
+                witness: self.witness.clone(),
+                started: self.started,
+                version: "0.9.3".into(),
+                protocol: HERDR_PROTOCOL,
+                connected_at: SystemTime::now(),
+            })
+        }
+
+        fn server_witness(&self) -> Witnessed {
+            Ok(self.witness.clone())
+        }
+    }
+
+    impl ProcessOs for PlacedShell {
+        fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
+            assert_eq!(pid, 123);
+            Ok(self.child.load(SeqCst))
+        }
+
+        fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
+            if pid == 124 {
+                return Ok(self.provider.load(SeqCst));
+            }
+            assert_eq!(pid, 123);
+            if let Some(reads) = self.close_root_reads.lock().unwrap().as_mut() {
+                if *reads == 0 {
+                    self.root.store(false, SeqCst);
+                } else {
+                    *reads -= 1;
+                }
+            }
+            Ok(self.root.load(SeqCst))
+        }
+
+        fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
+            if pid == 124 && self.provider.load(SeqCst) {
+                return Ok(123);
+            }
+            Err(RestoreUnverified::ProcessUnreadable)
+        }
+
+        fn start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified> {
+            assert!(pid == 123 || pid == 124 && self.provider.load(SeqCst));
+            Ok(ProcessStart {
+                identity: self.witness.start,
+                wall_clock: SystemTime::now(),
+            })
+        }
+
+        fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+            if pid == 124
+                && let Some(path) = &*self.provider_context.lock().unwrap()
+            {
+                return Ok(vec![format!("AGENTDESK_BINDING_CONTEXT={path}")]);
+            }
+            Err(RestoreUnverified::ProcessUnreadable)
+        }
+
+        fn exec_path(&self, _: u32) -> Option<String> {
+            None
+        }
+    }
+
+    async fn stored(pool: &sqlx::PgPool, owner: &HostedOwner) -> HostedExecution {
+        match load_hosted_execution_pg(pool, lookup(owner, SessionIdentityKind::DiscordChannel))
+            .await
+        {
+            HostedLookup::Found(row) => match row.record {
+                HostedRecord::Known(record) => record,
+                other => panic!("missing execution: {other:?}"),
+            },
+            other => panic!("missing channel row: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn recorded_failed_bind_holds_until_absence_then_allows_one_successor_pg() {
+        pending_recovery_cases(&[0, 1, 2], None);
+    }
+
+    #[test]
+    fn acknowledged_pending_close_waits_for_shell_absence_pg() {
+        pending_recovery_cases(&[4], Some(true));
+    }
+
+    #[test]
+    fn recorded_unbound_launch_requires_proven_end_pg() {
+        pending_recovery_cases(&[3], None);
+    }
+
+    fn pending_recovery_cases(indices: &[u64], terminate_enabled: Option<bool>) {
+        let runtime_root = crate::config::TestRuntimeRootGuard::new();
+        let root = crate::config::runtime_root().unwrap();
+        assert_eq!(runtime_root.path(), root.as_path());
+        let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let mut config = crate::config::Config::default();
+        config.runtime.herdr_terminate_enabled = terminate_enabled;
+        crate::config_live_reload::install(config);
+        let first = Uuid::new_v4();
+        let logical = "AgentDesk-antigravity-hosted";
+        let placed = Arc::new(PlacedShell {
+            reads: AtomicUsize::new(0),
+            label: Mutex::new(workspace_marker(logical, &first.simple().to_string())),
+            witness: ServerWitness::for_test(1),
+            started: SystemTime::now(),
+            pane: AtomicBool::new(false),
+            child: AtomicBool::new(true),
+            root: AtomicBool::new(true),
+            closes: AtomicUsize::new(0),
+            close_root_reads: Mutex::new(None),
+            provider: AtomicBool::new(false),
+            provider_context: Mutex::new(None),
+            revoke_at_write: Mutex::default(),
+        });
+        let endpoint = HerdrLaunchEndpoint {
+            execution_node: "test-node".into(),
+            config_key: "herdr.default".into(),
+            socket_addr: placed.witness.socket.display().to_string(),
+            herdr_session: "agentdesk".into(),
+        };
+        let fake = placed.clone();
+        let configured = HerdrEndpoint::new_for_test(
+            &endpoint.execution_node,
+            &endpoint.config_key,
+            &placed.witness.socket,
+            &endpoint.herdr_session,
+        )
+        .unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .on_thread_start(move || {
+                let registry = HerdrRegistry::with_transport(configured.clone(), fake.clone())
+                    .with_reads((
+                        |transport, _| RestoreResume::Off {
+                            witness: transport.server_witness().unwrap(),
+                        },
+                        fake.clone(),
+                    ));
+                std::mem::forget(force_for_test(registry));
+            })
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            for (index, create, stale) in [
+                (0_u64, HerdrCreateOutcome::CreatedUnconfirmed {
+                    pane_id: "w1:p1".into(), detail: "send reply lost".into(),
+                }, false),
+                (1, HerdrCreateOutcome::Indeterminate("create reply lost".into()), false),
+                (2, HerdrCreateOutcome::Created { pane_id: "w1:p1".into() }, true),
+                (3, HerdrCreateOutcome::CreatedUnconfirmed {
+                    pane_id: "w1:p1".into(), detail: "send reply lost".into(),
+                }, false),
+                (4, HerdrCreateOutcome::CreatedUnconfirmed {
+                    pane_id: "w1:p1".into(), detail: "send reply lost".into(),
+                }, false),
+            ] {
+                if !indices.contains(&index) {
+                    continue;
+                }
+                let channel = 1_479_671_301_387_059_300 + index;
+                let mut owner = test_support::owner(&channel.to_string());
+                owner.provider = "antigravity".into();
+                owner.logical_key = if index == 0 { logical.into() } else { format!("{logical}-{index}") };
+                owner.runtime_root = root.display().to_string();
+                sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, instance_id) VALUES ($1, 'antigravity', 'idle', 'discord_channel', $2, $3, $4)")
+                    .bind(format!("antigravity/{}/{}:{}", owner.discord_token_hash, owner.owner_node, owner.logical_key))
+                    .bind(&owner.discord_token_hash).bind(&owner.channel_id).bind(&owner.owner_node)
+                    .execute(&pool).await.unwrap();
+                let gate = Arc::new(OwnershipGate::default());
+                let epoch = gate.acquired();
+                let host = Arc::new(Host { first: create, revoke_during_bind: stale.then(|| gate.clone()),
+                    creates: AtomicUsize::new(0), reads: AtomicUsize::new(0) });
+                let identity = SessionIdentityKind::DiscordChannel;
+                let launch = async |execution_nonce, epoch| {
+                    let plan = RecordedStdio {
+                        logical_channel: channel, endpoint: endpoint.clone(), owner: owner.clone(),
+                        identity, execution_nonce, witness: ServerWitness::for_test(1),
+                    };
+                    let provider = agy_acp::lifecycle_tests::fake_launch(&root, "pending");
+                    let relay = Arc::new(RelayLaunch::prepare(
+                        &root.join("ar"), plan, &provider, "cfg".into(), Path::new("/bin/false"),
+                    ).unwrap());
+                    launch_bound(&pool, channel, &relay, host.clone(), &gate, epoch).await
+                };
+                let nonce = if index == 0 { first } else { Uuid::new_v4() };
+                let prior_pane_reads = placed.reads.load(SeqCst);
+                if stale {
+                    placed.pane.store(true, SeqCst);
+                    placed.root.store(true, SeqCst);
+                }
+                let error = launch(nonce, epoch).await.unwrap_err();
+                let mut previous = stored(&pool, &owner).await;
+                assert_eq!(previous.state, HostedState::Pending);
+                assert_eq!(previous.execution_nonce, nonce.simple().to_string());
+                assert_eq!(previous.location.is_some(), index != 1);
+                assert!(previous.expected.is_none());
+                assert_eq!(host.creates.load(SeqCst), 1);
+                let transition_host = Transition { locks: SessionTransitionLocks::default(),
+                    token: owner.discord_token_hash.clone() };
+                let channel_id = ChannelId::new(channel);
+                let prepare = async |epoch| {
+                    let transition = UnplacedLease::try_acquire(&transition_host, channel_id).unwrap();
+                    let port = OwnerPort {
+                        takeover_ended: |_, _, _| {},
+                        close_unrecorded: |_, _| panic!("fixture owns no unrecorded execution"),
+                        retire_bound: |_, _, _| panic!("fixture owns no bound execution"),
+                    };
+                    let admission = (&transition, (&gate, epoch), port);
+                    available(&pool, &owner, &endpoint, host.clone(), admission).await
+                };
+                if stale {
+                    let authority = "agy recorded custody held: Authority";
+                    assert_eq!(error, authority);
+                    assert_eq!(prepare(epoch).await.unwrap_err(), authority);
+                    assert_eq!(host.reads.load(SeqCst), 0);
+                    assert_eq!(placed.reads.load(SeqCst), prior_pane_reads);
+                    assert_eq!(stored(&pool, &owner).await, previous);
+                    continue;
+                }
+                assert_eq!(error, "agy launch is not bound to its approved execution");
+                if index == 0 {
+                    assert!(prepare(epoch).await.unwrap_err().contains("root end unconfirmed"));
+                    placed.pane.store(true, SeqCst);
+                    assert!(prepare(epoch).await.unwrap_err().contains("root has children"));
+                    assert_eq!(placed.closes.load(SeqCst), 0);
+                    placed.child.store(false, SeqCst);
+                    let completed = Arc::new(Notify::new());
+                    *placed.revoke_at_write.lock().unwrap() = Some((gate.clone(), completed.clone()));
+                    assert!(prepare(epoch).await.is_err());
+                    crate::test_support::wait::await_within(
+                        completed.notified(), crate::test_support::wait::WAIT_CAP,
+                    ).await;
+                    assert_eq!(placed.closes.load(SeqCst), 0);
+                    assert_eq!(stored(&pool, &owner).await, previous);
+                    let current_epoch = gate.current().epoch().unwrap();
+                    let held = crate::test_support::wait::await_within(async {
+                        loop {
+                            let why = prepare(current_epoch).await.unwrap_err();
+                            if !why.contains("MutationBusy") {
+                                break why;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    }, crate::test_support::wait::WAIT_CAP).await;
+                    assert!(held.contains("root end unconfirmed"), "{held}");
+                    assert_eq!(placed.closes.load(SeqCst), 1);
+                    assert_eq!(stored(&pool, &owner).await, previous);
+                    assert!(launch(Uuid::new_v4(), current_epoch).await.unwrap_err().contains("Occupied"));
+                    placed.root.store(false, SeqCst);
+                    prepare(current_epoch).await.unwrap();
+                    assert_eq!(placed.closes.load(SeqCst), 1);
+                } else if index == 3 {
+                    let HostedLookup::Found(observation) =
+                        load_hosted_execution_pg(&pool, lookup(&owner, identity)).await
+                    else {
+                        panic!("missing Pending row after placement");
+                    };
+                    let mut evidence = test_support::expected(&previous.execution_nonce, 123);
+                    evidence.binding_provider = owner.provider.clone();
+                    evidence.root.start = start_text(placed.witness.start);
+                    evidence.provider_process.start = evidence.root.start.clone();
+                    assert_eq!(
+                        record_launch_evidence_pg(
+                            &pool, &observation, &owner, &previous.execution_nonce,
+                            previous.location.clone().unwrap(), evidence.clone(),
+                        ).await.unwrap(),
+                        HostedCasOutcome::Written,
+                    );
+                    previous = stored(&pool, &owner).await;
+                    assert_eq!(previous.state, HostedState::Pending);
+                    assert_eq!(previous.expected.as_ref(), Some(&evidence));
+                    placed.pane.store(true, SeqCst);
+                    placed.provider.store(true, SeqCst);
+                    let context = context_path(&owner.provider, &previous.execution_nonce).unwrap();
+                    let read_host = async |record: HostedExecution| {
+                        tokio::task::spawn_blocking(move || {
+                            let reader = SocketHerdrReader::of(&record).unwrap();
+                            host_for(HostKind::Herdr).recover(HostRecover::herdr(&record, &reader))
+                        }).await.unwrap()
+                    };
+                    let closes = placed.closes.load(SeqCst);
+                    assert!(matches!(read_host(previous.clone()).await, HostRecovery::Unknown(_)));
+                    assert!(prepare(epoch).await.unwrap_err().contains("still holds"));
+                    *placed.provider_context.lock().unwrap() = Some(context.display().to_string());
+                    assert_eq!(read_host(previous.clone()).await, HostRecovery::SameExecution);
+                    assert!(prepare(epoch).await.unwrap_err().contains("still holds"));
+                    assert_eq!(stored(&pool, &owner).await, previous);
+                    assert!(launch(Uuid::new_v4(), epoch).await.unwrap_err().contains("Occupied"));
+                    placed.pane.store(false, SeqCst);
+                    assert_eq!(read_host(previous.clone()).await, HostRecovery::Gone);
+                    assert!(prepare(epoch).await.unwrap_err().contains("still holds"));
+                    assert_eq!(stored(&pool, &owner).await, previous);
+                    placed.provider.store(false, SeqCst);
+                    placed.root.store(false, SeqCst);
+                    prepare(epoch).await.unwrap();
+                    assert_eq!(placed.closes.load(SeqCst), closes);
+                } else if index == 4 {
+                    *placed.label.lock().unwrap() = workspace_marker(&owner.logical_key, &previous.execution_nonce);
+                    placed.pane.store(true, SeqCst);
+                    placed.root.store(true, SeqCst);
+                    placed.child.store(false, SeqCst);
+                    let closes = placed.closes.load(SeqCst);
+                    *placed.close_root_reads.lock().unwrap() = Some(2);
+                    prepare(epoch).await.unwrap();
+                    assert_eq!(placed.closes.load(SeqCst), closes + 1);
+                    assert!(!placed.root.load(SeqCst));
+                    assert_eq!(*placed.close_root_reads.lock().unwrap(), Some(0));
+                } else {
+                    assert_eq!(prepare(epoch).await.unwrap_err(), "launch too recent");
+                    assert_eq!(host.reads.load(SeqCst), 0);
+                    assert_eq!(stored(&pool, &owner).await, previous);
+                    assert!(launch(Uuid::new_v4(), epoch).await.unwrap_err().contains("Occupied"));
+                    let regular_quiet = QUIET.replace(Some(Duration::ZERO));
+                    let after_quiet = prepare(epoch).await;
+                    QUIET.set(regular_quiet);
+                    after_quiet.unwrap();
+                    assert_eq!(host.reads.load(SeqCst), 1);
+                }
+                assert_eq!(host.creates.load(SeqCst), 1);
+                let retired = stored(&pool, &owner).await;
+                assert_eq!(retired.state, HostedState::Retired);
+                assert_eq!(retired.execution_nonce, previous.execution_nonce);
+                let next = Uuid::new_v4();
+                launch(next, gate.current().epoch().unwrap()).await.unwrap();
+                let current = stored(&pool, &owner).await;
+                assert_eq!(current.state, HostedState::Bound);
+                assert_eq!(current.execution_nonce, next.simple().to_string());
+                assert_eq!(host.creates.load(SeqCst), 2);
+            }
+        });
+        drop(runtime);
+        drop(live);
+    }
 }

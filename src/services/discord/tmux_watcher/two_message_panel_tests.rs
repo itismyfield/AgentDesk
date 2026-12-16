@@ -50,14 +50,15 @@ async fn exercise_status_panel_ledger_failure_4891(watcher_tail: bool) {
             }))
         }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (base, server) =
+        crate::services::discord::test_fixtures::discord_http::serve_recording_rest(app).await;
+    assert!(calls.lock().unwrap().is_empty());
     let http = Arc::new(
         serenity::HttpBuilder::new("test-token")
-            .proxy(format!("http://{}", listener.local_addr().unwrap()))
+            .proxy(base)
             .ratelimiter_disabled(true)
             .build(),
     );
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(777);
     let panel = serenity::MessageId::new(4891001);
@@ -87,7 +88,6 @@ async fn exercise_status_panel_ledger_failure_4891(watcher_tail: bool) {
                 None,
             );
         }
-        calls.lock().unwrap().clear();
         if watcher_tail {
             complete_watcher_status_panel_v2_with_generation_guard(
                 &http,
@@ -141,7 +141,7 @@ async fn exercise_status_panel_ledger_failure_4891(watcher_tail: bool) {
             orphans::drain(&http, &shared, &provider, &shared.token_hash).await,
             0
         );
-        let effects = calls.lock().unwrap();
+        let effects = std::mem::take(&mut *calls.lock().unwrap());
         assert_eq!(
             effects.iter().filter(|(m, _)| *m == Method::DELETE).count(),
             0

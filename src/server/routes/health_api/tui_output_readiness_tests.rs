@@ -41,7 +41,7 @@ async fn public_body(standby: bool, channels: Option<&[(u64, RuntimeHandoffKind)
         role_expected::configured_runner(),
         vec![],
     );
-    super::super::public_health_json(json)
+    super::super::tests::public_health_json(json)
 }
 
 /// Every executable on PATH except jq, so the predicate takes its jq-less path.

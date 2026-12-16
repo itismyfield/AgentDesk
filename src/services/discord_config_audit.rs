@@ -397,6 +397,7 @@ mod db_agent_drift_tests {
             department: None,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
+            o_home: None,
             memory_group: None,
             claude: Default::default(),
         }
@@ -656,7 +657,8 @@ mod config_secret_write_tests {
 
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
-        let path = root.join("agentdesk.yaml");
+        let path = crate::runtime_layout::config_file_path(root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         let endpoint = |node| {
             serde_json::json!({
                 "execution_node": node, "socket_path": root.join("herdr.sock"),

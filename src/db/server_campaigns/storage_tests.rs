@@ -753,6 +753,12 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             .collect(),
     );
     main.run(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pending_dm_replies (source_agent, user_id) VALUES ('legacy-agent', 'legacy-user')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('legacy-routine', 'legacy.js', 'Legacy')")
         .execute(&pool)
         .await
@@ -761,6 +767,19 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         .execute(&pool)
         .await
         .unwrap();
+    let legacy_layer: i64 = sqlx::query_scalar(
+        "WITH manifest AS (
+             INSERT INTO prompt_manifests (turn_id, channel_id)
+             VALUES ('legacy-byte-count', '42') RETURNING id
+         )
+         INSERT INTO prompt_manifest_layers
+             (manifest_id, layer_name, enabled, chars, content_sha256, content_visibility, full_content)
+         SELECT id, 'body', TRUE, 2, 'hash', 'adk_provided', '한글' FROM manifest
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let before = sqlx::query_as::<_, MigrationRow>(RECORDS)
         .fetch_all(&pool)
         .await
@@ -817,6 +836,10 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         assert!(row.2);
         assert_eq!(row.1.as_slice(), migration.checksum.as_ref());
     }
+    let dm_drop = (
+        237,
+        &["!table:pending_dm_replies", "!index:idx_pdr_user_status"][..],
+    );
     // Each later file creates, changes, or (with `!`) drops at least one schema object.
     let expected: &[(i64, &[&str])] = &[
         (
@@ -1142,6 +1165,32 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "index:agy_acp_steering_episode",
             ],
         ),
+        (
+            235,
+            &["not_null_column:prompt_manifest_layers.original_bytes"],
+        ),
+        (
+            236,
+            &[
+                "function:adk_notify_outbox",
+                "trigger:message_outbox:adk_outbox_wakeup",
+                "function:adk_notify_cluster_intake",
+                "trigger:intake_outbox:adk_cluster_intake_wakeup",
+                "function:adk_notify_routine_due",
+                "trigger:routines:adk_routine_due_wakeup",
+                "function:adk_notify_routine_run",
+                "trigger:routine_runs:adk_routine_run_wakeup",
+            ],
+        ),
+        dm_drop,
+        (
+            238,
+            &[
+                "function:adk_notify_delegation_result",
+                "trigger:turns:adk_delegation_result_wakeup",
+                "trigger:kv_meta:adk_delegation_route_wakeup",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
@@ -1156,6 +1205,13 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later,
         "every later file needs its own schema check"
     );
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/postgres/0237_drop_pending_dm_replies.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_schema_objects(&pool, dm_drop.0, dm_drop.1).await;
     let legacy: (Option<String>, Option<serde_json::Value>) = sqlx::query_as(
         "SELECT routines.execution_node, routine_runs.run_spec
          FROM routines JOIN routine_runs ON routines.id = routine_runs.routine_id
@@ -1165,6 +1221,13 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     .await
     .unwrap();
     assert_eq!(legacy, (None, None));
+    let bytes: i64 =
+        sqlx::query_scalar("SELECT original_bytes FROM prompt_manifest_layers WHERE id=$1")
+            .bind(legacy_layer)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(bytes, 6);
 
     let previous = Migrator::with_migrations(
         embedded
@@ -1198,6 +1261,11 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
             "table" => "SELECT to_regclass($1) IS NOT NULL",
             "column" => {
                 "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=split_part($1,'.',1) AND column_name=split_part($1,'.',2))"
+            }
+            "not_null_column" => {
+                "SELECT EXISTS(SELECT 1 FROM information_schema.columns
+                   WHERE table_schema='public' AND table_name=split_part($1,'.',1)
+                     AND column_name=split_part($1,'.',2) AND is_nullable='NO')"
             }
             "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
             "validated_constraint" => {

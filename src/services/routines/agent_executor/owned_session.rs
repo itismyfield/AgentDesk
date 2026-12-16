@@ -16,7 +16,7 @@ impl RoutineAgentExecutor {
         {
             return;
         }
-        if started_turn_is_dm(result_json) {
+        if retired_target(result_json) {
             tracing::debug!(
                 routine_id = %claimed.routine_id,
                 run_id = %claimed.run_id,

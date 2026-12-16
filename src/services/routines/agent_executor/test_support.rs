@@ -6,6 +6,7 @@ use super::RunningAgentRoutineRun;
 
 pub fn running_run(timeout_secs: Option<i32>) -> RunningAgentRoutineRun {
     RunningAgentRoutineRun {
+        run_spec: None,
         run_id: "run-1".to_string(),
         routine_id: "routine-1".to_string(),
         agent_id: Some("agent-1".to_string()),

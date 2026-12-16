@@ -1,7 +1,7 @@
 //! Pure provider/channel derivation from tmux session names.
 
 use super::SessionIdentity;
-use crate::domain::provider::naming::{tmux_env_suffix, tmux_session_prefix};
+use crate::domain::provider::naming::tmux_session_prefix;
 use crate::domain::provider::{ProviderKind, provider_catalog, retired_provider_ids};
 
 pub fn parse_provider_and_channel_from_tmux_name(
@@ -9,10 +9,9 @@ pub fn parse_provider_and_channel_from_tmux_name(
 ) -> Option<(ProviderKind, String)> {
     let prefix = format!("{}-", tmux_session_prefix());
     let stripped = session_name.strip_prefix(&prefix)?;
-    let without_suffix = stripped.strip_suffix(tmux_env_suffix()).unwrap_or(stripped);
     for entry in provider_catalog() {
         let prefix = format!("{}-", entry.id);
-        if let Some(rest) = without_suffix.strip_prefix(&prefix)
+        if let Some(rest) = stripped.strip_prefix(&prefix)
             && let Some(provider) = ProviderKind::from_str(entry.id)
         {
             return Some((provider, rest.to_string()));
@@ -20,7 +19,7 @@ pub fn parse_provider_and_channel_from_tmux_name(
     }
     // A removed provider's name keeps its id rather than defaulting to another provider.
     for id in retired_provider_ids() {
-        if let Some(rest) = without_suffix.strip_prefix(&format!("{id}-")) {
+        if let Some(rest) = stripped.strip_prefix(&format!("{id}-")) {
             return Some((ProviderKind::Unsupported(id.to_string()), rest.to_string()));
         }
     }
@@ -28,7 +27,7 @@ pub fn parse_provider_and_channel_from_tmux_name(
         .iter()
         .find(|entry| entry.default_channel_provider)
         .and_then(|entry| entry.kind())
-        .map(|provider| (provider, without_suffix.to_string()))
+        .map(|provider| (provider, stripped.to_string()))
 }
 
 /// The provider a session records: its stored value, then a namespaced key, and only for a

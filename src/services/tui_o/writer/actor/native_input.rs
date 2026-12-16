@@ -65,6 +65,12 @@ pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitne
 
 #[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        std::task::Poll::Ready(None)
+    }
+    fn retry_pending(&self) -> bool {
+        false
+    }
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,
@@ -170,7 +176,24 @@ pub(in crate::services::tui_o::writer) fn hold(
     channel: u64,
     detail: &str,
 ) {
-    tracing::error!(channel, detail, "[tui_o] writer host held the channel");
+    use adk_failure_policy::{Failure, resolve};
+    let _ = resolve(Failure::IntegrityUnproved, |policy_alarm| {
+        hold_after_policy(alarms, channel, detail, policy_alarm);
+    });
+}
+
+pub(in crate::services::tui_o::writer) fn hold_after_policy(
+    alarms: &impl AlarmSink,
+    channel: u64,
+    detail: &str,
+    policy_alarm: adk_failure_policy::Alarm,
+) {
+    tracing::error!(
+        channel,
+        detail,
+        ?policy_alarm,
+        "[tui_o] writer host held the channel"
+    );
     let detail = format!("writer host: {detail}");
     alarms.raise(channel, WriterAlarm::Halted { detail });
 }

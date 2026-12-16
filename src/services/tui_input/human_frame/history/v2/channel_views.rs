@@ -90,8 +90,8 @@ fn evidence_open(settlement: &native::Settlement) -> bool {
     settlement.outcome.is_none() && !settlement.cleanup_complete && !settlement.not_sent()
 }
 
-pub(super) fn evidence_item((registration, entry, settlement): Item<'_>) -> Derived {
-    settlement.validate(registration)?;
+pub(super) fn evidence_item((registration, entry, settlement): Item<'_>, settled: bool) -> Derived {
+    settlement.validate_history(registration, settled)?;
     let open = evidence_open(settlement);
     Ok(Arc::new(native::EvidenceRegistration {
         devices: Vec::new(),
@@ -114,8 +114,6 @@ pub(super) fn evidence_item((registration, entry, settlement): Item<'_>) -> Deri
     }))
 }
 
-/// The part of a stored barrier's validation that reads outside the snapshot: the ticket's source
-/// file must still be the one named, as `Source::validate` checks it inside `evidence_item`.
 fn source_still_named(settlement: &native::Settlement) -> Result<(), String> {
     let ticket = &settlement.ticket;
     let source = ticket.source.as_ref().ok_or("barrier source missing")?;
@@ -265,10 +263,9 @@ impl Views {
                 } else {
                     let (registration, _, settlement) =
                         slot.item(state).ok_or("indexed settlement missing")?;
-                    let result = self
-                        .other
-                        .entry(item.digest)
-                        .or_insert_with(|| settlement.validate_for_other_channel(registration));
+                    let result = self.other.entry(item.digest).or_insert_with(|| {
+                        settlement.validate_history(registration, item.completed)
+                    });
                     if let Err(error) = result {
                         index.foreign_errors.insert(slot, error.clone());
                     }
@@ -328,8 +325,6 @@ impl Views {
         }))
     }
 
-    /// Evidence registrations, keeping each result its item's content decides; a held stored
-    /// barrier rechecks only its source file, another channel's completed one only stored data.
     pub(super) fn evidence(
         &mut self,
         state: &mut Snapshot,
@@ -364,13 +359,15 @@ impl Views {
                 continue;
             }
             let item = slot.item(state).ok_or("indexed settlement missing")?;
+            let settled = at.completed
+                && matches!(slot, Slot::Passive(i) if state.passive[*i].state == "settled");
             let slot = &mut self.own.entry(at.digest).or_default()[mode];
             let result = match &*slot {
-                Some(known) if !at.stored => known.clone(),
+                Some(known) if !at.stored || settled => known.clone(),
                 Some(Ok(known)) => source_still_named(item.2).map(|()| known.clone()),
                 _ => {
                     on_derived();
-                    let fresh = evidence_item(item);
+                    let fresh = evidence_item(item, settled);
                     if !at.stored || fresh.is_ok() {
                         *slot = Some(fresh.clone());
                     }

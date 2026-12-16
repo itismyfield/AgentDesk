@@ -144,29 +144,19 @@ pub(super) async fn admit_after_remote_check(
             }
             Ok(None) => {}
         }
-        let instance =
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-        let ctx = replay_admission::ReplayAdmissionContext::production(
-            pool,
-            &instance,
-            crate::domain::process_incarnation::incarnation(),
-        )
-        .for_channel(&channel_id);
         // Consume every absorbed source before routing or attachment effects; mixed items stay intact.
         let proof = crate::logging::intake_stage::Span::start(
             request.user_msg_id.get(),
             "source_preflight_pg",
         );
-        let preflight = replay_admission::preflight_source(&ctx, &input).await;
+        let preflight = replay_admission::preflight_source(pool, &input).await;
         proof.finish(match &preflight {
             replay_admission::ReplayPreflight::LegacyUnprotected => "legacy",
-            replay_admission::ReplayPreflight::Admit(_) => "admitted",
             replay_admission::ReplayPreflight::ConsumeProtected(_) => "protected",
             replay_admission::ReplayPreflight::Defer(_) => "deferred",
         });
         match preflight {
-            replay_admission::ReplayPreflight::LegacyUnprotected
-            | replay_admission::ReplayPreflight::Admit(_) => {}
+            replay_admission::ReplayPreflight::LegacyUnprotected => {}
             replay_admission::ReplayPreflight::ConsumeProtected(_) => {
                 return IntakeAdmission::ConsumedToHold;
             }
@@ -268,16 +258,6 @@ pub(super) async fn admit_after_remote_check(
         super::super::TurnKind::Foreground => "foreground",
         super::super::TurnKind::BackgroundTrigger => "background_trigger",
     };
-    let replay_sources = checkpoint_waits_for_admission(request.channel_id).then(|| {
-        replay_admission::discord_input(
-            submission.provider.as_str(),
-            request.channel_id.get(),
-            request.user_msg_id.get(),
-            request.source_message_ids.iter().map(|source| source.get()),
-            &request.user_text,
-        )
-        .sources
-    });
     let routed_reply_context = RetryPromptContext::for_routing(
         request.reply_context.clone(),
         matches!(submission.origin, IntakeOrigin::QueuedDrain(_)),
@@ -289,7 +269,7 @@ pub(super) async fn admit_after_remote_check(
         channel_id: &channel_id,
         policy_channel_id: &policy_channel_id,
         user_msg_id: &user_msg_id,
-        replay_source_message_ids: replay_sources.as_deref(),
+        replay_source_message_ids: None,
         request_owner_id: &request_owner_id,
         request_owner_name: Some(&request.request_owner_name),
         user_text: &request.user_text,

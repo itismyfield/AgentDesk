@@ -152,8 +152,15 @@ pub struct TestHost {
 
 impl TestHost {
     pub fn new(sources: impl IntoIterator<Item = (u64, SourceId)>) -> Arc<Self> {
+        Self::with_posts(sources, Arc::default())
+    }
+
+    pub fn with_posts(
+        sources: impl IntoIterator<Item = (u64, SourceId)>,
+        posts: Arc<Posts>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            posts: Arc::default(),
+            posts,
             alarms: Alarms::default(),
             sources: sources.into_iter().collect(),
             facts: Mutex::default(),

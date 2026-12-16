@@ -161,14 +161,9 @@ async fn send_ordered_long_terminal_chunks(
     placeholder_msg_id: MessageId,
     response: &str,
 ) -> Result<(MessageId, Option<MessageId>, Result<(), String>), String> {
-    let message_ids = crate::services::discord::outbound::body_census::BodySource::inherited()
-        .reason(crate::services::tui_o::channel_policy::ClaimReason::NoClaim)
-        .observe(
-            crate::services::tui_o::cutover::BodySite::BridgeLongChunks,
-            crate::services::discord::outbound::body_census::BodyOffer::Body,
-            gateway.send_long_message_with_rollback(channel_id, placeholder_msg_id, response),
-        )
-        .await?;
+    let message_ids =
+        Box::pin(gateway.send_long_message_with_rollback(channel_id, placeholder_msg_id, response))
+            .await?;
     let first_msg_id = message_ids
         .first()
         .copied()
@@ -400,51 +395,9 @@ pub(super) fn advance_tmux_relay_confirmed_end(
     );
 }
 
-/// Process-local identity source for bridge publication attempts.
-static BRIDGE_DELIVERY_LEASE_SEQ: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
-
-/// Mint a unique bridge-attempt holder within this process. `fetch_add` is an
-/// atomic RMW, so `Relaxed` is sufficient for uniqueness; the lease-cell mutex
-/// publishes the holder with the rest of the lease state. Resetting the sequence
-/// on process restart is safe because [`crate::services::discord::DeliveryLeaseCell`]
-/// is also process-local. A `u64` wrap is the only theoretical collision.
-pub(super) fn next_bridge_lease_holder() -> crate::services::discord::LeaseHolder {
-    crate::services::discord::LeaseHolder::Bridge {
-        attempt_id: BRIDGE_DELIVERY_LEASE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    }
-}
-
-/// #3041 P1-2: RAII-ish guard that routes the BRIDGE's terminal delivery through
-/// the SAME per-channel [`crate::services::discord::DeliveryLeaseCell`] the
-/// watcher (P1-1) uses, so the watcher and the bridge are SERIALIZED — whoever
-/// holds the live lease blocks the other's acquire (cross-actor duplicate
-/// prevention, BLOCKER B6 / design §6 P1-2).
-///
-/// Lifecycle (mirrors the watcher's inline P1-1 wiring):
-///   1. [`Self::acquire`] — `reclaim_if_expired` (self-heal a dead holder) then
-///      `try_acquire(key, Bridge, [start,end), now+deadline)`. On success spawns
-///      a [`crate::services::discord::DeliveryLeaseHeartbeat`] so a long chunked
-///      send (which can exceed the 15s deadline) is never reclaimed mid-flight.
-///      On FAILURE the cell is held by the watcher (or another bridge path) for
-///      this range/turn → the caller MUST take a B2-style skip (NOT deliver+
-///      advance); the live holder owns delivery.
-///   2. caller performs `replace_message_with_outcome` / chunked send.
-///   3. [`Self::commit_and_advance`] — stop the heartbeat, `commit(Bridge, key,
-///      start, end, outcome)`; on `Delivered` AND a successful commit, advance
-///      `confirmed_end_offset` (the B6 gate: the advance now ONLY happens via a
-///      successful lease commit), then `release` so the cell is free for the next
-///      turn. `NotDelivered`/`Unknown` → no advance.
-///
-/// No-deadlock: every cell op (`reclaim`/`try_acquire`/`renew`/`commit`/
-/// `release`) is a synchronous, non-blocking lock on the cell's payload mutex —
-/// none of them awaits or calls back into the other actor. The heartbeat lives on
-/// its own task and only `renew`s our OWN lease; it is `stop()`ped before commit.
-/// So the bridge never blocks on the watcher and vice-versa.
 pub(super) struct BridgeDeliveryLease {
     cell: std::sync::Arc<crate::services::discord::DeliveryLeaseCell>,
-    holder: crate::services::discord::LeaseHolder,
-    key: crate::services::discord::DeliveryLeaseKey,
+    epoch: crate::services::discord::LeaseToken,
     start: u64,
     end: u64,
     heartbeat: Option<crate::services::discord::DeliveryLeaseHeartbeat>,
@@ -613,34 +566,24 @@ impl BridgeDeliveryLease {
         if end <= start {
             return BridgeLeaseAcquire::NoRange;
         }
-        let holder = next_bridge_lease_holder();
         let cell = shared.delivery_lease(channel_id);
-        // SELF-HEALING acquire (mirrors the watcher B3): reclaim the lease IFF it
-        // is EXPIRED (a dead holder that acquired but died before commit/release).
-        // A LIVE holder mid-send keeps its deadline pushed forward by its
-        // heartbeat, so it is NOT reclaimed and we correctly B2-skip it below.
-        cell.reclaim_if_expired(crate::services::discord::lease_now_ms());
-        let acquired = cell.try_acquire(
-            key.clone(),
-            holder,
+        let Some(epoch) = cell.acquire(
+            key,
+            crate::services::discord::LeaseHolder::Bridge,
             start,
             end,
             crate::services::discord::lease_now_ms()
                 .saturating_add(crate::services::discord::DELIVERY_LEASE_DEADLINE_MS),
-        );
-        if !acquired {
+        ) else {
             return BridgeLeaseAcquire::Skip;
-        }
-        // Keep the lease alive WHILE the (possibly chunked, >15s) send runs.
+        };
         let heartbeat = Some(crate::services::discord::DeliveryLeaseHeartbeat::spawn(
             cell.clone(),
-            holder,
-            key.clone(),
+            epoch,
         ));
         BridgeLeaseAcquire::Held(BridgeDeliveryLease {
             cell,
-            holder,
-            key,
+            epoch,
             start,
             end,
             heartbeat,
@@ -661,12 +604,10 @@ impl BridgeDeliveryLease {
         if let Some(heartbeat) = self.heartbeat.take() {
             heartbeat.stop();
         }
-        self.cell
-            .commit(self.holder, self.key.clone(), self.start, self.end, outcome)
+        self.cell.commit(self.epoch, outcome)
     }
     fn release_lease(&self) -> bool {
-        self.cell
-            .release(self.holder, self.key.clone(), self.start, self.end)
+        self.cell.release(self.epoch)
     }
     /// Stop the heartbeat, commit the 3-way `outcome`, and — ONLY on a successful
     /// `Delivered` commit — advance `confirmed_end_offset` to the leased `end` via
@@ -1392,7 +1333,6 @@ mod tests {
 
         use super::super::{
             BridgeDeliveryLease, BridgeLeaseAcquire, bridge_delivery_lease_key_for_inflight,
-            next_bridge_lease_holder,
         };
         use crate::services::discord::inflight::InflightTurnState;
         use crate::services::provider::ProviderKind;
@@ -1409,7 +1349,14 @@ mod tests {
 
         #[test]
         fn bridge_lease_holder_attempts_are_unique() {
-            assert_ne!(next_bridge_lease_holder(), next_bridge_lease_holder());
+            let cell = crate::services::discord::DeliveryLeaseCell::new(channel());
+            let take = || {
+                cell.acquire(turn(14), LeaseHolder::Bridge, 0, 64, u64::MAX)
+                    .unwrap()
+            };
+            let earlier = take();
+            assert!(cell.release(earlier));
+            assert!(take().issued_after_for_test(earlier));
         }
 
         #[tokio::test(start_paused = true)]
@@ -1421,7 +1368,7 @@ mod tests {
                 BridgeLeaseAcquire::Held(lease) => lease,
                 _ => panic!("first production acquire must hold the lease"),
             };
-            let stale_holder = stale.holder;
+            let stale_epoch = stale.epoch;
             let cell = shared.delivery_lease(ch);
             assert!(
                 cell.reclaim_if_expired(
@@ -1434,15 +1381,15 @@ mod tests {
                     BridgeLeaseAcquire::Held(lease) => lease,
                     _ => panic!("successor production acquire must hold the reclaimed range"),
                 };
-            let successor_holder = successor.holder;
-            assert_ne!(stale_holder, successor_holder);
+            let successor_epoch = successor.epoch;
+            assert!(successor_epoch.issued_after_for_test(stale_epoch));
             // The reclaimed guard can drop late; its stale compare-and-release
             // must be a deterministic no-op against the live successor.
             drop(stale);
 
-            assert!(!cell.renew(stale_holder, key.clone(), u64::MAX));
-            assert!(!cell.commit(stale_holder, key.clone(), 0, 64, LeaseOutcome::Delivered,));
-            assert!(!cell.release(stale_holder, key.clone(), 0, 64));
+            assert!(!cell.renew(stale_epoch, u64::MAX));
+            assert!(!cell.commit(stale_epoch, LeaseOutcome::Delivered));
+            assert!(!cell.release(stale_epoch));
             match cell.read() {
                 LeaseSnapshot::Leased {
                     holder,
@@ -1451,22 +1398,16 @@ mod tests {
                     end,
                     ..
                 } => {
-                    assert_eq!(holder, successor_holder);
+                    assert_eq!(holder, LeaseHolder::Bridge);
                     assert_eq!(live_key, key);
                     assert_eq!((start, end), (0, 64));
                 }
                 other => panic!("successor lease must survive stale production attempt: {other:?}"),
             }
 
-            assert!(cell.renew(successor_holder, key.clone(), u64::MAX));
-            assert!(cell.commit(
-                successor_holder,
-                key.clone(),
-                0,
-                64,
-                LeaseOutcome::Delivered,
-            ));
-            assert!(cell.release(successor_holder, key, 0, 64));
+            assert!(cell.renew(successor_epoch, u64::MAX));
+            assert!(cell.commit(successor_epoch, LeaseOutcome::Delivered));
+            assert!(cell.release(successor_epoch));
             assert!(matches!(cell.read(), LeaseSnapshot::Unleased));
         }
 
@@ -1485,7 +1426,7 @@ mod tests {
             assert!(matches!(
                 shared.delivery_lease(ch).read(),
                 LeaseSnapshot::Leased {
-                    holder: LeaseHolder::Bridge { .. },
+                    holder: LeaseHolder::Bridge,
                     ..
                 }
             ));
@@ -1660,17 +1601,16 @@ mod tests {
             // because the bridge released the cell.
             let cell = shared.delivery_lease(ch);
             let watcher = LeaseHolder::Watcher { instance_id: 9 };
-            assert!(
-                cell.try_acquire(
+            let epoch = cell
+                .acquire(
                     turn(31),
                     watcher,
                     32,
                     96,
                     lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS),
-                ),
-                "release must free the cell for the next turn's acquirer"
-            );
-            assert!(cell.commit(watcher, turn(31), 32, 96, LeaseOutcome::Delivered));
+                )
+                .expect("release must free the cell for the next turn");
+            assert!(cell.commit(epoch, LeaseOutcome::Delivered));
         }
 
         #[tokio::test(start_paused = true)]
@@ -1828,13 +1768,15 @@ mod tests {
             // Watcher holds the live lease.
             let cell = shared.delivery_lease(ch);
             let watcher = LeaseHolder::Watcher { instance_id: 77 };
-            assert!(cell.try_acquire(
-                turn(80),
-                watcher,
-                0,
-                64,
-                lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS),
-            ));
+            let watcher_epoch = cell
+                .acquire(
+                    turn(80),
+                    watcher,
+                    0,
+                    64,
+                    lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS),
+                )
+                .expect("watcher lease");
             // Bridge B2-skips and does NOT advance.
             assert!(matches!(
                 BridgeDeliveryLease::acquire(&shared, ch, turn(80), 0, Some(64)),
@@ -1847,13 +1789,13 @@ mod tests {
             );
 
             // The holder later commits NotDelivered (it did NOT deliver) and releases.
-            assert!(cell.commit(watcher, turn(80), 0, 64, LeaseOutcome::NotDelivered));
+            assert!(cell.commit(watcher_epoch, LeaseOutcome::NotDelivered));
             assert_eq!(
                 shared.committed_relay_offset(ch),
                 0,
                 "NotDelivered must not advance — the range is still undelivered"
             );
-            assert!(cell.release(watcher, turn(80), 0, 64));
+            assert!(cell.release(watcher_epoch));
 
             // Because the skip was a no-op (offset still 0, cell released), a
             // subsequent acquirer (the bridge or a later watcher pass) can STILL take
@@ -1888,7 +1830,7 @@ mod tests {
             assert_eq!(shared.committed_relay_offset(ch), 0);
 
             // The bridge acquires a real lease for (0, 64) on the channel's cell.
-            let _lease = match BridgeDeliveryLease::acquire(&shared, ch, turn(90), 0, Some(64)) {
+            let first = match BridgeDeliveryLease::acquire(&shared, ch, turn(90), 0, Some(64)) {
                 BridgeLeaseAcquire::Held(lease) => lease,
                 _ => panic!("expected Held on a fresh cell"),
             };
@@ -1916,13 +1858,7 @@ mod tests {
             // A synthetic stale bridge attempt (the same identity comparison
             // `commit_and_advance` delegates to) now hits a DIFFERENT holder →
             // `false`. This is the commit==false branch the mod.rs bool gate guards.
-            let committed = cell.commit(
-                LeaseHolder::Bridge { attempt_id: 90 },
-                turn(90),
-                0,
-                64,
-                LeaseOutcome::Delivered,
-            );
+            let committed = cell.commit(first.epoch, LeaseOutcome::Delivered);
             assert!(
                 !committed,
                 "a reclaimed-then-reacquired cell rejects the original holder's commit"

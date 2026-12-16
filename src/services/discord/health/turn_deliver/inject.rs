@@ -22,7 +22,7 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 use super::super::CodexLedger;
 use super::{HumanInputRequest, queue_entry};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::claude_tui::busy_inject::{self, Outcome, Receipt};
+use crate::services::claude_tui::busy_inject::{self, Outcome};
 use crate::services::codex_tui::busy_inject as codex_inject;
 use crate::services::discord::SharedData;
 use crate::services::discord::inflight::{InflightTurnState, TurnSource};
@@ -650,10 +650,9 @@ impl Owner {
                 match native_turn {
                     _ if !bound => InjectAttempt::NotSent(imsg_reply::UNBOUND),
 
-                    None => run_received(
+                    None => run_claude(
                         (pane.as_ref(), herdr.as_ref()),
-                        &session,
-                        &transcript,
+                        (&session, &transcript),
                         turn_id,
                         &input,
                         timing,
@@ -777,42 +776,11 @@ pub(in crate::services::discord) struct Input {
     pub(in crate::services::discord) nonce: String,
 }
 
-/// The queued-head effect: its transaction is terminal once Enter is sent.
-fn run(
-    pane: (&busy_inject::Pane, Option<&HerdrTarget>),
-    session: &str,
-    transcript: &std::path::Path,
-    turn_id: Option<String>,
-    input: &Input,
-) -> InjectAttempt {
-    run_with(
-        (Some(pane.0), pane.1),
-        (session, transcript),
-        turn_id,
-        input,
-        false,
-        &busy_inject::TIMING,
-    )
-}
-
-/// The live owner's effect: a paste the transcript never received stays Unconfirmed.
-fn run_received(
-    pane: (Option<&busy_inject::Pane>, Option<&HerdrTarget>),
-    session: &str,
-    transcript: &std::path::Path,
-    turn_id: Option<String>,
-    input: &Input,
-    timing: &busy_inject::Timing,
-) -> InjectAttempt {
-    run_with(pane, (session, transcript), turn_id, input, true, timing)
-}
-
-fn run_with(
-    (pane, herdr): (Option<&busy_inject::Pane>, Option<&HerdrTarget>),
+fn run_claude(
+    (pane, herdr): (Option<&busy_inject::BusyTarget>, Option<&HerdrTarget>),
     (session, transcript): (&str, &std::path::Path),
     turn_id: Option<String>,
     input: &Input,
-    received: bool,
     timing: &busy_inject::Timing,
 ) -> InjectAttempt {
     if let Some(herdr) = herdr {
@@ -838,10 +806,6 @@ fn run_with(
             busy_inject::inject_report
         };
         let report = report(pane, &request, Some(input.channel), timing);
-        if !received {
-            busy_inject::collect_receipt(&request, &report, timing);
-            return (report.outcome, None);
-        }
         let receipt = busy_inject::confirm(&request, &report, timing);
         (report.outcome, receipt)
     };
@@ -850,9 +814,7 @@ fn run_with(
     let alert = |detail| unconfirmed(input, session, turn_id.clone(), detail);
     let result = match outcome {
         Ok((Outcome::NotSent(veto), _)) => InjectAttempt::NotSent(veto_name(veto)),
-        // The receipt window expired.
-        Ok((Outcome::Injected, Some(Receipt::Missing))) => alert("not_observed"),
-        Ok((Outcome::Injected, _)) => {
+        Ok((Outcome::Injected, Ok(()))) => {
             tracing::info!(
                 channel_id = input.channel,
                 tmux_session = %session,
@@ -863,6 +825,7 @@ fn run_with(
                 turn_id: turn_id.clone(),
             }
         }
+        Ok((Outcome::Injected, Err(error))) => alert(error.reason()),
         Ok((Outcome::Failed(detail), _)) => alert(match detail {
             busy_inject::WriteFailure::Stash => "stash_failed",
             busy_inject::WriteFailure::Paste => "paste_failed",
@@ -875,7 +838,7 @@ fn run_with(
 
 /// The Codex pane effect: `target` is the session, its rollout and the model turn read as open.
 fn run_codex(
-    pane: &busy_inject::Pane,
+    pane: &busy_inject::BusyTarget,
     (session, rollout, target_turn): (&str, &std::path::Path, &str),
     turn_id: Option<String>,
     message: Option<MessageId>,
@@ -946,8 +909,8 @@ fn unconfirmed(
     InjectAttempt::Unconfirmed { turn_id, detail }
 }
 
-fn pane(channel_id: u64, session: &str) -> Result<busy_inject::Pane, String> {
-    busy_inject::Pane::with_program(session, settings::channel(channel_id).program())
+fn pane(channel_id: u64, session: &str) -> Result<busy_inject::BusyTarget, String> {
+    busy_inject::BusyTarget::with_program(session, settings::channel(channel_id).program())
 }
 
 /// Per-channel mode and tmux program for tests, so parallel tests never share a switch.

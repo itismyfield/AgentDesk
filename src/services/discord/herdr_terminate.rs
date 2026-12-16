@@ -174,7 +174,7 @@ pub struct CapturedTurn {
     /// The actor seen holding `token`; settlement is confirmed on it, never on a re-resolved one.
     mailbox: ChannelMailboxHandle,
     snapshot: SyntheticClaimSnapshot,
-    dispatch_id: Option<String>,
+    pub(super) dispatch_id: Option<String>,
 }
 impl CapturedTurn {
     /// The captured turn's nonce, which names its episode.
@@ -222,7 +222,11 @@ pub async fn capture_turn(
         dispatch_id,
     }))
 }
-async fn read_end(target: HerdrTarget, record: HostedExecution) -> Result<(), TerminationResult> {
+pub(super) async fn read_end(
+    target: HerdrTarget,
+    record: HostedExecution,
+) -> Result<&'static str, TerminationResult> {
+    use crate::services::session_host::PaneReading;
     // The close may have been applied, so a lost endpoint leaves the outcome open.
     let view = herdr_endpoints().view(&record).ok_or_else(|| {
         TerminationResult::Indeterminate("no local endpoint after the close".into())
@@ -233,7 +237,21 @@ async fn read_end(target: HerdrTarget, record: HostedExecution) -> Result<(), Te
             return Err(TerminationResult::Indeterminate(format!("pane: {pane:?}")));
         }
         match target.provider_absent() {
-            Ok(true) => Ok(()),
+            Ok(true) => Ok(match &pane {
+                PaneReading::Missing => "pane_missing",
+                PaneReading::Present { root, .. }
+                    if record
+                        .expected
+                        .as_ref()
+                        .is_some_and(|expected| expected.root != *root) =>
+                {
+                    "root_replaced"
+                }
+                PaneReading::Present { .. } => "provider_exited",
+                PaneReading::Unreadable(_) => {
+                    return Err(TerminationResult::Indeterminate("unreadable pane".into()));
+                }
+            }),
             Ok(false) => Err(TerminationResult::ProviderSurvivedClose),
             Err(e) => Err(TerminationResult::Indeterminate(e)),
         }
@@ -255,7 +273,7 @@ pub enum ExecutionEnd {
 /// `read_end` for a caller that sent no close.
 pub async fn execution_end(target: HerdrTarget, record: HostedExecution) -> ExecutionEnd {
     match read_end(target, record).await {
-        Ok(()) => ExecutionEnd::Ended,
+        Ok(_) => ExecutionEnd::Ended,
         Err(TerminationResult::ProviderSurvivedClose) => ExecutionEnd::ProviderAlive,
         Err(_) => ExecutionEnd::Unconfirmed,
     }
@@ -265,7 +283,24 @@ pub async fn retire_confirmed(
     row: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<(), TerminationResult> {
-    match hosted_execution::retire_pg(pool, row, &record.owner, &record.execution_nonce).await {
+    retire_with_turn(pool, row, record, None).await
+}
+
+pub(super) async fn retire_with_turn(
+    pool: &PgPool,
+    row: &HostedObservation,
+    record: &HostedExecution,
+    ended_dispatch: Option<Option<&str>>,
+) -> Result<(), TerminationResult> {
+    match hosted_execution::retire_turn_pg(
+        pool,
+        row,
+        &record.owner,
+        &record.execution_nonce,
+        ended_dispatch,
+    )
+    .await
+    {
         Ok(HostedCasOutcome::Written) => {
             // A retired execution stays listed but no longer admitted (Claude's move back to tmux
             // releases its listing); a newer listing is kept.

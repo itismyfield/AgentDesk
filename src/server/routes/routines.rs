@@ -272,17 +272,8 @@ mod tests {
             None,
             "missing next_due_at must map to None (no SQL SET) so the existing column value is preserved"
         );
-    }
-
-    /// #2395 — explicit `"next_due_at": null` is the documented way to clear
-    /// the next-fire timestamp (manual-only routines), and must still be
-    /// distinguishable from a missing field.
-    #[test]
-    fn resume_body_explicit_null_clears_next_due_at() {
-        let body: ResumeRoutineBody = serde_json::from_value(json!({
-            "next_due_at": null,
-        }))
-        .unwrap();
-        assert_eq!(body.next_due_at_update(), Some(None));
+        let cleared: ResumeRoutineBody =
+            serde_json::from_value(json!({"next_due_at": null})).unwrap();
+        assert_eq!(cleared.next_due_at_update(), Some(None));
     }
 }

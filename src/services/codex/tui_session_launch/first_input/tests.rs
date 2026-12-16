@@ -245,6 +245,7 @@ fn test_instance_codex_native_and_herdr_scripts_execute_with_declared_environmen
                     ("HERDR_ENV", "1"),
                     ("HERDR_PANE_ID", "w1:p1"),
                     ("HERDR_SOCKET_PATH", "/pane/herdr.sock"),
+                    ("HERDR_SESSION", "pane-session"),
                     ("HERDR_BIN_PATH", "/pane/herdr"),
                     ("HERDR_CONFIG_PATH", "/pane/config"),
                     ("HERDR_TAB_ID", "t1"),
