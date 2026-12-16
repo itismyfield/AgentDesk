@@ -46,34 +46,29 @@ fn mirror_prompt_fixture_reports_file_and_unknown_path_and_clean_has_zero() {
 #[test]
 fn missing_unreadable_prompt_or_inventory_is_unavailable_instead_of_pass() {
     let (temp, repo, prompts) = prompt_fixture();
-    let empty = prompt_api_routes_check(&repo, &prompts);
-    assert!(empty.status == CheckStatus::Warn);
-    assert!(empty.detail.contains("no_prompt_files"));
+    let warn = |case: &str, path: &Path, reason: &str| {
+        let check = prompt_api_routes_check(&repo, path);
+        assert!(
+            check.status == CheckStatus::Warn,
+            "{case}: {}",
+            check.detail
+        );
+        assert!(check.detail.contains(reason), "{case}: {}", check.detail);
+    };
+    warn("empty", &prompts, "no_prompt_files");
     std::fs::write(temp.path().join("file"), "not a directory").unwrap();
-    for unavailable in [temp.path().join("missing"), temp.path().join("file")] {
-        let check = prompt_api_routes_check(&repo, &unavailable);
-        assert!(check.status == CheckStatus::Warn);
-        assert!(check.detail.contains("inspection_unavailable"));
+    for name in ["missing", "file"] {
+        warn(name, &temp.path().join(name), "inspection_unavailable");
     }
     let prompt = prompts.join("broken.prompt.md");
     std::fs::write(&prompt, [0xff, 0xfe]).unwrap();
-    let unreadable = prompt_api_routes_check(&repo, &prompts);
-    assert!(unreadable.status == CheckStatus::Warn);
-    assert!(unreadable.detail.contains("inspection_unavailable"));
+    warn("unreadable", &prompts, "inspection_unavailable");
     std::fs::write(&prompt, "curl http://localhost:1234/api/discord/send").unwrap();
     let inventory = repo.join("docs/data/api-endpoints.json");
     std::fs::write(&inventory, "[").unwrap();
-    let malformed_inventory = prompt_api_routes_check(&repo, &prompts);
-    assert!(malformed_inventory.status == CheckStatus::Warn);
-    assert!(
-        malformed_inventory
-            .detail
-            .contains("inspection_unavailable")
-    );
+    warn("malformed inventory", &prompts, "inspection_unavailable");
     std::fs::remove_file(inventory).unwrap();
-    let missing_inventory = prompt_api_routes_check(&repo, &prompts);
-    assert!(missing_inventory.status == CheckStatus::Warn);
-    assert!(missing_inventory.detail.contains("inspection_unavailable"));
+    warn("missing inventory", &prompts, "inspection_unavailable");
 }
 
 #[test]
@@ -123,6 +118,18 @@ fn skill_fixture_reports_stale_agent_and_unlisted_directory_and_clean_has_zero()
     assert_eq!(clean.evidence.unwrap()["findings"], serde_json::json!([]));
 }
 
+fn audit_manifests(
+    paths: Vec<(std::path::PathBuf, skills::DirectoryScope)>,
+) -> skills::ManifestAuditReport {
+    let ids: BTreeSet<String> = ["live".to_string()].into();
+    skills::audit_skill_manifest_agents(skills::build_manifest_audit_request(
+        ids.clone(),
+        Some(ids),
+        Some(BTreeSet::new()),
+        paths,
+    ))
+}
+
 #[test]
 fn runtime_cache_copies_of_vault_listed_skills_are_not_unlisted() {
     let temp = tempfile::tempdir().unwrap();
@@ -159,12 +166,9 @@ fn runtime_cache_copies_of_vault_listed_skills_are_not_unlisted() {
         );
     }
     let audit = || {
-        let ids: BTreeSet<String> = ["live".to_string()].into();
-        skills::audit_skill_manifest_agents(skills::build_manifest_audit_request(
-            ids.clone(),
-            Some(ids),
-            Some(BTreeSet::new()),
-            skills::skill_manifest_paths(Some(runtime.clone()), Some(home.clone())),
+        audit_manifests(skills::skill_manifest_paths(
+            Some(runtime.clone()),
+            Some(home.clone()),
         ))
     };
     let clean = audit();
@@ -196,13 +200,7 @@ fn source_directories_still_require_their_own_manifest() {
     std::fs::write(cache.join("manifest.json"), r#"{"skills":{"borrowed":{}}}"#).unwrap();
     std::fs::write(vault.join("manifest.json"), "{}").unwrap();
     std::fs::write(vault.join("borrowed/SKILL.md"), "skill").unwrap();
-    let ids: BTreeSet<String> = ["live".to_string()].into();
-    let report = skills::audit_skill_manifest_agents(skills::build_manifest_audit_request(
-        ids.clone(),
-        Some(ids),
-        Some(BTreeSet::new()),
-        skills::skill_manifest_paths(Some(runtime), Some(home)),
-    ));
+    let report = audit_manifests(skills::skill_manifest_paths(Some(runtime), Some(home)));
     assert_eq!(report.to_json()["findings"].as_array().unwrap().len(), 1);
     // Compare as paths: the vault root is built from separate components on Windows.
     assert_eq!(
@@ -221,13 +219,7 @@ fn boot_warning_caps_sample_but_doctor_and_api_keep_all_findings() {
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("SKILL.md"), "skill").unwrap();
     }
-    let ids: BTreeSet<String> = ["live".to_string()].into();
-    let report = skills::audit_skill_manifest_agents(skills::build_manifest_audit_request(
-        ids.clone(),
-        Some(ids),
-        Some(BTreeSet::new()),
-        vec![(manifest, skills::DirectoryScope::OwnManifest)],
-    ));
+    let report = audit_manifests(vec![(manifest, skills::DirectoryScope::OwnManifest)]);
     let warning = report.warning().unwrap();
     assert!(warning.contains("findings=10 skipped=[]"));
     let sample: serde_json::Value =
