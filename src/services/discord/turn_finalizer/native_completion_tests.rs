@@ -550,6 +550,39 @@ fn cleanup_complete(f: &Fixture) -> bool {
         .cleanup_complete
 }
 
+#[tokio::test]
+async fn native_completion_retires_only_its_unconfirmed_placeholder() {
+    use crate::services::discord::status_panel_orphan_store as orphans;
+    let root = TestRuntimeRootGuard::new();
+    let shared = b2b_shared(None);
+    let channel = 1_430_000_000_000_009_432;
+    let f = Fixture::at(root.path().join("runtime/frames.json"), channel, true);
+    let (key, actor) = b2b_active(&f, &shared).await;
+    let mut row = b2b_row(&f);
+    let anchor = channel + 2;
+    row.current_msg_id = anchor;
+    inflight::save_inflight_state(&row).unwrap();
+    assert!(!crate::services::tui_o::turn_mode::transcript_turns(channel));
+    let prepared = NativePrepared::capture(
+        &f.history, NS, f.ticket.clone(), key, Some(actor), &shared,
+    )
+    .await
+    .unwrap();
+    let batch = b2b_batch(&f);
+    let target = &f.ticket.source.as_ref().unwrap().target;
+    prepared.any_key(&f.history).unwrap();
+    let cleanup = prepared
+        .admit(&batch, &batch, 0, target, &f.history, &shared)
+        .await
+        .unwrap();
+    assert!(b2b_submit(&shared, cleanup.clone(), &f.history).await.unwrap());
+    assert!(on_disk(channel).is_none() && cleanup_complete(&f));
+    assert!(b2b_submit(&shared, cleanup, &f.history).await.unwrap());
+    let queued = |id| orphans::is_queued(&ProviderKind::Claude, &shared.token_hash, channel, id);
+    assert!(!queued(row.user_msg_id));
+    assert!(queued(anchor));
+}
+
 async fn during_registry_lock<T>(path: &Path, action: impl Future<Output = T>) -> T {
     let held = Arc::new(AtomicBool::new(false));
     let result = RECORD_REGISTRY_LOCK
