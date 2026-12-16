@@ -1,6 +1,6 @@
 use std::process::Output;
 
-use super::{tmux_output, validate_target};
+use super::{EnumeratedSession, tmux_output, validate_target};
 
 const LIST_ARGS: [&str; 3] = ["list-sessions", "-F", "#{session_name}"];
 
@@ -21,22 +21,19 @@ fn session_names(output: Output) -> Result<Vec<String>, String> {
         .collect())
 }
 
-pub(super) fn pane_output() -> Result<Vec<u8>, String> {
-    const FORMAT: &str = "#{session_name}|#{pane_current_command}|#{pane_pid}";
-    let failed = |e| format!("tmux list-sessions failed: {e}");
-    let mut command = super::tmux_command().map_err(failed)?;
-    command.args(["list-sessions", "-F", FORMAT]);
-    command.env("LC_ALL", "C");
-    super::instance_scope::validate_command(&command).map_err(failed)?;
-    #[cfg(unix)]
-    let context = super::session_inventory::Namespace::capture(&command, None);
-    let out = command.output().map_err(failed)?;
-    if out.status.success() {
-        return Ok(out.stdout);
+pub(super) fn parse_panes(stdout: &[u8]) -> Vec<EnumeratedSession> {
+    let mut sessions = Vec::new();
+    for line in String::from_utf8_lossy(stdout).lines() {
+        let mut parts = line.splitn(3, '|').map(str::trim);
+        let name = parts.next().unwrap_or_default();
+        if name.is_empty() || validate_target(name).is_err() {
+            continue;
+        }
+        sessions.push(EnumeratedSession {
+            session_name: name.to_owned(),
+            pane_current_command: parts.next().unwrap_or_default().to_owned(),
+            pane_pid: parts.next().and_then(|pid| pid.parse().ok()).unwrap_or(0),
+        });
     }
-    #[cfg(unix)]
-    if context.absence(&out).is_some() {
-        return Ok(Vec::new());
-    }
-    Err("tmux list-sessions returned non-zero".to_string())
+    sessions
 }

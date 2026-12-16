@@ -674,21 +674,23 @@ pub struct EnumeratedSession {
 /// nonetheless `splitn(2, '|')` to avoid surprises from operator-created
 /// sessions.
 pub fn list_sessions_with_pane_command() -> Result<Vec<EnumeratedSession>, String> {
-    let stdout = session_list::pane_output()?;
-    let mut sessions = Vec::new();
-    for line in String::from_utf8_lossy(&stdout).lines() {
-        let mut parts = line.splitn(3, '|').map(str::trim);
-        let name = parts.next().unwrap_or_default();
-        if name.is_empty() || validate_target(name).is_err() {
-            continue;
-        }
-        sessions.push(EnumeratedSession {
-            session_name: name.to_owned(),
-            pane_current_command: parts.next().unwrap_or_default().to_owned(),
-            pane_pid: parts.next().and_then(|pid| pid.parse().ok()).unwrap_or(0),
-        });
+    const FORMAT: &str = "#{session_name}|#{pane_current_command}|#{pane_pid}";
+    let failed = |e| format!("tmux list-sessions failed: {e}");
+    let mut command = tmux_command().map_err(failed)?;
+    command.args(["list-sessions", "-F", FORMAT]);
+    command.env("LC_ALL", "C");
+    instance_scope::validate_command(&command).map_err(failed)?;
+    #[cfg(unix)]
+    let context = session_inventory::Namespace::capture(&command, None);
+    let out = command.output().map_err(failed)?;
+    if out.status.success() {
+        return Ok(session_list::parse_panes(&out.stdout));
     }
-    Ok(sessions)
+    #[cfg(unix)]
+    if context.absence(&out).is_some() {
+        return Ok(Vec::new());
+    }
+    Err("tmux list-sessions returned non-zero".to_string())
 }
 
 /// Read the command line of a live process by PID, used as a fallback
