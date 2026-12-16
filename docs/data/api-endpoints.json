@@ -2462,7 +2462,7 @@
   },
   {
     "category": "agents",
-    "description": "List recent completed turn transcripts for agent",
+    "description": "List recent completed turn transcripts for an agent. Optional model, cost_usd, parent_turn_id, child_turn_ids and event exec_ms, tokens, queued_ms, waiting_ms are omitted without matching evidence.",
     "method": "GET",
     "path": "/api/agents/{id}/transcripts"
   },
@@ -2537,7 +2537,7 @@
   },
   {
     "category": "agents",
-    "description": "Agent activity timeline",
+    "description": "Agent activity timeline. Sessions and recorded capability selections share one newest-first limit. Routing events have source=dispatch, type=routing, status=selected, detail.dispatch_id and decision_trace {policy_name, hit_policy, matched_rule_ids, inputs:{eligible_candidates}}.",
     "method": "GET",
     "path": "/api/agents/{id}/timeline"
   },
@@ -5170,7 +5170,7 @@
   },
   {
     "category": "ops",
-    "description": "List audit logs newest first (limit defaults to 20). Use entity=session for session logs, entityId for the session ID, actor for an exact actor match, and since for an inclusive RFC 3339 lower bound with Z or a numeric UTC offset (URL-encode + as %2B). An invalid since returns 400. Session responses include logs and daily_counts, an ascending array of {date, count} for matching rows with timestamps, bucketed at midnight KST (Asia/Seoul) before applying limit. entityType is an alias for entity. Kanban queries continue to accept entityType=kanban_card, entityId, and agentId (assigned agent).",
+    "description": "List audit logs newest first (limit defaults to 20). Use entity=session for session logs, entityId for the session ID, actor for an exact actor match, and since for an inclusive RFC 3339 lower bound with Z or a numeric UTC offset (URL-encode + as %2B). An invalid since returns 400. Session responses include logs and daily_counts, an ascending array of {date, count} for matching rows with timestamps, bucketed at midnight KST (Asia/Seoul) before applying limit. entityType is an alias for entity. Kanban queries continue to accept entityType=kanban_card, entityId, and agentId (assigned agent). Use entity=task_dispatch and optional entityId for dispatch routing decisions. Recorded capability selections include the same decision_trace as the agent timeline, never raw routing diagnostics. They are excluded from unfiltered queries.",
     "method": "GET",
     "path": "/api/audit-logs",
     "subcategory": "analytics"
@@ -8255,17 +8255,20 @@
   },
   {
     "category": "queue",
-    "description": "List human waits for all open server campaigns without query parameters or detail reads. Rows are ordered by campaign_id, then node_id. human_status is decision_required, awaiting_approval, awaiting_deploy or awaiting_start. wait_started_at is the RFC 3339 opening time of the current bound gate through the campaign snapshot's event sequence, or null when unavailable. A successful empty result is {waits:[]}. Requires dashboard authentication and uses Cache-Control: no-store. PostgreSQL unavailable is 503 and other read errors are 500.",
+    "description": "List human waits for all open server campaigns without query parameters or detail reads. Rows are ordered by campaign_id, then node_id. human_status is decision_required, awaiting_approval, awaiting_deploy or awaiting_start. required_inputs lists predecessor IDs, satisfied_inputs lists those integrated into main, and awaiting_human is true only for an approval gate. wait_started_at is the RFC 3339 opening time of the current bound gate through the campaign snapshot's event sequence, or null when unavailable. A successful empty result is {waits:[]}. Requires dashboard authentication and uses Cache-Control: no-store. PostgreSQL unavailable is 503 and other read errors are 500.",
     "example": {
       "request": {},
       "response": {
         "waits": [
           {
+            "awaiting_human": true,
             "campaign_id": "release",
             "campaign_title": "Release",
             "human_status": "awaiting_approval",
             "issue_url": "https://github.com/itismyfield/AgentDesk/issues/7438",
             "node_id": "a",
+            "required_inputs": [],
+            "satisfied_inputs": [],
             "source": "server",
             "title": "Verify release",
             "wait_started_at": "2026-11-19T00:00:00Z"
@@ -8281,7 +8284,7 @@
   },
   {
     "category": "queue",
-    "description": "List server campaigns as {campaigns:[{definition,view}]}. Definition is the input document; view includes campaign_id, revision, server as_of, execution_readiness=unavailable and the same nodes[].runtime schema as the detail endpoint. Uses existing authentication; PostgreSQL absence is 503, never an empty fallback.",
+    "description": "List server campaigns as {campaigns:[{definition,view}]}. Definition is the input document; view includes campaign_id, revision, server as_of, execution_readiness=unavailable and the same nodes[].runtime schema as the detail endpoint, including input satisfaction on each pending_gate. Uses existing authentication; PostgreSQL absence is 503, never an empty fallback.",
     "example": {
       "request": {},
       "response": {
@@ -8363,6 +8366,7 @@
                   "ready_after_main": [],
                   "runtime": {
                     "acceptance_complete": false,
+                    "awaiting_human": true,
                     "current_attempt": null,
                     "disposition": "pending",
                     "evidence_current": false,
@@ -8370,6 +8374,7 @@
                     "human_status": "awaiting_approval",
                     "main_integrated": false,
                     "pending_gate": {
+                      "awaiting_human": true,
                       "binding": {
                         "definition_revision": 1,
                         "gate": "start",
@@ -8382,12 +8387,16 @@
                           "kind": "candidate"
                         }
                       },
-                      "gate": "start"
+                      "gate": "start",
+                      "required_inputs": [],
+                      "satisfied_inputs": []
                     },
                     "quality_failures": 0,
                     "reminder_interval_seconds": null,
                     "repair_cycles": 0,
+                    "required_inputs": [],
                     "review_rounds": 0,
+                    "satisfied_inputs": [],
                     "series": 1,
                     "stage": "requirements",
                     "wait_reason": null,
@@ -8506,7 +8515,7 @@
   },
   {
     "category": "queue",
-    "description": "Read {campaign:{definition,view}} from one stored state. Definition has repository/title/goal/profile_version/nodes and optional pipeline and workflow_options, without an input/hashes wrapper. View supplies identity/revision/control/events/as_of. Each nodes[].runtime adds nullable pending_gate {gate,binding} (binding is null until opened), wait_started_at (latest matching opening event through last_event_sequence, or null), evidence_url and reminder_interval_seconds (currently null), and nullable human_status (decision_required, awaiting_approval, awaiting_deploy, awaiting_start). Invalid ID is 400; missing campaign is 404.",
+    "description": "Read {campaign:{definition,view}} from one stored state. Definition has repository/title/goal/profile_version/nodes and optional pipeline and workflow_options, without an input/hashes wrapper. View supplies identity/revision/control/events/as_of. Each nodes[].runtime adds nullable pending_gate {gate,binding,required_inputs,satisfied_inputs,awaiting_human} (binding is null until opened; the input lists mirror runtime predecessor IDs and those integrated into main, and awaiting_human is true for a pending gate), wait_started_at (latest matching opening event through last_event_sequence, or null), evidence_url and reminder_interval_seconds (currently null), and nullable human_status (decision_required, awaiting_approval, awaiting_deploy, awaiting_start). Invalid ID is 400; missing campaign is 404.",
     "example": {
       "request": {},
       "response": {
@@ -8587,6 +8596,7 @@
                 "ready_after_main": [],
                 "runtime": {
                   "acceptance_complete": false,
+                  "awaiting_human": true,
                   "current_attempt": null,
                   "disposition": "pending",
                   "evidence_current": false,
@@ -8594,6 +8604,7 @@
                   "human_status": "awaiting_approval",
                   "main_integrated": false,
                   "pending_gate": {
+                    "awaiting_human": true,
                     "binding": {
                       "definition_revision": 1,
                       "gate": "start",
@@ -8606,12 +8617,16 @@
                         "kind": "candidate"
                       }
                     },
-                    "gate": "start"
+                    "gate": "start",
+                    "required_inputs": [],
+                    "satisfied_inputs": []
                   },
                   "quality_failures": 0,
                   "reminder_interval_seconds": null,
                   "repair_cycles": 0,
+                  "required_inputs": [],
                   "review_rounds": 0,
+                  "satisfied_inputs": [],
                   "series": 1,
                   "stage": "requirements",
                   "wait_reason": null,

@@ -25,7 +25,15 @@ const loadingText = (tr: Translator) => tr("불러오는 중...", "Loading...");
 const pad2 = (value: number) => String(value).padStart(2, "0");
 
 function isExecutionDurationEvent(ev: api.TimelineEvent): ev is api.TimelineEvent & { duration_ms: number } {
-  return typeof ev.duration_ms === "number" && Number.isFinite(ev.duration_ms) && ev.duration_ms > 0;
+  return ev.source === "session" && typeof ev.duration_ms === "number" && Number.isFinite(ev.duration_ms) && ev.duration_ms > 0;
+}
+
+function RoutingDecision({ trace, tr }: { trace: api.RoutingDecisionTrace; tr: Translator }) {
+  return <div className="text-xs text-(--fg-muted) [overflow-wrap:anywhere]">
+    {tr("배정 정책", "Routing policy")}: {trace.policy_name} · {trace.hit_policy}
+    {trace.matched_rule_ids.length > 0 && ` · ${tr("적용 규칙", "Matched rules")}: ${trace.matched_rule_ids.join(", ")}`}
+    {" · "}{tr("적격 후보", "Eligible candidates")}: {trace.inputs.eligible_candidates}
+  </div>;
 }
 
 function percentile(sortedAsc: number[], q: number): number {
@@ -47,7 +55,7 @@ export function buildTimelineTimeSlices(events: api.TimelineEvent[], tr: Transla
 export function buildTimelineLatencyPoints(events: api.TimelineEvent[]): LatencyPoint[] {
   const timed = events
     .filter(
-      (ev): ev is api.TimelineEvent & { duration_ms: number } =>
+      (ev): ev is api.TimelineEvent & { duration_ms: number; timestamp: number } =>
         isExecutionDurationEvent(ev) &&
         typeof ev.timestamp === "number" &&
         Number.isFinite(ev.timestamp) &&
@@ -325,8 +333,9 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                 <li key={`${event.source}-${event.id}`} className="flex items-start gap-2 text-xs">
                   <div className="min-w-0 flex-1">
                     <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title}</div>
+                    {event.decision_trace && <RoutingDecision trace={event.decision_trace} tr={tr} />}
                     <div className="flex flex-wrap gap-x-2 text-(--fg-muted)">
-                      <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>
+                      {event.timestamp != null && <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>}
                       <span>{formatEventStatus(event.status, tr) ?? ""}</span>
                       {duration ? <span className="tabular-nums">{duration}</span> : null}
                     </div>
@@ -349,6 +358,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
           {audit.map((log) => (
             <li key={log.id} className="min-w-0 text-[13px] leading-5">
               <div className="text-(--fg)">{log.summary}</div>
+              {log.decision_trace && <RoutingDecision trace={log.decision_trace} tr={tr} />}
               <div className="text-xs text-(--fg-muted)">{log.action} · <span className="tabular-nums">{timeAgo(log.created_at, isKo)}</span></div>
             </li>
           ))}

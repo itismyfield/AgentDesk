@@ -631,6 +631,15 @@ async fn session_audit_logs_filters_and_counts_pg() {
             ('session', 'session-b', 'reset', 'api:operator', '2026-12-04 15:00:02+00'),
             ('session', 'session-a', 'reset', 'api:other', '2026-12-04 15:00:03+00'),
             ('kanban_card', 'session-a', 'updated', 'api:operator', '2026-12-04 15:00:04+00');
+        INSERT INTO task_dispatches (id, to_agent_id, title) VALUES
+            ('route-a', 'audit-agent', 'Delivery'), ('route-b', 'other', 'Other');
+        INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail) VALUES
+            ('task_dispatch', 'route-a', 'capability_route_selected', 'system:dispatch-routing-v1',
+             '{"agent_id":"audit-agent","eligible_candidates":2}'),
+            ('task_dispatch', 'route-a', 'capability_route_selected', 'api:other',
+             '{"agent_id":"audit-agent","eligible_candidates":5}'),
+            ('task_dispatch', 'route-b', 'capability_route_selected', 'system:dispatch-routing-v1',
+             '{"agent_id":"audit-agent","eligible_candidates":7}');
         "#,
     )
     .execute(&pool)
@@ -686,6 +695,44 @@ async fn session_audit_logs_filters_and_counts_pg() {
     assert_eq!(body["logs"][0]["entity_type"], "kanban_card");
     assert_eq!(body["logs"][0]["card_title"], "Audit card");
     assert_eq!(body["logs"][0]["card_assigned_agent_id"], "audit-agent");
+    assert!(body["logs"][0].get("decision_trace").is_none());
+
+    let read = async |path: &str| {
+        let response = get(path, true).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    };
+    let all = read("/api/audit-logs").await;
+    assert!(all["logs"].as_array().unwrap().iter().all(|row| row["actor"] != "system:dispatch-routing-v1"));
+    let route = "/api/audit-logs?entity=task_dispatch&entityId=route-a";
+    assert_eq!(get(route, false).await.status(), StatusCode::UNAUTHORIZED);
+    let audit = read(route).await;
+    let trace = json!({
+        "policy_name": "capability_routing",
+        "hit_policy": "first_eligible",
+        "matched_rule_ids": ["eligible_candidate", "preferred_eligible_candidate", "semaphore_acquire_passed"],
+        "inputs": {"eligible_candidates": 2}
+    });
+    let logs = audit["logs"].as_array().unwrap();
+    assert_eq!(logs.len(), 2);
+    for log in logs {
+        assert!(log.get("detail").is_none());
+        if log["actor"] == "system:dispatch-routing-v1" {
+            assert_eq!(log["decision_trace"], trace);
+        } else {
+            assert!(log.get("decision_trace").is_none());
+        }
+    }
+    let timeline = read("/api/agents/audit-agent/timeline").await;
+    let events = timeline["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["source"], "dispatch");
+    assert_eq!(events[0]["type"], "routing");
+    assert_eq!(events[0]["title"], "Delivery");
+    assert_eq!(events[0]["status"], "selected");
+    assert_eq!(events[0]["detail"], json!({"dispatch_id": "route-a"}));
+    assert_eq!(events[0]["decision_trace"], trace);
     fixture.drop().await;
 }
 

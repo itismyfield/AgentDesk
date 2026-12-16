@@ -50,6 +50,7 @@ export function CampaignGateApprovalCard({
   if (gate.reviewRounds !== undefined || gate.repairCycles !== undefined) {
     details.push({ label: tr("리뷰 · 수리", "Reviews · repairs"), value: tr(`${gate.reviewRounds ?? 0}회 · ${gate.repairCycles ?? 0}회`, `${gate.reviewRounds ?? 0} · ${gate.repairCycles ?? 0}`) });
   }
+  if (gate.inputStatus) details.push({ label: tr("선행 입력", "Inputs"), value: gate.inputStatus });
   if (gate.evidenceNote) details.push({ label: tr("검증 · CI", "Checks · CI"), value: gate.evidenceNote });
   if (binding?.target) {
     const target = binding.target;

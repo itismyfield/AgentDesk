@@ -8,7 +8,7 @@ import { Modal } from "../common/overlay/Modal";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { CampaignGateApprovalCard } from "./CampaignApprovalBanner";
 import { safeCampaignLink } from "./campaignModel";
-import { GATE_LABELS, type PendingGate } from "./campaignOverviewModel";
+import { campaignInputStatus, GATE_LABELS, type PendingGate } from "./campaignOverviewModel";
 import { Badge, formatCampaignTime, type Tr } from "./campaignPresentation";
 import { CommandButton, type ControlCommand } from "./ServerCampaignControls";
 import { DISPOSITION_LABELS, REASON_LABELS, STAGE_LABELS, feedbackText, nodeReasons, unknownObservations, type Connection } from "./serverCampaignModel";
@@ -90,6 +90,7 @@ export function ServerTaskDetails({ document, nodeId, gate, connection, busy, on
   const node = definition.nodes.find((value) => value.id === nodeId);
   const nodeView = view.nodes.find((value) => value.id === nodeId);
   const runtime = nodeView?.runtime;
+  const inputs = runtime && campaignInputStatus(runtime, tr);
   const issue = node && safeCampaignLink(node.issue_url) ? new URL(node.issue_url).pathname.match(/\/issues\/(\d+)\/?$/)?.[1] : undefined;
   const inScreen = useScreenTitle(node?.title ?? nodeId, issue ? `#${issue}` : null);
   if (!node) return null;
@@ -124,6 +125,7 @@ export function ServerTaskDetails({ document, nodeId, gate, connection, busy, on
         : runtime && <Badge status={runtime.disposition} label={tr(...DISPOSITION_LABELS[runtime.disposition])} tr={tr} />}
       <p className="text-[var(--fg)]">{runtime ? `${tr(...STAGE_LABELS[runtime.stage])} · ${tr(`계열 ${runtime.series}`, `series ${runtime.series}`)}` : tr("서버 상태 없음", "No server state")}</p>
       {reasons.length > 0 && <p className={stuck ? "text-[var(--warn)]" : ""}>{stuck ? tr("막힘", "Blocked") : tr("대기 사유", "Waiting on")}: {reasons.join(" · ")}</p>}
+      {inputs && <KeyValue label={tr("선행 입력", "Inputs")}>{inputs}</KeyValue>}
       {gate && <Button variant="secondary" size="sm" className="max-[899px]:!min-h-11" onClick={() => setApproving(true)}>{tr("승인 검토", "Review approval")}</Button>}
       {runtime?.disposition === "failed" && <CommandButton view={view} command="prepare_retry" connection={connection} busy={busy} onCommand={() => onCommand("prepare_retry", node.id)} tr={tr} />}
     </StatusCard>

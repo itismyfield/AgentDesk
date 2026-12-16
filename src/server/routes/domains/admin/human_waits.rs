@@ -33,6 +33,9 @@ pub(in crate::server::routes) struct HumanWait {
     campaign_title: String,
     issue_url: String,
     human_status: Value,
+    required_inputs: Vec<String>,
+    satisfied_inputs: Vec<String>,
+    awaiting_human: bool,
     pub(in crate::server::routes) wait_started_at: Option<DateTime<Utc>>,
 }
 
@@ -117,6 +120,9 @@ pub(in crate::server::routes) async fn project_page(
                 campaign_title: definition.title.clone(),
                 issue_url: spec.issue_url.clone(),
                 human_status: json!(human_status),
+                required_inputs: node.runtime.required_inputs.to_vec(),
+                satisfied_inputs: node.runtime.satisfied_inputs.into_iter().map(str::to_owned).collect(),
+                awaiting_human: node.runtime.awaiting_human,
                 wait_started_at: campaign_openings.and_then(|times| times.get(node.id).copied()),
             });
         }

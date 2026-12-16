@@ -48,6 +48,8 @@ struct AgentCall {
     at: Option<DateTime<Utc>>,
     child: Option<String>,
     ambiguous: bool,
+    usage: Option<(Option<u64>, Option<u64>)>,
+    conflicting_usage: bool,
 }
 
 impl AgentCall {
@@ -119,13 +121,17 @@ impl ClaudeTools {
                     at: claude_transcript_line_timestamp(record),
                     child: None,
                     ambiguous: false,
+                    usage: None,
+                    conflicting_usage: false,
                 },
             );
         }
     }
 
     fn observe_results(&mut self, record: &Value) {
-        use crate::services::claude_tui::activity::events::agent_id_from_tool_use_result;
+        use crate::services::claude_tui::activity::events::{
+            agent_id_from_tool_use_result, tool_use_result_is_async_launch,
+        };
 
         let results = blocks(record).filter_map(|block| {
             (block["type"] == "tool_result").then_some(())?;
@@ -152,6 +158,12 @@ impl ClaudeTools {
             };
             if let Some(child) = agent_id_from_tool_use_result(aggregate) {
                 call.associate(child);
+            }
+            let result = &aggregate["toolUseResult"];
+            let usage = (result["totalDurationMs"].as_u64(), result["totalTokens"].as_u64());
+            if usage != (None, None) && !tool_use_result_is_async_launch(aggregate) {
+                call.conflicting_usage |= call.usage.is_some_and(|old| old != usage);
+                call.usage = Some(usage);
             }
         }
     }
@@ -379,11 +391,18 @@ impl ClaudeTools {
             nested.sort_by_key(|event| (event.offset_ms.is_none(), event.offset_ms));
         }
         for i in (0..events.len()).rev() {
-            if let Some(nested) = events[i]
-                .span_id
-                .as_ref()
-                .and_then(|span| children.remove(span))
+            let event = &mut events[i];
+            let Some(span) = event.span_id.as_deref() else { continue };
+            if matches!(event.tool_name.as_deref(), Some("Agent" | "Task"))
+                && matches(span, None)
+                && let Some(call) = self.calls.get(span)
+                && !call.conflicting_usage
+                && let Some((duration, tokens)) = call.usage
             {
+                event.exec_ms = duration;
+                event.tokens = tokens;
+            }
+            if let Some(nested) = children.remove(span) {
                 drop(events.splice(i + 1..i + 1, nested));
             }
         }
@@ -503,6 +522,9 @@ impl WatcherToolState {
             summary: (!summary.is_empty()).then_some(summary),
             content: input,
             status: Some("running".to_string()),
+            model: record["message"]["model"].as_str().map(str::to_owned),
+            queued_ms: block["queued_ms"].as_u64(),
+            waiting_ms: block["waiting_ms"].as_u64(),
             ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
         };
         if let Some(run) = &mut self.native_run {

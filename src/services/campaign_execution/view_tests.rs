@@ -239,8 +239,13 @@ fn join_gate_inputs_follow_main_integration() {
     assert_eq!(partial["required_inputs"], json!(["a", "c"]));
     assert_eq!(partial["satisfied_inputs"], json!(["a"]));
     assert_eq!(partial["awaiting_human"], false);
+    assert_eq!(partial["pending_gate"], serde_json::Value::Null);
 
     state.nodes.get_mut("c").unwrap().main_integrated = true;
+    let opening = join_runtime(&state);
+    assert_eq!(opening["pending_gate"]["required_inputs"], json!(["a", "c"]));
+    assert_eq!(opening["pending_gate"]["satisfied_inputs"], json!(["a", "c"]));
+    assert_eq!(opening["pending_gate"]["awaiting_human"], true);
     let state = step(
         &state,
         Command::OpenApprovalGate {
@@ -262,4 +267,7 @@ fn join_gate_inputs_follow_main_integration() {
     assert_eq!(waiting["satisfied_inputs"], json!(["a", "c"]));
     assert_eq!(waiting["human_status"], "awaiting_approval");
     assert_eq!(waiting["awaiting_human"], true);
+    for key in ["required_inputs", "satisfied_inputs", "awaiting_human"] {
+        assert_eq!(waiting["pending_gate"][key], waiting[key]);
+    }
 }

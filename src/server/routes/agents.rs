@@ -1,3 +1,4 @@
+use adk_runtime::services::transcript_view::storage::list_transcripts_pg;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -20,7 +21,7 @@ use crate::services::agents::query::{
 };
 use crate::services::agents::turn::{
     AgentTurnLookupError, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
-    inflight_recent_output, list_agent_turn_history_pg_json, load_agent_turn_status_pg,
+    inflight_recent_output, load_agent_turn_status_pg,
     load_inflight_snapshot, loop_suspicion, parse_local_timestamp_to_unix,
 };
 use crate::services::observability::session_inventory::{
@@ -628,7 +629,7 @@ pub async fn agent_transcripts(
         }
     }
 
-    match list_agent_turn_history_pg_json(pool, &id, params.limit.unwrap_or(8)).await {
+    match list_transcripts_pg(pool, &id, params.limit.unwrap_or(8)).await {
         Ok(transcripts) => Ok((
             StatusCode::OK,
             Json(json!(AgentTranscriptsResponse {

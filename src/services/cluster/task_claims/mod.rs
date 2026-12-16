@@ -198,6 +198,17 @@ pub(crate) mod task_dispatch_claims_pg_tests {
                 .await
                 .unwrap();
         assert!(diagnostics.is_some());
+        let routes = sqlx::query_as::<_, (String, Value)>(
+            "SELECT entity_id, detail FROM audit_logs WHERE entity_type = 'task_dispatch'
+                AND actor = 'system:dispatch-routing-v1' AND action = 'capability_route_selected'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            routes,
+            [("disp-ok".to_owned(), json!({"agent_id": "agent-1", "eligible_candidates": 1}))]
+        );
 
         pool.close().await;
         pg_db.drop().await;
