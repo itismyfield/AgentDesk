@@ -27,6 +27,8 @@ pub struct EvidenceRegistration {
     #[serde(skip)]
     pub candidate: bool,
     #[serde(skip)]
+    pub absorbed_membership: Option<(u64, u64)>,
+    #[serde(skip)]
     pub not_sent: bool,
     /// The unsettled registration's stored barrier, read-only input to a supersession candidate.
     #[serde(skip)]

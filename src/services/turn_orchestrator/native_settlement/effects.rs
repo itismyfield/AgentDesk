@@ -149,6 +149,8 @@ impl EffectClaim {
 pub struct EffectDebt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     capture: Option<EffectCapture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) absorbed_membership: Option<(u64, u64)>,
     capture_digest: String,
     reason: EffectReason,
     primary: bool,
@@ -345,6 +347,24 @@ impl ChannelSettlement {
         if saved != outcome || next.effects.contains_key(&attempt) {
             return Err(Refusal::EffectMismatch);
         }
+        let absorbed_membership = capture.proof.as_ref().and_then(|proof| {
+            let evidence = &proof["evidence"];
+            let (start, end) =
+                serde_json::from_value::<(u64, u64)>(evidence["absorbed_range"].clone()).ok()?;
+            let live = input.attribution.as_ref()?.live.as_ref()?;
+            let source = live.ticket.source.as_ref()?;
+            let closer = evidence["closer_range"].get(0)?.as_u64()?;
+            (evidence["namespace"] == attempt.namespace
+                && evidence["ticket"]["key"] == live.ticket.key
+                && matches!(
+                    outcome.disposition,
+                    Disposition::Executed | Disposition::Cancelled
+                )
+                && source.offset <= start
+                && start < end
+                && end <= closer)
+                .then_some((start, end))
+        });
         let first = match (&capture.reason, outcome.disposition, capture.row.is_some()) {
             (EffectReason::ClassifierRefused { .. }, _, _) => EffectStep::CloseRefusal,
             (_, Disposition::Withdrawn, _) if !withdrawal_notice_acked => {
@@ -360,6 +380,7 @@ impl ChannelSettlement {
                 reason: capture.reason.clone(),
                 primary: capture.row.is_some(),
                 capture: Some(capture),
+                absorbed_membership,
                 outcome,
                 outcome_revision: revision,
                 next: Some(first),

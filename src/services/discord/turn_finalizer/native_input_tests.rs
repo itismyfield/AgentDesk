@@ -1597,6 +1597,7 @@ mod native_redesign_red {
         let mut absorbed = queue("remove");
         absorbed["content"] = json!(pasted);
         absorbed["reason"] = json!("absorbed_mid_turn");
+        absorbed["commandUuid"] = json!("absorption-input");
         let rows = [
             queue("enqueue"),
             queue("dequeue"),
@@ -1610,6 +1611,11 @@ mod native_redesign_red {
                     "content":[{"type":"text", "text":"the absorbed answer"}]}}),
             json!({"type":"system", "subtype":"turn_duration"}),
         ];
+        let absorbed_start = end
+            + rows[..4]
+                .iter()
+                .map(|row| format!("{row}\n").len() as u64)
+                .sum::<u64>();
         let absorbed_row = end
             + rows[..5]
                 .iter()
@@ -1686,6 +1692,78 @@ mod native_redesign_red {
             count, 1,
             "Observe must not create or repeat a primary receipt"
         );
+        use crate::services::tui_o::{
+            shadow::SourceRange,
+            writer::{actor::native_input::NoticeOwner, input_notices::NoticeOrigin},
+        };
+        let origin = NoticeOrigin {
+            logical_session: "successor-pane".into(),
+            execution_nonce: "incarnation-2".into(),
+            binding_seq: 1,
+            record: SourceRange {
+                source: SourceId {
+                    path: transcript.clone(),
+                    session_id: "native".into(),
+                    dev: file[0],
+                    ino: file[1],
+                },
+                start: absorbed_start,
+                end: absorbed_row,
+            },
+        };
+        let make_port = |shared: &Arc<SharedData>, channel| {
+            crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+                channel,
+                shared.clone(),
+                right_writer.bindings.clone(),
+            )
+        };
+        {
+            let locked = right_owner.lock().await;
+            assert!(matches!(
+                make_port(&shared, b)
+                    .inner
+                    .notice_owner(&origin, FRAME, "absorption-input", None),
+                Ok(NoticeOwner::Busy),
+            ));
+            drop(locked);
+        }
+        drop(right_owner);
+        drop(a_owner);
+        drop(shared);
+        let shared = r3_boot(&root, &singleton, &pool, 5);
+        assert!(matches!(
+            make_port(&shared, b + 1000).inner.notice_owner(
+                &origin,
+                FRAME,
+                "absorption-input",
+                None
+            ),
+            Ok(NoticeOwner::Unowned),
+        ));
+        let native = make_port(&shared, b);
+        assert!(matches!(
+            native
+                .inner
+                .notice_owner(&origin, FRAME, "absorption-input", None),
+            Ok(NoticeOwner::Pending),
+        ));
+        r3_channel(&shared, b).await;
+        assert!(matches!(
+            native
+                .inner
+                .notice_owner(&origin, FRAME, "absorption-input", None),
+            Ok(NoticeOwner::Injected),
+        ));
+        let mut other = origin;
+        other.record.start = absorbed_row;
+        other.record.end = absorbed_row + 1;
+        assert!(matches!(
+            native
+                .inner
+                .notice_owner(&other, FRAME, "different-human", None),
+            Ok(NoticeOwner::Unowned),
+        ));
         assert!(!legacy.exists());
         pool.close().await;
         db.drop().await;

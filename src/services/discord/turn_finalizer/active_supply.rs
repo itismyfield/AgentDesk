@@ -58,6 +58,44 @@ struct Port {
     bindings: Arc<dyn BindingEvents>,
 }
 
+impl Port {
+    fn current_notice_registrations(
+        &self,
+        origin: &NoticeOrigin,
+    ) -> Result<Vec<Registration>, NoticeOwner> {
+        let owners = self
+            .shared
+            .restart
+            .native_channel_owners
+            .get()
+            .ok_or(NoticeOwner::Pending)?;
+        let Some(channel) = owners.opened(self.channel) else {
+            return if owners.knows(self.channel) {
+                Err(NoticeOwner::Pending)
+            } else {
+                Ok(Vec::new())
+            };
+        };
+        let store = channel.try_lock().map_err(|_| NoticeOwner::Busy)?;
+        Ok(store
+            .native_evidence_registrations()
+            .into_iter()
+            .filter(|registration| {
+                let ticket = &registration.ticket;
+                let target = &ticket.key["attempt"]["target"];
+                !registration.not_sent
+                    && target["owner"] == origin.logical_session
+                    && target["execution_nonce"] == origin.execution_nonce
+                    && ticket.source.as_ref().is_none_or(|source| {
+                        source.transcript == origin.record.source.path
+                            && source.session_id == origin.record.source.session_id
+                            && source.file[1] == origin.record.source.ino
+                    })
+            })
+            .collect())
+    }
+}
+
 fn store_error(error: crate::services::turn_orchestrator::native_settlement::StoreError) -> String {
     format!("{error:?}")
 }
@@ -502,36 +540,12 @@ impl EvidencePort for Port {
         &self,
         origin: &NoticeOrigin,
     ) -> Result<Option<Vec<Registration>>, String> {
-        let owners = self
-            .shared
-            .restart
-            .native_channel_owners
-            .get()
-            .ok_or("native notice owner inactive")?;
-        let channel = owners
-            .opened(self.channel)
-            .ok_or("native notice owner not recovered")?;
-        let store = channel
-            .try_lock()
-            .map_err(|_| "native notice commit pending")?;
-        Ok(Some(
-            store
-                .native_evidence_registrations()
-                .into_iter()
-                .filter(|registration| {
-                    let ticket = &registration.ticket;
-                    let target = &ticket.key["attempt"]["target"];
-                    !registration.not_sent
-                        && target["owner"] == origin.logical_session
-                        && target["execution_nonce"] == origin.execution_nonce
-                        && ticket.source.as_ref().is_none_or(|source| {
-                            source.transcript == origin.record.source.path
-                                && source.session_id == origin.record.source.session_id
-                                && source.file[1] == origin.record.source.ino
-                        })
-                })
-                .collect(),
-        ))
+        self.current_notice_registrations(origin)
+            .map(Some)
+            .map_err(|state| match state {
+                NoticeOwner::Busy => "native notice commit pending".into(),
+                _ => "native notice owner not recovered".into(),
+            })
     }
 
     fn notice_owner(
@@ -545,8 +559,12 @@ impl EvidencePort for Port {
         let hashes =
             crate::services::tui_input::human_frame::history::v2::native::frame_hashes(prompt);
         let exact = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+        let registrations = match self.current_notice_registrations(origin) {
+            Ok(registrations) => registrations,
+            Err(state) => return Ok(state),
+        };
         let mut pending = false;
-        for registration in self.notice_registrations(origin)?.into_iter().flatten() {
+        for registration in registrations {
             if let Some(source) = &registration.ticket.source {
                 if origin.record.start < source.offset {
                     continue;
@@ -555,6 +573,9 @@ impl EvidencePort for Port {
                     .receipts
                     .iter()
                     .any(|row| row == input_uuid || command_uuid == Some(row.as_str()))
+                    || (registration.absorbed_membership
+                        == Some((origin.record.start, origin.record.end))
+                        && registration.exact_frame_hash == exact)
                 {
                     return Ok(NoticeOwner::Injected);
                 }
@@ -566,7 +587,7 @@ impl EvidencePort for Port {
         Ok(if pending {
             NoticeOwner::Pending
         } else {
-            NoticeOwner::Other
+            NoticeOwner::Unowned
         })
     }
 

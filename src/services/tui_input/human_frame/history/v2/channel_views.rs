@@ -38,6 +38,7 @@ pub(super) fn evidence_item(
     Ok(Arc::new(native::EvidenceRegistration {
         devices: Vec::new(),
         namespace: registration.namespace.clone(),
+        absorbed_membership: None,
         candidate: open && !settlement.extra.contains_key("foreign_prompt_barrier"),
         not_sent: settlement.not_sent(),
         barrier: match open {

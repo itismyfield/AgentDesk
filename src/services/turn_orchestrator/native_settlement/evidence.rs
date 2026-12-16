@@ -504,6 +504,12 @@ impl ChannelStore {
                     exact_frame_hash: live.exact_frame_hash.clone(),
                     devices: Vec::new(),
                     receipts: live.receipts.iter().map(|(uuid, _)| uuid.clone()).collect(),
+                    absorbed_membership: self
+                        .settlement()
+                        .committed
+                        .effects
+                        .get(id)
+                        .and_then(|debt| debt.absorbed_membership),
                     candidate: matches!(
                         attempt.phase,
                         AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }

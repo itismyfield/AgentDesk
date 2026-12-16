@@ -124,7 +124,8 @@ fn exact_notice_owner(
         use ownership::NoticeOwner;
         match lookup(origin, prompt, input_uuid, command_uuid)? {
             NoticeOwner::Injected => return Ok(NoticeOwnership::Known),
-            NoticeOwner::Pending => return Ok(NoticeOwnership::Pending),
+            NoticeOwner::Pending | NoticeOwner::Busy => return Ok(NoticeOwnership::Pending),
+            NoticeOwner::Unowned => return Ok(NoticeOwnership::Unowned),
             NoticeOwner::Other => {}
         }
     }
