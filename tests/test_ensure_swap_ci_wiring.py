@@ -162,7 +162,6 @@ class SwapStepWiring(unittest.TestCase):
             "hosted": hosted,
             "self-hosted": hosted,
             "unapproved-runner": hosted,
-            "gcp": [*wsl, "gcp"],
             "wsl": wsl,
         }
 

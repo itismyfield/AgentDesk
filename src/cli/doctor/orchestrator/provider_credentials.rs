@@ -50,7 +50,7 @@ pub(super) fn check_credential_permissions(cfg: &config::Config) -> Check {
         bot_names.sort();
         for bot_name in bot_names {
             let label = match bot_name.as_str() {
-                "command" => "discord_command_token",
+                "provider" | "provider_2" | "command" | "command_2" => "discord_provider_token",
                 "announce" => "discord_announce_token",
                 "notify" => "discord_notify_token",
                 _ => "discord_bot_token",

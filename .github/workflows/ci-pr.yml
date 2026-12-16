@@ -809,8 +809,7 @@ jobs:
       ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
-      vars.ADK_CI_BUILD_RUNNER == 'gcp' && '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
+      vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-24.04"]') }}
     # Timeout, permissions and checkout depth stay equal to CI Main's rust_build, which hardening compares.
     timeout-minutes: 100
     permissions:
@@ -830,7 +829,6 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
-          GCP_RUST_BUILD: ${{ runner.environment == 'self-hosted' && vars.ADK_CI_BUILD_RUNNER == 'gcp' }}
         run: bash scripts/ci/runner-memory.sh start
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -1315,7 +1313,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 7e5fadfd25c2293f295f3e07af10a5ad942c4a21f8a0c6e50a42f69827bc30ef
+          pin scripts/check-ci-runner-hardening.sh 22fce149b2084a48f0fa474f739a48f84db34abcab6b2095f920687b05116aef
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

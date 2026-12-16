@@ -871,6 +871,9 @@ pub fn handle_dcserver(token: Option<String>) {
             }
         };
         let mut ad_config = loaded.config;
+        if let Some(root) = runtime_root.as_deref() {
+            crate::runtime_layout::migrate_provider_bots(root, &loaded.path, &mut ad_config.discord);
+        }
 
         // ── Workspace branch guard (#181) ──────────────────────────
         // Ensure no workspace repo is checked out on a wt/* worktree branch.

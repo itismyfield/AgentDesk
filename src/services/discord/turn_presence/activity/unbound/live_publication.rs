@@ -136,7 +136,9 @@ impl Stamp {
             .is_none_or(|(at, _)| *at <= read_at || now.saturating_duration_since(*at) >= refresh)
         {
             let fresh = query_index(pool, None)
-                .instrument(crate::logging::pg_census::path("turn_presence.unbound"))
+                .instrument(crate::logging::pg_census::path(
+                    "turn_presence.supervisor.digest",
+                ))
                 .await
                 .ok()?;
             *guard = Some((now, fresh));

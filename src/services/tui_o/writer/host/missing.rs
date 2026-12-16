@@ -14,6 +14,7 @@ use crate::services::tui_o::store::{StoreError, spool::source_key};
 #[cfg(unix)]
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 
+const MISSING_PATH: &str = "turn_presence.missing";
 type Binding = Option<(SourceId, String)>;
 
 pub(super) struct ClaudeMissing {
@@ -88,7 +89,11 @@ impl ClaudeMissing {
             provider: "claude",
             identity,
         };
-        let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key).await else {
+        use tracing::Instrument as _;
+        let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key)
+            .instrument(crate::logging::pg_census::path(MISSING_PATH))
+            .await
+        else {
             return false;
         };
         crate::services::turn_host::claude_missing_eligible(
@@ -353,6 +358,15 @@ fn retirable(store: &ChannelStore, source: &SourceId) -> Result<bool, StoreError
             }))
 }
 
+pub fn read_missing_producer(
+    io: &impl HostIo,
+    channel: u64,
+    provider: ShadowProvider,
+) -> impl Future<Output = Option<ProducerObservation>> {
+    crate::logging::pg_census::PRESENCE_READER
+        .scope(MISSING_PATH, io.producer_observation(channel, provider))
+}
+
 #[derive(Default)]
 pub(super) struct Observation {
     retry: bool,
@@ -364,10 +378,7 @@ impl Observation {
     pub(super) async fn read<I: HostIo>(host: &Hosted<'_, I>) -> Self {
         Self {
             binding: binding(host),
-            producer: host
-                .io
-                .producer_observation(host.channel, host.provider)
-                .await,
+            producer: read_missing_producer(host.io, host.channel, host.provider).await,
             ..Self::default()
         }
     }
