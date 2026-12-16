@@ -284,7 +284,12 @@ fn codex_task_complete_error_has_one_own_live_and_replayed_terminal() {
     let ordinary = event("task_complete", Some("t1"));
     for (start, terminal, body, error) in [
         (running_turn(), ending.as_str(), "partial", Some(&expected)),
-        (running_turn() + &pending, ending.as_str(), "partial", Some(&expected)),
+        (
+            running_turn() + &pending,
+            ending.as_str(),
+            "partial",
+            Some(&expected),
+        ),
         (running_turn(), ordinary.as_str(), "partial", None),
         (no_body, ending.as_str(), "", Some(&expected)),
     ] {
@@ -337,12 +342,14 @@ fn managed_codex_error_uses_bound_turn_and_stops_before_next_turn() {
         code: error.code.clone(),
     };
     for (start, expected) in [(None, None), (Some("t0"), Some(&previous))] {
-        let mut old = event("task_started", start) + &reply("old") + &quota(Some("t0"), &previous.message);
+        let mut old =
+            event("task_started", start) + &reply("old") + &quota(Some("t0"), &previous.message);
         if start.is_none() {
             old += &event("task_complete", None);
         }
         std::fs::write(&path, &old).unwrap();
-        let (read, frames) = read_rollout_with_options(&path, &token, false, options(), |_, _| true);
+        let (read, frames) =
+            read_rollout_with_options(&path, &token, false, options(), |_, _| true);
         let end = old.len() as u64;
         assert_eq!(read, ReadOutputResult::Completed { offset: end });
         assert_eq!(terminal_proof(&frames), (completed, end, "old", expected));
