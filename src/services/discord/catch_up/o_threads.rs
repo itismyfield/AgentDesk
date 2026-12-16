@@ -87,7 +87,7 @@ pub(super) fn candidate_allowed(
         return false;
     }
     let channel = candidate.channel_id.get();
-    if intake_route::remote_writer(provider.as_str(), channel).is_some() {
+    if intake_route::unread_writer(provider.as_str(), channel).is_some() {
         return false;
     }
     let parent = cutover::writer_policy_channel(channel);
@@ -192,7 +192,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
                 }
             }
         }
-        if intake_route::remote_writer(provider.as_str(), channel_id.get()).is_some() {
+        if intake_route::unread_writer(provider.as_str(), channel_id.get()).is_some() {
             return MailboxEnqueueOutcome {
                 persistence_error: Some("O execution moved to another node".into()),
                 ..Default::default()

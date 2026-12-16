@@ -25,7 +25,7 @@ pub(super) async fn reader_kickoff(
     if restart_notice::confirmed_provider(provider, state).is_none() {
         return Some(identity);
     }
-    let marker = interrupted_recovery_message(state, "");
+    let marker = stale_inflight_message("");
     let outcome = relay_recovery_body_notice(http, shared, provider, state, &marker).await;
     dispose_recovery_relay_outcome(
         shared,
@@ -89,7 +89,7 @@ pub(super) fn plan_ownerless_dead_pane_row(
         stop_source: "recovery_ownerless_dead_pane",
         branch: "ownerless_dead_pane",
         tmux_alive,
-        notice_text: interrupted_recovery_message(state, &best_response),
+        notice_text: stale_inflight_message(&best_response),
         best_response,
     })
 }
