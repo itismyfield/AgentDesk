@@ -357,8 +357,15 @@ mod truthful_tests {
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
         let pending_at_save = shared.overrides.session_reset_pending.contains(&channel);
         for _ in 0..3 {
-            reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
-                .await;
+            reset_provider_session_if_pending(
+                &discord.http,
+                &shared,
+                &provider,
+                channel,
+                channel,
+                None,
+            )
+            .await;
         }
 
         let calls = discord.take();
