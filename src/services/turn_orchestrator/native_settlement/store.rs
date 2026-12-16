@@ -470,14 +470,23 @@ pub(super) fn claims_projection(
     namespace: &str,
     channel: u64,
     lineage: uuid::Uuid,
-    stamp: &BootStamp,
+    stamp: Option<&BootStamp>,
     episode: (u64, u64, &str),
     execution: Option<&str>,
 ) -> Result<bool, StoreError> {
+    let _unopened = if stamp.is_none() {
+        Some(reserve_path(path.to_path_buf())?)
+    } else {
+        None
+    };
     let (envelope, _) = load_existing(path, namespace, channel)?
         .ok_or_else(|| StoreError::Corrupt("active native projection snapshot missing".into()))?;
     if envelope.lineage != Some(lineage)
-        || !stamp.accepts(envelope.epoch, envelope.state.revision, &envelope.digest)
+        || envelope.epoch == 0
+        || !stamp.map_or_else(
+            || envelope.state.revision == 0 && envelope.state.attempts.is_empty(),
+            |stamp| stamp.accepts(envelope.epoch, envelope.state.revision, &envelope.digest),
+        )
     {
         return Err(StoreError::Corrupt(
             "native projection owner lineage mismatch".into(),

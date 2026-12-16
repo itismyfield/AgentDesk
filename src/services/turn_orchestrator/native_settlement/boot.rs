@@ -416,15 +416,12 @@ pub fn claims_projection(
     }
     let namespace = format!("claude/{token_hash}");
     let snapshot = dir.join(format!("{channel}.json"));
-    let stamp = match read_channel_stamp(&dir, &namespace, channel)? {
-        Some(stamp) => stamp,
-        None if store::read_owned(&snapshot)?.is_none() => return Ok(false),
-        None => {
-            return Err(StoreError::Corrupt(
-                "native projection stamp missing".into(),
-            ));
-        }
-    };
+    let stamp = read_channel_stamp(&dir, &namespace, channel)?;
+    if stamp.is_none()
+        && matches!(std::fs::symlink_metadata(&snapshot), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(false);
+    }
     let manifest = store::read_owned(&dir.join("activation"))?
         .ok_or_else(|| StoreError::Corrupt("native projection activation missing".into()))?;
     let active = Activation::decode(&manifest, &namespace)?;
@@ -433,7 +430,7 @@ pub fn claims_projection(
         &namespace,
         channel,
         active.lineage,
-        &stamp,
+        stamp.as_ref(),
         episode,
         execution,
     )

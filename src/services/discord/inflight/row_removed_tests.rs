@@ -83,3 +83,25 @@ fn projection_lookup_reads_only_the_rows_namespace() {
     fs::write(exact.join(format!("{CHANNEL}.json")), b"unconfirmed").unwrap();
     assert!(claims_native_projection(&path, &row).is_err());
 }
+
+#[test]
+fn interrupted_genesis_projection_has_no_owned_episode_after_owner_exits() {
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (path, mut row) = seed();
+    row.born_generation = 1;
+    row.session_key = Some("claude/owner/test-host:recorded".into());
+    let runtime = path.ancestors().nth(3).unwrap().canonicalize().unwrap();
+    let root = runtime.parent().unwrap();
+    let singleton = adk_runtime::services::dcserver_singleton::acquire_for_tests(root).unwrap();
+    let activation = ActivationRoot::activate(&singleton, root, "claude/owner", || Ok(())).unwrap();
+    let owner = activation.open(CHANNEL).unwrap();
+    let dir = runtime.join("native-settlement/claude~owner");
+    fs::remove_file(dir.join(format!("{CHANNEL}.active"))).unwrap();
+    assert!(claims_native_projection(&path, &row).is_err());
+    drop(owner);
+    assert!(matches!(claims_native_projection(&path, &row), Ok(false)));
+    fs::write(dir.join(format!("{CHANNEL}.json")), b"corrupt").unwrap();
+    assert!(claims_native_projection(&path, &row).is_err());
+}
