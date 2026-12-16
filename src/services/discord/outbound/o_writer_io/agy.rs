@@ -14,6 +14,15 @@ pub(super) struct Correlation {
     payload_hash: [u8; 32],
 }
 
+impl From<&Piece> for Correlation {
+    fn from(piece: &Piece) -> Self {
+        Self {
+            token: piece.correlation.clone(),
+            payload_hash: piece.payload_hash,
+        }
+    }
+}
+
 impl Correlation {
     pub(super) fn attach(&self, message: CreateMessage) -> CreateMessage {
         message
@@ -45,10 +54,7 @@ impl Transport for GatewayPort {
             return Post::NotSent("agy output scope or payload hash changed".into());
         }
         let port = Self {
-            agy_correlation: Some(Correlation {
-                token: piece.correlation.clone(),
-                payload_hash: piece.payload_hash,
-            }),
+            agy_correlation: Some(Correlation::from(piece)),
             reply_to: None,
             ..self.clone()
         };
@@ -165,10 +171,6 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
         next: &Piece,
     ) -> Post {
         use super::{http_status, owner_guarded, refusal, seen};
-        let correlation = Correlation {
-            token: previous.correlation.clone(),
-            payload_hash: next.payload_hash,
-        };
         if self
             .owner
             .as_ref()
@@ -178,6 +180,7 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
         {
             return Post::NotSent("agy activity scope or correlation changed".into());
         }
+        let correlation = Correlation::from(next);
         let http = self.http.clone();
         let payload = next.payload.clone();
         let bot = self.bot_id;
@@ -443,6 +446,39 @@ mod tests {
     use poise::serenity_prelude::{MessageId, UserId};
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn correlation_matches_trimmed_echo() {
+        let payload = "  one\ntwo\n";
+        let piece = Piece {
+            source: 0..payload.len(),
+            payload: payload.into(),
+            payload_hash: hash(payload),
+            correlation: "agy:echo".into(),
+            output_origin: None,
+        };
+        let expected = Correlation::from(&piece);
+        let mut message = serenity::Message::default();
+        message.channel_id = ChannelId::new(7);
+        message.author.id = UserId::new(9);
+        message.embeds.push(
+            serde_json::from_value(serde_json::json!({"footer":{"text":piece.correlation}}))
+                .unwrap(),
+        );
+        message.content = payload.into();
+        assert!(expected.matches(&message, 7, 9));
+        message.content = payload.trim_end().into();
+        assert!(expected.matches(&message, 7, 9));
+        assert!(!expected.matches(&message, 8, 9));
+        assert!(!expected.matches(&message, 7, 8));
+        for other in ["one\ntwo", "  one two", "  one\ntwO"] {
+            message.content = other.into();
+            assert!(!expected.matches(&message, 7, 9));
+        }
+        message.content = payload.trim_end().into();
+        message.embeds.clear();
+        assert!(!expected.matches(&message, 7, 9));
+    }
 
     #[tokio::test]
     async fn agy_delivery_projects_one_release_and_preserves_the_next_episode() {

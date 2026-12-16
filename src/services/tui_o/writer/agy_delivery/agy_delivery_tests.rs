@@ -1415,6 +1415,54 @@ async fn restart_confirms_first_synthetic_turn_piece_in_busy_discord_history() {
 }
 
 #[tokio::test]
+async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(&format!("{}\n{}", "a".repeat(1939), "b".repeat(975)));
+    let piece = &plan.body[0];
+    assert!(piece.payload.ends_with('\n'));
+    assert_eq!(piece.payload_hash, hash(&piece.payload));
+    let wire = Wire::default();
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    assert!(matches!(
+        replay.journal.state().attempt,
+        Some(Attempt::HandedOffWithHistory { .. })
+    ));
+    assert_eq!(replay.journal.state().restore_plan().unwrap(), plan);
+    wire.messages.lock().unwrap()[0].content.insert(0, ' ');
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason == "agy receipt correlation conflict"
+    ));
+    assert!(replay.journal.state().receipts.is_empty());
+    wire.messages.lock().unwrap()[0].content = piece.payload.trim_end().to_owned();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert_eq!(replay.journal.state().receipts[0].message, id(1000));
+    assert_eq!(replay.confirmed_bytes(), 1940);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn exact_receipt_survives_more_than_1000_later_messages() {
     let mut fixture = Fixture::new();
     fixture.key.id = id(1 << 63);
