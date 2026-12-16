@@ -1,6 +1,3 @@
-//! Human-authored Antigravity turns through a resident `agy acp` client (ACP v1),
-//! behind `agy_acp.enabled`, read once at boot. Off by default: turns keep `agy --print`.
-
 mod actor;
 #[cfg(unix)]
 pub use actor::recorded_steering;
@@ -43,7 +40,6 @@ use crate::services::tui_o::store::agy_spool::{AgySpool, Failure as SpoolFailure
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgyAcpConfig {
-    /// Routes human-authored Antigravity turns through `agy acp`; false keeps `agy --print`.
     #[serde(default)]
     pub enabled: bool,
 }

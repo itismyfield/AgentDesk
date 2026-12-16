@@ -190,8 +190,14 @@ pub async fn for_key(
     session_key: Option<&str>,
     channel_key: bool,
 ) -> TurnHost {
-    let (host, verified_bound) =
-        resolve(pool, provider, channel_id, session_key, (true, None)).await;
+    let (host, verified_bound) = resolve(
+        pool,
+        provider,
+        channel_id,
+        session_key,
+        (true, channel_key, None),
+    )
+    .await;
     if channel_key && *provider != ProviderKind::Antigravity {
         // Synchronous readers of a thread's current execution read this final judgement.
         thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
@@ -239,7 +245,7 @@ pub async fn for_planned_turn(
     let Some(recorded) = &plan.recorded else {
         return for_turn(pool, provider, channel_id, session_key).await;
     };
-    let execution = (true, Some(recorded));
+    let execution = (true, true, Some(recorded));
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
     thread_host::record_judged(channel_id, recorded_execution(&host, verified_bound));
     host
@@ -252,9 +258,15 @@ pub async fn for_observation(
     channel_id: u64,
     session_key: Option<&str>,
 ) -> TurnHost {
-    resolve(pool, provider, channel_id, session_key, (false, None))
-        .await
-        .0
+    resolve(
+        pool,
+        provider,
+        channel_id,
+        session_key,
+        (false, false, None),
+    )
+    .await
+    .0
 }
 
 /// Whether the session strategy can report a cold resume. This observation grants no launch
@@ -327,7 +339,7 @@ async fn resolve(
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-    (execution, recorded): (bool, Option<&RecordedStdio>),
+    (execution, channel_key, recorded): (bool, bool, Option<&RecordedStdio>),
 ) -> (TurnHost, bool) {
     #[cfg(unix)]
     if let Some(plan) = recorded {
@@ -361,7 +373,12 @@ async fn resolve(
     };
     match (launch, observed) {
         (ThreadLaunch::Herdr { endpoint, kind }, row) => {
-            if *provider == ProviderKind::Antigravity {
+            if *provider == ProviderKind::Antigravity
+                && (!channel_key
+                    || !cfg!(unix)
+                    || !crate::services::agy_acp::ENABLED
+                        .load(std::sync::atomic::Ordering::Relaxed))
+            {
                 return (TurnHost::Tmux, false);
             }
             let verified_bound = row.is_some() && kind == HerdrLaunchKind::Bound;

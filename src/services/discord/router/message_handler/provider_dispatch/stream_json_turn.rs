@@ -10,7 +10,6 @@ use crate::services::agent_protocol::StreamMessage;
 use crate::services::agy_acp;
 use crate::services::agy_acp::plan::{Driver, ExecutionPlan};
 use crate::services::discord::inflight::InflightTurnState;
-use crate::services::discord::router::TurnKind;
 use crate::services::imsg_reply::agy_input;
 use crate::services::provider::{CancelToken, ProviderKind, StreamJsonDialectId};
 use crate::services::stream_json_cli::{
@@ -30,8 +29,6 @@ pub(in crate::services::discord::router::message_handler) struct AgyForeground {
     session_key: String,
     ready: Option<ReadyWriter>,
     imessage: Result<Option<ImessageSource>, &'static str>,
-    /// A person wrote this input: a live human Discord author or an exact iMessage claim.
-    human: bool,
     /// `None` starts the installed `agy acp`.
     acp_launch: Option<agy_acp::Launch>,
 }
@@ -60,16 +57,13 @@ impl AgyForeground {
 
     pub(in crate::services::discord::router::message_handler) fn from_claim(
         source: Option<MessageId>,
-        kind: TurnKind,
         inflight_saved: bool,
         state: &InflightTurnState,
         cancel: &CancelToken,
-        human_author: bool,
     ) -> Option<Self> {
         let message = source?.get();
         let nonce = cancel.turn_nonce()?;
-        if kind != TurnKind::Foreground
-            || state.provider_kind() != Some(ProviderKind::Antigravity)
+        if state.provider_kind() != Some(ProviderKind::Antigravity)
             || !inflight_saved
             || !crate::services::tui_input::input_key::is_discord_key(message)
             || state.user_msg_id != message
@@ -86,9 +80,20 @@ impl AgyForeground {
             // Writer selection supplies this permit once the agy reader is wired.
             ready: None,
             imessage: Ok(None),
-            human: human_author,
             acp_launch: None,
         })
+    }
+
+    pub(in crate::services::discord::router::message_handler) fn claim_matches(
+        state: &InflightTurnState,
+        claim: &agy_input::ClaimedInput,
+    ) -> bool {
+        state.channel_id == claim.selection.destination
+            && state.logical_channel_id == Some(claim.selection.logical_channel)
+            && state.user_msg_id == claim.message
+            && state.request_owner_user_id == claim.author
+            && state.agy_imessage_source_sha256.as_deref() == Some(claim.source.digest())
+            && state.input_origin_ids.contains(&claim.guid)
     }
 
     pub(in crate::services::discord::router::message_handler) fn from_http_claim(
@@ -98,6 +103,7 @@ impl AgyForeground {
         logical_channel: Option<u64>,
     ) -> Option<Self> {
         let claim = agy_input::claimed()?;
+        let bound = Self::claim_matches(state, &claim);
         let ready = claim.selection;
         let token_nonce = cancel.turn_nonce();
         let nonce = token_nonce
@@ -113,11 +119,8 @@ impl AgyForeground {
             .as_ref()
                 == Some(&ready)
             && state.provider_kind() == Some(ProviderKind::Antigravity)
-            && state.channel_id == ready.destination
+            && bound
             && logical_channel == Some(ready.logical_channel)
-            && state.user_msg_id == claim.message
-            && state.request_owner_user_id == claim.author
-            && state.agy_imessage_source_sha256.as_deref() == Some(claim.source.digest())
             && state.turn_nonce.as_deref() == token_nonce
             && !nonce.is_nil()
             && !session_key.is_empty();
@@ -136,7 +139,6 @@ impl AgyForeground {
             imessage: exact
                 .then_some(Some(claim.source))
                 .ok_or("agy iMessage claim is not durable or exact"),
-            human: exact,
             acp_launch: None,
         })
     }
@@ -249,18 +251,19 @@ fn execution_plan(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> Exe
 }
 
 fn acp_eligible(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> bool {
-    let human = turn.agy_foreground.as_ref().filter(|input| input.human);
     #[cfg(unix)]
-    let human = human.filter(|input| {
+    let registered = turn.agy_foreground.as_ref().is_some_and(|input| {
         crate::services::turn_host::recorded_endpoint(turn.channel_id, input.logical_channel)
             .is_some()
     });
+    #[cfg(not(unix))]
+    let registered = false;
     matches!(dialect, StreamJsonDialectId::Agy)
         && turn.registration_origin == Some(false)
+        && registered
         && crate::services::agy_acp::plan::allows_input(
             true,
             turn.provider,
-            human.is_some(),
             turn.dispatch_type.is_some(),
         )
 }

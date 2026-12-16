@@ -1,8 +1,7 @@
-use std::{cell::Cell, future::Future, num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
+use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use super::{
-    CancelToken, ChannelId, InflightTurnState, MessageId, ProviderKind, SharedData, TurnKind,
-    serenity,
+    CancelToken, ChannelId, InflightTurnState, MessageId, ProviderKind, SharedData, serenity,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::outbound::o_writer_io::{
@@ -25,42 +24,17 @@ use crate::services::tui_o::{
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
 
-struct AdmissionInput {
-    turn: (ChannelId, MessageId),
-    source: (Option<MessageId>, TurnKind, bool),
-}
-
-tokio::task_local! {
-    static INTAKE_ADMISSION: Cell<Option<AdmissionInput>>;
-}
-
-pub(super) async fn scope_admission<T>(turn: impl Future<Output = T>) -> T {
-    INTAKE_ADMISSION.scope(Cell::new(None), turn).await
-}
-
-pub(super) fn capture_admission(
+pub(super) fn admission(
+    shared: &SharedData,
     (resolved, provider): (&ProviderKind, &ProviderKind),
     logical: ChannelId,
     turn: (ChannelId, MessageId),
-    source: (Option<MessageId>, TurnKind, bool),
-) {
-    if resolved == provider
-        && selected(provider, turn, source)
-        && recorded_endpoint(turn.0.get(), logical.get()).is_some()
-    {
-        INTAKE_ADMISSION.with(|slot| slot.set(Some(AdmissionInput { turn, source })));
-    }
-}
-
-pub(super) fn input_writer_ready(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    destination: ChannelId,
-    owner: Option<&super::OwnerTurn>,
+    dispatch: bool,
 ) -> Option<bool> {
-    let input = INTAKE_ADMISSION.try_with(Cell::take).ok().flatten()?;
-    (owner.is_none() && input.turn.0 == destination)
-        .then(|| candidate(shared, provider, input.turn, input.source).is_some())
+    (resolved == provider
+        && selected(provider, false)
+        && recorded_endpoint(turn.0.get(), logical.get()).is_some())
+    .then(|| dispatch || candidate(shared, provider, turn, false).is_some())
 }
 
 pub(super) struct Candidate {
@@ -70,30 +44,13 @@ pub(super) struct Candidate {
     destination: ChannelId,
     message: MessageId,
     target: AgyTarget,
-    imessage: Option<crate::services::imsg_reply::agy_input::ClaimedInput>,
 }
 
-pub(super) fn selected(
-    provider: &ProviderKind,
-    (destination, message): (ChannelId, MessageId),
-    (source, kind, human): (Option<MessageId>, TurnKind, bool),
-) -> bool {
-    let claim = crate::services::imsg_reply::agy_input::claimed();
-    let verified = match &claim {
-        Some(claim) => {
-            claim.message == message.get() && claim.selection.destination == destination.get()
-        }
-        None => {
-            source == Some(message)
-                && human
-                && crate::services::tui_input::input_key::is_discord_key(message.get())
-        }
-    };
+fn selected(provider: &ProviderKind, dispatch: bool) -> bool {
     crate::services::agy_acp::plan::allows_input(
         crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed),
         provider,
-        verified && kind == TurnKind::Foreground,
-        false,
+        dispatch,
     )
 }
 
@@ -101,9 +58,9 @@ pub(super) fn candidate(
     shared: &SharedData,
     provider: &ProviderKind,
     (destination, message): (ChannelId, MessageId),
-    source: (Option<MessageId>, TurnKind, bool),
+    dispatch: bool,
 ) -> Option<Candidate> {
-    if !selected(provider, (destination, message), source)
+    if !selected(provider, dispatch)
         || shared.provider != *provider
         || shared.pg_pool.is_none()
         || !shared
@@ -128,7 +85,6 @@ pub(super) fn candidate(
         destination,
         message,
         target,
-        imessage: crate::services::imsg_reply::agy_input::claimed(),
     })
 }
 
@@ -153,22 +109,10 @@ pub(super) struct Handoff {
 
 impl Candidate {
     pub(super) fn stamp_target(&self, state: &mut InflightTurnState) {
-        if self.imessage.is_none() && state.channel_id == self.destination.get() {
+        if state.agy_imessage_source_sha256.is_none() && state.channel_id == self.destination.get()
+        {
             state.logical_channel_id = Some(self.target.logical_channel());
         }
-    }
-
-    fn exact_imessage(&self, state: &InflightTurnState) -> bool {
-        self.imessage.as_ref().is_none_or(|claim| {
-            claim.author == state.request_owner_user_id
-                && claim.message == state.user_msg_id
-                && claim.selection.destination == state.channel_id
-                && claim.selection.logical_channel == self.target.logical_channel()
-                && claim.selection.generation == self.epoch
-                && claim.selection.root == self.root
-                && state.agy_imessage_source_sha256.as_deref() == Some(claim.source.digest())
-                && state.input_origin_ids.contains(&claim.guid)
-        })
     }
 
     pub(super) async fn prepare(
@@ -178,22 +122,26 @@ impl Candidate {
         state: &InflightTurnState,
         input: Input<'_>,
         start: &ReplayStart,
-        ordinary: bool,
     ) -> Result<(Handoff, TurnHost), String> {
         let provider = ProviderKind::Antigravity;
         let channel = self.destination.get();
-        if !ordinary
-            || state.channel_id != channel
+        if let Some(claim) = crate::services::imsg_reply::agy_input::claimed()
+            && (!super::provider_dispatch::AgyForeground::claim_matches(state, &claim)
+                || claim.selection.generation != self.epoch
+                || claim.selection.root != self.root)
+        {
+            return Err("agy iMessage custody changed before handoff".into());
+        }
+        if state.channel_id != channel
             || state.user_msg_id != self.message.get()
             || state.provider_kind() != Some(provider.clone())
             || state.logical_channel_id != Some(self.target.logical_channel())
-            || !self.exact_imessage(state)
             || self.gate.current().epoch() != Some(self.epoch.get())
             || state.turn_nonce.as_deref() != input.cancel.turn_nonce()
             || start.receipt_id().is_some()
             || crate::services::provider::cancel_requested(Some(input.cancel.as_ref()))
         {
-            return Err("agy recorded handoff is no longer the original human turn".into());
+            return Err("agy recorded handoff is no longer the original channel turn".into());
         }
         let root = self.root.clone();
         let gate = self.gate.clone();
@@ -401,16 +349,21 @@ fn recorded_handoff_does_not_report_held_delivery_as_complete() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
-    recorded_sealed_exit(false).await;
+    recorded_sealed_exit(false, None).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn agy_drain_restart_settles_delivery_and_admits_the_next_input_pg() {
-    recorded_sealed_exit(true).await;
+    recorded_sealed_exit(true, None).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delivery_pg() {
+    recorded_sealed_exit(true, Some(833_900_004)).await;
 }
 
 #[cfg(test)]
-async fn recorded_sealed_exit(restart: bool) {
+async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
         install_pending_pg, load_hosted_execution_pg, test_support,
@@ -582,7 +535,19 @@ async fn recorded_sealed_exit(restart: bool) {
     };
     let mut shared = fixture(if restart { process_generation() } else { 2 });
     let gate = ownership::gate(provider.as_str());
-    gate.acquired();
+    let gateway = gate.acquired();
+    let _enabled = bot.map(|id| {
+        let enabled = crate::services::agy_acp::plan::enable_for_test();
+        shared.restart.reconcile_done.store(true, Ordering::Release);
+        crate::services::tui_o::writer::agy_delivery::record_custody_scan(
+            root.path(),
+            [channel.get()],
+        );
+        let input = (channel, MessageId::new(id));
+        assert!(candidate(&shared, &provider, input, false).is_some());
+        assert!(candidate(&shared, &provider, input, true).is_none());
+        enabled
+    });
 
     let execution = Uuid::new_v4();
     let archived_nonce = execution.simple().to_string();
@@ -648,7 +613,7 @@ async fn recorded_sealed_exit(restart: bool) {
     )
     .unwrap();
     await_within(async {
-        let reply = if restart {
+        let mut reply = if restart {
             let update = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}});
             let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":execution,"update":update}});
             let done = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}});
@@ -656,8 +621,12 @@ async fn recorded_sealed_exit(restart: bool) {
         } else {
             String::new()
         };
+        if bot.is_some() {
+            let steered = json!({"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}});
+            reply.push_str(&format!("{steered}\n"));
+        }
         let child = tokio::process::Command::new("/bin/sh")
-            .args(["-c", r#"IFS= read -r prompt && IFS= read -r seal && printf '%s' "$1""#, "fixture", &reply])
+            .args(["-c", r#"IFS= read -r prompt && { [ -z "$2" ] || IFS= read -r steer; } && IFS= read -r seal && printf '%s' "$1""#, "fixture", &reply, if bot.is_some() {"steer"} else {""}])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
@@ -671,6 +640,10 @@ async fn recorded_sealed_exit(restart: bool) {
             cause, output::prompt_action(turn), Direction::Request, Some(1.into()),
             json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId": execution}}),
         )).await.unwrap();
+        if let Some(id) = bot {
+            let _seat = controller.steering_for_test(&relay_dir, &header, turn, gateway).await;
+            Box::pin(crate::services::discord::router::busy_inject_support::steer_bot(&shared, channel, id)).await;
+        }
         if restart {
             use crate::domain::lifecycle::InflightRestartMode::DrainRestart;
             assert_eq!(inflight::mark_all_inflight_states_restart_mode(&provider, DrainRestart), 1);
@@ -740,6 +713,18 @@ async fn recorded_sealed_exit(restart: bool) {
     .await
     .unwrap();
     assert_eq!(saved, ("idle".into(), None));
+    if let Some(id) = bot {
+        use crate::db::turns::{discord_turn_id, find_origin_receipt};
+        let origin = discord_turn_id(channel.get(), id);
+        let receipt = find_origin_receipt(&pool, &origin, "", &[channel.to_string()])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            receipt.turn_id,
+            discord_turn_id(channel.get(), original.get())
+        );
+    }
     if restart {
         assert_eq!(*sink.0.lock().unwrap(), ["recovered answer", "-# ✅ 완료"]);
     } else {

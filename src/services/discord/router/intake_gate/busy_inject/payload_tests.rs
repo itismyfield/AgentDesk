@@ -43,6 +43,31 @@ fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'
     }
 }
 
+pub(crate) async fn steer_bot(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    let mock = discord_mock::DiscordMockState::new();
+    mock.allow_guild_channel(channel.get(), "agy-fixture");
+    let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    let mut bot = message(channel.get(), "bot update", 0);
+    bot.id = MessageId::new(id);
+    bot.author.bot = true;
+    let mut input = live(&bot, &[]);
+    input.author_is_allowed_automation = true;
+    let data = Data {
+        shared: shared.clone(),
+        token: String::new(),
+        provider: ProviderKind::Antigravity,
+    };
+    for _ in 0..2 {
+        assert!(offered(&ctx, &data, &input).await);
+    }
+    let snapshot = shared.mailbox(channel).snapshot().await;
+    assert!(snapshot.intervention_queue.is_empty());
+    assert!(mock.written_texts().is_empty());
+    server.abort();
+}
+
 async fn seeded_runtime(channel: u64, pool: Option<sqlx::PgPool>) -> (Arc<SharedData>, InjectPane) {
     let shared = register_inject_runtime(&HealthRegistry::new(), &[channel], pool).await;
     shared.restart.reconcile_done.store(true, Relaxed);

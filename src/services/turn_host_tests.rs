@@ -412,6 +412,7 @@ fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
 #[tokio::test]
 async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmux() {
     use crate::services::agy_acp::plan::{ExecutionPlan, RecordedStdio};
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let _hosts = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-mini")]);
     let _open = force_admission(Admission::new(true, None));
     let endpoint = HerdrLaunchEndpoint {
@@ -438,10 +439,7 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         for_planned_turn(None, &plan, &agy, channel, Some(SESSION_KEY)).await
     };
     let off = ExecutionPlan::select(false, true, Some(relay(endpoint.clone())));
-    let bot = ExecutionPlan::select(true, false, Some(relay(endpoint.clone())));
-    for plan in [bot, off] {
-        assert!(matches!(judge(plan, CHANNEL).await, TurnHost::Tmux));
-    }
+    assert!(matches!(judge(off, CHANNEL).await, TurnHost::Tmux));
     for channel in [CHANNEL, 8] {
         assert!(matches!(
             for_turn(None, &agy, channel, Some(SESSION_KEY)).await,
@@ -503,7 +501,21 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         execution_nonce: uuid::Uuid::new_v4(),
         witness: session_host::ServerWitness::for_test(1),
     };
-    let plan = ExecutionPlan::select(true, true, Some(relay));
+    let enabled = crate::services::agy_acp::plan::enable_for_test();
+    let bot = crate::services::agy_acp::plan::allows_input(true, &agy, false);
+    let plan = ExecutionPlan::select(true, bot, Some(relay));
+    assert_eq!(plan.driver, crate::services::agy_acp::plan::Driver::Acp);
+    assert!(plan.recorded.is_some());
+    assert!(matches!(
+        for_turn(Some(&pool), &agy, CHANNEL, Some(SESSION_KEY)).await,
+        TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
+    ));
+    for (channel, channel_key) in [(CHANNEL, false), (CHANNEL + 3, true)] {
+        assert!(matches!(
+            for_key(Some(&pool), &agy, channel, Some(SESSION_KEY), channel_key).await,
+            TurnHost::Tmux
+        ));
+    }
     for legacy in [false, true] {
         if legacy {
             seed(&pool, None).await;
@@ -524,6 +536,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         let host = for_planned_turn(Some(&pool), &plan, &agy, CHANNEL, Some(SESSION_KEY)).await;
         assert!(matches!(host, TurnHost::Herdr(herdr) if herdr.row.is_some() == legacy));
     }
+    drop(enabled);
     let child = CHANNEL + 2;
     let _child = force_relation_for_test(child, Relation::Child { parent: CHANNEL });
     let key = "antigravity/discord_0123456789abcdef/mac-mini:AgentDesk-agy-hosted";
