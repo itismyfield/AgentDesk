@@ -449,6 +449,22 @@ class AcpCell(unittest.TestCase):
         self.assertEqual((result["status"], result["transmissions"], server.now), ("FAIL", 1, 0))
         self.assertIn("acp_terminal_failed", result["reasons"]["T1"])
 
+    def test_stale_delivery_nonce_cannot_complete_a_new_lease(self):
+        acp_delivery(self.root, "r1", "T1")
+        server = AcpServer(READY_DETAIL)
+        original = server.local
+
+        def local(url, deadline):
+            row = original(url, deadline)
+            if row is not None and "turn_nonce" in row:
+                row["turn_nonce"] = str(uuid.UUID(int=1))
+            return row
+
+        server.local = local
+        result = self.run_acp(server)
+        self.assertEqual((result["status"], result["transmissions"]), ("FAIL", 1))
+        self.assertIn("observation_failed", result["reasons"]["T1"])
+
     def test_marker_must_be_in_the_recorded_body(self):
         acp_delivery(self.root, "r1", "T1", terminal={"Done": {
             "conversation": "00000000-0000-4000-8000-000000000001", "body": "different answer"}})

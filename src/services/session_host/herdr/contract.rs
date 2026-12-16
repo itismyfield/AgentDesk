@@ -31,6 +31,10 @@ pub(crate) type WriteAdmission =
 /// One request per connection: Herdr answers one and closes, so the transport dials anew
 /// for each call, and every answer comes with the server that gave it.
 pub trait HerdrTransport: Send + Sync {
+    fn supports_session_snapshot(&self) -> bool {
+        true
+    }
+
     /// A read-only call and the server its connection reached, read on that connection so
     /// no later reading relabels the reply. A mutation is refused unsent.
     fn call(&self, call: &HerdrCall) -> (HerdrOutcome, Witnessed);

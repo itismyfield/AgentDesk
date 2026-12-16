@@ -165,21 +165,30 @@ fn queued_request() -> Intervention {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn recorded_completion_with_bound_host_kicks_off_the_next_turn_once_pg() {
+#[test]
+fn recorded_completion_with_bound_host_kicks_off_the_next_turn_once_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedState,
+        HostedLookup, HostedState,
         test_support::{owner, record},
     };
     use crate::services::cluster::intake_turn::IntakeExecution;
+    use crate::services::discord::recovery_engine::{
+        herdr_attach::HerdrSourceAttach, herdr_reader::first_input_waits, host_reconcile::reconcile_hosted,
+    };
     use crate::services::discord::shared_state::QueuedRun;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(42003);
     let provider = ProviderKind::Antigravity;
-    let _hosts = crate::config::session_hosts::force_for_test(
+    let hosts = move || crate::config::session_hosts::force_for_test(
         Some("test-node"), &[(channel.get(), "test-node")],
     );
+    let _hosts = hosts();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || std::mem::forget(hosts()))
+        .build().unwrap();
+    runtime.block_on(async {
     let mut owner = owner(&channel.to_string());
     owner.provider = provider.as_str().to_owned();
     owner.logical_key = provider.build_tmux_session_name("queue-agy");
@@ -206,13 +215,18 @@ async fn recorded_completion_with_bound_host_kicks_off_the_next_turn_once_pg() {
     data.token_hash = owner.discord_token_hash;
     data.restart.current_generation = 1;
     data.router_ports.queued_head_ready = |_, _| false;
-    data.router_ports.queued_head_inject_covers = |_, _| false;
+    data.router_ports.attach_restarted_herdr_source = |_, seen, _, reader| Box::pin(async move {
+        HerdrSourceAttach::Refused(reconcile_hosted(&HostedLookup::Found(seen.clone()), reader))
+    });
     data.router_ports.promote_readiness_blocked = |_, _, _| Box::pin(async { false });
     data.router_ports.admit_and_finish_queued = |_, admission, _| Box::pin(async move {
         assert_eq!(admission.intervention.message_id.get(), 42011);
         assert!(admission.dispatch_lease.is_some());
         QueuedRun::Finished(Ok(IntakeExecution::Executed))
     });
+    let lock = shared.session_transition_locks.lock(channel).lock_owned().await;
+    assert!(first_input_waits(&shared, &provider, channel).await);
+    drop(lock);
     let next = queued_request();
     let first = MessageId::new(42009);
     assert!(mailbox_try_start_turn(
@@ -233,6 +247,7 @@ async fn recorded_completion_with_bound_host_kicks_off_the_next_turn_once_pg() {
     drop(shared);
     pool.close().await;
     db.drop().await;
+    });
 }
 
 #[tokio::test]
