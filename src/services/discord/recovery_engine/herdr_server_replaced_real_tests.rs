@@ -230,7 +230,8 @@ async fn t7638_the_owner_resolves_an_unplaced_pending() {
     let observed = Instant::now();
     poll_within(
         async || {
-            (observed.elapsed() >= UNPLACED_QUIET && created.elapsed().unwrap_or_default() >= UNPLACED_QUIET)
+            (observed.elapsed() >= UNPLACED_QUIET
+                && created.elapsed().unwrap_or_default() >= UNPLACED_QUIET)
                 .then_some(())
                 .ok_or_else(|| "launch too recent".to_owned())
         },

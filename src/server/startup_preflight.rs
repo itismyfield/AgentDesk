@@ -47,8 +47,7 @@ mod tests {
                 Some("codex-cli 9.99.99".to_string())
             },
             |present, version, path| {
-                observed =
-                    Some((present, version.map(str::to_owned), path.map(str::to_owned)));
+                observed = Some((present, version.map(str::to_owned), path.map(str::to_owned)));
                 false
             },
         );

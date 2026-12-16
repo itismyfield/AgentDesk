@@ -142,11 +142,16 @@ async fn scoped_calls_with_group_change(
 }
 
 fn scopes(calls: &[Value]) -> Vec<(&str, &str, &str)> {
-    let mut effects = calls.iter().map(|call| (
-        call["name"].as_str().unwrap(),
-        call["arguments"]["workspace"].as_str().unwrap(),
-        call["arguments"]["agentId"].as_str().unwrap(),
-    )).collect::<Vec<_>>();
+    let mut effects = calls
+        .iter()
+        .map(|call| {
+            (
+                call["name"].as_str().unwrap(),
+                call["arguments"]["workspace"].as_str().unwrap(),
+                call["arguments"]["agentId"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
     effects.sort_unstable();
     effects
 }
@@ -154,19 +159,25 @@ fn scopes(calls: &[Value]) -> Vec<(&str, &str, &str)> {
 #[tokio::test]
 async fn memory_group_anchor_uses_shared_group_and_keeps_session_cache() {
     let calls = scoped_calls(Some("cookingheart"), true, None).await;
-    assert_eq!(scopes(&calls), [
-        ("context", "cookingheart", "default"),
-        ("remember", "cookingheart", "ch-td"),
-    ]);
+    assert_eq!(
+        scopes(&calls),
+        [
+            ("context", "cookingheart", "default"),
+            ("remember", "cookingheart", "ch-td"),
+        ]
+    );
 }
 
 #[tokio::test]
 async fn memory_group_override_stays_first_for_automatic_and_anchor_paths() {
     let calls = scoped_calls(Some("cookingheart"), true, Some("explicit-scope")).await;
-    assert_eq!(scopes(&calls), [
-        ("context", "explicit-scope", "default"),
-        ("remember", "explicit-scope", "ch-td"),
-    ]);
+    assert_eq!(
+        scopes(&calls),
+        [
+            ("context", "explicit-scope", "default"),
+            ("remember", "explicit-scope", "ch-td"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -192,9 +203,12 @@ async fn memory_group_anchor_cache_tracks_group_changes() {
         Some("family-counsel"),
     )
     .await;
-    assert_eq!(scopes(&calls), [
-        ("context", "cookingheart", "default"),
-        ("context", "family-counsel", "default"),
-        ("remember", "cookingheart", "ch-td"),
-    ]);
+    assert_eq!(
+        scopes(&calls),
+        [
+            ("context", "cookingheart", "default"),
+            ("context", "family-counsel", "default"),
+            ("remember", "cookingheart", "ch-td"),
+        ]
+    );
 }

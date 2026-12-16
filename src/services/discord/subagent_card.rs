@@ -726,9 +726,18 @@ mod tests {
         let [post, edit] = writes.as_slice() else {
             panic!("expected one parent card and one completion: {writes:?}");
         };
-        assert!(post.starts_with("POST /api/v10/channels/828801/messages ") && post.contains("진행 중"));
-        assert!(edit.starts_with("PATCH /api/v10/channels/828801/messages/828811 ") && edit.contains("완료"));
-        assert!(mock.requests_for(THREAD).iter().all(|call| call.starts_with("GET ")));
+        assert!(
+            post.starts_with("POST /api/v10/channels/828801/messages ") && post.contains("진행 중")
+        );
+        assert!(
+            edit.starts_with("PATCH /api/v10/channels/828801/messages/828811 ")
+                && edit.contains("완료")
+        );
+        assert!(
+            mock.requests_for(THREAD)
+                .iter()
+                .all(|call| call.starts_with("GET "))
+        );
         CARDS.remove(&MessageId::new(828_811));
     }
 }

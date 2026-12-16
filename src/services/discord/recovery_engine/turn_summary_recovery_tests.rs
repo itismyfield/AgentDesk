@@ -27,7 +27,10 @@ async fn actual_recovery_old_panel_edit_is_exercised_without_posting_a_terminal_
         panic!("expected one old-panel edit and no summary POST: {writes:?}");
     };
     assert!(edit.route.starts_with("PATCH "));
-    assert!(edit.route.ends_with(&format!("/channels/{channel}/messages/101")));
+    assert!(
+        edit.route
+            .ends_with(&format!("/channels/{channel}/messages/101"))
+    );
     assert_eq!(
         edit.content.as_deref().unwrap().lines().next(),
         Some("-# ✅ 완료")

@@ -798,7 +798,11 @@ mod o_cut_tests {
                 panic!("expected one restart notice: {calls:?}");
             };
             #[cfg(unix)]
-            assert!(notice.route.ends_with(&format!("/channels/{CHANNEL}/messages/9425911")));
+            assert!(
+                notice
+                    .route
+                    .ends_with(&format!("/channels/{CHANNEL}/messages/9425911"))
+            );
             assert_eq!(
                 notice.content,
                 Some(super::super::turn_stop::stale_inflight_message(""))
