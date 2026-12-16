@@ -653,6 +653,7 @@ fn seed_replay_store(
                     msg_id: 101,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 })
                 .unwrap();
         }
@@ -693,6 +694,7 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
                     msg_id: 102,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 };
                 writer.append_ledger(posted).unwrap();
                 posted_tail = Some((writer, source));
@@ -776,6 +778,7 @@ async fn boot_output_notice_waits_for_tui_o_replay_pg() {
             msg_id: 102,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         })
         .unwrap();
     rejected
@@ -841,6 +844,7 @@ async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
             msg_id: 102,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         })
         .unwrap();
     for channel in [posted, missed] {
