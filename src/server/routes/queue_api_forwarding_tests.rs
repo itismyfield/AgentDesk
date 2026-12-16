@@ -297,7 +297,9 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         SourceRef,
     };
     use crate::services::agy_acp::lifecycle_tests::{eventually, fake_launch};
-    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
+    use crate::services::agy_acp::relay::{
+        Action, Controller, Direction, Header, Prefix, Record, Relay, output,
+    };
     use crate::services::provider::ProviderKind;
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
@@ -316,7 +318,14 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     use std::{num::NonZeroU64, path::Path, process::Stdio};
     use uuid::Uuid;
 
-    async fn prompt(controller: &mut Controller, turn: TurnKey, id: u64, conversation: Uuid) {
+    async fn prompt(
+        controller: &mut Controller,
+        dir: &Path,
+        header: &Header,
+        turn: TurnKey,
+        id: u64,
+        conversation: Uuid,
+    ) {
         let cause = controller
             .intent(output::prompt_intent(turn))
             .await
@@ -328,7 +337,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         }))
         .unwrap();
         raw.push(b'\n');
-        controller
+        let accepted = controller
             .accept(Action {
                 cause,
                 key: output::prompt_action(turn),
@@ -339,6 +348,27 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
             })
             .await
             .unwrap();
+        let mut prefix = Prefix::open(dir, header).unwrap();
+        await_within(
+            async {
+                loop {
+                    let end = controller.frontier().await.unwrap();
+                    while let Some(entry) = prefix.next_until(end).unwrap() {
+                        if let Record::WriteResult {
+                            accepted_start,
+                            complete,
+                        } = entry.record
+                            && accepted_start == accepted.start
+                        {
+                            assert!(complete, "the relay must write prompt {id}");
+                            return;
+                        }
+                    }
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     async fn wait_for_cancelled(dir: &Path, header: &Header, turn: TurnKey) {
@@ -419,7 +449,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         id: NonZeroU64::new(message + 1).unwrap(),
         nonce: Uuid::new_v4(),
     };
-    prompt(&mut controller, first, 1, conversation).await;
+    prompt(&mut controller, &dir, &id, first, 1, conversation).await;
 
     let owner = HostedOwner {
         provider: "antigravity".into(),
@@ -600,7 +630,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         ..first
     };
     let mut controller = Controller::attach(&dir, &id).await.unwrap();
-    prompt(&mut controller, second, 2, conversation).await;
+    prompt(&mut controller, &dir, &id, second, 2, conversation).await;
     drop(controller);
     sqlx::query("UPDATE sessions SET status='turn_active' WHERE session_key=$1")
         .bind(key)
@@ -670,7 +700,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         ..first
     };
     let mut controller = Controller::attach(&dir, &id).await.unwrap();
-    prompt(&mut controller, third, 3, conversation).await;
+    prompt(&mut controller, &dir, &id, third, 3, conversation).await;
     drop(controller);
     let mut pending = InflightTurnState::new(
         provider.clone(),
