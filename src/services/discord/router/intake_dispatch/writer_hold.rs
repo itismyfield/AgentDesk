@@ -7,6 +7,19 @@ pub(crate) async fn admit_text_intake(
 ) -> IntakeAdmission {
     let request = &submission.request;
     let channel = request.channel_id.get();
+    if adk_runtime::services::remote_agent_mailbox::local_input_excluded(
+        deps.shared.pg_pool.as_ref(),
+        channel,
+        request.user_msg_id.get(),
+    )
+    .await
+    {
+        return IntakeAdmission::WriterBlocked {
+            reason: IntakeBlockedReason::RoutingDependencyFailed {
+                detail: crate::config::remote_agents::LOCAL_BLOCKED.into(),
+            },
+        };
+    }
     let routing = crate::logging::intake_stage::Span::start(request.user_msg_id.get(), "route");
     // Remote ownership leaves the Discord source unread even if local consent or replay could
     // otherwise take custody. The placement check below repeats this after asynchronous preflight.

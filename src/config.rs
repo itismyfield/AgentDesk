@@ -49,6 +49,7 @@ mod onboarding;
 mod peer_filter;
 mod prompt_manifest_retention;
 pub mod reload_classes;
+pub mod remote_agents;
 pub mod retired_providers;
 mod routines_config;
 mod server_surface;
@@ -155,6 +156,11 @@ pub struct Config {
     /// Channels run on a Herdr endpoint; restart-required, empty by default.
     #[serde(default, skip_serializing_if = "SessionHostsConfig::is_empty")]
     pub session_hosts: SessionHostsConfig,
+    #[serde(
+        default,
+        skip_serializing_if = "remote_agents::RemoteAgentsConfig::is_empty"
+    )]
+    pub remote_agents: remote_agents::RemoteAgentsConfig,
     #[serde(
         default,
         skip_serializing_if = "crate::services::agy_acp::AgyAcpConfig::is_default"
@@ -925,6 +931,7 @@ impl Default for Config {
             prompt_manifest_retention: PromptManifestRetentionConfig::default(),
             tui_o: None,
             session_hosts: SessionHostsConfig::default(),
+            remote_agents: Default::default(),
             agy_acp: Default::default(),
             config_hot_reload: default_true(),
         }
@@ -978,7 +985,8 @@ pub fn validate_config(config: &Config) -> Result<()> {
     test_instance::environment::validate_config(config).map_err(anyhow::Error::msg)?;
     runtime_validation::validate(config)?;
     config.decision_gate.validate()?;
-    crate::services::tui_o::channel_policy::BootChannels::validate(config)?;
+    let writer = crate::services::tui_o::channel_policy::BootChannels::validate(config)?;
+    writer.validate_remote_agents(config)?;
     config.cluster.runtime_profile.validate(&config.cluster)?;
     session_hosts::validate(config)?;
     config.onboarding.warn_invalid_rules();

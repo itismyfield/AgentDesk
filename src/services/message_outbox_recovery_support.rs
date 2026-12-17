@@ -7,6 +7,7 @@ pub(super) const MAX_SIBLINGS: i64 = 20;
 #[derive(Clone, Debug, FromRow)]
 pub(super) struct OutboxRow {
     pub id: i64,
+    pub remote_owned: bool,
     pub target: String,
     pub content: String,
     pub bot: String,
@@ -112,7 +113,10 @@ where
 {
     let suffix = if lock { " FOR UPDATE" } else { "" };
     let query = format!(
-        "SELECT id,target,content,bot,source,status,reason_code,session_key,retry_count,error,dedupe_key,created_at,sent_at,claimed_at,next_attempt_at FROM message_outbox WHERE id=ANY($1) ORDER BY id{suffix}"
+        "SELECT id,target,content,bot,source,status,reason_code,session_key,retry_count,error,dedupe_key,created_at,sent_at,claimed_at,next_attempt_at,
+            EXISTS (SELECT 1 FROM remote_agent_requests r
+                WHERE r.outbox_id=message_outbox.id OR r.progress_outbox_ids @> ARRAY[message_outbox.id]) AS remote_owned
+         FROM message_outbox WHERE id=ANY($1) ORDER BY id{suffix}"
     );
     sqlx::query_as(AssertSqlSafe(query))
         .bind(ids)

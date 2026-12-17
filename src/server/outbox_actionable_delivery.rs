@@ -118,6 +118,15 @@ pub(super) async fn deliver(
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
 ) -> (String, String) {
+    match adk_runtime::services::remote_agent_mailbox::destination(pg_pool, row.id, &row.content)
+        .await
+    {
+        Ok(Some(owner)) => {
+            return routing_notice::deliver_owned(registry, pg_pool, row, owner).await;
+        }
+        Ok(None) => (),
+        Err(error) => return ("503 Service Unavailable".into(), error.to_string()),
+    }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
         return ("retired_source".into(), "retired_source".into());
     }

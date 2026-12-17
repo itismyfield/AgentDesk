@@ -567,6 +567,19 @@ export default function AppShell({
         inert={modalOverlayOpen || undefined}
         className="flex min-w-0 flex-1 overflow-hidden"
       >
+        {!focused && (
+          <a
+            href="#main-content"
+            className="skip-to-content"
+            onClick={(event) => {
+              event.preventDefault();
+              mainRef.current?.focus();
+            }}
+          >
+            {tr("본문으로 건너뛰기", "Skip to main content")}
+          </a>
+        )}
+
         {!isMobileViewport && !focused && (
           <AppSidebar
             collapsed={sidebarCollapsed}
@@ -607,7 +620,9 @@ export default function AppShell({
           )}
 
           <main
+            id="main-content"
             ref={mainRef}
+            tabIndex={-1}
             data-testid="app-main-scroll"
             className="min-h-0 flex-1 overflow-hidden"
             style={{

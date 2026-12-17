@@ -437,6 +437,32 @@ impl SourceSpool {
 }
 
 impl ChannelStore {
+    pub(in crate::services::tui_o) fn has_partial_spool(&self, source: &SourceId) -> bool {
+        self.ledger.gc_through(source).is_some_and(|from| from != 0)
+            || self
+                .init
+                .sources
+                .iter()
+                .any(|init| init.source_id == *source && init.delivery_start > 0)
+    }
+
+    pub(in crate::services::tui_o) fn settled_replay_complete(
+        &self,
+        source: &SourceId,
+        scope: ReplayScope,
+    ) -> bool {
+        self.ledger.violation().is_none()
+            && self.ledger.unresolved().is_none()
+            && self.sources.get(&source_key(source)).is_some_and(|spool| {
+                spool.replay_proof(&self.ledger).is_some_and(|proof| {
+                    proof.scope() == scope
+                        && proof.captured_through == spool.cursor.captured_through
+                        && proof.open_holes.is_empty()
+                        && spool.usable(proof, scope).unwrap_or(false)
+                })
+            })
+    }
+
     pub(in crate::services::tui_o) fn backfill_replay(
         &mut self,
         source: &SourceId,
@@ -452,8 +478,14 @@ impl ChannelStore {
             let Some(spool) = store.sources.get_mut(&key) else {
                 return Ok(());
             };
-            if spool.settled_replay.is_none()
-                && store.ledger.settled_replay(source).is_none()
+            let extend = spool.cursor.retired
+                && holes.is_empty()
+                && spool.replay_proof(&store.ledger).is_some_and(|proof| {
+                    proof.scope() == scope && proof.captured_through < spool.cursor.captured_through
+                });
+            if (extend
+                || (spool.settled_replay.is_none()
+                    && store.ledger.settled_replay(source).is_none()))
                 && let Some(proof) = spool.certify(scope, holes, captured_any, None)?
             {
                 write_cursor(
