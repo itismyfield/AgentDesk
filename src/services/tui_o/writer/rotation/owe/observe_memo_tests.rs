@@ -30,6 +30,90 @@ fn fresh(seed: &Seed, registrations: &[Registration], raw: Option<&RawWitness>) 
 }
 
 #[test]
+fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_receipt() {
+    use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    use crate::services::tui_o::writer::input_facts::native::tests::terminal_tests::MARK;
+
+    for closing in [MARK, "another request"] {
+        for (body, command) in [
+            ("old request", false),
+            ("old request ", false),
+            ("old request", true),
+        ] {
+            let f = Fixture::new();
+            let ticket = f.register("old", "old request");
+            f.history.note_native_any_key("native-b1", &ticket).unwrap();
+            f.append(&[
+                queue("enqueue", "old request"),
+                queue("dequeue", ""),
+                user("own", body),
+            ]);
+            if command {
+                f.append(&[serde_json::json!({"type":"attachment","uuid":"extra","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":body}})]);
+            }
+            f.append(&[user("closing", closing)]);
+            let seed = whole(&f);
+            let observed = || {
+                let regs = f.history.native_classification_registrations().unwrap();
+                seed.analyzed(|| &regs, spelled(&regs).map(Arc::from), None)
+                    .unwrap()
+            };
+            let (evidence, barriers, receipts) = observed();
+            assert!(
+                evidence.is_empty() && barriers.is_empty(),
+                "{closing:?}, {body:?}"
+            );
+            if body != "old request" {
+                assert!(receipts.is_empty());
+                continue;
+            }
+            assert_eq!(receipts.len(), 1 + usize::from(command));
+            assert!(
+                receipts
+                    .iter()
+                    .all(|r| r.identity() == ("native-b1", &ticket))
+            );
+            f.receipt(&ticket, "own", "old request");
+            if command {
+                let (evidence, barriers, receipts) = observed();
+                assert!(evidence.is_empty() && barriers.is_empty());
+                let [receipt] = receipts.as_slice() else {
+                    panic!("{receipts:?}")
+                };
+                let (kind, row, range, hash) = receipt.record();
+                assert_eq!((kind, row), ("command", "extra"));
+                let regs = f.history.native_classification_registrations().unwrap();
+                f.history
+                    .try_native_receipt(
+                        "native-b1",
+                        &ticket,
+                        (kind, row, range, seed.projection().unwrap().through(), hash),
+                        &registrations_fingerprint(&regs).unwrap(),
+                    )
+                    .unwrap();
+            }
+            let (evidence, barriers, receipts) = observed();
+            assert!(receipts.is_empty());
+            if closing == MARK {
+                assert!(barriers.is_empty());
+                assert_eq!(evidence.len(), 1);
+                assert_eq!(
+                    (&evidence[0].ticket, &evidence[0].disposition),
+                    (&ticket, &Disposition::Cancelled)
+                );
+            } else {
+                assert!(evidence.is_empty());
+                assert_eq!(barriers.len(), 1);
+                assert_eq!(
+                    (&barriers[0].ticket, barriers[0].foreign_row.as_str()),
+                    (&ticket, "closing")
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
     let f = Fixture::new();
     let ticket = f.register("ours", "our input");
@@ -69,7 +153,7 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
         let snapshot = Snapshot {
             generation: 1,
             registrations: f.history.native_classification_registrations().unwrap(),
-            receipt_decision: None,
+            receipt_decisions: Vec::new(),
             registry_revisions: Vec::new(),
             has_open_barrier: false,
         };
@@ -145,7 +229,7 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
     let snapshot = || Snapshot {
         generation: 1,
         registrations: f.history.native_classification_registrations().unwrap(),
-        receipt_decision: None,
+        receipt_decisions: Vec::new(),
         registry_revisions: vec![f.history.native_classification_revision().unwrap()],
         has_open_barrier: false,
     };
@@ -252,7 +336,7 @@ async fn an_open_barrier_reuses_only_the_exact_live_source_and_binding_tail() {
                 Ok(Snapshot {
                     generation: 1,
                     registrations: Vec::new(),
-                    receipt_decision: None,
+                    receipt_decisions: Vec::new(),
                     registry_revisions: vec![1],
                     has_open_barrier: true,
                 })

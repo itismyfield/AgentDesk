@@ -55,6 +55,10 @@ impl RolloutRecordDecoder {
     }
 
     pub fn decode(&mut self, record: &Value) -> Option<Vec<StreamMessage>> {
+        if record["type"] == "turn_context" {
+            self.0.observe_turn_context(&record["payload"]);
+            return None;
+        }
         if !Self::is_native_record(record) {
             return None;
         }
@@ -94,6 +98,15 @@ impl RolloutRecordDecoder {
 
     pub fn has_started_turn(&self) -> bool {
         self.0.started_turn.is_some()
+    }
+
+    pub fn completed_model(&self) -> Option<&str> {
+        self.0.turn_model.as_deref().filter(|_| {
+            self.0.own_turn_complete_seen
+                && self.reading_started_turn()
+                && !self.0.mixed_turn
+                && !self.0.conflicting_model
+        })
     }
 
     pub fn reading_started_turn(&self) -> bool {
@@ -161,9 +174,21 @@ pub(super) struct RolloutParseState {
     /// A direct input's tail seeded `started_turn` with its native turn before reading.
     pub(super) native_seeded: bool,
     pub(super) managed_turn: Option<String>,
+    pub(super) turn_model: Option<String>,
+    pub(super) conflicting_model: bool,
 }
 
 impl RolloutParseState {
+    fn observe_turn_context(&mut self, payload: &Value) {
+        if !self.turn_complete_seen
+            && started_turn_named_by(self, payload)
+            && let Some(model) = payload["model"].as_str().filter(|id| !id.is_empty())
+        {
+            self.conflicting_model |= self.turn_model.as_deref().is_some_and(|old| old != model);
+            self.turn_model = Some(model.to_owned());
+        }
+    }
+
     pub(super) fn record(&mut self, line_len: usize) {
         self.lines_read += 1;
         self.bytes_read += line_len as u64;
@@ -856,7 +881,11 @@ fn replay_captured_reader(reader: impl std::io::BufRead) -> Result<RolloutParseS
         }
         let json = serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())?;
         if state.terminal_error.is_none() {
-            let _ = rollout_messages(&json, &mut state);
+            if json["type"] == "turn_context" {
+                state.observe_turn_context(&json["payload"]);
+            } else {
+                let _ = rollout_messages(&json, &mut state);
+            }
         }
     }
     Ok(state)
