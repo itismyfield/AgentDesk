@@ -511,6 +511,98 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
 }
 
 #[tokio::test]
+async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
+    use crate::services::agy_acp::relay::output::{
+        Activity, RecordedTerminal, StopReason, Tool, TurnOutput,
+    };
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+
+    let config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let key = TurnKey {
+        destination: id(7),
+        id: id(100),
+        nonce: Uuid::new_v4(),
+    };
+    let lease = TurnLease {
+        key,
+        revision: id(1),
+    };
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let execution = Uuid::new_v4();
+    let wire = Wire::default();
+    let observe = || {
+        wire.messages
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|item| (item.id, item.content.clone()))
+            .collect::<Vec<_>>()
+    };
+    let mut live =
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[], None), None)
+            .unwrap();
+    let mut output = TurnOutput::default();
+    let tool = || Tool {
+        kind: Some("execute".into()),
+        command: Some("pwd".into()),
+        ..Default::default()
+    };
+    output.activity.extend([
+        (0, Activity::Thought("hidden".into())),
+        (0, Activity::Tool("visible".into())),
+    ]);
+    output.tools.insert("visible".into(), tool());
+    ToolCardSwitch::Thinking.set(root, 7, false, 456).unwrap();
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    let pending = observe();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].1.ends_with('?'));
+    drop(live);
+
+    ToolCardSwitch::Thinking.set(root, 7, true, 456).unwrap();
+    ToolCardSwitch::Tool.set(root, 7, false, 456).unwrap();
+    let mut live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
+    output.tools.get_mut("visible").unwrap().status = Some("completed".into());
+    output.tools.insert("hidden".into(), tool());
+    output.activity.extend([
+        (0, Activity::Tool("hidden".into())),
+        (0, Activity::Thought("display ".into())),
+    ]);
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    let completed = observe();
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].0, pending[0].0);
+    assert!(completed[0].1.ends_with('✓'));
+
+    ToolCardSwitch::Tool.set(root, 7, true, 456).unwrap();
+    output
+        .activity
+        .push((0, Activity::Thought("summary".into())));
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    assert_eq!(observe(), completed);
+    let end = Some((51, RecordedTerminal::Stop(StopReason::EndTurn)));
+    for _ in 0..2 {
+        live.capture(root, &output, end.as_ref()).unwrap();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+    }
+    let published = observe();
+    assert_eq!(published.len(), 2);
+    assert_eq!(published[0], completed[0]);
+    assert_eq!(published[1].1, "-# 💭 생각\ndisplay summary");
+    assert_eq!(wire.edits.load(Ordering::Relaxed), 1);
+    drop(config);
+}
+
+#[tokio::test]
 async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     use crate::services::agy_acp::relay::output::RenderedActivity;
     use crate::services::tui_o::store::agy_delivery::{Journal, holds_recorded};
@@ -563,14 +655,17 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     );
     assert!(!root.join("o_store/o_era").exists());
     assert!(!root.join("o_store/7/init").exists());
-    assert_eq!(live.queue(revision("thinking")).unwrap(), Progress::More);
+    assert_eq!(
+        live.queue(revision("thinking"), true).unwrap(),
+        Progress::More
+    );
     *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
     ));
     assert_eq!(
-        live.queue(revision("final card\n")).unwrap(),
+        live.queue(revision("final card\n"), true).unwrap(),
         Progress::More
     );
     drop(live);
@@ -589,7 +684,10 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
     ));
-    assert_eq!(live.queue(revision("latest card")).unwrap(), Progress::More);
+    assert_eq!(
+        live.queue(revision("latest card"), true).unwrap(),
+        Progress::More
+    );
     drop(live);
     assert_eq!(port.calls.load(Ordering::Relaxed), 1);
     assert_eq!(port.edits.load(Ordering::Relaxed), 1);

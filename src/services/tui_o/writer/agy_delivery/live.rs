@@ -12,7 +12,7 @@ use super::{
     history_floor, snowflake_millisecond_start,
 };
 use crate::services::agy_acp::relay::output::{
-    RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason,
+    Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -21,6 +21,7 @@ use crate::services::tui_o::store::agy_delivery::{
     TranscriptSource, TurnLease,
 };
 use crate::services::tui_o::store::damage;
+use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
 
 pub trait LiveTransport: Transport + Sync {
     fn activity(
@@ -109,34 +110,87 @@ impl<'a> LiveReplay<'a> {
         })
     }
 
-    pub(crate) fn queue(&mut self, activity: RenderedActivity) -> Result<Progress, Error> {
+    pub(super) fn capture(
+        &mut self,
+        root: &Path,
+        output: &TurnOutput,
+        terminal: Option<&(u64, RecordedTerminal)>,
+    ) -> Result<(), Error> {
+        let finished = matches!(
+            terminal,
+            Some((
+                _,
+                RecordedTerminal::Stop(
+                    StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+                )
+            ))
+        );
+        let cards = output.render_activity(finished);
+        if cards.is_empty() {
+            return Ok(());
+        }
+        let visible = |display: Display| {
+            tool_card_switch::effective(
+                display.global_enabled(),
+                &display.status(root, self.lease.key.destination.get()),
+            )
+        };
+        let tools = visible(Display::Tool);
+        let thoughts = visible(Display::Thinking);
+        for card in cards {
+            let show = match &output.activity[card.ordinal].1 {
+                Activity::Thought(_) => thoughts,
+                Activity::Tool(_) => tools,
+            };
+            self.queue(card, show)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn queue(
+        &mut self,
+        activity: RenderedActivity,
+        show: bool,
+    ) -> Result<Progress, Error> {
         if self.journal.state().sealed() {
             return Err(damage("agy activity cannot change a sealed turn").into());
         }
         if activity.payload.trim().is_empty() || activity.payload.encode_utf16().count() > 2000 {
             return Err(damage("invalid agy activity payload").into());
         }
-        let card = self
+        let live = self
             .journal
             .state()
             .live
             .as_ref()
-            .expect("open live journal")
+            .expect("open live journal");
+        let card = live
             .cards
             .iter()
             .position(|card| card.ordinal == activity.ordinal && card.piece == activity.piece);
+        if card.is_none() {
+            if live
+                .hidden_through
+                .is_some_and(|end| activity.ordinal <= end)
+            {
+                return Ok(Progress::Complete);
+            }
+            if !show {
+                return self.commit(|state| {
+                    state
+                        .live
+                        .as_mut()
+                        .expect("open live journal")
+                        .hidden_through = Some(activity.ordinal);
+                });
+            }
+        }
         let write = CardWrite {
             payload: activity.payload,
             attempt: Attempt::Prepared,
         };
         if let Some(index) = card {
-            let old = &self
-                .journal
-                .state()
-                .live
-                .as_ref()
-                .expect("open live journal")
-                .cards[index];
+            let old = &live.cards[index];
             if old.body_offset != activity.body_offset {
                 return Err(damage("agy activity moved within its turn").into());
             }

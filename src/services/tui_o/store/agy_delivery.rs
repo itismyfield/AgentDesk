@@ -120,6 +120,8 @@ pub(crate) struct Live {
     pub execution_nonce: Uuid,
     pub origin: Option<Origin>,
     pub cards: Vec<Card>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_through: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
 }
@@ -428,6 +430,7 @@ impl<'a> Journal<'a> {
                 execution_nonce,
                 origin: origin.cloned(),
                 cards: Vec::new(),
+                hidden_through: None,
                 inputs: inputs.to_vec(),
                 transcript: transcript.cloned(),
             }),
