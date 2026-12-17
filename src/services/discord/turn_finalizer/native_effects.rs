@@ -17,8 +17,7 @@ use super::{Arc, ChannelId, SharedData};
 use crate::db::turns::TerminalOutcome;
 use crate::services::discord::{
     inflight::{
-        InflightTurnState, PersistedHostLocator,
-        clear_store::{NativeProjectionRetirement, native_rollback as projection},
+        InflightTurnState, PersistedHostLocator, clear_store::NativeProjectionRetirement,
         parse_started_at_unix,
     },
     receipt_settle, turn_view_reconciler,
@@ -525,14 +524,6 @@ impl<'a> NativeEffectPorts<'a> {
                 }
                 Ok(Confirm::Done)
             }
-            Step::Projection if store.is_activated() => {
-                let effect = projection_effect(claim, &row)?;
-                let base = store.runtime_base().to_path_buf();
-                store
-                    .effect_io(move || projection::stage(&base, &row, effect))
-                    .await
-                    .map_err(|error| error.to_string())?
-            }
             Step::Projection => {
                 let provider = row
                     .provider_kind()
@@ -558,15 +549,6 @@ impl<'a> NativeEffectPorts<'a> {
                 }
             }
             Step::ReleaseLease => {
-                if store.is_activated() {
-                    let effect = projection_effect(claim, &row)?;
-                    let base = store.runtime_base().to_path_buf();
-                    let projected = row.clone();
-                    store
-                        .effect_io(move || projection::discard(&base, &projected, effect))
-                        .await
-                        .map_err(|error| error.to_string())??;
-                }
                 let released = self.release(claim, &row).await?;
                 if store.is_activated()
                     && claim.outcome().disposition == Disposition::OperatorReleased
@@ -745,17 +727,6 @@ impl<'a> NativeEffectPorts<'a> {
         }
         Ok(LeaseReleased)
     }
-}
-
-fn projection_effect(claim: &EffectClaim, row: &InflightTurnState) -> Result<blake3::Hash, String> {
-    let scope = serde_json::to_vec(&(
-        claim.attempt(),
-        claim.execution_nonce(),
-        &row.updated_at,
-        row.save_generation,
-    ))
-    .map_err(|error| error.to_string())?;
-    Ok(blake3::hash(&scope))
 }
 
 fn claim_proof(claim: &EffectClaim) -> Result<CapturedProof, String> {
