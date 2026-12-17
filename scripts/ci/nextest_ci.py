@@ -54,6 +54,7 @@ POLICY_KEYS = {"scope", "binary-id", "test", "issue", "expires", "reason"}
 # CLI/env settings outrank the config file and would bypass the generated policy.
 FORBIDDEN_ENV = ("NEXTEST_RETRIES", "NEXTEST_TEST_THREADS", "NEXTEST_FLAKY_RESULT")
 RETRY_TAGS = ("flakyFailure", "flakyError", "rerunFailure", "rerunError")
+CASE_CHILD_TAGS = ("skipped", "failure", "error", *RETRY_TAGS)
 # policy: only the retry policy entries get one retry. all-once: every test gets one retry and a retry
 # pass is green but listed as FLAKY.
 RETRY_MODES = ("policy", "all-once")
@@ -182,7 +183,7 @@ def load_timings(paths):
     """Per-ID seconds over all attempts from earlier nextest JUnit reports; the slowest observation wins."""
     timings, invalid = {}, 0
     for path in paths:
-        for binary_id, case in nextest_archives.iter_timing_cases(path, RETRY_TAGS, PlanError):
+        for binary_id, case in nextest_archives.iter_junit_cases(path, CASE_CHILD_TAGS, PlanError):
             _, total = case_seconds(case)
             if total is None:
                 invalid += 1
@@ -527,6 +528,12 @@ def classify(case, retry_children=None):
     return ("failed" if failed else "passed"), 1 + retries
 
 
+def _reported_cases(path):
+    for binary_id, case in nextest_archives.iter_junit_cases(path, CASE_CHILD_TAGS, PlanError):
+        retry_children = _retry_children(case)
+        yield (binary_id, case.get("name")), *classify(case, retry_children), *case_seconds(case, retry_children)
+
+
 def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
     """Problems, executed-case details and summary row for one planned worker."""
     problems, planned = [], {tuple(t) for t in plan["workers"][index]["tests"]}
@@ -564,15 +571,12 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
     if row["exit_code"] not in (None, 0):
         bad("nonzero-exit", f"nextest exited {row['exit_code']}")
     try:
-        root = _junit_root(wdir / "junit.xml")
+        reported = list(_reported_cases(wdir / "junit.xml"))
     except PlanError as exc:
         bad("missing-junit", str(exc))
         return problems, [], row
     executed, cases, all_once = set(), [], retry_mode(plan) == "all-once"
-    for binary_id, case in _cases(root):
-        test_id = (binary_id, case.get("name"))
-        retry_children = _retry_children(case)
-        outcome, attempts = classify(case, retry_children)
+    for test_id, outcome, attempts, seconds, total in reported:
         if outcome == "skipped":
             bad("unexpected-skip", "testcase reported as skipped", test_id)
             continue
@@ -580,7 +584,6 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
             bad("duplicate", "testcase reported twice", test_id)
             continue
         executed.add(test_id)
-        seconds, total = case_seconds(case, retry_children)
         if total is None:
             bad("bad-time", "testcase or retry time is missing or invalid", test_id)
             seconds = total = 0.0
