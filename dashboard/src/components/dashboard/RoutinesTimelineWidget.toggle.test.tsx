@@ -4,12 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoutineRecord } from "../../api";
-import { getRoutines as requestRoutines } from "../../api/routines";
 import { ToastProvider } from "../common/overlay/ToastProvider";
 import type { TFunction } from "./model";
-
-const getClusterNodes = vi.hoisted(() => vi.fn());
-vi.mock("../../api/clusterNodes", () => ({ getClusterNodes }));
 
 const api = vi.hoisted(() => ({
   getRoutines: vi.fn(),
@@ -74,7 +70,6 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     api.getDiscordChannelInfo.mockReset().mockResolvedValue({});
     api.pauseRoutine.mockReset();
     api.resumeRoutine.mockReset();
-    getClusterNodes.mockReset().mockResolvedValue({ nodes: [] });
     if (!("ResizeObserver" in window)) {
       vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
     }
@@ -250,113 +245,26 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     vi.useRealTimers();
   });
 
-  it("sets and clears the execution node without replacing saved history or accepting a stale list", async () => {
-    const id = "routine/path";
-    const original = { ...routine(id, "enabled"), execution_node: "retired-A" };
-    const worker = { instance_id: "node-B", labels: ["worker"] };
-    getClusterNodes
-      .mockResolvedValueOnce({ nodes: [worker] })
-      .mockRejectedValueOnce(new Error("registry unavailable"))
-      .mockResolvedValue({ nodes: [worker] });
-
-    const oldRun = { id: "old-run", routine_id: id, status: "succeeded", started_at: original.created_at,
-      finished_at: null, error: null, result_json: null };
+  it("shows historical results without exposing retired run placement", async () => {
+    const row = routine("history", "enabled");
+    api.getRoutines.mockResolvedValue([row]);
     api.getRoutineRuns.mockResolvedValue([
-      { ...oldRun, run_spec: { placement: {
-        requested_node: "historical-label", execution_instance_id: "historical-instance", fallback_reason: "placement_inactive",
-      } } },
-      { ...oldRun, id: "pre-placement-run" },
+      { id: "legacy", routine_id: row.id, status: "succeeded", started_at: row.created_at,
+        finished_at: null, error: null, result_json: { outcome_summary: "이전 실행 성공" },
+        run_spec: { placement: { execution_instance_id: "historical-instance", fallback_reason: "placement_inactive" } } },
+      { id: "current", routine_id: row.id, status: "failed", started_at: row.created_at,
+        finished_at: null, error: "현재 실행 실패", result_json: null },
     ]);
-
-    const stale = deferred<Response>();
-    const fresh = deferred<Response>();
-    const firstPatch = deferred<Response>();
-    const reads = vi.fn()
-      .mockResolvedValueOnce(Response.json({ routines: [original] }))
-      .mockReturnValueOnce(stale.promise)
-      .mockReturnValueOnce(fresh.promise)
-      .mockResolvedValue(Response.json({ routines: [{ ...original, execution_node: null }] }));
-    const patches = vi.fn<(url: string, options?: RequestInit) => Promise<Response>>()
-      .mockReturnValueOnce(firstPatch.promise)
-      .mockResolvedValueOnce(Response.json({ routine: { id, execution_node: null } }))
-      .mockResolvedValueOnce(Response.json({ error: "refused" }, { status: 422 }));
-    vi.stubGlobal("fetch", (url: string, options?: RequestInit) =>
-      options?.method === "PATCH" ? patches(url, options) : reads(url, options));
-    api.getRoutines.mockImplementation(requestRoutines);
-
-    const click = async (element: HTMLElement) => { await act(async () => element.click()); await flush(); };
-    const open = () => click(container.querySelector<HTMLButtonElement>(`[data-row="${id}"]`)!);
-    const close = () => click(container.querySelector<HTMLButtonElement>("button[aria-label='상세 닫기']")!);
-    const selector = () => document.querySelector<HTMLSelectElement>("[data-testid='routine-execution-node']")!;
-    const form = () => selector().closest("form")!;
-    const save = () => form().querySelector<HTMLButtonElement>("button[type='submit']")!;
-    const pick = (value: string) => act(async () => {
-      selector().value = value;
-      selector().dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    const history = () => document.querySelector("[data-testid='routine-run-history']")!.textContent;
-    const payloads = () => patches.mock.calls.map(([url, options]) => [url, options?.method, options?.body]);
-
     await mount();
-    await open();
-    expect(selector()).not.toBeNull();
-    expect(selector().value).toBe("retired-A");
-    expect(selector().selectedOptions[0].textContent).toContain("retired-A");
-    expect(Array.from(selector().options).find((option) => option.value === "node-B")?.textContent).toContain("worker");
-    const initialHistory = history();
-    expect(initialHistory).toContain("historical-label");
-    expect(initialHistory).toContain("historical-instance");
-    expect(initialHistory).toContain("지정 배치가 활성화되지 않았어요");
-    expect(initialHistory).toContain("실행 위치 미확인");
-    expect(initialHistory).not.toContain("retired-A");
-
-    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
-    expect(reads).toHaveBeenCalledTimes(2);
-    await pick("node-B");
-    await act(async () => { const submit = save(); submit.click(); submit.click(); });
-    expect(save().disabled).toBe(true);
-    expect(selector().value).toBe("retired-A");
-    expect(payloads()).toEqual([["/api/routines/routine%2Fpath", "PATCH", '{"execution_node":"node-B"}']]);
-
-    await act(async () => firstPatch.resolve(Response.json({ routine: { id, execution_node: "node-B" } })));
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-row="history"]')!.click());
     await flush();
-    expect(reads).toHaveBeenCalledTimes(3);
-    expect(selector().value).toBe("node-B");
-    await act(async () => stale.resolve(Response.json({ routines: [original] })));
-    await flush();
-    expect(selector().value).toBe("node-B");
-    await act(async () => fresh.resolve(Response.json({ routines: [{ ...original, execution_node: "node-B" }] })));
-    await flush();
-    await close();
-    await open();
-    expect(selector().value).toBe("node-B");
-    expect(form().textContent).toContain("노드 목록을 불러오지 못했어요");
-    expect(patches).toHaveBeenCalledTimes(1);
 
-    await pick("");
-    expect(save().textContent).toBe("지정 해제");
-    await click(save());
-    expect(selector().value).toBe("");
-    expect(payloads()[1]).toEqual(["/api/routines/routine%2Fpath", "PATCH", '{"execution_node":null}']);
-    await close();
-    const { happyDOM } = window as typeof window & { happyDOM: { setViewport: (options: { width: number }) => void } };
-    const width = window.innerWidth;
-    try {
-      await act(async () => happyDOM.setViewport({ width: 390 }));
-      await open();
-      expect(selector().closest("[role='dialog']")).not.toBeNull();
-      expect(selector().value).toBe("");
-      await pick("node-B");
-      await click(save());
-      expect(patches).toHaveBeenCalledTimes(3);
-      expect(selector().value).toBe("");
-      expect(document.body.textContent).toContain("실행 노드를 저장하지 못했어요");
-      expect(history()).toBe(initialHistory);
-    } finally {
-      await act(async () => happyDOM.setViewport({ width }));
-    }
-    expect(api.pauseRoutine).not.toHaveBeenCalled();
-    expect(api.resumeRoutine).not.toHaveBeenCalled();
+    const history = container.querySelector("[data-testid='routine-run-history']")?.textContent;
+    expect(history).toContain("이전 실행 성공");
+    expect(history).toContain("현재 실행 실패");
+    expect(history).not.toContain("historical-instance");
+    expect(history).not.toContain("실행 위치 미확인");
+    expect(container.querySelector("[data-testid='routine-execution-node']")).toBeNull();
   });
 
   it("renders English ScheduledRuns labels without Korean leaks when language='en'", async () => {

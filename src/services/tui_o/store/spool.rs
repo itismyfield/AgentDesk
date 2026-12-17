@@ -695,6 +695,12 @@ impl ChannelStore {
             .map(|spool| &spool.cursor)
     }
 
+    pub(super) fn is_retired_key(&self, key: &str) -> bool {
+        self.sources
+            .get(key)
+            .is_some_and(|spool| spool.cursor.retired)
+    }
+
     pub fn cursors(&self) -> impl Iterator<Item = &Cursor> {
         self.sources.values().map(|spool| &spool.cursor)
     }
