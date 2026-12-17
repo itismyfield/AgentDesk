@@ -196,18 +196,11 @@ fn owns_restart_row(shared: &SharedData, record: &HostedExecution) -> bool {
 
 /// After a restart, reconnects this node's Bound Herdr rows of `provider`'s pass; a settled one is
 /// not read again. Without a local endpoint, or in the Codex pass off Herdr, it reads nothing.
-pub fn reconnect_restarted_herdr_with_shared(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
+pub fn reconnect_restarted_herdr_with_shared(shared: &Arc<SharedData>, provider: &ProviderKind) {
     reconnect_pass(shared, provider, &pass_store());
 }
 
-fn reconnect_pass(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    store: &Mutex<Pass>,
-) {
+fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, store: &Mutex<Pass>) {
     let codex = *provider == ProviderKind::Codex;
     if codex && !crate::services::turn_host::herdr_turn_switched_on_for(provider) {
         return;
