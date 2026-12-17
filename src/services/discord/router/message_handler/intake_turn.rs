@@ -1664,19 +1664,15 @@ pub(super) async fn handle_text_message(
             intake_latency.mark_input_written();
             intake_latency.log(channel_id.get(), provider_label, "submitted");
             let shared = shared.clone();
-            let running = tokio::spawn(async move {
+            return Ok(agy_recorded::Start::intake(wait_for_completion, intake_outbox_id, move |entry| async move {
                 let materialized_uploads = materialized_uploads;
-                let result = recorded.run(shared, replay_start).await;
+                let result = recorded.run(shared, replay_start, entry).await;
                 drop(materialized_uploads);
                 if let Err(error) = &result {
                     tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded turn did not settle");
                 }
                 result
-            });
-            if wait_for_completion {
-                running.await.map_err(|error| error.to_string())??;
-            }
-            return Ok(IntakeExecution::Executed);
+            }).await?);
         }
         tokio::task::spawn_blocking(move || {
             let mut first_admission = first_admission;

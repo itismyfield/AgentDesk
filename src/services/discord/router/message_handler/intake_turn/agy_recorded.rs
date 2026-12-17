@@ -1,7 +1,7 @@
 use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use super::{
-    CancelToken, ChannelId, InflightTurnState, MessageId, ProviderKind, SharedData, serenity,
+    CancelToken, ChannelId, HeadlessTurnStartError, IntakeExecution, InflightTurnState, MessageId, ProviderKind, SharedData, serenity,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::outbound::o_writer_io::{
@@ -287,11 +287,50 @@ impl Candidate {
     }
 }
 
+pub(super) struct Start;
+
+impl Start {
+    pub(super) async fn intake<F: Future<Output = Result<(), String>> + Send + 'static>(
+        wait_for_completion: bool,
+        _outbox: Option<i64>,
+        run: impl FnOnce(Self) -> F,
+    ) -> Result<IntakeExecution, String> {
+        let running = tokio::spawn(run(Self));
+        if wait_for_completion {
+            running.await.map_err(|error| error.to_string())??;
+        }
+        Ok(IntakeExecution::Executed)
+    }
+
+    pub(super) async fn headless<F: Future<Output = Result<(), String>> + Send + 'static>(
+        run: impl FnOnce(Self) -> F,
+    ) -> Result<(), HeadlessTurnStartError> {
+        tokio::spawn(run(Self));
+        Ok(())
+    }
+
+    async fn unsettled(
+        self,
+        http: &Arc<serenity::Http>,
+        shared: &Arc<SharedData>,
+        state: &InflightTurnState,
+        cancel: &Arc<CancelToken>,
+        elapsed: Duration,
+        error: String,
+    ) -> Result<(), String> {
+        super::intake_turn::replay_start::defer_unsettled_setup(
+            http, shared, state, cancel, elapsed, error,
+        ).await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
 impl Handoff {
     pub(super) async fn run(
         self,
         shared: Arc<SharedData>,
         start: ReplayStart,
+        entry: Start,
     ) -> Result<(), String> {
         let channel = self.candidate.destination.get();
         let provider = ProviderKind::Antigravity;
@@ -351,7 +390,7 @@ impl Handoff {
                 let settlement = projection
                     .apply(lease, Effect::SettleSession(Some(execution)))
                     .await;
-                super::intake_turn::replay_start::defer_unsettled_setup(
+                entry.unsettled(
                     &self.http,
                     &shared,
                     &self.state,
@@ -359,8 +398,7 @@ impl Handoff {
                     attempted.elapsed(),
                     error,
                 )
-                .await
-                .map_err(|e| e.to_string())?;
+                .await?;
                 return settlement;
             }
             Err(ProduceFailure::Held(error)) => return Err(error),

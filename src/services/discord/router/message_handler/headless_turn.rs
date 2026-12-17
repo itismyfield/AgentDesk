@@ -1067,13 +1067,15 @@ async fn start_reserved_headless_turn_admitted(
     #[cfg(unix)]
     if let Some(recorded) = recorded {
         let shared = shared.clone();
-        tokio::spawn(async move {
+        super::agy_recorded::Start::headless(move |entry| async move {
             let _registration = original_registration;
             let _uploads = materialized_uploads;
-            if let Err(error) = recorded.run(shared, replay_start).await {
+            let result = recorded.run(shared, replay_start, entry).await;
+            if let Err(error) = &result {
                 tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded channel custody held");
             }
-        });
+            result
+        }).await?;
         return Ok(HeadlessTurnStartOutcome::started(turn_id, receipt));
     }
     let agy_foreground = replay_request
