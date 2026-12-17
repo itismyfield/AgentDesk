@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 import post_deploy_turn_smoke as turn_smoke  # noqa: E402
 import run_tui_relay as driver  # noqa: E402
 from tui_relay import assertions, clear_fresh_session  # noqa: E402
-from tui_relay.tests.clear_fresh_session_cases import NEW, OLD, AfterClearCaptureTests, ClearFreshSessionTests  # noqa: E402, F401
+from tui_relay.tests import clear_fresh_session_cases as sessions
 
 SCENARIOS = ROOT / "tests/e2e/tui_relay/scenarios"
 FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
@@ -41,6 +41,11 @@ RESTORE_HEADER = "[이전 대화 복원 — 새 세션이라 이 채널의 직�
 CHANNELS = {"claude-tui": "1000000000000047611", "codex-tui": "1000000000000084751"}
 NOTIFY_BOT = "1480000000000000009"
 CLEARED = "세션을 초기화했어요."
+
+
+def load_tests(loader, tests, pattern):
+    tests.addTests(loader.loadTestsFromModule(sessions, pattern=pattern))
+    return tests
 
 
 class LiveShapedDiscord:
@@ -60,7 +65,7 @@ class LiveShapedDiscord:
         self.ids = itertools.count(1_000)
         self.messages: list[dict] = []
         self.channel_id = None
-        self.session_id = OLD
+        self.session_id = sessions.OLD
         self.secret = None
         self.pairs: list[tuple[str, str]] = []
         self.fetch_failures = 0  # lookups that time out once the T2 prompt is in the channel
@@ -88,7 +93,7 @@ class LiveShapedDiscord:
         sent = self._post(content, author=assertions.OUR_BOT_ID)
         if content.strip() == "!clear":
             if self.after_clear != "resume_old":
-                self.session_id = NEW
+                self.session_id = sessions.NEW
             self._post(CLEARED, author=self.provider_bot)
             return sent
         secret = re.search(r"\[E2E:[^\]]+:PRIOR_SECRET\]", content)
@@ -119,12 +124,12 @@ class LiveShapedDiscord:
         else:
             path = Path(TRANSCRIPTS.name) / "projects" / "-fixture-cwd" / f"{self.session_id}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
-        old = path.with_name(path.name.replace(self.session_id, OLD))
+        old = path.with_name(path.name.replace(self.session_id, sessions.OLD))
         old.touch()
         pairs = self.pairs[1:] if self.after_clear == "restore_without_t1" else self.pairs
         block = RESTORE_HEADER.format(len(pairs)) + "".join(
             f"\n\n{i}. 사용자:\n{user}\n어시스턴트:\n{reply}" for i, (user, reply) in enumerate(pairs, 1))
-        block = f"[직전 세션 provider={self.provider} session_id={OLD} path={json.dumps(str(old))}]\n\n{block}"
+        block = f"[직전 세션 provider={self.provider} session_id={sessions.OLD} path={json.dumps(str(old))}]\n\n{block}"
         prompts = {"no_restore": [prompt], "resumed_history": [pairs[0][0], f"{block}\n\n{prompt}"]}.get(
             self.after_clear, [f"{block}\n\n{prompt}"])
         rows = [{"type": "user", "isMeta": True, "message": {"role": "user", "content": "caveat"}},
