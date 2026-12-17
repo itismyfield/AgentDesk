@@ -641,10 +641,12 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
     let leases = ChannelLeases::from_shared(shared.clone());
     let mut typing = shared.inflight_signals.subscribe();
     let mut typing_ended = |key: TurnKey| {
-        std::iter::from_fn(|| typing.try_recv().ok()).any(|event| matches!(
-            event,
-            inflight::InflightSignal::RecordedPromptEnded(ended) if ended == key
-        ))
+        std::iter::from_fn(|| typing.try_recv().ok()).any(|event| {
+            matches!(
+                event,
+                inflight::InflightSignal::RecordedPromptEnded(ended) if ended == key
+            )
+        })
     };
     let projection = AgyProjection(shared.clone());
     let recover = || {

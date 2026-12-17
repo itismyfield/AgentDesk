@@ -9,9 +9,8 @@ use super::{
     Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
     DispatchRoutingState, EngineRuntime, Ordering, PlaceholderState, QueuedPlaceholderState,
     RestartLifecycle, RuntimeHttpCache, SessionOverrideState, TmuxRelayCoord, TmuxWatcherRegistry,
-    UserId, UserRecord, answer_flush_barrier, delivery_lease_cell,
-    readopted_mailbox_ledger, shared_state, turn_completion_events, turn_finalizer,
-    turn_view_reconciler,
+    UserId, UserRecord, answer_flush_barrier, delivery_lease_cell, readopted_mailbox_ledger,
+    shared_state, turn_completion_events, turn_finalizer, turn_view_reconciler,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{

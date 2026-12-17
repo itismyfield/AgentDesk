@@ -251,7 +251,10 @@ pub mod projection {
 
     impl Projection for AgyProjection {
         fn recorded_prompt_ended(&self, lease: TurnLease) {
-            let _ = self.0.inflight_signals.send(InflightSignal::RecordedPromptEnded(lease.key));
+            let _ = self
+                .0
+                .inflight_signals
+                .send(InflightSignal::RecordedPromptEnded(lease.key));
         }
 
         #[cfg(unix)]
