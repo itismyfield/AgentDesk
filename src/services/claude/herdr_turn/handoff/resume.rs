@@ -48,7 +48,9 @@ impl Decision {
                 }
                 let (source, at) = pin?;
                 let binding = latest_logged(turn.channel_id, logical)?;
-                let target = runtime.block_on(resume_plan::load_target_pg(turn.pool, row)).ok()??;
+                let target = runtime
+                    .block_on(resume_plan::load_target_pg(turn.pool, row))
+                    .ok()??;
                 if binding.channel_id != turn.channel_id
                     || binding.provider != "claude"
                     || target["owner"] != serde_json::json!(turn.owner)
@@ -63,8 +65,11 @@ impl Decision {
                 }
             }
             let source = session_handoff::transcript_file(
-                Path::new(turn.working_dir), session, overlay.home.as_deref(),
-            ).ok()??;
+                Path::new(turn.working_dir),
+                session,
+                overlay.home.as_deref(),
+            )
+            .ok()??;
             let path = allowed_path(&source, overlay, pin.map(|(file, _)| file))?;
             let (file, at) = pin.map_or((&source, None), |(file, at)| (file, *at));
             (verified_file(file, at).ok()?.as_ref() == Some(&source)).then_some(path)
@@ -165,7 +170,8 @@ pub(super) fn resumed_session(
     }
     let Some(offset) = session_handoff::resume_offset(turn.channel_id, &source)? else {
         announce_herdr(runtime, target, session, Lost::Unresumable);
-        let path = allowed_path(&source, overlay, selected.target.as_ref().map(|pin| &pin.source));
+        let pin = selected.target.as_ref().map(|target| &target.source);
+        let path = allowed_path(&source, overlay, pin);
         return Ok(Decision::lost(session, path));
     };
     if !std::fs::metadata(&source.path).is_ok_and(|meta| {

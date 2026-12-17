@@ -285,7 +285,10 @@ pub(super) fn launched_source(
     let spent = super::dead_resume::spent(turn, &observed.record);
     let stale = super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
     let switched = spent.as_ref().filter(|_| {
-        stale && plan.as_ref().is_some_and(|plan| plan["next_mode"] == "resume")
+        stale
+            && plan
+                .as_ref()
+                .is_some_and(|plan| plan["next_mode"] == "resume")
     });
     if let Some(spent) = switched {
         let target = (turn.pool, turn.channel_id);

@@ -515,7 +515,9 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     use crate::db::dispatched_sessions::hosted_execution::retire_pg;
     use crate::services::claude_tui::{owner_input, transcript_tail::claude_transcript_path};
     use crate::services::session_host::session_temp_path;
-    use crate::services::tmux_common::{CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT, write_claude_session_auth};
+    use crate::services::tmux_common::{
+        CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT, write_claude_session_auth,
+    };
 
     let root = crate::config::runtime_root().unwrap();
     let old_log_root = events::test_root();
@@ -765,14 +767,16 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     let raw = stored(pool).await;
     let error = result.err().expect("no launch was attached");
     let marker_nonce = std::fs::read_to_string(&marker).unwrap();
-    if dead || matches!(
-        drift,
-        ResumeDrift::None
-            | ResumeDrift::Retry
-            | ResumeDrift::ResetJournal
-            | ResumeDrift::FreshRetry
-            | ResumeDrift::LegacyStatus
-    ) {
+    if dead
+        || matches!(
+            drift,
+            ResumeDrift::None
+                | ResumeDrift::Retry
+                | ResumeDrift::ResetJournal
+                | ResumeDrift::FreshRetry
+                | ResumeDrift::LegacyStatus
+        )
+    {
         assert_eq!(host.creates.load(Ordering::SeqCst), 1, "{drift:?}: {error}");
         let exited = ports.exited.load(Ordering::SeqCst);
         let ended = if exited {
@@ -896,10 +900,11 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         let script = session_temp_path(&retry_owner.logical_key, CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
         let path = format!("path={}", source.path.canonicalize().unwrap().display());
         let token = Arc::new(CancelToken::new());
-        session_prompt::arm(&token, None, &ProviderKind::Claude, channel, "retry", vec![]);
+        let claude = ProviderKind::Claude;
+        session_prompt::arm(&token, None, &claude, channel, "retry", vec![]);
         session_prompt::arm_fallback(&token, |old| {
-            let path = old.path.unwrap_or_default();
-            format!("prior={} path={}", old.session_id, path.display())
+            let path = old.path.as_deref().and_then(Path::to_str).unwrap_or("none");
+            format!("prior={} path={path}", old.session_id)
         });
         let late = matches!(drift, ResumeDrift::DeadThenLate);
         let unconfirmed = matches!(drift, ResumeDrift::FreshUnconfirmed);
@@ -962,6 +967,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             assert_eq!(args.contains("--append-system-prompt"), !resumed);
             assert_eq!(args.contains(&format!("prior={session_id} ")), !resumed);
             assert_eq!(args.contains(&path), !resumed && !foreign);
+            assert_eq!(args.contains(" path=none"), foreign);
             launched.push(resumed);
             if late && attempt == 0 {
                 let mut started = binding.clone();
