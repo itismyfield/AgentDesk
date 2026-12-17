@@ -2,7 +2,7 @@
 //! server, and a real `serenity::Context` pointed at it.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::Json;
 use axum::Router;
@@ -16,13 +16,11 @@ use serde_json::{Value, json};
 use serenity::{ChannelId, MessageId, UserId};
 use tokio::sync::Notify;
 
-pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
-    BOT_ID, discord_user_json, gateway_context_for_test as serenity_context_over, serenity_context,
-};
+pub(crate) use super::mock_support::*;
 
-pub(in crate::services::discord) const CHANNEL_ID: u64 = 940_487_400_000_001;
-pub(in crate::services::discord) const USER_ID: u64 = 940_487_400_000_002;
-const GUILD_ID: u64 = 940_487_400_000_009;
+pub(crate) const CHANNEL_ID: u64 = 940_487_400_000_001;
+pub(crate) const USER_ID: u64 = 940_487_400_000_002;
+pub(crate) const GUILD_ID: u64 = 940_487_400_000_009;
 const FIRST_RESPONSE_MESSAGE_ID: u64 = 940_487_400_000_021;
 
 /// Minted message id to `(reply_to, latest content)`.
@@ -31,7 +29,7 @@ type HeldEdit = Arc<Mutex<Option<(u64, String)>>>;
 
 /// How the mock answers a non-placeholder POST.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord::tui_prompt_relay) enum NoteAnswer {
+pub(crate) enum NoteAnswer {
     Create,
     /// 403: Discord refused it, so no message exists.
     Refuse,
@@ -49,12 +47,12 @@ pub(in crate::services::discord::tui_prompt_relay) enum NoteAnswer {
 /// production call the mock cannot answer fails an assertion instead of
 /// silently degrading a scenario into a weaker one.
 #[derive(Clone)]
-pub(in crate::services::discord) struct DiscordMockState {
+pub(crate) struct DiscordMockState {
     pub(super) placeholder_posts: Arc<AtomicUsize>,
-    pub(in crate::services::discord) local_note_posts: Arc<AtomicUsize>,
+    pub(crate) local_note_posts: Arc<AtomicUsize>,
     pub(super) first_placeholder_arrived: Arc<Notify>,
     pub(super) release_first_placeholder: Arc<Notify>,
-    pub(in crate::services::discord) park_first_placeholder: Arc<AtomicBool>,
+    pub(crate) park_first_placeholder: Arc<AtomicBool>,
     pub(super) note_answer: Arc<Mutex<NoteAnswer>>,
     /// When set, the next non-placeholder POST waits for `release_held_note`
     /// after signalling `note_held`, then answers with `note_answer`.
@@ -62,10 +60,14 @@ pub(in crate::services::discord) struct DiscordMockState {
     pub(super) note_held: Arc<Notify>,
     pub(super) release_held_note: Arc<Notify>,
     pub(super) hold_edit: HeldEdit,
-    pub(in crate::services::discord) unconfirmed_write: HeldEdit,
+    pub(crate) unconfirmed_write: HeldEdit,
     pub(super) edit_held: Arc<Notify>,
     pub(super) release_held_edit: Arc<Notify>,
-    pub(in crate::services::discord) unhandled: Arc<Mutex<Vec<String>>>,
+    pub(crate) unhandled: Arc<Mutex<Vec<String>>>,
+    pub(crate) dispatch: tokio::sync::broadcast::Sender<Value>,
+    pub(crate) ready: Arc<AtomicUsize>,
+    pub(crate) gateway: Arc<OnceLock<String>>,
+    pub(crate) events: Arc<Mutex<Option<std::fs::File>>>,
     transport_probes: Arc<AtomicUsize>,
     /// Channel history `GET /messages` pages over. Empty until a scenario
     /// seeds it, which is the "nothing to catch up" answer.
@@ -99,7 +101,7 @@ pub(in crate::services::discord) struct DiscordMockState {
 }
 
 impl DiscordMockState {
-    pub(in crate::services::discord) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             placeholder_posts: Arc::new(AtomicUsize::new(0)),
             local_note_posts: Arc::new(AtomicUsize::new(0)),
@@ -115,6 +117,10 @@ impl DiscordMockState {
             edit_held: Arc::new(Notify::new()),
             release_held_edit: Arc::new(Notify::new()),
             unhandled: Arc::new(Mutex::new(Vec::new())),
+            dispatch: tokio::sync::broadcast::channel(64).0,
+            ready: Arc::default(),
+            gateway: Arc::default(),
+            events: Arc::default(),
             transport_probes: Arc::new(AtomicUsize::new(0)),
             history: Arc::new(Mutex::new(Vec::new())),
             history_queries: Arc::new(Mutex::new(Vec::new())),
@@ -139,7 +145,7 @@ impl DiscordMockState {
     }
 
     /// Every text the mock received, as posted and as last edited.
-    pub(in crate::services::discord) fn written_texts(&self) -> Vec<String> {
+    pub(crate) fn written_texts(&self) -> Vec<String> {
         let posts = self.channel_posts.lock().expect("channel posts").clone();
         let minted = self.messages.lock().expect("messages").clone();
         posts
@@ -149,18 +155,18 @@ impl DiscordMockState {
             .collect()
     }
 
-    pub(in crate::services::discord) fn fail_next_history_read(&self) {
+    pub(crate) fn fail_next_history_read(&self) {
         self.reject_next_history.store(true, Ordering::SeqCst);
     }
 
-    pub(in crate::services::discord) fn history_reads(&self) -> usize {
+    pub(crate) fn history_reads(&self) -> usize {
         self.history_queries
             .lock()
             .expect("mock history queries")
             .len()
     }
 
-    pub(in crate::services::discord) fn seed_history_message(&self, message: Value) {
+    pub(crate) fn seed_history_message(&self, message: Value) {
         self.history.lock().expect("mock history").push(message);
     }
 
@@ -172,7 +178,7 @@ impl DiscordMockState {
             .is_some()
     }
 
-    pub(in crate::services::discord) fn post_count(&self, channel: u64, text: &str) -> usize {
+    pub(crate) fn post_count(&self, channel: u64, text: &str) -> usize {
         self.channel_posts
             .lock()
             .unwrap()
@@ -181,7 +187,7 @@ impl DiscordMockState {
             .count()
     }
 
-    pub(in crate::services::discord) fn delivered_texts(&self) -> Vec<String> {
+    pub(crate) fn delivered_texts(&self) -> Vec<String> {
         self.messages
             .lock()
             .expect("messages")
@@ -191,25 +197,25 @@ impl DiscordMockState {
     }
 
     /// A message the bot posted before, as a single-message `GET` answers it.
-    pub(in crate::services::discord) fn seed_message(&self, id: u64, content: &str) {
+    pub(crate) fn seed_message(&self, id: u64, content: &str) {
         let mut seeded = self.seeded.lock().expect("seeded");
         seeded.insert(id, content.to_string());
     }
 
     /// Every message id a `DELETE` named, in order.
-    pub(in crate::services::discord) fn deleted(&self) -> Vec<u64> {
+    pub(crate) fn deleted(&self) -> Vec<u64> {
         self.deleted.lock().expect("deleted").clone()
     }
 
-    pub(in crate::services::discord) fn forbid_deletes(&self) {
+    pub(crate) fn forbid_deletes(&self) {
         self.forbid_deletes.store(true, Ordering::SeqCst);
     }
 
-    pub(in crate::services::discord) fn delete_refusals(&self) -> usize {
+    pub(crate) fn delete_refusals(&self) -> usize {
         self.delete_refusals.load(Ordering::SeqCst)
     }
 
-    pub(in crate::services::discord) fn visible_delivery_count(&self, text: &str) -> usize {
+    pub(crate) fn visible_delivery_count(&self, text: &str) -> usize {
         let deleted = self.deleted();
         self.messages
             .lock()
@@ -219,48 +225,48 @@ impl DiscordMockState {
             .count()
     }
 
-    pub(in crate::services::discord) fn allow_channel(&self, channel_id: u64) {
+    pub(crate) fn allow_channel(&self, channel_id: u64) {
         self.extra_channels
             .lock()
             .expect("allowed channels")
             .insert(channel_id);
     }
 
-    pub(in crate::services::discord) fn allow_guild_channel(&self, channel: u64, name: &str) {
+    pub(crate) fn allow_guild_channel(&self, channel: u64, name: &str) {
         self.allow_channel(channel);
         self.name_channel(channel, name);
     }
 
     /// Answers a channel `GET` for `channel` as a guild text channel named `name`.
-    pub(in crate::services::discord) fn name_channel(&self, channel: u64, name: &str) {
+    pub(crate) fn name_channel(&self, channel: u64, name: &str) {
         let mut named = self.named.lock().expect("named channels");
         named.insert(channel, name.to_string());
     }
 
     /// Answers a channel `GET` for `channel` without a name again.
-    pub(in crate::services::discord) fn unname_channel(&self, channel: u64) {
+    pub(crate) fn unname_channel(&self, channel: u64) {
         self.named.lock().expect("named channels").remove(&channel);
     }
 
     /// Fails every channel `GET` for `channel` until `heal_channel`.
-    pub(in crate::services::discord) fn fail_channel(&self, channel: u64) {
+    pub(crate) fn fail_channel(&self, channel: u64) {
         self.failing.lock().expect("failing").insert(channel);
     }
 
-    pub(in crate::services::discord) fn heal_channel(&self, channel: u64) {
+    pub(crate) fn heal_channel(&self, channel: u64) {
         self.failing.lock().expect("failing").remove(&channel);
     }
 
-    pub(in crate::services::discord) fn failed_channel_reads(&self) -> usize {
+    pub(crate) fn failed_channel_reads(&self) -> usize {
         self.failed_reads.load(Ordering::SeqCst)
     }
 
     /// Answers `thread` as a guild thread under `parent`.
-    pub(in crate::services::discord) fn add_thread(&self, thread: u64, parent: u64) {
+    pub(crate) fn add_thread(&self, thread: u64, parent: u64) {
         self.add_thread_kind(thread, parent, 11);
     }
 
-    pub(in crate::services::discord) fn add_thread_kind(&self, thread: u64, parent: u64, kind: u8) {
+    pub(crate) fn add_thread_kind(&self, thread: u64, parent: u64, kind: u8) {
         self.threads
             .lock()
             .expect("threads")
@@ -282,17 +288,17 @@ impl DiscordMockState {
 /// not deserialize, so a query the mock cannot page reaches the 404 fallback.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::services::discord::tui_prompt_relay) struct HistoryQuery {
-    pub(in crate::services::discord::tui_prompt_relay) limit: Option<usize>,
-    pub(in crate::services::discord::tui_prompt_relay) before: Option<u64>,
-    pub(in crate::services::discord::tui_prompt_relay) after: Option<u64>,
+pub(crate) struct HistoryQuery {
+    pub(crate) limit: Option<usize>,
+    pub(crate) before: Option<u64>,
+    pub(crate) after: Option<u64>,
 }
 
-pub(in crate::services::discord) fn guild_channel_json(id: u64, name: &str) -> Value {
+pub(crate) fn guild_channel_json(id: u64, name: &str) -> Value {
     json!({"id": id.to_string(), "type": 0, "guild_id": GUILD_ID.to_string(), "name": name})
 }
 
-pub(in crate::services::discord) fn empty_active_threads(path: &str) -> Option<Value> {
+pub(crate) fn empty_active_threads(path: &str) -> Option<Value> {
     (path == format!("/api/v10/guilds/{GUILD_ID}/threads/active"))
         .then(|| json!({"threads": [], "members": [], "has_more": false}))
 }
@@ -349,11 +355,7 @@ pub(super) fn discord_message_json(id: u64, content: &str) -> Value {
 
 /// A history entry as `catch_up` phase 2 sees it: bot posts anchor the "last
 /// answered" boundary, user posts are the unanswered candidates ahead of it.
-pub(in crate::services::discord) fn history_message_json(
-    id: u64,
-    content: &str,
-    bot: bool,
-) -> Value {
+pub(crate) fn history_message_json(id: u64, content: &str, bot: bool) -> Value {
     let mut message = discord_message_json(id, content);
     if !bot {
         message["author"] = discord_user_json(USER_ID, "queue-user", false);
@@ -402,6 +404,7 @@ fn mint_message(
     content: &str,
     channel_id: u64,
 ) -> Response {
+    state.record(json!({"post":payload,"channel":channel_id}));
     let id = state.next_response_id.fetch_add(1, Ordering::SeqCst);
     let reply_to = payload
         .pointer("/message_reference/message_id")
@@ -419,6 +422,10 @@ fn mint_message(
 
 async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Body>) -> Response {
     let method = request.method().clone();
+    state.record(json!({"method":method.as_str(),"uri":request.uri().to_string()}));
+    if method == Method::GET && request.uri().path() == "/api/v10/gateway" {
+        return Json(json!({"url":state.gateway.get()})).into_response();
+    }
     let path = request.uri().path().to_string();
     // Host port discovery sends an unauthenticated Go root probe. Reject and
     // record it separately so authenticated production misses still fail.
@@ -598,6 +605,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             state.edit_held.notify_one();
             state.release_held_edit.notified().await;
         }
+        state.record(json!({"edit":payload,"id":id}));
         let edited = content.to_string();
         state
             .messages
@@ -677,13 +685,77 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         .into_response()
 }
 
-async fn gateway_socket(ws: WebSocketUpgrade) -> impl IntoResponse {
-    ws.on_upgrade(|mut socket| async move { while socket.recv().await.is_some() {} })
+impl DiscordMockState {
+    pub(crate) fn record(&self, event: Value) {
+        use std::io::Write;
+        if let Some(file) = self.events.lock().unwrap().as_mut() {
+            writeln!(file, "{}", json!({"at":chrono::Utc::now(),"event":event})).unwrap();
+        }
+    }
 }
 
-pub(in crate::services::discord) async fn start(
+async fn gateway_socket(
+    State(state): State<DiscordMockState>,
+    ws: WebSocketUpgrade,
+) -> impl IntoResponse {
+    use axum::extract::ws::Message;
+    ws.on_upgrade(move |mut socket| async move {
+        let mut events = state.dispatch.subscribe();
+        let mut seq = 0;
+        let mut identified = false;
+        let hello = json!({"op":10,"d":{"heartbeat_interval":1000}});
+        if socket
+            .send(Message::Text(hello.to_string().into()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        loop {
+            let mut frame = tokio::select! {
+                incoming=socket.recv()=>{
+                    let Some(Ok(Message::Text(text)))=incoming else {break};
+                    let data: Value=serde_json::from_str(&text).unwrap();
+                    match data["op"].as_u64(){
+                        Some(2)=>json!({"op":0,"t":"READY","d":{
+                            "v":10,"user":discord_user_json(BOT_ID,"queue-bot",true),"guilds":[],
+                            "session_id":"loopback","resume_gateway_url":state.gateway.get(),
+                            "application":{"id":BOT_ID.to_string(),"flags":0},"shard":[0,1]}}),
+                        Some(6)=>json!({"op":0,"t":"RESUMED","d":{}}),
+                        Some(1)=>json!({"op":11}),
+                        Some(3)=>continue,
+                        op=>{state.unhandled.lock().unwrap().push(format!("gateway {op:?}"));break}
+                    }
+                },
+                event=events.recv(), if identified=> {
+                    let Ok(event)=event else {break};
+                    event
+                }
+            };
+            if frame["op"] == 0 {
+                seq += 1;
+                frame["s"] = json!(seq);
+            }
+            if socket
+                .send(Message::Text(frame.to_string().into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            state.record(frame.clone());
+            if frame["t"] == "READY" || frame["t"] == "RESUMED" {
+                identified = true;
+                state.ready.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    })
+}
+
+pub(crate) async fn start(
     state: DiscordMockState,
 ) -> (String, String, tokio::task::JoinHandle<()>) {
+    let gateway = state.gateway.clone();
     let app = Router::new()
         .route("/gateway", get(gateway_socket))
         .fallback(discord_rest)
@@ -692,6 +764,7 @@ pub(in crate::services::discord) async fn start(
         .await
         .expect("bind mock Discord");
     let address = listener.local_addr().expect("mock Discord address");
+    gateway.set(format!("ws://{address}/gateway")).unwrap();
     let server = tokio::spawn(async move {
         axum::serve(listener, app)
             .await
@@ -704,7 +777,7 @@ pub(in crate::services::discord) async fn start(
     )
 }
 
-pub(in crate::services::discord) fn user_message(id: u64, text: &str) -> serenity::Message {
+pub(crate) fn user_message(id: u64, text: &str) -> serenity::Message {
     let mut message = serenity::Message::default();
     message.id = MessageId::new(id);
     message.channel_id = ChannelId::new(CHANNEL_ID);

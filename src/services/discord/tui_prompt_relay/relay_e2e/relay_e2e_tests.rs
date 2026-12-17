@@ -25,6 +25,12 @@ mod cancel_backstop_e2e;
 mod catch_up_pagination_e2e;
 #[path = "consumed_command_guard_e2e_tests.rs"]
 mod consumed_command_guard_e2e;
+pub(in crate::services::discord) mod mock_support {
+    pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
+        BOT_ID, discord_user_json, gateway_context_for_test as serenity_context_over,
+        serenity_context,
+    };
+}
 #[path = "discord_mock.rs"]
 pub(in crate::services::discord) mod discord_mock;
 #[cfg(test)]

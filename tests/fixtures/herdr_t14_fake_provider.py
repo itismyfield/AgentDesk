@@ -61,66 +61,84 @@ if SCRIPT_PROVIDER == "codex" and sys.argv[1:] == ["resume", "--help"]:
 if SCRIPT_PROVIDER != PROVIDER:
     append(CASE / "unexpected-provider.jsonl", {"pid": os.getpid(), "argv": sys.argv})
     raise SystemExit(97)
-expected_isolation = {
-    "PATH": str(ROOT / "bin") + ":/usr/bin:/bin",
-    "HOME": str(CASE / "home"),
-    "CODEX_HOME": str(CASE / ("home/.adk/profiles/codex/t14-empty" if PROVIDER == "codex" else "codex-home")),
-    "CLAUDE_CONFIG_DIR": str(CASE / "claude-config"),
-    "XDG_CONFIG_HOME": str(CASE / "home/xdg"),
-    "XDG_STATE_HOME": str(CASE / "state"),
-    "XDG_DATA_HOME": str(CASE / "data"),
-    "XDG_CACHE_HOME": str(CASE / "cache"),
-    "XDG_RUNTIME_DIR": str(CASE / "run"),
-    "TMPDIR": str(CASE / "tmp"),
-    "SHELL": "/bin/bash",
-}
-isolation = {key: os.environ.get(key) for key in expected_isolation}
-atomic(CASE / "provider-isolation.json", {"pid": os.getpid(), "expected": expected_isolation,
-    "isolation": isolation, "matches": isolation == expected_isolation})
-assert isolation == expected_isolation, "T14 actual provider exec environment must remain sealed"
-context = pathlib.Path(os.environ["AGENTDESK_BINDING_CONTEXT"]).resolve(strict=True)
-assert context.is_relative_to(ROOT), "T14 context must be in the owned scratch"
-herdr_all_env = {k: v for k, v in os.environ.items() if k.startswith("HERDR_")}
-herdr_env = {k: os.environ[k] for k in ("HERDR_ENV", "HERDR_PANE_ID")}
-assert herdr_env["HERDR_ENV"] == "1" and herdr_env["HERDR_PANE_ID"], "T14 provider requires pane identity"
-assert herdr_all_env == herdr_env, "T14 provider must inherit only Herdr pane identity"
-seen = {"pid": os.getpid(), "pgid": os.getpgrp(), "ppid": os.getppid(),
-        "provider": PROVIDER, "script": str(pathlib.Path(sys.argv[0]).resolve()),
-        "argv": sys.argv, "context": str(context), "context_sha256": hashlib.sha256(context.read_bytes()).hexdigest(),
-        "herdr_env": herdr_env, "herdr_all_env": herdr_all_env, "interpreter": sys.executable,
-        "isolation": isolation}
-atomic(CASE / "context-seen.json", seen)
-append(CASE / "provider-starts.jsonl", seen)
-wait_file(CASE / "control.json")
-control = json.loads((CASE / "control.json").read_text())
-assert control["provider"] == PROVIDER
-assert len(control["prompts"]) == len(control["answers"]) == 3
-assert hashlib.sha256(context.read_bytes()).hexdigest() == seen["context_sha256"]
-context_data = json.loads(context.read_text())
-assert context_data["provider"] == PROVIDER
-# BindingContext.host identifies the execution node; the actual pane proves its backend.
-assert context_data["host"] == control["execution_node"]
-assert context_data["launch_mode"] == "fresh"
-args = sys.argv[1:]
-assert not any(arg in ("resume", "continue") or arg.startswith(("--resume", "--continue")) for arg in args)
-if PROVIDER == "claude":
-    at = args.index("--session-id")
-    assert args[at + 1] == control["session_id"], "T14 native session came from the actual prepared argv"
-if context_data.get("expected_native_session_id") is not None:
-    assert context_data["expected_native_session_id"] == control["session_id"]
-uuid.UUID(control["session_id"])
-envelope = control["binding_envelope"]
-decoded = json.loads(base64.urlsafe_b64decode(envelope + "=" * (-len(envelope) % 4)))
-assert decoded["context"]["Captured"] == context_data, "T14 hook header captures this actual exec context"
-source = pathlib.Path(control["transcript_path"]).resolve()
-assert source.is_relative_to(ROOT)
-source.parent.mkdir(parents=True, exist_ok=True)
-assert not source.exists(), "T14 provider alone creates its native source"
-parsed = urllib.parse.urlparse(control["hook_url"])
-assert parsed.scheme == "http" and parsed.hostname == "127.0.0.1" and parsed.port != 8791
-assert parsed.path in ("", "/") and not parsed.query and not parsed.fragment
-session = control["session_id"]
-logical = json.loads(context.read_text())["tmux_session"]
+script_path = CASE / "script.json"
+scripted = script_path.is_file()
+if scripted:
+    assert PROVIDER == "claude" and os.environ["HERDR_PANE_ID"]
+    executable = pathlib.Path(sys.argv[0]).resolve()
+    assert executable == ROOT / "bin/claude"
+    append(CASE / "provider-starts.jsonl", {"pid": os.getpid(), "script": str(executable),
+        "at": stamp(), "pane": os.environ["HERDR_PANE_ID"]})
+    script = json.loads(script_path.read_text())
+    args = sys.argv[1:]
+    flag = "--session-id" if "--session-id" in args else "--resume"
+    session = str(uuid.UUID(args[args.index(flag) + 1]))
+    project = "".join(c if c.isalnum() else "-" for c in os.getcwd())
+    source = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / project / (session + ".jsonl")
+    assert source.resolve().is_relative_to(ROOT)
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.touch()
+else:
+    expected_isolation = {
+        "PATH": str(ROOT / "bin") + ":/usr/bin:/bin",
+        "HOME": str(CASE / "home"),
+        "CODEX_HOME": str(CASE / ("home/.adk/profiles/codex/t14-empty" if PROVIDER == "codex" else "codex-home")),
+        "CLAUDE_CONFIG_DIR": str(CASE / "claude-config"),
+        "XDG_CONFIG_HOME": str(CASE / "home/xdg"),
+        "XDG_STATE_HOME": str(CASE / "state"),
+        "XDG_DATA_HOME": str(CASE / "data"),
+        "XDG_CACHE_HOME": str(CASE / "cache"),
+        "XDG_RUNTIME_DIR": str(CASE / "run"),
+        "TMPDIR": str(CASE / "tmp"),
+        "SHELL": "/bin/bash",
+    }
+    isolation = {key: os.environ.get(key) for key in expected_isolation}
+    atomic(CASE / "provider-isolation.json", {"pid": os.getpid(), "expected": expected_isolation,
+        "isolation": isolation, "matches": isolation == expected_isolation})
+    assert isolation == expected_isolation, "T14 actual provider exec environment must remain sealed"
+    context = pathlib.Path(os.environ["AGENTDESK_BINDING_CONTEXT"]).resolve(strict=True)
+    assert context.is_relative_to(ROOT), "T14 context must be in the owned scratch"
+    herdr_all_env = {k: v for k, v in os.environ.items() if k.startswith("HERDR_")}
+    herdr_env = {k: os.environ[k] for k in ("HERDR_ENV", "HERDR_PANE_ID")}
+    assert herdr_env["HERDR_ENV"] == "1" and herdr_env["HERDR_PANE_ID"], "T14 provider requires pane identity"
+    assert herdr_all_env == herdr_env, "T14 provider must inherit only Herdr pane identity"
+    seen = {"pid": os.getpid(), "pgid": os.getpgrp(), "ppid": os.getppid(),
+            "provider": PROVIDER, "script": str(pathlib.Path(sys.argv[0]).resolve()),
+            "argv": sys.argv, "context": str(context), "context_sha256": hashlib.sha256(context.read_bytes()).hexdigest(),
+            "herdr_env": herdr_env, "herdr_all_env": herdr_all_env, "interpreter": sys.executable,
+            "isolation": isolation}
+    atomic(CASE / "context-seen.json", seen)
+    append(CASE / "provider-starts.jsonl", seen)
+    wait_file(CASE / "control.json")
+    control = json.loads((CASE / "control.json").read_text())
+    assert control["provider"] == PROVIDER
+    assert len(control["prompts"]) == len(control["answers"]) == 3
+    assert hashlib.sha256(context.read_bytes()).hexdigest() == seen["context_sha256"]
+    context_data = json.loads(context.read_text())
+    assert context_data["provider"] == PROVIDER
+    # BindingContext.host identifies the execution node; the actual pane proves its backend.
+    assert context_data["host"] == control["execution_node"]
+    assert context_data["launch_mode"] == "fresh"
+    args = sys.argv[1:]
+    assert not any(arg in ("resume", "continue") or arg.startswith(("--resume", "--continue")) for arg in args)
+    if PROVIDER == "claude":
+        at = args.index("--session-id")
+        assert args[at + 1] == control["session_id"], "T14 native session came from the actual prepared argv"
+    if context_data.get("expected_native_session_id") is not None:
+        assert context_data["expected_native_session_id"] == control["session_id"]
+    uuid.UUID(control["session_id"])
+    envelope = control["binding_envelope"]
+    decoded = json.loads(base64.urlsafe_b64decode(envelope + "=" * (-len(envelope) % 4)))
+    assert decoded["context"]["Captured"] == context_data, "T14 hook header captures this actual exec context"
+    source = pathlib.Path(control["transcript_path"]).resolve()
+    assert source.is_relative_to(ROOT)
+    source.parent.mkdir(parents=True, exist_ok=True)
+    assert not source.exists(), "T14 provider alone creates its native source"
+    parsed = urllib.parse.urlparse(control["hook_url"])
+    assert parsed.scheme == "http" and parsed.hostname == "127.0.0.1" and parsed.port != 8791
+    assert parsed.path in ("", "/") and not parsed.query and not parsed.fragment
+    session = control["session_id"]
+    logical = json.loads(context.read_text())["tmux_session"]
 
 def hook(event, extra):
     payload = {"hook_event_name": event, "session_id": session, "cwd": os.getcwd(), "transcript_path": str(source)}
@@ -157,14 +175,14 @@ def ready(answer=""):
 original = termios.tcgetattr(0)
 tty.setraw(0)
 try:
-    if PROVIDER == "claude":
+    if PROVIDER == "claude" and not scripted:
         startup()
     ready("earlier output")
     atomic(CASE / "provider-ready.json", {"pid": os.getpid(), "provider": PROVIDER})
     raw = bytearray()
     seq = 0
     bracket = False
-    while seq < 3:
+    while scripted or seq < 3:
         chunk = os.read(0, 1)
         if not chunk:
             raise RuntimeError("T14 stdin ended before its three real inputs")
@@ -177,8 +195,12 @@ try:
             continue
         seq += 1
         prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
-        assert control["prompts"][seq - 1] in prompt, "T14 actual stdin carries the expected prompt"
-        append(CASE / "inputs.jsonl", {"seq": seq, "raw_bytes": list(raw), "prompt": prompt})
+        if scripted:
+            append(CASE / "provider-inputs.jsonl", {"seq": seq, "at": stamp(), "pid": os.getpid(), "prompt": prompt})
+            step = next((value for marker, value in script.items() if marker in prompt), {})
+        else:
+            assert control["prompts"][seq - 1] in prompt, "T14 actual stdin carries the expected prompt"
+            append(CASE / "inputs.jsonl", {"seq": seq, "raw_bytes": list(raw), "prompt": prompt})
         raw.clear()
         if PROVIDER == "codex" and seq == 1:
             startup()
@@ -198,13 +220,23 @@ try:
             ]:
                 append(source, record)
             direct = {"prompt": prompt, "turn_id": turn}
-        if seq == 2:
-            hook("UserPromptSubmit", direct)
-        wait_file(CASE / ("answer-" + str(seq) + ".release"))
-        if seq == 2:
-            # Same actual hook identity replays after the live claim, before its answer is complete.
-            hook("UserPromptSubmit", direct)
-        answer = control["answers"][seq - 1]
+        if scripted:
+            answer = step.get("answer", "echo:" + prompt.splitlines()[-1])
+            if "stream" in step:
+                append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
+                    "uuid": str(uuid.uuid4()), "message": {"id": str(uuid.uuid4()), "role": "assistant",
+                    "stop_reason": None, "content": [{"type": "text", "text": step["stream"]}]}})
+                os.write(1, step["stream"].encode())
+                atomic(CASE / "streaming.json", {"turn": turn})
+                wait_file(CASE / "release")
+        else:
+            if seq == 2:
+                hook("UserPromptSubmit", direct)
+            wait_file(CASE / ("answer-" + str(seq) + ".release"))
+            if seq == 2:
+                # Same actual hook identity replays after the live claim, before its answer is complete.
+                hook("UserPromptSubmit", direct)
+            answer = control["answers"][seq - 1]
         if PROVIDER == "claude":
             for record in [
                 {"type": "assistant", "uuid": "t14-" + str(uuid.uuid4()), "apiBlockIndex": 0,
