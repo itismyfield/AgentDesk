@@ -1205,6 +1205,12 @@ fn resident_stdio_executable(home: &std::path::Path, name: &str) -> String {
     path.canonicalize().unwrap().display().to_string()
 }
 
+fn write_owner_only_profile(path: &std::path::Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 #[test]
 fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_servers() {
     use std::{io::Write, os::unix::fs::MetadataExt};
@@ -1324,7 +1330,7 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
     let configured = resident_stdio_executable(root.path(), "claude-profile-stdio");
     let catalog =
         json!({"mcpServers":{"local":{"type":"stdio","command":configured, "args":["--stdio"]}}});
-    std::fs::write(root.path().join(".claude.json"), catalog.to_string()).unwrap();
+    write_owner_only_profile(&root.path().join(".claude.json"), &catalog.to_string());
     rig.show_panes(&[PANE]);
     rig.foreground(&[PROVIDER, MCP, LSP, CONFIGURED]);
     let rule = "─".repeat(44);
@@ -1424,7 +1430,7 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
     let home = idle.root.path();
     let configured = resident_stdio_executable(home, "codex-profile-stdio");
     let config = "[mcp_servers.custom]\ncommand = \"codex-profile-stdio\"\nargs = [\"--stdio\"]\n";
-    std::fs::write(home.join("config.toml"), config).unwrap();
+    write_owner_only_profile(&home.join("config.toml"), config);
     let ended = std::fs::read_to_string(&idle.rollout).unwrap();
     let mut os = IdleCleanupOs::new(&idle.context, SHELL, PROVIDER)
         .child(
@@ -1465,7 +1471,7 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
     )
     .unwrap();
     assert!(refused(IDLE));
-    std::fs::write(home.join("config.toml"), config).unwrap();
+    write_owner_only_profile(&home.join("config.toml"), config);
     let working = format!("• Working (1s • esc to interrupt)\n{IDLE}");
     assert_eq!(reason(&working), "codex_active_turn");
     let shortcut = format!("{IDLE} · ← for agents");
