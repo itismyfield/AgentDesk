@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { CalendarClock, Hash, Layers, Play, Settings, Terminal } from "lucide-react";
 import { getCampaigns, type Campaign } from "../api/campaigns";
 import { request } from "../api/httpClient";
@@ -86,7 +86,7 @@ export default function CommandPalette({
   onClose,
   routes,
 }: CommandPaletteProps) {
-  const tr = (ko: string, en: string) => (isKo ? ko : en);
+  const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const [query, setQuery] = useState("");
   const [opener] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   useEffect(() => () => {
@@ -121,12 +121,12 @@ export default function CommandPalette({
   const routines = suppliedRoutines ?? fetchedRoutines;
   const configEntries = suppliedConfigEntries ?? fetchedConfig;
 
-  const pick = (run: () => void) => () => {
+  const pick = useCallback((run: () => void) => () => {
     run();
     onClose();
-  };
+  }, [onClose]);
 
-  const runRoutineNow = (routine: RoutineRecord) => () => {
+  const runRoutineNow = useCallback((routine: RoutineRecord) => () => {
     onClose();
     void request(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, {
       method: "POST",
@@ -142,7 +142,7 @@ export default function CommandPalette({
           "error",
         );
       });
-  };
+  }, [onClose, onNotify, tr]);
 
   const hasQuery = query.trim().length > 0;
 
@@ -295,7 +295,7 @@ export default function CommandPalette({
         commands: limitIdle(settingCommands),
       },
     ].filter((group) => group.commands.length > 0);
-  }, [agents, configEntries, hasQuery, isKo, legacyCampaigns, routes, routines, sessions]);
+  }, [agents, configEntries, hasQuery, isKo, legacyCampaigns, onNavigate, onSelectAgent, pick, routes, routines, runRoutineNow, sessions, tr]);
 
   const labels: Partial<CommandMenuLabels> = {
     launch: tr("명령 팔레트 열기", "Open command palette"),

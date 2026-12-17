@@ -4,7 +4,6 @@
   "dashboard/src/app/AppTopBar.tsx:react-hooks/exhaustive-deps:1f62b981f6f92d8d34c1b7c21fe6807fb7ab8859688bc2179502da4d0301e809",
   "dashboard/src/components/AgentManagerView.tsx:inline:1223a22555e1fed843912a7add84ba836b6e2f5e0776e320ca3ee096a0b4b336",
   "dashboard/src/components/AgentManagerView.tsx:react-hooks/exhaustive-deps:bc662ffcddb219d641a2990a8c0b2917bc727fc461996cf5590860f1856503e9",
-  "dashboard/src/components/CommandPalette.tsx:react-hooks/exhaustive-deps:615c36914a6022c49d398c926d467f681c439187e39098c7b2b152b7bf29c484",
   "dashboard/src/components/agent-avatar/AnimatedBotAvatar.tsx:react-hooks/exhaustive-deps:8c8d9034e1a8163660d1b9885345ab2a537a7b3fb34c164ee1c8ac93b32dce06",
   "dashboard/src/components/agent-manager/AgentExecutionNodeSelect.tsx:react-hooks/exhaustive-deps:780a8d58cdc0beedeefa2a9cfcfbff7f64a2b01957ba4e929a583760a66a506d",
   "dashboard/src/components/agent-manager/AgentInfoCardContent.tsx:react-hooks/exhaustive-deps:2a658fd344b88d09cad8d706e5ce51c5cdfa45270bebe899e14bb3135ab221bf",
