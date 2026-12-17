@@ -274,6 +274,66 @@ async fn a_held_codex_start_waits_twenty_minutes_behind_a_pane_turn() {
     }
 }
 
+#[tokio::test]
+async fn a_held_codex_start_owing_nothing_joins_the_proven_busy_turn_once() {
+    use crate::services::discord::queue_io::input_owner::drive;
+
+    if !creator_child(concat!(
+        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::",
+        "rollback::native_read::codex::a_held_codex_start_owing_nothing_joins_the_proven_busy_turn_once"
+    )) {
+        return;
+    }
+    let channel = 7_772_222;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let rig = IntakeRig::build(
+        channel,
+        false,
+        ProviderKind::Codex,
+        None,
+        Some(false),
+        None,
+        None,
+    )
+    .await;
+    let _switch = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel);
+    let append = |rows: &str| {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&rig.transcript)
+            .unwrap();
+        std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
+    };
+    let (drive, mut settled) = rig.drive();
+    drive::wake(drive);
+    assert_eq!(
+        next_settle(&mut settled, &rig.trace).await,
+        Err(START_WAITS.into())
+    );
+    assert!(events(&rig.renderer).is_empty());
+
+    append(&opening("native-turn", "typed directly in the pane"));
+    assert_eq!(next_settle(&mut settled, &rig.trace).await, Ok(()));
+    let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
+    assert!(body.contains(PROMPT), "{body}");
+    append(&answer_for("native-turn", "the pane turn finished"));
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let delivered = rig.state().await;
+    assert_eq!(
+        (
+            delivered["items"].clone(),
+            delivered["retained_inputs"].clone(),
+            events(&rig.renderer)
+        ),
+        (
+            json!([]),
+            json!([]),
+            vec!["paste".to_string(), "Enter".to_string()]
+        ),
+        "{delivered}"
+    );
+}
+
 async fn codex_start_behind_pane_turn(channel: u64, lose_rollout: bool) {
     use crate::services::discord::queue_io::input_owner::{drive, held_watch};
 
@@ -284,7 +344,7 @@ async fn codex_start_behind_pane_turn(channel: u64, lose_rollout: bool) {
         ProviderKind::Codex,
         None,
         Some(false),
-        None,
+        Some("G-codex-behind-pane-turn"),
         None,
     );
     let rig = rig.await;
