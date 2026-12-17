@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 import post_deploy_turn_smoke as turn_smoke  # noqa: E402
 import run_tui_relay as driver  # noqa: E402
 from tui_relay import assertions, clear_fresh_session  # noqa: E402
-from tui_relay.tests.clear_fresh_session_cases import AfterClearCaptureTests  # noqa: E402, F401
+from tui_relay.tests.clear_fresh_session_cases import NEW, OLD, AfterClearCaptureTests, ClearFreshSessionTests  # noqa: E402, F401
 
 SCENARIOS = ROOT / "tests/e2e/tui_relay/scenarios"
 FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
@@ -1384,52 +1384,6 @@ exit "$rc"
     def test_normal_preflight_never_mutates(self):
         self.assertEqual(self.preflight(), 1)
         self.assertEqual(self.mutations(), [])
-
-
-OLD = "00000000-0000-4000-8000-000000000001"
-NEW = "00000000-0000-4000-8000-000000000002"
-
-
-class ClearFreshSessionTests(unittest.TestCase):
-    def capture(self, record, session, label="before", **changes):
-        payload = {"provider": "claude", "channel_id": "42", "raw_provider_session_id": session}
-        payload.update(changes)
-        return clear_fresh_session.capture(lambda *_: (200, payload), base_url="http://fixture",
-                                           channel_id="42", provider="claude", label=label, record=record)
-
-    def test_distinct_observed_ids_prove_fresh(self):
-        record = {}
-        self.capture(record, OLD)
-        self.capture(record, NEW, "after")
-        clear_fresh_session.assert_changed({"before": "before", "after": "after"}, record=record)
-
-    def test_resumed_old_id_fails(self):
-        record = {}
-        self.capture(record, OLD)
-        self.capture(record, OLD, "after")
-        with self.assertRaisesRegex(assertions.AssertionError, "resumed"):
-            clear_fresh_session.assert_changed({"before": "before", "after": "after"}, record=record)
-
-    def test_absent_capture_is_not_fresh(self):
-        record = {}
-        self.capture(record, OLD)
-        with self.assertRaisesRegex(assertions.AssertionError, "before/after"):
-            clear_fresh_session.assert_changed({"before": "before", "after": "after"}, record=record)
-
-    def test_empty_null_and_non_uuid_id_fail(self):
-        for session in (None, "", "unknown", OLD + " "):
-            with self.subTest(session=session), self.assertRaisesRegex(assertions.AssertionError, "observed"):
-                self.capture({}, session)
-
-    def test_foreign_channel_and_provider_fail(self):
-        for changes in ({"channel_id": "43"}, {"provider": "codex"}):
-            with self.subTest(changes=changes), self.assertRaisesRegex(assertions.AssertionError, "mismatched"):
-                self.capture({}, OLD, **changes)
-
-    def test_http_failure_is_not_identity(self):
-        with self.assertRaisesRegex(assertions.AssertionError, "unavailable"):
-            clear_fresh_session.capture(lambda *_: (503, {}), base_url="http://fixture", channel_id="42",
-                                       provider="claude", label="before", record={})
 
 
 class ScenarioPlanTests(unittest.TestCase):
