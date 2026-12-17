@@ -109,9 +109,6 @@ Manually maintained (not emitted by `generate_inventory_docs.py`):
 
 - [`docs/generated/db-file-duplication-audit.md`](../generated/db-file-duplication-audit.md)
   — cross-file duplication audit (dated snapshot).
-- [`docs/generated/policy-db-inventory.md`](../generated/policy-db-inventory.md)
-  — policy raw-DB usage; refresh by hand using the reproducible `grep` command
-  documented inside that file.
 
 ## Freshness Gate
 

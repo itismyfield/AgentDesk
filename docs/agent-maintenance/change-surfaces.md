@@ -389,14 +389,12 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   giant-file threshold but remains a migration-sensitive intent surface; keep
   changes scoped to the typed-facade contract.
 - active_callsite_coverage: n/a (no canonical replacement yet).
-- invariants: typed-facade contract from
-  [`docs/policy-typed-facade.md`](../policy-typed-facade.md); engine never
-  mutates DB rows directly outside `engine::ops::db_ops`.
+- invariants: engine never mutates DB rows directly outside `engine::ops::db_ops`.
 - allowed_changes: fixes and clarification within the typed-facade contract;
   review a split for independent responsibilities.
 - tests: see `engine/` per-module `#[cfg(test)] mod tests` and
   `src/high_risk_recovery.rs`.
-- related_issues: #735 (`docs/policy-tick-bottleneck-735.md`).
+- related_issues: #735.
 
 ### `dispatch`
 
