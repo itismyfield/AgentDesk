@@ -32,6 +32,10 @@ impl RuntimeHandoffKind {
         }
     }
 
+    pub fn is_retired_pipe(self) -> bool {
+        matches!(self, Self::LegacyTmuxWrapper | Self::ProcessBackend)
+    }
+
     pub fn requires_input_fifo(self) -> bool {
         matches!(self, Self::LegacyTmuxWrapper)
     }

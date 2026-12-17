@@ -64,12 +64,6 @@ impl TaskNotificationKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeHandoff {
-    LegacyTmuxWrapper {
-        output_path: String,
-        input_fifo_path: String,
-        tmux_session_name: String,
-        last_offset: u64,
-    },
     ClaudeTui {
         transcript_path: String,
         tmux_session_name: String,
@@ -80,11 +74,6 @@ pub enum RuntimeHandoff {
         rollout_path: String,
         thread_id: Option<String>,
         tmux_session_name: String,
-        last_offset: u64,
-    },
-    ProcessBackend {
-        output_path: String,
-        session_name: String,
         last_offset: u64,
     },
 }
@@ -150,14 +139,18 @@ impl From<CodexTurnError> for StreamMessage {
 #[derive(Debug, Clone)]
 pub enum StreamMessage {
     /// A newly started provider process proved that it resumed this session.
-    ProviderProcessResumed { session_id: String },
+    ProviderProcessResumed {
+        session_id: String,
+    },
     /// Initialization - contains session_id
     Init {
         session_id: String,
         raw_session_id: Option<String>,
     },
     /// Text response chunk
-    Text { content: String },
+    Text {
+        content: String,
+    },
     /// Tool use started.
     ///
     /// `tool_use_id` is the provider-assigned identifier for this tool
@@ -183,7 +176,9 @@ pub enum StreamMessage {
         tool_use_id: Option<String>,
     },
     /// Provider thinking/reasoning progress marker. Raw reasoning payloads must stay redacted.
-    Thinking { summary: Option<String> },
+    Thinking {
+        summary: Option<String>,
+    },
     /// Background task notification
     TaskNotification {
         task_id: String,
@@ -196,7 +191,9 @@ pub enum StreamMessage {
         kind: TaskNotificationKind,
     },
     /// Provider-normalized status-panel events observed in raw stream JSON.
-    StatusEvents { events: Vec<StatusEvent> },
+    StatusEvents {
+        events: Vec<StatusEvent>,
+    },
     /// Completion
     Done {
         result: String,
@@ -269,24 +266,13 @@ pub enum StreamMessage {
         cache_create_tokens: u64,
         cache_read_tokens: u64,
     },
-    /// tmux session is ready for background monitoring or watcher-owned relay.
-    TmuxReady {
-        output_path: String,
-        input_fifo_path: String,
-        tmux_session_name: String,
-        last_offset: u64,
-    },
-    /// Provider runtime is ready for bridge handoff without overloading
-    /// wrapper-only fields such as the tmux input FIFO.
-    RuntimeReady { handoff: RuntimeHandoff },
-    /// ProcessBackend session completed first turn (no tmux watcher needed)
-    ProcessReady {
-        output_path: String,
-        session_name: String,
-        last_offset: u64,
+    RuntimeReady {
+        handoff: RuntimeHandoff,
     },
     /// Latest read offset in a growing tmux output file
-    OutputOffset { offset: u64 },
+    OutputOffset {
+        offset: u64,
+    },
 }
 
 impl StreamMessage {
