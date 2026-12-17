@@ -369,21 +369,22 @@ mod tests {
     }
 
     #[test]
-    fn create_refuses_explicit_modes_without_a_runtime() {
+    fn create_accepts_input_modes_and_refuses_headless() {
         assert_eq!(
             definition_for_create(None, None, None, Some("daily.js")),
             Ok(None)
         );
         for mode in ["thread", "channel"] {
-            let message = reason(definition_for_create(
-                Some(mode),
-                None,
-                Some("fresh"),
-                Some("daily.js"),
-            ));
-            assert!(message.contains("not available"), "{mode}: {message}");
+            assert!(
+                definition_for_create(Some(mode), None, Some("fresh"), Some("daily.js"),).is_ok(),
+                "{mode}"
+            );
         }
         let cases = [
+            (
+                definition_for_create(Some("headless"), None, None, Some("daily.js")),
+                "retired",
+            ),
             (
                 definition_for_create(
                     None,
