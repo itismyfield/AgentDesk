@@ -39,20 +39,21 @@ mod scenario {
     use crate::smoke_test::{SmokeDatabase, get_free_port};
     use adk_test_support::test_support::wait::poll_within;
     use serde_json::{Value, json};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
     use std::{
         path::PathBuf,
         process::{Child, Command, Stdio},
         sync::atomic::Ordering,
         time::Duration,
     };
+
     pub(crate) fn executable() -> PathBuf {
         std::env::var_os("FAKE_E2E_AGENTDESK")
             .map(PathBuf::from)
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_agentdesk").into())
     }
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixStream;
 
     struct Process(Child);
     impl Drop for Process {
@@ -75,6 +76,14 @@ mod scenario {
 
     impl Drop for Scenario {
         fn drop(&mut self) {
+            if std::thread::panicking() {
+                let _ = fs::copy(
+                    self.root.path().join("logs/dcserver.stdout.log"),
+                    self.evidence.join("runtime.log"),
+                );
+                let screen = self.screen().unwrap_or_else(|e| e.to_string());
+                let _ = fs::write(self.evidence.join("herdr-pane-screen.txt"), screen);
+            }
             self.server.take();
             self.herdr.take();
             self.transport.abort();
@@ -86,6 +95,10 @@ mod scenario {
                     "dcserver.stdout.log",
                     "fake-discord-events.jsonl",
                     "provider-error.json",
+                    "runtime.log",
+                    "herdr-pane-screen.txt",
+                    "herdr.stderr.log",
+                    "provider-inputs.jsonl",
                 ] {
                     let log = fs::read_to_string(self.evidence.join(file)).unwrap_or_default();
                     eprintln!(
@@ -105,7 +118,33 @@ mod scenario {
     }
 
     impl Scenario {
+        fn screen(&self) -> std::io::Result<String> {
+            use std::io::{BufRead, BufReader, Write};
+            let mut stream =
+                UnixStream::connect(self.root.path().join("home/.config/herdr/herdr.sock"))?;
+            stream.set_read_timeout(Some(Duration::from_millis(500)))?;
+            let (method, params) = match self.receipts("starts").last() {
+                Some(start) => (
+                    "pane.read",
+                    json!({"pane_id":start["pane"],"source":"visible","strip_ansi":true}),
+                ),
+                None => ("session.snapshot", json!({})),
+            };
+            writeln!(
+                stream,
+                "{}",
+                json!({"id":"evidence","method":method,"params":params})
+            )?;
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line)?;
+            Ok(line)
+        }
+
         pub(crate) async fn new(name: &str) -> Self {
+            Self::configured(name, false).await
+        }
+
+        pub(crate) async fn configured(name: &str, consent: bool) -> Self {
             assert!(fs::read_dir("/sys/class/net").is_ok());
             let interfaces = fs::read_to_string("/proc/net/dev").unwrap();
             assert_eq!(
@@ -127,6 +166,9 @@ mod scenario {
                 .join(format!("{name}-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&evidence).unwrap();
             let evidence = evidence.canonicalize().unwrap();
+            for file in ["provider-starts.jsonl", "provider-inputs.jsonl"] {
+                fs::File::create(evidence.join(file)).unwrap();
+            }
             let r = root.path();
             for dir in [
                 "bin",
@@ -141,7 +183,11 @@ mod scenario {
             }
             fs::set_permissions(r.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
             let config = r.join("home/.config/herdr/config.toml");
-            fs::write(&config, "[session]\nresume_agents_on_restore = false\n").unwrap();
+            fs::write(
+                &config,
+                format!("[session]\nresume_agents_on_restore = {consent}\n"),
+            )
+            .unwrap();
             let herdr =
                 PathBuf::from(std::env::var_os("ADK_TEST_HERDR_BIN").expect("real Herdr required"))
                     .canonicalize()
@@ -306,17 +352,93 @@ mod scenario {
             assert!(unknown.is_empty(), "unhandled Discord requests {unknown:?}");
         }
 
-        pub(crate) fn send(&self, marker: &str) {
+        pub(crate) fn send(&self, marker: &str) -> Value {
             let now = chrono::Utc::now();
             let id = self.mock.message_id();
             let mut message = discord_mock::history_message_json(id, marker, false);
             message["timestamp"] = json!(now);
             message["guild_id"] = json!(GUILD_ID.to_string());
             self.mock.seed_history_message(message.clone());
-            self.mock
-                .dispatch
-                .send(json!({"op":0,"t":"MESSAGE_CREATE","d":message}))
+            let event = json!({"op":0,"t":"MESSAGE_CREATE","d":message});
+            self.mock.dispatch.send(event.clone()).unwrap();
+            event
+        }
+
+        pub(crate) async fn start(name: &str, script: Value, consent: bool) -> Self {
+            let mut test = Self::configured(name, consent).await;
+            fs::write(test.evidence.join("script.json"), script.to_string()).unwrap();
+            test.restart().await;
+            test
+        }
+
+        pub(crate) async fn unregistered(&self) {
+            reqwest::get(format!("{}/api/v10/unregistered", self.origin))
+                .await
                 .unwrap();
+            self.assert_handled();
+        }
+
+        pub(crate) fn assert_inputs(&self, markers: &[&str]) {
+            let inputs = self.receipts("inputs");
+            assert_eq!(inputs.len(), markers.len(), "{inputs:?}");
+            let starts = self.receipts("starts");
+            for start in &starts {
+                assert_eq!(start["script"], json!(self.root.path().join("bin/claude")));
+            }
+            for (input, marker) in inputs.iter().zip(markers) {
+                assert!(starts.iter().any(|start| start["pid"] == input["pid"]));
+                assert!(
+                    input["prompt"].as_str().unwrap().contains(marker),
+                    "{input}"
+                );
+            }
+            self.assert_handled();
+        }
+
+        pub(crate) fn count(&self, text: &str) -> usize {
+            self.mock
+                .delivered_texts()
+                .iter()
+                .map(|v| v.matches(text).count())
+                .sum()
+        }
+
+        pub(crate) async fn visible(&self, text: &str) {
+            self.until(text, || self.count(text) > 0).await;
+        }
+
+        pub(crate) async fn blocked(&self) {
+            self.until("provider screen", || {
+                self.evidence.join("blocked.json").is_file()
+            })
+            .await;
+        }
+
+        pub(crate) fn release(&self) {
+            fs::write(self.evidence.join("release"), "").unwrap();
+        }
+
+        pub(crate) fn card(&self, choice: &str) -> Option<Value> {
+            let history = self.mock.history.lock().unwrap();
+            let (message, custom) = history.iter().find_map(|message| {
+                let buttons = message.pointer("/components/0/components")?.as_array()?;
+                let custom = buttons.iter().find_map(|button| {
+                    let id = button["custom_id"].as_str()?;
+                    (id.starts_with("hresume:v1:")
+                        && id.ends_with(choice)
+                        && button["disabled"] != true)
+                        .then_some(id)
+                })?;
+                Some((message, custom))
+            })?;
+            Some(json!({"op":0,"t":"INTERACTION_CREATE","d":{
+                "id":"9379","application_id":message["author"]["id"],"type":3,
+                "data":{"custom_id":custom,"component_type":2},
+                "channel_id":CHANNEL_ID.to_string(),"guild_id":GUILD_ID.to_string(),
+                "user":crate::mock_support::discord_user_json(USER_ID,"queue-user",false),
+                "version":1,"token":"fixture","locale":"ko","entitlements":[],"attachment_size_limit":8388608,
+                "message":message
+            }}))
         }
 
         pub(crate) fn receipts(&self, kind: &str) -> Vec<Value> {

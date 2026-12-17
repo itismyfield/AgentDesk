@@ -71,7 +71,7 @@ impl RepostHttp {
     }
 
     pub fn new(http: Arc<serenity::Http>) -> Result<Self, Unsupported> {
-        if adk_runtime::services::discord_http::is_loopback_override(&http) {
+        if crate::services::discord_http::is_loopback_override(&http) {
             let limited = serenity::HttpBuilder::new(http.token()).build();
             return Self::build(Arc::new(limited), http.proxy.clone());
         }

@@ -221,7 +221,23 @@ try:
                 append(source, record)
             direct = {"prompt": prompt, "turn_id": turn}
         if scripted:
-            answer = step.get("answer", "echo:" + prompt.splitlines()[-1])
+            answer = step.get("answer", "echo:" + (prompt.splitlines() or [""])[-1])
+            if "exit" in step:
+                raise SystemExit(step["exit"])
+            if step.get("silent"):
+                wait_file(CASE / "release")
+            if step.get("tool"):
+                tool = "toolu_" + uuid.uuid4().hex
+                append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
+                    "uuid": str(uuid.uuid4()), "message": {"id": str(uuid.uuid4()), "role": "assistant",
+                    "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": tool,
+                    "name": "Read", "input": {"file_path": "fixture.txt"}}]}})
+                result = {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": str(uuid.uuid4()),
+                    "message": {"role": "user", "content": [{"type": "tool_result",
+                    "tool_use_id": tool, "content": "fixture result"}]}}
+                append(source, result)
+                if step.get("duplicate_result"):
+                    append(source, result)
             if "stream" in step:
                 append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
                     "uuid": str(uuid.uuid4()), "message": {"id": str(uuid.uuid4()), "role": "assistant",
@@ -250,6 +266,11 @@ try:
             append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
                 "id": str(uuid.uuid4()), "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": answer}]}})
             append(source, {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn, "last_agent_message": answer}})
+        if scripted and (step.get("no_ready") or step.get("approval")):
+            screen = "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel" if step.get("approval") else answer
+            os.write(1, ("\x1b[2J\x1b[H" + screen).encode())
+            atomic(CASE / "blocked.json", {"turn": turn})
+            wait_file(CASE / "release")
         ready(answer)
     # Keep the actual provider and pane identity alive through all post-roundtrip assertions.
     while True:

@@ -66,6 +66,7 @@ pub(crate) struct DiscordMockState {
     pub(crate) unhandled: Arc<Mutex<Vec<String>>>,
     pub(crate) dispatch: tokio::sync::broadcast::Sender<Value>,
     pub(crate) ready: Arc<AtomicUsize>,
+    pub(crate) resumed: Arc<AtomicBool>,
     pub(crate) gateway_reply: Arc<Mutex<Option<Value>>>,
     pub(crate) gateway: Arc<OnceLock<String>>,
     pub(crate) events: Arc<Mutex<Option<std::fs::File>>>,
@@ -120,6 +121,7 @@ impl DiscordMockState {
             unhandled: Arc::new(Mutex::new(Vec::new())),
             dispatch: tokio::sync::broadcast::channel(64).0,
             ready: Arc::default(),
+            resumed: Arc::default(),
             gateway_reply: Arc::default(),
             gateway: Arc::default(),
             events: Arc::default(),
@@ -493,6 +495,9 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
     {
         return Json(json!([])).into_response();
     }
+    if method == Method::POST && path == "/api/v10/interactions/9379/fixture/callback" {
+        return StatusCode::NO_CONTENT.into_response();
+    }
     let route_channel = path
         .strip_prefix("/api/v10/channels/")
         .and_then(|rest| rest.split('/').next())
@@ -679,7 +684,12 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .iter_mut()
             .find(|m| history_message_id(m) == id)
         {
-            m["content"] = json!(content);
+            if let Some(components) = payload.get("components") {
+                m["components"] = components.clone();
+            }
+            if payload.get("content").is_some() {
+                m["content"] = json!(content);
+            }
             m["edited_timestamp"] = json!(chrono::Utc::now());
             return Json(m.clone()).into_response();
         }
@@ -815,7 +825,10 @@ async fn gateway_socket(
                             "v":10,"user":discord_user_json(BOT_ID,"queue-bot",true),"guilds":[{"id":GUILD_ID.to_string(),"unavailable":true}],
                             "session_id":"loopback","resume_gateway_url":state.gateway.get(),
                             "application":{"id":BOT_ID.to_string(),"flags":0},"shard":[0,1]}}),
-                        Some(6)=>json!({"op":0,"t":"RESUMED","d":{}}),
+                        Some(6)=>{
+                            seq=data["d"]["seq"].as_u64().unwrap();
+                            json!({"op":0,"t":"RESUMED","d":{}})
+                        },
                         Some(1)=>json!({"op":11}),
                         Some(3)=>continue,
                         op=>{state.unhandled.lock().unwrap().push(format!("gateway {op:?}"));break}
@@ -838,6 +851,7 @@ async fn gateway_socket(
                 break;
             }
             state.record(frame.clone());
+            if frame["t"]=="RESUMED"{state.resumed.store(true,Ordering::SeqCst);}
             if frame["t"] == "READY" || frame["t"] == "RESUMED" {
                 identified = true;
                 state.ready.fetch_add(1, Ordering::SeqCst);

@@ -607,7 +607,6 @@ mod fake_discord {
     use super::*;
     use crate::scenario::{Scenario, executable};
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-    use std::fs;
 
     #[test]
     fn fake_discord_rejects_invalid_override_before_boot() {
@@ -669,19 +668,17 @@ mod fake_discord {
     async fn fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
         await_within(
             async {
-                let test = &mut Scenario::new("restart").await;
-                test.restart().await;
                 let markers = ["first9379", "second9379", "third9379"];
-                fs::write(
-                    test.evidence.join("script.json"),
+                let mut test = Scenario::start(
+                    "restart",
                     json!({
                         "first9379":{"stream":"working9379","answer":"result-one9379"},
                         "second9379":{"answer":"result-two9379"},
                         "third9379":{"answer":"result-three9379"}
-                    })
-                    .to_string(),
+                    }),
+                    false,
                 )
-                .unwrap();
+                .await;
                 test.send(markers[0]);
                 test.until("streaming", || {
                     test.evidence.join("streaming.json").is_file()
@@ -702,7 +699,7 @@ mod fake_discord {
                     .await;
                 }
                 test.restart().await;
-                fs::write(test.evidence.join("release"), "").unwrap();
+                test.release();
                 test.until("FIFO completion", || {
                     test.summaries() >= 3
                         && test
@@ -712,27 +709,9 @@ mod fake_discord {
                             .any(|s| s.contains("result-three9379"))
                 })
                 .await;
-                let starts = test.receipts("starts");
-                assert!(!starts.is_empty());
-                for start in &starts {
-                    assert_eq!(start["script"], json!(test.root.path().join("bin/claude")));
-                }
-                let inputs = test.receipts("inputs");
-                assert_eq!(inputs.len(), markers.len());
-                for (input, marker) in inputs.iter().zip(markers) {
-                    assert!(starts.iter().any(|start| start["pid"] == input["pid"]));
-                    assert!(input["prompt"].as_str().unwrap().contains(marker));
-                }
+                test.assert_inputs(&markers);
                 for answer in ["result-one9379", "result-two9379", "result-three9379"] {
-                    assert_eq!(
-                        test.mock
-                            .delivered_texts()
-                            .iter()
-                            .map(|text| text.matches(answer).count())
-                            .sum::<usize>(),
-                        1,
-                        "{answer}"
-                    );
+                    assert_eq!(test.count(answer), 1, "{answer}");
                 }
                 assert_eq!(test.summaries(), 3);
                 test.assert_handled();
@@ -740,5 +719,162 @@ mod fake_discord {
             WAIT_CAP,
         )
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_resume_and_busy_replay_deliver_once_pg() {
+        await_within(async{
+            let t=Scenario::start("duplicate",json!({
+                "repeat9379":{"stream":"running","tool":true,"duplicate_result":true,"answer":"original9379"},
+                "busy9379":{"answer":"finished9379"}
+            }),false).await;
+            let event=t.send("repeat9379");
+            t.mock.dispatch.send(event.clone()).unwrap();
+            t.until("streaming",||t.evidence.join("streaming.json").is_file()).await;
+            t.mock.dispatch.send(json!({"op":7,"d":null})).unwrap();
+            t.until("Gateway RESUMED",||t.mock.resumed.load(Ordering::SeqCst)).await;
+            t.mock.dispatch.send(event).unwrap();
+            let busy=t.send("busy9379");
+            t.mock.dispatch.send(busy).unwrap();
+            t.visible("큐에 들어갔습니다").await;
+            t.release();
+            t.visible("finished9379").await;
+            t.until("both turns completed",|| t.summaries()>=2).await;
+            t.assert_inputs(&["repeat9379","busy9379"]);
+        },WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_followup_timeout_releases_next_input_pg() {
+        await_within(
+            async {
+                let t = Scenario::start(
+                    "timeout",
+                    json!({
+                        "warm9379":{"answer":"warmed9379","no_ready":true},
+                        "held9379":{"answer":"resumed9379"},
+                        "next9379":{"answer":"processed9379"}
+                    }),
+                    false,
+                )
+                .await;
+                t.send("warm9379");
+                t.blocked().await;
+                t.until("warm turn completed", || t.summaries() == 1).await;
+                t.send("held9379");
+                t.visible("세션이 입력을 받을 준비").await;
+                t.assert_inputs(&["warm9379"]);
+                t.release();
+                t.send("next9379");
+                t.visible("processed9379").await;
+                assert_eq!(t.count("세션이 입력을 받을 준비"), 1);
+                t.assert_inputs(&["warm9379", "held9379", "next9379"]);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_owner_denial_keeps_input_held_pg() {
+        await_within(
+            async {
+                let t = Scenario::start("denial", json!({}), true).await;
+                t.send("denied9379");
+                t.until("enabled consent card", || t.card(":no").is_some())
+                    .await;
+                t.mock.dispatch.send(t.card(":no").unwrap()).unwrap();
+                t.visible("아니오를 선택했습니다").await;
+                t.assert_inputs(&[]);
+                assert!(t.receipts("starts").is_empty());
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_consent_survives_restart_and_dialog_holds_input_pg() {
+        await_within(
+            async {
+                let mut t = Scenario::start(
+                    "consent",
+                    json!({
+                        "approved9379":{"answer":"started9379","approval":true},
+                        "pending9379":{"answer":"unblocked9379"}
+                    }),
+                    true,
+                )
+                .await;
+                t.send("approved9379");
+                t.until("enabled consent card", || t.card(":yes").is_some())
+                    .await;
+                let card = t.card(":yes").unwrap();
+                t.restart().await;
+                t.assert_inputs(&[]);
+                assert_eq!(t.card(":yes"), Some(card.clone()));
+                t.mock.dispatch.send(card).unwrap();
+                t.visible("설정을 껐습니다").await;
+                t.blocked().await;
+                t.send("pending9379");
+                t.visible("큐에 들어갔습니다 · 승인 창 응답 대기").await;
+                t.assert_inputs(&["approved9379"]);
+                t.release();
+                t.visible("unblocked9379").await;
+                t.assert_inputs(&["approved9379", "pending9379"]);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn fake_discord_unknown_request_fails_with_evidence_pg() {
+        if std::env::var_os("FAKE_E2E_UNKNOWN_REQUEST").is_some() {
+            let test = Scenario::start("unknown", json!({}), false).await;
+            test.unregistered().await;
+            return;
+        }
+        let evidence = tempfile::tempdir().unwrap();
+        let output = await_within(
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .arg("fake_discord_unknown_request_fails_with_evidence_pg")
+                .args(["--test-threads=1", "--nocapture"])
+                .env("FAKE_E2E_UNKNOWN_REQUEST", "1")
+                .env("FAKE_E2E_EVIDENCE", evidence.path())
+                .kill_on_drop(true)
+                .output(),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success()
+                && stderr.contains("unhandled Discord requests")
+                && stderr.contains("GET /api/v10/unregistered"),
+            "{stderr}"
+        );
+        let dir = std::fs::read_dir(evidence.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        for name in [
+            "fake-discord-events.jsonl",
+            "provider-starts.jsonl",
+            "provider-inputs.jsonl",
+            "dcserver.stdout.log",
+            "dcserver.stderr.log",
+            "herdr-pane-screen.txt",
+        ] {
+            assert!(dir.join(name).is_file(), "{name}");
+        }
+        assert!(
+            std::fs::read_to_string(dir.join("fake-discord-events.jsonl"))
+                .unwrap()
+                .contains("/api/v10/unregistered")
+        );
     }
 }
