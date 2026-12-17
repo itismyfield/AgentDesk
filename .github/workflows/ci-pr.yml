@@ -393,6 +393,7 @@ jobs:
               - 'src/services/discord/monitoring_status_inline_tests.rs'
               - 'src/services/discord/org_writer.rs'
               - 'src/services/discord/outbound/**'
+              - 'src/services/discord/pg_wakeup.rs'
               - 'src/services/discord/placeholder_live_events/**'
               - 'src/services/discord/placeholder_sweeper/**'
               - 'src/services/discord/previous_provider_session.rs'
@@ -1315,7 +1316,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 9eb7c0ac7c2469a876b6ce6a67aed173c24d6aa5998ef42fcfb670d3f42116c7
+          pin scripts/check-ci-runner-hardening.sh 2929611069080f86e173db22965beaf453e0a8dbd48705e16f4164b2ac89561f
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1656,7 +1657,7 @@ jobs:
           set -o pipefail
           mkdir -p target/clippy-observation
           cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF" --diff-base "$CLIPPY_BASE_REF"
+          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base "$CLIPPY_BASE_REF"
 
       - name: End runner memory step
         if: always()

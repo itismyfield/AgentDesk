@@ -639,6 +639,22 @@ pub(super) mod tests {
     };
     use crate::services::session_host::{HostKind, TargetHost, TargetSource, UnknownHost};
 
+    fn persisted_case(marker: &str) -> Option<(TargetHost, InputRefusal)> {
+        let kind = HostKind::from_persisted(marker)?;
+        Some((known(kind), InputRefusal::Unsupported(kind)))
+    }
+
+    #[test]
+    fn persisted_input_refuses_legacy_and_rejects_unregistered_markers() {
+        assert!(persisted_case("unregistered-host").is_none());
+        let (host, refusal) = persisted_case("process").expect("legacy marker");
+        let InputRefusal::Unsupported(kind) = refusal else {
+            panic!("legacy host must be unsupported");
+        };
+        assert_eq!(kind.as_str(), "process");
+        assert_eq!(resolved(host), InputTarget::Refused(refusal));
+    }
+
     pub(in crate::services::codex_tui) fn non_tmux_cases() -> [(InputTarget, InputRefusal); 4] {
         let conflict = TargetHost::Conflict {
             first: (HostKind::Herdr, TargetSource::SessionRecord),
@@ -649,10 +665,7 @@ pub(super) mod tests {
                 known(HostKind::Herdr),
                 InputRefusal::Unsupported(HostKind::Herdr),
             ),
-            (
-                known(HostKind::Process),
-                InputRefusal::Unsupported(HostKind::Process),
-            ),
+            persisted_case("process").expect("legacy marker"),
             (
                 TargetHost::Unknown(UnknownHost::NoHostEvidence),
                 InputRefusal::Unknown,

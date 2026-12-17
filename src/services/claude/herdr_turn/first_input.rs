@@ -394,7 +394,11 @@ fn write(
                     crate::services::claude_tui::readiness::WaitCause::Modal
                 ))
             );
-            let detail = format!("Claude composer held before first key: {stopped:?}");
+            let mut detail = format!("Claude composer held before first key: {stopped:?}");
+            if modal && let Some(evidence) = composer::take_modal_detail() {
+                detail.push(' ');
+                detail.push_str(&evidence);
+            }
             let mut held = before_payload(logical, &detail, unproven);
             if let SubmissionError::Held(hold) = &mut held {
                 hold.modal = modal;
@@ -682,7 +686,6 @@ pub(crate) fn held_input_screen(
     epoch: &str,
     path: &Path,
 ) -> crate::services::claude_tui::busy_inject::Screen {
-    use crate::services::claude_tui::busy_inject::Screen;
     let _ = crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock(
         session,
         || {
@@ -695,13 +698,9 @@ pub(crate) fn held_input_screen(
             let _ = hold_resolve::clear_leftover(epoch, &ports);
         },
     );
-    if composer::retry_ready(session, path, clearing.then_some(epoch), || {
+    composer::retry_screen(session, path, clearing.then_some(epoch), || {
         pane.capture_ansi(-80)
-    }) {
-        Screen::Ready
-    } else {
-        Screen::Unknown
-    }
+    })
 }
 
 #[cfg(test)]

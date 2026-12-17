@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use poise::serenity_prelude::{ChannelId, UserId};
+use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 
 use crate::services::discord::formatting::discord_message_units;
@@ -104,14 +104,6 @@ pub(crate) enum AttachmentSourceDecision {
     GeneratedTextBody { char_count: usize },
 }
 
-/// Resolved primary delivery surface before transport-specific setup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum PrimaryDeliveryTarget {
-    Channel(ChannelId),
-    DmUser(UserId),
-}
-
 /// Target fallback plan to apply if primary delivery fails because a thread
 /// cannot be posted to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +120,7 @@ pub(crate) enum ThreadFallbackDecision {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DiscordOutboundPolicyDecision {
     pub(crate) dedup_key: OutboundDedupKey,
-    pub(crate) primary_target: PrimaryDeliveryTarget,
+    pub(crate) primary_target: ChannelId,
     pub(crate) length: LengthPolicyDecision,
     pub(crate) thread_fallback: ThreadFallbackDecision,
 }
@@ -219,11 +211,10 @@ fn decide_length(
     }
 }
 
-fn decide_primary_target(target: OutboundTarget) -> PrimaryDeliveryTarget {
+fn decide_primary_target(target: OutboundTarget) -> ChannelId {
     match target {
-        OutboundTarget::Channel(channel) => PrimaryDeliveryTarget::Channel(channel),
-        OutboundTarget::Thread { thread, .. } => PrimaryDeliveryTarget::Channel(thread),
-        OutboundTarget::DmUser(user) => PrimaryDeliveryTarget::DmUser(user),
+        OutboundTarget::Channel(channel) => channel,
+        OutboundTarget::Thread { thread, .. } => thread,
     }
 }
 

@@ -148,20 +148,6 @@ pub async fn send_message_to_channel(
         .map_err(Into::into)
 }
 
-/// Send a text message to a Discord user DM (called from CLI --discord-senddm)
-pub async fn send_message_to_user(
-    token: &str,
-    user_id: u64,
-    message: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let http = serenity::Http::new(token);
-    let dm_channel = UserId::new(user_id).create_dm_channel(&http).await?;
-
-    deliver_channel_message(token, dm_channel.id.get(), message)
-        .await
-        .map_err(Into::into)
-}
-
 async fn deliver_channel_message(
     token: &str,
     channel_id: u64,

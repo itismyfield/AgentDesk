@@ -773,3 +773,87 @@ async fn i9101_dead_bound_recovery_replaces_the_output_readiness_probe() {
         (Change::First, Change::Changed, Some(Screen::Unknown))
     );
 }
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_watched_modal_explains_one_held_message_at_sixty_seconds() {
+    watched_modal_notice(7_279_472, false).await;
+    watched_modal_notice(7_279_473, true).await;
+}
+
+async fn watched_modal_notice(channel: u64, interrupted: bool) {
+    use crate::services::claude_tui::busy_inject::Screen;
+    let _root = TestRuntimeRootGuard::new();
+    let registry = ChannelMailboxRegistry::default();
+    let _on = owner_input::force_pre_key_hold_for_test(channel);
+    let mailbox = owner(&registry, channel, 1).await;
+    test_clock::pin(channel, NOTICE_START);
+    let (release, slow) = tokio::sync::oneshot::channel::<()>();
+    let pending = Mutex::new(interrupted.then_some(slow));
+    let (notice, calls) = recorded(move |_| match pending.lock().unwrap().take() {
+        Some(slow) => Box::pin(async move {
+            let _ = slow.await;
+            Ok(Some(MessageId::new(9472)))
+        }) as Answer,
+        None => answered(Ok(Some(9472))),
+    });
+    let unread = Arc::new(AtomicBool::new(false));
+    let probe = unread.clone();
+    let answer = move |_: &str| {
+        let probe = probe.clone();
+        held_watch::arm(
+            channel,
+            Box::new(move || {
+                if probe.swap(false, Ordering::SeqCst) {
+                    Screen::Unknown
+                } else {
+                    Screen::Modal {
+                        branch: "measured_controls",
+                        matched_line: "Effort",
+                    }
+                }
+            }),
+        );
+        Completion::Held(NoKey::new(Cause::Dialog, MODAL))
+    };
+    let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
+    let drive = Arc::new(Drive {
+        notice: Some(notice),
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, before, answer),
+        settled: None,
+    });
+    wake(drive.clone());
+    at(channel, NOTICE_START, 59_900).await;
+    assert!(calls.lock().unwrap().is_empty());
+    at(channel, NOTICE_START, 60_100).await;
+    assert_eq!(posts(&calls), [format!("{NOTICE_START}:1")]);
+    if interrupted {
+        unread.store(true, Ordering::SeqCst);
+        held_watch::advance_to_next_look(channel).await;
+        release.send(()).unwrap();
+        at(channel, NOTICE_START, 63_000).await;
+        let saved = snapshot(&mailbox).await;
+        let posted = &saved["hold_notices"][0];
+        assert_eq!(posted["message_id"], 9472);
+        assert!(posted["pending"].is_null() && posted["next_try_ms"].is_null());
+        assert!(posted["started_at_ms"].is_null());
+        at(channel, NOTICE_START, 120_100).await;
+        assert!(patches(&calls).is_empty());
+        at(channel, NOTICE_START, 185_000).await;
+    } else {
+        at(channel, NOTICE_START, 120_100).await;
+    }
+    assert_eq!(patches(&calls), [9472]);
+    assert_eq!(posts(&calls), [format!("{NOTICE_START}:1")]);
+    assert!(snapshot(&mailbox).await["readiness_holds"].is_null());
+    held_watch::discard_for_test(&drive);
+    for notice in calls.lock().unwrap().iter() {
+        let content = match notice {
+            Request::Post { content, .. } | Request::Patch { content, .. } => content,
+        };
+        assert!(crate::services::discord::queue_io::retained_notice::is_non_turn(content));
+        assert!(content.contains("measured_controls") && content.contains("Effort"));
+        assert!(!content.contains("세션 시작 상태를 확인하지 못함"));
+    }
+}
