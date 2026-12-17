@@ -17,11 +17,15 @@ use crate::services::tui_prompt_dedupe::binding_events as p5;
 const MISSING_PATH: &str = "turn_presence.missing";
 type Binding = Option<(SourceId, String)>;
 
+pub(super) enum ClaudeEvidence {
+    Dormant(u64),
+    Successor(SourceId),
+}
+
 pub(super) struct ClaudeMissing {
     source: SourceId,
     pinned: SourceId,
     pane: String,
-    #[cfg(unix)]
     nonce: String,
     floor: u64,
     applied: usize,
@@ -51,7 +55,6 @@ impl ClaudeMissing {
             source: source.clone(),
             pinned: pinned.clone(),
             pane: previous.tmux_session.clone(),
-            #[cfg(unix)]
             nonce: previous.execution_nonce.clone(),
             floor: previous.seq,
             applied: usize::try_from(applied).ok()?,
@@ -248,11 +251,36 @@ impl ClaudeMissing {
             .then(|| (successor.clone(), start.seq - 1))
     }
 
+    fn no_successor<I: HostIo>(&self, host: &Hosted<'_, I>) -> Option<bool> {
+        records(host).map(|events| {
+            self.applied <= events.len()
+                && events
+                    .iter()
+                    .rfind(|event| !rejected(event))
+                    .is_some_and(|last| {
+                        last.seq == self.floor
+                            && last.tmux_session == self.pane
+                            && last.execution_nonce == self.nonce
+                            && bound_source(last) == Some(&self.pinned)
+                            && hook_verified(last, &self.pinned)
+                    })
+                && self.settled_parked_prefix(&events)
+        })
+    }
+
+    async fn dormant<I: HostIo>(&self, host: &Hosted<'_, I>) -> Option<bool> {
+        if !self.no_successor(host)? {
+            return Some(false);
+        }
+        let sample = read_missing_producer(host.io, host.channel, host.provider).await?;
+        Some(sample.presence == ProducerPresence::Absent)
+    }
+
     pub(super) fn retire<I: HostIo>(
         &self,
         host: &Hosted<'_, I>,
         store: &mut ChannelStore,
-        successor: &SourceId,
+        evidence: &ClaudeEvidence,
     ) -> Result<bool, StoreError> {
         use crate::services::session_host::try_with_tmux_source_authority;
         try_with_tmux_source_authority(&self.pane, |_| {
@@ -263,11 +291,23 @@ impl ClaudeMissing {
             {
                 return Ok(false);
             }
-            let Some((_, through)) = self
-                .successor(host)
-                .filter(|(current, _)| current == successor)
-            else {
-                return Ok(false);
+            let through = match evidence {
+                ClaudeEvidence::Successor(expected) => {
+                    let Some((_, through)) = self
+                        .successor(host)
+                        .filter(|(current, _)| current == expected)
+                    else {
+                        return Ok(false);
+                    };
+                    through
+                }
+                ClaudeEvidence::Dormant(epoch)
+                    if host.gate.current().epoch() == Some(*epoch)
+                        && self.no_successor(host) == Some(true) =>
+                {
+                    self.floor
+                }
+                ClaudeEvidence::Dormant(_) => return Ok(false),
             };
             let (rotation, checkpoint, _) = store.binding_snapshot()?;
             if checkpoint.is_none_or(|seq| seq < through) {
@@ -292,21 +332,48 @@ fn verified_binding<'a>(
 }
 
 #[cfg(unix)]
-pub(super) fn pending_predecessor_needs_retry<I: HostIo>(
+pub(super) fn prepare_absence<I: HostIo>(
     host: &Hosted<'_, I>,
+    store: &mut ChannelStore,
+    epoch: Option<u64>,
+) -> Result<bool, StoreError> {
+    if host.provider != ShadowProvider::Claude || configured_herdr(host.channel).is_none() {
+        return Ok(true);
+    }
+    let Some(events) = records(host) else {
+        return Ok(true);
+    };
+    let Some(latest) = events.iter().rfind(|event| !rejected(event)) else {
+        return Ok(true);
+    };
+    let Some(pin) = bound_source(latest) else {
+        return Ok(!pending_predecessor_needs_retry(&events, latest, store));
+    };
+    let source = store
+        .cursors()
+        .find(|cursor| !cursor.retired && same_file(&cursor.source, pin) && missing(&cursor.source))
+        .map(|cursor| cursor.source.clone());
+    let Some(source) = source.filter(|_| hook_verified(latest, pin)) else {
+        return Ok(true);
+    };
+    let Some(epoch) = epoch else { return Ok(false) };
+    let Some(claim) = ClaudeMissing::identify(host, store, &source) else {
+        return Ok(false);
+    };
+    if (claim.applied as u64) < claim.floor {
+        return Ok(false);
+    }
+    claim.retire(host, store, &ClaudeEvidence::Dormant(epoch))
+}
+
+#[cfg(unix)]
+fn pending_predecessor_needs_retry(
+    events: &[BindingEvent],
+    pending: &BindingEvent,
     store: &ChannelStore,
 ) -> bool {
     use crate::services::tui_o::cutover::claude_thread::owns_binding_context;
 
-    if host.provider != ShadowProvider::Claude || configured_herdr(host.channel).is_none() {
-        return false;
-    }
-    let Some(events) = records(host) else {
-        return false;
-    };
-    let Some(pending) = events.iter().rfind(|event| !rejected(event)) else {
-        return false;
-    };
     let BindingRecord::Bound {
         old: Some(old),
         new: BindingTarget::Pending { .. },
@@ -322,7 +389,7 @@ pub(super) fn pending_predecessor_needs_retry<I: HostIo>(
     }) {
         return false;
     }
-    verified_binding(&events, old).is_some_and(|(previous, pinned)| {
+    verified_binding(events, old).is_some_and(|(previous, pinned)| {
         previous.tmux_session == pending.tmux_session
             && previous.execution_nonce != pending.execution_nonce
             && owns_binding_context(pending)
@@ -370,6 +437,7 @@ pub fn read_missing_producer(
 #[derive(Default)]
 pub(super) struct Observation {
     retry: bool,
+    waiting_for_successor: bool,
     start_absent: bool,
     producer: Option<ProducerObservation>,
     binding: Option<Binding>,
@@ -435,8 +503,8 @@ impl Observation {
         host: &Hosted<'_, I>,
         source: &SourceId,
         known: &[(SourceId, bool)],
-        claude: Option<&ClaudeMissing>,
-    ) -> Option<SourceId> {
+        claude: Option<&Arc<ClaudeMissing>>,
+    ) -> Option<ClaudeEvidence> {
         // A verified Codex clear can make the producer absent before the new source is proven.
         let require_successor = host.provider == ShadowProvider::Codex
             && crate::services::tui_prompt_dedupe::codex_verified_channel_requires_proof(
@@ -444,13 +512,24 @@ impl Observation {
             );
         let wait_binding = require_successor || claude.is_some();
         let mut bindings = wait_binding.then(|| host.bindings.subscribe(host.channel));
-        let successor = loop {
+        let evidence = loop {
             if std::fs::metadata(&source.path).is_ok() {
                 break None;
             }
             if let Some(claude) = claude {
                 if let Some((successor, _)) = claude.successor(host) {
-                    break Some(successor);
+                    break Some(ClaudeEvidence::Successor(successor));
+                }
+                if !self.waiting_for_successor
+                    && let Some(epoch) = host.gate.current().epoch()
+                    && let Some(dormant) = claude.dormant(host).await
+                    && host.gate.current().epoch() == Some(epoch)
+                {
+                    if dormant {
+                        break Some(ClaudeEvidence::Dormant(epoch));
+                    }
+                    host.allow_fresh(None, Some(claude));
+                    self.waiting_for_successor = true;
                 }
                 unchanged(host, &mut bindings).await;
                 continue;
@@ -497,7 +576,7 @@ impl Observation {
             channel = host.channel,
             "[tui_o] missing-source evidence changed; recovering"
         );
-        successor
+        evidence
     }
 }
 
