@@ -1,5 +1,6 @@
 //! The repaired front continues through production create, attach and the owner's first write.
 use super::*;
+use crate::services::discord::krx_session_host_test_host::herdr_termination_rig::SINGLE_PANE_TERMINATION;
 use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
 
 const OLD_PANE: &str = "w0-1";
@@ -272,9 +273,13 @@ fn repaired_front_delivers_once(provider: ProviderKind, lone_shell: bool) {
     let sends = fx.rig.sends();
     assert_eq!(sends.len(), before + 3, "{provider:?}");
     assert!(sends[before..].iter().all(|send| send["pane_id"] == PANE));
-    assert!(!fx.rig.requests().iter().any(
-        |request| request["method"] == "pane.close" && request["params"]["pane_id"] == OLD_PANE
-    ));
+    assert!(
+        !fx.rig
+            .requests()
+            .iter()
+            .any(|request| request["method"] == SINGLE_PANE_TERMINATION
+                && request["params"]["pane_id"] == OLD_PANE)
+    );
     assert!(sends[before + 1]["text"].as_str().unwrap().contains(INPUT));
     assert_eq!(sends[before + 2]["keys"], json!(["enter"]));
     assert!(
