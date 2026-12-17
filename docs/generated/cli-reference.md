@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 40
-- Commands including nested subcommands: 78
+- Top-level commands: 41
+- Commands including nested subcommands: 79
 
 ## Global options
 
@@ -41,6 +41,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
 | [`agentdesk docs`](#agentdesk-docs) | Read the bundled API documentation locally |  |
+| [`agentdesk guide`](#agentdesk-guide) | Read the offline AgentDesk operations and API guide |  |
 | [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
 | [`agentdesk turn-lease inspect`](#agentdesk-turn-lease-inspect) | Read the exact active mailbox lease (JSON, no mutation) |  |
 | [`agentdesk turn-lease release`](#agentdesk-turn-lease-release) | Release that lease without stopping or restarting the provider session |  |
@@ -282,6 +283,16 @@ Usage: `agentdesk docs [OPTIONS] [CATEGORY]`
 |---|---|---|---|
 | `[CATEGORY]` | `String` |  | Optional docs category |
 | `--flat` | flag |  | Emit flat endpoint list |
+
+## `agentdesk guide`
+
+Read the offline AgentDesk operations and API guide
+
+Usage: `agentdesk guide [TOPIC]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `[TOPIC]` | `String` |  | Guide topic (omit to list topics) |
 
 ## `agentdesk turn-lease`
 
