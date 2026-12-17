@@ -248,9 +248,6 @@ mod origin_tests {
             self.done.store(true, Ordering::SeqCst);
             Ok("99".into())
         }
-        async fn resolve_dm_channel(&self, _: &str) -> Result<String, DispatchMessagePostError> {
-            unreachable!()
-        }
     }
     impl ManualOutboundClient for Client {
         async fn post_text_attachment(

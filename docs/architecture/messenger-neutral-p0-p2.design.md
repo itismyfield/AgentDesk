@@ -92,7 +92,7 @@
 | post_message_with_nonce | 107 | 미지원이면 nonce/enforce를 버리고 plain post |
 | post_message_with_reference_and_nonce | 118 | nonce 미지원이어도 reference 경로 유지 |
 | edit_message | 136 | 미지원 Err; 편집 ID 반환 |
-| resolve_dm_channel | 150 | 미지원 Err; DM channel ID 반환 |
+| DM 채널 조회 (#8813에서 삭제) | 150 | 당시 미지원 Err; DM channel ID 반환 |
 
 `OutboundDelivery::deliver`는 같은 파일 159행의 **별도 caller-facing delivery trait**다. 이번 “두 trait”은 이것과 DiscordOutboundClient가 아니라 DiscordOutboundClient와 TurnGateway를 뜻한다. dedup reservation·intent delivery 소유를 삭제하지 않는다.
 
@@ -167,7 +167,7 @@ P0-C2는 기존 mixed coord map의 단일 entry 생성 경로와 바깥 Arc를 D
 
 새 정본은 `domain::outbound::port::MessengerOutbound: Send + Sync`다. object-safe를 위해 모든 async 메서드는 `Pin<Box<dyn Future<Output=...> + Send + 'a>>`를 반환한다. 현재 DiscordOutboundClient의 async_fn_in_trait를 이름만 바꿔 dyn으로 쓰지 않는다. self와 빌린 body/opts의 수명을 같은 `'a`로 묶는다. 기존 generic delivery는 `T: MessengerOutbound + ?Sized`를 받아 불필요한 Arc/box task를 만들지 않는다.
 
-기본 메시지 주소는 ConversationId/MessageRef, SendOpts는 reply_to, idempotency_key, enforce_idempotency, notice 정책을 명시한다. UserRef는 신규 messenger_types 안의 opaque raw 문자열 값으로 정의하고 open_dm에서만 사용한다. 기존 OutboundUserId snowflake wire는 교체하지 않는다. 원래 transport 6개 중복 post variant는 send_message 옵션으로 모으되 **실제 client별 default fallback**을 그대로 dispatch하는 compatibility shim을 먼저 사용한다. 지원하지 않는 nonce가 갑자기 강제되거나 reference가 사라지면 운영 동작 변경이다. send/edit 반환은 MessageRef/Receipt로 모으고 edit의 old `Result<()>` wrapper만 기존처럼 ID를 버린다.
+기본 메시지 주소는 ConversationId/MessageRef, SendOpts는 reply_to, idempotency_key, enforce_idempotency, notice 정책을 명시한다. 초안의 UserRef, open_dm과 기존 사용자 ID 전송은 #8813 이후 이관 대상에서 제외한다. 원래 transport 6개 중복 post variant는 send_message 옵션으로 모으되 **실제 client별 default fallback**을 그대로 dispatch하는 compatibility shim을 먼저 사용한다. 지원하지 않는 nonce가 갑자기 강제되거나 reference가 사라지면 운영 동작 변경이다. send/edit 반환은 MessageRef/Receipt로 모으고 edit의 old `Result<()>` wrapper만 기존처럼 ID를 버린다.
 
 | 기존 trait·메서드(좌표) | 새 정본/보존 경로 | 빠지는 것·의미 조건 |
 |---|---|---|
@@ -176,7 +176,7 @@ P0-C2는 기존 mixed coord map의 단일 entry 생성 경로와 바깥 Arc를 D
 | post_message_with_nonce (107) | send_message(..., idempotency_key, enforce_idempotency) | nonce 문자열과 enforce bool을 별도 보존; legacy 무시 default를 caps로 갑자기 거절하지 않음 |
 | post_message_with_reference_and_nonce (118) | send_message(..., reply_to + idempotency) | nonce 미지원 client에서도 reference를 잃지 않는 dispatch 분기 |
 | edit_message (136) | edit_message(conv, message, body) → MessageRef | target/returned ID 및 typed length/transient error 유지 |
-| resolve_dm_channel (150) | open_dm(user_ref) → ConversationId | 미지원 Err/실제 DM 생성 동작 보존 |
+| DM 채널 조회 (150) | 초안의 open_dm(user_ref) → ConversationId | #8813에서 삭제되어 이관 대상에서 제외 |
 | TurnGateway::output_pool (`src/services/discord/gateway.rs:61`) | 기존 TurnContext의 관측 accessor | 송신 caps가 아님. pool handle/None 유지 |
 | has_raw_output_boundaries (64) | TurnContext의 관측 accessor | task-local scope 존재 여부를 static caps로 캐시하지 않음 |
 | output_provider (68) | TurnContext 관측 accessor | bot_owner_provider default 위임 보존 |

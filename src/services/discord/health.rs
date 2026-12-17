@@ -117,7 +117,7 @@ pub(crate) use super::turn_presence::supervisor::tests::seed_long_unknown_for_te
 pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
 #[cfg(test)]
 pub use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
-pub(crate) use crate::services::discord::outbound::send_api::{handle_send, handle_senddm};
+pub(crate) use crate::services::discord::outbound::send_api::handle_send;
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
 pub(crate) use crate::services::discord::outbound::send_gate::{

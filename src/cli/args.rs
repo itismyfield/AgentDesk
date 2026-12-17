@@ -46,11 +46,6 @@ pub(crate) enum Commands {
         after_help = "Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: announce), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery."
     )]
     DiscordSendmessage(DiscordSendmessageArgs),
-    /// Deprecated: send a direct message to a Discord user
-    #[command(
-        after_help = "Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. Routed `send` instead requires a role-map-authorized channel or agent target and selects one configured `--bot` runtime (default: announce); it does not preserve this token fallback, target a Discord user, or create a DM. Keep using this command until a supported replacement is available."
-    )]
-    DiscordSenddm(DiscordSenddmArgs),
     #[command(
         about = "Send a routed Discord message through the loopback Full server",
         after_help = "If the server is unavailable, use discord-sendmessage for emergency alerts. Check delivery before repeating a send after a lost response."
@@ -865,7 +860,6 @@ mod tests {
             "restart-dcserver",
             "discord-sendfile",
             "discord-sendmessage",
-            "discord-senddm",
             "send",
             "send-to-agent",
             "docs",
@@ -1000,24 +994,6 @@ mod tests {
                 key: None,
             })) if message == "hello channel"
         ));
-
-        let dm = Cli::try_parse_from([
-            "agentdesk",
-            "discord-senddm",
-            "--user",
-            "43",
-            "--message",
-            "hello user",
-        ])
-        .expect("legacy DM send should still parse");
-        assert!(matches!(
-            dm.command,
-            Some(Commands::DiscordSenddm(DiscordSenddmArgs {
-                user: 43,
-                message,
-                key: None,
-            })) if message == "hello user"
-        ));
     }
 
     #[test]
@@ -1101,21 +1077,6 @@ mod tests {
             assert!(
                 channel.contains(required_caveat),
                 "channel migration must disclose {required_caveat}: {channel}"
-            );
-        }
-
-        let dm = help_for("discord-senddm");
-        assert!(dm.contains("Deprecated"), "{dm}");
-        let dm_contract = assert_legacy_token_contract(&dm, "discord-senddm");
-        assert!(
-            dm_contract.contains("selects one configured `--bot` runtime")
-                && dm_contract.contains("does not preserve this token fallback"),
-            "routed send must not be presented as a DM token-fallback replacement: {dm_contract}"
-        );
-        for unsupported_or_gated in ["role-map", "--bot", "--key", "DM", "compatibility"] {
-            assert!(
-                dm.contains(unsupported_or_gated),
-                "DM compatibility help must disclose {unsupported_or_gated}: {dm}"
             );
         }
 
