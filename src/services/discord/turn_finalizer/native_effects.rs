@@ -30,7 +30,7 @@ use crate::services::tui_input::human_frame::history::v2::native::{
 };
 use crate::services::turn_orchestrator::native_settlement::{
     Attempt, AttemptId, ChannelStore, Command, Disposition, EffectCapture, EffectClaim,
-    EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome, ReceiptKind,
+    EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome,
 };
 
 #[cfg(any(test, feature = "test-support"))]

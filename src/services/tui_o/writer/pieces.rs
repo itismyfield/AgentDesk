@@ -694,7 +694,7 @@ impl UnitDeriver {
     }
 
     /// An announced unit whose sealing record is still to come keeps its spool from GC.
-    pub(super) fn has_unsealed(&self) -> bool {
+    pub fn has_unsealed(&self) -> bool {
         !self.seals.unsealed().is_empty()
     }
 
