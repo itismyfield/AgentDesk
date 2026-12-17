@@ -187,7 +187,7 @@ class DeployConfigPaths(unittest.TestCase):
     def test_smoke_consumers_use_the_shared_selection(self):
         for name in (
             "_post_deploy_smoke_check_relay_round_trip",
-            "_post_deploy_smoke_run_turn_scenario",
+            "_post_deploy_smoke_turn_attempt",
             "_post_deploy_smoke_check_turn_scenarios",
         ):
             with self.subTest(name=name):

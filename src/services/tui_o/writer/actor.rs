@@ -16,7 +16,7 @@ use super::rotation::{Owe, Sources};
 use super::transition_port;
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, WriterConfig};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
-use crate::services::tui_o::store::rotation::Boundary;
+use crate::services::tui_o::store::rotation::{Boundary, UnsettledCache};
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 
@@ -679,15 +679,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     /// Sources rotated away from whose cursor is not retired yet: O still reads each of them.
     fn unsettled(&mut self) -> Option<usize> {
+        self.unsettled_with_cache(&mut UnsettledCache::default())
+    }
+
+    fn unsettled_with_cache(&mut self, cache: &mut UnsettledCache) -> Option<usize> {
         if self.transitions.applying() {
             return None;
         }
-        let store = self.writer.store();
-        let rotation = store.rotation().ok()?;
-        let retired = store.cursors().filter(|cursor| cursor.retired);
-        let retired: HashSet<String> = retired.map(|cursor| source_key(&cursor.source)).collect();
-        let old = rotation.successors.keys();
-        Some(old.filter(|key| !retired.contains(*key)).count())
+        self.writer.store().unsettled_rotation(cache).ok()
     }
 
     /// What this poll left owed, whether a unit waits on its seal, and the ledger position.
