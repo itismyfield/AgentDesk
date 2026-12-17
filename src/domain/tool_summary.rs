@@ -21,7 +21,7 @@ pub fn class(name: &str) -> String {
     }
     match key.as_str() {
         "bash" | "shell" | "shell_command" | "command_execution" | "exec" | "exec_command"
-        | "run_cmd" => "Bash",
+        | "run_cmd" | "run_command" => "Bash",
         "read" | "read_file" | "read_text_file" => "Read",
         "edit" | "multiedit" | "multi_edit" | "notebookedit" | "apply_patch" => "Edit",
         "write" | "write_file" => "Write",
@@ -555,8 +555,28 @@ fn text_masked(masked: &str, limit: usize) -> Option<String> {
     Some(output)
 }
 
-fn shell_text(raw: &str) -> Option<String> {
-    text_masked(&shell_masked(raw, 0)?, 80)
+fn shell_comment_split(raw: &str) -> Option<(&str, &str)> {
+    let (line, body) = raw.split_once('\n')?;
+    let comment = line.trim_start().strip_prefix('#')?;
+    let body = body.trim_start();
+    (!comment.starts_with('!') && !comment.trim().is_empty() && !body.is_empty())
+        .then_some((comment.trim(), body))
+}
+
+fn shell_text(raw: &str, cwd: Option<&str>) -> Option<String> {
+    let raw = if let Some((comment, body)) = shell_comment_split(raw) {
+        if let Some(description) = description_text(comment, true) {
+            return Some(description);
+        }
+        body
+    } else {
+        raw
+    };
+    let masked = shell_masked(raw, 0)?;
+    if let Some(compact) = code_mode::compact_long_shell(masked.lines().next()?.trim(), cwd) {
+        return Some(text_masked(&compact, 80)?.chars().take(80).collect());
+    }
+    text_masked(&masked, 80)
 }
 
 fn shell_assignment_key(word: &str) -> Option<&str> {
@@ -747,6 +767,14 @@ fn private_path(path: &str) -> bool {
 }
 
 fn path_summary(raw: &str, cwd: Option<&str>) -> Option<String> {
+    path_summary_with(raw, cwd, |visible| text(visible, 120))
+}
+
+fn path_summary_with(
+    raw: &str,
+    cwd: Option<&str>,
+    render: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
     if raw.is_empty() || raw.contains(['\n', '\r', '\0', '%']) {
         return None;
     }
@@ -783,7 +811,7 @@ fn path_summary(raw: &str, cwd: Option<&str>) -> Option<String> {
             .collect();
         format!("…/{}", parts[parts.len().saturating_sub(2)..].join("/"))
     };
-    text(&visible, 120)
+    render(&visible)
 }
 
 fn edit_counts(value: &Value) -> Option<(usize, usize)> {
@@ -869,7 +897,7 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
     match class(name).as_str() {
         "Bash" => match field(&value, &["description"]) {
             Some(description) => description_text(description, true),
-            None => shell_text(field(&value, &["command", "cmd"])?),
+            None => shell_text(field(&value, &["command", "cmd"])?, cwd),
         },
         "Read" | "Edit" | "Write" => {
             let path = path_summary(field(&value, &["file_path", "path", "notebook_path"])?, cwd)?;

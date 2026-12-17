@@ -37,3 +37,58 @@ fn accuracy_codex_rollout_code_mode_and_spawn_launch_card() {
     );
     assert!(!out.contains("Task  ✓"), "{out}");
 }
+
+#[test]
+fn tool_cards_prefer_safe_first_line_descriptions_and_keep_long_shell_targets() {
+    use crate::domain::tool_summary::safe_tool_summary;
+
+    let call = "text(await tools.exec_command({cmd:'cargo check'}));";
+    for (prefix, expected) in [
+        ("// 파일 목록 확인", "Bash · 파일 목록 확인"),
+        ("\n// @exec: {}\n// 파일 목록 확인", "Bash · 파일 목록 확인"),
+        ("// TOKEN=FixtureValue 확인", "Bash · cargo check"),
+        ("// @exec: {}", "Bash · cargo check"),
+    ] {
+        assert_eq!(
+            safe_tool_summary("exec", &format!("{prefix}\n{call}"), None).as_deref(),
+            Some(expected)
+        );
+    }
+    assert_eq!(safe_tool_summary("exec", "// 설명만", None), None);
+    assert_eq!(
+        safe_tool_summary(
+            "exec",
+            "// 목록\ntools.exec_command({cmd:'gh auth login'})",
+            None
+        )
+        .as_deref(),
+        Some("Bash")
+    );
+
+    let bash = |command: &str| {
+        safe_tool_summary(
+            "Bash",
+            &json!({"command":command}).to_string(),
+            Some("/repo"),
+        )
+    };
+    assert_eq!(bash("# TOKEN=FixtureValue 확인\nls").as_deref(), Some("ls"));
+    for (command, expected) in [
+        (
+            r#"rg --max-columns 300 --max-filesize 2M --glob '!target/**' --line-number "safe_tool_summary" src/domain/tool_summary.rs"#,
+            r"rg src/domain/tool\_summary.rs",
+        ),
+        (
+            "cd 'build; room' && MODE=dev git -C /repo log --oneline --author=integration -- /repo/src/domain/tool_summary.rs",
+            r"git log src/domain/tool\_summary.rs",
+        ),
+        (
+            "cd /repo; ls --all --human-readable --sort=time --group-directories-first --time-style=full-iso .ssh/id_rsa",
+            r"ls \[비공개 파일\]",
+        ),
+    ] {
+        assert!(command.chars().count() > 80);
+        assert_eq!(bash(command).as_deref(), Some(expected));
+        assert!(expected.chars().count() <= 80 && !expected.contains('\n'));
+    }
+}
